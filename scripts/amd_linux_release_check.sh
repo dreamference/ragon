@@ -31,10 +31,17 @@
 #   --gpu-lock FILE    on the box (default $HOME/.ling-gpu.lock)
 #   --lock-wait S      seconds to wait for the GPU lock (default 60, or AMD_LINUX_LOCK_WAIT)
 #   --install-from DIR the RC release directory on the box: install it into a fresh isolated HOME
-#                      (install.sh --role node --from DIR), start the managed server
-#                      (ragon-admin server start) and require --expect-model in /v1/models.
+#                      (install.sh --role node --from DIR, without host setup or model start), start
+#                      the managed server (ragon-admin server start --port PORT of --engine-url) and
+#                      require --expect-model in /v1/models. `server start` and `server stop` act on
+#                      containers, user services and an advertisement that every node on the box
+#                      shares, whatever the port or HOME. So the check REFUSES before it pulls or
+#                      runs anything (install=FAIL(refused: ...), naming what to stop or remove)
+#                      unless the box has none of them. Afterwards, also after a failure or
+#                      INT/TERM/HUP, it stops and removes what the smoke started and looks again:
+#                      anything left is a FAIL.
 #   --expect-model ID  model id /v1/models must list after the managed server start
-#   --engine-url URL   where the managed server answers (default http://127.0.0.1:8000)
+#   --engine-url URL   where the managed server answers: http://127.0.0.1:PORT (default port 8000)
 #   --skip-install-smoke  run no install smoke; the output line says install=skipped. Without
 #                      this and without --install-from the check FAILs: PASS needs the install proven.
 #   --expect FILE      expected ids file (default scripts/amd_linux_release_check.ids)
@@ -135,8 +142,89 @@ smoke_args=(--model "$mp/qwen3.8-27b-nvfp4" --max-context 66560 --sessions 1
   --draft "$mp/dflash2-scalesearch-2026-11-01" --sparse-head-dir "$mp/qwen3.8-27b-sparse-head"
   --spec --ids-out --prompts-file "$dp/p32k.jsonl" --max-tokens 64)
 
-log="$(mktemp -d)"
-trap 'rm -rf "$log"' EXIT
+# ---- the install smoke's one rule (#2159): the box holds nothing of a node before, and nothing after ----
+advert="$fs/etc/avahi/services/ragon-node.service"
+# What `server start` creates under names of its own, besides the server and its gate.
+smoke_network=dreamference-sidecars smoke_volume=dreamference-stt-cache
+# The user services `server start` and `server stop` stop, start or restart.
+node_units=(ragon-psi-guard.service ragon-accounts.service ragon-gate-web.service ragon-app-server.service
+  ragon-web.service 'ragon-cluster-node*' 'ragon-index-*.scope')
+
+# The port as `ragon-admin` reads it, and the two that the product derives from it (ModelGate.engine_port, link_port).
+case "$engine_url" in http://127.0.0.1:*|http://localhost:*) port="${engine_url#http://*:}"; port="${port%/}" ;; *) port="" ;; esac
+[[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && [ "$port" -le 65535 ] || port=""
+beside() { if [ $((port + $1)) -le 65535 ]; then echo $((port + $1)); else echo $((port - $1)); fi; }
+
+# One line for each thing of a node the box holds, or that cannot be looked at; nothing when it is free.
+box_holds() {
+  local p out published
+  [ -n "$port" ] || { echo "--engine-url must be http://127.0.0.1:PORT with a plain decimal port, not $engine_url"; return; }
+  for p in "$port" "$(beside 10000)" "$(beside 10200)"; do
+    out="$(ss -H -ltnp "sport = :$p" 2>&1)" || { echo "ss cannot list the listeners on port $p"; continue; }
+    [ -n "$out" ] || continue
+    published="$(docker ps --filter "publish=$p" --format '{{.Names}}' 2>/dev/null | paste -sd, -)"
+    echo "port $p is held: $(awk '{ i = index($0, "users:")
+      print $4, (i ? substr($0, i) : "by another user (sudo ss -ltnp names the process)") }' <<< "$out" | paste -sd, -)${published:+, container $published}"
+  done
+  if out="$(docker ps -a --format '{{.Names}}' 2>/dev/null)"; then
+    grep '^dreamference-' <<< "$out" | sed 's/^/container /; s/$/ exists (docker rm -f)/'
+  else echo "docker cannot list containers"; fi
+  if out="$(docker network ls --format '{{.Name}}' 2>/dev/null)"; then
+    grep -qx "$smoke_network" <<< "$out" && echo "network $smoke_network exists (docker network rm)"
+  else echo "docker cannot list networks"; fi
+  if out="$(docker volume ls --format '{{.Name}}' 2>/dev/null)"; then
+    grep -qx "$smoke_volume" <<< "$out" && echo "volume $smoke_volume exists (docker volume rm)"
+  else echo "docker cannot list volumes"; fi
+  # list-unit-files exits 1 when nothing matches, so list-units says whether systemd answers.
+  if out="$(systemctl --user list-units --all --plain --no-legend "${node_units[@]}" 2>/dev/null)"; then
+    { echo "$out"; systemctl --user list-unit-files --plain --no-legend "${node_units[@]}" 2>/dev/null; } \
+      | awk 'NF { print $1 }' | sort -u | sed 's/^/user service /; s/$/ exists (stop it and remove its unit file)/'
+  else echo "systemctl --user cannot list the services"; fi
+  [ ! -e "$advert" ] || echo "the box is advertised as a node: $advert (ragon-admin node disable)"
+}
+box_holds_line() { box_holds | paste -sd'|' - | sed 's/|/; /g'; }
+
+# A signal waits for the running step (bash runs a trap only then), so no step outlives the clean-up.
+# The clean-up itself, and the start it undoes, ignore signals: they always finish.
+log="" iso="" started=0 left="" cancelled=0
+clean_up() {
+  trap '' INT TERM HUP PIPE
+  if [ "$started" = 1 ]; then
+    started=0
+    ( export HOME="$iso"; "$admin" server stop --port "$port" ) < /dev/null >> "$log/install" 2>&1 || left="server stop rc $?"
+    # `server stop` leaves its containers. The box had none of these names just before the start.
+    docker rm -f "dreamference-vllm-$port" "dreamference-gate-$port" \
+      dreamference-gmail dreamference-image-search dreamference-stt >> "$log/install" 2>&1
+    docker network rm "$smoke_network" >> "$log/install" 2>&1
+    docker volume rm "$smoke_volume" >> "$log/install" 2>&1
+    local held; held="$(box_holds_line)"
+    [ -z "$held" ] || left="${left:+$left; }$held"
+  fi
+  if [ -z "$left" ] && [ -n "$iso" ]; then
+    rm -rf "$iso" 2>> "$log/install" || left="$iso cannot be removed (sudo rm -rf)"
+    iso=""
+  fi
+}
+finish() {
+  clean_up
+  [ "$cancelled" = 0 ] || echo "AMD_LINUX_RELEASE_CHECK FAIL cancelled by a signal${left:+, NOT cleaned up: $left}"
+  if [ -n "$left" ]; then
+    echo "The install smoke is not cleaned up: $left. Its log and HOME are kept in $log; remove it when that is done." >&2
+  elif [ -n "$log" ]; then rm -rf "$log"; fi
+}
+trap finish EXIT
+trap 'cancelled=1; exit 130' INT TERM HUP
+log="$(trap '' INT TERM HUP; mktemp -d)" && [ -n "$log" ] || { echo "AMD_LINUX_RELEASE_CHECK FAIL no temporary directory"; exit 1; }
+
+install_smoke=0
+if [ "$skip_install" = 0 ] && [ -n "$install_from" ] && [ -n "$expect_model" ]; then
+  install_smoke=1
+  busy="$(box_holds_line)"
+  if [ -n "$busy" ]; then
+    echo "AMD_LINUX_RELEASE_CHECK FAIL pull=skip ctest=skip smoke=skip install=FAIL(refused: $busy) quick=skip"
+    exit 1
+  fi
+fi
 
 if [ -n "$bare" ]; then
   res_pull=bare
@@ -190,23 +278,32 @@ fi
 # Install smoke: the RC installed as a node into an isolated HOME, the managed server started,
 # the expected model listed. A check that only ran ragon-run could PASS with a broken installer.
 if [ "$skip_install" = 1 ]; then res_install=skipped
-elif [ -z "$install_from" ] || [ -z "$expect_model" ]; then
+elif [ "$install_smoke" = 0 ]; then
   res_install="FAIL(--install-from and --expect-model are required, or --skip-install-smoke)"; fails+=(install)
 else
-  iso="$(mktemp -d)"
+  iso="$log/home"
   admin="$iso/.local/bin/ragon-admin"   # only the RC-installed executable counts, never one on the operator's PATH
-  ( export HOME="$iso"
-    bash "$install_from/install.sh" --role node --from "$install_from" --no-app --no-advertise > "$log/install" 2>&1 \
-      && [ -x "$admin" ] || { echo "the RC install left no $admin" >> "$log/install"; exit 1; }
-    : > "$log/started"
-    "$admin" server start >> "$log/install" 2>&1 \
-      && curl -fsS --max-time 10 "$engine_url/v1/models" > "$log/models" 2>> "$log/install" \
-      && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" )
-  inst_rc=$?
-  # Stop only the instance this smoke started.
-  [ -e "$log/started" ] && ( export HOME="$iso"; "$admin" server stop > /dev/null 2>&1 )
-  rm -rf "$iso"
-  if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fails+=(install); fi
+  # --no-model: without it the installer starts a server itself, on port 8000. --no-host-setup: the box's
+  # groups, services and packages stay as they are; the quick checks below read them.
+  if ! ( mkdir "$iso" && export HOME="$iso" \
+      && bash "$install_from/install.sh" --role node --from "$install_from" --no-app --no-advertise --no-host-setup --no-model \
+      && { [ -x "$admin" ] || { echo "the RC install left no $admin"; exit 1; }; } ) < /dev/null > "$log/install" 2>&1; then
+    res_install="FAIL(the RC did not install)"
+  elif busy="$(box_holds_line)"; [ -n "$busy" ]; then
+    # Minutes have passed since the first look; `server start` would replace what came up since.
+    res_install="FAIL(refused: $busy)"
+  else
+    started=1
+    ( trap '' INT TERM HUP; export HOME="$iso"
+      "$admin" server start --port "$port" < /dev/null >> "$log/install" 2>&1 \
+        && curl -fsS --noproxy '*' --max-time 10 "http://127.0.0.1:$port/v1/models" > "$log/models" 2>> "$log/install" \
+        && python3 -c 'import json,sys; sys.exit(0 if sys.argv[1] in [m.get("id") for m in json.load(open(sys.argv[2])).get("data", [])] else 1)' "$expect_model" "$log/models" )
+    inst_rc=$?
+    if [ $inst_rc -eq 0 ]; then res_install="ok($expect_model)"; else res_install="FAIL(rc $inst_rc)"; fi
+  fi
+  clean_up
+  [ -z "$left" ] || res_install="FAIL(not cleaned up: $left)"
+  [[ "$res_install" == ok* ]] || fails+=(install)
 fi
 
 # Quick node checks: no model, no container.

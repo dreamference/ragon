@@ -325,9 +325,29 @@ fn the_air_gap_refusal_comes_before_any_socket_is_opened() {
 #[test]
 fn the_name_binary_has_no_default_service_address() {
     let state = tmp("nosvc");
-    let (code, err) = run_name(&["--airgapped", "off", "--state", state.to_str().unwrap(), "claim", "alice", "--address", "198.51.100.7"]);
+    let s = state.to_str().unwrap();
+    let (code, err) = run_name(&["--airgapped", "off", "--state", s, "claim", "alice", "--address", "198.51.100.7"]);
     assert_eq!(code, 1);
     assert!(err.contains("no name service address"), "{err}");
+    assert!(err.contains("--service https://<host>") && err.contains("RAGON_NAME_SERVICE"), "{err}");
+
+    // Whitespace-only RAGON_NAME_SERVICE or an empty/whitespace --service (even with RAGON_NAME_SERVICE set)
+    // is treated as unset and explains how to set the service before opening any socket.
+    for (env_val, extra) in [("   ", &[][..]), ("https://names.example", &["--service", ""]), ("https://names.example", &["--service", "  "])] {
+        let mut a = vec!["--airgapped", "off", "--state", s];
+        a.extend_from_slice(extra);
+        a.extend(["claim", "alice", "--address", "198.51.100.7"]);
+        let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
+            .args(&a)
+            .env("RAGON_NAME_SERVICE", env_val)
+            .output()
+            .unwrap();
+        let got = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{got}");
+        assert!(got.contains("no name service address"), "env={env_val:?} extra={extra:?}: {got}");
+        assert!(got.contains("--service https://<host>") && got.contains("RAGON_NAME_SERVICE"), "{got}");
+    }
+    assert!(!state.join("name-key").exists(), "no key is made without a service address");
 }
 
 #[test]

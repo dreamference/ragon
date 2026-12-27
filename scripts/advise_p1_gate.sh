@@ -49,7 +49,7 @@ fi
 # in): a one-member workspace around a copy of it builds the same code without that tree. safegit, the
 # hardened git it runs, is its path dependency and a workspace of its own
 mkdir -p "$WORK/ws" && cp -R "$SRC/ragon-rs/advise" "$SRC/ragon-rs/safegit" "$WORK/ws/" && rm -rf "$WORK/ws/advise/target" "$WORK/ws/safegit/target"
-printf '[workspace]\nmembers = ["advise"]\nexclude = ["safegit"]\nresolver = "2"\n[workspace.dependencies]\nserde_json = "1"\ntoml = "0.9"\nreqwest = { version = "0.12", default-features = false }\nsha2 = "0.10"\n' >"$WORK/ws/Cargo.toml"
+printf '[workspace]\nmembers = ["advise"]\nexclude = ["safegit"]\nresolver = "2"\n[workspace.dependencies]\nserde_json = "1"\ntoml = "0.9"\nreqwest = { version = "0.12", default-features = false }\nsha2 = "0.10"\ntokio = "1"\nlibc = "0.2"\ntempfile = "3"\n' >"$WORK/ws/Cargo.toml"
 if (cd "$WORK/ws" && CARGO_TARGET_DIR="$WORK/target" cargo build --release -p ragon-advise --bins >"$WORK/build.log" 2>&1); then
   step build ok "ragon-advise-stub and ragon-advise-probe"
 else step build fail "$(tail -n 3 "$WORK/build.log" | cut -c1-200)"; exit 1; fi

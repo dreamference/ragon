@@ -76,6 +76,15 @@ def post_json(url: str, path: str, token: str, body: dict[str, Any]) -> Any:
         return json.load(response) if response.length != 0 else {}
 
 
+def failed_address(error: Exception) -> str:
+    """Where a refused read went; no query, fragment or user part, which may carry a secret."""
+    if not isinstance(error, urllib.error.HTTPError):
+        return ""
+    url = urllib.parse.urlsplit(error.url)
+    host = url.netloc.rpartition("@")[2]
+    return f" ({urllib.parse.urlunsplit((url.scheme, host, url.path, '', ''))})"
+
+
 def forge_budget(text: str | None) -> float:
     """The forge job budget in seconds: finite and positive, or the default."""
     if text is None:
@@ -729,7 +738,8 @@ class Run:
             # Evidence that could not be read proves nothing, and the node may have changed.
             self.stale = f"{case['id']} {variant}"
             self.close()
-            return {"driver_error": f"{type(error).__name__}: {error}", "rig_fault": preparing}
+            why = f"{type(error).__name__}: {error}{failed_address(error)}"
+            return {"driver_error": why, "rig_fault": preparing}
 
     def rows(self) -> Iterator[dict[str, Any]]:
         """One observation per case and variant, in order."""

@@ -57,6 +57,19 @@ pub const OFF_TEXT: &str = "The user has lifted this session's air-gap restricti
 /// claiming a change it cannot make.
 const LEVEL_FIXED_AT_LAUNCH: bool = cfg!(target_os = "macos");
 
+/// The configured level this process was launched at.
+static LAUNCH_LEVEL: std::sync::OnceLock<Level> = std::sync::OnceLock::new();
+
+pub(crate) fn note_launch_level(level: Level) {
+    let _ = LAUNCH_LEVEL.set(level);
+}
+
+/// Whether the level is not one that was fixed at `on`, or at one nobody noted, when the process was
+/// launched: what the files say later does not reach its sessions then.
+pub(crate) fn open_at_launch() -> bool {
+    !LEVEL_FIXED_AT_LAUNCH || LAUNCH_LEVEL.get() == Some(&Level::Off)
+}
+
 /// The `-c` setting that takes the network away from the workspace-write sandbox.
 const NO_NETWORK_SETTING: &str = "sandbox_workspace_write.network_access=false";
 const NETWORK_KEY: &str = "sandbox_workspace_write.network_access";
@@ -363,7 +376,39 @@ fn test_write_refused() -> bool {
 /// the thread id so the TUI's hook can pass its `Option<ThreadId>` as it is.
 pub fn command<T: std::fmt::Display>(thread_id: Option<T>, args: &str) -> Vec<String> {
     let thread_id = thread_id.map(|id| id.to_string());
-    let thread_id = thread_id.as_deref();
+    answer(thread_id.as_deref(), args).unwrap_or_else(NotDone::lines)
+}
+
+/// Why `/airgapped` did not do what it was asked; the lines say so to the user. `ragon airgapped`
+/// ends with the exit code from it, never from the text (tracker #4629).
+enum NotDone {
+    /// Not a form the command knows: exit 2.
+    Usage(Vec<String>),
+    /// Refused, or not saved: exit 1.
+    Refused(Vec<String>),
+}
+
+impl NotDone {
+    fn lines(self) -> Vec<String> {
+        match self {
+            NotDone::Usage(lines) | NotDone::Refused(lines) => lines,
+        }
+    }
+
+    fn exit_code(&self) -> i32 {
+        match self {
+            NotDone::Usage(_) => 2,
+            NotDone::Refused(_) => 1,
+        }
+    }
+}
+
+fn refused(line: String) -> NotDone {
+    NotDone::Refused(vec![line])
+}
+
+/// [`command`]: the lines when it did what was asked, else why not.
+fn answer(thread_id: Option<&str>, args: &str) -> Result<Vec<String>, NotDone> {
     let words: Vec<&str> = args.split_whitespace().collect();
     // On Windows only the elevated sandbox, set up, takes a command's network away (§7.4).
     let wanted = match words.as_slice() {
@@ -372,36 +417,30 @@ pub fn command<T: std::fmt::Display>(thread_id: Option<T>, args: &str) -> Vec<St
         _ => None,
     };
     if wanted.is_some() && test_write_refused() {
-        return vec!["Airgapped not changed: test requires explicit temporary config and state paths.".into()];
+        return Err(refused("Airgapped not changed: test requires explicit temporary config and state paths.".into()));
     }
     if cfg!(windows)
         && wanted == Some(Level::On)
         && let Some(lines) = windows_on_refusal(windows_sandbox_of(&[], &config_layers()), windows_sandbox_set_up_now())
     {
-        return lines;
+        return Err(NotDone::Refused(lines));
     }
     // On Linux the sandbox's empty network namespace is what enforces `on`: with bubblewrap refused
     // its namespaces there is nothing to enforce it (userns.rs).
     if wanted == Some(Level::On)
         && let Some(lines) = crate::userns::on_refusal_now()
     {
-        return lines;
+        return Err(NotDone::Refused(lines));
     }
-    match words.as_slice() {
-        [] => {
+    match (words.as_slice(), wanted) {
+        ([], _) => {
             let resolved = resolve(thread_id);
             let guard = guard_lines_now(resolved.level, thread_id);
-            status_lines(&resolved, thread_id.is_some(), &guard)
+            Ok(status_lines(&resolved, thread_id.is_some(), &guard))
         }
-        [name] => match Level::parse(name) {
-            Some(level) => set_session(thread_id, level),
-            None => vec![USAGE.to_string()],
-        },
-        [default, name] if default.eq_ignore_ascii_case("default") => match Level::parse(name) {
-            Some(level) => set_default(thread_id, level),
-            None => vec![USAGE.to_string()],
-        },
-        _ => vec![USAGE.to_string()],
+        ([_], Some(level)) => set_session(thread_id, level),
+        ([_, _], Some(level)) => set_default(thread_id, level),
+        _ => Err(NotDone::Usage(vec![USAGE.to_string()])),
     }
 }
 
@@ -420,23 +459,23 @@ pub fn run_cli(args: &[String]) -> i32 {
             }
         };
     }
-    let lines = match args.first().map(String::as_str) {
-        None => command(None::<String>, ""),
-        Some("default") => command(None::<String>, &args.join(" ")),
+    let answered = match args.first().map(String::as_str) {
+        None => answer(None, ""),
+        Some("default") => answer(None, &args.join(" ")),
         // The level a thread is at, for a client that is not inside the session: the desktop
         // app's Work window shows it in its title bar (desktop/electron/src/airgapped.ts).
-        Some("--thread") if args.len() == 2 => command(args.get(1), ""),
-        Some(_) => vec![
+        Some("--thread") if args.len() == 2 => answer(args.get(1).map(String::as_str), ""),
+        Some(_) => Err(NotDone::Usage(vec![
             "Usage: ragon airgapped [default <off|on>] [--thread <id>]".to_string(),
             JSON_USAGE.to_string(),
             format!("For one run: {ENV_VAR}=on ragon exec …; inside a session: /airgapped <level>."),
-        ],
+        ])),
     };
-    let failed = lines.first().is_some_and(|line| line.starts_with("Usage:"));
-    for line in lines {
+    let code = answered.as_ref().err().map_or(0, NotDone::exit_code);
+    for line in answered.unwrap_or_else(NotDone::lines) {
         println!("{line}");
     }
-    i32::from(failed) * 2
+    code
 }
 
 const JSON_USAGE: &str = "       ragon airgapped --json [--thread <id>] [--cwd <dir>] [--sealed-by <pid>]";
@@ -526,12 +565,12 @@ fn status_lines(resolved: &Resolved, in_session: bool, guard: &[String]) -> Vec<
     lines
 }
 
-fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
+fn set_session(thread_id: Option<&str>, level: Level) -> Result<Vec<String>, NotDone> {
     if LEVEL_FIXED_AT_LAUNCH {
-        return fixed_at_launch_lines(level, resolve(thread_id).level);
+        return Err(NotDone::Refused(fixed_at_launch_lines(level, resolve(thread_id).level)));
     }
     let Some(path) = thread_id.and_then(ragon_airgapped::session_file) else {
-        return vec!["No session yet: send a message first, or use /airgapped default <level>.".to_string()];
+        return Err(refused("No session yet: send a message first, or use /airgapped default <level>.".to_string()));
     };
     // The user typed this, in a process no command controls: the one place a hold may be lifted.
     // Sealed before the file is written, lifted before it is, so no command starts in between
@@ -547,7 +586,7 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&path, format!("{}\n", level.name())));
     if let Err(err) = written {
-        return vec![format!("Could not save the level to {}: {err}", path.display())];
+        return Err(refused(format!("Could not save the level to {}: {err}", path.display())));
     }
     // With no place for a seal, an exposed level file may tighten but not loosen (leaf crate).
     let now = resolve(thread_id);
@@ -561,7 +600,7 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
             "To change it: ragon airgapped default {0}, or {ENV_VAR}={0}, then restart ragon.",
             level.name()
         ));
-        return lines;
+        return Err(NotDone::Refused(lines));
     }
     let mut lines = vec![format!(
         "Airgapped: {} for this session, from the next command the agent starts.",
@@ -577,17 +616,32 @@ fn set_session(thread_id: Option<&str>, level: Level) -> Vec<String> {
         }
         Level::Off => {}
     }
-    lines
+    Ok(lines)
 }
 
-fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
+/// Printed after "off" while the telemetry export still holds a refused air gap. Only Admin lifts
+/// that: the refusal is its question's answer.
+const EXPORT_HELD: &str = "The telemetry export of this machine stays held, because an air gap set on in Admin \
+    was not confirmed. To lift that, set the air gap again in Admin: on, then off.";
+
+fn export_held() -> bool {
+    ragon_telemetry_export::settings::default_dir()
+        .is_some_and(|dir| ragon_telemetry_export::settings::not_confirmed(&dir).is_some())
+}
+
+fn set_default(thread_id: Option<&str>, level: Level) -> Result<Vec<String>, NotDone> {
     let Some(path) = ragon_airgapped::user_config_file() else {
-        return vec!["Could not find a configuration file to write: HOME is not set.".to_string()];
+        return Err(refused("Could not find a configuration file to write: HOME is not set.".to_string()));
     };
-    let existing = std::fs::read_to_string(&path).unwrap_or_default();
+    // Only a file that is not there counts as empty: one that cannot be read is not written over.
+    let existing = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(refused(format!("Could not read {}: {err}", path.display()))),
+    };
     let updated = match with_default(&existing, level) {
         Ok(updated) => updated,
-        Err(err) => return vec![format!("Could not update {}: {err}", path.display())],
+        Err(err) => return Err(refused(format!("Could not update {}: {err}", path.display()))),
     };
     let written = path
         .parent()
@@ -595,7 +649,7 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
         .map_err(anyhow::Error::from)
         .and_then(|()| crate::write_through(&path, updated.as_bytes()));
     if let Err(err) = written {
-        return vec![format!("Could not write {}: {err}", path.display())];
+        return Err(refused(format!("Could not write {}: {err}", path.display())));
     }
     let mut lines = vec![format!(
         "Airgapped: {} for new sessions ({TOML_KEY} in {}).",
@@ -608,7 +662,8 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
             resolve(thread_id).level.name()
         ));
     } else if thread_id.is_some() {
-        lines.extend(set_session(thread_id, level));
+        // The default is saved either way; the session's own answer follows it.
+        lines.extend(set_session(thread_id, level).unwrap_or_else(NotDone::lines));
     }
     // Say so when another tier still decides differently for a new session.
     let configured = resolve(None);
@@ -619,7 +674,10 @@ fn set_default(thread_id: Option<&str>, level: Level) -> Vec<String> {
             configured.source.label()
         ));
     }
-    lines
+    if level == Level::Off && export_held() {
+        lines.push(EXPORT_HELD.to_string());
+    }
+    Ok(lines)
 }
 
 /// The TOML text with `ragon_airgapped` set to `level`, everything else kept as written. The key
@@ -795,7 +853,7 @@ pub fn export_read_only_network_choice() {
         return;
     }
     let user_args: Vec<String> = std::env::args().skip(1).collect();
-    if network_refused(&user_args, &config_layers()) {
+    if network_refused(&user_args, &config_layers(), crate::home::old_home_refuses_network()) {
         // SAFETY: see above; no other thread can be reading the environment yet.
         unsafe { std::env::set_var(ragon_airgapped::READ_ONLY_NETWORK_ENV_VAR, "off") };
     }
@@ -810,10 +868,11 @@ pub fn read_only_network_now() -> bool {
 
 /// Whether the user set `sandbox_workspace_write.network_access = false`: the last `-c` of the key
 /// decides, then the configuration files (a later layer before an earlier one). `layers` are as
-/// [`config_layers`] returns them.
-fn network_refused(user_args: &[String], layers: &[(String, toml::Table)]) -> bool {
+/// [`config_layers`] returns them. `old_home` is [`crate::home::old_home_refuses_network`]: it holds
+/// whatever the files say, and only a `-c` goes before it.
+fn network_refused(user_args: &[String], layers: &[(String, toml::Table)], old_home: bool) -> bool {
     let cli = network_after(config_settings(user_args)).and_then(|value| value.as_bool());
-    let access = cli.or_else(|| {
+    let access = cli.or(old_home.then_some(false)).or_else(|| {
         layers.iter().rev().find_map(|(_, table)| table.get("sandbox_workspace_write")?.get("network_access")?.as_bool())
     });
     access == Some(false)
@@ -933,6 +992,18 @@ pub fn windows_sandbox_set_up(codex_home: &Path) -> bool {
 #[cfg(not(windows))]
 pub fn windows_sandbox_set_up(_codex_home: &Path) -> bool {
     false
+}
+
+/// Whether a scheduled run may start with this home's settings: on Windows only where its commands run
+/// in the elevated sandbox, since nobody is there to approve one; on every other system always.
+pub fn windows_commands_are_held(codex_home: &Path) -> bool {
+    !cfg!(windows) || elevated_sandbox_is_used(windows_sandbox_of(&[], &config_layers()), windows_sandbox_set_up(codex_home))
+}
+
+/// A home that chose no sandbox gets the elevated one at the app-server's start, once it is set up
+/// ([`select_elevated_sandbox`]).
+fn elevated_sandbox_is_used(sandbox: WindowsSandbox, set_up: bool) -> bool {
+    set_up && matches!(sandbox, WindowsSandbox::Elevated | WindowsSandbox::None)
 }
 
 fn windows_sandbox_set_up_now() -> bool {
@@ -1164,6 +1235,19 @@ mod tests {
             assert_eq!(std::fs::read_dir(dir).unwrap().count(), 1);
             assert_eq!(std::fs::read_to_string(dir.join("config.toml")).unwrap(), "# caller settings\n");
         }
+    }
+
+    /// #1701: after a refused air gap the export stays held, and the terminal says who lifts that. The
+    /// harness gives each test a home of its own.
+    #[test]
+    fn a_default_set_off_says_that_the_export_stays_held() {
+        let quiet = command(None::<String>, "default off");
+        assert!(quiet.iter().all(|line| line != EXPORT_HELD), "{quiet:?}");
+        let dir = ragon_telemetry_export::settings::default_dir().unwrap();
+        ragon_telemetry_export::settings::replace(&dir, ragon_telemetry_export::settings::NOT_CONFIRMED_FILE, "why")
+            .unwrap();
+        let held = command(None::<String>, "default off");
+        assert_eq!(held.last().map(String::as_str), Some(EXPORT_HELD), "{held:?}");
     }
 
     #[test]
@@ -1410,25 +1494,28 @@ mod tests {
         let refused = layers(&[("user.toml", "[sandbox_workspace_write]\nnetwork_access = false\n")]);
         let allowed = layers(&[("user.toml", "[sandbox_workspace_write]\nnetwork_access = true\n")]);
         // Nothing said, or the launcher's own `true`: the read-only sandbox gets the network.
-        assert!(!network_refused(&[], &layers(&[])));
-        assert!(!network_refused(&[], &allowed));
-        assert!(network_refused(&[], &refused));
+        assert!(!network_refused(&[], &layers(&[]), false));
+        assert!(!network_refused(&[], &allowed, false));
+        assert!(network_refused(&[], &refused, false));
+        assert!(network_refused(&[], &allowed, true), "the old home folder's refusal holds");
+        assert!(!network_refused(&args(&["-c", "sandbox_workspace_write.network_access=true"]), &allowed, true));
         // A project's file is a later layer than the user's.
         let project = layers(&[("user.toml", "[sandbox_workspace_write]\nnetwork_access = true\n"), ("project.toml", "sandbox_workspace_write.network_access = false\n")]);
-        assert!(network_refused(&[], &project));
+        assert!(network_refused(&[], &project, false));
         // The command line beats the files, and its last word counts.
-        assert!(network_refused(&args(&["-c", "sandbox_workspace_write.network_access=false"]), &allowed));
-        assert!(network_refused(&args(&["--config=sandbox_workspace_write.network_access = false"]), &layers(&[])));
-        assert!(network_refused(&args(&["-csandbox_workspace_write.network_access=false"]), &layers(&[])));
-        assert!(network_refused(&args(&["-c", "sandbox_workspace_write={network_access=false}"]), &allowed));
-        assert!(network_refused(&args(&["exec", "--", "-csandbox_workspace_write.network_access=true"]), &refused));
-        assert!(!network_refused(&args(&["-c", "sandbox_workspace_write.network_access=true"]), &refused));
+        assert!(network_refused(&args(&["-c", "sandbox_workspace_write.network_access=false"]), &allowed, false));
+        assert!(network_refused(&args(&["--config=sandbox_workspace_write.network_access = false"]), &layers(&[]), false));
+        assert!(network_refused(&args(&["-csandbox_workspace_write.network_access=false"]), &layers(&[]), false));
+        assert!(network_refused(&args(&["-c", "sandbox_workspace_write={network_access=false}"]), &allowed, false));
+        assert!(network_refused(&args(&["exec", "--", "-csandbox_workspace_write.network_access=true"]), &refused, false));
+        assert!(!network_refused(&args(&["-c", "sandbox_workspace_write.network_access=true"]), &refused, false));
         assert!(!network_refused(
             &args(&["-c", "sandbox_workspace_write.network_access=false", "-c", "sandbox_workspace_write.network_access=true"]),
-            &layers(&[])
+            &layers(&[]),
+            false
         ));
         // Another key, or a value that is not a boolean, says nothing.
-        assert!(!network_refused(&args(&["-c", "sandbox_mode=read-only", "-c", "sandbox_workspace_write.network_access=nope"]), &layers(&[])));
+        assert!(!network_refused(&args(&["-c", "sandbox_mode=read-only", "-c", "sandbox_workspace_write.network_access=nope"]), &layers(&[]), false));
     }
 
     #[test]
@@ -1475,6 +1562,23 @@ mod tests {
             assert!(lines[0].starts_with("Airgapped not changed: ") && lines[1].starts_with(remedy));
         }
         assert_eq!(windows_on_refusal(WindowsSandbox::Elevated, true), None);
+    }
+
+    #[test]
+    fn a_scheduled_run_needs_the_elevated_sandbox_set_up() {
+        // Nothing chosen counts: the app-server's start selects the elevated one.
+        assert!(elevated_sandbox_is_used(WindowsSandbox::Elevated, true));
+        assert!(elevated_sandbox_is_used(WindowsSandbox::None, true));
+        for (sandbox, set_up) in [
+            (WindowsSandbox::Elevated, false),
+            (WindowsSandbox::None, false),
+            (WindowsSandbox::Unelevated, true),
+        ] {
+            assert!(!elevated_sandbox_is_used(sandbox, set_up), "{sandbox:?} {set_up}");
+        }
+        if !cfg!(windows) {
+            assert!(windows_commands_are_held(Path::new("/nonexistent")));
+        }
     }
 
     #[test]

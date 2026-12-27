@@ -126,18 +126,8 @@ class MonitorCommand:
         """
         from dreamference.node.node_pairing import NodePairing
 
-        folder = NodePairing.nodes_dir()
-        names: set[str] = set()
-        for record in sorted(folder.glob("*.json")) if folder.is_dir() else []:
-            names.add(record.stem)
-            try:
-                body = json.loads(record.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            names.update(
-                str(body[key]) for key in ("name", "node") if isinstance(body, dict) and key in body
-            )
-        return sorted(names)
+        records = NodePairing.paired()
+        return sorted({str(record[key]) for record in records for key in ("name", "node")})
 
     @classmethod
     def keep_last_good(cls, path: pathlib.Path, text: str) -> None:

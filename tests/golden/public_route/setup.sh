@@ -97,6 +97,14 @@ else
     rm -rf "$logfolder" "$logfile" "$logfile".*
 fi
 publish "$stage"/haproxy.cfg "$cfg" 0600
+install -d -m 0755 /etc/systemd/system/haproxy.service.d
+cat > /etc/systemd/system/haproxy.service.d/ragon-ipv6.conf <<'DROPIN'
+# Written by the remote-access or public-page setup on the Ragon node (REMOTE_ACCESS §3).
+[Service]
+ExecStartPre=-+/bin/sh -c 'if [ -e /proc/net/if_inet6 ]; then sed -i "s/^    # no IPv6: bind :::/    bind :::/" /etc/haproxy/haproxy.cfg; else sed -i "s/^    bind :::/    # no IPv6: bind :::/" /etc/haproxy/haproxy.cfg; fi'
+DROPIN
+chmod 0644 /etc/systemd/system/haproxy.service.d/ragon-ipv6.conf
+systemctl daemon-reload
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
     restore cfg "$cfg"

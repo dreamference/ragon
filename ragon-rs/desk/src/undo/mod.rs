@@ -289,7 +289,7 @@ impl SnapshotStore {
         folder: &Path,
         limits: Limits,
     ) -> Result<Self, UndoError> {
-        Self::open_with_home_check(ragon_home, folder, limits, user_home_dir().as_deref())
+        Self::open_with_home_check(ragon_home, folder, limits, crate::home_dir().as_deref())
     }
 
     #[cfg(unix)]
@@ -1024,17 +1024,6 @@ fn current_epoch_secs() -> u64 {
         .unwrap_or(0)
 }
 
-fn user_home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("USERPROFILE")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
-}
-
 /// Strips ASCII/Unicode control characters (except space) before printing untrusted file names.
 pub fn printable(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).collect()
@@ -1160,7 +1149,7 @@ fn parse_change_id(raw: &str) -> Result<u64, String> {
 pub fn run_cli(args: &[String]) -> i32 {
     let cwd = std::env::current_dir().ok();
     let codex_home = std::env::var_os("CODEX_HOME");
-    let user_home = user_home_dir();
+    let user_home = crate::home_dir();
     let desk_folder = std::env::var_os(DESK_FOLDER_ENV);
     let desk_task = std::env::var(DESK_TASK_ENV).ok();
     let mut stdout = io::stdout();

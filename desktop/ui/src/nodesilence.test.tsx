@@ -57,3 +57,48 @@ describe("a turn stopped because the model node fell silent", () => {
     expect(run([warning("Skill descriptions were shortened")], running)).toBe(running);
   });
 });
+
+// Before it stops the turn, Ragon says once that the node is silent (tracker #1787).
+describe("a turn whose model node has sent nothing for a while", () => {
+  const QUIET = "Waiting for box: nothing received for 30 seconds. It may be busy with a long prompt or be gone.";
+  const retry = (message: string, codexErrorInfo: unknown) =>
+    note("error", { turnId: "u1", willRetry: true, error: { message, codexErrorInfo, additionalDetails: null } });
+  const quiet = run([warning(QUIET)], running);
+
+  it("says who is waited for, in place of Working, until the node answers", () => {
+    expect(drawn(running)[0]).toContain("Working");
+    expect(drawn(quiet)[0]).toContain(QUIET);
+    expect(drawn(quiet)[0]).not.toContain("Working");
+    const answer = note("item/started", { turnId: "u1", item: { type: "agentMessage", id: "a1", text: "" } });
+    expect(drawn(run([answer], quiet))[0]).not.toContain(QUIET);
+    expect(drawn(run([answer], quiet))[0]).toContain("Working");
+  });
+
+  it("leaves the place in the queue in front, and stands again once the turn has its seat", () => {
+    const place = retry("You are number 2 in the queue", "serverOverloaded");
+    for (const order of [[place, warning(QUIET)], [warning(QUIET), place]]) {
+      const queued = run(order, running);
+      expect(drawn(queued)[0]).toContain("You are number 2 in the queue");
+      expect(drawn(queued)[0]).not.toContain(QUIET);
+      expect(drawn(run([retry("Working", null)], queued))[0]).toContain(QUIET);
+    }
+  });
+
+  it("stays through Codex's retries and when the running chat is read again", () => {
+    const read = { ...thread, turns: [turn("u1", "inProgress")] } as unknown as Thread;
+    const state = run([retry("Reconnecting... 2/5", { responseStreamDisconnected: { httpStatusCode: null } }), { type: "opened", thread: read }], quiet);
+    expect(drawn(state)[0]).toContain(QUIET);
+  });
+
+  it("goes when the turn ends, and names no turn of a chat that runs none", () => {
+    expect(drawn(run([warning(STOPPED), ended], quiet))[0]).not.toContain(QUIET);
+    const over = run([ended], running);
+    expect(drawn(run([warning(QUIET)], over))).toEqual(drawn(over));
+  });
+
+  it("knows the line by the words the launcher writes", () => {
+    const launcher = readFileSync("../../ragon-rs/src/node_silence.rs", "utf8");
+    expect(launcher).toContain('const WAITING: &str = "Waiting for ";');
+    expect(launcher).toContain('"{WAITING}{node}: nothing received for {}.');
+  });
+});

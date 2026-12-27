@@ -14,6 +14,8 @@ ENGINE_PORT_OFFSET: Final[int] = 10000
 ENGINE_PORT: Final[int] = DEFAULT_MODEL_PORT + ENGINE_PORT_OFFSET
 # A paired node's port for its primary, mutual TLS only, is the public one plus this (8000 -> 18200).
 NODE_LINK_PORT_OFFSET: Final[int] = 10200
+# A primary's door, the one address of its cluster (specs/DREAMFERENCE_FRONTDOOR.md R9).
+DOOR_PORT: Final[int] = 443
 WEB_PORT: Final[int] = 3100
 SEARXNG_PORT: Final[int] = 8888
 # The accounts service, on loopback only: the gate forwards the authentication routes to it

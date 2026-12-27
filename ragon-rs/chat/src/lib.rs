@@ -25,6 +25,8 @@ pub mod lines;
 pub mod matrix;
 mod matrix_node;
 mod matrix_sidecar;
+pub mod msglog;
+mod offer;
 pub mod relay;
 pub mod relay_client;
 pub mod render;

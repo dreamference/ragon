@@ -67,12 +67,15 @@ pub enum Line<'a> {
     Paired,
     /// The pairing code was wrong or already used.
     WrongCode,
+    /// The accounts server did not judge the code (it did not answer, or it refused this node).
+    CodeNotChecked,
     /// A quick-reply label: show the next page.
     LabelMore,
     /// A quick-reply label: fetch the stored answer.
     LabelAnswer,
     /// A quick-reply label: approve the request.
     LabelApprove,
+    LabelApproveOnce,
     /// A quick-reply label: decline the request.
     LabelDecline,
     /// KakaoTalk takes and sends images only (KW8).
@@ -87,6 +90,12 @@ pub enum Line<'a> {
     GroupUnknown,
     /// A group member the owner has not named tagged the bot: only named members start tasks and approve.
     NotNamed,
+    /// The standing warning on a bridge's status page (KW-8): the vendor reads every message.
+    VendorReadsKakao,
+    /// As above, for WeChat.
+    VendorReadsWeChat,
+    /// This messenger does not deliver group chats to the bot: one-to-one chats only (KW-5).
+    GroupsUnsupported,
 }
 
 /// The language of a message by its script: Hangul wins over Han, so a Korean sentence with a
@@ -192,6 +201,9 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::Paired, En) => "Paired. Send a message to start.".into(),
         (Line::Paired, Ko) => "연결되었습니다. 메시지를 보내 시작하세요.".into(),
         (Line::Paired, Zh) => "已配对。发送消息即可开始。".into(),
+        (Line::CodeNotChecked, En) => crate::bindings::CODE_NOT_CHECKED.into(),
+        (Line::CodeNotChecked, Ko) => "코드를 확인하지 못했습니다. 계정 서버가 응답하지 않았거나 이 노드를 거부했습니다. 틀린 코드로 세지 않았습니다. 잠시 후 다시 시도하거나 노드 관리자에게 문의하세요.".into(),
+        (Line::CodeNotChecked, Zh) => "无法检查该配对码:账户服务器没有响应,或拒绝了本节点。这次不计为错误的配对码。请稍后重试,或联系节点管理员。".into(),
         (Line::WrongCode, En) => "That pairing code is not valid.".into(),
         (Line::WrongCode, Ko) => "이 연결 코드는 유효하지 않습니다.".into(),
         (Line::WrongCode, Zh) => "此配对码无效。".into(),
@@ -204,6 +216,9 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::LabelApprove, En) => "Approve".into(),
         (Line::LabelApprove, Ko) => "승인".into(),
         (Line::LabelApprove, Zh) => "批准".into(),
+        (Line::LabelApproveOnce, En) => "Approve once".into(),
+        (Line::LabelApproveOnce, Ko) => "한 번만 승인".into(),
+        (Line::LabelApproveOnce, Zh) => "仅批准一次".into(),
         (Line::LabelDecline, En) => "Decline".into(),
         (Line::LabelDecline, Ko) => "거절".into(),
         (Line::LabelDecline, Zh) => "拒绝".into(),
@@ -219,6 +234,15 @@ pub fn render(line: &Line<'_>, lang: Lang) -> String {
         (Line::ImageNotSent, En) => "I couldn't send that image.".into(),
         (Line::ImageNotSent, Ko) => "이미지를 보내지 못했습니다.".into(),
         (Line::ImageNotSent, Zh) => "无法发送图片。".into(),
+        (Line::VendorReadsKakao, En) => "Warning: KakaoTalk reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsKakao, Ko) => "경고: 카카오톡은 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsKakao, Zh) => "警告:KakaoTalk 会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::VendorReadsWeChat, En) => "Warning: Tencent reads every message you and Ragon exchange.".into(),
+        (Line::VendorReadsWeChat, Ko) => "경고: 텐센트는 당신과 Ragon이 주고받는 모든 메시지를 읽을 수 있습니다.".into(),
+        (Line::VendorReadsWeChat, Zh) => "警告:腾讯会读取您与 Ragon 往来的所有消息。".into(),
+        (Line::GroupsUnsupported, En) => "Group chats do not work with this messenger: Ragon answers in one-to-one chats only.".into(),
+        (Line::GroupsUnsupported, Ko) => "이 메신저에서는 단체 채팅을 사용할 수 없습니다. Ragon은 1:1 대화에서만 답합니다.".into(),
+        (Line::GroupsUnsupported, Zh) => "此通讯服务不支持群聊:Ragon 只在一对一对话中回答。".into(),
     }
 }
 
@@ -253,10 +277,15 @@ mod tests {
             Line::More,
             Line::Paired,
             Line::WrongCode,
+            Line::CodeNotChecked,
             Line::LabelMore,
             Line::LabelAnswer,
             Line::LabelApprove,
+            Line::LabelApproveOnce,
             Line::LabelDecline,
+            Line::VendorReadsKakao,
+            Line::VendorReadsWeChat,
+            Line::GroupsUnsupported,
         ]
     }
 

@@ -1,0 +1,8 @@
+diff --git a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+--- a/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
++++ b/codex-rs/core/src/tools/handlers/unified_exec/exec_command.rs
+@@ -402,3 +402,3 @@ impl ExecCommandHandler {
+                 output_omitted_bytes: None,
+-                hook_command: None,
++                hook_command: Some(hook_command),
+             }));

@@ -123,7 +123,7 @@ The prompt is unused.
 ### 5.1. Overview
 
 - **Package:** `dreamference/runner/openhands_runner.py`, `openhands_installer.py`
-- **Runtime:** Docker image `ghcr.io/all-hands-ai/openhands:main`, web UI at `http://localhost:3001` (`OPENHANDS_HOST_PORT`)
+- **Runtime:** Docker image `ghcr.io/all-hands-ai/openhands`, pinned by digest (`OPENHANDS_IMAGE`), web UI at `http://localhost:3001` (`OPENHANDS_HOST_PORT`)
 
 Port 3001, not 3000, because 3000 is a common development port (`ragon web` is on 3100); published on `127.0.0.1` only, because the container mounts the Docker socket and a UI on the network would hand root on the host to anyone who can reach it.
 
@@ -139,7 +139,7 @@ docker run --rm -it --name dreamference-openhands \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v {cwd}:/opt/workspace_base \
   -p 127.0.0.1:3001:3000 \
-  ghcr.io/all-hands-ai/openhands:main
+  ghcr.io/all-hands-ai/openhands@sha256:0dcd216f296c…
 ```
 
 `LLM_BASE_URL` goes through the rewrite `DockerBridge` (`chat/docker_bridge.py`) does: a loopback vLLM host becomes the Docker bridge gateway, because inside the container `localhost` is the container itself.

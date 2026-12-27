@@ -5,13 +5,14 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, browserSwitchableIn, markIncognito, newFolder, sweepIncognito, writeUpload } from "./ask";
+import { FILE_CAP, IMAGE_CAP, INCOGNITO_MARK, cleanFileName, composePrompt, folderOf, forgetIncognito, isFolder, isWorkFolder, linkThread, MessagePrompts, browserStatusIn, browserSwitchableIn, markIncognito, newFolder, serverRecordName, sweepIncognito, writeUpload } from "./ask";
 import type { ForView } from "./api";
 import { samePath } from "./platform";
 import { AppServer } from "./server";
 import { nodeScript } from "./test-ragon";
+import { skipWithoutLinks } from "./symlink-support";
 
 const scratches: string[] = [];
 const scratch = (tag: string) => {
@@ -66,7 +67,9 @@ process.stdin.on("data", (chunk) => {
 `);
 }
 
-const until = async (check: () => boolean, ms = 5000) => {
+// 30 s, not vitest's 5 s on Linux: the cases that wait here wait for a real stand-in process to answer, and each
+// has a 45 s limit of its own that this stays under.
+const until = async (check: () => boolean, ms = 30_000) => {
   const deadline = Date.now() + ms;
   while (!check()) {
     if (Date.now() > deadline) throw new Error("timed out");
@@ -134,25 +137,131 @@ describe("Ask folders", () => {
     expect(new MessagePrompts(root, null).deskShellPath("/desk/budget", "files")).toBeNull();
   });
 
-  it("let @Browser switch browser use on only where the launcher's note says the user's settings have it off", () => {
+  const NONE = { switchable: null, firstRun: null };
+  /** Two names the app gave to servers it started. */
+  const [ONE, OTHER] = ["1".repeat(32), "2".repeat(32)];
+  const server = (pid: number, instance = ONE) => ({ pid, instance });
+  const SAID = { pid: 42, instance: ONE, switchable: true, firstRun: { key: "chrome-linux", title: "Browser use is on", lines: ["Ragon found Chrome — it works."] } };
+  /** The record of one server, as the launcher leaves it. */
+  const recordOf = (home: string, pid: number, said: unknown = { ...SAID, pid }, instance = ONE) => {
+    fs.mkdirSync(path.join(home, "browser"), { recursive: true, mode: 0o700 });
+    const file = path.join(home, "browser", serverRecordName(server(pid, instance)));
+    fs.writeFileSync(file, typeof said === "string" ? said : JSON.stringify(said), { mode: 0o600 });
+    return file;
+  };
+
+  it("let @Browser switch browser use on only where the server's record says the user's settings have it off", (context) => {
     const home = scratch("browser");
-    expect(browserSwitchableIn(home, 42)).toBe(false);
-    fs.mkdirSync(path.join(home, "browser"));
-    fs.writeFileSync(path.join(home, "outside"), "{}");
-    fs.symlinkSync(path.join(home, "outside"), path.join(home, "browser", "switchable.json"));
-    expect(browserSwitchableIn(home, 42), "a link is not the launcher's note").toBe(false);
-    fs.rmSync(path.join(home, "browser", "switchable.json"));
-    fs.writeFileSync(path.join(home, "browser", "switchable.json"), "{}");
-    expect(browserSwitchableIn(home, 42)).toBe(false);
-    const marker = path.join(home, "browser", "switchable.json");
-    fs.writeFileSync(marker, JSON.stringify({ switchable: false, pid: 42 }));
-    expect(browserSwitchableIn(home, 42)).toBe(false);
-    fs.writeFileSync(marker, JSON.stringify({ switchable: true, pid: 42 }));
-    expect(browserSwitchableIn(home, 41)).toBe(false);
-    expect(browserSwitchableIn(home, 42)).toBe(true);
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
+    fs.mkdirSync(path.join(home, "browser"), { mode: 0o700 });
+    const outside = path.join(home, "outside");
+    fs.writeFileSync(outside, JSON.stringify(SAID), { mode: 0o600 });
+    skipWithoutLinks(context);
+    const link = path.join(home, "browser", serverRecordName(server(42)));
+    fs.symlinkSync(outside, link);
+    expect(browserSwitchableIn(home, server(42)), "a link is not the launcher's record").toBe(false);
+    fs.rmSync(link);
+    recordOf(home, 42, {});
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
+    recordOf(home, 42, { ...SAID, switchable: false });
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
+    recordOf(home, 42);
+    expect(browserSwitchableIn(home, server(41))).toBe(false);
+    expect(browserSwitchableIn(home, null)).toBe(false);
+    expect(browserSwitchableIn(home, server(42))).toBe(true);
     expect(new MessagePrompts("", null, false, new Map(), true).browserSwitchable()).toBe(true);
     expect(new MessagePrompts("", null, true, new Map(), true).browserSwitchable(), "never at /airgapped on").toBe(false);
     expect(new MessagePrompts("", null).browserSwitchable()).toBe(false);
+  });
+
+  it("reads each server's own record, whatever the others beside it say", () => {
+    const home = scratch("browser-servers");
+    recordOf(home, 42);
+    recordOf(home, 43, { ...SAID, pid: 43, switchable: false, firstRun: null });
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    expect(browserStatusIn(home, server(43))).toEqual({ switchable: false, firstRun: null });
+    expect(browserStatusIn(home, server(44))).toEqual(NONE);
+    fs.renameSync(path.join(home, "browser", serverRecordName(server(43))), path.join(home, "browser", serverRecordName(server(44))));
+    expect(browserStatusIn(home, server(44)), "a record that names another process").toEqual(NONE);
+  });
+
+  it("tells two live servers with the same process id apart", () => {
+    // Two process namespaces, one home (#4384).
+    const home = scratch("browser-namespaces");
+    recordOf(home, 42);
+    recordOf(home, 42, { ...SAID, instance: OTHER, switchable: false, firstRun: null }, OTHER);
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    expect(browserStatusIn(home, server(42, OTHER))).toEqual({ switchable: false, firstRun: null });
+    fs.rmSync(path.join(home, "browser", serverRecordName(server(42, OTHER))));
+    expect(browserSwitchableIn(home, server(42))).toBe(true);
+    expect(browserStatusIn(home, server(42, OTHER))).toEqual(NONE);
+    recordOf(home, 42, SAID, OTHER);
+    expect(browserStatusIn(home, server(42, OTHER)), "a record that names another server").toEqual(NONE);
+  });
+
+  it("offers nothing for a record that is not the launcher's", () => {
+    const home = scratch("browser-damaged");
+    for (const said of ["", "broken", "null", "42", ...[
+      { pid: 42 }, { pid: 42, instance: ONE }, { pid: 42, instance: ONE, switchable: "true" }, { pid: "42", instance: ONE, switchable: true },
+      { instance: ONE, switchable: true }, { switchable: true }, { pid: 42, switchable: true }, { pid: 42, instance: OTHER, switchable: true },
+    ].map((said) => JSON.stringify(said))]) {
+      recordOf(home, 42, said);
+      expect(browserStatusIn(home, server(42)), said).toEqual(NONE);
+    }
+    recordOf(home, 42, { pid: 42, instance: ONE, switchable: false });
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: false, firstRun: null });
+  });
+
+  it("bounds the record and refuses a substituted browser folder", () => {
+    const home = scratch("browser-status");
+    const record = recordOf(home, 42);
+    expect(browserStatusIn(home, server(42))).toEqual({ switchable: true, firstRun: SAID.firstRun });
+    fs.appendFileSync(record, " ".repeat(65536));
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
+    recordOf(home, 42);
+    const dir = path.join(home, "browser");
+    const moved = path.join(home, "moved");
+    fs.renameSync(dir, moved);
+    fs.symlinkSync(moved, dir, "junction");
+    expect(browserSwitchableIn(home, server(42))).toBe(false);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
+  });
+
+  it.skipIf(process.platform === "win32")("refuses a hard-linked or group-writable record", () => {
+    const home = scratch("private-notice");
+    const record = recordOf(home, 42);
+    const alias = path.join(home, "outside");
+    fs.linkSync(record, alias);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
+    fs.unlinkSync(alias);
+    fs.chmodSync(record, 0o660);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
+    fs.chmodSync(record, 0o600);
+    expect(browserSwitchableIn(home, server(42))).toBe(true);
+    fs.chmodSync(path.join(home, "browser"), 0o770);
+    expect(browserStatusIn(home, server(42))).toEqual(NONE);
+  });
+
+  it("discards a record that grows or is replaced during its read", () => {
+    const home = scratch("changing-notice");
+    const record = recordOf(home, 42);
+    const read = fs.readSync;
+    const spy = vi.spyOn(fs, "readSync");
+    try {
+      spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
+        fs.renameSync(record, path.join(home, "browser", "previous-record"));
+        recordOf(home, 42);
+        return Reflect.apply(read, fs, args);
+      });
+      expect(browserStatusIn(home, server(42))).toEqual(NONE);
+      spy.mockImplementationOnce((...args: Parameters<typeof read>) => {
+        fs.appendFileSync(record, " ".repeat(65536));
+        return Reflect.apply(read, fs, args);
+      });
+      expect(browserStatusIn(home, server(42))).toEqual(NONE);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("take attachments within the caps, under safe names, never over a file", () => {
@@ -176,21 +285,24 @@ describe("Ask folders", () => {
     expect(cleanFileName("a\u0000b\nc.txt")).toBe("abc.txt");
   });
 
+  // The stand-in `ragon` is a real process: when the machine is loaded it can outlast the suite's 5 s on Linux.
   it("compose their prompt with ragon itself, in the Ask root", async () => {
     const dir = scratch("compose");
     const ragon = scriptedRagon(dir);
     const root = path.join(dir, "home", "ask");
     expect(await composePrompt(ragon, "ask", root, process.env)).toBe(`COMPOSED ask IN ${root}`);
     await expect(composePrompt(path.join(dir, "missing"), "ask", root, process.env)).rejects.toThrow();
-  });
+  }, 45_000);
 
+  // A real process, paused on purpose between its two writes: when the machine is loaded it can outlast the suite's 5 s
+  // on Linux.
   it("keep a character the composed prompt's output splits between two writes", async () => {
     const dir = scratch("compose-split");
     // "é" is two bytes in UTF-8: the first ends one write, the second starts the next.
     const ragon = nodeScript(dir, "ragon", `process.stdout.write(Buffer.from([0x63, 0x61, 0x66, 0xc3]), () => setTimeout(() => process.stdout.write(Buffer.from([0xa9, 0x0a])), 50));
 `);
     expect(await composePrompt(ragon, "ask", path.join(dir, "ask"), process.env)).toBe("café\n");
-  });
+  }, 45_000);
 });
 
 describe("an Ask thread in the app", () => {
@@ -202,6 +314,8 @@ describe("an Ask thread in the app", () => {
     }
   });
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("sets the desk environment's PATH on a Work thread opened in a desk folder, and only there", async () => {
     const dir = scratch("desk-path");
     process.env.CODEX_HOME = path.join(dir, "home");
@@ -220,8 +334,10 @@ describe("an Ask thread in the app", () => {
     } finally {
       server.stop();
     }
-  });
+  }, 45_000);
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("gets the composed prompt, a fresh folder and the sandbox, and its folder is named after it", async () => {
     const dir = scratch("server");
     const home = path.join(dir, "home");
@@ -261,7 +377,7 @@ describe("an Ask thread in the app", () => {
     } finally {
       server.stop();
     }
-  });
+  }, 45_000);
 });
 
 describe("plugins and the air gap in the app (AIRGAPPED §14.12)", () => {
@@ -273,6 +389,8 @@ describe("plugins and the air gap in the app (AIRGAPPED §14.12)", () => {
     }
   });
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("asks ragon for the level: at on a thread starts without plugins and nothing is installed; at off both pass", async () => {
     const dir = scratch("plugins");
     process.env.CODEX_HOME = path.join(dir, "home");
@@ -296,7 +414,7 @@ describe("plugins and the air gap in the app (AIRGAPPED §14.12)", () => {
     } finally {
       server.stop();
     }
-  });
+  }, 45_000);
 });
 
 describe("incognito questions (DESKTOP_PARITY_CLAUDE §4.3)", () => {
@@ -327,6 +445,38 @@ describe("incognito questions (DESKTOP_PARITY_CLAUDE §4.3)", () => {
     expect(() => markIncognito(root, "t-unknown")).toThrow(/only an Ask question/);
   });
 
+  it("leaves a folder that Windows keeps to the next sweep, and says so only while a file is left (tracker #2711)", () => {
+    const root = path.join(scratch("held"), "ask");
+    const held = question(root, "t-held");
+    const next = question(root, "t-next");
+    markIncognito(root, "t-held");
+    const real = fs.rmSync;
+    // What Windows does while a process works in the folder: the files go, the folder does not.
+    const busy = (keep: string | null) => vi.spyOn(fs, "rmSync").mockImplementation((place, options) => {
+      if (place !== held) return real(place, options);
+      for (const name of fs.readdirSync(held)) if (name !== keep) real(path.join(held, name));
+      throw Object.assign(new Error("EPERM: folder in use"), { code: "EPERM" });
+    });
+    try {
+      busy("notes.md");
+      expect(() => forgetIncognito(root, "t-held")).toThrow(/in use/);
+      expect(folderOf(root, "t-held")).toBe(held);
+      vi.restoreAllMocks();
+      busy(null);
+      expect(forgetIncognito(root, "t-held")).toBe(true);
+      expect(fs.readdirSync(held)).toEqual([INCOGNITO_MARK]);
+      expect(folderOf(root, "t-held")).toBeNull();
+      // One that is still held does not keep the others from going.
+      markIncognito(root, "t-next");
+      expect(sweepIncognito(root)).toBe(1);
+      expect(fs.existsSync(next)).toBe(false);
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(sweepIncognito(root)).toBe(1);
+    expect(fs.existsSync(held)).toBe(false);
+  });
+
   it("sweeps what a closed or crashed app left, keeping every other question", () => {
     const root = path.join(scratch("sweep"), "ask");
     const left = question(root, "t-left");
@@ -340,6 +490,8 @@ describe("incognito questions (DESKTOP_PARITY_CLAUDE §4.3)", () => {
     expect(sweepIncognito(path.join(root, "missing"))).toBe(0);
   });
 
+  // The app-server stand-in and the stand-in `ragon` are real processes: when the machine is loaded they can outlast
+  // the suite's 5 s on Linux.
   it("tracks readiness, busy turns, serverRequests, observers, protocol errors and incognito through AppServer", async () => {
     const dir = scratch("server-lifecycle");
     const ragonPath = nodeScript(dir, "ragon", `const fs = require("fs");
@@ -412,5 +564,5 @@ process.stdin.on("data", (chunk) => {
       if (savedBin === undefined) delete process.env.RAGON_BIN;
       else process.env.RAGON_BIN = savedBin;
     }
-  });
+  }, 45_000);
 });

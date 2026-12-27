@@ -1,0 +1,276 @@
+diff --git a/codex-rs/cli/src/exec_server_args_tests.rs b/codex-rs/cli/src/exec_server_args_tests.rs
+--- a/codex-rs/cli/src/exec_server_args_tests.rs
++++ b/codex-rs/cli/src/exec_server_args_tests.rs
+@@ -262,3 +262,6 @@ async fn exec_server_direct_forwarding_remains_rejected() {
+         "direct exec-server transport does not support forwarding"
+     );
+ }
++
++#[path = "ragon_desk_send_tests.rs"]
++mod ragon_desk_send;
+diff --git a/codex-rs/cli/src/ragon_desk_send_tests.rs b/codex-rs/cli/src/ragon_desk_send_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/cli/src/ragon_desk_send_tests.rs
+@@ -0,0 +1,261 @@
++//! Tracker #2562: the launcher's rule for the desk's send verbs, asked about the command line the
++//! client really parses. A launch or an option the parser knows and no table here names is a
++//! failure: decide whether a person is there to answer a send card, then name it.
++
++use std::collections::BTreeSet;
++use std::ffi::OsString;
++use std::path::Path;
++
++use clap::CommandFactory;
++use pretty_assertions::assert_eq;
++
++use crate::MultitoolCli;
++
++/// The launches that may use the send verbs; `""` is the bare terminal app.
++const ATTENDED: &[&str] = &["", "resume", "fork", "app-server"];
++
++/// Every other launch, with arguments the parser accepts for it.
++const REFUSED: &[(&str, &[&str])] = &[
++    ("agents", &["agents"]),
++    ("tcp-tunnel", &["tcp-tunnel", "--proxy-url", "https://p.invalid", "--proxy-origins-file", "f", "--target", "h.invalid:443"]),
++    ("exec", &["exec", "hi"]),
++    ("review", &["review"]),
++    ("login", &["login"]),
++    ("logout", &["logout"]),
++    ("mcp", &["mcp", "list"]),
++    ("plugin", &["plugin", "list"]),
++    ("remote-control", &["remote-control"]),
++    ("app", &["app"]),
++    ("completion", &["completion"]),
++    ("update", &["update"]),
++    ("doctor", &["doctor"]),
++    ("sandbox", &["sandbox", "true"]),
++    ("debug", &["debug", "models"]),
++    ("execpolicy", &["execpolicy", "check", "--rules", "r", "ls"]),
++    ("apply", &["apply", "task"]),
++    ("queue", &["queue", "--thread", "session", "--message", "hi"]),
++    ("archive", &["archive", "session"]),
++    ("delete", &["delete", "session"]),
++    ("migrate-rollouts", &["migrate-rollouts"]),
++    ("unarchive", &["unarchive", "session"]),
++    ("cloud", &["cloud"]),
++    ("responses-api-proxy", &["responses-api-proxy"]),
++    ("stdio-to-uds", &["stdio-to-uds", "socket"]),
++    ("exec-server", &["exec-server"]),
++    ("features", &["features", "list"]),
++    ("app-server daemon", &["app-server", "daemon", "start"]),
++    ("app-server proxy", &["app-server", "proxy"]),
++    ("app-server generate-ts", &["app-server", "generate-ts", "--out", "d"]),
++    ("app-server generate-json-schema", &["app-server", "generate-json-schema", "--out", "d"]),
++    ("app-server generate-internal-json-schema", &["app-server", "generate-internal-json-schema", "--out", "d"]),
++];
++
++/// In [`REFUSED`] but only part of the parser on some systems.
++const NOT_EVERYWHERE: &[&str] = &["app"];
++
++/// An option: its id in the parser, arguments that use it, and whether the launch keeps the verbs.
++type Flag = (&'static str, &'static [&'static str], bool);
++
++/// The options the terminal app shares with `resume` and `fork`.
++const TUI: &[Flag] = &[
++    ("prompt", &["hello"], true),
++    ("strict_config", &["--strict-config"], true),
++    ("images", &["--image=picture.png"], true),
++    ("model", &["--model", "m"], true),
++    ("oss", &["--oss"], true),
++    ("oss_provider", &["--local-provider", "ollama"], true),
++    ("config_profile_v2", &["--profile", "blocked"], false),
++    ("config_profile_v2", &["--profile", "attended"], true),
++    ("sandbox_mode", &["--sandbox", "danger-full-access"], false),
++    ("sandbox_mode", &["--sandbox", "workspace-write"], true),
++    ("auto_review", &["--approve-for-me"], false),
++    ("dangerously_bypass_approvals_and_sandbox", &["--yolo"], false),
++    ("bypass_hook_trust", &["--dangerously-bypass-hook-trust"], true),
++    ("cwd", &["--cd", "."], true),
++    ("worktree", &["--worktree"], true),
++    ("add_dir", &["--add-dir", "."], true),
++    ("approval_policy", &["--ask-for-approval", "never"], false),
++    ("approval_policy", &["--ask-for-approval", "on-request"], true),
++    ("web_search", &["--search"], true),
++    ("no_alt_screen", &["--no-alt-screen"], true),
++    ("no_daemon", &["--no-daemon"], true),
++];
++
++const REMOTE: &[Flag] = &[
++    ("remote", &["--remote", "unix://"], false),
++    ("remote_auth_token_env", &["--remote-auth-token-env", "DESK_TEST_AUTH"], false),
++];
++
++/// The options of the bare command that are not part of the terminal app's own.
++const ROOT: &[Flag] = &[
++    ("raw_overrides", &["--config", "approval_policy='never'"], false),
++    ("raw_overrides", &["--config", "approval_policy='on-request'"], true),
++    ("enable", &["--enable", "code_mode_host"], true),
++    ("disable", &["--disable", "code_mode_host"], true),
++];
++
++const SESSION: &[Flag] = &[
++    ("session_id", &["11111111-1111-1111-1111-111111111111"], true),
++    ("prompt", &["11111111-1111-1111-1111-111111111111", "hello"], true),
++    ("last", &["--last"], true),
++    ("all", &["--all"], true),
++];
++
++const RESUME: &[Flag] = &[("include_non_interactive", &["--include-non-interactive"], true)];
++
++const APP_SERVER: &[Flag] = &[
++    ("code_mode_host", &["--code-mode-host", "http://127.0.0.1:1"], true),
++    ("strict_config", &["--strict-config"], true),
++    ("listen", &["--listen", "off"], false),
++    ("listen", &["--listen", "stdio://"], true),
++    ("stdio", &["--stdio"], true),
++    ("remote_control", &["--remote-control"], false),
++    ("managed_daemon", &["--managed-daemon"], false),
++    ("analytics_default_enabled", &["--analytics-default-enabled"], true),
++    ("ws_auth", &["--ws-auth", "capability-token"], true),
++    ("ws_token_file", &["--ws-token-file", "f"], true),
++    ("ws_token_sha256", &["--ws-token-sha256", "00"], true),
++    ("ws_shared_secret_file", &["--ws-shared-secret-file", "f"], true),
++    ("ws_issuer", &["--ws-issuer", "i"], true),
++    ("ws_audience", &["--ws-audience", "a"], true),
++    ("ws_max_clock_skew_seconds", &["--ws-max-clock-skew-seconds", "1"], true),
++];
++
++fn flags(launch: &str) -> Vec<Flag> {
++    let tables: &[&[Flag]] = match launch {
++        "" => &[TUI, REMOTE, ROOT],
++        "resume" => &[TUI, REMOTE, SESSION, RESUME],
++        "fork" => &[TUI, REMOTE, SESSION],
++        "app-server" => &[APP_SERVER],
++        other => panic!("no option table for the attended launch {other:?}"),
++    };
++    let mut all: Vec<Flag> = tables.concat();
++    // With a session the one positional is its id, not the prompt.
++    if tables.contains(&SESSION) {
++        all.retain(|(id, args, _)| *id != "prompt" || args.len() > 1);
++    }
++    all
++}
++
++fn home() -> tempfile::TempDir {
++    let dir = tempfile::tempdir().expect("temp dir");
++    for (name, text) in [
++        ("config.toml", ""),
++        ("attended.config.toml", "approval_policy = 'on-request'\n"),
++        ("blocked.config.toml", "approval_policy = 'never'\n"),
++    ] {
++        std::fs::write(dir.path().join(name), text).expect("write config");
++    }
++    dir
++}
++
++/// Asks the launcher's rule about `ragon <args>`; records a wrong or missing answer.
++async fn ask(home: &Path, args: &[&str], attended: bool, wrong: &mut Vec<String>) {
++    let argv: Vec<OsString> = std::iter::once("ragon")
++        .chain(args.iter().copied())
++        .map(OsString::from)
++        .collect();
++    let command = MultitoolCli::command();
++    if let Err(error) = command.clone().try_get_matches_from(&argv) {
++        wrong.push(format!("the parser refuses {args:?}: {:?}", error.kind()));
++        return;
++    }
++    let answer = ragon_launcher::apps::desk_send_allowed_with_env(&command, &argv, home, false).await;
++    if answer != Some(attended) {
++        wrong.push(format!("{args:?}: expected Some({attended}), the rule says {answer:?}"));
++    }
++}
++
++#[tokio::test]
++async fn every_launch_the_client_knows_is_attended_or_refused() {
++    let command = MultitoolCli::command();
++    // The bare command, its subcommands, and those below an attended one (a refused one is
++    // refused whatever follows it). Aliases name the same launch.
++    let mut known: Vec<(String, Vec<String>)> = Vec::new();
++    for sub in command.get_subcommands() {
++        let name = sub.get_name().to_string();
++        known.push((name.clone(), sub.get_all_aliases().map(str::to_string).collect()));
++        if ATTENDED.contains(&name.as_str()) {
++            for nested in sub.get_subcommands() {
++                known.push((
++                    format!("{name} {}", nested.get_name()),
++                    nested.get_all_aliases().map(str::to_string).collect(),
++                ));
++            }
++        }
++    }
++
++    let home = home();
++    let mut wrong = Vec::new();
++    for launch in ATTENDED {
++        let args: Vec<&str> = launch.split_whitespace().collect();
++        ask(home.path(), &args, true, &mut wrong).await;
++    }
++    for (path, aliases) in &known {
++        if ATTENDED.contains(&path.as_str()) {
++            for alias in aliases {
++                ask(home.path(), &[alias], true, &mut wrong).await;
++            }
++            continue;
++        }
++        let Some((_, args)) = REFUSED.iter().find(|(name, _)| name == path) else {
++            wrong.push(format!("the parser knows {path:?} and neither list names it"));
++            continue;
++        };
++        ask(home.path(), args, false, &mut wrong).await;
++        let depth = path.split(' ').count() - 1;
++        for alias in aliases {
++            let mut args = args.to_vec();
++            args[depth] = alias;
++            ask(home.path(), &args, false, &mut wrong).await;
++        }
++    }
++    let names: BTreeSet<&str> = known.iter().map(|(path, _)| path.as_str()).collect();
++    for name in ATTENDED.iter().skip(1).chain(REFUSED.iter().map(|(name, _)| name)) {
++        if !names.contains(name) && !NOT_EVERYWHERE.contains(name) {
++            wrong.push(format!("{name:?} is listed and the parser no longer knows it"));
++        }
++    }
++    assert_eq!(wrong, Vec::<String>::new());
++}
++
++#[tokio::test]
++async fn every_option_of_an_attended_launch_keeps_or_loses_the_send_verbs() {
++    let command = MultitoolCli::command();
++    let home = home();
++    let mut wrong = Vec::new();
++    for launch in ATTENDED {
++        let parser = match command.find_subcommand(launch) {
++            Some(sub) => sub,
++            None if launch.is_empty() => &command,
++            None => {
++                wrong.push(format!("the parser no longer knows {launch:?}"));
++                continue;
++            }
++        };
++        let known: BTreeSet<&str> = parser.get_arguments().map(|a| a.get_id().as_str()).collect();
++        let table = flags(launch);
++        let named: BTreeSet<&str> = table.iter().map(|(id, _, _)| *id).collect();
++        for id in known.difference(&named) {
++            wrong.push(format!("{launch:?} has an option {id:?} that no table names"));
++        }
++        for id in named.difference(&known) {
++            wrong.push(format!("{launch:?} has no option {id:?} any more"));
++        }
++        for (_, option, attended) in table {
++            let args: Vec<&str> = launch.split_whitespace().chain(option.iter().copied()).collect();
++            ask(home.path(), &args, attended, &mut wrong).await;
++        }
++    }
++    // An option of the bare command that takes the verbs away also does so in front of a launch.
++    for (_, option, attended) in flags("") {
++        if attended {
++            continue;
++        }
++        for launch in ATTENDED.iter().skip(1) {
++            let args: Vec<&str> = option.iter().copied().chain([*launch]).collect();
++            ask(home.path(), &args, false, &mut wrong).await;
++        }
++    }
++    assert_eq!(wrong, Vec::<String>::new());
++}

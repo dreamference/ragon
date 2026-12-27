@@ -64,6 +64,7 @@ class Engine:
         self.meanwhile = None  # runs once, while the primary's question is on its way
         self.owner = "ragon-engine"
         self.server = None
+        self.target = None  # of the last generation
         self.port = 0
         self.start()
 
@@ -87,6 +88,7 @@ class Engine:
                 self.wfile.write((answer or "").encode())
 
             def do_POST(self):
+                engine.target = self.path
                 asked = json.loads(self.rfile.read(int(self.headers["content-length"])))
                 self.send_response(200)
                 self.end_headers()
@@ -157,6 +159,43 @@ def _free_port():
     return port
 
 
+def end_process(process, wait_s=10):
+    """Ends a process of a test, by force if it does not end when asked; what its pipes held."""
+    process.terminate()
+    try:
+        return process.communicate(timeout=wait_s)
+    except subprocess.TimeoutExpired:  # a gate that will not end must not outlive the run
+        process.kill()
+        return process.communicate()
+
+
+def spied_processes(monkeypatch):
+    """Every process started from here on."""
+    made, real = [], subprocess.Popen
+
+    def spied(*args, **kwargs):  # a function: the run's guards may have wrapped `Popen` in one
+        made.append(real(*args, **kwargs))
+        return made[-1]
+
+    monkeypatch.setattr(subprocess, "Popen", spied)
+    return made
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """The processes a test starts; the ones it leaves behind are killed after it."""
+    made = spied_processes(monkeypatch)
+    yield made
+    for process in made:
+        process.kill()
+        process.wait()
+
+
+def left_running(started, script="model_gate_service"):
+    """Of the started processes that name `script`: whether each still runs."""
+    return [p.poll() is None for p in started if script in " ".join(map(str, p.args))]
+
+
 class Rig:
     """One node (gate and engine) and its primary."""
 
@@ -171,7 +210,8 @@ class Rig:
         self.start()
 
     def start(self):
-        command = [sys.executable, "-I", str(self.folder / "model_gate_service.py")]
+        # As in its container: no installed `dreamference`, so the files of the folder count (#3691).
+        command = [sys.executable, "-I", "-S", str(self.folder / "model_gate_service.py")]
         command += ["--listen", f"127.0.0.1:{self.port}", "--state", str(self.folder)]
         command += ["--upstream", f"127.0.0.1:{self.engine.port}"]
         command += ["--link", f"127.0.0.1:{self.link}", "--cluster-tls", str(self.node.folder)]
@@ -180,15 +220,24 @@ class Rig:
             command = [self.node.program, str(self.node.kept), "doors", *ports]
             command += [__version__, "org/model@abc123"]
         self.process = subprocess.Popen(command, cwd=self.folder)
-        self.until(lambda: self.is_open(self.port))
+        self.opened()
+
+    def opened(self):
+        """Waits for the gate's port; a start that fails leaves neither gate nor engine (#2979)."""
+        try:
+            self.until(lambda: self.is_open(self.port))
+        except BaseException:
+            self.close()
+            raise
 
     def stop(self):
-        self.process.terminate()
-        self.process.wait(10)
+        end_process(self.process)
 
     def close(self):
-        self.stop()
-        self.engine.stop()
+        try:
+            self.stop()
+        finally:
+            self.engine.stop()
 
     def until(self, done):
         deadline = time.time() + 20
@@ -440,6 +489,14 @@ def test_a_node_that_serves_only_its_primary_still_works_for_it(linux, rig):
     assert b"sessions_busy" in _raw(rig.link, REPORT, ClusterTls.primary_client_context())
 
 
+def test_the_engine_of_a_node_gets_the_path_that_was_judged(linux, rig):
+    body = b'{"model": "m", "messages": []}'
+    ask = b"POST http://node/v1/%%63hat/completions HTTP/1.1\r\nhost: node\r\n"
+    ask = (ask + b"content-length: %d\r\n\r\n") % len(body) + body
+    assert b" 200 " in _raw(rig.link, ask, ClusterTls.primary_client_context())
+    assert rig.engine.target == "/v1/chat/completions"
+
+
 def test_the_port_opens_with_the_pairing_and_closes_with_the_removal(unpaired):
     time.sleep(0.5)
     assert unpaired.is_open(unpaired.port) and not unpaired.is_open(unpaired.link)
@@ -497,7 +554,7 @@ def test_a_node_that_is_off_when_it_is_detached_is_out_and_asked_later(linux, ri
     detached = _detach(rig.node, tmp_path)
     assert detached["removed"] and detached["unconfirmed"] == ["cluster-secrets"]
     assert not NodePairing.record_path(NODE).exists()
-    assert RemovedNodes.find(rig.node.record["name"]), "a later try closes its port"
+    assert RemovedNodes.fitting(rig.node.record["name"]), "a later try closes its port"
 
 
 @pytest.mark.parametrize("metrics", ["late", "refused", "empty"])
@@ -594,3 +651,37 @@ def test_the_gate_container_gets_the_link_and_the_certificates_folder():
     inside = command[command.index("--cluster-tls") + 1]
     assert f"{ClusterTls.directory()}:{inside}:ro" in command
     assert ModelGate.link_port(60000) == 49800
+
+
+def test_a_gate_that_never_opens_its_port_is_stopped_with_its_engine(
+    nodes,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    started,
+):
+    """#2979: a rig that fails while it starts returns nothing that a fixture could close."""
+    stopped, stop = [], Engine.stop
+    monkeypatch.setattr(Engine, "stop", lambda self: stopped.append(self) or stop(self))
+
+    def never(port):
+        raise AssertionError("the port never opened")
+
+    monkeypatch.setattr(Rig, "is_open", staticmethod(never))
+    folder = tmp_path / "gate"
+    folder.mkdir()
+    (folder / "model_gate_service.py").write_text("import time\ntime.sleep(60)\n")
+    node = nodes[NODE]
+    with pytest.raises(AssertionError, match="never opened"):
+        Rig(node, folder)
+    assert left_running(started) == [False]
+    assert len(stopped) == 1
+
+
+def test_a_process_that_ignores_the_request_to_end_is_killed(started):
+    code = "import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    code += "print(flush=True)\ntime.sleep(60)\n"
+    process = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    process.stdout.readline()
+    end_process(process, 0.2)
+    process.stdout.close()
+    assert process.poll() is not None

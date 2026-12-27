@@ -131,7 +131,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 
 | Option | Description |
 |---|---|
-| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, llama-3.3-70b) |
+| `--model` | Model name to serve (default: the configured main model; examples: qwen3.8-27b-nvfp4-dflash2, qwen3.8-flash-next-nvfp4-mtp) |
 | `--port` | Port for the model server's /v1 API. |
 | `--engine` | Engine to serve the model with (default: server_engine in the config, else the model's own: ragon-serve for the default model; SGLang with `sglang`). One of: `ragon`, `sglang`. |
 | `--no-gate` | Serve the port from the engine itself, without the model gate that lets a SWE-bench run refuse other requests. |
@@ -141,7 +141,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 | `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b) |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |
 | `--hf-token` | HuggingFace API access token. |
-| `--num-scheduler-steps` | Multi-step scheduling iterations per step. |
+| `--num-scheduler-steps` | Refused: no engine Ragon starts takes a scheduler-step count. |
 | `--attention-backend` | Attention backend (FLASHINFER, FLASH_ATTN, auto) |
 | `--kv-cache-dtype` | KV cache precision (auto, fp8) |
 | `--api-key` | API key for the model server's /v1 API (optional; not set by default) |
@@ -169,6 +169,10 @@ Remove the model server's container.
 | Option | Description |
 |---|---|
 | `--port` | Port of the server to remove. |
+
+#### `ragon-admin server guard`
+
+Report a lost memory guard and how to check the container identity.
 
 #### `ragon-admin server logs`
 
@@ -243,7 +247,7 @@ Install or inspect the pinned clean Chromium build used by ragon-browser.
 
 #### `ragon-admin browser install`
 
-Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin.
+Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin. On macOS the browser runs without the sandbox confinement other platforms add.
 
 Alias: `setup`.
 
@@ -306,7 +310,7 @@ Install the systemd user timer that runs the queue every night.
 
 | Option | Description |
 |---|---|
-| `--window` | HH:MM-HH:MM (default: [night] window, 01:00-07:00) |
+| `--window` | HH:MM-HH:MM (defaults to the configured Night Shift window) |
 
 #### `ragon-admin night disable`
 
@@ -900,6 +904,15 @@ Approve a link made before the client registration changed.
 | `name` | The account name. |
 | `--admin` | Your admin account: second step. |
 
+#### `ragon-admin node sso lift-suspension`
+
+Lift the suspension after the provider refused a person.
+
+| Option | Description |
+|---|---|
+| `name` | The account name. |
+| `--admin` | Your admin account: second step. |
+
 #### `ragon-admin node sso recheck`
 
 The periodic re-check of linked people.
@@ -1057,13 +1070,15 @@ Advertise the node and publish the web UI and web search to the local network.
 
 | Option | Description |
 |---|---|
-| `--no-web` | Keep the web UI on this machine; clients get ragon and web search only. |
+| `--no-web` | Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node serves it after a sign-in. |
 | `--yes` | Never wait for input: root through `sudo -n` only, with no terminal needed (what install.sh runs) |
 | `--no-forge` | Do not set up the node's forge (Forgejo); `forge on` does it later. |
+| `--forge-record` | The node id of the forge of record, or `unknown` (provisioning passes it) |
+| `--forge-record-name` | The forge of record's host name. |
 
 #### `ragon-admin node disable`
 
-Stop advertising and put the web UI and web search back on this machine only.
+Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443.
 
 #### `ragon-admin node status`
 
@@ -1328,6 +1343,20 @@ Role, repositories, mirror freshness, last backup, GitHub mirror, storage.
 #### `ragon-admin forge on`
 
 Turn the forge on (and set it up).
+
+| Option | Description |
+|---|---|
+| `--record` | The node id of the forge of record, `here` for this node, or `unknown` (provisioning passes it) |
+| `--record-name` | The forge of record's host name. |
+
+#### `ragon-admin forge follow`
+
+Take a provisioning node's word on who holds the forge of record; a forge that is off stays off.
+
+| Option | Description |
+|---|---|
+| `node` | The node id of the forge of record. |
+| `--name` | The forge of record's host name. |
 
 #### `ragon-admin forge off`
 
@@ -1606,7 +1635,7 @@ Train a LoRA adapter on a repository's own history (stages; --dry-run changes no
 | Option | Description |
 |---|---|
 | `name` | The adapter's name (the run's folder name) |
-| `--repo` | The git repository to learn from. |
+| `--repo` | The git repository to learn from: a folder, or forge:OWNER/NAME on this node's Forge. |
 | `--test-cmd` | The repository's test command. |
 | `--language` | The repository's main language. |
 | `--trainer` | Train on this host instead of locally: ssh://HOST (sends data off the node) |
@@ -1701,6 +1730,10 @@ Remove the image search containers; stored images stay.
 #### `ragon-admin images status`
 
 Show the containers, the store and whether the tool is offered.
+
+#### `ragon-admin images renew`
+
+Replace a SigLIP container of an older version, which sends usage statistics.
 
 #### `ragon-admin images mcp`
 
@@ -1884,7 +1917,7 @@ Launch Web Canvas UI interactive pair-programming pane.
 
 #### `ragon-admin web public`
 
-The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10).
+The page on the internet: setup, enable, disable, status, renew (docs/nodes/public-page.md).
 
 #### `ragon-admin web public setup`
 
@@ -1954,7 +1987,7 @@ Lift an account's internet bar.
 
 #### `ragon-admin web public name`
 
-A name under the project's domain (off by default: `[features] public_names`).
+A name on a configured name service (off by default: `[features] public_names`).
 
 #### `ragon-admin web public name claim`
 
@@ -1964,7 +1997,7 @@ Claim a name for the relay box; names are public.
 |---|---|
 | `name` | 3 to 32 letters, digits and hyphens. |
 | `--address` | The relay box's public IP address. |
-| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+| `--service` | The name service's https address (required unless `RAGON_NAME_SERVICE` is set) |
 
 #### `ragon-admin web public name update`
 
@@ -1973,7 +2006,7 @@ Tell the name service the relay box's new address.
 | Option | Description |
 |---|---|
 | `--address` | The relay box's public IP address. |
-| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+| `--service` | The name service's https address (required unless `RAGON_NAME_SERVICE` is set) |
 
 #### `ragon-admin web public name release`
 
@@ -1981,7 +2014,7 @@ Give the name back, or give up a claim that was never answered.
 
 | Option | Description |
 |---|---|
-| `--service` | The name service's https address (`RAGON_NAME_SERVICE` by default) |
+| `--service` | The name service's https address (required unless `RAGON_NAME_SERVICE` is set) |
 
 ### `ragon-admin cloud`
 

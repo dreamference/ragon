@@ -275,7 +275,7 @@ def test_a_level_that_cannot_be_read_counts_as_on(node):
 
 def test_the_level_is_for_the_node_itself(node):
     status, _, body = node.call("GET", access.LEVEL_PATH)
-    assert (status, body) == (404, {"error": {"message": "no route"}})  # the engine's answer
+    assert (status, body["error"]["code"]) == (404, "unknown_url")  # the gate's own answer
     assert accounts_service.LEVEL_PATH == access.LEVEL_PATH and node.asked == 0
 
     # A secondary tells its own level and never asks its primary.
@@ -601,6 +601,18 @@ asyncio.run(run())
 """
     ended = subprocess.run([sys.executable, "-c", code], timeout=15, check=False)
     assert ended.returncode == -signal.SIGTERM
+    assert Usage.read(tmp_path / "runtime" / model_gate_key_usage.FILE)[Usage.day()]
+
+
+def test_a_tap_that_ends_after_the_loop_stopped_is_counted_without_an_error(tmp_path):
+    """#2326: a connection that is closed as the process ends has no event loop left."""
+    (tmp_path / "runtime").mkdir()
+
+    async def made():
+        return ModelGateService(("127.0.0.1", 0), ("127.0.0.1", 1), str(tmp_path))
+
+    gate = asyncio.run(made())
+    gate.end_tap({"key": "a" * 32, "requests": 1, "usage": None})
     assert Usage.read(tmp_path / "runtime" / model_gate_key_usage.FILE)[Usage.day()]
 
 

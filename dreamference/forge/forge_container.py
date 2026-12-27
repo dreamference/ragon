@@ -18,6 +18,7 @@ from http import HTTPStatus
 from pathlib import Path
 from typing import Any, Final
 
+from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.forge.forge_app_ini import RECORD_ALIAS, WORK_DIR
@@ -38,8 +39,13 @@ API_TIMEOUT_S: Final[float] = 30.0
 LABEL: Final[str] = "dreamference.forge=1"
 # What `docker inspect -f {{.State.Running}}` prints for a running container.
 RUNNING_TRUE: Final[str] = "true"
+RUNNING_FALSE: Final[str] = "false"
+# What `docker inspect` says (lower case) of a container that is not there.
+NO_CONTAINER: Final[str] = "no such"
 # The character that starts a URL's query.
 QUERY_START: Final[str] = "?"
+# What an IPv4 address has and an IPv6 one has not.
+IPV4_MARK: Final[str] = "."
 
 
 class ForgeContainer:
@@ -161,6 +167,43 @@ class ForgeContainer:
         )
 
     @classmethod
+    def gateway(cls) -> str | None:
+        """Return the machine's IPv4 address on the forge's own bridge.
+
+        Returns:
+            str | None: The gateway, or None when docker does not say.
+        """
+        result = cls.docker(
+            [
+                "network",
+                "inspect",
+                cls.network,
+                "--format",
+                "{{range .IPAM.Config}}{{println .Gateway}}{{end}}",
+            ],
+            timeout=30,
+        )
+        if result.returncode != 0:
+            return None
+        return next((word for word in (result.stdout or "").split() if IPV4_MARK in word), None)
+
+    @classmethod
+    def fetch_refusal(cls) -> str | None:
+        """Why the forge's image cannot be brought here, when the air gap forbids the pull.
+
+        Returns:
+            str | None: The sentence that names the image and how to bring it; None when the image
+            is here or the node may pull it.
+        """
+        if cls.docker(["image", "inspect", cls.image], timeout=30).returncode == 0:
+            return None
+        return AirgappedResolver.refuse_fetch(
+            "the forge's image",
+            "load it from a file made elsewhere (`docker load -i`), or lift the air gap with "
+            "`ragon airgapped default off`.",
+        )
+
+    @classmethod
     def ensure_image(cls) -> bool:
         """Make sure the pinned image is present, pulling it when missing.
 
@@ -169,6 +212,10 @@ class ForgeContainer:
         """
         if cls.docker(["image", "inspect", cls.image], timeout=30).returncode == 0:
             return True
+        refusal = cls.fetch_refusal()
+        if refusal:
+            print(f"⚠️  {refusal}")
+            return False
         print(f"⬇️  Pulling the forge's image ({cls.image.split('@')[0]}, pinned by digest)…")
         return cls.docker(["pull", cls.image], timeout=1800).returncode == 0
 
@@ -181,6 +228,20 @@ class ForgeContainer:
         """
         result = cls.docker(["inspect", "-f", "{{.State.Running}}", cls.name], timeout=30)
         return result.returncode == 0 and result.stdout.strip() == RUNNING_TRUE
+
+    @classmethod
+    def stopped(cls) -> bool:
+        """Tell whether the forge's container is known not to run.
+
+        Not the opposite of `running`: a docker that does not answer makes both False.
+
+        Returns:
+            bool: Whether docker says there is no such container, or that it does not run.
+        """
+        result = cls.docker(["inspect", "-f", "{{.State.Running}}", cls.name], timeout=30)
+        if result.returncode == 0:
+            return result.stdout.strip() == RUNNING_FALSE
+        return NO_CONTAINER in (result.stderr or "").lower()
 
     @classmethod
     def forgejo(cls, arguments: list[str], timeout: int = 300) -> subprocess.CompletedProcess:

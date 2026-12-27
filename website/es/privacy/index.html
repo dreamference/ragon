@@ -4,29 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Privacidad | Ragon</title>
-<meta name="description" content="Lo que Ragon envía (nada) y lo que establece el sitio web de Ragon.">
+<meta name="description" content="Lo que Ragon envía y no envía, y lo que establece el sitio web de Ragon.">
 <link rel="canonical" href="https://ragon.dreamference.ai/es/privacy/">
-<link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
-<link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
-<link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/">
-<link rel="alternate" hreflang="es" href="https://ragon.dreamference.ai/es/">
-<link rel="alternate" hreflang="ar" href="https://ragon.dreamference.ai/ar/">
-<link rel="alternate" hreflang="fr" href="https://ragon.dreamference.ai/fr/">
-<link rel="alternate" hreflang="bn" href="https://ragon.dreamference.ai/bn/">
-<link rel="alternate" hreflang="pt" href="https://ragon.dreamference.ai/pt/">
-<link rel="alternate" hreflang="id" href="https://ragon.dreamference.ai/id/">
-<link rel="alternate" hreflang="ur" href="https://ragon.dreamference.ai/ur/">
-<link rel="alternate" hreflang="ru" href="https://ragon.dreamference.ai/ru/">
-<link rel="alternate" hreflang="de" href="https://ragon.dreamference.ai/de/">
-<link rel="alternate" hreflang="ja" href="https://ragon.dreamference.ai/ja/">
-<link rel="alternate" hreflang="pcm" href="https://ragon.dreamference.ai/pcm/">
-<link rel="alternate" hreflang="mr" href="https://ragon.dreamference.ai/mr/">
-<link rel="alternate" hreflang="vi" href="https://ragon.dreamference.ai/vi/">
-<link rel="alternate" hreflang="te" href="https://ragon.dreamference.ai/te/">
-<link rel="alternate" hreflang="sw" href="https://ragon.dreamference.ai/sw/">
-<link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/">
-<link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/">
-<link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/">
+<link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
+<link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
+<link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/privacy/">
+<link rel="alternate" hreflang="es" href="https://ragon.dreamference.ai/es/privacy/">
+<link rel="alternate" hreflang="ar" href="https://ragon.dreamference.ai/ar/privacy/">
+<link rel="alternate" hreflang="fr" href="https://ragon.dreamference.ai/fr/privacy/">
+<link rel="alternate" hreflang="bn" href="https://ragon.dreamference.ai/bn/privacy/">
+<link rel="alternate" hreflang="pt" href="https://ragon.dreamference.ai/pt/privacy/">
+<link rel="alternate" hreflang="id" href="https://ragon.dreamference.ai/id/privacy/">
+<link rel="alternate" hreflang="ur" href="https://ragon.dreamference.ai/ur/privacy/">
+<link rel="alternate" hreflang="ru" href="https://ragon.dreamference.ai/ru/privacy/">
+<link rel="alternate" hreflang="de" href="https://ragon.dreamference.ai/de/privacy/">
+<link rel="alternate" hreflang="ja" href="https://ragon.dreamference.ai/ja/privacy/">
+<link rel="alternate" hreflang="pcm" href="https://ragon.dreamference.ai/pcm/privacy/">
+<link rel="alternate" hreflang="mr" href="https://ragon.dreamference.ai/mr/privacy/">
+<link rel="alternate" hreflang="vi" href="https://ragon.dreamference.ai/vi/privacy/">
+<link rel="alternate" hreflang="te" href="https://ragon.dreamference.ai/te/privacy/">
+<link rel="alternate" hreflang="sw" href="https://ragon.dreamference.ai/sw/privacy/">
+<link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/privacy/">
+<link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/privacy/">
+<link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/next/next.css">
 <script>try{if(localStorage.getItem("front.theme")==="dark")document.documentElement.setAttribute("data-theme","dark")}catch(e){}</script>
@@ -38,8 +38,8 @@
 <p><a href="/">Inicio</a></p>
 <h1>Privacidad</h1>
 <p>Dos cosas distintas: el programa que se ejecuta en su equipo y este sitio web.</p>
-<h2 id="ragon">Lo que Ragon envía: nada</h2>
-<p>Ragon, el programa de su equipo, no envía nada ni a nosotros ni a nadie más: sin telemetría, sin analítica, sin informes de fallos. Puede comprobarlo usted mismo con el comando ragon-admin audit egress.</p>
+<h2 id="ragon">Lo que Ragon no envía</h2>
+<p>Ragon, el programa de su equipo, no envía analíticas ni informes de fallos ni a nosotros ni a nadie más, y por defecto tampoco telemetría. En un nodo Mac o Windows, un administrador puede activar la exportación de registros sobre sus operaciones, como sus nombres, tiempos y errores, a un colector bajo su control. Lo que sí envía, como las solicitudes al modelo, las búsquedas, las descargas y las actualizaciones, figura en <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">qué llega a la red y cuándo</a>. Para comprobar una sesión del agente, <code>ragon-admin audit egress</code> en Linux y <code>ragon audit egress</code> en Windows la rastrean e informan de con qué se conecta; la lista anterior abarca más que una sesión así. Un nodo Mac no tiene esa auditoría.</p>
 <h2 id="website">Lo que establece este sitio web</h2>
 <p>El sitio web no es el programa. Está previsto que establezca cookies publicitarias de dos redes en cada página del sitio (página principal, documentación y blog), para poder mostrar anuncios de Ragon a los visitantes más adelante. Las audiencias se recopilan antes de que se publique ningún anuncio.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Responsable de este sitio web</h3>
 <p>Responsable: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon no envía nada</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon no envía analíticas ni informes de fallos, y por defecto tampoco telemetría</a></p></footer>
 </body>
 </html>

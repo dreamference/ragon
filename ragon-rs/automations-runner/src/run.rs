@@ -11,8 +11,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ragon_automations::{
+    AutomationError,
     ADDITIONAL_CONTEXT_KEY, AutomationFile, AutomationInfo, AutomationKind, AutomationPatch,
-    AutomationStatus, AutomationStore, LoadedAutomation, MAX_ID_LEN,
+    AutomationStatus, AutomationStore, EarlierAttempt, LoadedAutomation, MAX_ID_LEN,
     MAX_STANDALONE_PROMPT_CHARS, RunMode, RunRecord, RunState, THREAD_SOURCE_AUTOMATION,
     HEARTBEAT_CLIENT_ID_PREFIX, TURN_TRIGGER_CRON, TURN_TRIGGER_HEARTBEAT, format_automation_info, format_heartbeat_envelope,
     has_findings, parse_rrule, validate_automation_id, validate_heartbeat_prompt,
@@ -24,8 +25,9 @@ use crate::browser_report::BrowserReport;
 use crate::env::{BACKGROUND, CLASS_KEY};
 use crate::limits::{Limits, SEAT_WAIT};
 use crate::permissions::{
-    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, approval_policy_param,
-    describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
+    Requirements, SKIP_FEATURE_OFF, SKIP_FULL_ACCESS_AIRGAPPED, SKIP_NO_LIVE_APP_SERVER, SKIP_WINDOWS_SANDBOX,
+    approval_policy_param, describe_approval, describe_sandbox, mode_is_full_access, policy_is_contained,
+    windows_sandbox_holds,
 };
 use crate::turn_clock::TurnClock;
 use crate::worktree;
@@ -44,8 +46,10 @@ pub trait Host {
     fn airgapped_on(&self, cwd: &Path) -> bool;
     /// Whether `/airgapped` is `on` for a turn in the chat `thread`, whose own level comes first.
     fn airgapped_in_thread(&self, thread: &str, cwd: &Path) -> bool;
-    /// Whether scheduled desk work is enabled on this node.
-    fn desk_work_enabled(&self) -> bool { false }
+    /// Whether scheduled desk work is enabled for `codex_home`.
+    fn desk_work_enabled(&self, _codex_home: &Path) -> bool { false }
+    /// Whether `ragon browser serve` can drive a browser here (`ragon_browser::can_drive_browser`).
+    fn can_drive_browser(&self) -> bool { cfg!(any(target_os = "linux", target_os = "macos")) }
     /// The clock, in epoch milliseconds.
     fn now_ms(&self) -> i64;
 }
@@ -66,7 +70,7 @@ pub fn ragon_program() -> PathBuf {
     ragon_program_with(
         std::env::var_os("RAGON_BIN"),
         std::env::current_exe().ok(),
-        std::env::var_os("HOME").map(PathBuf::from),
+        ragon_airgapped::home_dir(),
     )
 }
 
@@ -109,8 +113,8 @@ impl Host for SystemHost {
         level_counts_as_on(&ragon_airgapped::resolve_automation_thread_in(thread, cwd))
     }
 
-    fn desk_work_enabled(&self) -> bool {
-        user_home().as_deref().is_some_and(ragon_desk::desk_work_enabled)
+    fn desk_work_enabled(&self, codex_home: &Path) -> bool {
+        ragon_desk::desk_work_enabled(codex_home)
     }
 
     fn now_ms(&self) -> i64 {
@@ -164,21 +168,30 @@ pub fn dynamic_tools() -> Value {
     }])
 }
 
-fn user_home() -> Option<PathBuf> {
-    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)
-}
-
 fn iso(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .unwrap_or_default()
         .to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
+/// How the error of a run starts when its result could not be written.
+const UNSAVED: &str = "cannot save the run result";
+
 struct Ctx<'a> {
     input: &'a RunInput<'a>,
     host: &'a dyn Host,
     rec: RunRecord,
     browser_report: Option<BrowserReport>,
+    /// The run was at `/airgapped on` at some point: its result goes to no messenger, whatever the level is later.
+    local_only: bool,
+    /// Names this attempt's worktree and branch: the run id for the first attempt, a distinct
+    /// one for each retry, so a retained checkout of a failed attempt never blocks the next.
+    checkout_id: String,
+}
+
+/// The checkout identity of attempt `attempt` (1-based) of a run.
+fn checkout_id(run_id: &str, attempt: u32) -> String {
+    if attempt <= 1 { run_id.to_owned() } else { format!("{run_id}-a{attempt}") }
 }
 
 impl Ctx<'_> {
@@ -186,11 +199,37 @@ impl Ctx<'_> {
         let _ = self.input.store.save_run(&self.rec);
     }
 
+    /// Whether `/airgapped` is `on` now for the folder of the run or the chat it writes in.
+    fn airgapped(&self) -> bool {
+        let file = self.input.automation.file.as_ref();
+        let folder = file.and_then(|file| file.cwds.first()).map_or(self.input.project.as_path(), Path::new);
+        let thread = file.and_then(|file| file.target_thread_id.as_deref());
+        [folder, self.input.project.as_path()].iter().any(|cwd| self.host.airgapped_on(cwd))
+            || thread.is_some_and(|thread| self.host.airgapped_in_thread(thread, folder))
+    }
+
+    /// Saves a result with the level it was written at.
+    fn save_result(&mut self) -> ragon_automations::Result<()> {
+        self.local_only |= self.airgapped();
+        self.rec.report_eligible = !self.local_only;
+        self.input.store.save_run(&self.rec)
+    }
+
     fn end(mut self, state: RunState, error: Option<String>) -> RunRecord {
         self.rec.state = state;
         self.rec.error = error;
         self.rec.ended_at_ms = Some(self.host.now_ms());
-        self.save();
+        match self.save_result() {
+            Ok(()) => {}
+            // The automation was deleted meanwhile: a skipped run has nothing to tell.
+            Err(AutomationError::NotFound(_)) if state == RunState::Skipped => {}
+            Err(error) => {
+                self.rec.report_eligible = false;
+                self.rec.state = RunState::Failed;
+                self.rec.findings = true;
+                self.rec.error = Some(format!("{UNSAVED}: {error}"));
+            }
+        }
         self.rec
     }
 
@@ -221,15 +260,40 @@ where
     T: Transport,
     F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
 {
+    run_attempt(input, 1, Vec::new(), host, connect)
+}
+
+/// One attempt of a run: `attempt` is 1-based and picks the checkout identity; `earlier` is the
+/// evidence of the failed attempts before it, carried into this attempt's record.
+fn run_attempt<T, F>(
+    input: &RunInput<'_>,
+    attempt: u32,
+    earlier: Vec<EarlierAttempt>,
+    host: &dyn Host,
+    connect: F,
+) -> RunRecord
+where
+    T: Transport,
+    F: FnOnce(&Path, bool, bool) -> Result<Client<T>, String>,
+{
     let now = host.now_ms();
-    let rec = RunRecord::starting(
+    let mut rec = RunRecord::starting(
         input.run_id.clone(),
         input.automation.id.clone(),
         input.scheduled_at_ms,
         now,
         input.machine.clone(),
     );
-    let mut ctx = Ctx { input, host, rec, browser_report: None };
+    rec.earlier_attempts = earlier;
+    let mut ctx = Ctx {
+        input,
+        host,
+        rec,
+        browser_report: None,
+        local_only: false,
+        checkout_id: checkout_id(&input.run_id, attempt),
+    };
+    ctx.local_only = ctx.airgapped();
     // The id names a file and a folder: nothing runs under one the store would refuse, and
     // nothing runs that cannot leave a record.
     if let Err(e) = validate_automation_id(&input.run_id) {
@@ -245,6 +309,58 @@ where
         return ctx.rec;
     }
     execute(ctx, connect)
+}
+
+/// AU-4: runs an automation up to `sidecar.effective_attempts()` times, one after the other, and
+/// returns the last record. A further attempt starts only after a failed one and only while the
+/// run's time limit has not passed; its deadline is what is left of it. A skipped or finished
+/// run is never repeated. The record says how many attempts were made.
+pub fn run_attempts<T, F>(input: &RunInput<'_>, host: &dyn Host, mut connect: F) -> RunRecord
+where
+    T: Transport,
+    F: FnMut(&Path, bool, bool) -> Result<Client<T>, String>,
+{
+    let attempts = input.automation.sidecar.effective_attempts();
+    let started = Instant::now();
+    let limit = input.deadline_override.unwrap_or_else(|| input.limits.deadline());
+    let mut made = 0;
+    let mut earlier: Vec<EarlierAttempt> = Vec::new();
+    loop {
+        made += 1;
+        let left = limit.saturating_sub(started.elapsed());
+        let attempt = RunInput {
+            store: input.store,
+            automation: input.automation,
+            run_id: input.run_id.clone(),
+            scheduled_at_ms: input.scheduled_at_ms,
+            project: input.project.clone(),
+            machine: input.machine.clone(),
+            limits: input.limits.clone(),
+            deadline_override: Some(left),
+        };
+        let mut rec = run_attempt(&attempt, made, earlier.clone(), host, |cwd, air, br| connect(cwd, air, br));
+        // A turn whose record alone was lost did its work: another attempt would do it twice.
+        let unsaved = rec.error.as_deref().is_some_and(|e| e.starts_with(UNSAVED));
+        let again = rec.state == RunState::Failed
+            && !unsaved
+            && made < attempts
+            && !limit.saturating_sub(started.elapsed()).is_zero();
+        if again {
+            earlier.push(EarlierAttempt {
+                attempt: made,
+                worktree: rec.worktree.clone(),
+                branch: rec.branch.clone(),
+                error: rec.error.clone(),
+            });
+        }
+        if !again {
+            if attempts > 1 || made > 1 {
+                rec.attempts = made;
+                let _ = input.store.save_run(&rec);
+            }
+            return rec;
+        }
+    }
 }
 
 fn execute<T, F>(mut ctx: Ctx<'_>, connect: F) -> RunRecord
@@ -283,7 +399,9 @@ where
     }
 
     let airgapped = ctx.host.airgapped_on(project);
-    let unattended_browser = !airgapped && crate::env::bridge_browser_enabled(input.store.codex_home());
+    let unattended_browser = !airgapped
+        && ctx.host.can_drive_browser()
+        && crate::env::bridge_browser_enabled(input.store.codex_home());
     if unattended_browser {
         ctx.browser_report = Some(BrowserReport::default());
     }
@@ -318,6 +436,13 @@ where
         Ok(v) => v,
         Err(e) => return ctx.fail(format!("could not read the configuration: {e}")),
     };
+    if cfg!(windows) {
+        match client.request("windowsSandbox/readiness", Value::Null, SETUP_WAIT) {
+            Ok(readiness) if windows_sandbox_holds(&config, &readiness) => {}
+            Ok(_) => return ctx.skip(SKIP_WINDOWS_SANDBOX),
+            Err(e) => return ctx.fail(format!("could not read the state of the Windows sandbox: {e}")),
+        }
+    }
     let default_mode = config
         .pointer("/config/sandbox_mode")
         .and_then(Value::as_str)
@@ -334,8 +459,8 @@ where
     let git = worktree::is_git_repo(project);
     let mut managed: Option<(PathBuf, String)> = None;
     let thread_cwd: PathBuf = if git && input.automation.sidecar.effective_run_in() == RunMode::Worktree {
-        let dest = worktree::worktree_path(input.store.codex_home(), &input.run_id);
-        let branch = worktree::branch_name(&input.automation.id, &input.run_id);
+        let dest = worktree::worktree_path(input.store.codex_home(), &ctx.checkout_id);
+        let branch = worktree::branch_name(&input.automation.id, &ctx.checkout_id);
         if worktree::exists(project, &dest, &branch) {
             // Another run's worktree or branch: it is neither used nor removed here.
             return ctx.fail("this run's worktree or branch already exists");
@@ -361,7 +486,7 @@ where
 
     // DK-6: a scheduled desk task has the undo snapshot a live one has. A run that cannot be
     // undone does not start.
-    if ctx.host.desk_work_enabled() && !git && crate::desk::is_desk_folder(project, user_home().as_deref()) {
+    if ctx.host.desk_work_enabled(input.store.codex_home()) && !git && crate::desk::is_desk_folder(project, ragon_airgapped::home_dir().as_deref()) {
         let notices = match crate::desk::snapshot_before_run(input.store.codex_home(), project, &input.run_id) {
             Ok(notices) => notices,
             Err(error) => return ctx.fail(format!("could not take the undo snapshot of the desk folder: {error}")),
@@ -793,6 +918,7 @@ where
     };
 
     let airgapped = initial_airgapped || airgapped_at(&thread_cwd);
+    ctx.local_only |= airgapped;
     let config = match client.request(
         "config/read",
         json!({"cwd": thread_cwd.to_string_lossy()}),
@@ -801,6 +927,13 @@ where
         Ok(v) => v,
         Err(e) => return ctx.fail(format!("could not read the configuration: {e}")),
     };
+    if cfg!(windows) {
+        match client.request("windowsSandbox/readiness", Value::Null, SETUP_WAIT) {
+            Ok(readiness) if windows_sandbox_holds(&config, &readiness) => {}
+            Ok(_) => return ctx.skip(SKIP_WINDOWS_SANDBOX),
+            Err(e) => return ctx.fail(format!("could not read the state of the Windows sandbox: {e}")),
+        }
+    }
     let default_mode = config
         .pointer("/config/sandbox_mode")
         .and_then(Value::as_str)
@@ -1463,7 +1596,8 @@ fn wait_for_turn<T: Transport>(
                 return if late {
                     end(RunState::TimedOut, Some("time limit reached".to_owned()), final_message, file_changed)
                 } else {
-                    end(RunState::Failed, Some("app-server exited".to_owned()), final_message, file_changed)
+                    let why = client.transport_mut().ended_by().unwrap_or_else(|| "app-server exited".to_owned());
+                    end(RunState::Failed, Some(why), final_message, file_changed)
                 };
             }
             Err(e) => return end(RunState::Failed, Some(e.to_string()), final_message, file_changed),
@@ -1594,7 +1728,7 @@ fn answer<T: Transport>(
             // Q10: the run waits, as an interactive thread in that mode would.
             *waiting_for_approval = true;
             ctx.rec.state = RunState::NeedsApproval;
-            ctx.save();
+            let _ = ctx.save_result();
         }
     } else if !own_chat {
         // Only what needs a person is answered for a helper chat.

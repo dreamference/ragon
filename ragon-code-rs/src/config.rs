@@ -554,4 +554,78 @@ ragon_code_layers = "exact"
         std::fs::write(codex.join("config.toml"), config).unwrap();
         assert!(is_trusted_in(&codex, &repo));
     }
+
+    /// #2561: 0.9.11 saved a Windows project's trust under its lower-case path. The same folder is found under
+    /// every spelling; no other folder is.
+    #[cfg(windows)]
+    #[test]
+    fn trust_saved_by_0_9_11_on_windows_is_the_same_folders_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        // As git and a person spell it: without the `\\?\` prefix `canonicalize` adds.
+        let home = home
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
+        let codex = dir.path().join("codex");
+        let project = format!(r"{home}\Documents\Ragon");
+        for folder in ["Documents\\Ragon\\sub", "Documents\\Other"] {
+            std::fs::create_dir_all(format!(r"{home}\{folder}")).unwrap();
+        }
+        std::fs::create_dir_all(&codex).unwrap();
+        let junction = |link: &str, target: &str| {
+            let done = std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J", link, target])
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+        };
+        let same = format!(r"{home}\same");
+        let elsewhere = format!(r"{home}\elsewhere");
+        junction(&same, &project);
+        junction(&elsewhere, &format!(r"{home}\Documents\Other"));
+        // Redirection Trust can refuse to follow a junction this account made (WinError 448, #1382).
+        let followed = match std::fs::read_dir(&same) {
+            Ok(_) => true,
+            Err(error) if error.raw_os_error() == Some(448) => {
+                eprintln!(
+                    "junction spellings left out, this session does not follow them: {error}"
+                );
+                false
+            }
+            Err(error) => panic!("{same}: {error}"),
+        };
+        std::fs::write(
+            codex.join("config.toml"),
+            format!(
+                "[projects.'{}']\ntrust_level = \"trusted\"\n",
+                project.to_ascii_lowercase()
+            ),
+        )
+        .unwrap();
+
+        let mut spellings = vec![
+            project.clone(),
+            format!("{home}/Documents/Ragon"),
+            project.to_ascii_uppercase(),
+            format!(r"{project}\"),
+        ];
+        let mut others = vec![
+            home.clone(),
+            format!(r"{home}\Documents"),
+            format!(r"{project}\sub"),
+            format!(r"{home}\Documents\Other"),
+            format!(r"{home}\Documents\Rago"),
+        ];
+        if followed {
+            spellings.push(same);
+            others.push(elsewhere);
+        }
+        for spelling in spellings {
+            assert!(is_trusted_in(&codex, Path::new(&spelling)), "{spelling}");
+        }
+        for other in others {
+            assert!(!is_trusted_in(&codex, Path::new(&other)), "{other}");
+        }
+    }
 }

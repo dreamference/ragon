@@ -1,12 +1,18 @@
 """What a setup may change on this box, recorded before it starts so that a failed one can undo it."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Final
 
 from dreamference.advisor.link_binding import LINK_FILES
 from dreamference.advisor.state import STATE_NAME, AdvisorState
 from dreamference.advisor.system import HostSystem
+
+UNREADABLE: Final = (
+    "{name} of the installed Advisor cannot be read ({reason}); make it readable, "
+    "or remove the Advisor first with: ragon-admin advisor remove"
+)
 
 
 @dataclass
@@ -20,14 +26,29 @@ class SetupSnapshot:
 
     @classmethod
     def take(cls, root: Path, system: HostSystem | None) -> "SetupSnapshot":
-        """Records them; `system` is None when the setup does not switch the boot target."""
-        files = {}
-        for name in (*LINK_FILES, STATE_NAME):
-            path = root / name
-            files[name] = path.read_bytes() if path.is_file() else None
-        return cls(
-            root, AdvisorState.read(root), files, system.default_target() if system else None
-        )
+        """Records them; `system` is None when the setup does not switch the boot target.
+
+        Raises:
+            RuntimeError: A file of an installed Advisor cannot be read, so it could not be put back.
+        """
+        state = AdvisorState.read(root)
+        kept = (*LINK_FILES, STATE_NAME) if state.installed else (STATE_NAME,)
+        files = {
+            name: cls._read(root / name, state.installed) if name in kept else None
+            for name in (*LINK_FILES, STATE_NAME)
+        }
+        return cls(root, state, files, system.default_target() if system else None)
+
+    @staticmethod
+    def _read(path: Path, installed: bool) -> bytes | None:
+        try:
+            return path.read_bytes() if path.is_file() else None
+        except OSError as error:
+            if installed:
+                raise RuntimeError(
+                    UNREADABLE.format(name=path.name, reason=error.strerror)
+                ) from error
+            return None
 
     @staticmethod
     def write_private(path: Path, data: bytes) -> None:
@@ -37,10 +58,24 @@ class SetupSnapshot:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
 
-    def restore_files(self) -> None:
-        """Puts the state and link files back; one that did not exist is removed."""
+    def restore_files(self, stopped: AdvisorState) -> None:
+        """Puts the state and link files back; one that did not exist is removed.
+
+        A setup that was killed left a half on record, but none that serves, so that half goes: it
+        would keep the services off.
+
+        Args:
+            stopped: The record of the setup that failed. What it stopped, and what is still
+                stopping, is written with the state, so that an undo which is cut off after this has
+                it on record.
+        """
+        state = replace(self.state, services_off=stopped.services_off, stopping=stopped.stopping)
+        if not state.installed:
+            state.forget_setup()
         for name, data in self.files.items():
-            if data is None:
+            if name == STATE_NAME and state != self.state:
+                state.write(self.root)
+            elif data is None:
                 (self.root / name).unlink(missing_ok=True)
             else:
                 self.write_private(self.root / name, data)

@@ -95,7 +95,10 @@ def check(tarball: Path, pin: dict) -> None:
     if got != pin["tarball_sha256"]:
         raise SystemExit(f"{tarball.name} is {got}, the pin is {pin['tarball_sha256']}")
     with tarfile.open(tarball) as tar:
-        member = tar.extractfile(SERVE)
+        try:
+            member = tar.extractfile(SERVE)
+        except KeyError:
+            member = None
         if member is None:
             raise SystemExit(f"{tarball.name} has no {SERVE}")
         serve = sha256(member.read())

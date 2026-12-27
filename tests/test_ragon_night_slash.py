@@ -5,6 +5,7 @@ never asks for a turn. A release-gate run (`RAGON_RELEASE_GATE=1`) fails, not sk
 binary or the terminal modules are missing.
 """
 
+import io
 import json
 import os
 import threading
@@ -85,3 +86,44 @@ def test_night_add_queues_a_task_that_night_then_lists(
     time.sleep(1)
     listed = _typed(workspace, codex_home, "/night", "nightly-marker-7319")
     assert queued[0]["id"] in listed
+
+
+def test_a_new_session_says_once_what_a_night_run_finished(
+    model_server: None,
+    workspace: Path,
+    codex_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    node = tmp_path / "home" / ".config" / "dreamference"
+    node.mkdir(parents=True)
+    (node / "node-id").write_text("11111111-2222-4333-8444-555555555555\n")
+    _typed(workspace, codex_home, f"/night add {TASK}", "Queued ")
+    # What a night run leaves in the record of a task it finished.
+    (path,) = codex_home.glob("night/tasks/*.json")
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["status"] = "done"
+    record["history"].append({"at": "2030-01-02T03:04:05+00:00", "status": "done"})
+    path.write_text(json.dumps(record), encoding="utf-8")
+
+    line = "Night Shift: 1 done \u2014 /night report".encode()
+    # The line is printed before the interface draws, so it may scroll off the emulated screen:
+    # it is looked for in what the process wrote.
+    first_wrote, second_wrote = io.BytesIO(), io.BytesIO()
+    first = slash.Session(workspace, codex_home, [])
+    try:
+        first.child.logfile_read = first_wrote
+        first.wait_ready()
+        assert first_wrote.getvalue().count(line) == 1, first.text()
+    finally:
+        first.close()
+    second = slash.Session(workspace, codex_home, [])
+    try:
+        second.child.logfile_read = second_wrote
+        second.wait_ready()
+        second.command("/night")
+        assert second.wait_for(lambda text: path.stem in text, timeout=30), second.text()
+        assert line not in second_wrote.getvalue()
+    finally:
+        second.close()

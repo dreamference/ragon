@@ -23,7 +23,7 @@ needs longer, we will say why and agree a later date with you.
 - **The air gap.** Any way for a command in a session at `/airgapped on` to reach a network other
   than the model server, or to lower the level without you typing `/airgapped off`.
 - **Phone-home channels.** Any network connection `ragon` makes that the
-  [privacy page](docs/privacy.md) does not list. `ragon-admin audit egress` traces one session and
+  [privacy page](docs/reference/privacy.md) does not list. `ragon-admin audit egress` traces one session and
   is a good way to show one.
 - **The sandbox.** A sandboxed command writing outside the folders it was given, or starting
   outside the sandbox without an approval.
@@ -35,10 +35,8 @@ needs longer, we will say why and agree a later date with you.
 
 ## Known and accepted
 
-- **The model server listens on every interface, without a key** (port 8000), because the web chat
-  and other agents reach it from Docker containers. Ragon assumes a trusted local network; see
-  [Privacy & security](docs/privacy.md) for how to restrict it.
-- **The web chat's default administrator password is published.** It is bound to `127.0.0.1` unless
-  you advertise the machine as a node; create the account with your own password.
+- **The model server listens on every interface, without a key** (port 8000), because image search
+  and OpenHands run in Docker containers and reach it through the Docker bridge. Ragon assumes a
+  trusted local network; see [Privacy & security](docs/reference/privacy.md) for how to restrict it.
 - **Full Access has no sandbox.** That is what it means, and why it cannot be combined with
   `/airgapped on`.

@@ -44,6 +44,10 @@ class ForgeServe:
         Returns:
             int: The exit code; 2 when refused.
         """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        if operation in (APPLY, RECEIVE) and AdvisorServeOnly.on():
+            return cls._off_here(operation)
         if operation == PLAN and not arguments:
             return ForgeMirrors.serve_plan()
         if operation == APPLY and not arguments:
@@ -54,13 +58,20 @@ class ForgeServe:
             return ForgeMove.serve_restore(
                 arguments[0], arguments[1] if len(arguments) > 1 else None
             )
-        if operation == PROMOTE and not arguments:
-            return ForgeMove.serve_promote()
         return cls.serve_move(operation, arguments)
+
+    @staticmethod
+    def _off_here(operation: str) -> int:
+        """An advisor machine's answer: the record then sends its backup to another node."""
+        from dreamference.advisor.serve_only import NO_FORGE
+
+        applied = operation == APPLY
+        (sys.stdout if applied else sys.stderr).write(f"{NO_FORGE}\n")
+        return 0 if applied else REFUSED
 
     @classmethod
     def serve_move(cls, operation: str, arguments: list[str]) -> int:
-        """Run one of the three operations a mirror pulling the role over asks for.
+        """Run one of the operations that move the role.
 
         Args:
             operation: The operation's name.
@@ -69,6 +80,8 @@ class ForgeServe:
         Returns:
             int: The exit code; 2 when refused.
         """
+        if operation == PROMOTE and not arguments:
+            return ForgeMove.serve_promote()
         if operation == HAND_OVER and not arguments:
             return ForgeMove.serve_hand_over()
         if operation == UNFREEZE and not arguments:

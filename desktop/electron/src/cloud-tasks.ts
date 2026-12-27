@@ -8,7 +8,6 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { parse } from "smol-toml";
 
 import type {
   CloudCreateInput,
@@ -20,9 +19,10 @@ import type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
-import { pinnedCaFrom } from "./admin-connection";
+import { gateCaFrom } from "./admin-connection";
 import { remoteSessionsEnabled } from "./bridge";
 import { pinnedHttps, type AdminReply, type AdminRequest, type AdminTransport } from "./admin-forward";
+import { parseToml } from "./toml";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8000/backend-api";
 const CLOUD_URL_ENV = "CODEX_CLOUD_TASKS_BASE_URL";
@@ -68,12 +68,12 @@ function readText(file: string): string | null {
   }
 }
 
-function readConfig(codexHome: string | null): Record<string, unknown> | null {
+export function readConfig(codexHome: string | null): Record<string, unknown> | null {
   if (!codexHome) return null;
   const raw = readText(path.join(codexHome, "config.toml"));
   if (raw === null) return null;
   try {
-    const parsed = parse(raw);
+    const parsed = parseToml(raw);
     return typeof parsed === "object" && parsed !== null ? (parsed as Record<string, unknown>) : null;
   } catch {
     return null;
@@ -185,8 +185,8 @@ function resolvePinnedCa(
 ): string | null {
   const explicit = env[CA_ENV]?.trim();
   if (explicit) return readPemFile(explicit);
-  if (activeNodeId) {
-    const pinned = pinnedCaFrom(codexHome, activeNodeId);
+  if (codexHome && activeNodeId) {
+    const pinned = gateCaFrom(codexHome, activeNodeId, baseUrl);
     if (pinned) return pinned;
   }
   if (isLoopbackHost(baseUrl.hostname) && localHome) {
@@ -286,10 +286,11 @@ async function requestCloudJson(
     const ca = resolvePinnedCa(codexHome, localHome, baseUrl, auth.activeNodeId, env);
     if (!ca) throw new Error(MISSING_PIN_MESSAGE);
     const transport = options.httpsTransport ?? pinnedHttps;
-    reply = await transport({ method, url: fullUrl, ca, headers, body, maxBytes: CLOUD_REPLY_MAX });
+    const node = auth.activeNodeId, operatorCa = !!env[CA_ENV]?.trim();
+    reply = await transport({ method, url: fullUrl, ca, node, operatorCa, headers, body, maxBytes: CLOUD_REPLY_MAX });
   } else {
     const transport = options.httpTransport ?? loopbackHttp;
-    reply = await transport({ method, url: fullUrl, ca: "", headers, body, maxBytes: CLOUD_REPLY_MAX });
+    reply = await transport({ method, url: fullUrl, ca: "", node: null, headers, body, maxBytes: CLOUD_REPLY_MAX });
   }
 
   let data: unknown = null;

@@ -1,6 +1,5 @@
 //! `ragon advise --hook <event>`: the gate, the packet, one bounded call, the answer as hook output.
-//! A failed consult lets the turn continue. A question over the size limit always says so; with the
-//! time limit enabled every other failure shows a general notice.
+//! A failed consult lets the turn continue and reports a specific reason when one is available.
 use crate::client::{self, CallError, Endpoint, Probe};
 use crate::gate::{self, Consult};
 use crate::packet::{self, Inputs};
@@ -11,12 +10,14 @@ use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::ChildStdout;
 use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
 const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
+/// The same for a chain of Macs, which is down as soon as one of its machines is.
+const CHAIN_LOST: &str = "The advisor did not answer, so this session goes on without advice.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
@@ -54,6 +55,8 @@ pub struct Env {
     /// The paired node's pinned CA (a PEM file the launcher exports); an `https` address is called
     /// only with it, and trusts nothing else.
     pub ca_file: Option<PathBuf>,
+    /// The id of the paired node `ca_file` is the pin of; the launcher sets the two together.
+    pub node: Option<String>,
     pub level: Level,
     /// Air-gap is `on` for this session (the launcher resolves it): the request goes to the paired
     /// local node only, never to an address that is merely reachable (AD1 F3).
@@ -61,9 +64,16 @@ pub struct Env {
     /// The address is a paired node's: the launcher took it from the paired list (the node channel's
     /// pinned identity), not from an advertisement or a hand-set variable.
     pub paired: bool,
+    /// The address is the gate of the cluster's primary, which asks the cluster's advisor (FRONTDOOR
+    /// R34). The launcher has then filled in the address, the token, the CA and the id already.
+    pub door: bool,
     /// The wait limit: 3 minutes interactive, 20 minutes for a background task (rulings 76, 77).
     pub wait: Duration,
-    deadline: Option<Instant>,
+    pub(crate) deadline: Option<Instant>,
+    /// When a hook's wait limit ends, with or without the time limit: git, the probe and the answer share it.
+    collect_by: Option<Instant>,
+    /// The advisor is the chain of Macs: a consult that fails is always said (`Setup::chain`).
+    chain: bool,
     /// How long to wait behind another consult before skipping.
     pub queue_wait: Duration,
     pub probe_timeout: Duration,
@@ -75,6 +85,17 @@ pub struct Env {
     pub cap_chars: usize,
     pub short_context: bool,
     effort_rule: bool,
+    pub stream: bool,
+    /// Whether a session is told of every question that got no answer. So it is on Windows, where the
+    /// halves are two people's desktops and one that is off or restarts is an ordinary day.
+    pub says_failures: bool,
+}
+
+pub fn advisor_home(var: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
+        let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
+        codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
+    })
 }
 
 impl Env {
@@ -85,11 +106,15 @@ impl Env {
             url: None,
             token: None,
             ca_file: None,
+            node: None,
             level: Level::Auto,
             airgap: false,
             paired: false,
+            door: false,
             wait: Duration::from_secs(180),
             deadline: None,
+            collect_by: None,
+            chain: false,
             queue_wait: Duration::from_secs(60),
             probe_timeout: Duration::from_secs(2),
             skip_file: home.join("skip"),
@@ -97,6 +122,8 @@ impl Env {
             cap_chars: packet::DEFAULT_CAP_CHARS,
             short_context: false,
             effort_rule: false,
+            stream: false,
+            says_failures: false,
         }
     }
 
@@ -126,10 +153,7 @@ impl Env {
     /// variables.
     pub fn from_vars(setup: Option<crate::setup::Setup>, lookup: &dyn Fn(&str) -> Option<String>) -> Env {
         let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
-        let home = var("RAGON_ADVISOR_HOME").map(PathBuf::from).unwrap_or_else(|| {
-            let codex = var("CODEX_HOME").map(PathBuf::from).or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".codex")));
-            codex.unwrap_or_else(|| PathBuf::from(".codex")).join("advisor")
-        });
+        let home = advisor_home(&var);
         let mut env = Env::new(&home);
         env.url = var("RAGON_ADVISOR_URL");
         env.token = var("RAGON_ADVISOR_TOKEN");
@@ -138,10 +162,12 @@ impl Env {
         // compared here with the recorded one, never used as the CA.
         let handed_ca = var("RAGON_ADVISOR_CA").map(PathBuf::from);
         let handed_pair = var("RAGON_ADVISOR_PAIR");
+        env.chain = setup.as_ref().is_some_and(|s| s.chain);
         env.set_up = setup.is_some_and(|s| {
             let recorded_ca = (!s.ca_file.is_empty()).then(|| PathBuf::from(&s.ca_file));
             s.installed && s.pair.is_some() && handed_pair == s.pair && env.url.as_deref() == Some(s.url.as_str()) && handed_ca == recorded_ca
         });
+        env.says_failures = cfg!(windows) && env.set_up;
         env.level = crate::resolve::parse_level(var("RAGON_ADVISOR_LEVEL").as_deref());
         if var("RAGON_ADVISOR_BACKGROUND").as_deref() == Some("1") {
             env.wait = Duration::from_secs(20 * 60);
@@ -149,9 +175,7 @@ impl Env {
         let millis = |name: &str| var(name).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_millis);
         env.wait = millis("RAGON_ADVISOR_WAIT_MS").unwrap_or(env.wait);
         env.queue_wait = millis("RAGON_ADVISOR_QUEUE_WAIT_MS").unwrap_or(env.queue_wait);
-        if let Some(path) = var("RAGON_ADVISOR_SKIP_FILE") {
-            env.skip_file = PathBuf::from(path);
-        }
+        env.skip_file = skip_file(lookup);
         env.note_old_skip();
         env
     }
@@ -170,7 +194,7 @@ impl Env {
 
     /// Whether the user pressed the skip key since the hook started. Compares the file's time with
     /// its own earlier one, never with the clock, which can run ahead of file times.
-    fn skip_pressed(&self) -> bool {
+    pub(crate) fn skip_pressed(&self) -> bool {
         self.skip_time().is_some_and(|time| self.skip_before != Some(Some(time)))
     }
 
@@ -185,6 +209,13 @@ impl Env {
     pub fn set_time_limit(&mut self, settings: &toml::Table, started: Instant) {
         let enabled = settings.get("features").and_then(|f| f.get("advisor_time_limit")).and_then(toml::Value::as_bool) == Some(true);
         self.deadline = enabled.then(|| started + self.wait.min(TIME_LIMIT));
+        // Inside the hook's own timeout, which would end it with nothing said.
+        self.collect_by = Some(self.deadline.unwrap_or(started + self.wait));
+    }
+
+    /// When a hook's wait limit ends, and git with it. `None` before the hook's start is known.
+    pub fn collect_by(&self) -> Option<Instant> {
+        self.collect_by
     }
 
     fn wait_limit(&self) -> Duration {
@@ -197,27 +228,59 @@ impl Env {
     }
 }
 
+/// The skip file of a session with this environment: the hook that waits and the key that ends the
+/// wait both take it from here.
+pub fn skip_file(lookup: &dyn Fn(&str) -> Option<String>) -> PathBuf {
+    let var = |name: &str| lookup(name).filter(|v| !v.is_empty());
+    var("RAGON_ADVISOR_SKIP_FILE").map(PathBuf::from).unwrap_or_else(|| advisor_home(&var).join("skip"))
+}
+
+/// The user's skip: creates the skip file, or writes it again when it is there. It is never empty,
+/// so that writing it again changes its time on every system.
+pub fn press_skip(file: &Path) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(file, "skip\n")
+}
+
 /// How a consult ended when it gave no answer.
 #[derive(Debug)]
 struct Ended {
     outcome: &'static str,
     reason: String,
     user_skipped: bool,
-    /// The question was too long to send: the advisor was never asked, so the person is told that.
-    too_long: bool,
+    /// This failure has a specific, user-facing explanation.
+    show_reason: bool,
+    /// Git took the whole wait limit: the advisor was never asked, which is said also without the time limit.
+    in_git: bool,
 }
 
 impl Ended {
     fn notice(&self, env: &Env) -> Option<&str> {
-        if self.too_long {
+        if self.show_reason {
             return Some(&self.reason);
+        }
+        if env.chain {
+            return (!self.user_skipped).then_some(CHAIN_LOST);
+        }
+        if self.in_git {
+            return Some(NO_ANSWER);
+        }
+        // Words may already be on the screen: their end is said also without the time limit.
+        if env.stream && env.deadline.is_none() && self.outcome != "skipped" {
+            return Some(crate::stream::NO_ANSWER);
         }
         (env.deadline.is_some() && !self.user_skipped).then_some(NO_ANSWER)
     }
 }
 
+fn incomplete_reasoning() -> Ended {
+    Ended { show_reason: true, ..ended("error", "The advisor was still reasoning when its response ended.") }
+}
+
 fn ended(outcome: &'static str, reason: impl Into<String>) -> Ended {
-    Ended { outcome, reason: reason.into(), user_skipped: false, too_long: false }
+    Ended { outcome, reason: reason.into(), user_skipped: false, show_reason: false, in_git: false }
 }
 
 fn skipped_by_user() -> Ended {
@@ -225,20 +288,31 @@ fn skipped_by_user() -> Ended {
 }
 
 /// Wait for a validated answer or a skip. With the time limit enabled the worker also owns the probe.
-fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'static str) -> Result<Answer, Ended> {
+fn consult(
+    env: &Env,
+    system: &'static str,
+    user: Option<String>,
+    effort: &'static str,
+    display: &mut impl FnMut(&str) -> io::Result<()>,
+) -> Result<Answer, Ended> {
     if !env.set_up {
         return Err(ended("skipped", "advisor is not set up"));
     }
-    let mut user_text = user.ok_or_else(|| Ended { too_long: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
+    let mut user_text = user.ok_or_else(|| Ended { show_reason: true, ..ended("skipped", "advisor packet exceeds the size limit") })?;
     let url = env.url.as_deref().ok_or_else(|| ended("skipped", "no advisor node"))?;
     if env.airgap && !env.paired {
         return Err(ended("skipped", "air-gap is on: only the paired local node is consulted"));
     }
     let mut endpoint: Endpoint = client::parse_url(url, env.token.clone()).ok_or_else(|| ended("skipped", "advisor address is not an http(s) node address"))?;
-    if env.airgap && !crate::lan::is_local(&endpoint.host) {
+    let local = |at: &Endpoint| if env.door { crate::lan::is_local_gate(&at.host, at.port) } else { crate::lan::is_local(&at.host) };
+    if env.airgap && !local(&endpoint) {
         return Err(ended("skipped", "air-gap is on: the paired advisor address is outside the local network"));
     }
     endpoint.ca_pem = env.ca_file.as_ref().and_then(|path| std::fs::read_to_string(path).ok());
+    endpoint.node = env.node.clone();
+    if env.door {
+        endpoint.base = client::DOOR;
+    }
     if let Err(why) = client::check(&endpoint) {
         return Err(ended("skipped", why));
     }
@@ -251,16 +325,37 @@ fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'stat
         Probe::NotReady(state) => Err(ended("skipped", format!("advisor model not ready ({state})"))),
         Probe::Down(why) => Err(ended("skipped", format!("advisor not answering the probe: {why}"))),
     };
-    // Without the switch the completion budget starts after the probe.
     let limit = env.deadline;
     let probe_timeout = env.probe_timeout;
     let model = if limit.is_none() { Some(probe_model(&endpoint, probe_timeout)?) } else { None };
-    let deadline = limit.unwrap_or_else(|| Instant::now() + env.wait);
+    // What the hook collected before took its part of the wait. A by-hand question's wait starts here.
+    let deadline = limit.or(env.collect_by).unwrap_or_else(|| Instant::now() + env.wait);
     let remaining = move || match limit {
         Some(end) => end.checked_duration_since(Instant::now()).filter(|t| !t.is_zero()).map(Some)
             .ok_or_else(|| ended("timeout", "advisor wait limit reached")),
         None => Ok(None),
     };
+    if env.stream {
+        let model = match model {
+            Some(model) => model,
+            None => {
+                let timeout = probe_timeout.min(remaining()?.unwrap_or(probe_timeout));
+                let ep = endpoint.clone();
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || { let _ = tx.send(probe_model(&ep, timeout)); });
+                wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))?
+            }
+        };
+        let result = crate::stream::consult(&endpoint, &model, &user_text, effort, env, deadline, display);
+        return result.map_err(|error| match error {
+            crate::stream::Error::IncompleteReasoning => incomplete_reasoning(),
+            crate::stream::Error::Cancelled => skipped_by_user(),
+            crate::stream::Error::Busy => ended("skipped", "advisor busy: queue wait limit reached"),
+            crate::stream::Error::Invalid { content, .. } => ended("invalid", format!("invalid answer after one retry: {content}")),
+            crate::stream::Error::Failed => ended("error", crate::stream::NO_ANSWER),
+            crate::stream::Error::Timeout => ended("timeout", crate::stream::NO_ANSWER),
+        });
+    }
     let (tx, rx) = mpsc::channel();
     let queue_wait = env.queue_wait;
     let short_context = env.short_context;
@@ -275,6 +370,7 @@ fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'stat
         loop {
             let content = match client::complete_with_timeout(&endpoint, &model, system, &user_text, 700, effort, remaining()?) {
                 Ok(content) => content,
+                Err(CallError::IncompleteReasoning) => return Err(incomplete_reasoning()),
                 Err(CallError::Busy) if limit.is_some() => return Err(ended("skipped", "advisor busy")),
                 Err(CallError::Busy) if Instant::now() < queue_deadline => {
                     std::thread::sleep(poll);
@@ -301,12 +397,12 @@ fn consult(env: &Env, system: &'static str, user: Option<String>, effort: &'stat
     wait_for_answer(deadline, env, Instant::now, |wait| rx.recv_timeout(wait))
 }
 
-fn wait_for_answer(
+fn wait_for_answer<T>(
     deadline: Instant,
     env: &Env,
     now: impl Fn() -> Instant,
-    mut receive: impl FnMut(Duration) -> Result<Result<Answer, Ended>, mpsc::RecvTimeoutError>,
-) -> Result<Answer, Ended> {
+    mut receive: impl FnMut(Duration) -> Result<Result<T, Ended>, mpsc::RecvTimeoutError>,
+) -> Result<T, Ended> {
     let timeout = || ended("timeout", format!("no answer within the wait limit of {} s", env.wait_limit().as_secs()));
     loop {
         let poll = Duration::from_millis(25);
@@ -326,7 +422,6 @@ fn wait_for_answer(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if env.skip_pressed() {
-            env.take_skip();
             return Err(skipped_by_user());
         }
         if now() >= deadline {
@@ -335,21 +430,35 @@ fn wait_for_answer(
     }
 }
 
-fn git_head(cwd: &Path) -> String {
-    ragon_safegit::output(cwd, &["rev-parse", "HEAD"]).ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default()
+/// The commit a session starts from; empty when git did not say within 30 s or by `deadline`.
+fn git_head(cwd: &Path, deadline: Option<Instant>) -> String {
+    let limit = deadline.map_or(git_limit(None), |by| by.min(git_limit(None)));
+    git_output(cwd, &["rev-parse", "HEAD"], Some(limit)).map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default()
 }
 
-fn consult_packet(env: &Env, items: &[Item], question: &str, full: impl FnOnce() -> Option<String>) -> (Result<Answer, Ended>, u128) {
+fn consult_packet(
+    env: &Env,
+    items: &[Item],
+    question: &str,
+    full: impl FnOnce() -> Option<String>,
+    display: &mut impl FnMut(&str) -> io::Result<()>,
+) -> (Result<Answer, Ended>, u128) {
     let (system, user) = if env.short_context {
-        match packet::short(items, question) {
-            Ok(user) => (packet::SHORT_SYSTEM_PROMPT, Some(user)),
+        let system = if env.stream { crate::stream::PROMPT } else { packet::SHORT_SYSTEM_PROMPT };
+        match packet::short(system, items, question) {
+            Ok(user) => (system, Some(user)),
             Err(why) => return (Err(ended("skipped", why)), 0),
         }
     } else {
         (packet::SYSTEM_PROMPT, full())
     };
     let started = Instant::now();
-    let result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question));
+    let mut result = consult(env, system, user, gate::reasoning_effort(env.effort_rule, question), display);
+    // A skip counts whatever came of the question, also one pressed just before its last reply.
+    if env.skip_pressed() {
+        env.take_skip();
+        result = Err(skipped_by_user());
+    }
     (result, started.elapsed().as_millis())
 }
 
@@ -357,6 +466,8 @@ fn consult_packet(env: &Env, items: &[Item], question: &str, full: impl FnOnce()
 struct Diff {
     text: String,
     hash: String,
+    /// The time limit ended before git did: there is no diff, not an empty one.
+    late: bool,
 }
 
 /// Keep just the two ends of the diff. Hash the whole decoded stream so changes in the omitted
@@ -415,27 +526,34 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
         head.push_str(&packet::cut_marker(chars - packet::DIFF_CAP_CHARS));
     }
     head.extend(tail);
-    Ok(Diff { text: head, hash: format!("{hash:016x}") })
+    Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false })
 }
 
+/// What git prints in `cwd`, for the parts of a consult that are collected before it asks: `None`
+/// when git failed or did not end by `deadline` (after 30 s without one).
+///
 /// The hooks run outside the sandbox in a checkout whose config the agent can write, so git goes
 /// through `ragon_safegit`, which starts none of the programs that config names.
-fn git_diff(cwd: &Path, head: &str) -> Diff {
+pub fn git_output(cwd: &Path, args: &[&str], deadline: Option<Instant>) -> Option<Vec<u8>> {
+    let whole = |mut output: ChildStdout| {
+        let mut bytes = Vec::new();
+        output.read_to_end(&mut bytes).map(|_| bytes)
+    };
+    ragon_safegit::read_by(cwd, args, git_limit(deadline), whole).ok().flatten()
+}
+
+fn git_limit(deadline: Option<Instant>) -> Instant {
+    deadline.unwrap_or_else(|| Instant::now() + ragon_safegit::DEFAULT_TIMEOUT)
+}
+
+fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
     let mut args = vec!["diff"];
     if !head.is_empty() {
         args.push(head);
     }
-    let Ok(mut child) = ragon_safegit::command(cwd, &args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else {
-        return Diff::default();
-    };
-    let captured = capture_diff(child.stdout.take().expect("piped git stdout"));
-    if captured.is_err() {
-        let _ = child.kill();
-    }
-    if child.wait().is_ok_and(|status| status.success()) {
-        captured.unwrap_or_default()
-    } else {
-        Diff::default()
+    match ragon_safegit::read_by(cwd, &args, git_limit(deadline), |output| capture_diff(output)) {
+        Ok(diff) => diff.unwrap_or_default(),
+        Err(error) => Diff { late: error.kind() == io::ErrorKind::TimedOut, ..Diff::default() },
     }
 }
 
@@ -492,6 +610,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     if env.level == Level::Off {
         return None;
     }
+    let started = Instant::now();
     let mut found = env.clone();
     found.note_old_skip();
     let data: Value = serde_json::from_str(input).ok()?;
@@ -500,7 +619,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let store = Store::new(&env.home);
     if env.level == Level::Verdict && event == Event::PostToolUse {
         // Nothing is asked here; the review at the end of the turn needs the commit from before it.
-        let _ = store.begin(&session, || git_head(&cwd));
+        let _ = store.begin(&session, || git_head(&cwd, env.collect_by));
         return None;
     }
     let rollout_text = match rollout::read(Path::new(data["transcript_path"].as_str()?)) {
@@ -513,7 +632,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     };
     let rollout = rollout::parse(&rollout_text);
     let items = &rollout.items;
-    let state = match store.begin(&session, || git_head(&cwd)) {
+    let state = match store.begin(&session, || git_head(&cwd, env.collect_by)) {
         Ok(state) => state,
         Err(why) => {
             // What was answered before is not known, and nothing can be saved: asking now would ask at every failure.
@@ -541,7 +660,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
 
     let captured_diff = std::cell::OnceCell::new();
-    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head));
+    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by));
     let (kind, consult_kind, round, question, event_name) = match event {
         Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
             Some(Consult::Stuck { key, round, prior }) => {
@@ -569,9 +688,12 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             _ => return None,
         },
         Event::Stop => {
-            let current = diff();
-            let changed = current.hash != state.diff_hash && !current.text.is_empty();
             let active = data["stop_hook_active"].as_bool().unwrap_or(false);
+            // A turn that is not reviewed whatever the diff says does not wait for git.
+            gate::verdict(items, &state, active, true).ok()?;
+            let current = diff();
+            // A diff that git did not finish may hold a change: the review is due, and ends below.
+            let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty());
             match gate::verdict(items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
@@ -592,10 +714,32 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         }
     }
     let env = &found;
+    let collecting = Instant::now();
     let current_diff = diff();
-    let (result, millis) = consult_packet(env, items, &question, || packet::build(&Inputs {
-        items, ledger: &ledger(&rollout_text, &cwd), diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
-    }));
+    let ledger_text = if current_diff.late { String::new() } else { ledger(&rollout_text, &cwd) };
+    // Git ran into the limit: the consult ends here, as one that got no answer.
+    let in_git = current_diff.late || env.collect_by.is_some_and(|by| collecting < by && Instant::now() >= by);
+    // Opened at the first words, after the packet's git commands: a child started while the preview is
+    // open would hold its locks, and the terminal would miss the words for that long.
+    let mut preview = None;
+    let mut display = |text: &str| {
+        if preview.is_none() {
+            preview = store.preview(&session);
+        }
+        // Another process holds a lock: the words come later, or not at all.
+        let Some(preview) = &mut preview else { return Err(io::ErrorKind::WouldBlock.into()) };
+        // The preview only shows the answer; one that cannot be written does not end the question.
+        let _ = preview.append(text);
+        Ok(())
+    };
+    let (result, millis) = if in_git {
+        let failure = if env.take_skip() { skipped_by_user() } else { Ended { in_git, ..ended("timeout", "git did not finish the diff and the ledger within the wait limit") } };
+        (Err(failure), started.elapsed().as_millis())
+    } else {
+        consult_packet(env, items, &question, || packet::build(&Inputs {
+            items, ledger: &ledger_text, diff: &current_diff.text, question: &question, cap_chars: env.cap_chars,
+        }), &mut display)
+    };
 
     // What the answer leaves for later: the advice about a failing command, or that the turn was sent back.
     let (mut advised, mut blocked) = (None, false);
@@ -603,7 +747,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         Err(failure) => {
             store.log(&session, kind, failure.outcome, &failure.reason);
             store.record_call(&session, kind, round, failure.outcome, millis);
-            failure.notice(env).map(|message| json!({"systemMessage": message}).to_string())
+            let general = || (env.says_failures && !failure.user_skipped).then_some(NO_ANSWER);
+            failure.notice(env).or_else(general).map(|message| json!({"systemMessage": message}).to_string())
         }
         Ok(mut answer) => {
             related(&mut answer, items, &current_diff.text);
@@ -630,7 +775,9 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
         // was saved while this one waited and had seen more of the session stays the last one.
         if saved.consult_at == state.consult_at || saved.consult_at <= items.len() {
             saved.consult_at = items.len();
-            saved.diff_hash.clone_from(&current_diff.hash);
+            if !current_diff.late {
+                saved.diff_hash.clone_from(&current_diff.hash);
+            }
         }
         if blocked {
             saved.blocked_turns.push(rollout::turn_start(items));
@@ -663,17 +810,23 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
 /// `ragon advise "<question>"`: one manual consult about the current directory; returns the advice
 /// text or the reason there is none.
 pub fn ask(env: &Env, question: &str, cwd: &Path) -> Result<String, String> {
+    ask_answer(env, question, cwd, |_| Ok(())).map(|answer| answer.render())
+}
+
+pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut(&str) -> io::Result<()>) -> Result<Answer, String> {
     let mut env = env.clone();
     env.note_old_skip();
+    // Nothing ends a by-hand question from outside: only the time limit counts what came before it.
+    env.collect_by = env.deadline;
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
-        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD").text, question, cap_chars: env.cap_chars,
-    }));
+        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline).text, question, cap_chars: env.cap_chars,
+    }), &mut display);
     match result {
         Ok(answer) => {
             store.record_call("manual", "manual", 1, "answered", millis);
-            Ok(answer.render())
+            Ok(answer)
         }
         Err(failure) => {
             store.log("manual", "manual", failure.outcome, &failure.reason);

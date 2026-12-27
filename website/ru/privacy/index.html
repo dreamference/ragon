@@ -4,29 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ваша конфиденциальность | Ragon</title>
-<meta name="description" content="Что Ragon отправляет (ничего) и что устанавливает сайт Ragon.">
+<meta name="description" content="Что Ragon отправляет и чего не отправляет и что устанавливает сайт Ragon.">
 <link rel="canonical" href="https://ragon.dreamference.ai/ru/privacy/">
-<link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
-<link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
-<link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/">
-<link rel="alternate" hreflang="es" href="https://ragon.dreamference.ai/es/">
-<link rel="alternate" hreflang="ar" href="https://ragon.dreamference.ai/ar/">
-<link rel="alternate" hreflang="fr" href="https://ragon.dreamference.ai/fr/">
-<link rel="alternate" hreflang="bn" href="https://ragon.dreamference.ai/bn/">
-<link rel="alternate" hreflang="pt" href="https://ragon.dreamference.ai/pt/">
-<link rel="alternate" hreflang="id" href="https://ragon.dreamference.ai/id/">
-<link rel="alternate" hreflang="ur" href="https://ragon.dreamference.ai/ur/">
-<link rel="alternate" hreflang="ru" href="https://ragon.dreamference.ai/ru/">
-<link rel="alternate" hreflang="de" href="https://ragon.dreamference.ai/de/">
-<link rel="alternate" hreflang="ja" href="https://ragon.dreamference.ai/ja/">
-<link rel="alternate" hreflang="pcm" href="https://ragon.dreamference.ai/pcm/">
-<link rel="alternate" hreflang="mr" href="https://ragon.dreamference.ai/mr/">
-<link rel="alternate" hreflang="vi" href="https://ragon.dreamference.ai/vi/">
-<link rel="alternate" hreflang="te" href="https://ragon.dreamference.ai/te/">
-<link rel="alternate" hreflang="sw" href="https://ragon.dreamference.ai/sw/">
-<link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/">
-<link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/">
-<link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/">
+<link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
+<link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
+<link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/privacy/">
+<link rel="alternate" hreflang="es" href="https://ragon.dreamference.ai/es/privacy/">
+<link rel="alternate" hreflang="ar" href="https://ragon.dreamference.ai/ar/privacy/">
+<link rel="alternate" hreflang="fr" href="https://ragon.dreamference.ai/fr/privacy/">
+<link rel="alternate" hreflang="bn" href="https://ragon.dreamference.ai/bn/privacy/">
+<link rel="alternate" hreflang="pt" href="https://ragon.dreamference.ai/pt/privacy/">
+<link rel="alternate" hreflang="id" href="https://ragon.dreamference.ai/id/privacy/">
+<link rel="alternate" hreflang="ur" href="https://ragon.dreamference.ai/ur/privacy/">
+<link rel="alternate" hreflang="ru" href="https://ragon.dreamference.ai/ru/privacy/">
+<link rel="alternate" hreflang="de" href="https://ragon.dreamference.ai/de/privacy/">
+<link rel="alternate" hreflang="ja" href="https://ragon.dreamference.ai/ja/privacy/">
+<link rel="alternate" hreflang="pcm" href="https://ragon.dreamference.ai/pcm/privacy/">
+<link rel="alternate" hreflang="mr" href="https://ragon.dreamference.ai/mr/privacy/">
+<link rel="alternate" hreflang="vi" href="https://ragon.dreamference.ai/vi/privacy/">
+<link rel="alternate" hreflang="te" href="https://ragon.dreamference.ai/te/privacy/">
+<link rel="alternate" hreflang="sw" href="https://ragon.dreamference.ai/sw/privacy/">
+<link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/privacy/">
+<link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/privacy/">
+<link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/next/next.css">
 <script>try{if(localStorage.getItem("front.theme")==="dark")document.documentElement.setAttribute("data-theme","dark")}catch(e){}</script>
@@ -38,8 +38,8 @@
 <p><a href="/">Главная</a></p>
 <h1>Ваша конфиденциальность</h1>
 <p>Две разные вещи: программа, работающая на вашей машине, и этот сайт.</p>
-<h2 id="ragon">Что отправляет Ragon: ничего</h2>
-<p>Ragon, программа на вашей машине, ничего не отправляет ни нам, ни кому-либо ещё: без телеметрии, без аналитики, без отчётов о сбоях. Вы можете проверить это сами командой ragon-admin audit egress.</p>
+<h2 id="ragon">Что Ragon не отправляет</h2>
+<p>Ragon, программа на вашем компьютере, не отправляет ни нам, ни кому-либо ещё аналитику и отчёты о сбоях, а телеметрию по умолчанию не отправляет. На узле Mac или Windows администратор может включить экспорт записей о его операциях (например, названий, времени выполнения и ошибок) в коллектор, который он сам контролирует. То, что он всё же отправляет (запросы к модели, поиск, загрузки и обновления), перечислено в разделе <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">что попадает в сеть и когда</a>. Чтобы проверить сеанс агента, <code>ragon-admin audit egress</code> в Linux и <code>ragon audit egress</code> в Windows отслеживают его и сообщают, с чем он связывается; список выше охватывает больше, чем такой сеанс. У узла Mac такой проверки нет.</p>
 <h2 id="website">Что устанавливает этот сайт</h2>
 <p>Сайт — это не программа. Планируется, что на каждой странице сайта (главная, документация и блог) он будет устанавливать рекламные cookie двух сетей, чтобы позже показывать посетителям рекламу Ragon. Аудитории собираются до запуска любой рекламы.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Ответственный за этот сайт</h3>
 <p>Ответственный: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon ничего не отправляет</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon не отправляет аналитику и отчёты о сбоях, а телеметрию — по умолчанию</a></p></footer>
 </body>
 </html>

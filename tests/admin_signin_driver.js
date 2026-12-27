@@ -1,5 +1,5 @@
 // Drives Admin > Accounts > "Enterprise sign-in" of the shipped web app in a real browser.
-// Usage: node admin_signin_driver.js approve-link | endpoints | mode | company
+// Usage: node admin_signin_driver.js approve-link | endpoints | mode | company | account-users
 // Env: BASE, USER, PASSWORD, NODE_NAME; LINKED (approve-link); DEAD_ISSUER and ISSUER (endpoints).
 // Prints one JSON object: what the page said after each step.
 const { chromium } = require("playwright");
@@ -23,6 +23,15 @@ const env = process.env;
     await landed;
   }
 
+  if (process.argv[2] === "account-users") {
+    // The administrator's own Account page: the list of every account the node holds.
+    await page.goto(env.BASE + "/account");
+    await page.waitForSelector("#users tr");
+    const rows = await page.evaluate(() => [...document.querySelectorAll("#users tr")].map((r) => [...r.cells].map((c) => c.textContent)));
+    console.log(JSON.stringify({ rows }));
+    await browser.close();
+    return;
+  }
   const area = page.getByRole("region", { name: "Enterprise sign-in", exact: true });
   const part = (name) => area.getByRole("region", { name, exact: true });
   const open = async () => {

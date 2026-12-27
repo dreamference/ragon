@@ -24,7 +24,17 @@ fn main() {
     if let Ok(opts) = ragon_supervisor::cli::parse(&args) {
         std::process::exit(ragon_supervisor::cli::run_with_owned(&args, Box::new(drill::PanicOnFile(opts.state_dir))));
     }
-    std::process::exit(ragon_supervisor::cli::run(&args));
+    let state_dir = ragon_supervisor::cli::parse(&args).map_or_else(|_| ragon_supervisor::cli::default_state_dir(), |opts| opts.state_dir);
+    std::process::exit(ragon_supervisor::cli::run_with_owned(&args, Box::new(Plain(state_dir))));
+}
+
+struct Plain(std::path::PathBuf);
+
+impl ragon_supervisor::cli::NodeHooks for Plain {
+    fn airgap_reader(&self) -> Option<ragon_supervisor::cli::AirgapReader> {
+        let state_dir = self.0.clone();
+        Some(std::sync::Arc::new(move || ragon_airgapped::node_airgapped(Some(&ragon_supervisor::node_home::web_home(&state_dir)))))
+    }
 }
 
 /// `--features drill-panic` (never in a release): the loop panics once `drill-panic` is in the state

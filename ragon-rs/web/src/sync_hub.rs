@@ -385,6 +385,7 @@ async fn follow(State(server): State<Arc<Server>>, Path(thread): Path<String>, Q
             "running": following.running,
             "turn": following.turn,
             "pending": following.pending,
+            "whole": following.whole,
             "queued": following.queued,
             "owner": owner,
             "owner_name": owner_name,

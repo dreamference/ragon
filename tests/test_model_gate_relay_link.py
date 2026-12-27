@@ -550,7 +550,16 @@ def test_a_stream_that_falls_too_far_behind_closes(monkeypatch):
         link = w.hub.open_stream(w.host, "u-ann", mgl.DRIVE)
         for seq in (1, 2, 3):
             await side.to_relay.put(server_message(link.stream, seq, {"method": f"m{seq}"}))
-        await asyncio.sleep(0.05)
+        # The host has taken all three before the controller reads: each is acked and the third
+        # closed the stream. A reader that starts earlier (the hub had no turn on a loaded machine)
+        # empties the queue under it, the third message fits and nothing is closed.
+        told = [await side.sent() for _ in range(4)]
+        assert [(e["type"], e.get("seq_id")) for e in told] == [
+            ("ack", 1),
+            ("ack", 2),
+            ("ack", 3),
+            ("client_closed", None),
+        ]
         assert [await recv(link), await recv(link), await recv(link)] == [
             {"method": "m1"},
             {"method": "m2"},

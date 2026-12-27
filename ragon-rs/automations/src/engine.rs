@@ -1943,13 +1943,13 @@ pub(crate) fn store_new(codex_home: PathBuf) -> AutomationStore {
     AutomationStore { codex_home }
 }
 
-struct FileLock {
-    #[cfg(unix)]
+/// The store's lock, held until it is dropped; the system frees it when the process dies.
+pub(crate) struct FileLock {
     file: fs::File,
 }
 
 impl AutomationStore {
-    fn acquire_lock(&self) -> Result<FileLock> {
+    pub(crate) fn acquire_lock(&self) -> Result<FileLock> {
         let lock_path = self.lock_path();
         if let Some(parent) = lock_path.parent() {
             create_private_dir_all(parent)?;
@@ -1962,34 +1962,15 @@ impl AutomationStore {
             open.mode(0o600);
         }
         let file = open.open(&lock_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: file is an open descriptor owned by `file` for the duration of `flock`.
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-            if rc != 0 {
-                return Err(AutomationError::Io(
-                    std::io::Error::last_os_error().to_string(),
-                ));
-            }
-            Ok(FileLock { file })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            Ok(FileLock {})
-        }
+        file.lock()?;
+        Ok(FileLock { file })
     }
 }
 
-#[cfg(unix)]
 impl Drop for FileLock {
     fn drop(&mut self) {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: `self.file` remains open until after `drop` returns.
-        unsafe {
-            let _ = libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-        }
+        // Unlocked before the close: a child between its fork and its exec still has a copy open.
+        let _ = self.file.unlock();
     }
 }
 
@@ -2004,7 +1985,7 @@ fn create_private_dir_all(path: &Path) -> std::io::Result<()> {
     builder.create(path)
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     let Some(parent) = path.parent() else {
         return Err(AutomationError::Io(format!(
             "path '{}' has no parent directory",
@@ -2416,8 +2397,8 @@ fn write_run(
         record.turn_id = record.turn_id.or_else(|| stored.turn_id.clone());
         record.person_turns = stored.person_turns.clone();
     }
-    let bytes =
-        serde_json::to_vec_pretty(&record).map_err(|e| AutomationError::Json(e.to_string()))?;
+    let on_disk = stored.cloned().or_else(|| stored_run(store, &record));
+    let bytes = crate::report_index::record_bytes(store, &mut record, on_disk.as_ref())?;
     atomic_write(
         &store.run_record_path(&record.automation_id, &record.run_id),
         &bytes,
@@ -2483,7 +2464,7 @@ pub(crate) fn store_give_turn_to_person(
     }
     for (automation_id, run_id) in written {
         let mut run = store_load_run(store, automation_id, run_id)?;
-        // Where the lock keeps nobody out (Windows), another client may have taken the claim.
+        // Where a file system has no locks, another client may have taken the claim.
         if run.person_turns.get(turn_id).is_some_and(|own| own == token) {
             run.person_turns.remove(turn_id);
             write_run(store, &run, None)?;
@@ -2658,6 +2639,8 @@ pub(crate) fn store_prune_runs(store: &AutomationStore, now_ms: i64) -> Result<u
             }
         }
     }
+    // A damaged index stops the messengers, not the clean-up.
+    let _ = crate::report_index::prune(store, cutoff_ms);
     Ok(removed)
 }
 

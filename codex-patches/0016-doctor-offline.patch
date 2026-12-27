@@ -1,7 +1,7 @@
 diff --git a/codex-rs/cli/src/doctor.rs b/codex-rs/cli/src/doctor.rs
 --- a/codex-rs/cli/src/doctor.rs
 +++ b/codex-rs/cli/src/doctor.rs
-@@ -1202,3 +1202,14 @@ fn config_toml_details(config: &Config, details: &mut Vec<String>) {
+@@ -1202,3 +1202,14 @@
  
 +// Ragon: the checks that reach OpenAI or GitHub (sign-in, updates, reachability) are
 +// switched off, not removed; set this to false to restore them. Tests still run them.
@@ -16,13 +16,13 @@ diff --git a/codex-rs/cli/src/doctor.rs b/codex-rs/cli/src/doctor.rs
 +        return ragon_disabled("auth.credentials", "auth");
 +    }
      let mut details = Vec::new();
-@@ -2278,2 +2289,5 @@ async fn websocket_reachability_check(
+@@ -2278,2 +2289,5 @@
  ) -> DoctorCheck {
 +    if RAGON_DOCTOR_OFFLINE {
 +        return ragon_disabled("network.websocket_reachability", "websocket");
 +    }
      let provider = &config.model_provider;
-@@ -2698,2 +2712,5 @@ fn provider_url_for_path(
+@@ -2698,2 +2712,5 @@
  async fn provider_reachability_check(plan: ReachabilityPlan) -> DoctorCheck {
 +    if RAGON_DOCTOR_OFFLINE {
 +        return ragon_disabled("network.provider_reachability", "reachability");
@@ -31,7 +31,7 @@ diff --git a/codex-rs/cli/src/doctor.rs b/codex-rs/cli/src/doctor.rs
 diff --git a/codex-rs/cli/src/doctor/updates.rs b/codex-rs/cli/src/doctor/updates.rs
 --- a/codex-rs/cli/src/doctor/updates.rs
 +++ b/codex-rs/cli/src/doctor/updates.rs
-@@ -53,2 +53,5 @@ const DESKTOP_UPDATE_URL: &str =
+@@ -53,2 +53,5 @@
  pub(super) async fn updates_check(config: &Config) -> DoctorCheck {
 +    if super::RAGON_DOCTOR_OFFLINE {
 +        return super::ragon_disabled("updates.status", "updates");

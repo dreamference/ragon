@@ -318,3 +318,32 @@ fn the_operations_are_those_of_the_schema() {
     known.sort();
     assert_eq!(known, listed);
 }
+
+#[test]
+fn a_follower_gets_what_is_stored_from_then_on_and_never_holds_the_writer_up() {
+    let p = place();
+    let writer = Writer::start(true, &p.dir).unwrap().unwrap();
+    let producer = Producer::start(true, "web", &p.dir).unwrap();
+    producer.emit(&event("web", "web.turn", 1));
+    wait_for("the first record", || stored(&p.dir).len() == 1);
+
+    let first = writer.follow();
+    let lines = writer.follow();
+    assert!(first.recv().is_err(), "a second follower ends the first");
+    producer.emit(&event("web", "web.turn", 2));
+    let line: Value = serde_json::from_str(&lines.recv_timeout(LONG).unwrap()).unwrap();
+    assert_eq!(line["count"], 2, "the record from before is not passed on");
+
+    // Nobody reads: everything is stored all the same.
+    let mut sent = 2;
+    while sent < 3_000 {
+        let more = PRODUCER_QUEUE_MAX_RECORDS / 2;
+        assert!((0..more).all(|_| producer.emit(&event("web", "web.turn", 3))));
+        sent += more;
+        wait_for("the records", || stored(&p.dir).len() == sent);
+    }
+    assert!(lines.try_iter().count() < sent - 2, "the follower's queue has an end");
+    drop(lines);
+    producer.emit(&event("web", "web.turn", 4));
+    wait_for("the last record", || stored(&p.dir).len() == sent + 1);
+}

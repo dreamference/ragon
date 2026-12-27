@@ -234,8 +234,10 @@ fn exact_due(repo: &Repo, settings: &Settings, behind: u64) -> bool {
 
 fn start(repo: &Repo, settings: &Settings, exact: bool) -> Result<Option<std::process::Child>> {
     index::write_cbmignore(repo, settings)?;
-    let (plan, _) = plan::build(repo, settings, exact);
+    let (plan, skipped) = plan::build(repo, settings, exact);
     if plan.runs.is_empty() {
+        // Nobody reads this process's output: `code-index.log` says why nothing runs.
+        let _ = crate::paths::append_code_index_log(repo, "nothing to index", &skipped.join("\n"));
         return Ok(None);
     }
     index::spawn_supervisor_child(repo, &plan).map(Some)

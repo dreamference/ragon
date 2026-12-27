@@ -258,6 +258,12 @@ table! {
         "Sin sesión iniciada. Ejecute ragon login.", "Nicht angemeldet. Führen Sie ragon login aus.",
         "Non connecté. Lancez ragon login."],
     Usage => ["Usage: {0}", "Uso: {0}", "Uso: {0}", "Verwendung: {0}", "Utilisation : {0}"],
+    TypeWholeLine => [
+        "/{0} was not sent: type the whole line and press Enter, so that the password stays as you type it.",
+        "/{0} não foi enviado: digite a linha inteira e pressione Enter, para que a senha fique como você a digita.",
+        "/{0} no se envió: escriba la línea completa y pulse Enter, para que la contraseña quede como la escribe.",
+        "/{0} wurde nicht gesendet: Geben Sie die ganze Zeile ein und drücken Sie Enter, damit das Passwort bleibt, wie Sie es eingeben.",
+        "/{0} n'a pas été envoyé : saisissez la ligne entière et appuyez sur Entrée, pour que le mot de passe reste tel que vous le saisissez."],
     SessionEnded => [
         "Not signed in, or the session ended. Run ragon login.",
         "Não conectado, ou a sessão terminou. Execute ragon login.",

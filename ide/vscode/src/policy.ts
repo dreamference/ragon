@@ -23,6 +23,7 @@ import {
 // Plain Node, no Electron: the desktop app's own reading of the Ask folders, so both hosts tell an Ask thread the same way.
 import { env } from "vscode";
 import { stringsFor } from "./strings";
+import { WaitingRequests } from "./waiting";
 import { automationsEnabledByRequirements, folderOf, isWorkFolder } from "../../../desktop/electron/src/ask";
 
 export { POLICY, airgapThread, levelMatters, namedPrompt };
@@ -147,10 +148,13 @@ export const STATE_LIMIT = "app-server state limit exceeded";
  * the folder of each thread the server named. A new child starts with a new filter (`reset`).
  */
 export class PolicyFilter {
-  private readonly pending = new Set<string>();
   private readonly places = new Map<string, string>();
+  private readonly pending: WaitingRequests;
 
-  constructor(private readonly policy: Policy = POLICY) {}
+  /** `platform`: the system the child runs on, which is the host's own. */
+  constructor(private readonly policy: Policy = POLICY, platform: NodeJS.Platform = process.platform) {
+    this.pending = new WaitingRequests((thread) => this.placeOf(thread), platform === "win32");
+  }
 
   /** Forgets every pending request and thread folder: the child exited or a new one started. */
   reset(): void {
@@ -160,7 +164,7 @@ export class PolicyFilter {
 
   /** The server's requests still waiting on the panel's answer, by their JSON id. */
   pendingRequests(): string[] {
-    return [...this.pending];
+    return this.pending.keys();
   }
 
   /** The folder the server named for a thread, where its air-gap level is read; null when unknown. */
@@ -168,7 +172,7 @@ export class PolicyFilter {
     return this.places.get(threadId) ?? null;
   }
 
-  /** One line the child wrote on stdout. A server request is remembered until it is answered or resolved. */
+  /** One line the child wrote on stdout. A server request is remembered until it is answered or resolved, and the panel gets it with its `arrival` (waiting.ts). */
   fromServer(line: string): FromServer | null {
     if (line.trim() === "") return null;
     let value: unknown;
@@ -189,18 +193,31 @@ export class PolicyFilter {
       return { stateLimit: true };
     }
     if (place) this.places.set(place.thread, place.cwd);
-    if (method !== undefined && hasId) this.pending.add(JSON.stringify(value.id));
-    if (method === "serverRequest/resolved" && !hasId && isObject(value.params) && "requestId" in value.params) {
-      // Answered elsewhere, or ended with its turn: it takes no answer any more.
-      this.pending.delete(JSON.stringify(value.params.requestId));
+    if (method !== undefined && hasId) {
+      return { deliver: { ...value, arrival: this.pending.arrive(JSON.stringify(value.id), method, value.params) } };
     }
+    this.pending.hear(value);
     return { deliver: value };
   }
 
-  /** One protocol message from the panel, vetted by the shared policy against this child's pending requests. */
+  /**
+   * One protocol message from the panel, vetted by the shared policy against this child's pending requests. An
+   * answer has the form its request's method takes and says in `seen` which request its card showed; only a refusal goes
+   * without (answers.ts). That is read here and not sent on.
+   */
   fromPanel(message: unknown, prompts: PromptSource): FromPanel {
     try {
-      return { send: vetOutgoing(message, this.pending, prompts, this.policy) };
+      let bare = message;
+      if (isObject(message) && typeof message.method !== "string" && "id" in message) {
+        const { seen, ...answer } = message;
+        const refused = this.pending.refusal(JSON.stringify(message.id), answer, seen);
+        if (refused) throw new Error(stringsFor(env.language)[refused]);
+        bare = answer;
+      }
+      const waiting = new Set(this.pending.keys());
+      const send = vetOutgoing(bare, waiting, prompts, this.policy);
+      for (const key of this.pending.keys()) if (!waiting.has(key)) this.pending.delete(key);
+      return { send };
     } catch (error) {
       return { refuse: refusal(error) };
     }

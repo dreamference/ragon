@@ -19,10 +19,13 @@ import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from threading import Thread
+from types import SimpleNamespace
 from typing import ClassVar
 
 import pytest
 
+from dreamference.bash_not_found_error import BashNotFoundError
+from dreamference.git_bash import GitBash
 from dreamference.night_shift import (
     NightShiftHost,
     NightShiftIndex,
@@ -32,6 +35,7 @@ from dreamference.night_shift import (
     NightShiftScheduler,
     NightShiftSettings,
     NightShiftTaskRun,
+    night_shift_runner,
     night_shift_settings,
 )
 from dreamference.night_shift.night_shift_task_run import NUDGE
@@ -65,17 +69,15 @@ FAKE_RAGON = textwrap.dedent("""\
         command = args[args.index("--") + 1:]
         # What runs here is inside the sandbox: a planted hook tells by this whether it escaped.
         os.environ["FAKE_RAGON_SANDBOXED"] = "1"
+        if command[0] == "bash":
+            command = [{bash!r}, *command[1:]]
         if os.name == "nt":
             import shutil, subprocess
             exe = shutil.which(command[0]) or command[0]
-            if command[0] == "bash" and not shutil.which("bash"):
-                git_exe = shutil.which("git")
-                if git_exe:
-                    cand = os.path.join(os.path.dirname(os.path.dirname(git_exe)), "bin", "bash.exe")
-                    if os.path.isfile(cand):
-                        exe = cand
             sys.exit(subprocess.call([exe, *command[1:]]))
         os.execvp(command[0], command)
+    if delay := os.environ.get("FAKE_RAGON_STARTUP_DELAY"):
+        time.sleep(float(delay))
     append_record(calls_path, args)
     env_names = ("DREAMFERENCE_RAGON_PROMPT", "DREAMFERENCE_RAGON_REFINE",
                  "DREAMFERENCE_RAGON_WORKLOAD", "DREAMFERENCE_RAGON_ADAPTER", "NO_PROXY", "no_proxy",
@@ -93,6 +95,10 @@ FAKE_RAGON = textwrap.dedent("""\
             handle.write(text)
     if mode == "hang":
         time.sleep(600)
+    if mode == "slow":
+        # A task that outlasts a short run window; it ends by itself if nothing stops it.
+        time.sleep(float(os.environ.get("FAKE_RAGON_SLOW_S", "15")))
+        mode = "change"
     if mode == "error":
         sys.exit(1)
     if mode == "change_then_error":
@@ -166,6 +172,11 @@ def write_ragon_standin(directory: Path, body: str) -> Path:
     return ragon
 
 
+def stand_in_text() -> str:
+    """The stand-in `ragon` as a script; the bash it starts is the one the product starts."""
+    return FAKE_RAGON.format(python=sys.executable, nudge=NUDGE, bash=GitBash.executable())
+
+
 @pytest.fixture
 def setup(tmp_path, monkeypatch):
     """A repository with one commit, a queue directory and the fake `ragon`."""
@@ -181,7 +192,7 @@ def setup(tmp_path, monkeypatch):
     (repo / "README.md").write_text("readme\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "init")
-    ragon = write_ragon_standin(tmp_path, FAKE_RAGON.format(python=sys.executable, nudge=NUDGE))
+    ragon = write_ragon_standin(tmp_path, stand_in_text())
     calls = tmp_path / "calls.jsonl"
     monkeypatch.setenv("FAKE_RAGON_CALLS", str(calls))
     night = tmp_path / "night"
@@ -739,6 +750,14 @@ def test_a_running_task_keeps_only_what_is_left_of_its_memory_allowance(fake_hos
     assert asked == ["night-t.scope"]
 
 
+def test_the_fake_host_counts_no_agent_run_of_this_machine(fake_host, monkeypatch):
+    # An agent run of this machine holds memory back; a test's host must not see it (#2431).
+    monkeypatch.setattr(
+        NightShiftHost, "agent_run_places", classmethod(lambda cls: [(8 * 1024**3, 0)])
+    )
+    test_a_running_task_keeps_only_what_is_left_of_its_memory_allowance(fake_host, monkeypatch)
+
+
 def test_a_task_cannot_write_the_skills_the_users_next_session_reads(setup, monkeypatch):
     # A local task runs with the user's CODEX_HOME, and the launcher makes `$CODEX_HOME/skills`
     # writable unless the config names `writable_roots`: a hostile task could plant a skill there
@@ -1223,6 +1242,94 @@ def test_the_airgapped_level_resolves_as_the_launcher_does(tmp_path, monkeypatch
     assert level("../escape") == "on"
 
 
+def test_the_task_tests_run_in_git_bash_not_the_wsl_launcher_in_system32(tmp_path, monkeypatch):
+    """#2783: `bash` on a Windows PATH may be the WSL launcher, which fails with no distribution."""
+    git_bin = tmp_path / "Git" / "bin"
+    git_bin.mkdir(parents=True)
+    git_bash = git_bin / "bash.exe"
+    git_bash.write_text("")
+    (tmp_path / "Git" / "cmd").mkdir()
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.write_text("")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe", "git": str(git_exe)}
+    monkeypatch.setattr("dreamference.git_bash.shutil.which", lambda name: found.get(name))
+    assert GitBash.executable() == str(git_bash)
+    del found["git"]
+    found["bash"] = "C:\\Windows\\System32\\bash.exe"  # nothing else: the launcher is all there is
+    monkeypatch.setattr("dreamference.git_bash.WINDOWS_OS", os.name)
+    with pytest.raises(BashNotFoundError):  # a bare `bash` would start that launcher (#3873)
+        GitBash.executable()
+
+
+@pytest.mark.parametrize("sandboxed", [True, False])
+def test_with_only_the_wsl_launcher_a_night_tasks_tests_do_not_start(setup, monkeypatch, sandboxed):
+    """#3873: the runner itself starts no launcher; what it gives to `ragon sandbox` is unchanged."""
+    monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe"}
+    monkeypatch.setattr("dreamference.git_bash.shutil", SimpleNamespace(which=found.get))
+    monkeypatch.setattr("dreamference.git_bash.WINDOWS_OS", os.name)
+    record = queue(setup["night"], setup["repo"], test="touch ran.txt")
+    settings = NightShiftSettings({"test_sandbox": sandboxed})
+    run = NightShiftTaskRun(setup["night"], record, settings, setup["ragon"], time.time() + 60)
+    assert run.run() == "done"
+    result = NightShiftQueue.read(setup["night"], record["id"])["result"]
+    assert result["test_result"] == ("passed" if sandboxed else "untested")
+    assert ("Git for Windows" in result["test_source"]) is not sandboxed
+
+
+def test_the_stand_in_sandbox_takes_gits_bash_not_the_wsl_launcher(tmp_path, monkeypatch):
+    """#3884: with only the `cmd` folder of Git on PATH the stand-in ran the WSL `bash.exe`."""
+    git_bash = tmp_path / "Git" / "usr" / "bin" / "bash.exe"
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_text("")
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.parent.mkdir()
+    git_exe.write_text("")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe", "git": str(git_exe)}
+    started = []
+
+    def start(program, argv):
+        started.append(argv[0])
+        raise SystemExit(0)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("shutil.which", lambda name, *a, **k: found.get(name))
+        script = tmp_path / "ragon.py"
+        script.write_text(stand_in_text(), encoding="utf-8")
+        patch.setattr("os.execvp", start)
+        patch.setattr("subprocess.call", lambda argv: start(argv[0], argv))
+        patch.setattr("sys.argv", ["ragon", "sandbox", "--", "bash", "-c", "true"])
+        patch.setenv("FAKE_RAGON_CALLS", str(tmp_path / "calls"))
+        patch.setenv("FAKE_RAGON_SANDBOXED", "")
+        with pytest.raises(SystemExit):
+            runpy.run_path(str(script), run_name="__main__")
+    assert started == [str(git_bash)]
+
+
+def test_on_windows_the_bash_on_path_is_named_by_its_full_path(tmp_path, monkeypatch):
+    """#2783: a bare `bash` makes CreateProcess run System32's, whatever PATH lists first."""
+    found = str(tmp_path / "Git" / "bin" / "bash.exe")
+    monkeypatch.setattr("dreamference.git_bash.shutil.which", lambda _: found)
+    monkeypatch.setattr("dreamference.git_bash.WINDOWS_OS", os.name)
+    assert GitBash.executable() == found
+
+
+@pytest.mark.parametrize("folder", ["System32", "Sysnative", "SysWOW64", "WindowsApps"])
+@pytest.mark.parametrize("beside_git", [("bin",), ("usr", "bin")])
+def test_no_wsl_launcher_is_taken_for_bash(tmp_path, monkeypatch, folder, beside_git):
+    """#2783: every place Windows keeps a `bash.exe` that only starts WSL."""
+    git_bash = tmp_path.joinpath("Git", *beside_git, "bash.exe")
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_text("")
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.parent.mkdir()
+    git_exe.write_text("")
+    found = {"bash": f"C:\\Users\\x\\{folder}\\bash.exe", "git": str(git_exe)}
+    monkeypatch.setattr("dreamference.git_bash.shutil.which", found.get)
+    assert GitBash.executable() == str(git_bash)
+
+
 def test_unsandboxed_tests_are_an_explicit_choice_and_refused_at_airgapped_on(setup, monkeypatch):
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
@@ -1578,15 +1685,11 @@ def test_the_desktop_apps_bundled_ragon_is_recognised_as_an_app_server(tmp_path)
     busy.mkdir(parents=True)
     # Two commands, so bash cannot exec `sleep` in its own place: with one it often did, and the
     # process's exe became /usr/bin/sleep, so the copy was never seen (about 1 run in 3).
-    server = subprocess.Popen([str(bundled), "-c", "sleep 30; true", "app-server"])
-    other = subprocess.Popen([str(bundled), "-c", "sleep 30; true", "exec"])
+    server = _spawn(bundled, "sleep 30; true", "app-server")
+    other = _spawn(bundled, "sleep 30; true", "exec")
     try:
         for process in (server, other):
             (busy / str(process.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
-        for _ in range(50):  # until both have exec'd the copy
-            if all(os.path.realpath(f"/proc/{p.pid}/exe") == str(bundled) for p in (server, other)):
-                break
-            time.sleep(0.05)
         assert NightShiftHost.busy_app_server_pids(installed, str(tmp_path / "home")) == [
             server.pid
         ]
@@ -1608,10 +1711,9 @@ def test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker(tmp_path):
     installed = str(tmp_path / "installed" / "ragon")
     busy = tmp_path / "home" / "night" / "busy"
     busy.mkdir(parents=True)
-    server = subprocess.Popen([str(other_build), "-c", "sleep 30; true", "web", "serve"])
+    server = _spawn(other_build, "sleep 30; true", "web", "serve")
     try:
         (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
-        _wait_for_exe(server, other_build)
         assert NightShiftHost.busy_app_server_pids(installed, str(tmp_path / "home")) == [
             server.pid
         ]
@@ -1620,12 +1722,19 @@ def test_a_ragon_web_that_is_not_the_installed_ragon_keeps_its_marker(tmp_path):
         server.wait()
 
 
-def _wait_for_exe(process, path):
-    for _ in range(50):  # until it has exec'd the program
-        if os.path.realpath(f"/proc/{process.pid}/exe") == str(path):
-            return
-        time.sleep(0.05)
-    raise AssertionError(f"{process.pid} never ran {path}")
+def _spawn(path, script, *args):
+    """Starts a copy of bash and returns once it runs `script`, on its own word, not after a delay.
+
+    `Popen` returns when the exec has begun; the kernel fills in `/proc/<pid>/cmdline` a moment
+    later, so a reader that comes in between sees an empty command line (bug #3762, a loaded
+    machine). The script's first act is to say it is running.
+    """
+    process = subprocess.Popen(
+        [str(path), "-c", f"echo ready; {script}", *args], stdout=subprocess.PIPE, text=True
+    )
+    assert process.stdout.readline() == "ready\n"
+    assert os.path.realpath(f"/proc/{process.pid}/exe") == str(path)
+    return process
 
 
 def test_a_ragon_replaced_by_a_rebuild_still_counts(tmp_path):
@@ -1640,11 +1749,9 @@ def test_a_ragon_replaced_by_a_rebuild_still_counts(tmp_path):
     busy = tmp_path / "home" / "night" / "busy"
     busy.mkdir(parents=True)
     # `sleep 30; :` keeps bash itself running: a lone command would be exec'd in its place.
-    server = subprocess.Popen([str(installed), "-c", "sleep 30; :", "app-server"])
-    tui = subprocess.Popen([str(installed), "-c", "sleep 30; :"])
+    server = _spawn(installed, "sleep 30; :", "app-server")
+    tui = _spawn(installed, "sleep 30; :")
     try:
-        for process in (server, tui):
-            _wait_for_exe(process, installed)
         (busy / str(server.pid)).write_text('{"threads": ["t1"]}', encoding="utf-8")
         installed.unlink()
         shutil.copy("/bin/bash", installed)
@@ -1947,6 +2054,10 @@ class FakeHost(NightShiftHost):
     @classmethod
     def scope_memory_current(cls, unit):
         return 0
+
+    @classmethod
+    def agent_run_places(cls):
+        return []  # never this machine's own cloud tasks and automations
 
 
 @pytest.fixture
@@ -3633,6 +3744,34 @@ def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(s
     assert run.last_message_path.parent == home
 
 
+def test_a_node_that_cannot_be_asked_for_its_way_holds_back_its_own_task_only(
+    two_nodes, monkeypatch
+):
+    from dreamference.night_shift import NightShiftRemote
+    from dreamference.node.node_job_sender import NodeJobSender
+    from dreamference.node.node_pairing import NodePairing
+
+    night_dir = two_nodes["night"]
+    queue(night_dir, two_nodes["repo"], task_id="20151001-0200-a02")
+    task = {**NightShiftQueue.read(night_dir, "20151001-0200-a02"), "on": "spark-2"}
+    record = {"node": "2222-bbbb", "name": "spark-2", "user": "owner"}
+
+    def no_way(cls, rec, slug):
+        raise LookupError("spark-2 does not answer the check")
+
+    monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name, browse=True: record))
+    monkeypatch.setattr(NodeJobSender, "git_url", classmethod(no_way))
+    notes = []
+    assert NightShiftRemote.hand_off(night_dir, [task], notes) == []
+    assert NightShiftQueue.read(night_dir, task["id"])["status"] == "queued"
+    assert any("does not answer the check" in note for note in notes)
+    done = {"status": "done", "result": {"branch": "night/a02"}}
+    NightShiftRemote._bring_back(night_dir, task, record, done)
+    held = NightShiftQueue.read(night_dir, task["id"])
+    assert held["status"] == "sent"
+    assert "does not answer the check" in held["result"]["last_message"]
+
+
 def test_remote_hand_off_collect_and_bring_back_error_branches(two_nodes, monkeypatch):
     from dreamference.night_shift import NightShiftRemote
     from dreamference.node import NodeJobSender, NodePairing
@@ -3927,19 +4066,33 @@ def test_refine_a_task_cut_off_in_its_study_has_no_session_and_is_studied_again(
     # specs/DREAMFERENCE_RAGON_REFINE.md §5.3 point 5: the window ends the study step, so the
     # task is interrupted with no session, and the next night studies it again from the start.
     monkeypatch.setenv("FAKE_RAGON_MODE", "hang")
+    monkeypatch.setenv("FAKE_RAGON_STARTUP_DELAY", "2.2")
     record = queue(setup["night"], setup["repo"])
+    started = time.time()
+    end = started + 60
     run = NightShiftTaskRun(
         setup["night"],
         record,
         NightShiftSettings({"refine": True}),
         setup["ragon"],
-        deadline=time.time() + 1,
-        window_end=time.time() + 1,
+        deadline=end,
+        window_end=end,
     )
-    assert run.run() == "interrupted"
+
+    def now():
+        return end if NightShiftTaskRun.thread_id_in(run.log_path, 0) else started
+
+    with monkeypatch.context() as clock:
+        clock.setattr(
+            "dreamference.night_shift.night_shift_task_run.time",
+            SimpleNamespace(time=now),
+        )
+        assert run.run() == "interrupted"
+    monkeypatch.delenv("FAKE_RAGON_STARTUP_DELAY")
     record = NightShiftQueue.read(setup["night"], record["id"])
     assert record["session"] is None
     assert record["result"]["refine"]["study_exit"] == "interrupted"
+    assert record["result"]["refine"]["study_session"]
     (only,) = calls(setup)
     assert only[-1].startswith("This is the first of two steps")
     monkeypatch.setenv("FAKE_RAGON_MODE", "refine")
@@ -4028,3 +4181,181 @@ def test_two_attempts_of_one_task_never_share_a_scope_name(setup):
     ]
     assert runs[0].unit_prefix == "ragon-night-20151001-0100-abc-a1"
     assert runs[1].unit_prefix == "ragon-night-20151001-0100-abc-a2"
+
+
+def _recorded_task(status, *history):
+    return {
+        "id": "20261205-0100-rec",
+        "task": "Fix the parser",
+        "status": status,
+        "result": {"branch": "night/20261205-0100-rec"} if status == "done" else {},
+        "history": [{"at": at, "status": state} for at, state in history],
+    }
+
+
+def _record_twice(tmp_path, first, marks, second):
+    """Records `first`, puts the API's `marks` on the run, records `second`; returns the run."""
+    from dreamference.night_shift.night_shift_automations import NightShiftAutomations
+
+    home, night = tmp_path / "codex", tmp_path / "night"
+    (run_id,) = NightShiftAutomations.record_worked_tasks(home, night, [first])
+    path = home / "ragon-automations" / "night-shift" / "runs" / f"{run_id}.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({**stored, **marks}), encoding="utf-8")
+    NightShiftAutomations.record_worked_tasks(home, night, [second])
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("status", ["running", ""])
+def test_the_window_end_records_no_run_for_a_task_still_at_work(tmp_path, status):
+    # Bug #2807: the API shows no run for such a task, and the window end stored it as failed.
+    from dreamference.night_shift.night_shift_automations import NightShiftAutomations
+
+    task = _recorded_task(status, ("2026-12-05T01:00:00Z", "running"))
+    assert (
+        NightShiftAutomations.record_worked_tasks(tmp_path / "codex", tmp_path / "night", [task])
+        == []
+    )
+
+
+def test_a_task_without_history_ends_when_its_file_was_written(tmp_path):
+    # Bug #2807: with no time in the history the API takes the task file's mtime, not the clock.
+    from dreamference.night_shift.night_shift_automations import NightShiftAutomations
+
+    home, night = tmp_path / "codex", tmp_path / "night"
+    task = _recorded_task("done")
+    task_path = night / "tasks" / f"{task['id']}.json"
+    task_path.parent.mkdir(parents=True)
+    task_path.write_text(json.dumps(task), encoding="utf-8")
+    written_ns = 1_700_000_000_123_000_000
+    os.utime(task_path, ns=(written_ns, written_ns))
+
+    (run_id,) = NightShiftAutomations.record_worked_tasks(home, night, [task])
+    path = home / "ragon-automations" / "night-shift" / "runs" / f"{run_id}.json"
+    assert json.loads(path.read_text(encoding="utf-8"))["ended_at_ms"] == 1_700_000_000_123
+
+
+def test_a_finished_task_is_unread_and_unarchived_after_an_interrupted_run(tmp_path):
+    start = ("2026-12-05T01:00:00Z", "running")
+    cut = ("2026-12-05T02:00:00Z", "interrupted")
+    done = ("2026-12-06T01:30:00Z", "done")
+    run = _record_twice(
+        tmp_path,
+        _recorded_task("interrupted", start, cut),
+        {"read": True, "archived": True, "pinned": True},
+        _recorded_task("done", start, cut, done),
+    )
+    assert (run["state"], run["read"], run["archived"], run["pinned"]) == (
+        "done",
+        False,
+        False,
+        True,
+    )
+    assert run["ended_at_ms"] == int(datetime(2026, 12, 6, 1, 30, tzinfo=UTC).timestamp() * 1000)
+
+
+def test_the_window_end_keeps_marks_and_a_discarded_branch_of_an_unchanged_task(tmp_path):
+    task = _recorded_task(
+        "done", ("2026-12-05T01:00:00Z", "running"), ("2026-12-05T02:00:00Z", "done")
+    )
+    marks = {"read": True, "archived": True, "branch": None}
+    run = _record_twice(tmp_path, task, marks, task)
+    assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
+    assert run["ended_at_ms"] == int(datetime(2026, 12, 5, 2, 0, tzinfo=UTC).timestamp() * 1000)
+
+
+@pytest.mark.parametrize("status", ["done", "interrupted"])
+def test_the_window_end_keeps_the_marks_of_a_run_stored_with_the_window_end_time(tmp_path, status):
+    # Bug #2806: before 0.9.12 a run record carried the window end's clock as `ended_at_ms`.
+    task = _recorded_task(
+        status, ("2026-12-05T01:00:00Z", "running"), ("2026-12-05T02:00:00Z", status)
+    )
+    window_end = int(datetime(2026, 12, 5, 6, 0, tzinfo=UTC).timestamp() * 1000)
+    marks = {"read": True, "archived": True, "branch": None, "ended_at_ms": window_end}
+    run = _record_twice(tmp_path, task, marks, task)
+    assert (run["read"], run["archived"], run["branch"]) == (True, True, None)
+    assert run["ended_at_ms"] == window_end
+
+
+def _run_night_cli_with_two_slow_tasks(setup, monkeypatch, *window_args):
+    """`ragon-admin night run <window_args>` over a queue that outlasts a window of a few seconds."""
+    monkeypatch.setenv("FAKE_RAGON_MODE", "slow")
+    # The window is 12 s: a task must outlast it by more than the runner's 2 s poll.
+    monkeypatch.setenv("FAKE_RAGON_SLOW_S", "30")
+    monkeypatch.setenv("CODEX_HOME", str(setup["night"].parent))
+    monkeypatch.setenv("RAGON_NIGHT_RAGON_BIN", setup["ragon"])
+    for index in range(2):
+        queue(
+            setup["night"],
+            setup["repo"],
+            task_text=f"Slow task {index}",
+            task_id=f"20151001-0100-s{index}0",
+        )
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(
+            ["night", "run", *window_args, "--idle-minutes", "0", "--ignore-open-sessions"]
+        )
+    assert exited.value.code == 0
+    first, second = NightShiftQueue.tasks(setup["night"])
+    # The first was stopped where the window closed, the second never started.
+    assert first["status"] != "done"
+    assert second["status"] == "queued" and second["attempts"] == 0
+    assert len(calls(setup)) == 1
+    report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
+    assert "The window closed with 1 task(s) not started; they stay queued." in report
+
+
+def test_night_run_minutes_stops_the_run_and_leaves_the_rest_queued(setup, fake_host, monkeypatch):
+    _run_night_cli_with_two_slow_tasks(setup, monkeypatch, "--minutes", "0.2")
+
+
+def test_night_run_until_stops_the_run_at_that_time(setup, fake_host, monkeypatch):
+    # The clock is set to twelve seconds before a full minute, so that HH:MM is near.
+    real_time = time.time
+    stop = (int(real_time()) // 60 + 2) * 60
+    offset = stop - 12 - real_time()
+    monkeypatch.setattr(time, "time", lambda: real_time() + offset)
+
+    class ShiftedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls.fromtimestamp(time.time(), tz)
+
+    monkeypatch.setattr(night_shift_runner, "datetime", ShiftedDatetime)
+    until = datetime.fromtimestamp(stop).strftime("%H:%M")
+    _run_night_cli_with_two_slow_tasks(setup, monkeypatch, "--until", until)
+
+
+def test_test_timeout_stops_a_task_s_test_run_and_says_so(setup, tmp_path, monkeypatch):
+    finished, beat, stop = (tmp_path / name for name in ("test-ran-to-its-end", "beat", "stop"))
+    finished_sh, beat_sh, stop_sh = (shlex.quote(p.as_posix()) for p in (finished, beat, stop))
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change")
+    # The command writes a byte five times a second for a minute, so that a process left alive
+    # after the timeout shows; `stop` ends it when this test fails.
+    command = (
+        f"for i in $(seq 300); do [ -e {stop_sh} ] && exit 1; echo >> {beat_sh}; sleep 0.2; done; "
+        f"touch {finished_sh}"
+    )
+    record = queue(setup["night"], setup["repo"], test=command)
+    run = NightShiftTaskRun(
+        setup["night"],
+        record,
+        NightShiftSettings({"test_timeout": "2s"}),
+        setup["ragon"],
+        deadline=time.time() + 120,
+    )
+    try:
+        run.run()
+        after = NightShiftQueue.read(setup["night"], record["id"])
+        assert after["result"]["test_result"].startswith("timed out"), after["result"][
+            "test_result"
+        ]
+        assert beat.stat().st_size > 0, "the test command never started"
+        beats = beat.stat().st_size
+        time.sleep(2)
+        assert beat.stat().st_size == beats, "the timed-out test command is still running"
+        assert not finished.exists()
+    finally:
+        stop.touch()

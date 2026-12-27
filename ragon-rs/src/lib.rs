@@ -141,6 +141,7 @@ pub mod sync;
 mod content_debug;
 pub mod turn_trace;
 mod turn_trace_hooks;
+pub mod install_record;
 pub mod uninstall;
 pub mod mac_node_update;
 pub mod node_update;
@@ -555,6 +556,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .skip(1)
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    advise::note_remote(&user_args);
     // In the compatibility mode, `-p` is Claude Code's print mode (compat_print.rs): the task runs
     // as a child `ragon exec --json` and its events are written in the format asked for.
     if compat::mode_now() == compat::Mode::Claude
@@ -587,6 +589,11 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         && matches!(user_args[index].as_str(), "login" | "logout" | "sessions")
         && std::env::var_os(UPSTREAM_TESTS_ENV).is_none()
     {
+        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
+        if let Some(usage) = auth::commands::help(which, rest) {
+            println!("{usage}");
+            std::process::exit(0);
+        }
         let codex_home = codex_utils_home_dir::find_codex_home()
             .context("could not resolve CODEX_HOME")?
             .as_path()
@@ -596,7 +603,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let (which, rest) = (user_args[index].as_str(), &user_args[index + 1..]);
         let mut found = login_command(which, rest, &codex_home, &mut io).await;
         if let Err(error) = found {
             match auth::commands::met_replaced(which, rest, error, &codex_home, &mut io)? {
@@ -695,7 +701,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     {
         #[cfg(target_os = "macos")]
         if user_args.get(index + 1).map(String::as_str) == Some("job") {
-            std::process::exit(ragon_supervisor::job_cli::run(&user_args[index + 2..]));
+            std::process::exit(ragon_supervisor::job_cli::run(
+                &user_args[index + 2..],
+                Some(std::sync::Arc::new(|| ragon_airgapped::node_airgapped(None))),
+            ));
         }
         #[cfg(target_os = "macos")]
         std::process::exit(supervisor_macos::run_cli(&user_args[index + 1..]));
@@ -974,6 +983,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "advise"
     {
+        advise::meet_known(&user_args[index + 1..]).await;
         std::process::exit(advise::run_cli(&user_args[index + 1..]));
     }
     // `loop-guard` shows the loop guard's settings and what it has stopped (loop_guard.rs).
@@ -1069,6 +1079,18 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
             let _ = auth::start(&host, &codex_home, false).await?;
             return Ok(with_backend_base_url(args, &host));
         }
+        // The executor registers over TLS at the primary it is paired with: it trusts the CA this
+        // computer pinned for the address given with `--remote`, never that of a node found some other
+        // way, never one pinned at first use, and never by turning the check off (#2419, #2681,
+        // #2761). A primary that is away does not stop the start: the executor's own loop retries,
+        // with the pin for that address (#2685).
+        if std::env::var_os(UPSTREAM_TESTS_ENV).is_some() {
+            exec_server::unchecked_for_upstream_tests();
+        } else if let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
+            && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
+        {
+            exec_server::prepare_exec_server_remote(remote, &user_args[index + 1..], &auth::system_resolver).await?;
+        }
         return Ok(args);
     }
     // The compatibility mode, fixed for the session's life; a value naming no mode stops here.
@@ -1079,6 +1101,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     });
     // At a configured `on`, Full Access contradicts the level: there is no sandbox to enforce it.
     let configured = airgapped::resolve(None);
+    airgapped::note_launch_level(configured.level);
     if let Some(reason) = airgapped::full_access_conflict(&user_args, configured.level) {
         bail!("{reason}");
     }
@@ -1360,7 +1383,9 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // The test guard and the finish check, when switched on, for every session, `exec` included
     // (guard.rs); before the notice, which shows their lines.
     guard::register(&codex_home, tui);
-    // The advisor's hooks, when the setup recorded on this box has an advisor to ask (advise.rs).
+    // The advisor's hooks, when the setup recorded on this box has an advisor to ask, or the cluster
+    // has one (advise.rs).
+    advise::meet(&host).await;
     advise::register(&codex_home, tui);
     let one_shot = subcommand
         .and_then(|index| command.find_subcommand(&user_args[index]))
@@ -1380,9 +1405,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     // `docs_search`, `docs_read` and `pdf_search`, as the docs block allows (docs_index.rs).
     let args = docs_index::with_tools(args, &docs_block);
     // One MCP server per declared app (apps.rs).
-    let args = apps::with_servers(command, args, &declared_apps, &codex_home, ragon_airgapped::user_config_file().as_deref()).await;
+    let args = apps::with_servers(command, args, &declared_apps, &codex_home).await;
     let app_server = subcommand.is_some_and(|index| user_args[index] == "app-server");
-    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default()).await;
+    let can_drive = ragon_browser::can_drive_browser();
+    let args = with_browser_server(args, &user_args, &codex_home, tui, app_server, Default::default(), can_drive).await;
     // `image_search`, when image search is set up on this node and the air gap is not `on` (images.rs).
     let images_server = images::offered(configured.level == airgapped::Level::On, host_is_local(&host));
     let args = images::with_server(args, images_server.as_ref());
@@ -1503,6 +1529,7 @@ async fn with_browser_server(
     tui: bool,
     app_server: bool,
     loader: codex_config::LoaderOverrides,
+    can_drive: bool,
 ) -> Vec<OsString> {
     let user_args = user_args.split(|arg| arg == "--").next().unwrap_or_default();
     let automation = std::env::var_os("RAGON_AUTOMATION_ID").is_some();
@@ -1510,7 +1537,7 @@ async fn with_browser_server(
         return args;
     }
     if app_server {
-        // Clear previous launch state even when a caller supplies its own browser declaration.
+        // Clear what ended servers left even when a caller supplies its own browser declaration.
         browser_first_run::withdraw(codex_home);
     }
     let cli_args: Vec<String> = args
@@ -1535,13 +1562,21 @@ async fn with_browser_server(
     let (state, composer) = browser_use_state(codex_home, cwd, user_args, loader)
         .await
         .unwrap_or((BrowserUse::Blocked, false));
+    // Where no browser can be driven, the composer offers nothing: no card, no notice, no `@Browser` (#1228).
+    let composer = composer && can_drive;
     let binary = std::env::current_exe().ok();
     let binary = binary.as_deref().and_then(Path::to_str);
-    // Only the desktop launcher publishes app state. A terminal in the same home must leave it alone.
+    let probe = || browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
+    // Only an app-server publishes app state, and only its own. A terminal in the same home must leave it alone.
     if app_server && composer && binary.is_some() {
-        browser_first_run::mark_composer(codex_home, state == BrowserUse::OffBySettings);
+        let first_run = (state == BrowserUse::On).then(|| probe().first_run());
+        browser_first_run::publish(codex_home, state == BrowserUse::OffBySettings, first_run.as_ref());
     }
     let Some(binary) = binary else { return args };
+    // Every call of a declared tool would fail on a machine that cannot drive a browser (#2960).
+    if !can_drive {
+        return args;
+    }
     if state != BrowserUse::On {
         return if composer && state == BrowserUse::OffBySettings && app_server {
             // The chat that `@Browser` switches on has the browser's tools from its first message.
@@ -1554,9 +1589,8 @@ async fn with_browser_server(
             args
         };
     }
-    if composer {
-        let probe = browser_first_run::Probe::real(airgapped::resolve(None).level == airgapped::Level::On);
-        browser_first_run::announce(codex_home, tui, &probe, &|text| {
+    if composer && tui {
+        browser_first_run::announce(codex_home, &probe(), &|text| {
             notice::say(text);
             notice::publish(codex_home, tui);
         });
@@ -1952,12 +1986,17 @@ fn vllm_host_from_toml(text: &str) -> Option<String> {
 
 /// `DREAMFERENCE_CONFIG_PATH`, then `./dreamference.toml`, then `~/.config/dreamference/config.toml`.
 pub(crate) fn config_file() -> Option<PathBuf> {
+    config_file_at(Path::new(""))
+}
+
+/// Resolve the same config as a command started in this working directory.
+pub(crate) fn config_file_at(cwd: &Path) -> Option<PathBuf> {
     if let Ok(path) = std::env::var("DREAMFERENCE_CONFIG_PATH")
         && !path.is_empty()
     {
-        return Some(PathBuf::from(path));
+        return Some(cwd.join(path));
     }
-    let local = PathBuf::from("dreamference.toml");
+    let local = cwd.join("dreamference.toml");
     if local.is_file() {
         return Some(local);
     }
@@ -2657,7 +2696,7 @@ pub fn updated_config_for(existing: &str, catalog_path: &Path, host: &str, accou
     // `network_access = false` stays the user's; it then holds for the read-only sandbox too, which
     // has no key of its own and is given the network by patch 0031 (airgapped.rs).
     let sandbox = table(doc.as_table_mut(), "sandbox_workspace_write");
-    set_if_absent(sandbox, "network_access", true);
+    set_network_access(sandbox, home::old_home_refuses_network());
     // The built-in `skill-installer` downloads a skill from github.com/openai/skills into
     // `$CODEX_HOME/skills`, which the sandbox mounts read-only: `ragon exec` then cannot install
     // one at all, and the TUI needs an approval for each. Only when absent, so
@@ -2691,6 +2730,15 @@ fn table<'a>(parent: &'a mut Table, key: &str) -> &'a mut Table {
     parent[key]
         .as_table_mut()
         .unwrap_or_else(|| unreachable!("{key} was just made a table"))
+}
+
+/// The workspace-write sandbox has the network unless the file says otherwise. `refused`: a "no network"
+/// in the old home folder holds here too, whatever this file says (home.rs).
+fn set_network_access(sandbox: &mut Table, refused: bool) {
+    if refused {
+        sandbox.insert("network_access", value(false));
+    }
+    set_if_absent(sandbox, "network_access", true);
 }
 
 fn set_if_absent(table: &mut Table, key: &str, setting: impl Into<toml_edit::Value>) {
@@ -2737,6 +2785,11 @@ pub fn with_endpoint_args(args: Vec<OsString>, host: &str) -> Vec<OsString> {
     let base_key = format!("model_providers.{PROVIDER}.base_url");
     if !overrides(&base_key) {
         injected.extend(["-c".into(), format!("{base_key}={}", quoted(format!("{gate}/v1"))).into()]);
+    }
+    // Codex refuses a provider without a name, and may read this line without `config.toml`.
+    let name_key = format!("model_providers.{PROVIDER}.name");
+    if !overrides(&name_key) {
+        injected.extend(["-c".into(), format!("{name_key}={}", quoted(auth::node_label(&gate))).into()]);
     }
     if !overrides("chatgpt_base_url") {
         injected.extend(["-c".into(), format!("chatgpt_base_url={}", quoted(format!("{gate}/backend-api/"))).into()]);
@@ -2827,6 +2880,108 @@ mod tests {
         assert!(!browser_session(false, true, true, &strings(&["app-server"])));
     }
 
+    /// Tracker #2009 (codex-patches/0068): the warning about ignored settings names a typo and a setting of the
+    /// other file, and nothing that Ragon reads from this one.
+    #[test]
+    async fn a_setting_that_ragon_reads_is_not_called_ignored() -> anyhow::Result<()> {
+        use codex_config::{LoaderOverrides, NoopThreadConfigLoader, loader::load_config_layers_state};
+
+        let home = tempfile::tempdir()?;
+        let warning = async |config: String| -> anyhow::Result<String> {
+            std::fs::write(home.path().join("config.toml"), config)?;
+            let loader = LoaderOverrides::without_managed_config_for_tests();
+            let files = codex_exec_server::LOCAL_FS.as_ref();
+            let stack = load_config_layers_state(files, home.path(), None, &[], loader, &NoopThreadConfigLoader).await?;
+            Ok(stack.startup_warnings().unwrap_or_default().join("\n"))
+        };
+        let ours = include!("../home_settings.rs");
+        let switches = ours.iter().filter_map(|name| name.strip_prefix("features."));
+        let switches = switches.map(|name| format!("{name} = true\n")).collect::<String>();
+        let ours = format!("[automations]\nmax_parallel = 1\n[features]\n{switches}");
+        assert_eq!(warning(ours.clone()).await?, "");
+        let said = warning(format!("{ours}telemetri = true\nnode_health = true\n")).await?;
+        assert!(said.contains("ignoring 2 ") && said.contains("`features.telemetri`") && said.contains("`features.node_health`"), "{said}");
+        Ok(())
+    }
+
+    /// The record this process published for the desktop app, if any.
+    fn own_record(home: &Path) -> anyhow::Result<Option<serde_json::Value>> {
+        match std::fs::read(browser_first_run::own_record(home)) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// Runs the browser step for a home with `browser_composer` on, on a machine that can or cannot drive a browser.
+    async fn composer_launch(home: &Path, browser_use: bool, tui: bool, can_drive: bool) -> Vec<OsString> {
+        use codex_config::LoaderOverrides;
+
+        std::fs::write(home.join("config.toml"), format!("[features]\nbrowser_use = {browser_use}\nbrowser_composer = true\n"))
+            .expect("write config");
+        let loader = LoaderOverrides {
+            system_requirements_path: Some(home.join("requirements.toml")),
+            ..LoaderOverrides::without_managed_config_for_tests()
+        };
+        let user_args: Vec<String> = if tui { Vec::new() } else { strings(&["app-server"]) };
+        let args = std::iter::once("ragon".to_string()).chain(user_args.iter().cloned()).map(OsString::from).collect();
+        with_browser_server(args, &user_args, home, tui, !tui, loader, can_drive).await
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_gets_no_terminal_notice() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, true, false).await;
+        assert!(!home.path().join("browser/first-run").exists());
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_gets_no_first_run_card() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, false, false).await;
+        assert_eq!(own_record(home.path())?, None);
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_is_not_offered_the_browser_mention() -> anyhow::Result<()> {
+        for browser_use in [true, false] {
+            let home = tempfile::tempdir()?;
+            composer_launch(home.path(), browser_use, false, false).await;
+            assert_eq!(own_record(home.path())?, None, "browser_use = {browser_use}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_declares_no_switched_off_server() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        assert_eq!(composer_launch(home.path(), false, false, false).await, ["ragon", "app-server"]);
+        Ok(())
+    }
+
+    #[test]
+    async fn a_machine_that_cannot_drive_a_browser_declares_no_browser_server() -> anyhow::Result<()> {
+        // #2960: its tools would be listed and every call would fail.
+        let home = tempfile::tempdir()?;
+        assert_eq!(composer_launch(home.path(), true, false, false).await, ["ragon", "app-server"]);
+        assert_eq!(composer_launch(home.path(), true, true, false).await, ["ragon"]);
+        Ok(())
+    }
+
+    /// Asks the real machine, so a native run on each system checks its own answer: nothing on Windows (#1228).
+    #[test]
+    async fn the_browser_mention_follows_what_this_machine_can_drive() -> anyhow::Result<()> {
+        let home = tempfile::tempdir()?;
+        composer_launch(home.path(), true, false, ragon_browser::can_drive_browser()).await;
+        let offered = cfg!(any(target_os = "linux", target_os = "macos"));
+        let record = own_record(home.path())?;
+        assert_eq!(record.is_some(), offered);
+        assert_eq!(record.is_some_and(|record| record["firstRun"]["key"].is_string()), offered);
+        Ok(())
+    }
+
     #[test]
     async fn browser_declaration_is_session_local_and_respects_the_switch() -> anyhow::Result<()> {
         use codex_config::LoaderOverrides;
@@ -2843,7 +2998,7 @@ mod tests {
             let user_args = input.iter().map(|arg| (*arg).to_string()).collect::<Vec<_>>();
             let loader = loader.clone();
             let home = home.path();
-            async move { with_browser_server(args, &user_args, home, tui, app_server, loader).await }
+            async move { with_browser_server(args, &user_args, home, tui, app_server, loader, true).await }
         };
         let app = ["app-server"];
         let declared = declare(&app, false, true).await;
@@ -2902,6 +3057,7 @@ mod tests {
             false,
             true,
             loader.clone(),
+            true,
         )
         .await;
         assert_eq!(
@@ -2925,26 +3081,24 @@ mod tests {
 
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        let marker = home.path().join("browser/switchable.json");
-        let note = home.path().join("browser/first-run.json");
-        assert!(!marker.exists());
-        assert!(!note.exists());
+        let record = || own_record(home.path()).expect("a readable record");
+        let switchable_now = || record().map(|record| record["switchable"].clone());
+        assert_eq!(record(), None);
         std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = true\n")?;
         let switchable = declare(&app, false, true).await;
         assert_eq!(switchable[2], command.as_str());
         assert!(switchable.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
         assert!(switchable.contains(&OsString::from(grace.as_str())), "a chat switched on has its tools at once");
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
+        assert_eq!(switchable_now(), Some(json!(true)));
         assert_eq!(declare(&[], true, false).await, ["ragon"]);
-        assert!(marker.exists(), "a terminal leaves the desktop state alone");
+        assert!(record().is_some(), "a terminal leaves the desktop state alone");
         assert_eq!(declare(&["--disable", "browser_use", "app-server"], false, true).await, ["ragon", "--disable", "browser_use", "app-server"]);
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], false);
+        assert_eq!(switchable_now(), Some(json!(false)));
         assert_eq!(declare(&["--enable", "browser_use", "app-server"], false, true).await[2], command.as_str());
-        assert!(note.exists());
+        assert!(record().is_some_and(|record| record["firstRun"]["key"].is_string()));
         std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        assert!(!marker.exists());
-        assert!(!note.exists());
+        assert_eq!(record(), None);
         assert_eq!(
             declare(&["--enable", "browser_use", "exec"], false, false).await,
             ["ragon", "--enable", "browser_use", "exec"],
@@ -2974,16 +3128,15 @@ mod tests {
         assert_eq!(declare(&app, false, true).await[2], command.as_str());
         std::fs::write(&config, "[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        assert!(!marker.exists());
-        assert!(!note.exists());
+        assert_eq!(record(), None);
 
         std::fs::write(&config, "[features]\nbrowser_use = false\nbrowser_composer = true\n")?;
         assert!(declare(&app, false, true).await.contains(&OsString::from("mcp_servers.ragon_browser.enabled=false")));
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], true);
+        assert_eq!(switchable_now(), Some(json!(true)));
 
         std::fs::write(&requirements, "allow_browser_and_computer_use = true\n[features]\nbrowser_use = false\n")?;
         assert_eq!(declare(&app, false, true).await, ["ragon", "app-server"]);
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(&marker)?)?["switchable"], false);
+        assert_eq!(switchable_now(), Some(json!(false)));
         assert_eq!(
             declare(&["--enable", "browser_use", "app-server"], false, true).await,
             ["ragon", "--enable", "browser_use", "app-server"],
@@ -3397,6 +3550,23 @@ mod tests {
         // The any-address gate is pinned as loopback.
         let any = text(with_endpoint_args(args(&["ragon"]), "http://0.0.0.0:8000"));
         assert!(any.iter().any(|arg| arg == "model_providers.ragon.base_url=\"http://127.0.0.1:8000/v1\""), "{any:?}");
+    }
+
+    /// Codex can read the command line without `config.toml`: when the file has `[permissions]` and no
+    /// `default_permissions`, `exec -s workspace-write` did, and refused a provider without a name.
+    #[test]
+    fn the_provider_on_the_command_line_has_a_name() {
+        let named = |list: &[&str]| -> Vec<String> {
+            with_endpoint_args(list.iter().map(OsString::from).collect(), "http://one:8000")
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .filter(|arg| arg.starts_with("model_providers.ragon.name"))
+                .collect()
+        };
+        assert_eq!(named(&["ragon", "exec", "hi"]), ["model_providers.ragon.name=\"one\""]);
+        // Their own name is left alone, and a base URL of their own needs one too.
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.name=mine"]), ["model_providers.ragon.name=mine"]);
+        assert_eq!(named(&["ragon", "-c", "model_providers.ragon.base_url=\"http://m/v1\""]).len(), 1);
     }
 
     #[test]
@@ -3830,6 +4000,19 @@ mod tests {
         assert!(STREAM_IDLE_TIMEOUT_MS > 3 * 185_000);
         let own = format!("[model_providers.{PROVIDER}]\nstream_idle_timeout_ms = 120000\n");
         assert_eq!(timeout(&own), Some(120_000));
+    }
+
+    #[test]
+    fn a_refusal_in_the_old_home_folder_keeps_the_network_off() {
+        let after = |text: &str, refused| {
+            let mut document: toml_edit::DocumentMut = text.parse().unwrap_or_default();
+            set_network_access(table(document.as_table_mut(), "sandbox_workspace_write"), refused);
+            document["sandbox_workspace_write"]["network_access"].as_bool()
+        };
+        let allowed = "[sandbox_workspace_write]\nnetwork_access = true\n";
+        assert_eq!((after("", false), after(allowed, false)), (Some(true), Some(true)));
+        assert_eq!((after("", true), after(allowed, true)), (Some(false), Some(false)));
+        assert_eq!(after("[sandbox_workspace_write]\nnetwork_access = false\n", false), Some(false));
     }
 
     #[test]
@@ -4448,30 +4631,77 @@ args = ["apps", "serve", "gmail"]
         assert_eq!(left.into_inner(), 3, "it waited while the client was there");
     }
 
-    /// The whole start of an app-server whose client closed the pipe, in a process of its own.
+    /// The whole start of an app-server whose client closed the pipe, in a process of its own with its
+    /// own home, `PATH` and VPN client: the host's VPN must not decide how it ends (tracker #2413).
     #[cfg(unix)]
     #[test]
     async fn an_app_server_told_to_use_stdio_ends_when_its_client_left() {
-        const CHILD: &str = "RAGON_TEST_CLIENT_LEFT";
-        if std::env::var_os(CHILD).is_none() {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "tests::an_app_server_told_to_use_stdio_ends_when_its_client_left", "--nocapture"])
-                .env(CHILD, "1")
-                .stdin(std::process::Stdio::piped())
-                .spawn()
-                .unwrap();
-            drop(child.stdin.take());
-            assert!(child.wait().unwrap().success());
+        const CASE: &str = "RAGON_TEST_CLIENT_LEFT";
+        const NO_NETWORK: &str = "cannot read the installed VPN's network";
+        let Ok(case) = std::env::var(CASE) else {
+            let run = |case: &str| {
+                let home = tempfile::tempdir().unwrap();
+                let bin = home.path().join("bin");
+                std::fs::create_dir(&bin).unwrap();
+                if case == "no VPN" {
+                    // Refused where the test asks for the host's VPN after all.
+                    std::fs::write(bin.join("netbird"), "").unwrap();
+                }
+                let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "tests::an_app_server_told_to_use_stdio_ends_when_its_client_left", "--nocapture"])
+                    .current_dir(home.path())
+                    .env(CASE, case)
+                    // An address for documentation: nobody is there.
+                    .env("DREAMFERENCE_VLLM_HOST", "http://192.0.2.1:9")
+                    .env("DREAMFERENCE_CONFIG_PATH", home.path().join("config.toml"))
+                    .env("HOME", home.path())
+                    .env("CODEX_HOME", home.path())
+                    .env("PATH", &bin)
+                    .env_remove(ragon_node_locator::PIN_ENV)
+                    .env_remove(ragon_node_locator::SESSION_ENV)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let client = child.stdin.take().filter(|_| case == "failing, client there");
+                let end = child.wait_with_output().unwrap();
+                drop(client);
+                let text = format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
+                (!end.status.success()).then_some(text)
+            };
+            let failed: Vec<String> = std::thread::scope(|scope| {
+                let runs = ["no VPN", "missing", "late", "failing", "failing, client there"].map(|case| scope.spawn(move || run(case)));
+                runs.into_iter().filter_map(|run| run.join().unwrap()).collect()
+            });
+            assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
             return;
+        };
+        // Answered in this process: a stand-in program has to be started within the first question's
+        // two seconds, and a busy machine does not manage that (tracker #2413).
+        let network = serde_json::json!({ "netbirdIp": "100.101.102.103/16", "fqdn": "peer.overlay.invalid" });
+        match case.as_str() {
+            "no VPN" => destination::without_vpn(),
+            "missing" => destination::vpn_program(None),
+            // Late: the first question gets no answer.
+            "late" => destination::vpn_answers(&[None, Some(network)]),
+            _ => destination::vpn_answers(&[None]),
         }
-        // An address for documentation: nobody is there.
-        unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", "http://192.0.2.1:9") };
-        for listen in [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]] {
+        let listens = [&["--listen", "stdio://"][..], &["--listen=stdio://"], &[]];
+        for listen in listens.into_iter().take(if case == "no VPN" { 3 } else { 1 }) {
             let command = codex_like();
             let args = ["ragon", "app-server"].iter().chain(listen).map(OsString::from).collect();
             let start = tokio::time::timeout(Duration::from_secs(40), prepare_args(&command, args));
             let error = start.await.expect("the wait ends").unwrap_err();
-            assert_eq!(error.to_string(), node::CLIENT_LEFT, "{listen:?}");
+            // A VPN that cannot be read ends the start by itself, whether or not the client is there.
+            let reason = if case.starts_with("failing") { NO_NETWORK } else { node::CLIENT_LEFT };
+            assert_eq!(error.to_string(), reason, "{listen:?}");
+        }
+        // A question with no answer is asked again with more time; a case without a client asks none.
+        let asked = destination::vpn_questions();
+        match case.as_str() {
+            "no VPN" | "missing" => assert!(asked.is_empty(), "{asked:?}"),
+            _ => assert_eq!(asked[..2], [Duration::from_secs(2), Duration::from_secs(15)], "{asked:?}"),
         }
     }
 
@@ -4573,6 +4803,82 @@ args = ["apps", "serve", "gmail"]
         assert!(config.contains("model_catalog.json") && !config.contains("high-swe"));
         // The sandbox mounts the skills directory as writable, so it has to exist.
         assert!(home.join("skills").is_dir());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A clean home, as a first start has it: what `configure_codex_home` leaves on disk closes the
+    /// vendor's plugin features and update check, and the session's command line points the plugin
+    /// catalogue at the node's gate, never at the vendor.
+    #[test]
+    fn a_clean_home_starts_with_the_vendors_plugin_features_closed() {
+        let home = std::env::temp_dir().join(format!("ragon-clean-home-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        let model = ServedModel {
+            id: "m".into(),
+            max_model_len: 1024,
+            owned_by: String::new(),
+        };
+        let parts = prompt::Parts::default();
+        configure_codex_home(
+            &home,
+            "http://gate.test:8000",
+            &model,
+            &[],
+            &parts,
+            &prompt::Prompt::default_prompt(),
+            true,
+        )
+        .unwrap();
+        let config: toml::Table =
+            toml::from_str(&std::fs::read_to_string(home.join("config.toml")).unwrap()).unwrap();
+        for key in plugins::VENDOR_FEATURES {
+            assert_eq!(
+                config["features"].get(key).and_then(toml::Value::as_bool),
+                Some(false),
+                "{key}"
+            );
+        }
+        assert_eq!(
+            config
+                .get("check_for_update_on_startup")
+                .and_then(toml::Value::as_bool),
+            Some(false)
+        );
+        // The session itself: the vendor's channels are shut on its command line, and the plugin
+        // catalogue and the featured list are asked of the gate.
+        let args = with_endpoint_args(
+            vec![
+                OsString::from("ragon"),
+                OsString::from("exec"),
+                OsString::from("hi"),
+            ],
+            "http://gate.test:8000",
+        );
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.contains(&"chatgpt_base_url=\"http://gate.test:8000/backend-api/\"".to_string()),
+            "{args:?}"
+        );
+        assert!(!args.iter().any(|a| a.contains("chatgpt.com")), "{args:?}");
+        let started = compat_tui::with_settings(
+            vec![
+                OsString::from("ragon"),
+                OsString::from("exec"),
+                OsString::from("hi"),
+            ],
+            &plugins::vendor_settings(),
+        );
+        let started: Vec<String> = started
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            started.contains(&"features.plugin_sharing=false".to_string()),
+            "{started:?}"
+        );
         let _ = std::fs::remove_dir_all(&home);
     }
 

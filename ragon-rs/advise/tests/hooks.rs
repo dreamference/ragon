@@ -377,6 +377,33 @@ fn adv_t2_the_skip_key_ends_the_wait_at_once() {
     assert!(session_log(&b)[0].contains("skipped by the user"));
 }
 
+/// What the terminal's key does (#1371), against a hook that waits: with no file, and with one left
+/// from before the hook, which alone is no skip.
+#[test]
+fn adv_t2_the_key_s_own_write_ends_the_wait_also_over_an_old_file() {
+    for old in [false, true] {
+        let stub = Stub::start(Mode::Never, vec![]);
+        let mut b = session_box(&stub);
+        b.env.wait = Duration::from_secs(20);
+        let home = b.dir.join("codex home");
+        let file = ragon_advise::skip_file(&|name| (name == "CODEX_HOME").then(|| home.to_string_lossy().into_owned()));
+        assert_eq!(file, home.join("advisor").join("skip"));
+        b.env.skip_file = file.clone();
+        if old {
+            ragon_advise::press_skip(&file).unwrap();
+        }
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(400));
+            ragon_advise::press_skip(&file).unwrap();
+        });
+        let started = Instant::now();
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(3), false), None);
+        assert!(started.elapsed() >= Duration::from_millis(300), "the old file is no skip");
+        assert!(started.elapsed() < Duration::from_secs(10), "old {old}: {:?}", started.elapsed());
+        assert!(session_log(&b)[0].contains("skipped by the user"), "old {old}: {:?}", session_log(&b));
+    }
+}
+
 /// The hook finds the node, writes the ledger and runs git before it asks. A skip pressed in that
 /// time counts, and then nothing is sent. The file is made by the step itself: no clock decides.
 #[test]
@@ -1230,6 +1257,37 @@ fn advisor_time_limit_absent_pair_reports_only_an_attempted_consult() {
 }
 
 #[test]
+fn a_pair_that_is_gone_is_said_on_windows_and_the_turn_goes_on() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    for (says, url) in [(true, "http://127.0.0.1:1"), (false, "http://127.0.0.1:1")] {
+        let mut b = session_box(&stub);
+        b.env.url = Some(url.to_owned());
+        b.env.says_failures = says;
+        assert_eq!(hook(&b, Event::PostToolUse, &failing_rollout(2), false), None, "nothing was asked");
+        let output = hook(&b, Event::PostToolUse, &failing_rollout(3), false);
+        if says { assert_notice(output) } else { assert_eq!(output, None) }
+        assert_eq!(calls(&b).len(), 1);
+    }
+}
+
+#[test]
+fn only_a_session_with_a_pair_is_told_and_only_on_windows() {
+    let handed = |name: &str| match name {
+        "RAGON_ADVISOR_URL" => Some("http://127.0.0.1:8730".to_owned()),
+        "RAGON_ADVISOR_PAIR" => Some("bound".to_owned()),
+        "HOME" => Some("/nonexistent".to_owned()),
+        _ => None,
+    };
+    let setup = |installed| ragon_advise::setup::Setup {
+        installed, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("bound".into()), chain: false,
+    };
+    assert_eq!(ragon_advise::Env::from_vars(Some(setup(true)), &handed).says_failures, cfg!(windows));
+    for none in [None, Some(setup(false))] {
+        assert!(!ragon_advise::Env::from_vars(none, &handed).says_failures);
+    }
+}
+
+#[test]
 fn advisor_time_limit_refusal_is_one_notice_without_a_queue_retry() {
     let stub = Stub::start(Mode::Busy, vec![]);
     let mut b = session_box(&stub);
@@ -1365,6 +1423,61 @@ fn short_context_on_retains_the_current_task_last_steps_and_question_on_retry() 
 }
 
 #[test]
+fn a_streamed_question_keeps_the_effort_rule_and_the_short_context() {
+    // The stub answers with a whole completion, so the consult fails; the request is what counts.
+    for (short_context, effort_rule, effort) in [(false, false, "high"), (true, true, "low")] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let mut b = session_box(&stub);
+        b.env.stream = true;
+        b.env.short_context = short_context;
+        let settings = format!("[features]\nadvisor_effort_rule = {effort_rule}");
+        b.env.set_effort_rule(&settings.parse().unwrap());
+        ragon_advise::ask(&b.env, "Where is the retry limit defined?", &b.dir).unwrap_err();
+        let sent = stub.requests().into_iter().find(|r| r.path == "/v1/chat/completions").unwrap();
+        let body: Value = serde_json::from_str(&sent.body).unwrap();
+        assert_eq!((&body["stream"], &body["reasoning_effort"]), (&json!(true), &json!(effort)));
+        assert_eq!(packets(&stub)[0].1.contains("## Diff"), !short_context);
+
+        // A long task fills the short packet up to its cap, whichever system prompt goes with it.
+        let mut lines = vec![user(&"Fix the parser. ".repeat(1_000))];
+        lines.extend(failing_rollout(3).split_off(1));
+        hook(&b, Event::PostToolUse, &lines, false);
+        let (system, packet) = packets(&stub).pop().unwrap();
+        assert_eq!(system.len() + packet.len() <= ragon_advise::packet::SHORT_CAP_BYTES, short_context);
+
+        if short_context {
+            // The budget is that of the prompt sent: the longest question that fits goes out, no longer one.
+            use ragon_advise::packet::{SHORT_CAP_BYTES, SHORT_RETRY};
+            let room = SHORT_CAP_BYTES - system.len() - SHORT_RETRY.len() - "## Question\n\n".len();
+            let asked = packets(&stub).len();
+            ragon_advise::ask(&b.env, &"q".repeat(room), &b.dir).unwrap_err();
+            assert_eq!(packets(&stub).len(), asked + 1);
+            let refused = ragon_advise::ask(&b.env, &"q".repeat(room + 1), &b.dir).unwrap_err();
+            assert_eq!(refused, "question exceeds short advisor packet budget");
+            assert_eq!(packets(&stub).len(), asked + 1);
+        }
+    }
+}
+
+#[test]
+fn a_streamed_hook_opens_its_preview_after_the_packets_commands() {
+    // A child started while the preview is open would hold its locks.
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.stream = true;
+    let rollout = b.dir.join("rollout.jsonl");
+    std::fs::write(&rollout, failing_rollout(3).join("\n")).unwrap();
+    let input = json!({"session_id": "s", "cwd": b.dir, "transcript_path": rollout, "tool_use_id": "c2"}).to_string();
+    let store = ragon_advise::store::Store::new(&b.env.home);
+    let free = std::cell::Cell::new(None);
+    run_hook(Event::PostToolUse, &input, &b.env, &|_, _| {
+        free.set(Some(store.preview("s").is_some()));
+        String::new()
+    });
+    assert_eq!(free.get(), Some(true));
+}
+
+#[test]
 fn short_context_manual_question_is_verbatim_or_explicitly_too_large() {
     let stub = Stub::start(Mode::Normal, vec![]);
     let mut b = session_box(&stub);
@@ -1429,14 +1542,33 @@ fn short_context_runtime_user_messages_keep_the_real_task_and_prior_steps() {
 }
 
 #[test]
+fn short_context_shortens_a_multipart_user_message_and_keeps_its_task() {
+    use ragon_advise::packet::{SHORT_SYSTEM_PROMPT, short};
+    use ragon_advise::rollout::parse;
+
+    // One user message in two parts: what the system supplied, and what the user asked.
+    let context = "<environment_context>\n<cwd>docs</cwd>\n</environment_context>";
+    let task = format!("Rename the help flag. {} Keep the old name working.", "Say why. ".repeat(600));
+    let message = json!({"type": "response_item", "payload": {"type": "message", "role": "user",
+        "content": [{"type": "input_text", "text": context}, {"type": "input_text", "text": task}]}})
+    .to_string();
+    let items = parse(&[user("old task"), message, call("t", "pytest"), output("t", 0, "ok")].join("\n")).items;
+    let packet = short(SHORT_SYSTEM_PROMPT, &items, "Is it done?").unwrap();
+    assert!(!packet.contains("Say why. ".repeat(600).as_str()), "the fixture must be shortened");
+    let (sent, _) = packet.split_once("\n\n## Last steps\n").unwrap();
+    assert!(sent.contains("Rename the help flag.") && sent.ends_with("Keep the old name working."), "{packet}");
+    assert!(!packet.contains("old task"), "{packet}");
+}
+
+#[test]
 fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
     use ragon_advise::packet::{SHORT_RETRY, SHORT_SYSTEM_PROMPT, short};
     use ragon_advise::rollout::parse;
 
     let items = parse(&[user("界"), assistant("Read."), call("t", "test"), output("t", 0, "ok")].join("\n")).items;
-    let empty = short(&items, "").unwrap();
+    let empty = short(SHORT_SYSTEM_PROMPT, &items, "").unwrap();
     let question = "q".repeat(4096 - SHORT_SYSTEM_PROMPT.len() - SHORT_RETRY.len() - empty.len());
-    let exact = short(&items, &question).unwrap();
+    let exact = short(SHORT_SYSTEM_PROMPT, &items, &question).unwrap();
     assert!(
         exact.contains("## Task\n界")
             && exact.contains("assistant: Read.")
@@ -1446,8 +1578,214 @@ fn short_context_tight_budget_retains_the_evidence_or_returns_an_error() {
     assert!(exact.ends_with(&format!("## Question\n{question}\n")));
     assert_eq!(4096, SHORT_SYSTEM_PROMPT.len() + exact.len() + SHORT_RETRY.len());
     assert!(
-        short(&items, &(question + "x"))
+        short(SHORT_SYSTEM_PROMPT, &items, &(question + "x"))
             .unwrap_err()
             .contains("too little room")
     );
+}
+
+/// Makes `dir` a checkout with one change in it, where git stops at a pipe that nothing writes to. After
+/// `released` git can go on: a git that nobody ends then fails the test instead of hanging it.
+#[cfg(target_os = "linux")]
+fn git_stops_at_a_pipe(dir: &Path, released: Duration) -> PathBuf {
+    git(dir, &["init", "--quiet"]);
+    let path = dir.join("tracked.txt");
+    std::fs::write(&path, "original\n").unwrap();
+    git(dir, &["add", "--", "tracked.txt"]);
+    std::fs::write(&path, "changed\n").unwrap();
+    let pipe = dir.join(".git/info/attributes");
+    let _ = std::fs::remove_file(&pipe);
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    let late = pipe.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(released);
+        // git opens it more than once.
+        while late.exists() {
+            let _ = std::fs::OpenOptions::new().write(true).open(&late);
+        }
+    });
+    pipe
+}
+
+/// Tracker #1182: a diff that does not end by the time limit is said, not taken for no change.
+#[cfg(target_os = "linux")]
+fn a_stuck_diff_ends_the_review_with_one_notice(settings: &str) {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
+    let lines = [user("fix it"), patch("tracked.txt"), assistant("Fixed.")];
+
+    let started = std::time::Instant::now();
+    b.env.wait = Duration::from_secs(5);
+    set_limit(&mut b, settings);
+    let answer = hook(&b, Event::Stop, &lines, false);
+
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    let answer: Value = serde_json::from_str(&answer.expect("one notice")).unwrap();
+    assert_eq!(answer, json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
+    assert!(stub.requests().is_empty());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_diff_that_outlasts_the_advisor_time_limit_ends_the_review_with_one_notice() {
+    a_stuck_diff_ends_the_review_with_one_notice("[features]\nadvisor_time_limit = true");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_diff_that_git_does_not_finish_ends_the_review_with_one_notice_without_the_time_limit() {
+    a_stuck_diff_ends_the_review_with_one_notice("");
+}
+
+/// Tracker #2966: what git took is gone from the time the advisor gets, with every switch at its default.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_git_and_a_slow_advisor_share_one_limit_without_the_time_limit() {
+    const LIMIT: Duration = Duration::from_secs(30);
+    const GIT: Duration = Duration::from_secs(15);
+    let stub = Stub::start(Mode::Never, vec![]);
+    let mut b = session_box(&stub);
+    b.env.probe_timeout = Duration::from_secs(2);
+    git_stops_at_a_pipe(&b.dir, GIT);
+
+    let started = Instant::now();
+    b.env.wait = LIMIT;
+    set_limit(&mut b, "");
+    let answer = hook(&b, Event::PostToolUse, &failing_rollout(3), false);
+    let took = started.elapsed();
+
+    // A limit that began again after git would end at GIT + LIMIT or later.
+    assert!(took >= LIMIT && took < GIT + LIMIT, "{took:?}");
+    assert_eq!(answer, None);
+    assert_eq!(stub.completions(), 1);
+    assert_eq!(calls(&b)[0]["outcome"], "timeout");
+}
+
+/// Tracker #2966, #2967: a consult that ends in git is a failed consult. It is recorded, the ledger's git is
+/// not started after the limit, and the next failure does not ask again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_consult_that_ends_in_git_is_recorded_and_not_asked_again_at_the_next_failure() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
+    b.env.wait = Duration::from_secs(5);
+    let ledgers = AtomicUsize::new(0);
+    let mut run = |lines: &[String]| {
+        set_limit(&mut b, "");
+        let path = b.dir.join("rollout.jsonl");
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir, "tool_use_id": last_call(lines)});
+        run_hook(Event::PostToolUse, &input.to_string(), &b.env, &|_, _| {
+            ledgers.fetch_add(1, Ordering::SeqCst);
+            String::new()
+        })
+    };
+
+    assert_message(run(&failing_rollout(3)), "The advisor did not answer. Continuing without advice.");
+    assert_eq!(run(&failing_rollout(4)), None);
+
+    let records = calls(&b);
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!((&records[0]["kind"], &records[0]["round"], &records[0]["outcome"]), (&json!("stuck"), &json!(1), &json!("timeout")));
+    assert_eq!(ledgers.load(Ordering::SeqCst), 0);
+    assert!(stub.requests().is_empty());
+}
+
+/// Tracker #2967: a review that ends in git counts as asked and leaves the last reviewed diff as it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_review_that_ends_in_git_keeps_the_last_reviewed_diff() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    ample_limits(&mut b);
+    let pipe = git_stops_at_a_pipe(&b.dir, Duration::from_secs(60));
+    let parked = b.dir.join("parked");
+    let mut lines = vec![user("fix it"), patch("tracked.txt"), assistant("Fixed.")];
+
+    std::fs::rename(&pipe, &parked).unwrap();
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_eq!(stub.completions(), 1);
+
+    std::fs::rename(&parked, &pipe).unwrap();
+    lines.extend([user("again"), patch("tracked.txt"), assistant("Fixed.")]);
+    let wait = std::mem::replace(&mut b.env.wait, Duration::from_secs(5));
+    set_limit(&mut b, "");
+    assert_message(hook(&b, Event::Stop, &lines, false), "The advisor did not answer. Continuing without advice.");
+    let records = calls(&b);
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[1]["outcome"], "timeout");
+    // The time that git took, which here came before the search for the node.
+    assert!(records[1]["ms"].as_u64().unwrap() >= 4_000, "{records:?}");
+
+    std::fs::remove_file(&pipe).unwrap();
+    b.env.wait = wait;
+    set_limit(&mut b, "");
+    lines.push(assistant("Fixed."));
+    assert_eq!(hook(&b, Event::Stop, &lines, false), None);
+    assert_eq!(stub.completions(), 1, "nothing changed since the last review");
+}
+
+/// Tracker #2967: a turn that is not reviewed whatever the diff says does not wait for git.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_turn_that_is_not_reviewed_never_asks_git() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
+    b.env.wait = Duration::from_secs(5);
+    for (last, active) in [("Fixed.", true), ("Shall I go on?", false)] {
+        set_limit(&mut b, "");
+        assert_eq!(hook(&b, Event::Stop, &[user("fix it"), patch("tracked.txt"), assistant(last)], active), None, "{last}");
+    }
+    assert!(calls(&b).is_empty());
+}
+
+/// Tracker #2967: without a node nothing is said, also when git did not finish (ADV-N2).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_review_without_a_node_stays_silent_when_git_does_not_finish() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let mut b = session_box(&stub);
+    b.env.url = None;
+    git_stops_at_a_pipe(&b.dir, Duration::from_secs(20));
+    b.env.wait = Duration::from_secs(5);
+    set_limit(&mut b, "");
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, [user("fix it"), patch("tracked.txt"), assistant("Fixed.")].join("\n")).unwrap();
+    let input = json!({"session_id": "s1", "transcript_path": path, "cwd": b.dir});
+    assert_eq!(run_hook_finding(Event::Stop, &input.to_string(), &b.env, &|_| {}, &|_, _| String::new()), None);
+    assert!(calls(&b).is_empty());
+}
+
+/// Tracker #2969: at the limit the programs git started end with it.
+#[cfg(unix)]
+#[test]
+fn a_program_that_git_started_ends_with_git_at_the_limit() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    git(&b.dir, &["init", "--quiet"]);
+    let file = b.dir.join("pid");
+    let alias = format!("alias.hang=!sleep 600 & echo $! > '{}'; wait", file.display());
+    // Longer each time, until git was quick enough to start the program within the limit.
+    let pid = (0..6).find_map(|round| {
+        let limit = Instant::now() + Duration::from_secs(2 << round);
+        assert_eq!(ragon_advise::git_output(&b.dir, &["-c", &alias, "hang"], Some(limit)), None);
+        std::fs::read_to_string(&file).ok().filter(|pid| pid.ends_with('\n'))
+    });
+    let pid = pid.expect("git started the program");
+    // Gone, or ended and not yet collected by the system's first process.
+    let runs = || {
+        let ps = std::process::Command::new("ps").args(["-o", "stat=", "-p", pid.trim()]).output().unwrap();
+        let state = String::from_utf8_lossy(&ps.stdout).trim().to_string();
+        !state.is_empty() && !state.starts_with('Z')
+    };
+    let started = Instant::now();
+    while runs() && started.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let left = runs();
+    let _ = std::process::Command::new("kill").arg(pid.trim()).status();
+    assert!(!left, "the program outlived git");
 }

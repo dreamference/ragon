@@ -1,0 +1,25 @@
+{
+  "about": "What a paired key gets for the Advisor's requests, on every node program: dreamference/node/node_advisor_serve.py and ragon-rs/supervisor/src/advisor_answers.rs both run this file. `exit` null: not one of the requests, so the caller refuses it as any other.",
+  "key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFkdmlzb3ItdmVjdG9yLWtleS1vZi10aGlzLWJveC0x",
+  "record": {"half": 1, "build": "b1", "manifest": "m1", "split": "0-23/24-44"},
+  "record_line": "{\"half\": 1, \"build\": \"b1\", \"manifest\": \"m1\", \"split\": \"0-23/24-44\"}",
+  "cases": [
+    {"name": "a probe of one byte", "request": ["advisor-probe", "1"], "exit": 0, "zeros": 1},
+    {"name": "a probe over one block", "request": ["advisor-probe", "1048577"], "exit": 0, "zeros": 1048577},
+    {"name": "a probe of nothing", "request": ["advisor-probe", "0"], "exit": 2, "stderr": "the probe size is out of range\n"},
+    {"name": "a probe over the limit", "request": ["advisor-probe", "67108865"], "exit": 2, "stderr": "the probe size is out of range\n"},
+    {"name": "a probe of a number no program holds", "request": ["advisor-probe", "99999999999999999999999999"], "exit": 2, "stderr": "the probe size is out of range\n"},
+    {"name": "a probe with a sign", "request": ["advisor-probe", "-1"], "exit": null},
+    {"name": "a probe with a word", "request": ["advisor-probe", "many"], "exit": null},
+    {"name": "a probe without a size", "request": ["advisor-probe"], "exit": null},
+    {"name": "a probe with two sizes", "request": ["advisor-probe", "1", "1"], "exit": null},
+    {"name": "the key", "request": ["advisor-key"], "exit": 0, "stdout": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFkdmlzb3ItdmVjdG9yLWtleS1vZi10aGlzLWJveC0x\n"},
+    {"name": "the key of a box without one", "request": ["advisor-key"], "no_key": true, "exit": 1, "stderr": "this box has no ed25519 pairing key\n"},
+    {"name": "the key with a word", "request": ["advisor-key", "private"], "exit": null},
+    {"name": "the status for a node that is not the peer", "request": ["advisor-status"], "exit": 0, "stdout": "not ready\n"},
+    {"name": "the record for a node that is not the peer", "request": ["advisor-record"], "exit": 0, "stdout": "not ready\n"},
+    {"name": "the status with a word", "request": ["advisor-status", "now"], "exit": null},
+    {"name": "the record with a word", "request": ["advisor-record", "all"], "exit": null},
+    {"name": "another word", "request": ["advisor"], "exit": null}
+  ]
+}

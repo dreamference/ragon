@@ -4,8 +4,10 @@
 //! every tab uses, so the router of §7.3 and the relay of §7.4 serve it unchanged); this module adds
 //! the page, its route check and the one call `/ws` cannot make, the cloud-task create.
 //!
-//! The `phone-page` file in the web state directory enables all four phone endpoints. It is
-//! absent by default; `ragon web phone on` writes it, and `--primary` writes `phone-primary`. `phone-internet` is a separate opt-in for public access.
+//! The `phone-page` file in the web state directory enables the phone page. It is absent by
+//! default; `ragon web phone on` writes it, and `--primary` writes `phone-primary`. `phone-internet`
+//! is a separate opt-in for public access. Notifications also require
+//! `[features] remote_sessions = true` in the Ragon configuration.
 //!
 //! Three ways reach the page, and every one needs a signed-in credential: the LAN (and this
 //! machine), the user's overlay, and the internet through the user's relay box. A request that
@@ -27,6 +29,8 @@ use serde_json::json;
 /// The page and its script, compiled in.
 pub const PHONE_HTML: &str = include_str!("../static/phone.html");
 pub const PHONE_JS: &str = include_str!("../static/phone.js");
+/// The service worker that handles a tap on one of the page's notifications.
+pub const PHONE_SW_JS: &str = include_str!("../static/phone-sw.js");
 /// The marker that enables the phone page on this node.
 pub const PAGE_MARKER: &str = "phone-page";
 /// The marker that turns the internet route on; absent means off.
@@ -89,6 +93,17 @@ pub fn page_on(state: &Path) -> bool {
 /// Whether the internet route is switched on.
 pub fn internet_on(state: &Path) -> bool {
     std::fs::symlink_metadata(state.join(INTERNET_MARKER)).is_ok_and(|meta| meta.is_file())
+}
+
+/// Whether the release switch enables phone notifications.
+pub fn notifications_on(codex_home: &Path) -> bool {
+    let Ok(config) = std::fs::read_to_string(codex_home.join("config.toml")) else {
+        return false;
+    };
+    let Ok(config) = config.parse::<toml::Table>() else {
+        return false;
+    };
+    config.get("features").and_then(|features| features.get("remote_sessions")).and_then(toml::Value::as_bool) == Some(true)
 }
 
 /// Why a request is refused.
@@ -229,6 +244,11 @@ pub fn cloud_primary(state: &Path, accounts_url: Option<&str>) -> Option<String>
 /// POSTs the create call to the primary on loopback and returns its status and JSON answer.
 /// `credential` is the node's own `Authorization` value ([`crate::server::Server::primary_credential`]).
 pub async fn post_to_primary(authority: &str, credential: HeaderValue, payload: &Value) -> Result<(u16, Value), String> {
+    ask_primary("POST", "/backend-api/wham/tasks", authority, credential, Some(payload)).await
+}
+
+/// One call to the primary on loopback, signed as this node: its status and JSON answer.
+pub(crate) async fn ask_primary(method: &str, path: &str, authority: &str, credential: HeaderValue, payload: Option<&Value>) -> Result<(u16, Value), String> {
     use axum::body::Body;
     use hyper_util::rt::TokioIo;
     let wait = std::time::Duration::from_secs(10);
@@ -242,12 +262,12 @@ pub async fn post_to_primary(authority: &str, credential: HeaderValue, payload: 
         let _ = connection.await;
     });
     let request = axum::http::Request::builder()
-        .method("POST")
-        .uri("/backend-api/wham/tasks")
+        .method(method)
+        .uri(path)
         .header(header::HOST, authority)
         .header(header::AUTHORIZATION, credential)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(payload.to_string()))
+        .body(payload.map_or_else(Body::empty, |payload| Body::from(payload.to_string())))
         .map_err(|_| "bad request".to_string())?;
     let response = tokio::time::timeout(wait, sender.send_request(request))
         .await

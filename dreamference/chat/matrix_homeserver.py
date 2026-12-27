@@ -871,6 +871,17 @@ class MatrixHomeserver:
         if not admin:
             _say("❌ No homeserver yet: run `ragon-admin matrix start` first.")
             return 1
+        if on:
+            from dreamference.config.airgapped_resolver import AIRGAPPED_OFF
+            from dreamference.node.node_job import NodeJob
+
+            # `off` stays allowed: it is what takes the homeserver off the internet.
+            if NodeJob.node_airgap_level() != AIRGAPPED_OFF:
+                _say(
+                    "❌ Push stays as it was: this node is air-gapped, or its air-gap level could not "
+                    "be read, and push lets the homeserver reach the internet."
+                )
+                return 1
         admin["push"] = on
         cls._save("matrix-admin.json", admin)
         cls._run(["docker", "rm", "-f", MATRIX_CONTAINER], timeout=660)

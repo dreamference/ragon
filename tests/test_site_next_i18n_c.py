@@ -163,7 +163,7 @@ NON_LATIN_SCRIPT = re.compile(r"[\u0900-\u097F\u0600-\u06FF\u3040-\u30FF\u3400-\
 
 
 # Keys pinned to their English text by tests/test_site_next_build.py.
-PINNED_ENGLISH = {"privacy.entity"}
+PINNED_ENGLISH = {"privacy.entity", "comparison.ragon.licence"}  # a licence identifier
 
 
 def _load(lang: str, section: str) -> dict[str, str]:

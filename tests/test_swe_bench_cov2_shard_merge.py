@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from dreamference.swe_bench.swe_bench_evaluator import VARIANTS, SweBenchEvaluator
 from dreamference.swe_bench.swe_bench_gate_hold import GATE_RECORD
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
@@ -150,6 +152,7 @@ def test_gate_sessions_and_pauses_are_joined_each_named_after_its_shard():
     assert gate == {"sessions": [{**session, "run": "a"}], "pauses": [{**pause, "run": "b"}]}
 
 
+@pytest.mark.usefixtures("followed_junction")
 def test_a_scratch_that_is_a_file_is_not_linked_and_a_scratch_directory_is():
     a = shard("a", ["i1"])
     (a.directory / "scratch" / "i1").mkdir(parents=True)
@@ -158,9 +161,11 @@ def test_a_scratch_that_is_a_file_is_not_linked_and_a_scratch_directory_is():
     assert SweBenchShardMerge.merge("m", ["a", "b"]) == 0
     scratch = SweBenchRunStore("m").directory / "scratch"
     assert sorted(path.name for path in scratch.iterdir()) == ["i1"]
-    assert scratch.joinpath("i1").is_symlink()
+    assert scratch.joinpath("i1").resolve() == (a.directory / "scratch" / "i1").resolve()
+    assert scratch.joinpath("i1").resolve() != scratch.joinpath("i1").absolute()
 
 
+@pytest.mark.usefixtures("followed_junction")
 def test_a_scratch_link_that_exists_already_is_not_replaced():
     a = shard("a", ["i1"])
     b = shard("b", ["i2"])

@@ -71,7 +71,7 @@ def test_on_the_engine_gets_the_writers_socket_and_nothing_else_changes(node, tm
     cmd = command(gate=gate)
     assert cmd[-2:] == ["--telemetry", "/ragon-telemetry/engine.sock"]
     volumes = [
-        *("-v", f"{tmp_path}/s/dreamference/logs/telemetry:/ragon-telemetry:ro"),
+        *("-v", f"{tmp_path / 's' / 'dreamference' / 'logs' / 'telemetry'}:/ragon-telemetry:ro"),
         *("--tmpfs", "/ragon-telemetry/traces:ro,size=4k"),
     ]
     assert ModelGate.telemetry_volumes() == volumes
@@ -164,9 +164,7 @@ def test_the_start_says_once_that_an_engine_does_not_take_the_flag(
         raise LaunchedError
 
     monkeypatch.setattr("dreamference.vllm_server.vllm_server_manager.subprocess.run", run)
-    monkeypatch.setattr(
-        "dreamference.vllm_server.vllm_server_manager.MemoryPressureWatchdog.start", guard
-    )
+    monkeypatch.setattr("dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog.start", guard)
     node(text, features)
     with pytest.raises(LaunchedError):
         mgr.start_server(

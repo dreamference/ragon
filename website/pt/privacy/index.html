@@ -4,29 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Sua privacidade | Ragon</title>
-<meta name="description" content="O que o Ragon envia (nada) e o que o site do Ragon define.">
+<meta name="description" content="O que o Ragon envia e não envia, e o que o site do Ragon define.">
 <link rel="canonical" href="https://ragon.dreamference.ai/pt/privacy/">
-<link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/">
-<link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/">
-<link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/">
-<link rel="alternate" hreflang="es" href="https://ragon.dreamference.ai/es/">
-<link rel="alternate" hreflang="ar" href="https://ragon.dreamference.ai/ar/">
-<link rel="alternate" hreflang="fr" href="https://ragon.dreamference.ai/fr/">
-<link rel="alternate" hreflang="bn" href="https://ragon.dreamference.ai/bn/">
-<link rel="alternate" hreflang="pt" href="https://ragon.dreamference.ai/pt/">
-<link rel="alternate" hreflang="id" href="https://ragon.dreamference.ai/id/">
-<link rel="alternate" hreflang="ur" href="https://ragon.dreamference.ai/ur/">
-<link rel="alternate" hreflang="ru" href="https://ragon.dreamference.ai/ru/">
-<link rel="alternate" hreflang="de" href="https://ragon.dreamference.ai/de/">
-<link rel="alternate" hreflang="ja" href="https://ragon.dreamference.ai/ja/">
-<link rel="alternate" hreflang="pcm" href="https://ragon.dreamference.ai/pcm/">
-<link rel="alternate" hreflang="mr" href="https://ragon.dreamference.ai/mr/">
-<link rel="alternate" hreflang="vi" href="https://ragon.dreamference.ai/vi/">
-<link rel="alternate" hreflang="te" href="https://ragon.dreamference.ai/te/">
-<link rel="alternate" hreflang="sw" href="https://ragon.dreamference.ai/sw/">
-<link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/">
-<link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/">
-<link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/">
+<link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
+<link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
+<link rel="alternate" hreflang="hi" href="https://ragon.dreamference.ai/hi/privacy/">
+<link rel="alternate" hreflang="es" href="https://ragon.dreamference.ai/es/privacy/">
+<link rel="alternate" hreflang="ar" href="https://ragon.dreamference.ai/ar/privacy/">
+<link rel="alternate" hreflang="fr" href="https://ragon.dreamference.ai/fr/privacy/">
+<link rel="alternate" hreflang="bn" href="https://ragon.dreamference.ai/bn/privacy/">
+<link rel="alternate" hreflang="pt" href="https://ragon.dreamference.ai/pt/privacy/">
+<link rel="alternate" hreflang="id" href="https://ragon.dreamference.ai/id/privacy/">
+<link rel="alternate" hreflang="ur" href="https://ragon.dreamference.ai/ur/privacy/">
+<link rel="alternate" hreflang="ru" href="https://ragon.dreamference.ai/ru/privacy/">
+<link rel="alternate" hreflang="de" href="https://ragon.dreamference.ai/de/privacy/">
+<link rel="alternate" hreflang="ja" href="https://ragon.dreamference.ai/ja/privacy/">
+<link rel="alternate" hreflang="pcm" href="https://ragon.dreamference.ai/pcm/privacy/">
+<link rel="alternate" hreflang="mr" href="https://ragon.dreamference.ai/mr/privacy/">
+<link rel="alternate" hreflang="vi" href="https://ragon.dreamference.ai/vi/privacy/">
+<link rel="alternate" hreflang="te" href="https://ragon.dreamference.ai/te/privacy/">
+<link rel="alternate" hreflang="sw" href="https://ragon.dreamference.ai/sw/privacy/">
+<link rel="alternate" hreflang="ha" href="https://ragon.dreamference.ai/ha/privacy/">
+<link rel="alternate" hreflang="tr" href="https://ragon.dreamference.ai/tr/privacy/">
+<link rel="alternate" hreflang="x-default" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/next/next.css">
 <script>try{if(localStorage.getItem("front.theme")==="dark")document.documentElement.setAttribute("data-theme","dark")}catch(e){}</script>
@@ -38,8 +38,8 @@
 <p><a href="/">Página inicial</a></p>
 <h1>Sua privacidade</h1>
 <p>Duas coisas diferentes: o programa que roda na sua máquina e este site.</p>
-<h2 id="ragon">O que o Ragon envia: nada</h2>
-<p>O Ragon, o programa na sua máquina, não envia nada para nós nem para ninguém: sem telemetria, sem análises, sem relatórios de falhas. Você mesmo pode conferir com o comando ragon-admin audit egress.</p>
+<h2 id="ragon">O que o Ragon não envia</h2>
+<p>O Ragon, o programa na sua máquina, não envia análises nem relatórios de falhas a nós nem a ninguém, e por predefinição não envia telemetria. Num nó Mac ou Windows, um administrador pode ligar a exportação de registos sobre as suas operações, como nomes, tempos e erros, para um coletor que controla. O que ele de facto envia, como pedidos ao modelo, pesquisas, transferências e atualizações, está listado em <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">o que chega à rede, e quando</a>. Para verificar uma sessão do agente, <code>ragon-admin audit egress</code> no Linux e <code>ragon audit egress</code> no Windows fazem o rastreio e indicam o que ela contacta; a lista acima abrange mais do que uma sessão assim. Um nó Mac não tem essa auditoria.</p>
 <h2 id="website">O que este site define</h2>
 <p>O site não é o programa. Está previsto definir cookies de publicidade de duas redes em todas as páginas do site (página inicial, documentação e blog), para que os visitantes possam receber anúncios do Ragon mais tarde. Os públicos são reunidos antes de qualquer anúncio rodar.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Responsável por este site</h3>
 <p>Responsável: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">O Ragon não envia nada</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">O Ragon não envia análises nem relatórios de falhas e, por predefinição, nem telemetria</a></p></footer>
 </body>
 </html>

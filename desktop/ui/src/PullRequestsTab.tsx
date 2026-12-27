@@ -10,6 +10,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { useDesktopText } from "./i18n/desktop";
 import * as bridge from "./bridge";
 import { copyText } from "./clipboard";
 import { parseDiff } from "./diff";
@@ -78,6 +79,7 @@ export function PullRequestsTab(props: {
   /** DESKTOP §16 B32: whether the thread is at `/airgapped on` (Create is refused there), and the local model's description of the branch's changes. */
   airgapOn?: boolean; draftDefault?: boolean; describe?: ((root: string, title: string, diff: string) => Promise<string>) | null;
 }) {
+  const { locale } = useDesktopText();
   const { root, thread, notice } = props;
   const [inbox, setInbox] = useState<Inbox>("review");
   const [list, setList] = useState<bridge.PullRequest[] | null>(null);
@@ -237,7 +239,7 @@ export function PullRequestsTab(props: {
             <ul className="pr-activity" aria-label="Comments and reviews">
               {activityEntries(activity).map((entry) => (
                 <li key={entry.key}>
-                  <div className="pr-meta"><strong>{entry.who}</strong> {entry.what}{entry.when ? ` · ${new Date(entry.when).toLocaleString()}` : ""}</div>
+                  <div className="pr-meta"><strong>{entry.who}</strong> {entry.what}{entry.when ? ` · ${new Date(entry.when).toLocaleString(locale ?? undefined)}` : ""}</div>
                   {entry.body ? <div className="markdown" dangerouslySetInnerHTML={{ __html: renderMarkdown(entry.body) }} /> : null}
                 </li>
               ))}

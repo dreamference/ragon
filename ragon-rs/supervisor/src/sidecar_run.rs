@@ -186,9 +186,11 @@ pub fn base_env(plan: &Plan) -> Vec<(String, String)> {
     let mut env = vec![
         ("RAGON_SIDECAR_ID".to_string(), plan.id.clone()),
         ("RAGON_NODE_DIR".to_string(), plan.node_dir.display().to_string()),
+        (sidecar::STATE_DIR_VAR.to_string(), plan.state_dir.display().to_string()),
         // On demand, the sidecar may end itself when idle (exit 0); always, it keeps running.
         ("RAGON_SIDECAR_START_MODE".to_string(), plan.start.key().to_string()),
     ];
+    env.extend(crate::node_home::for_parts().into_iter().map(|(name, dir)| (name.to_string(), dir.display().to_string())));
     env.extend(plan.env.iter().cloned());
     env
 }
@@ -397,6 +399,7 @@ pub use win::account_sid;
 #[cfg(windows)]
 mod win {
     use windows_sys::Win32::Foundation::{CloseHandle, FALSE, FILETIME};
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
     };
@@ -586,9 +589,10 @@ mod win {
         }
     }
 
-    /// Lets this process, an administrator's, open for reading what admits no administrator: the
-    /// service's own pin and keys admit the service alone (src/private_file.rs). Without the right
-    /// to it nothing changes, and the open that needs it says so.
+    /// Lets this process, an administrator's, open for reading what admits no administrator (the
+    /// service's own pin and keys admit the service alone, src/private_file.rs) and make a copy that
+    /// belongs to the same account. Without the rights to it nothing changes, and what needs them
+    /// says so.
     pub fn enable_backup() {
         use windows_sys::Win32::Security::{
             AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
@@ -600,10 +604,12 @@ mod win {
             if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token) == 0 {
                 return;
             }
-            let mut luid = std::mem::zeroed();
-            if LookupPrivilegeValueW(std::ptr::null(), wide("SeBackupPrivilege").as_ptr(), &mut luid) != 0 {
-                let wanted = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
-                AdjustTokenPrivileges(token, FALSE, &wanted, 0, std::ptr::null_mut(), std::ptr::null_mut());
+            for right in ["SeBackupPrivilege", "SeRestorePrivilege"] {
+                let mut luid = std::mem::zeroed();
+                if LookupPrivilegeValueW(std::ptr::null(), wide(right).as_ptr(), &mut luid) != 0 {
+                    let wanted = TOKEN_PRIVILEGES { PrivilegeCount: 1, Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }] };
+                    AdjustTokenPrivileges(token, FALSE, &wanted, 0, std::ptr::null_mut(), std::ptr::null_mut());
+                }
             }
             CloseHandle(token);
         }
@@ -612,6 +618,17 @@ mod win {
     /// Who owns a file or folder, its DACL's entries as [`aces_of`] gives them, which file it is and
     /// what is in it, all through one handle; of a link, the link's own.
     pub fn access(path: &std::path::Path) -> Result<super::Access, String> {
+        access_beside(path, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+    }
+
+    /// [`access`], refused while any handle to it may write or delete: the access list was asked
+    /// when that one was opened, and is not asked again.
+    pub fn access_alone(path: &std::path::Path) -> Result<super::Access, String> {
+        access_beside(path, FILE_SHARE_READ)
+    }
+
+    /// [`access`] beside such other handles as `share` admits.
+    fn access_beside(path: &std::path::Path, share: u32) -> Result<super::Access, String> {
         use std::os::windows::fs::OpenOptionsExt;
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::Foundation::{LocalFree, PSID};
@@ -621,12 +638,20 @@ mod win {
             BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DIRECTORY, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_DATA,
             GetFileInformationByHandle, READ_CONTROL,
         };
+        const ERROR_SHARING_VIOLATION: i32 = 32;
         let told = |why: String| format!("{}: it or its access list cannot be read: {why}", path.display());
         let file = std::fs::OpenOptions::new()
             .access_mode(READ_CONTROL | FILE_READ_DATA)
+            .share_mode(share)
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)
-            .map_err(|e| told(e.to_string()))?;
+            .map_err(|e| match e.raw_os_error() {
+                Some(ERROR_SHARING_VIOLATION) => format!(
+                    "{}: another program has it open and could still change or delete it, so it does not say which primary this node follows. Close that program, or restart the computer, then install again",
+                    path.display()
+                ),
+                _ => told(e.to_string()),
+            })?;
         let mut sid: PSID = std::ptr::null_mut();
         let mut acl: *mut ACL = std::ptr::null_mut();
         let mut sd: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
@@ -913,6 +938,9 @@ pub fn no_link_in(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The folders of the pin and of the certificate, from the state folder in.
+pub(crate) const PIN_WAYS: [&[&str]; 2] = [&[".config", "dreamference"], &[".local", "share", "dreamference", "cluster-tls"]];
+
 /// What decides which primary the node follows, from the state folder in, as far as it is there:
 /// the folder itself, those of the pin and of the certificate, and what they hold
 /// (ragon-rs/remote-node `primary_pin`, `cluster_certificate`).
@@ -924,7 +952,7 @@ pub fn pin_places(state_dir: &Path) -> Result<Vec<PathBuf>, String> {
     if is_there(state_dir)? {
         places.push(state_dir.to_path_buf());
     }
-    'ways: for way in [&[".config", "dreamference"][..], &[".local", "share", "dreamference", "cluster-tls"]] {
+    'ways: for way in PIN_WAYS {
         let mut folder = state_dir.to_path_buf();
         for name in way {
             folder.push(name);
@@ -1010,10 +1038,20 @@ pub fn close_between_looks(
     access: impl Fn(&Path) -> Result<Access, String>,
     close: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
+    second_look(state_dir, trusted, access, close).map(|_| ())
+}
+
+/// [`close_between_looks`], and what the second look saw.
+fn second_look(
+    state_dir: &Path,
+    trusted: &[&str],
+    access: impl Fn(&Path) -> Result<Access, String>,
+    close: impl FnOnce() -> Result<(), String>,
+) -> Result<Vec<Seen>, String> {
     let before = judge(&pin_places(state_dir)?, None, trusted, &access)?;
     close()?;
     no_link_in(state_dir)?;
-    judge(&pin_places(state_dir)?, Some(&before), trusted, &access).map(|_| ())
+    judge(&pin_places(state_dir)?, Some(&before), trusted, &access)
 }
 
 /// The `icacls` arguments that close the state folder: a sidecar's private folder, and who installs
@@ -1034,7 +1072,8 @@ pub fn state_dir_args(state_dir: &Path, account: &str, installer: &str) -> Vec<S
 ///
 /// # Errors
 /// It is a link, it could not be closed, something in it is another account's to change or could
-/// not be looked at, or it was taken away, replaced or written to meanwhile.
+/// not be looked at, it was taken away, replaced or written to meanwhile, another program holds it
+/// open to do so or so that it cannot be made anew, or an earlier install was cut off meanwhile.
 #[cfg(windows)]
 pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     let told = |why: String| format!("{}: {why}", state_dir.display());
@@ -1049,7 +1088,7 @@ pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     // Refused before anything is changed.
     no_link_in(state_dir)?;
     std::fs::create_dir_all(state_dir).map_err(|e| told(e.to_string()))?;
-    close_between_looks(state_dir, &trusted, win::access, || {
+    close_and_look_alone(state_dir, &trusted, || {
         let dir = state_dir.display().to_string();
         icacls(&[dir.clone(), "/grant".into(), format!("{account}:(OI)(CI)M")])?;
         if only_the_service_writes(&win::access(state_dir)?.aces, &service).is_err() {
@@ -1060,6 +1099,36 @@ pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
         }
         Ok(())
     })
+}
+
+/// [`close_between_looks`] with what Windows says of each place. Closing a folder ends no handle, so
+/// the second look also refuses a place that somebody still holds open to write or delete it. A handle
+/// that may only change the access list shows in no look: all of it is made anew after them
+/// ([`crate::state_renewal`]), and has to be what the second look saw.
+#[cfg(windows)]
+fn close_and_look_alone(state_dir: &Path, trusted: &[&str], close: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    crate::state_renewal::none_was_cut_off(state_dir)?;
+    let closed = std::cell::Cell::new(false);
+    let seen = second_look(state_dir, trusted, |place| if closed.get() { win::access_alone(place) } else { win::access(place) }, || {
+        close()?;
+        closed.set(true);
+        Ok(())
+    })?;
+    let same_in = |folder: &Path| {
+        let now = judge(&pin_places(folder)?, Some(&[]), trusted, win::access_alone)?;
+        if within(state_dir, &seen) == within(folder, &now) {
+            return Ok(());
+        }
+        Err(format!("{}: the pin or the certificate was changed while the install made its folders anew. Find out who changed it, and check the node's primary, then install again", folder.display()))
+    };
+    crate::state_renewal::renew(state_dir, same_in)?;
+    same_in(state_dir)
+}
+
+/// What a look saw, by the path from `folder` in, with what each file holds: the same for a copy.
+#[cfg(windows)]
+fn within<'a>(folder: &Path, seen: &'a [Seen]) -> std::collections::BTreeMap<&'a Path, Option<[u8; 32]>> {
+    seen.iter().map(|(place, _, content)| (place.strip_prefix(folder).unwrap_or(place), *content)).collect()
 }
 
 /// Makes each installed sidecar's own folder (`{data_dir}`: `ProgramData\Ragon\<id>`) private to
@@ -2002,6 +2071,106 @@ mod tests {
         }
         std::fs::rename(&other, &pin).unwrap();
         assert_eq!((look(&pin).file, look(&pin).content), (second.file, second.content));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Tracker #1804. Closing a folder ends no handle: one opened before with the right to delete or
+    /// to write still does so after the install, so the install refuses while there is one.
+    #[cfg(windows)]
+    #[test]
+    fn a_handle_from_before_that_deletes_or_writes_is_refused_until_it_is_closed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const WRITE_DATA: u32 = 0x0002; // of a folder: to add a file
+        const FOLDERS_TOO: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
+        let dir = std::env::temp_dir().join(format!("pin-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = dir.join(".config").join("dreamference");
+        let tls = dir.join(".local").join("share").join("dreamference").join("cluster-tls");
+        let (pin, certificate) = (settings.join("primary-jwt.pub.pem"), tls.join("node.pem"));
+        let me = crate::windows_service::current_user_sid().unwrap();
+        // The temporary folder may admit other accounts; the access lists are not what is tested here.
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = std::process::Command::new("icacls").arg(&dir).args(["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F")]).output().unwrap();
+        assert!(own.status.success());
+        for file in [&pin, &certificate] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "ours").unwrap();
+        }
+        let install = || close_and_look_alone(&dir, &[SID_SYSTEM, SID_ADMINISTRATORS, &me], || Ok(()));
+        // As another program opens it: sharing everything, so nothing else shows that it is there.
+        let hold = |place: &Path, right: u32| std::fs::OpenOptions::new().access_mode(right).custom_flags(FOLDERS_TOO).open(place).unwrap();
+        assert_eq!(install(), Ok(()), "nobody holds anything");
+        for place in [&pin, &certificate, &settings, &tls, &dir] {
+            for right in [DELETE, WRITE_DATA] {
+                let held = hold(place, right);
+                let why = install().expect_err(&format!("{} held with {right:#x}", place.display()));
+                assert!(why.starts_with(&format!("{}: ", place.display())) && why.contains("another program"), "{why}");
+                drop(held);
+                assert_eq!(install(), Ok(()), "{} closed again", place.display());
+            }
+            let reads = hold(place, 0x0001); // FILE_READ_DATA
+            assert_eq!(install(), Ok(()), "{} held by a reader", place.display());
+            drop(reads);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Tracker #2144. No open is refused for a handle with only the right to change the access list or
+    /// the owner, so such a one from before the install has to lead to nothing that is still used.
+    #[cfg(windows)]
+    #[test]
+    fn a_handle_from_before_that_changes_the_access_list_changes_nothing_after_the_install() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::Security::Authorization::{ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1};
+        use windows_sys::Win32::Security::{DACL_SECURITY_INFORMATION, SetKernelObjectSecurity};
+        const WRITE_DAC: u32 = 0x0004_0000;
+        const WRITE_OWNER: u32 = 0x0008_0000;
+        const FOLDERS_TOO: u32 = 0x0200_0000; // FILE_FLAG_BACKUP_SEMANTICS
+        let dir = std::env::temp_dir().join(format!("pin-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let settings = dir.join(".config").join("dreamference");
+        let tls = dir.join(".local").join("share").join("dreamference").join("cluster-tls");
+        let (pin, certificate) = (settings.join("primary-jwt.pub.pem"), tls.join("node.pem"));
+        let me = crate::windows_service::current_user_sid().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = std::process::Command::new("icacls").arg(&dir).args(["/inheritance:r", "/grant:r", &format!("*{me}:(OI)(CI)F")]).output().unwrap();
+        assert!(own.status.success());
+        for file in [&pin, &certificate] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "ours").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("logs")).unwrap();
+        std::fs::write(dir.join("logs").join("engine.log"), "a line").unwrap();
+        let trusted = [SID_SYSTEM, SID_ADMINISTRATORS, &me];
+        let install = || close_and_look_alone(&dir, &trusted, || Ok(()));
+        for place in [&pin, &certificate, &settings, &tls, &dir] {
+            for right in [WRITE_DAC, WRITE_OWNER] {
+                let told = format!("{} held with {right:#x}", place.display());
+                let held = std::fs::OpenOptions::new().access_mode(right).custom_flags(FOLDERS_TOO).open(place).unwrap();
+                let before = win::access(place).unwrap();
+                assert_eq!(install(), Ok(()), "{told}");
+                let after = win::access(place).unwrap();
+                assert_ne!(before.file, after.file, "{told}: the handle's own file or folder is still the one in use");
+                assert_eq!((&before.owner, &before.aces, &before.content), (&after.owner, &after.aces, &after.content), "{told}");
+                if right == WRITE_DAC {
+                    let everyone: Vec<u16> = "D:P(A;;FA;;;WD)".encode_utf16().chain(Some(0)).collect();
+                    let mut sd = std::ptr::null_mut();
+                    // SAFETY: a NUL-terminated string and an open handle; the descriptor is freed after use.
+                    unsafe {
+                        assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(everyone.as_ptr(), SDDL_REVISION_1, &mut sd, std::ptr::null_mut()), 0);
+                        SetKernelObjectSecurity(held.as_raw_handle() as _, DACL_SECURITY_INFORMATION, sd);
+                        LocalFree(sd as _);
+                    }
+                    assert_eq!(win::access(place).unwrap(), after, "{told}: everyone was admitted through it");
+                }
+            }
+        }
+        assert_eq!(std::fs::read_to_string(dir.join("logs").join("engine.log")).unwrap(), "a line", "the rest of the folder came along");
+        let beside: Vec<_> = std::fs::read_dir(dir.parent().unwrap()).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().starts_with(&*dir.file_name().unwrap().to_string_lossy())).collect();
+        assert_eq!(beside.len(), 1, "no other folder is left: {beside:?}");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

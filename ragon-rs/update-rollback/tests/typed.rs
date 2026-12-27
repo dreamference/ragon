@@ -87,6 +87,7 @@ impl Machine {
             installed: kept(N1),
             previous: Some(kept(N)),
             activated: 0,
+            since: None,
             operation: None,
             target: None,
             operation_id: String::new(),
@@ -97,6 +98,9 @@ impl Machine {
             result: String::new(),
             leftovers: Vec::new(),
             boot: None,
+            tried: None,
+            copy: FirstCopy::Sealed,
+            prepared: false,
             watchdog: None,
         };
         self.write(&record);

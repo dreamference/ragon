@@ -14,6 +14,8 @@ import threading
 import time
 import tracemalloc
 import uuid
+import zlib
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -32,9 +34,14 @@ from dreamference.advisor import (
     SshLinkKeys,
     SshLinkProbe,
 )
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
 # The engine finds its processes and their sockets in /proc; the Advisor's node is a DGX Spark.
 needs_proc = pytest.mark.skipif(sys.platform != "linux", reason="needs /proc, which only Linux has")
+needs_identity = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows gives a process no start identity: its stage is a service, not a process",
+)
 
 
 class Response(io.BytesIO):
@@ -45,6 +52,12 @@ class Response(io.BytesIO):
 
     def __exit__(self, *exc):
         return False
+
+
+@pytest.fixture
+def engine_stage(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A box that runs its stage as the engine's process, with no service manager, on any system."""
+    monkeypatch.setattr(WindowsServiceManager, "here", classmethod(lambda cls: False))
 
 
 def blob(name: str) -> bytes:
@@ -194,7 +207,7 @@ def root(tmp_path: Path) -> Path:
 def test_engine_builds_each_halfs_command(root: Path) -> None:
     engine = ProcessAdvisorEngine(root, lambda: PEER_HOST, binary="stage")
     first = engine.argv(Path("/m"), 1)
-    assert first[:7] == ["stage", "--ckpt", "/m", "--stage", "1", "--layers", "24-44"]
+    assert first[:7] == ["stage", "--ckpt", str(Path("/m")), "--stage", "1", "--layers", "24-44"]
     assert "--listen" in first
     second = engine.argv(Path("/m"), 0)
     assert second[second.index("--peer") + 1] == f"{PEER_HOST}:7611"
@@ -227,26 +240,29 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
 
 @needs_proc
 def test_engine_reports_a_dead_start(root: Path) -> None:
-    stage = _stage(root / "stage", "import sys\nsys.exit('refused: 12 GB of memory is free')")
+    stage = _stage(
+        root / "stage", "import sys\nsys.exit('ragon-glm53-pair: cannot open config.json')"
+    )
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     (root / "engine.log").write_text("a line of an earlier start\n")
-    with pytest.raises(RuntimeError, match="stopped at start: refused: 12 GB of memory is free"):
+    with pytest.raises(RuntimeError, match="at start: check that the model files are present"):
         engine.load(Path("/m"), 1)
     assert not (root / "engine.pid").exists()
 
 
 @needs_proc
 def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
-    stage = _stage(root / "stage", "import sys\nprint('x' * (32 << 20))\nsys.exit('refused')")
+    code = "import sys\nprint('x' * (32 << 20))\nsys.exit('ragon-glm53-pair: refused')"
+    stage = _stage(root / "stage", code)
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     tracemalloc.start()
     try:
-        with pytest.raises(RuntimeError, match="stopped at start: refused"):
+        with pytest.raises(RuntimeError, match="stopped at start: the reason is in the log"):
             engine.load(Path("/m"), 1)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert peak < 4 << 20, f"{peak >> 20} MB for a message of 200 characters"
+    assert peak < 4 << 20, f"{peak >> 20} MB to describe a stage refusal"
 
 
 def test_a_pack_listed_without_sizes_still_needs_its_space(tmp_path: Path) -> None:
@@ -325,12 +341,20 @@ def fixture_ssh(
         if argv[:1] != ["ssh"]:
             return real_popen(argv, *args, **kwargs)
         assert argv == ["ssh", f"u@{PROBE_HOST}", command]
+        # Compressed: Windows takes a command line of 32767 characters at most.
+        err, out = zlib.compress(stderr), zlib.compress(stdout)
         script = (
-            f"import sys; sys.stderr.buffer.write({stderr!r}); sys.stdout.buffer.write({stdout!r})"
+            "import sys, zlib; "
+            f"sys.stderr.buffer.write(zlib.decompress({err!r})); "
+            f"sys.stdout.buffer.write(zlib.decompress({out!r}))"
         )
         return real_popen([sys.executable, "-c", script], *args, **kwargs)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
+    # A box whose own node answers the Advisor; a native Windows box refuses before it asks.
+    monkeypatch.setattr(
+        "dreamference.advisor.ssh_link_probe.NativeNode.here", staticmethod(lambda: False)
+    )
 
 
 def test_probe_measures_through_the_pair_link(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -433,19 +457,18 @@ def test_the_dispatcher_prints_the_pairing_public_key(
 def test_the_default_environment_carries_the_build_pin_and_rejects_other_manifests(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+    from dreamference.advisor.stage_layout import PAIR
     from dreamference.cli import advisor_command
 
     monkeypatch.setenv("HOME", str(tmp_path))
     env = advisor_command.AdvisorCommand.default_env()
-    assert env.manifest_sha256 == MANIFEST_SHA256 and len(MANIFEST_SHA256) == 64
+    assert env.manifest_sha256 == PAIR.manifest and len(PAIR.manifest) == 64
     env.source = HuggingFaceSource("r/m", fake_get)  # fixture transport
     store = ModelStore(env.root, env.manifest_sha256)
     with pytest.raises(ModelHashError, match="pinned"):  # a manifest that is not the build's
         store.fetch(env.source, 1)
-    monkeypatch.setattr(
-        advisor_command, "MANIFEST_SHA256", ModelStore.manifest_digest(env.source.manifest())
-    )
+    pin = ModelStore.manifest_digest(env.source.manifest())
+    monkeypatch.setattr(advisor_command, "PAIR", replace(PAIR, manifest=pin))
     pinned_env = advisor_command.AdvisorCommand.default_env()
     pinned_env.source = env.source
     assert ModelStore(pinned_env.root, pinned_env.manifest_sha256).fetch(env.source, 1)
@@ -555,7 +578,7 @@ def _far_half_1(folder: Path, root: Path, monkeypatch: pytest.MonkeyPatch) -> No
 
     path = NodePairing.record_path("a" * 32)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": "a" * 32, "name": "peer", "user": "u"}))
+    path.write_text(json.dumps({"node": "a" * 32, "name": "peer", "user": "u", "old_way": False}))
     NodePairing.known_hosts().parent.mkdir(parents=True, exist_ok=True)
     with NodePairing.known_hosts().open("a") as hosts:
         hosts.write(f"{NodePairing.host_alias('a' * 32)} ssh-ed25519 AAAAhost\n")
@@ -715,7 +738,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0),  # ssh-keygen -R
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
     )
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
@@ -769,7 +792,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
 @pytest.mark.parametrize("request_line", ["unpair", "wipe"])
 @pytest.mark.parametrize("failure", [None, OSError, RuntimeError])
 def test_an_incoming_removal_whose_stage_does_not_stop_can_be_repeated(
-    monkeypatch, failure, request_line
+    monkeypatch, engine_stage, failure, request_line
 ) -> None:
     from dreamference.advisor.link_authorization import STATE_REL
     from dreamference.node.node_pairing import NodePairing
@@ -812,7 +835,7 @@ def test_an_incoming_removal_whose_stage_does_not_stop_can_be_repeated(
 
 @pytest.mark.parametrize("target_matches", [False, True])
 def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
-    monkeypatch, target_matches
+    monkeypatch, engine_stage, target_matches
 ) -> None:
     """Two paired nodes share a display name; the recorded node id tells whose stage runs here."""
     from dreamference.advisor.link_authorization import STATE_REL
@@ -836,6 +859,7 @@ def test_a_local_only_cleanup_stops_only_the_stage_of_that_node(
     assert set(calls) == ({root} if target_matches else set())
 
 
+@needs_identity
 @pytest.mark.parametrize("request_line", ["unpair", pytest.param("wipe", marks=needs_proc)])
 def test_a_running_stage_without_its_peers_key_is_not_left_by_a_removal(
     monkeypatch, tmp_path, request_line, capsys
@@ -871,7 +895,7 @@ def test_a_running_stage_without_its_peers_key_is_not_left_by_a_removal(
         stage.wait()
 
 
-def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
+def test_revoking_the_link_clears_the_recorded_address(engine_stage, tmp_path: Path) -> None:
     from dreamference.advisor.link_authorization import LinkAuthorization
 
     AdvisorState(
@@ -883,13 +907,14 @@ def test_revoking_the_link_clears_the_recorded_address(tmp_path: Path) -> None:
         ca_file="/ca.pem",
     ).write(tmp_path)
     with LinkAuthorization.interval(
-        tmp_path, "b" * 32, lambda stage: stage.state.peer_node, end=True
+        tmp_path, "b" * 32, lambda stage: stage.state.nodes(), end=True
     ):
         pass
     state = AdvisorState.read(tmp_path)
     assert (state.installed, state.url, state.ca_file) == (False, "", "")
 
 
+@needs_identity
 def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> None:
     mine = ProcessAdvisorEngine._start_identity(os.getpid())
     assert mine and mine == ProcessAdvisorEngine._start_identity(os.getpid())
@@ -1201,7 +1226,7 @@ def test_an_answer_being_computed_is_stopped_before_the_command_returns(
     assert front and one.engine._pid_alive(stage)
     if way == "unpair":
         with LinkAuthorization.interval(
-            one.root, "", lambda stage: stage.state.peer_node, end=True, wipe=True
+            one.root, "", lambda stage: stage.state.nodes(), end=True, wipe=True
         ):
             pass
     elif way == "replace":
@@ -1260,7 +1285,7 @@ def test_setup_fails_when_its_front_cannot_listen(box) -> None:
     with socket.create_server(("127.0.0.1", 0)) as taken:
         one.engine.port = taken.getsockname()[1]
         assert one.service.setup(0, "peer") == 1
-        assert any("Address already in use" in line for line in one.lines), one.lines
+        assert any("the listening port is already in use" in line for line in one.lines), one.lines
         assert not any("is set up" in line for line in one.lines)
         assert not AdvisorState.read(one.root).installed
         assert one.service.status() == 3
@@ -1431,21 +1456,58 @@ def test_a_purge_between_the_fetch_and_the_start_fails_the_setup(box) -> None:
     assert one.service.setup(0, "peer") == 0, one.lines
 
 
-def test_a_purge_during_the_download_ends_it(box) -> None:
+def _refuse_open_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives POSIX the rule of Windows: no file that is open is deleted, nor the folder it is in."""
+    unlink, held = os.unlink, set()
+    fdopen = os.fdopen
+
+    def opened(fd: int, *args: object, **kwargs: object):
+        handle = fdopen(fd, *args, **kwargs)
+        held.add(handle)
+        return handle
+
+    def refused(path, *args: object, dir_fd: int | None = None, **kwargs: object) -> None:
+        there = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+        if any(not one.closed and os.path.samestat(os.fstat(one.fileno()), there) for one in held):
+            raise PermissionError(13, "the file is open", str(path))
+        unlink(path, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", opened)
+    monkeypatch.setattr(os, "unlink", refused)
+
+
+@pytest.mark.parametrize("nth", [1, 2], ids=["first file", "later file"])
+@pytest.mark.parametrize("system", ["this system", "open files stay"])
+def test_a_purge_during_the_download_ends_it(
+    box, engine_stage, monkeypatch, nth: int, system: str
+) -> None:
     one = box()
+    # The download ends before a stage would start, so no stage program has to run here.
+    monkeypatch.setattr(one.engine, "unavailable", lambda: "")
+    if stays := system == "open files stay" and sys.platform != "win32":
+        _refuse_open_files(monkeypatch)
     source = one.service.env.source
-    opened, served = source.open, []
+    opened, served, removed, loads = source.open, [], [], []
+    load = one.engine.load
+    monkeypatch.setattr(one.engine, "load", lambda *args: loads.append(args) or load(*args))
 
     def purged_midway(name: str):
         served.append(name)
-        if len(served) == 2:
-            assert one.service.remove(purge=True) == 0
+        if len(served) == nth:
+            removed.append(one.service.remove(purge=True))
         return opened(name)
 
     source.open = purged_midway
     assert one.service.setup(0, "peer") == 1, one.lines
-    assert len(served) == 2  # no hours of download for a model that cannot be complete
-    assert one.service.status() == 3 and one.engine._pid() is None
+    # Windows deletes no open file: the one being written outlasts the purge, which says so (#3866).
+    assert removed == [1 if stays or sys.platform == "win32" else 0], one.lines
+    # The setup deletes what it held open: that one purge is enough.
+    assert not one.service.store.dir.exists()
+    assert any("deleted or changed" in line for line in one.lines), one.lines
+    assert len(served) == nth  # no hours of download for a model that cannot be complete
+    assert loads == [] and one.service.status() == 3 and one.engine._pid() is None
+    assert one.service.remove(purge=True) == 0, one.lines
+    assert not one.service.store.dir.exists()
 
 
 @needs_proc
@@ -1581,7 +1643,7 @@ def _release() -> tuple[list[ManifestEntry], dict[str, int]]:
 
 
 def test_the_page_states_what_each_box_downloads_from_the_pinned_release(tmp_path: Path) -> None:
-    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+    from dreamference.advisor.stage_layout import PAIR
 
     entries, sizes = _release()
 
@@ -1589,9 +1651,9 @@ def test_the_page_states_what_each_box_downloads_from_the_pinned_release(tmp_pat
         def manifest(self) -> list[ManifestEntry]:
             return entries
 
-    page = (Path(__file__).parent.parent / "docs" / "dev" / "advisor.md").read_text()
+    page = (Path(__file__).parent.parent / "docs" / "dev" / "advisor.md").read_text("utf-8")
     for half in (0, 1):
-        wanted = ModelStore(tmp_path, MANIFEST_SHA256).wanted(Release(), half)
+        wanted = ModelStore(tmp_path, PAIR.manifest).wanted(Release(), half)
         size = sum(sizes[entry.name] for entry in wanted)
         assert size == 204_476_282_862  # the bytes the pinned commit lists
         assert f"about {size / 1e9:.0f} GB free on each box" in page
@@ -1630,8 +1692,200 @@ def test_a_disk_without_room_is_refused_before_anything_is_fetched(
 
 def test_the_pinned_digest_is_the_digest_of_the_recorded_release_manifest() -> None:
     """The fixture is the 44 entries the pinned commit lists (name, sha256, half, size)."""
-    from dreamference.advisor.hf_model_source import MANIFEST_SHA256
+    from dreamference.advisor.stage_layout import PAIR
 
     entries, _ = _release()
     assert len(entries) == 44
-    assert ModelStore.manifest_digest(entries) == MANIFEST_SHA256
+    assert ModelStore.manifest_digest(entries) == PAIR.manifest
+
+
+@pytest.fixture
+def streaming_pair(tmp_path, request):
+    """The real HTTP front and token decoder over a stage controlled by the test socket."""
+    from http.client import HTTPConnection
+    from threading import Thread
+
+    from tokenizers import Tokenizer
+
+    from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+    from dreamference.advisor.stage_generator import StageGenerator
+
+    stage = tmp_path / "stage.py"
+    stage.write_text(
+        """import json, os, socket, sys
+from pathlib import Path
+first, ids = map(json.loads, sys.argv[2:4])
+if "--out" not in sys.argv and "legacy" in Path(sys.argv[sys.argv.index("--prompts") + 1]).read_text():
+    print(json.dumps({"ids": ids}))
+elif os.environ.get("RAGON_ADVISOR_STREAM_IDS") == "1":
+    with socket.create_connection(("localhost", int(sys.argv[1])), timeout=5) as control:
+        for token in first:
+            print(token, flush=True)
+        if control.recv(1) != b"g":
+            sys.exit(3)
+        for token in ids[len(first):]:
+            print(token, flush=True)
+        print(json.dumps({"ids": ids}), flush=True)
+else:
+    Path(sys.argv[sys.argv.index("--out") + 1]).write_text(json.dumps({"ids": ids}))
+""",
+        encoding="utf-8",
+    )
+    tokenizer_path = tmp_path / "tokenizer.json"
+    _tokenizer_json(tokenizer_path)
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    thinking, stop = getattr(request, "param", (False, None))
+    first = [1]
+    if thinking:
+        prefix = ["\ninternal {scratch}\n", "</think>", "\n\nadvice"]
+        tokenizer.add_tokens(["<think>", *prefix])
+        first = [tokenizer.token_to_id(piece) for piece in prefix]
+        if thinking == "unclosed":
+            first = first[:1]
+    ids = [*first, 2]
+    if stop:
+        tokenizer.add_special_tokens([stop])
+        ids.append(tokenizer.token_to_id(stop))
+    tokenizer.save(str(tokenizer_path))
+    with socket.socket() as control:
+        control.bind(("localhost", 0))
+        control.listen(1)
+        control.settimeout(5)
+        argv = [
+            sys.executable,
+            str(stage),
+            str(control.getsockname()[1]),
+            json.dumps(first),
+            json.dumps(ids),
+        ]
+        server = AdvisorHttpServer(StageGenerator(argv, tmp_path), lambda: True, 0)
+        thread = Thread(target=server.serve_forever)
+        thread.start()
+        connection = HTTPConnection("localhost", server.port, timeout=5)
+
+        def ask(stream, content="hi", status=200):
+            connection.request(
+                "POST",
+                "/v1/chat/completions",
+                json.dumps({"messages": [{"role": "user", "content": content}], "stream": stream}),
+                {"Content-Type": "application/json"},
+            )
+            response = connection.getresponse()
+            assert response.status == status
+            return response
+
+        try:
+            yield ask, control, server.httpd.busy
+        finally:
+            connection.close()
+            server.httpd.shutdown()
+            server.httpd.server_close()
+            thread.join(5)
+
+
+def _first_word(response):
+    assert response.getheader("Content-Type") == "text/event-stream"
+    data = response.readline()
+    assert data.startswith(b"data: ")
+    assert json.loads(data[6:])["choices"][0]["delta"]["content"] == "advice"
+    assert response.readline() == b"\n"
+
+
+def test_advisor_words_arrive_while_the_pair_is_still_decoding(streaming_pair):
+    ask, control, _ = streaming_pair
+    with ask(True) as response, control.accept()[0] as peer:
+        _first_word(response)
+        peer.sendall(b"g")
+        event, done = response.read().decode().strip().split("\n\n")
+        assert (
+            json.loads(event.removeprefix("data: "))["choices"][0]["delta"]["content"] == " given"
+        )
+        assert done == "data: [DONE]"
+
+
+def test_advisor_cancel_stops_the_silent_pair(streaming_pair):
+    ask, control, busy = streaming_pair
+    with ask(True) as response, control.accept()[0] as peer:
+        peer.settimeout(2)
+        _first_word(response)
+        response.close()
+        try:
+            left = peer.recv(1)
+        except ConnectionResetError:  # Windows says so for a socket closed with bytes unread
+            left = b""
+        assert left == b""  # The blocked stage has exited without a release.
+    assert busy.acquire(timeout=2)  # The request handler has also released its slot.
+    busy.release()
+    with ask(False) as following:
+        assert json.load(following)["choices"][0]["message"]["content"] == "advice given"
+
+
+def test_advisor_broken_stage_never_announces_completion(streaming_pair):
+    ask, control, _ = streaming_pair
+    with ask(True) as response, control.accept()[0] as peer:
+        _first_word(response)
+        peer.sendall(b"x")
+        assert response.read() == b""
+
+
+def test_advisor_stream_off_keeps_whole_answer(streaming_pair):
+    ask, _, _ = streaming_pair
+    with ask(False) as response:
+        assert response.getheader("Content-Type") == "application/json"
+        assert json.load(response)["choices"][0]["message"]["content"] == "advice given"
+
+
+def test_advisor_stream_accepts_the_existing_stage_final_record(streaming_pair):
+    ask, _, _ = streaming_pair
+    with ask(True, "legacy") as response:
+        events = response.read().decode().strip().split("\n\n")
+    assert events.pop() == "data: [DONE]"
+    pieces = [
+        json.loads(e.removeprefix("data: "))["choices"][0]["delta"]["content"] for e in events
+    ]
+    assert "".join(pieces) == "advice given"
+
+
+@pytest.mark.parametrize(
+    "streaming_pair",
+    [
+        (True, "<|user|>"),
+        (True, "<|endoftext|>"),
+        (True, "<|observation|>"),
+        (False, "<|user|>"),
+    ],
+    indirect=True,
+)
+def test_advisor_token_stream_keeps_only_the_answer(streaming_pair):
+    ask, control, _ = streaming_pair
+    with ask(True) as response, control.accept()[0] as peer:
+        event = response.readline()
+        assert event.startswith(b"data: ")
+        first = json.loads(event[6:])["choices"][0]["delta"]["content"]
+        assert first.strip() == "advice"
+        assert response.readline() == b"\n"
+        peer.sendall(b"g")
+        events = response.read().decode().strip().split("\n\n")
+        assert events.pop() == "data: [DONE]"
+        pieces = [
+            json.loads(event.removeprefix("data: "))["choices"][0]["delta"]["content"]
+            for event in events
+        ]
+        assert (first + "".join(pieces)).strip() == "advice given"
+
+    with ask(False) as response:
+        assert json.load(response)["choices"][0]["message"]["content"].strip() == "advice given"
+
+
+@pytest.mark.parametrize("streaming_pair", [("unclosed", None)], indirect=True)
+@pytest.mark.parametrize("stream", [False, True])
+def test_finished_stage_with_unclosed_reasoning_reports_only_its_reason(streaming_pair, stream):
+    ask, _, _ = streaming_pair
+    expected = {"error": "incomplete advisor reasoning span", "reason": "incomplete_reasoning"}
+    with ask(stream, "legacy", status=200 if stream else 503) as response:
+        if stream:
+            event = response.read().decode().strip()
+            assert event.startswith("data: ")
+            assert json.loads(event[6:]) == expected
+        else:
+            assert json.load(response) == expected

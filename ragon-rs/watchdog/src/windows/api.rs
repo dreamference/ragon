@@ -2,7 +2,7 @@
 //! here, and no other file of the crate calls Windows.
 
 use super::access::{Access, Closed, Entry};
-use super::scm::{Shown, State};
+use super::scm::{self, Shown, State, Steps};
 use std::ffi::{OsStr, OsString, c_void};
 use std::fs;
 use std::io;
@@ -481,21 +481,52 @@ pub fn show(name: &str) -> Option<Option<Shown>> {
     }
 }
 
-/// Stops the service, ends its program if it does not stop within half the time, and starts it.
-pub fn restart(name: &str, limit: Duration) -> io::Result<()> {
+/// A service that is restarted now, and until when.
+struct Restart {
+    service: Handle,
+    begin: Instant,
+    limit: Duration,
+}
+
+impl Steps for Restart {
+    /// Half the time is left for the end of its program.
+    fn stop(&mut self) -> io::Result<bool> {
+        self.service.stop(self.begin + self.limit / 2)
+    }
+
+    fn end(&mut self) -> io::Result<()> {
+        self.service.end()?;
+        self.service
+            .comes_to(SERVICE_STOPPED, self.begin + self.limit)?;
+        Ok(())
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        // SAFETY: the handle is open, and there are no arguments.
+        match done(unsafe { StartServiceW(self.service.0, 0, null()) }) {
+            // The service manager's own recovery was faster.
+            Err(error) if is(&error, ERROR_SERVICE_ALREADY_RUNNING) => Ok(()),
+            started => started,
+        }
+    }
+}
+
+/// Stops the service, ends its program if it does not stop within half the time, and starts it, for as
+/// long as it is `allowed`.
+pub fn restart(
+    name: &str,
+    limit: Duration,
+    allowed: &mut dyn FnMut() -> bool,
+) -> io::Result<Option<()>> {
     let service = open(name, SERVICE_QUERY_STATUS | SERVICE_STOP | SERVICE_START)?
         .ok_or(io::ErrorKind::NotFound)?;
-    let now = Instant::now();
-    if !service.stop(now + limit / 2)? {
-        service.end()?;
-        service.comes_to(SERVICE_STOPPED, now + limit)?;
-    }
-    // SAFETY: the handle is open, and there are no arguments.
-    match done(unsafe { StartServiceW(service.0, 0, null()) }) {
-        // The service manager's own recovery was faster.
-        Err(error) if is(&error, ERROR_SERVICE_ALREADY_RUNNING) => Ok(()),
-        started => started,
-    }
+    let begin = Instant::now();
+    let mut steps = Restart {
+        service,
+        begin,
+        limit,
+    };
+    scm::replace(&mut steps, allowed)
 }
 
 /// Stops the service and waits for the end of its program. One that is not there is stopped.

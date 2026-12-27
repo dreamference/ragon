@@ -106,12 +106,35 @@ fn host_labels() {
     }
 }
 
+fn resolves_local(label: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    (format!("{label}.local").as_str(), 8000)
+        .to_socket_addrs()
+        .is_ok_and(|mut addrs| addrs.next().is_some())
+}
+
+fn is_unresolved_local(label: &str, err: &anyhow::Error) -> bool {
+    err.to_string() == "the node's address could not be resolved" && !resolves_local(label)
+}
+
+async fn check_host_on_this_machine_stays_plain(home: &std::path::Path, label: &str) {
+    let gate = serve("403 Forbidden", REFUSAL);
+    assert_eq!(auth::secure_gate(&gate, home, "n1", label).await.unwrap(), Secured::AsIs);
+    assert_eq!(auth::secure_gate("https://localhost:8000", home, "n1", label).await.unwrap(), Secured::AsIs);
+    let by_name = format!("https://{label}.local:8000");
+    match auth::secure_gate(&by_name, home, "n1", label).await {
+        Ok(secured) => assert_eq!(secured, Secured::AsIs),
+        Err(err) if is_unresolved_local(label, &err) => {
+            eprintln!("skipped {by_name}: .local names do not resolve on this VPN host");
+        }
+        Err(err) => panic!("{by_name}: {err}"),
+    }
+}
+
 #[test]
 async fn a_host_on_this_machine_stays_plain() {
-    let gate = serve("403 Forbidden", REFUSAL);
     let home = home("loopback");
-    assert_eq!(auth::secure_gate(&gate, &home, "n1", "box").await.unwrap(), Secured::AsIs);
-    assert_eq!(auth::secure_gate("https://box.local:8000", &home, "n1", "box").await.unwrap(), Secured::AsIs);
+    check_host_on_this_machine_stays_plain(&home, "box").await;
 }
 
 // The IPv4-mapped form bypasses the launcher's loopback shortcut while staying on
@@ -141,19 +164,65 @@ async fn a_node_never_pinned_that_gives_no_tls_answer_stays_plain() {
     }
 }
 
-#[test]
-async fn a_pinned_node_is_never_used_over_plain_http() {
-    let home = home("pinned");
+async fn check_pinned_node_never_plain(home: &std::path::Path, label: &str) {
     let (_listener, gate) = unresponsive_gate();
-    let pin = auth::pin::path(&home, "n1");
+    let pin = auth::pin::path(home, "n1");
     std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
     std::fs::write(&pin, "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----\n").unwrap();
     // Not answering (the node is starting): its HTTPS gate, by name, and the model wait waits there.
-    assert_eq!(auth::secure_gate(&gate, &home, "n1", "box").await.unwrap(), Secured::Https(auth::https_gate_for(&gate, "box").unwrap()));
+    match auth::secure_gate(&gate, home, "n1", label).await {
+        Ok(secured) => assert_eq!(secured, Secured::Https(auth::https_gate_for(&gate, label).unwrap())),
+        Err(err) if is_unresolved_local(label, &err) => {
+            eprintln!("skipped {label}.local: .local names do not resolve on this VPN host");
+        }
+        Err(err) => panic!("{label}.local: {err}"),
+    }
     // A pin past the limit is not read: a refusal, and still no plain HTTP.
     std::fs::write(&pin, "\n".repeat((64 << 10) + 1)).unwrap();
-    let refused = auth::secure_gate(&gate, &home, "n1", "box").await.unwrap_err().to_string();
-    assert_eq!(refused, auth::no_downgrade_line("box", auth::https_gate_for(&gate, "box").as_deref()));
+    let refused = auth::secure_gate(&gate, home, "n1", label).await.unwrap_err().to_string();
+    assert_eq!(refused, auth::no_downgrade_line(label, auth::https_gate_for(&gate, label).as_deref()));
+}
+
+#[test]
+async fn a_pinned_node_is_never_used_over_plain_http() {
+    let home = home("pinned");
+    check_pinned_node_never_plain(&home, "box").await;
+}
+
+#[test]
+fn discovery_cases_handle_unresolvable_local_names_under_a_vpn() {
+    let home = home("vpn-no-mdns");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let stub = bin.join(if cfg!(windows) { "netbird.exe" } else { "netbird" });
+    std::fs::write(&stub, []).unwrap();
+    let mut paths = vec![bin];
+    if let Some(existing) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&existing));
+    }
+    // SAFETY: `ragon_test_home_macros::test` runs each case in its own isolated child process,
+    // and this runs before starting the single-threaded Tokio runtime.
+    unsafe {
+        std::env::set_var("PATH", std::env::join_paths(paths).unwrap());
+    }
+    std::fs::write(
+        home.join("node.json"),
+        r#"{"netbird_network":"100.64.0.1/16","netbird_domain":"vpn.invalid"}"#,
+    )
+    .unwrap();
+    let label = "unresolvable-ragon-1792";
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        assert_eq!(
+            auth::secure_gate(&format!("https://{label}.local:8000"), &home, "n1", label)
+                .await
+                .unwrap_err()
+                .to_string(),
+            "the node's address could not be resolved"
+        );
+        check_host_on_this_machine_stays_plain(&home, label).await;
+        check_pinned_node_never_plain(&home, label).await;
+    });
 }
 
 #[test]

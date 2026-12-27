@@ -143,7 +143,7 @@ mod imp {
             return false;
         }
         match FileType::from_raw_mode(stat.st_mode) {
-            FileType::RegularFile if u64::from(stat.st_nlink) == 1 => {
+            FileType::RegularFile if stat.st_nlink == 1 => {
                 if unlinkat(folder, name, AtFlags::empty()).is_err() {
                     return false;
                 }

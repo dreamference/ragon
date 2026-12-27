@@ -1,0 +1,397 @@
+diff --git a/codex-rs/apply-patch/tests/suite/failed_write.rs b/codex-rs/apply-patch/tests/suite/failed_write.rs
+new file mode 100644
+--- /dev/null
++++ b/codex-rs/apply-patch/tests/suite/failed_write.rs
+@@ -0,0 +1,257 @@
++//! Ragon (tracker #1972): whether the delta of a patch stays exact when a write fails.
++
++use codex_apply_patch::apply_patch;
++use codex_exec_server::CopyOptions;
++use codex_exec_server::CreateDirectoryOptions;
++use codex_exec_server::ExecutorFileSystem;
++use codex_exec_server::ExecutorFileSystemFuture;
++use codex_exec_server::FileMetadata;
++use codex_exec_server::FileSystemReadStream;
++use codex_exec_server::FileSystemSandboxContext;
++use codex_exec_server::GetMetadataOptions;
++use codex_exec_server::LOCAL_FS;
++use codex_exec_server::ReadDirectoryEntry;
++use codex_exec_server::ReadFileOptions;
++use codex_exec_server::RemoveOptions;
++use codex_exec_server::WalkOptions;
++use codex_exec_server::WalkOutcome;
++use codex_exec_server::WriteFileOptions;
++use codex_utils_path_uri::PathUri;
++use pretty_assertions::assert_eq;
++use std::fs;
++use std::io;
++use std::sync::atomic::AtomicBool;
++use std::sync::atomic::Ordering;
++use tempfile::tempdir;
++
++/// The local filesystem, except that every write fails: after nothing, or after a part of the
++/// new content was written. `hides_after_write` also refuses to read the file from then on, and
++/// `hangs_after_write` never answers such a read, like a machine whose connection was lost.
++struct FailingWrites {
++    writes_a_part: bool,
++    hides_after_write: bool,
++    hangs_after_write: bool,
++    write_failed: AtomicBool,
++}
++
++impl ExecutorFileSystem for FailingWrites {
++    fn read_file<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: ReadFileOptions,
++        sandbox: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, Vec<u8>> {
++        if self.hides_after_write && self.write_failed.load(Ordering::SeqCst) {
++            return Box::pin(async { Err(io::ErrorKind::PermissionDenied.into()) });
++        }
++        if self.hangs_after_write && self.write_failed.load(Ordering::SeqCst) {
++            return Box::pin(std::future::pending());
++        }
++        LOCAL_FS.read_file(path, options, sandbox)
++    }
++
++    fn get_metadata<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: GetMetadataOptions,
++        sandbox: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, FileMetadata> {
++        LOCAL_FS.get_metadata(path, options, sandbox)
++    }
++
++    fn write_file<'a>(
++        &'a self,
++        path: &'a PathUri,
++        contents: Vec<u8>,
++        options: WriteFileOptions,
++        sandbox: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        Box::pin(async move {
++            if self.writes_a_part {
++                let part = contents[..contents.len() / 2].to_vec();
++                LOCAL_FS.write_file(path, part, options, sandbox).await?;
++            }
++            self.write_failed.store(true, Ordering::SeqCst);
++            Err(io::ErrorKind::PermissionDenied.into())
++        })
++    }
++
++    fn canonicalize<'a>(
++        &'a self,
++        path: &'a PathUri,
++        sandbox: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, PathUri> {
++        LOCAL_FS.canonicalize(path, sandbox)
++    }
++
++    fn read_file_stream<'a>(
++        &'a self,
++        _: &'a PathUri,
++        _: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, FileSystemReadStream> {
++        unimplemented!()
++    }
++
++    fn create_directory<'a>(
++        &'a self,
++        _: &'a PathUri,
++        _: CreateDirectoryOptions,
++        _: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        unimplemented!()
++    }
++
++    fn read_directory<'a>(
++        &'a self,
++        _: &'a PathUri,
++        _: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, Vec<ReadDirectoryEntry>> {
++        unimplemented!()
++    }
++
++    fn walk<'a>(
++        &'a self,
++        _: &'a PathUri,
++        _: WalkOptions,
++        _: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, WalkOutcome> {
++        unimplemented!()
++    }
++
++    fn remove<'a>(
++        &'a self,
++        path: &'a PathUri,
++        options: RemoveOptions,
++        sandbox: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        LOCAL_FS.remove(path, options, sandbox)
++    }
++
++    fn copy<'a>(
++        &'a self,
++        source: &'a PathUri,
++        destination: &'a PathUri,
++        options: CopyOptions,
++        sandbox: Option<&'a FileSystemSandboxContext>,
++    ) -> ExecutorFileSystemFuture<'a, ()> {
++        LOCAL_FS.copy(source, destination, options, sandbox)
++    }
++}
++
++/// Whether the delta is exact after each kind of patch failed at its write.
++async fn exact_after_failed_writes(
++    writes_a_part: bool,
++    hides_after_write: bool,
++) -> Vec<(&'static str, bool)> {
++    let mut exact = Vec::new();
++    for (kind, body) in [
++        ("update", "*** Update File: source.txt\n@@\n-before\n+after"),
++        ("add", "*** Add File: new.txt\n+after"),
++        ("overwrite", "*** Add File: other.txt\n+after"),
++        (
++            "move",
++            "*** Update File: source.txt\n*** Move to: new.txt\n@@\n-before\n+after",
++        ),
++        (
++            "move over",
++            "*** Update File: source.txt\n*** Move to: other.txt\n@@\n-before\n+after",
++        ),
++    ] {
++        let dir = tempdir().unwrap();
++        fs::write(dir.path().join("source.txt"), "before\n").unwrap();
++        fs::write(dir.path().join("other.txt"), "other\n").unwrap();
++        let failure = apply_patch(
++            &format!("*** Begin Patch\n{body}\n*** End Patch"),
++            &PathUri::from_host_native_path(dir.path()).expect("absolute test path"),
++            &mut Vec::new(),
++            &mut Vec::new(),
++            &FailingWrites {
++                writes_a_part,
++                hides_after_write,
++                hangs_after_write: false,
++                write_failed: Default::default(),
++            },
++            /*sandbox*/ None,
++        )
++        .await
++        .expect_err("write should fail");
++        assert!(failure.delta().is_empty());
++        if failure.delta().is_exact() {
++            let read = |name| fs::read_to_string(dir.path().join(name)).ok();
++            assert_eq!(read("source.txt").as_deref(), Some("before\n"), "{kind}");
++            assert_eq!(read("other.txt").as_deref(), Some("other\n"), "{kind}");
++            assert_eq!(read("new.txt"), None, "{kind}");
++        }
++        exact.push((kind, failure.delta().is_exact()));
++    }
++    exact
++}
++
++fn all_kinds(exact: bool) -> Vec<(&'static str, bool)> {
++    ["update", "add", "overwrite", "move", "move over"]
++        .map(|kind| (kind, exact))
++        .to_vec()
++}
++
++#[tokio::test]
++async fn test_failed_write_that_changed_nothing_keeps_delta_exact() {
++    assert_eq!(
++        exact_after_failed_writes(
++            /*writes_a_part*/ false, /*hides_after_write*/ false
++        )
++        .await,
++        all_kinds(/*exact*/ true)
++    );
++}
++
++#[tokio::test]
++async fn test_failed_write_that_wrote_a_part_returns_inexact_delta() {
++    let mut expected = all_kinds(/*exact*/ false);
++    // A move onto a file puts the old content back and reads it again.
++    expected[4].1 = true;
++    assert_eq!(
++        exact_after_failed_writes(
++            /*writes_a_part*/ true, /*hides_after_write*/ false
++        )
++        .await,
++        expected
++    );
++}
++
++#[tokio::test]
++async fn test_failed_write_with_unreadable_file_returns_inexact_delta() {
++    assert_eq!(
++        exact_after_failed_writes(
++            /*writes_a_part*/ false, /*hides_after_write*/ true
++        )
++        .await,
++        all_kinds(/*exact*/ false)
++    );
++}
++
++#[tokio::test]
++async fn test_failed_write_does_not_wait_for_a_read_without_an_answer() {
++    let dir = tempdir().unwrap();
++    fs::write(dir.path().join("source.txt"), "before\n").unwrap();
++    let cwd = PathUri::from_host_native_path(dir.path()).expect("absolute test path");
++    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
++    let failing = FailingWrites {
++        writes_a_part: false,
++        hides_after_write: false,
++        hangs_after_write: true,
++        write_failed: Default::default(),
++    };
++    let patch = apply_patch(
++        "*** Begin Patch\n*** Update File: source.txt\n@@\n-before\n+after\n*** End Patch",
++        &cwd,
++        &mut stdout,
++        &mut stderr,
++        &failing,
++        /*sandbox*/ None,
++    );
++    let failure = tokio::time::timeout(std::time::Duration::from_secs(4), patch)
++        .await
++        .expect("the refusal should be reported without the answer")
++        .expect_err("write should fail");
++    assert!(!failure.delta().is_exact());
++}
+diff --git a/codex-rs/apply-patch/tests/suite/mod.rs b/codex-rs/apply-patch/tests/suite/mod.rs
+--- a/codex-rs/apply-patch/tests/suite/mod.rs
++++ b/codex-rs/apply-patch/tests/suite/mod.rs
+@@ -1,2 +1,3 @@
+ mod cli;
++mod failed_write;
+ #[cfg(unix)]
+diff --git a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs b/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
+--- a/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
++++ b/codex-rs/core/src/tools/runtimes/apply_patch_tests.rs
+@@ -355 +355,124 @@ async fn file_system_sandbox_context_respects_sandbox_request() {
+ }
++
++/// Tracker #1972: on Windows without a set-up sandbox the approved patch is first tried through the
++/// sandbox helper. When that write is refused and the file is as it was, the second attempt's
++/// change is the whole change, and the turn's diff is sent.
++#[tokio::test]
++async fn refused_sandbox_write_then_retry_sends_the_turn_diff() {
++    for (name, before, patch_body) in [
++        (
++            "notes.txt",
++            Some("alpha\nbeta\n"),
++            "*** Update File: notes.txt\n@@\n alpha\n-beta\n+edited",
++        ),
++        ("new.txt", None, "*** Add File: new.txt\n+edited"),
++        (
++            "taken.txt",
++            Some("old\n"),
++            "*** Update File: source.txt\n*** Move to: taken.txt\n@@\n-one\n+edited",
++        ),
++    ] {
++        let dir = tempfile::tempdir().expect("tempdir");
++        let root = dunce::canonicalize(dir.path()).expect("canonical tempdir");
++        let file = root.join(name);
++        std::fs::write(root.join("source.txt"), "one\n").expect("write the source");
++        if let Some(before) = before {
++            std::fs::write(&file, before).expect("write the file");
++        }
++        let path = PathUri::from_abs_path(&file.abs());
++        let mut action = ApplyPatchAction::new_add_for_test(&path, String::new());
++        action.patch = format!("*** Begin Patch\n{patch_body}\n*** End Patch");
++        let cwd = action.cwd.clone();
++        let req = ApplyPatchRequest {
++            // Its filesystem has no sandbox helper, so a write that asks for the sandbox fails.
++            turn_environment: test_turn_environment(codex_exec_server::LOCAL_ENVIRONMENT_ID),
++            action,
++            file_paths: vec![path],
++            changes: Arc::new(HashMap::new()),
++            exec_approval_requirement: ExecApprovalRequirement::NeedsApproval {
++                reason: None,
++                proposed_execpolicy_amendment: None,
++            },
++            additional_permissions: None,
++            permissions_preapproved: false,
++        };
++        let permissions = PermissionProfile::workspace_write();
++        let manager = SandboxManager::new();
++        let attempt = |sandbox_requested| SandboxAttempt {
++            sandbox: SandboxType::None,
++            sandbox_requested,
++            permissions: &permissions,
++            exec_server_permissions: &permissions,
++            enforce_managed_network: false,
++            manager: &manager,
++            sandbox_cwd: &cwd,
++            workspace_roots: std::slice::from_ref(&cwd),
++            sandbox_exe: None,
++            use_legacy_landlock: false,
++            windows_sandbox_type: SandboxType::None,
++            windows_sandbox_level: WindowsSandboxLevel::Disabled,
++            network_denial_cancellation_token: None,
++            network_proxy: None,
++        };
++        let (session, turn, rx_event) =
++            crate::session::tests::make_session_and_context_with_dynamic_tools_and_rx(Vec::new())
++                .await;
++        let ctx = ToolCtx {
++            cancellation_token: tokio_util::sync::CancellationToken::new(),
++            session: Arc::clone(&session),
++            step_context: crate::session::step_context::StepContext::for_test(Arc::clone(&turn)),
++            call_id: "call-id".to_string(),
++            tool_name: codex_tools::ToolName::plain("apply_patch"),
++        };
++        let mut runtime = ApplyPatchRuntime::new();
++
++        let Err(ToolError::Codex(err)) = runtime
++            .run(&req, &attempt(/*sandbox_requested*/ true), &ctx)
++            .await
++        else {
++            panic!("the sandboxed attempt should be refused: {name}");
++        };
++        assert!(matches!(
++            err.details(),
++            codex_protocol::error::CodexErrorDetails::Sandbox(SandboxErr::Denied { .. })
++        ));
++        assert_eq!(std::fs::read_to_string(&file).ok().as_deref(), before);
++
++        let output = runtime
++            .run(&req, &attempt(/*sandbox_requested*/ false), &ctx)
++            .await
++            .expect("the retry should succeed");
++        assert_eq!(output.exec_output.exit_code, 0);
++
++        let tracker = Arc::new(tokio::sync::Mutex::new(
++            crate::turn_diff_tracker::TurnDiffTracker::new(),
++        ));
++        crate::tools::events::ToolEmitter::apply_patch_for_environment(
++            HashMap::new(),
++            /*auto_approved*/ false,
++            codex_exec_server::LOCAL_ENVIRONMENT_ID.to_string(),
++        )
++        .finish(
++            crate::tools::events::ToolEventCtx::new(
++                session.as_ref(),
++                turn.as_ref(),
++                turn.model_info(),
++                "call-id",
++                Some(&tracker),
++            ),
++            Ok(output.exec_output),
++            Some(&output.delta),
++        )
++        .await
++        .expect("patch output");
++
++        let mut diffs = Vec::new();
++        while let Ok(event) = rx_event.try_recv() {
++            if let codex_protocol::protocol::EventMsg::TurnDiff(event) = event.msg {
++                diffs.push(event.unified_diff);
++            }
++        }
++        assert_eq!(diffs.len(), 1, "one diff of the turn for {name}");
++        assert!(diffs[0].contains("+edited"), "{}", diffs[0]);
++    }
++}

@@ -203,10 +203,25 @@ async fn server_without_account(tag: &str) -> (Arc<Server>, Scratch) {
     server_at(tag, accounts().await).await
 }
 
+/// A folder made new: nothing this test did not make is removed.
+fn fresh_dir(tag: &str) -> PathBuf {
+    let root = std::path::Path::new("/tmp");
+    std::fs::create_dir_all(root).unwrap();
+    let dir = root.join(format!("al-{tag}-{}", ragon_web_server::auth::random_hex(4)));
+    std::fs::create_dir(&dir).expect("a new scratch folder");
+    dir
+}
+
+#[test]
+fn two_folders_of_one_tag_are_apart() {
+    let (first, second) = (Scratch(fresh_dir("same")), Scratch(fresh_dir("same")));
+    std::fs::write(first.0.join("keep"), "first").unwrap();
+    drop(second);
+    assert_eq!(std::fs::read_to_string(first.0.join("keep")).unwrap(), "first");
+}
+
 async fn server_at(tag: &str, accounts_addr: String) -> (Arc<Server>, Scratch) {
-    let dir = PathBuf::from("/tmp").join(format!("al-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = fresh_dir(tag);
     let config = Config { accounts_addr, ..Config::for_test(&dir, dir.join("home"), 3100) };
     (Server::new(config).unwrap(), Scratch(dir))
 }
@@ -806,6 +821,75 @@ async fn a_binding_key_opens_the_answers_only_socket_and_a_persons_credential_do
         assert_eq!(status, 403, "{path}: {body}");
         assert!(body.contains("wrong_account"), "{path}: {body}");
     }
+    // Both open sockets end with the key: on their next message, or while idle.
+    let mut idle = open("/ws/answers", "sk-ragon-bk1").await.unwrap();
+    let mut own = open("/ws", "sk-ragon-bk1").await.unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "8", "username": "other"}"#).unwrap();
+    let ended = say(3, json!({ "type": "work/start" })).await;
+    assert!(ended.get("error").is_some(), "{ended}");
+    let _ = own.send(Message::text(json!({ "call": 4, "message": { "type": "work/airgapped" } }).to_string())).await;
+    // The look at an idle socket may close it before the message is read.
+    if let Some(Ok(Message::Text(told))) = tokio::time::timeout(std::time::Duration::from_secs(10), own.next()).await.unwrap() {
+        assert!(told.contains("error"), "{told}");
+    }
+    let closed = tokio::time::timeout(std::time::Duration::from_secs(40), async { while let Some(Ok(_)) = idle.next().await {} }).await;
+    assert!(closed.is_ok(), "an idle socket ends too");
+    serving.abort();
+    silent.abort();
+}
+
+/// A paired device's scope holds for a socket that a person's Bearer opened beside its cookie.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bearer_beside_a_device_cookie_keeps_the_devices_scope() {
+    use futures::SinkExt;
+    use futures::StreamExt;
+    use ragon_web_server::auth;
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let (server, _dir) = server_for("beside").await;
+    let state = &server.config.state_dir;
+    std::fs::create_dir_all(server.config.socket.parent().unwrap()).unwrap();
+    let app_server = ragon_web_server::app_server::TestListener::bind(&server.config.socket).unwrap();
+    let silent = tokio::spawn(async move {
+        let mut link = tokio_tungstenite::accept_async(app_server.accept().await.unwrap()).await.unwrap();
+        while let Some(Ok(_)) = link.next().await {}
+    });
+    let (id, token) = auth::add_device(state, "signal-bridge").unwrap();
+    auth::set_scope(state, &id, auth::Scope::Watch).unwrap();
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = server::router(server.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+    // The cookie is no use to `guard` as a browser device's, so the Bearer opens the socket.
+    let devices = std::fs::read_to_string(state.join("devices.json")).unwrap();
+    let as_browser = devices.replace(r#""bridge""#, r#""browser""#);
+    assert_ne!(devices, as_browser);
+    std::fs::write(state.join("devices.json"), as_browser).unwrap();
+    let mut upgrade = format!("ws://{HOST}/ws").into_client_request().unwrap();
+    upgrade.headers_mut().insert(header::ORIGIN, format!("http://{HOST}").parse().unwrap());
+    upgrade.headers_mut().insert(header::AUTHORIZATION, "Bearer at1".parse().unwrap());
+    upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
+    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let (mut socket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let mut say = async |call: u32, message: Value| {
+        socket.send(Message::text(json!({ "call": call, "message": message }).to_string())).await.unwrap();
+        loop {
+            let frame = tokio::time::timeout(std::time::Duration::from_secs(10), socket.next()).await.unwrap().unwrap().unwrap();
+            if let Message::Text(text) = frame
+                && let Ok(answer) = serde_json::from_str::<Value>(&text)
+                && answer["answer"] == call
+            {
+                break answer;
+            }
+        }
+    };
+    let started = say(1, json!({ "type": "work/start" })).await;
+    assert!(started.get("error").is_none(), "{started}");
+    let refused = say(2, json!({ "type": "work/send", "message": { "id": 1, "method": "thread/start", "params": { "prompt": "ask" } } })).await;
+    assert!(refused["error"].as_str().is_some_and(|error| error.contains("watch threads only")), "{refused}");
+    auth::revoke_device(state, &id).unwrap();
+    let ended = say(3, json!({ "type": "work/airgapped" })).await;
+    assert!(ended["error"].as_str().is_some_and(|error| error.contains("revoked")), "{ended}");
     serving.abort();
     silent.abort();
 }
@@ -882,7 +966,7 @@ async fn a_signal_bridge_does_not_pair_as_a_device_on_a_home_with_an_account() {
 
 #[test]
 fn the_served_account_is_the_file_s_else_the_signed_in_entry_s() {
-    let dir = PathBuf::from("/tmp").join(format!("al-served-in-{}", std::process::id()));
+    let dir = fresh_dir("served-in");
     let (state, home) = (dir.join("state"), dir.join("home"));
     std::fs::create_dir_all(&state).unwrap();
     std::fs::create_dir_all(&home).unwrap();
@@ -1937,4 +2021,51 @@ async fn password_device_opens_only_its_home_until_the_account_revokes_it() {
     // A browser paired before sign-in replaced pairing is no credential (stale: it opened the home).
     assert_eq!(call(&server, read(&format!("{}={paired}", auth::DEVICE_COOKIE))).await.0, StatusCode::UNAUTHORIZED);
     task.abort();
+}
+
+/// `GET /access/status` of the Admin web API is admitted as the `/status` page is: the served account's
+/// sign-in, never another account's, and it answers what the node's monitor says.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_access_status_route_answers_the_monitors_status_to_the_served_account_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = Scratch(fresh_dir("access-status"));
+    // The node's monitor, a program of its own: it notes what it was asked.
+    let monitor = dir.0.join("ragon-node-monitor");
+    let asked = dir.0.join("asked");
+    std::fs::write(
+        &monitor,
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{}'\ncase \"$1\" in\nstatus) echo '{{\"node\":{{\"state\":\"degraded\"}},\"items\":[{{\"name\":\"disk\",\"state\":\"degraded\",\"detail\":\"93% full\"}}]}}' ;;\n*) echo '{{\"series\":[{{\"at\":1}},{{\"at\":2}}]}}' ;;\nesac\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let config = Config { accounts_addr: accounts().await, monitor: Some(monitor), ..Config::for_test(&dir.0, dir.0.join("home"), 3100) };
+    let server = Server::new(config).unwrap();
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id": "7", "username": "ann"}"#).unwrap();
+    let get = |token: Option<&str>| {
+        let mut builder = req("GET", "/api/admin/v1/access/status");
+        if let Some(token) = token {
+            builder = builder.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        builder.body(Body::empty()).unwrap()
+    };
+
+    // Nobody, and another account's sign-in, get a 401 and the monitor is not run.
+    for token in [None, Some("bt1"), Some("made-up")] {
+        let (status, body) = call(&server, get(token)).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{token:?}: {body}");
+        assert!(!body.contains("93% full"), "{body}");
+    }
+    assert!(!asked.exists());
+
+    let (status, body) = call(&server, get(Some("at1"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let body: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["status"], json!({ "node": { "state": "degraded" }, "items": [{ "name": "disk", "state": "degraded", "detail": "93% full" }], "history": [{ "at": 1 }, { "at": 2 }] }), "{body}");
+    assert_eq!(body["items"][0]["id"], "monitor", "{body}");
+    assert_eq!(std::fs::read_to_string(&asked).unwrap(), "status --json\nhistory\n");
 }

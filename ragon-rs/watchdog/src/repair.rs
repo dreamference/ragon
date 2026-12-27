@@ -31,7 +31,8 @@ pub enum Unit {
     Passing,
     /// Its manager has given up on it.
     Dead,
-    /// Its process lives and does not answer within the check's deadline.
+    /// Its process lives and does not answer within the check's deadline, or none of them lives for long
+    /// and its manager starts it again and again: that manager has not given up on it.
     Hung,
     Unknown,
 }

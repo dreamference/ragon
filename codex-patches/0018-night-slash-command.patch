@@ -1,11 +1,11 @@
 diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 --- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 +++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-@@ -538,2 +538,3 @@ impl ChatWidget {
+@@ -538,2 +538,3 @@
              }
 +            SlashCommand::Night => self.add_plain_history_lines(ragon_launcher::night::command("", &self.config.cwd).into_iter().map(ratatui::text::Line::from).collect()),
              SlashCommand::Ide => {
-@@ -780,2 +781,3 @@ impl ChatWidget {
+@@ -780,2 +781,3 @@
              SlashCommand::Usage => self.dispatch_command(SlashCommand::Usage),
 +            SlashCommand::Night => self.add_plain_history_lines(ragon_launcher::night::command(trimmed, &self.config.cwd).into_iter().map(ratatui::text::Line::from).collect()),
              SlashCommand::Voice => match trimmed.to_ascii_lowercase().as_str() {

@@ -17,8 +17,11 @@ from dreamference.config.log_file_sink import LogFileSink
 from dreamference.mcp_server import mcp_server
 from dreamference.swe_bench import SweBenchRunStore, swe_bench_scratch
 from dreamference.swe_bench.swe_bench_scratch import SweBenchScratch
+from tests.test_swe_bench import (
+    _bench_clock,  # noqa: F401
+    run,
+)
 from tests.test_swe_bench import bench as swe_bench_machine  # noqa: F401
-from tests.test_swe_bench import run
 
 
 @pytest.fixture

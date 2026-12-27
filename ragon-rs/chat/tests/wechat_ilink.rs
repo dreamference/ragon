@@ -1191,6 +1191,8 @@ async fn a_failed_upload_says_so_once_and_sends_no_message_with_the_file() {
     let mut rig = rig("upfail", false, false).await;
     rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
     until("the context", || !rig.turn_starts().is_empty()).await;
+    // The turn's own line comes from another task, on a slow machine later than the turn.
+    until("the working line", || rig.stand.sent_texts() == ["working…"]).await;
     let before = rig.stand.calls_to("/ilink/bot/sendmessage").len();
     let mut renderer = out_renderer(&rig);
     let line = "I couldn't send that file here; open it in the app.";
@@ -1326,7 +1328,7 @@ fn a_vendor_file_name_is_stripped_of_invisible_characters_and_fits_a_file_system
 //
 // The poller, hub and renderer run for real against the iLink stand-in; the agent is the fake in
 // `rig`, which answers `turn/start` at once and then says nothing until the test sends its events.
-// Each stage is timed from the step that causes it. Bounds are 500 ms or more and best of three.
+// The first two cases freeze Tokio time to check delivery despite a scheduler stall (#1627).
 
 const BOUND: Duration = Duration::from_millis(500);
 
@@ -1340,36 +1342,84 @@ async fn took(what: &str, mut check: impl FnMut() -> bool) -> Duration {
     started.elapsed()
 }
 
-#[tokio::test]
-async fn latency_a_polled_message_becomes_a_turn_inside_the_bound() {
-    let mut best = Duration::MAX;
-    for n in 0..3u64 {
-        let mut rig = rig("lat-turn", false, false).await;
+// A scheduler stall longer than the old latency budget, without loading the host.
+fn stall_runtime() {
+    std::thread::sleep(Duration::from_millis(650));
+}
+
+// Keep Tokio from auto-advancing while the loopback socket is waiting for I/O.
+// Dropping the sender releases the blocking task before the test runtime shuts down.
+fn stop_clock() -> std::sync::mpsc::Sender<()> {
+    tokio::time::pause();
+    let (hold, release) = std::sync::mpsc::channel();
+    tokio::task::spawn_blocking(move || release.recv());
+    hold
+}
+
+// A real-time watchdog only diagnoses a stuck stage. The paused Tokio clock
+// prevents a sleep or delayed tick on the message path from satisfying it.
+async fn without_timer(what: &str, action: impl std::future::Future) {
+    let watchdog = async {
         let started = std::time::Instant::now();
-        rig.poll(batch("c1", vec![msg(1 + n, USER, "hello", "ctx-1")])).await;
-        took("turn/start", || !rig.turn_starts().is_empty()).await;
-        best = best.min(started.elapsed());
+        while started.elapsed() < Duration::from_secs(30) {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        _ = action => {}
+        _ = watchdog => panic!("waits on a timer or never happens: {what}"),
     }
-    assert!(best < BOUND, "poll -> turn/start took {best:?}, budget {BOUND:?}");
+}
+
+async fn reached(what: &str, mut check: impl FnMut() -> bool) {
+    without_timer(what, async {
+        while !check() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+async fn poll_hello(rig: &mut Rig) {
+    without_timer(
+        "the poll round",
+        rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])),
+    )
+    .await;
 }
 
 #[tokio::test]
-async fn latency_the_first_output_is_typing_and_the_working_line_soon_after_the_message() {
-    let mut typing_best = Duration::MAX;
-    let mut line_best = Duration::MAX;
-    for _ in 0..3 {
-        let mut rig = rig("lat-first", false, false).await;
-        let started = std::time::Instant::now();
-        rig.poll(batch("c1", vec![msg(1, USER, "hello", "ctx-1")])).await;
-        // The agent has said nothing; the hub's own draft is what shows the turn is alive.
-        took("typing", || !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()).await;
-        typing_best = typing_best.min(started.elapsed());
-        took("the working line", || rig.stand.sent_texts().first().is_some_and(|t| t == "working…")).await;
-        line_best = line_best.min(started.elapsed());
-        assert_eq!(rig.stand.sent_texts().len(), 1, "one progress line, not one per refresh");
-    }
-    assert!(typing_best < BOUND, "message -> typing took {typing_best:?}, budget {BOUND:?}");
-    assert!(line_best < BOUND, "message -> working line took {line_best:?}, budget {BOUND:?}");
+async fn latency_a_polled_message_becomes_a_turn_after_a_scheduler_stall() {
+    let mut rig = rig("lat-turn", false, false).await;
+    let _clock = stop_clock();
+    stall_runtime();
+    poll_hello(&mut rig).await;
+    reached("turn/start", || !rig.turn_starts().is_empty()).await;
+}
+
+#[tokio::test]
+async fn latency_typing_and_the_working_line_appear_after_a_scheduler_stall() {
+    let mut rig = rig("lat-first", false, false).await;
+    let _clock = stop_clock();
+    stall_runtime();
+    poll_hello(&mut rig).await;
+    // The agent has said nothing; the hub's own draft is what shows the turn is alive.
+    reached("typing", || {
+        !rig.stand.calls_to("/ilink/bot/sendtyping").is_empty()
+    })
+    .await;
+    reached("the working line", || {
+        rig.stand
+            .sent_texts()
+            .first()
+            .is_some_and(|t| t == "working…")
+    })
+    .await;
+    assert_eq!(
+        rig.stand.sent_texts().len(),
+        1,
+        "one progress line per turn"
+    );
 }
 
 #[tokio::test]
@@ -1397,6 +1447,23 @@ async fn latency_the_answer_is_sent_soon_after_the_turn_completes_and_typing_sto
 
 #[tokio::test]
 async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_bridge_for_good() {
+    // The command reads a Windows node's service role under ProgramData, so the test runs again as a child
+    // whose ProgramData is scratch: the machine's own role must not reach it.
+    const ISOLATED: &str = "RAGON_TEST_WECHAT_OFF_ISOLATED";
+    if std::env::var_os(ISOLATED).is_none() {
+        let program_data = scratch("cli-off-program-data");
+        let name = "wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_bridge_for_good";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([name, "--exact", "--nocapture", "--test-threads=1"])
+            .env(ISOLATED, "1")
+            .env("ProgramData", &program_data)
+            .output()
+            .unwrap();
+        let shown = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && shown.contains("1 passed"), "{shown}");
+        let _ = std::fs::remove_dir_all(&program_data);
+        return;
+    }
     let mut rig = rig("cli-off", false, true).await;
     let mut bindings = Bindings::default();
     bindings.bind("wechat", USER, Binding { username: "ada".into(), key: "sk-ada".into(), chat: format!("wechat:{USER}") });
@@ -1426,4 +1493,324 @@ async fn wechat_off_deletes_the_token_the_cursor_and_its_bindings_and_stops_the_
     let restarted = tokio::time::timeout(Duration::from_secs(10), run_cli_supervised(&["serve".to_string()], environment, dirs)).await;
     assert_eq!(restarted.expect("the bridge started a WeChat that was turned off"), 1);
     let _ = std::fs::remove_dir_all(&home);
+}
+
+/// A primary that answers a redeem with `body` once the test lets it. Returns the home, the chat folder
+/// and the two gates: the redeem arrived, and it may be answered.
+async fn slow_primary(tag: &str, body: fn() -> axum::body::Body) -> (std::path::PathBuf, std::path::PathBuf, Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>) {
+    let (entered, release) = (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Notify::new()));
+    let app = Router::new().route("/ragon/v1/bindings/redeem", axum::routing::post({
+        let (entered, release) = (entered.clone(), release.clone());
+        move || async move {
+            entered.notify_one();
+            release.notified().await;
+            body()
+        }
+    }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    let home = scratch(tag);
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    let dir = home.join("chat");
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    config(&gate).save(&dir).unwrap();
+    (home, dir, entered, release)
+}
+
+const REDEEMED: &str = r#"{"username":"member","key":"bound"}"#;
+
+/// Pairs the WeChat user and, while the primary holds its answer, makes `change` to the setup. Whether
+/// the pairing succeeded, and the chat folder.
+async fn wechat_pair_while(tag: &str, body: fn() -> axum::body::Body, change: impl FnOnce(&std::path::Path)) -> (bool, std::path::PathBuf) {
+    let (home, dir, entered, release) = slow_primary(tag, body).await;
+    let user = chat();
+    let (result, ()) = tokio::join!(
+        ragon_chat::bindings::pair(&dir, &home, "wechat", "ABC234", USER, &user),
+        async {
+            tokio::time::timeout(Duration::from_secs(5), entered.notified()).await.unwrap();
+            change(&dir);
+            release.notify_one();
+        }
+    );
+    (result.is_ok(), dir)
+}
+
+#[tokio::test]
+async fn a_wechat_pairing_under_an_unchanged_setup_binds() {
+    let (paired, dir) = wechat_pair_while("pair-same", || REDEEMED.into(), |_| {}).await;
+    assert!(paired);
+    assert_eq!(Bindings::load(&dir).get("wechat", USER).unwrap().username, "member");
+}
+
+/// The redeem reply is bounded: a chunked body past the cap is refused and nothing is bound.
+#[tokio::test]
+async fn oversized_chunked_wechat_pairing_reply_cannot_write_a_binding() {
+    let body = || {
+        let chunks = [Bytes::from_static(REDEEMED.as_bytes()), Bytes::from(vec![b' '; 65536])];
+        axum::body::Body::from_stream(futures::stream::iter(chunks.map(Ok::<_, std::io::Error>)))
+    };
+    let (paired, dir) = wechat_pair_while("pair-big", body, |_| {}).await;
+    assert!(!paired);
+    assert!(!dir.join("bindings.json").exists());
+}
+
+/// A code redeemed under one setup never binds under another: `wechat off`, a new consent, or another bot.
+#[tokio::test]
+async fn a_late_wechat_pairing_reply_writes_nothing_after_the_setup_changed() {
+    let changes: [(&str, fn(&mut WechatConfig)); 3] = [
+        ("late-consent", |setup| setup.consented += 60),
+        ("late-token", |setup| setup.bot_token.push('2')),
+        ("late-root", |setup| setup.baseurl.push_str("/other")),
+    ];
+    for (tag, edit) in changes {
+        let (paired, dir) = wechat_pair_while(tag, || REDEEMED.into(), |dir| {
+            let mut setup = WechatConfig::load_unchecked(dir).unwrap();
+            edit(&mut setup);
+            setup.save(dir).unwrap();
+        }).await;
+        assert!(!paired, "{tag}");
+        assert!(!dir.join("bindings.json").exists(), "{tag}");
+    }
+    let (paired, dir) = wechat_pair_while("late-off", || REDEEMED.into(), |dir| std::fs::remove_file(WechatConfig::path(dir)).unwrap()).await;
+    assert!(!paired);
+    assert!(!dir.join("bindings.json").exists());
+}
+
+/// An answer belongs to the pairing and the setup its question came under. Once the user is paired with
+/// another account, or WeChat was set up again, it is not delivered, until the user writes again.
+#[tokio::test]
+async fn an_answer_from_an_earlier_pairing_or_setup_is_not_delivered() {
+    for case in ["binding", "consent", "token", "root"] {
+        let mut rig = rig(&format!("stale-{case}"), false, true).await;
+        let bind = |username: &str, key: &str| {
+            let mut bindings = Bindings::load(&rig.dir);
+            bindings.bind("wechat", USER, Binding { username: username.into(), key: key.into(), chat: chat() });
+            bindings.save(&rig.dir).unwrap();
+        };
+        bind("ada", "key-1");
+        let mut renderer = out_renderer(&rig).with_accounts(true);
+        let mut asked = Poller::new(IlinkApi::new(&rig.root, TOKEN), &config(&rig.root), rig.dir.clone(), mpsc::unbounded_channel().0, rig.shared.clone()).with_accounts(true);
+        rig.stand.queue_updates(batch("c1", vec![msg(1, USER, "a private question", "ctx-1")]));
+        asked.step().await;
+        let answer = |text: &str| Outbound::Message { chat: chat(), markdown: text.to_string() };
+        renderer.render(answer("the first answer")).await;
+        assert_eq!(rig.stand.sent_texts(), ["the first answer"], "{case}");
+        let mut setup = WechatConfig::load_unchecked(&rig.dir).unwrap();
+        match case {
+            "binding" => bind("bob", "key-2"),
+            "consent" => setup.consented += 1,
+            "token" => setup.bot_token.push('2'),
+            _ => setup.baseurl.push_str("/other"),
+        }
+        setup.save(&rig.dir).unwrap();
+        renderer.render(answer("ada's private answer")).await;
+        assert_eq!(rig.stand.sent_texts(), ["the first answer"], "{case}");
+        if case == "binding" {
+            rig.poll(batch("c2", vec![msg(2, USER, "/help", "ctx-2")])).await;
+            renderer.render(answer("bob's answer")).await;
+            assert!(rig.stand.sent_texts().iter().any(|text| text == "bob's answer"), "the new pairing talks");
+        }
+    }
+}
+
+// ------------------------------------------------------------------ pairing and the primary (#2414, #2415)
+
+/// A primary's redeem route that answers `status` (200 redeems, 400 is the gate's `invalid_code`),
+/// the number of redeems it got, and its address.
+async fn redeem_primary() -> (String, Arc<std::sync::atomic::AtomicU16>, Arc<std::sync::atomic::AtomicU32>) {
+    use std::sync::atomic::Ordering;
+    let (status, hits) = (Arc::new(std::sync::atomic::AtomicU16::new(200)), Arc::new(std::sync::atomic::AtomicU32::new(0)));
+    let app = Router::new().route("/ragon/v1/bindings/redeem", axum::routing::post({
+        let (status, hits) = (status.clone(), hits.clone());
+        move || async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            let status = StatusCode::from_u16(status.load(Ordering::SeqCst)).unwrap();
+            let body = match status.as_u16() {
+                200 => json!({ "username": "ada", "key": "sk-ragon-1" }),
+                400 => json!({ "error": { "message": "That code is not valid.", "type": "invalid_request_error", "param": null, "code": "invalid_code" } }),
+                _ => json!({ "error": { "message": "No.", "type": "invalid_request_error", "param": null, "code": "forbidden" } }),
+            };
+            (status, axum::Json(body))
+        }
+        // Every key was revoked.
+    })).route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }));
+    let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let gate = format!("http://{}", socket.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+    (gate, status, hits)
+}
+
+/// The real poller of an unpaired binder on a node with accounts: its iLink stand-in, chat folder
+/// (inside its own home, which holds the service key) and poller.
+async fn unpaired_poller(tag: &str) -> (Stand, std::path::PathBuf, Poller) {
+    let stand = Stand::default();
+    let root = serve(&stand).await;
+    let home = scratch(tag);
+    let settings = home.join(".config/dreamference");
+    std::fs::create_dir_all(&settings).unwrap();
+    std::fs::write(settings.join("service-key"), "test-key").unwrap();
+    let dir = home.join(".ragon/chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    config(&root).save(&dir).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let poller = Poller::new(IlinkApi::new(&root, TOKEN), &config(&root), dir.clone(), tx, Arc::default()).with_accounts(true);
+    (stand, dir, poller)
+}
+
+/// The binder sends `count` well-formed codes, one poll round each.
+async fn send_codes(stand: &Stand, poller: &mut Poller, first: u64, count: u64) {
+    for id in first..first + count {
+        stand.queue_updates(batch(&format!("c{id}"), vec![msg(id, USER, "ABC234", &format!("ctx-{id}"))]));
+        poller.step().await;
+    }
+}
+
+fn paired(dir: &std::path::Path) -> bool {
+    !Bindings::load(dir).identities("wechat").is_empty()
+}
+
+#[tokio::test]
+async fn an_unreachable_primary_does_not_lock_wechat_pairing() {
+    let (stand, dir, mut poller) = unpaired_poller("unreachable").await;
+    // A port nothing listens on.
+    let dead = {
+        let socket = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        format!("http://{}", socket.local_addr().unwrap())
+    };
+    ragon_chat::bindings::write_primary(&dir, &dead, "node", None).unwrap();
+    send_codes(&stand, &mut poller, 1, 10).await;
+    let replies = stand.sent_texts();
+    let (gate, _status, hits) = redeem_primary().await;
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    send_codes(&stand, &mut poller, 11, 1).await;
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1, "the code after ten outages reaches the primary");
+    assert!(paired(&dir), "and pairs");
+    assert_eq!(replies.len(), 10, "each try is answered: {replies:?}");
+    assert!(replies.iter().all(|r| r.contains("accounts server")), "the reply says what is wrong: {replies:?}");
+}
+
+#[tokio::test]
+async fn a_refused_service_key_is_not_a_wrong_wechat_code() {
+    use std::sync::atomic::Ordering;
+    let (stand, dir, mut poller) = unpaired_poller("refused-key").await;
+    let (gate, status, hits) = redeem_primary().await;
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    status.store(401, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 1, 5).await;
+    status.store(403, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 6, 5).await;
+    let replies = stand.sent_texts();
+    assert_eq!(replies.len(), 10, "each try is answered: {replies:?}");
+    assert!(replies.iter().all(|r| r.contains("refused this node")), "the reply says what is wrong: {replies:?}");
+    status.store(200, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 11, 1).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 11, "a refused key is not counted");
+    assert!(paired(&dir));
+}
+
+#[tokio::test]
+async fn ten_wrong_codes_still_lock_wechat_pairing() {
+    use std::sync::atomic::Ordering;
+    let (stand, dir, mut poller) = unpaired_poller("wrong-codes").await;
+    let (gate, status, hits) = redeem_primary().await;
+    ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+    status.store(400, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 1, 10).await;
+    status.store(200, Ordering::SeqCst);
+    send_codes(&stand, &mut poller, 11, 1).await;
+    assert_eq!(hits.load(Ordering::SeqCst), 10, "the eleventh code is not tried");
+    assert!(!paired(&dir));
+}
+
+/// The binder unpaired on the Account page pairs again with `/pair <code>` inside the adapter's own
+/// limit of ten wrong codes (#3860).
+#[tokio::test]
+async fn a_revoked_binder_pairs_again_inside_the_limit() {
+    use std::sync::atomic::Ordering;
+    for (tag, wrong, pairs) in [("again", 9u32, true), ("again-locked", 10, false)] {
+        let (stand, dir, mut poller) = unpaired_poller(tag).await;
+        let (gate, status, hits) = redeem_primary().await;
+        ragon_chat::bindings::write_primary(&dir, &gate, "node", None).unwrap();
+        let mut bindings = Bindings::default();
+        bindings.bind("wechat", USER, Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: format!("wechat:{USER}") });
+        bindings.save(&dir).unwrap();
+        status.store(400, Ordering::SeqCst);
+        for n in 0..=u64::from(wrong) {
+            if n == u64::from(wrong) {
+                status.store(200, Ordering::SeqCst);
+            }
+            stand.queue_updates(batch(&format!("c{n}"), vec![msg(n + 1, USER, "/pair ABC234", &format!("ctx-{n}"))]));
+            poller.step().await;
+            if n == 0 {
+                assert!(!paired(&dir), "{tag}: the revoked pairing is gone");
+            }
+        }
+        assert_eq!((hits.load(Ordering::SeqCst), paired(&dir)), (wrong + u32::from(pairs), pairs), "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
+    let cases: [(&[&str], &str, &str); 5] = [
+        (&["Approve once", "Decline"], "\nYES: Approve once\nNO: Decline", "Reply YES or NO (code "),
+        (&["Queue it", "Cancel"], "\nYES: Queue it\nNO: Cancel", "Reply YES or NO (code "),
+        // The answers say it themselves.
+        (&["Yes", "No"], "", "Reply YES or NO (code "),
+        (&["Delete it", "Keep it", "Decline"], "\n1. Delete it\n2. Keep it\n3. Decline", "Reply with the number of your choice (code "),
+        // The answer is typed, and the question says how to decline.
+        (&["Decline"], "", "(code "),
+    ];
+    let mut rig = rig("choices", false, false).await;
+    rig.poll(batch("c0", vec![msg(1, USER, "hello", "ctx-1")])).await;
+    let (out, seen) = mpsc::unbounded_channel();
+    tokio::spawn(Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone()).run(seen));
+    for (n, (options, choices, how)) in cases.into_iter().enumerate() {
+        let text = format!("Question {n}?");
+        out.send(Outbound::Approval { chat: format!("wechat:{USER}"), id: format!("c{n}"), text: text.clone(), options: options.iter().map(|o| o.to_string()).collect() }).unwrap();
+        until("the question", || rig.stand.sent_texts().iter().any(|sent| sent.starts_with(&text))).await;
+        let sent = rig.stand.sent_texts().into_iter().find(|sent| sent.starts_with(&text)).unwrap();
+        assert!(sent.starts_with(&format!("{text}{choices}\n")) && sent.lines().last().unwrap().starts_with(how), "{options:?}: {sent}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_wechat_does_not_take_is_reported_to_the_hub() {
+    let rig = rig("not-shown", false, false).await;
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    // The user has not written since the bridge started, so nothing can be sent to them.
+    let mut renderer = Renderer::new(IlinkApi::new(&rig.root, TOKEN), rig.dir.clone(), rig.shared.clone()).with_hub(&hub);
+    let chat = format!("wechat:{USER}");
+    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
+    assert!(rig.stand.sent_texts().is_empty());
+    assert_eq!(inbound.try_recv().ok(), Some(Inbound::NotShown { chat, approval: "ab".into() }));
+}
+
+#[tokio::test]
+async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_the_next_one() {
+    // The question is named by the code under it, or by the one in the line that asks again.
+    for (tag, by_the_question) in [("late-yes-code", true), ("late-yes-name", false)] {
+        let mut rig = rig(tag, false, false).await;
+        let first = open_approval(&mut rig, 1, 71).await;
+        rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
+        rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
+        let codes = |rig: &Rig| rig.stand.sent_texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
+        until("the next question", || codes(&rig).len() == 2).await;
+        let next = codes(&rig).remove(1);
+        assert_ne!(first, next);
+        rig.poll(batch("a1", vec![msg(2, USER, "YES", "ctx-2")])).await;
+        settle().await;
+        assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
+        let asked_again = |rig: &Rig| rig.stand.sent_texts().into_iter().find(|t| t.contains("nothing was answered") && t.contains("rm x"));
+        until("the question again", || asked_again(&rig).is_some()).await;
+        let again = asked_again(&rig).unwrap();
+        let name = again.split("Reply YES ").nth(1).unwrap()[..8].to_string();
+        assert!(again.contains(&format!("or NO {name}.\nYES: Approve once\nNO: Decline")), "{again}");
+        rig.poll(batch("a2", vec![msg(3, USER, &format!("YES {}", if by_the_question { &next } else { &name }), "ctx-3")])).await;
+        until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
+        let (id, result) = rig.responses.lock().unwrap()[0].clone();
+        assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+    }
 }

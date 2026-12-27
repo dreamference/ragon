@@ -9,8 +9,11 @@ import argparse
 import io
 import json
 import os
+import re
 import subprocess
+import sys
 import tarfile
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -58,6 +61,8 @@ class World:
         self.fail: set[str] = set()
         self.cloudflare_delete_fails = False
         self.box_fail_from: int | None = None
+        self.boxes: dict[str, dict[str, bytes]] = {}
+        self.dead_boxes: set[str] = set()
         self.timer: list[str] = []
         self.monkeypatch = monkeypatch
         self.add({"type": "A", "name": BOX, "content": "192.0.2.7", "proxied": False})
@@ -155,6 +160,8 @@ class World:
 
         def box_run(cls, argv, input_bytes=None, timeout=600):
             command = argv[-1]
+            if world.dead_boxes & set(argv):
+                return _done(argv, code=255, err="no route to host")
             if "stage.tgz" in command or command.startswith("mkdir"):
                 if "box" in world.fail or (
                     world.box_fail_from is not None and len(world.uploads) >= world.box_fail_from
@@ -164,6 +171,7 @@ class World:
                     world.uploads.append(
                         {m.name: archive.extractfile(m).read() for m in archive.getmembers()}
                     )
+                world.boxes[argv[-2]] = world.uploads[-1]
                 world.events.append("box:upload")
                 return _done(argv)
             world.scripts.append(input_bytes.decode())
@@ -784,3 +792,578 @@ def test_windows_gives_the_secret_an_owner_only_list_and_sees_a_loose_one(world,
     assert RemoteHooks.make_secret() != first
     RemoteHooks.status()
     assert "path secret: present, private" in capsys.readouterr().out
+
+
+# -- KW6-R5: a setup rerun keeps an on hooks name --------------------------------------------------
+
+
+def test_a_setup_rerun_on_the_same_box_carries_the_hooks_name_and_another_box_does_not():
+    old = {"dns_name": BOX, "hooks_name": HOOKS, "public_certificate": True, "relay_name": RELAY}
+    assert RemoteAccess._carried(old, BOX)["hooks_name"] == HOOKS
+    assert RemoteAccess._carried(old, BOX)["relay_name"] == RELAY
+    assert "hooks_name" not in RemoteAccess._carried(old, "other.example.org")
+    assert RemoteAccess._carried(None, BOX) == {}
+    assert RemoteAccess._carried({"dns_name": BOX}, BOX) == {}
+
+
+RERUN = {
+    "dns_name": BOX,
+    "ssh_to": "the-box",
+    "existing": {"dns_name": BOX, "hooks_name": HOOKS},
+}
+
+
+def test_a_failed_rerun_says_so_when_the_box_cannot_take_the_rule_back_out(world, capsys):
+    assert RemoteHooks.on() == 0
+    world.fail.update({"tunnel", "box"})
+    assert RemoteAccess._stage_tunnel(RERUN) is False
+    out = capsys.readouterr().out
+    assert "did not confirm its rule is gone" in out and "hooks off" in out
+    assert "closed again" not in out
+
+
+def test_a_failed_rerun_names_the_tunnel_when_only_the_plain_tunnel_fails(world, capsys):
+    assert RemoteHooks.on() == 0
+    world.fail.add("tunnel")  # neither the second port nor the plain restore works; the box is fine
+    assert RemoteAccess._stage_tunnel(RERUN) is False
+    out = capsys.readouterr().out
+    assert "plain tunnel was not restored" in out and "hooks off" in out
+    assert "did not confirm its rule is gone" not in out and "closed again" not in out
+
+
+def test_stage_tunnel_closes_the_box_again_when_hooks_tunnel_start_fails(world, capsys):
+    assert RemoteHooks.on() == 0
+    world.events.clear()
+    world.uploads.clear()
+    world.unit_hooks.clear()
+
+    def tunnel_install(cls, dns_name, hooks=False):
+        world.events.append(f"tunnel:{'hooks' if hooks else 'plain'}")
+        world.unit_hooks.append(hooks)
+        return not hooks
+
+    world.monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
+    assert RemoteAccess._stage_tunnel(RERUN) is False
+    assert "use_backend hooks" not in world.uploads[-1]["haproxy.cfg"].decode()
+    assert world.uploads[-1]["authorized_keys"].decode().count("permitlisten") == 1
+    assert world.unit_hooks == [True, False]
+    assert "closed again" in capsys.readouterr().out
+
+
+# -- a whole `remote setup` while a hooks name is on -------------------------------------------------
+
+OTHER_BOX = "remote2.example.org"
+DISPLACED = {"type": "A", "name": HOOKS, "content": "192.0.2.99", "proxied": True, "comment": "old"}
+
+
+@pytest.fixture
+def setup_world(world, monkeypatch, tmp_path):
+    """`world` with the parts of `remote setup` that are not about hooks answered."""
+    relay = (tmp_path / "relay.crt", tmp_path / "relay.key")
+    for path in relay:
+        path.write_text("x", encoding="utf-8")
+
+    def certificates(cls, run):
+        run.update(control=relay, relay=relay, secret="s")
+        return True
+
+    def control_plane(cls, run):
+        run["token"] = "t"
+        return True
+
+    def patch(owner, name, function):
+        monkeypatch.setattr(owner, name, classmethod(function))
+
+    patch(RemoteAccess, "_node_id", lambda cls: "0123456789ab")
+    patch(RemoteAccess, "_stage_certificates", certificates)
+    patch(RemoteAccess, "_stage_control_plane", control_plane)
+    patch(RemoteAccess, "_join_node", lambda cls, run, peer_name=None: True)
+    patch(RemoteAccess, "_refresh_gate_leaf", lambda cls: True)
+    patch(RemoteAccess, "_advertise", lambda cls, name: None)
+    patch(
+        RemoteAccess,
+        "_poll_peer_inventory",
+        lambda cls, d, t, name, *a: (f"{name}.netbird.selfhosted", False),
+    )
+    patch(
+        RemoteBox,
+        "probe",
+        lambda cls, d, ssh_to=None: {
+            "arch": "arm64",
+            "root": "yes",
+            "packages": "apt",
+            "host_key": "ssh-ed25519 AAAA",
+        },
+    )
+    patch(RemoteBox, "relay_binary", lambda cls, arch: b"relay")
+    patch(RemoteTunnel, "write_known_host", lambda cls, *a: None)
+    return world
+
+
+def _hooks_open_on(world, box):
+    """Whether the box's last files carry the hooks rule or the second `permitlisten`."""
+    files = world.boxes[box]
+    return (
+        b"use_backend hooks" in files["haproxy.cfg"]
+        or files["authorized_keys"].count(b"permitlisten") > 1
+    )
+
+
+def _listener():
+    return json.loads(RemoteSettings.path("hooks.json").read_text(encoding="utf-8"))["enabled"]
+
+
+def _hooks_records(world):
+    return [{k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS]
+
+
+LATER = {
+    "future_option": {"values": [False, None, 0]},
+    "future_off": False,
+    "future_name": "café 😀",
+    "future_id": 9007199254740993,
+}  # a later version's fields
+
+
+@pytest.mark.parametrize("peer", [{}, {"node_peer": True, "peer_check_pending": True}])
+@pytest.mark.parametrize("box_only", [False, True])
+def test_setup_preserves_unknown_fields_only_for_the_same_box(setup_world, box_only, peer):
+    RemoteSettings.write({"dns_name": BOX, "box_only": not peer, **peer, **LATER})
+    assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+    record = _record()
+    assert {key: record.get(key) for key in LATER} == LATER
+    if not box_only:
+        assert record["node_peer"] is True
+        assert not {"box_only", "peer_check_pending"} & set(record), (
+            "this version's own are rebuilt"
+        )
+    assert RemoteAccess.setup(OTHER_BOX, yes=True, box_only=box_only) == 0
+    assert not set(LATER) & set(_record())
+
+
+def test_listener_rewrites_preserve_unknown_fields(world):
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_text(json.dumps({"enabled": False, **LATER}), encoding="utf-8")
+    assert RemoteHooks.on() == 0
+    opened = {"enabled": True, "name": HOOKS, "port": 3110, **LATER}
+    assert json.loads(switch.read_text(encoding="utf-8")) == opened
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False, **LATER}
+
+
+def test_the_rollback_of_a_rerun_preserves_the_listeners_unknown_fields(setup_world, monkeypatch):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    opened = json.loads(switch.read_text(encoding="utf-8"))
+    switch.write_bytes(_raw({**opened, **LATER}))
+    monkeypatch.setattr(
+        RemoteTunnel, "install", classmethod(lambda cls, dns_name, hooks=False: not hooks)
+    )
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False, **LATER}
+
+
+def _raw(fields):
+    """The switch as a writer that does not escape (the listener's own language) leaves it."""
+    return json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _opened(**extra):
+    return {"enabled": True, "name": HOOKS, "port": 3110, **extra}
+
+
+def test_listener_rewrites_preserve_literal_utf_8(world):
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(_raw({"enabled": False, **LATER}))
+    assert "café 😀".encode() in switch.read_bytes()
+    assert RemoteHooks.on() == 0
+    assert json.loads(switch.read_bytes()) == _opened(**LATER)
+    switch.write_bytes(_raw(_opened(**LATER)))
+    assert RemoteHooks.write_node_files(HOOKS), "a renewal's copy"
+    assert json.loads(switch.read_bytes()) == _opened(**LATER)
+    switch.write_bytes(_raw(_opened(**LATER)))
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_bytes()) == {"enabled": False, **LATER}
+
+
+@pytest.mark.parametrize("letter", ["x", "é"])
+def test_the_switch_goes_on_up_to_the_listeners_limit_and_not_past_it(world, letter, caplog):
+    """The listener reads at most 4096 bytes (ragon-rs/chat/src/hooks.rs)."""
+    switch = RemoteSettings.path("hooks.json")
+    room = 4096 - len(_raw(_opened(future=""))) - 1  # the newline
+    fits = letter * (room // len(letter.encode())) + "x" * (room % len(letter.encode()))
+    switch.write_bytes(_raw({"enabled": False, "future": fits}))
+    assert RemoteHooks.on() == 0
+    assert switch.stat().st_size == 4096
+    assert json.loads(switch.read_bytes()) == _opened(future=fits)
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_bytes()) == {"enabled": False, "future": fits}
+
+    switch.write_bytes(_raw({"enabled": False, "future": fits + "x"}))
+    before = switch.read_bytes()
+    assert RemoteHooks.on() == 1
+    assert switch.read_bytes() == before, "nothing is changed when it cannot fit"
+    assert "4096" in caplog.text and "hooks.json" in caplog.text
+    for name in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+        assert not RemoteSettings.path(name).exists(), name
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_bytes()) == {"enabled": False, "future": fits + "x"}
+
+
+NUMBERS = (
+    (
+        Path(__file__).resolve().parents[1]
+        / "ragon-rs/remote-node/tests/fixtures/extension-numbers.txt"
+    )
+    .read_text()
+    .splitlines()
+)
+
+
+def _with_numbers(path, numbers):
+    fields = path.read_bytes().strip()[:-1]
+    extension = b'"future":{"values":[' + ",".join(numbers).encode() + b"]}"
+    path.write_bytes(fields + b"," + extension + b"}")
+
+
+def _assert_numbers(path, numbers):
+    written = path.read_bytes()
+    tokens = re.search(rb'"values"\s*:\s*\[([^\]]*)\]', written)
+    assert tokens, written
+    assert [part.strip().decode() for part in tokens[1].split(b",")] == numbers
+
+
+@pytest.fixture
+def numeric_record(setup_world):
+    path = RemoteSettings.path("remote.json")
+    numbers = [*NUMBERS, "-0", "1.2300e+02"]
+    _with_numbers(path, numbers)
+    return path, numbers
+
+
+def test_setup_does_not_replace_a_legacy_record_with_a_missing_record(setup_world):
+    # Earlier writers could put a nonstandard constant on disk when an exponent overflowed.
+    path = RemoteSettings.path("remote.json")
+    _with_numbers(path, ["Infinity", *NUMBERS])
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    _assert_numbers(path, ["Infinity", *NUMBERS])
+
+
+def test_setup_preserves_a_whole_number_beyond_the_interpreter_conversion_limit(setup_world):
+    path = RemoteSettings.path("remote.json")
+    number = "9" * 5000
+    _with_numbers(path, [number])
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    _assert_numbers(path, [number])
+
+
+def test_remote_writers_keep_number_text(numeric_record, setup_world):
+    for box_only in (True, False):
+        assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+        _assert_numbers(*numeric_record)
+
+
+def test_hooks_journal_writers_keep_number_text(numeric_record, setup_world):
+    setup_world.add(DISPLACED)
+    assert RemoteHooks.on() == 0
+    assert _record()["hooks_cleanup"]["removed"], (
+        "the certificate writer journaled a displaced record"
+    )
+    _assert_numbers(*numeric_record)
+    assert RemoteHooks.off() == 0
+    _assert_numbers(*numeric_record)
+
+
+def test_control_plane_writers_keep_number_text(numeric_record, monkeypatch):
+    monkeypatch.setattr(RemotePublicCertificate, "obtain", classmethod(lambda cls, *a, **kw: True))
+    monkeypatch.setattr(RemotePublicCertificate, "describe", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(RemotePublicCertificate, "due", classmethod(lambda cls, *a: False))
+    monkeypatch.setattr(RemotePublicCertificate, "serve", classmethod(lambda cls, *a: True))
+    RemoteSettings.write_private("certs/control-plane.crt", CERT_TEXT)
+    RemoteSettings.write_private("certs/control-plane.key", KEY_TEXT)
+    assert RemoteAccess.certificate_issue() == 0
+    _assert_numbers(*numeric_record)
+    assert RemoteAccess.certificate_off() == 0
+    _assert_numbers(*numeric_record)
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_relay_writers_keep_number_text(numeric_record, monkeypatch, verified):
+    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
+
+    cert, key = RemotePublicCertificate.files(RELAY)
+    cert.parent.mkdir(parents=True, exist_ok=True)
+    cert.write_text(CERT_TEXT)
+    key.write_text(KEY_TEXT)
+    monkeypatch.setattr(RemoteBox, "update_relay", classmethod(lambda cls, *a: True))
+    reply = "verified" if verified else "foreign"
+    monkeypatch.setattr(RemoteBox, "_handshake", classmethod(lambda cls, *a, **kw: reply))
+    assert RemoteRelayCertificate.push(_record(), RELAY) is verified
+    _assert_numbers(*numeric_record)
+    monkeypatch.setattr(
+        RemoteCertificateAuthority, "issue", classmethod(lambda cls, *a: (cert, key))
+    )
+    monkeypatch.setattr(
+        RemoteRelayCertificate, "_point_management", classmethod(lambda cls, *a: True)
+    )
+    assert RemoteRelayCertificate.off(_record())
+    _assert_numbers(*numeric_record)
+
+
+@pytest.mark.parametrize("number", [*NUMBERS, "-0", "1.2300e+02", "1" + "0" * 400])
+def test_listener_writers_keep_number_text(world, number, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    _with_numbers(switch, [number])
+    before = switch.read_bytes()
+    if number in {"1e400", "1" + "0" * 400}:
+        assert not RemoteHooks.write_node_files(HOOKS)
+        assert switch.read_bytes() == before and "hooks.json" in caplog.text
+    else:
+        assert RemoteHooks.write_node_files(HOOKS)
+        assert not RemoteHooks.stays_closed({})
+        _assert_numbers(switch, [number])
+    RemoteHooks.rollback_reopen(_record(), HOOKS)
+    _assert_numbers(switch, [number])
+    assert b'"enabled":false' in switch.read_bytes()
+    assert RemoteHooks.stays_closed({})
+    assert RemoteHooks.off() == 0
+    _assert_numbers(switch, [number])
+    assert RemoteHooks.stays_closed({})
+    assert b'"enabled":false' in switch.read_bytes()
+    for filename in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+        assert not RemoteSettings.path(filename).exists()
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        b'"future":{"$serde_json::private::Number":"1"}',
+        b'"future":[{"a":{"$serde_json::private::Number":"1e400"}}]',
+        b'"$serde_json::private::Number":"1"',
+    ],
+)
+def test_a_switch_the_listener_refuses_is_not_opened(world, extension, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(switch.read_bytes().strip()[:-1] + b"," + extension + b"}")
+    before = switch.read_bytes()
+    assert not RemoteHooks.write_node_files(HOOKS)
+    assert switch.read_bytes() == before and "hooks.json" in caplog.text
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("owned", [b"", b'"enabled":true,'])
+def test_a_switch_with_no_room_for_the_off_field_is_still_switched_off(world, rollback, owned):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    extension = b'"future":"' + b"x" * (4096 - len(owned) - len(b'{"future":""}')) + b'"'
+    switch.write_bytes(b"{" + owned + extension + b"}")
+    assert switch.stat().st_size == 4096
+    if rollback:
+        RemoteHooks.rollback_reopen(_record(), HOOKS)
+    else:
+        assert RemoteHooks.off() == 0
+        for filename in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+            assert not RemoteSettings.path(filename).exists()
+    written = switch.read_bytes()
+    assert written == b"{" + extension + b"}"
+    assert len(written) <= 4096
+    assert RemoteHooks.stays_closed({}), "even without the cleanup journal"
+
+
+def test_the_switch_takes_the_deepest_nesting_the_listener_reads(world):
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(b'{"enabled":false,"future":' + b"[" * 126 + b"]" * 126 + b"}")
+    assert RemoteHooks.on() == 0
+    assert b"[" * 126 in switch.read_bytes()
+
+
+def test_setup_reads_a_literal_utf_8_record_whatever_the_locale(world):
+    """The Rust setup writes other characters as they are, in UTF-8."""
+    path = RemoteSettings.path("remote.json")
+    path.write_bytes(_raw({"dns_name": BOX, **LATER}))
+    code = "from dreamference.remote.remote_settings import RemoteSettings as S\nS.write(S.read())"
+    ascii_locale = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    ascii_locale["PYTHONPATH"] = str(Path(remote_settings.__file__).parents[2])  # this checkout
+    subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, **ascii_locale})
+    assert json.loads(path.read_bytes()) == {"dns_name": BOX, **LATER}
+
+
+# What the listener's reader (serde_json) refuses though Python's takes it.
+UNREADABLE = [
+    b'{"future": NaN}',
+    b'{"future": -Infinity}',
+    b'{"future": "\\ud800"}',
+    b'{"future": ' + b"[" * 127 + b"]" * 127 + b"}",
+    b'\xef\xbb\xbf{"enabled": true}',
+]
+
+
+@pytest.mark.parametrize("damaged", [b"{", b"[]", b"\xff", b"[" * 4000, b" " * 70000, *UNREADABLE])
+def test_a_damaged_listener_switch_refuses_on_and_never_stops_off(world, damaged, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(damaged)
+    assert RemoteHooks.write_node_files(HOOKS) is False
+    assert switch.read_bytes() == damaged and "hooks.json" in caplog.text
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False}
+
+
+@pytest.mark.parametrize("box_only", [False, True])
+def test_after_a_setup_rerun_the_hooks_name_still_renews_and_closes(setup_world, box_only):
+    setup_world.add(DISPLACED)
+    if box_only:
+        RemoteSettings.write({"dns_name": BOX, "ssh": "the-box", "box_only": True})
+    assert RemoteHooks.on() == 0
+    assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+    assert _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is True
+    assert RemoteHooks.renew(_record()) is True
+    assert RemoteHooks.off() == 0
+    assert _hooks_records(setup_world) == [DISPLACED], "the record `on` displaced is back"
+    assert not {"hooks_name", "hooks_cleanup"} & set(_record())
+
+
+def test_a_setup_rerun_keeps_the_cleanup_of_an_on_that_did_not_finish(setup_world):
+    setup_world.add(DISPLACED)
+    assert RemoteHooks.on(staging=True) == 0
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert RemoteHooks.off() == 0
+    assert _hooks_records(setup_world) == [DISPLACED]
+
+
+def test_a_name_closed_while_setup_asks_is_not_opened_again(setup_world, monkeypatch):
+    assert RemoteHooks.on() == 0
+    monkeypatch.setattr(
+        RemoteAccess, "_confirm", classmethod(lambda cls, question: RemoteHooks.off() == 0)
+    )
+    assert RemoteAccess.setup(BOX) == 0
+    assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
+    assert not {"hooks_name", "hooks_cleanup"} & set(_record())
+
+
+def test_hooks_off_during_a_setup_waits_and_then_closes(setup_world, monkeypatch, capsys):
+    assert RemoteHooks.on() == 0
+    result: list[int] = []
+    closing = threading.Thread(target=lambda: result.append(RemoteHooks.off()))
+    waited: list[bool] = []
+
+    def control_plane(cls, run):
+        run["token"] = "t"
+        closing.start()
+        closing.join(1)
+        waited.append(closing.is_alive())
+        return True
+
+    monkeypatch.setattr(RemoteAccess, "_stage_control_plane", classmethod(control_plane))
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    closing.join(30)
+    assert result == [0] and not _hooks_open_on(setup_world, "the-box")
+    assert setup_world.unit_hooks[-1] is False and _listener() is False
+    assert not {"hooks_name", "hooks_cleanup"} & set(_record())
+    assert waited == [True] and "waiting" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("box_only", [False, True])
+def test_a_switch_to_another_box_closes_the_old_boxs_hooks_name(setup_world, box_only, capsys):
+    setup_world.add(DISPLACED)
+    assert RemoteHooks.on() == 0
+    assert RemoteAccess.setup(OTHER_BOX, yes=True, box_only=box_only) == 0
+    assert not _hooks_open_on(setup_world, "the-box")
+    assert not _hooks_open_on(setup_world, OTHER_BOX)
+    assert setup_world.unit_hooks[-1] is False and _listener() is False
+    assert _hooks_records(setup_world) == [DISPLACED]
+    record = _record()
+    assert record["dns_name"] == OTHER_BOX and not {"hooks_name", "hooks_cleanup"} & set(record)
+    assert f"{HOOKS} is closed" in capsys.readouterr().out
+
+
+def test_a_switch_stops_and_says_so_when_the_old_box_does_not_close(setup_world, capsys):
+    assert RemoteHooks.on() == 0
+    setup_world.dead_boxes.add("the-box")
+    assert RemoteAccess.setup(OTHER_BOX, yes=True) == 1
+    out = capsys.readouterr().out
+    assert f"{HOOKS} may still be open on {BOX}" in out and "remote hooks off" in out
+    assert OTHER_BOX not in setup_world.boxes, "nothing went to the new box"
+    record = _record()
+    assert record["dns_name"] == BOX and record["hooks_name"] == HOOKS
+    assert _listener() is False and setup_world.unit_hooks[-1] is False
+    setup_world.dead_boxes.clear()
+    assert RemoteAccess.setup(OTHER_BOX, yes=True) == 0
+    assert not _hooks_open_on(setup_world, "the-box") and "hooks_name" not in _record()
+
+
+@pytest.mark.parametrize("journal", [True, False])
+@pytest.mark.parametrize("rollback", ["closed", "box fails", "tunnel fails", "both fail"])
+def test_a_rerun_whose_tunnel_fails_leaves_the_name_closed_until_hooks_on(
+    setup_world, monkeypatch, capsys, rollback, journal
+):
+    assert RemoteHooks.on() == 0
+    if not journal:  # a record a 0.9.11 setup wrote
+        RemoteSettings.write({k: v for k, v in _record().items() if k != "hooks_cleanup"})
+    secret = RemoteSettings.read_private("hooks_secret")
+    setup_world.events.clear()
+
+    def tunnel_install(cls, dns_name, hooks=False):
+        if rollback in ("box fails", "both fail"):
+            setup_world.fail.add("box")
+        return not hooks and rollback in ("closed", "box fails")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
+        assert RemoteAccess.setup(BOX, yes=True) == 1
+    setup_world.fail.clear()
+    out = capsys.readouterr().out
+    assert HOOKS in out and ("closed again" in out) is (rollback == "closed")
+    assert ("run `ragon-admin remote hooks off`" in out) is (rollback != "closed")
+    assert _listener() is False and "restart-chat" in setup_world.events
+    assert RemoteHooks.status() == 1
+    status = capsys.readouterr().out
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    again = capsys.readouterr().out
+    assert "closed" in status and "stays closed" in again
+    for said in (status, again, *([out] if rollback == "closed" else [])):
+        assert ("`ragon-admin remote hooks on` opens it" in said) is journal
+        assert ("no cleanup record" in said) is not journal
+    assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
+    assert _listener() is False
+    if journal:
+        assert RemoteHooks.on() == 0 and _hooks_open_on(setup_world, "the-box")
+        assert RemoteSettings.read_private("hooks_secret") == secret, "the skill URL stays"
+        assert RemoteHooks.off() == 0
+    else:
+        assert RemoteHooks.on() == 1, "what the messages say: it cannot be opened again"
+
+
+def test_a_failed_rerun_on_a_full_disk_still_closes_the_box_and_says_what_is_left(
+    setup_world, monkeypatch, capsys
+):
+    assert RemoteHooks.on() == 0
+
+    def disk_full(cls, *args):
+        raise OSError(28, "No space left on device")
+
+    def tunnel_install(cls, dns_name, hooks=False):
+        if hooks:
+            monkeypatch.setattr(RemoteSettings, "write_private", classmethod(disk_full))
+            return False
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(RemoteTunnel, "install", classmethod(tunnel_install))
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    out = capsys.readouterr().out
+    assert "the listener was not switched off" in out and "plain tunnel was not restored" in out
+    assert "may still be open" in out and "closed again" not in out
+    assert not _hooks_open_on(setup_world, "the-box"), "the box is closed all the same"
+
+
+def test_a_setup_rerun_does_not_open_a_name_that_off_has_half_closed(setup_world):
+    assert RemoteHooks.on() == 0
+    setup_world.cloudflare_delete_fails = True
+    assert RemoteHooks.off() == 1
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    assert not _hooks_open_on(setup_world, "the-box") and setup_world.unit_hooks[-1] is False
+    setup_world.cloudflare_delete_fails = False
+    assert RemoteHooks.off() == 0 and _hooks_records(setup_world) == []

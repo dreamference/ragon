@@ -13,7 +13,7 @@ import { app, dialog } from "electron";
 import appConfig from "../app.json";
 import { registerScheme } from "./app-protocol";
 import { bootstrap } from "./bootstrap";
-import { dataFolder } from "./data-folder";
+import { dataFolder, homeFolder } from "./data-folder";
 import { applySwitches } from "./egress";
 import { installedVersion, startInstead } from "./installed-version";
 import { installLogRedaction } from "./log-redact";
@@ -30,6 +30,13 @@ function start(): void {
   app.setName(appConfig.productName);
   const data = dataFolder(process.platform, process.env, appConfig.identifier);
   if (data) app.setPath("userData", data);
+  const home = homeFolder(process.platform, process.env);
+  try {
+    if (home) app.setPath("home", home);
+  } catch (error) {
+    // The account's own folder stays.
+    console.error(`ragon-app: the home folder ${home} cannot be used: ${error instanceof Error ? error.message : String(error)}`);
+  }
 
   app.whenReady().then(bootstrap).catch((error) => {
     console.error(`ragon-app: ${error instanceof Error ? error.message : String(error)}`);

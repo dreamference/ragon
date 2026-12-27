@@ -170,11 +170,12 @@ class PairedClient:
 class RelayError(Exception):
     """An answer other than success: its status and `detail`."""
 
-    def __init__(self, status: int, detail: str) -> None:
-        """Records the status and the detail text."""
+    def __init__(self, status: int, detail: str, code: str | None = None) -> None:
+        """Records the status, the detail text and, for the registry, a machine-readable code."""
         super().__init__(detail)
         self.status = status
         self.detail = detail
+        self.code = code
 
 
 class RelayHosts:

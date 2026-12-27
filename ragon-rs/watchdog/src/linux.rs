@@ -2,7 +2,8 @@
 //! disk and the model server's own counters.
 //!
 //! The account's services are read and restarted by the node monitor's program, as that account
-//! ([`crate::shared`]). Signal is a system service and is restarted from here. Everything reads as
+//! ([`crate::shared`]). systemd gives up on a service that fails five times in ten seconds, and starts
+//! one that fails more slowly again for ever: whether it stays up is looked at here. Signal is a system service and is restarted from here. Everything reads as
 //! unknown, and nothing is done, unless this runs as the system account for a home that belongs to an
 //! ordinary one.
 //!
@@ -11,12 +12,14 @@
 //! the computer are refused.
 
 use crate::child;
-use crate::local::{self, Account, LOOK, Model, PROGRAMS, RESCUE, RESTART, Tries, WEB_PORT, Web};
+use crate::local::{
+    self, Account, Failing, LOOK, Model, PROGRAMS, RESCUE, RESTART, Tries, WEB_PORT, Web,
+};
 use crate::program::{role, settings};
 use crate::repair::{Control, Machine, Pressure, Turn, Unit};
 use crate::service::Platform;
 use crate::shared::{self, Monitor};
-use crate::{Action, Observation, Readiness, RequestResult, Role, Service, manifest};
+use crate::{Action, Observation, Readiness, RequestResult, Role, SERVICES, Service, manifest};
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
@@ -34,6 +37,7 @@ pub struct Linux {
     home: PathBuf,
     locked: Option<bool>,
     web: Web,
+    failing: [Failing; SERVICES.len()],
     signal: Tries,
     model: Model,
     requests: u64,
@@ -65,6 +69,7 @@ impl Linux {
             home,
             locked: None,
             web: Web::default(),
+            failing: Default::default(),
             signal: Tries::default(),
             model: Model::default(),
             requests: 0,
@@ -75,29 +80,39 @@ impl Linux {
         Account::of(&self.home)
     }
 
-    fn web(&mut self, account: &Account) -> Unit {
-        let shown = as_account(
-            account,
-            &[
-                &format!("XDG_RUNTIME_DIR=/run/user/{}", account.user),
-                SYSTEMCTL,
-                "--user",
-                "show",
-                "-p",
-                "ExecStart",
-                manifest::identity(Platform::Linux, Service::Web).name,
-            ],
-        );
-        let port = shown
+    /// The account's service, which its manager starts or has started.
+    fn of_the_account(&mut self, account: &Account, service: Service, unit: Unit) -> Unit {
+        let line = [
+            &format!("XDG_RUNTIME_DIR=/run/user/{}", account.user),
+            SYSTEMCTL,
+            "--user",
+            "show",
+            "-p",
+            "ActiveState,SubState,MainPID,ExecStart",
+            manifest::identity(Platform::Linux, service).name,
+        ];
+        let text = as_account(account, &line)
             .filter(|(code, _)| *code == 0)
-            .and_then(|(_, text)| web_port(&text));
-        self.web.look(port)
+            .map(|(_, text)| text)
+            .unwrap_or_default();
+        let failing = &mut self.failing[service as usize];
+        match steady(unit, &properties(&text), failing, Instant::now()) {
+            // The account's manager has not given up on it, so its restart is asked for as that of one
+            // that hangs.
+            Unit::Dead => Unit::Hung,
+            Unit::Passing if service == Service::Web => self.web.look(web_port(&text)),
+            unit => unit,
+        }
     }
 
     fn signal(&mut self) -> Unit {
         let name = manifest::identity(Platform::Linux, Service::Signal).name;
-        let unit = system_show(name).map_or(Unit::Unknown, |shown| signal_unit(&shown));
-        self.signal.note(unit, Instant::now());
+        let now = Instant::now();
+        let failing = &mut self.failing[Service::Signal as usize];
+        let unit = system_show(name).map_or(Unit::Unknown, |shown| {
+            steady(signal_unit(&shown), &shown, failing, now)
+        });
+        self.signal.note(unit, now);
         unit
     }
 
@@ -159,15 +174,17 @@ impl Machine for Linux {
         if service == Service::Signal {
             return self.signal();
         }
-        let unit = shared::unit(&mut account, service);
-        match (service, unit) {
-            (Service::Web, Unit::Passing) => self.web(&account),
-            (Service::Web, _) => {
-                self.web.forget();
-                unit
-            }
-            _ => unit,
+        let mut unit = shared::unit(&mut account, service);
+        if matches!(unit, Unit::Passing | Unit::Starting) {
+            unit = self.of_the_account(&account, service, unit);
+        } else if unit != Unit::Unknown {
+            self.failing[service as usize] = Failing::default();
         }
+        // Its silence was measured in this look or is over.
+        if service == Service::Web && !matches!(unit, Unit::Passing | Unit::Starting | Unit::Hung) {
+            self.web.forget();
+        }
+        unit
     }
 
     fn turn(&mut self, service: Service, unit: Unit) -> Turn {
@@ -184,6 +201,8 @@ impl Machine for Linux {
         let Some(mut account) = account else {
             return RequestResult::Refused;
         };
+        // What comes up now is judged afresh.
+        self.failing[service as usize] = Failing::default();
         if service == Service::Signal {
             return self.restart_signal();
         }
@@ -265,9 +284,14 @@ impl Machine for Linux {
 
 fn system_show(name: &str) -> Option<BTreeMap<String, String>> {
     const PROPERTIES: &str =
-        "LoadState,ActiveState,UnitFileState,FragmentPath,DropInPaths,ExecStart";
+        "LoadState,ActiveState,SubState,MainPID,UnitFileState,FragmentPath,DropInPaths,ExecStart";
     let line = [SYSTEMCTL, "show", "--all", "-p", PROPERTIES, "--", name].map(str::to_owned);
     let (_, text) = child::run(&line, LOOK).filter(|(code, _)| *code == 0)?;
+    Some(properties(&text))
+}
+
+/// `systemctl show` of one unit.
+fn properties(text: &str) -> BTreeMap<String, String> {
     let mut shown = BTreeMap::new();
     for (key, value) in text.lines().filter_map(|line| line.split_once('=')) {
         // A second command under one name is a unit that Ragon did not write.
@@ -276,7 +300,34 @@ fn system_show(name: &str) -> Option<BTreeMap<String, String>> {
             .and_modify(|text: &mut String| text.push('\n'))
             .or_insert_with(|| value.to_owned());
     }
-    Some(shown)
+    shown
+}
+
+/// The same service, unless it does not stay up. A start that takes its time is no failure.
+fn steady(
+    unit: Unit,
+    shown: &BTreeMap<String, String>,
+    failing: &mut Failing,
+    now: Instant,
+) -> Unit {
+    let get = |key: &str| shown.get(key).map_or("", String::as_str);
+    match (unit, get("ActiveState")) {
+        (Unit::Passing | Unit::Starting, "active") => match get("MainPID").parse() {
+            Ok(process @ 1..) => failing.note(Some(process), now),
+            _ => unit,
+        },
+        // It ended, and systemd waits before it starts it again.
+        (Unit::Passing | Unit::Starting, "activating")
+            if get("SubState").starts_with("auto-restart") =>
+        {
+            failing.note(None, now)
+        }
+        (Unit::Passing | Unit::Starting | Unit::Unknown, _) => unit,
+        _ => {
+            *failing = Failing::default();
+            unit
+        }
+    }
 }
 
 /// As the node monitor reads the account's units. A stop by the owner is off, not dead.

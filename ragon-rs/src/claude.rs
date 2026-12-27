@@ -99,10 +99,18 @@ fn request(args: &[String]) -> Request {
 
 /// `ragon claude …`: the process's exit code. On Unix a started session replaces this process.
 pub async fn run_cli(args: &[String]) -> i32 {
-    match run(args).await {
+    finish_cli(request(args), run(args).await, &mut std::io::stdout(), &mut std::io::stderr())
+}
+
+fn finish_cli(asked: Request, outcome: anyhow::Result<i32>, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    match outcome {
         Ok(code) => code,
         Err(error) => {
-            eprintln!("ragon claude: {error:#}");
+            if let Request::Env(shell) = asked {
+                let _ = write!(out, "{}", shell_failure(shell));
+                let _ = out.flush();
+            }
+            let _ = writeln!(err, "ragon claude: {error:#}");
             1
         }
     }
@@ -132,21 +140,8 @@ async fn run(args: &[String]) -> anyhow::Result<i32> {
     let (env, name) = settings_of(&node, &home).await?;
     match asked {
         Request::Env(shell) => {
-            // The client applies its settings file over the shell, so the lines cannot keep it to the
-            // node: print none, and let a caller that reads the exit code stop.
-            let address = env.iter().find(|(name, _)| *name == BASE_URL).map_or("", |(_, value)| value.as_str());
-            match user_settings().and_then(|file| Ok((user_provider_settings(&file, address)?, file))) {
-                Ok((names, file)) if !names.is_empty() => bail!(
-                    "Claude Code's user settings ({}) set {}, which overrides these shell exports, so the client could send your prompts to another provider. Nothing was printed. Start it with `ragon claude`, or take the setting out of that file.",
-                    file.display(),
-                    names.join(", ")
-                ),
-                Err(_) => eprintln!(
-                    "Could not check Claude Code's user settings for provider overrides. Use `ragon claude --settings` to inspect and update that file."
-                ),
-                Ok(_) => {}
-            }
-            print!("{}", shell_lines(&env, shell));
+            let lines = env_lines_for_user(&env, shell, user_settings(), &mut std::io::stderr())?;
+            print!("{lines}");
             Ok(0)
         }
         Request::Settings => {
@@ -359,6 +354,42 @@ fn shell_lines(env: &[(&'static str, String)], shell: Shell) -> String {
     lines
 }
 
+/// A command the shell fails on when `eval "$(ragon claude --env)"` or `Invoke-Expression`
+/// ignores `ragon`'s exit status, without closing an interactive shell.
+fn shell_failure(shell: Shell) -> &'static str {
+    match shell {
+        Shell::Posix => "false\n",
+        Shell::PowerShell => "throw 'ragon claude --env failed'\n",
+    }
+}
+
+fn env_lines_for_user(
+    env: &[(&'static str, String)],
+    shell: Shell,
+    user_file: anyhow::Result<PathBuf>,
+    err: &mut dyn Write,
+) -> anyhow::Result<String> {
+    // The client applies its settings file over the shell, so the lines cannot keep it to the
+    // node: return no exports, and fail both the command and any shell evaluating its output.
+    let address = env.iter().find(|(name, _)| *name == BASE_URL).map_or("", |(_, value)| value.as_str());
+    let token = env.iter().find(|(name, _)| *name == TOKEN).map_or("", |(_, value)| value.as_str());
+    match user_file.and_then(|file| Ok((user_provider_settings(&file, address, token)?, file))) {
+        Ok((names, file)) if !names.is_empty() => bail!(
+            "Claude Code's user settings ({}) set {}, which overrides these shell exports, so the client could reach another provider or send another token to the node. No exports were printed. Start it with `ragon claude`, or take the setting out of that file.",
+            file.display(),
+            names.join(", ")
+        ),
+        Err(_) => {
+            let _ = writeln!(
+                err,
+                "Could not check Claude Code's user settings for provider overrides. Use `ragon claude --settings` to inspect and update that file."
+            );
+        }
+        Ok(_) => {}
+    }
+    Ok(shell_lines(env, shell))
+}
+
 /// Whether the client reads VALUE, in a settings file's `env`, as a switch that is on. Measured with
 /// 2.1.355 and 2.1.357: `1`, `true`, `yes` and `on` in any case, trimmed; every other value is off.
 fn switched_on(value: &Value) -> bool {
@@ -366,9 +397,10 @@ fn switched_on(value: &Value) -> bool {
     matches!(text.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
 }
 
-/// The names, never the values, of what FILE sets over a session with the node at ADDRESS. Empty
-/// strings are how Ragon clears credentials, and a switch that is off chooses nothing; an address other than the node's, empty too, leads away.
-fn user_provider_settings(file: &Path, address: &str) -> anyhow::Result<Vec<&'static str>> {
+/// The names, never the values, of what FILE sets over a session with the node at ADDRESS using
+/// NODE_TOKEN. Empty strings are how Ragon clears credentials, and a switch that is off chooses
+/// nothing; an address or auth token other than this node's, empty too, overrides the exports.
+fn user_provider_settings(file: &Path, address: &str, node_token: &str) -> anyhow::Result<Vec<&'static str>> {
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -380,6 +412,7 @@ fn user_provider_settings(file: &Path, address: &str) -> anyhow::Result<Vec<&'st
     let Some(env) = doc.get("env") else { return Ok(Vec::new()) };
     let env = env.as_object().context("settings env must be an object")?;
     let elsewhere = env.get(BASE_URL).is_some_and(|value| value.as_str().map(|value| value.trim_end_matches('/')) != Some(address));
+    let other_token = env.get(TOKEN).is_some_and(|value| node_token.is_empty() || value.as_str() != Some(node_token));
     Ok(REMOVED
         .iter()
         .copied()
@@ -388,6 +421,7 @@ fn user_provider_settings(file: &Path, address: &str) -> anyhow::Result<Vec<&'st
             env.get(*name).is_some_and(|value| if switch { switched_on(value) } else { value.as_str() != Some("") })
         })
         .chain(elsewhere.then_some(BASE_URL))
+        .chain(other_token.then_some(TOKEN))
         .collect())
 }
 
@@ -639,9 +673,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
         let node = "http://127.0.0.1:8000";
+        let key = "sk-ragon-it's";
         let named = |text: &str| {
             std::fs::write(&file, text).unwrap();
-            user_provider_settings(&file, node).unwrap()
+            user_provider_settings(&file, node, key).unwrap()
         };
         assert!(named("{}").is_empty());
         assert!(named(r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"","ANTHROPIC_BASE_URL":"http://127.0.0.1:8000/"}}"#).is_empty());
@@ -657,6 +692,59 @@ mod tests {
         for elsewhere in [r#""http://127.0.0.1:9""#, r#""""#, "null"] {
             assert_eq!(named(&format!(r#"{{"env":{{"ANTHROPIC_BASE_URL":{elsewhere}}}}}"#)), [BASE_URL], "{elsewhere}");
         }
+    }
+
+    #[test]
+    fn a_user_auth_token_other_than_the_nodes_is_named() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let node = "http://127.0.0.1:8000";
+        let key = "sk-ragon-it's";
+        for token in [r#""sk-other-secret""#, r#""""#, "null", "0"] {
+            std::fs::write(&file, format!(r#"{{"env":{{"ANTHROPIC_AUTH_TOKEN":{token}}}}}"#)).unwrap();
+            assert_eq!(user_provider_settings(&file, node, key).unwrap(), [TOKEN], "{token}");
+        }
+        std::fs::write(&file, r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-ragon-it's"}}"#).unwrap();
+        assert!(user_provider_settings(&file, node, key).unwrap().is_empty());
+        assert_eq!(user_provider_settings(&file, node, "").unwrap(), [TOKEN]);
+
+        std::fs::write(&file, r#"{"env":{"ANTHROPIC_AUTH_TOKEN":"sk-other-secret"}}"#).unwrap();
+        let mut err = Vec::new();
+        let refused = format!("{:#}", env_lines_for_user(&env(), Shell::Posix, Ok(file), &mut err).unwrap_err());
+        assert!(refused.contains(TOKEN) && !refused.contains("sk-other-secret"), "{refused}");
+    }
+
+    #[test]
+    fn failed_env_requests_print_a_failing_line_for_each_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"env":{"CLAUDE_CODE_USE_BEDROCK":"1"}}"#).unwrap();
+        for (shell, expected) in [
+            (Shell::Posix, "false\n"),
+            (Shell::PowerShell, "throw 'ragon claude --env failed'\n"),
+        ] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let outcome = env_lines_for_user(&env(), shell, Ok(file.clone()), &mut err).map(|lines| {
+                write!(out, "{lines}").unwrap();
+                0
+            });
+            let code = finish_cli(Request::Env(shell), outcome, &mut out, &mut err);
+            let stdout = String::from_utf8(out).unwrap();
+            let stderr = String::from_utf8(err).unwrap();
+            assert_eq!((code, stdout.as_str()), (1, expected));
+            assert!(stderr.contains("CLAUDE_CODE_USE_BEDROCK") && !stdout.contains("export") && !stdout.contains("$env:"), "{stderr}");
+        }
+        #[cfg(unix)]
+        {
+            let ran = Command::new("/bin/sh")
+                .args(["-c", "eval \"$1\" && echo STARTED", "sh", shell_failure(Shell::Posix)])
+                .output()
+                .unwrap();
+            assert!(!ran.status.success() && !String::from_utf8_lossy(&ran.stdout).contains("STARTED"));
+        }
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(finish_cli(Request::Session, Err(anyhow::anyhow!("refused")), &mut out, &mut err), 1);
+        assert!(out.is_empty());
     }
 
     #[test]

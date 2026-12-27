@@ -92,7 +92,7 @@ def test_a_windows_build_runs_the_packed_one_against_the_service_manager():
 
 def test_an_update_brings_it_on_every_system():
     text = (ROOT / "ragon-rs" / "src" / "update.rs").read_text(encoding="utf-8")
-    linux_only = text[: text.index('&& !cfg!(target_os = "linux")')].rsplit("if matches!(", 1)[1]
+    linux_only = text[: text.index('os == "linux"')].rsplit("match name {", 1)[1]
     assert "MONITOR_COMMAND" in linux_only and "WATCHDOG_COMMAND" not in linux_only
 
 
@@ -123,3 +123,10 @@ def test_the_installer_brings_it_and_neither_links_nor_starts_it():
 def test_a_fleet_update_brings_it():
     assert WATCHDOG in OPTIONAL_BINARIES
     assert WATCHDOG in SIBLING_BINARIES
+
+
+def test_the_reclaimer_compares_the_link_count_without_a_conversion():
+    """st_nlink differs in type per platform: converting it fails clippy where it is already u64."""
+    code = (ROOT / "ragon-rs" / "watchdog" / "src" / "reclaim.rs").read_text(encoding="utf-8")
+    assert "stat.st_nlink == 1" in code
+    assert "from(stat.st_nlink)" not in code

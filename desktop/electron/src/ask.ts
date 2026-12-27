@@ -10,12 +10,13 @@
 
 import { execFileSync, spawn } from "node:child_process";
 import { command } from "./platform";
+import { endChild } from "../../shared/server";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { parse as parseToml } from "smol-toml";
 
 import type { PromptSource } from "../../shared/policy";
+import { parseToml } from "./toml";
 
 /** The largest image an attachment may be (`ragon web`'s `IMAGE_CAP`). */
 export const IMAGE_CAP = 20 * 1024 * 1024;
@@ -110,30 +111,92 @@ export function linkThread(root: string, threadId: string, folder: string): void
   else fs.symlinkSync(path.basename(folder), link);
 }
 
-/**
- * Whether the launcher left its note that browser use is off only in the user's settings, so one
- * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular file (never a link).
- */
-export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
-  if (pid === undefined) return false;
-  const dir = path.join(home, "browser");
-  const marker = path.join(dir, "switchable.json");
+const BROWSER_NOTE_CAP = 64 * 1024;
+
+function sameEntry(a: fs.BigIntStats, b: fs.BigIntStats): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
+function ownedEntry(entry: fs.BigIntStats): boolean {
+  return !process.getuid || (entry.uid === BigInt(process.getuid()) && (entry.mode & 0o022n) === 0n);
+}
+
+/** Read one regular launcher file, using the checked descriptor through EOF. */
+function readBrowserNote(home: string, name: string): Buffer | null {
+  const parent = path.join(home, "browser");
+  const file = path.join(parent, name);
+  const stat = (entry: string) => fs.lstatSync(entry, { bigint: true });
+  let fd: number | undefined;
   try {
-    if (!fs.lstatSync(dir).isDirectory() || !fs.lstatSync(marker).isFile()) return false;
-    const fd = fs.openSync(marker, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
-    try {
-      if (!fs.fstatSync(fd).isFile()) return false;
-      const buffer = Buffer.alloc(128);
-      const size = fs.readSync(fd, buffer);
-      if (size === buffer.length) return false;
-      const note = JSON.parse(buffer.toString("utf8", 0, size)) as { pid?: number; switchable?: boolean } | null;
-      return note?.pid === pid && note.switchable === true;
-    } finally {
-      fs.closeSync(fd);
+    const root = stat(home);
+    const dir = stat(parent);
+    const leaf = stat(file);
+    if (
+      !root.isDirectory() ||
+      !dir.isDirectory() ||
+      !ownedEntry(dir) ||
+      !leaf.isFile() ||
+      !ownedEntry(leaf) ||
+      leaf.nlink !== 1n ||
+      leaf.size > BigInt(BROWSER_NOTE_CAP)
+    ) {
+      return null;
     }
+    const c = fs.constants;
+    fd = fs.openSync(file, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
+    const opened = fs.fstatSync(fd, { bigint: true });
+    const stillCurrent = () => sameEntry(root, stat(home)) && sameEntry(dir, stat(parent)) && sameEntry(opened, stat(file));
+    if (!sameEntry(opened, leaf) || !stillCurrent()) return null;
+
+    const bytes = Buffer.alloc(Number(leaf.size) + 1);
+    let used = 0;
+    while (used < bytes.length) {
+      const count = fs.readSync(fd, bytes, used, bytes.length - used, null);
+      if (count === 0) return stillCurrent() ? bytes.subarray(0, used) : null;
+      used += count;
+    }
+    return null;
   } catch {
-    return false;
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
+}
+
+/** One app-server this app started: its process id, and the name the app gave it, as another container's server can have the same id. */
+export interface ServerInstance {
+  pid: number;
+  instance: string;
+}
+
+/** The file name of a server's record. */
+export function serverRecordName({ pid, instance }: ServerInstance): string {
+  return `app-server.${pid}.${instance}.json`;
+}
+
+/**
+ * What this app-server says of browser use: its own record,
+ * `$CODEX_HOME/browser/app-server.<pid>.<instance>.json`, a regular private file owned by the user (never
+ * a link or replaced entry) that names the same process and instance. Every live server of the home has its own, so what
+ * other windows and the editor start or end changes nothing here. No such record: the composer has no
+ * `@Browser` and no thread may switch the browser on.
+ */
+export function browserStatusIn(home: string, server: ServerInstance | null): { switchable: boolean | null; firstRun: unknown } {
+  const none = { switchable: null, firstRun: null };
+  const record = server && readBrowserNote(home, serverRecordName(server));
+  if (!server || !record) return none;
+  try {
+    const said = JSON.parse(record.toString("utf8")) as { pid?: unknown; instance?: unknown; switchable?: unknown; firstRun?: unknown } | null;
+    if (said?.pid !== server.pid || said?.instance !== server.instance || typeof said?.switchable !== "boolean") return none;
+    return { switchable: said.switchable, firstRun: said.firstRun ?? null };
+  } catch {
+    return none;
+  }
+}
+
+/** Whether browser use is off only in the user's settings, so one thread may switch it on. */
+export function browserSwitchableIn(home: string, server: ServerInstance | null): boolean {
+  return browserStatusIn(home, server).switchable === true;
 }
 
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */
@@ -255,7 +318,7 @@ export function requirementsFiles(codexHome: string, platform: NodeJS.Platform =
   return [...(codexHome ? [path.join(codexHome, "requirements.toml")] : []), machine];
 }
 
-/** One `[features]` value of a config or requirements file; undefined when the file is missing or unreadable. */
+/** One `[features]` value of a config file; undefined when the file is missing or unreadable. */
 export function featureInFile(file: string, name: string): unknown {
   try {
     const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
@@ -266,22 +329,82 @@ export function featureInFile(file: string, name: string): unknown {
   }
 }
 
+const isTable = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+
 /**
- * Whether the requirements files (`requirementsFiles`) leave `in_app_local_automation` enabled. A
- * missing or unreadable file leaves the default, on.
+ * The `[features]` tables of one requirements file; none where there is no file. Throws where the file
+ * is there and cannot be read whole, as `read_requirements_file` (automations-sched/src/host.rs) does.
  */
-export function automationsEnabledByRequirements(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): boolean {
-  const candidates = requirementsFiles(codexHome, platform, programData);
-  for (const file of candidates) {
-    try {
-      const parsed = parseToml(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
-      const features = (parsed.features ?? parsed.feature_requirements) as Record<string, unknown> | undefined;
-      if (features && features.in_app_local_automation === false) return false;
-    } catch {
-      // Missing or unreadable requirements file leaves the default on.
-    }
+function requirementTables(file: string): Record<string, unknown>[] {
+  try {
+    fs.lstatSync(file);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "ENOTDIR") return [];
+    throw error;
   }
-  return true;
+  if (!fs.statSync(file).isFile()) throw new Error("it is not a regular file");
+  const text = new TextDecoder("utf-8", { fatal: true }).decode(fs.readFileSync(file));
+  const parsed = parseToml(text) as Record<string, unknown>;
+  if (parsed.allowed_approval_policies !== undefined && !Array.isArray(parsed.allowed_approval_policies)) {
+    throw new Error("`allowed_approval_policies` is not a list");
+  }
+  return ["features", "feature_requirements"].flatMap((name) => {
+    const table = parsed[name];
+    if (table === undefined) return [];
+    if (!isTable(table)) throw new Error(`\`${name}\` is not a table`);
+    return [table];
+  });
+}
+
+/** Why one requirements file cannot be read; null when it can, or when there is none. */
+export function requirementsFileFault(file: string): { file: string; why: string } | null {
+  try {
+    requirementTables(file);
+    return null;
+  } catch (error) {
+    // The first line only: a parser's message goes on to quote the file.
+    return { file, why: (error instanceof Error ? error.message : String(error)).split("\n")[0] };
+  }
+}
+
+/** The first requirements file (`requirementsFiles`) that cannot be read, and why; null when all can. */
+export function requirementsFault(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): { file: string; why: string } | null {
+  for (const file of requirementsFiles(codexHome, platform, programData)) {
+    const fault = requirementsFileFault(file);
+    if (fault) return fault;
+  }
+  return null;
+}
+
+/** What the app says when it starts and a requirements file cannot be read; null when all can. */
+export function requirementsNotice(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): { message: string; detail: string } | null {
+  const fault = requirementsFault(codexHome, platform, programData);
+  if (!fault) return null;
+  return {
+    message: "Ragon cannot read a requirements file",
+    detail: `${fault.file}: ${fault.why}\n\nWhat it can restrict is off until the file can be read, automations among it.`,
+  };
+}
+
+/**
+ * Whether no requirements file keeps `[features] <name>` off. A file that cannot be read keeps it off,
+ * and so does any value but `true`.
+ */
+export function allowedByRequirements(codexHome: string, name: string, platform: NodeJS.Platform = process.platform, programData?: string): boolean {
+  return requirementsFiles(codexHome, platform, programData).every((file) => {
+    try {
+      return requirementTables(file).every((table) => table[name] === undefined || table[name] === true);
+    } catch {
+      return false;
+    }
+  });
+}
+
+/** Whether the requirements files leave `in_app_local_automation` enabled. */
+export function automationsEnabledByRequirements(codexHome: string, platform: NodeJS.Platform = process.platform, programData?: string): boolean {
+  return allowedByRequirements(codexHome, "in_app_local_automation", platform, programData);
 }
 
 /**
@@ -301,7 +424,7 @@ export function ideVersionCheckEnabled(codexHome: string): boolean {
  * The system prompt a session under `name` receives: `ragon prompt show <name> --composed`, run in
  * the Ask root with the app-server's own environment, as `ragon web` runs it.
  */
-export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS): Promise<string> {
+export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS, killTree?: (pid: number) => boolean): Promise<string> {
   privateDir(cwd);
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["prompt", "show", name, "--composed"]);
@@ -309,7 +432,7 @@ export function composePrompt(ragon: string, name: string, cwd: string, env: Nod
     let stdout = "";
     let stderr = "";
     const timer = setTimeout(() => {
-      child.kill("SIGKILL");
+      endChild(child, run.shell, killTree);
       reject(new Error(`composing the ${name} prompt took too long`));
     }, timeoutMs);
     // Decoded as a stream: a character split between two reads stays whole.
@@ -404,6 +527,21 @@ function unlinkTo(root: string, names: Set<string>): void {
 }
 
 /**
+ * Deletes a marked folder with every file in it. On Windows a process that still works in the folder keeps
+ * the folder itself, empty: the mark goes back into it, so the next sweep takes it. A file that stays is an error.
+ */
+function removeMarked(folder: string): boolean {
+  try {
+    fs.rmSync(folder, { recursive: true, force: true });
+    return true;
+  } catch (error) {
+    fs.writeFileSync(path.join(folder, INCOGNITO_MARK), "Ragon deletes this folder when the app quits or starts.\n", { mode: 0o600 });
+    if (fs.readdirSync(folder).some((name) => name !== INCOGNITO_MARK)) throw error;
+    return false;
+  }
+}
+
+/**
  * Deletes an incognito question: its folder, with every file in it, and the link that names it.
  * Refuses a folder that is not marked incognito, so no other question can be deleted this way.
  * Answers false when there was nothing left to delete.
@@ -413,7 +551,7 @@ export function forgetIncognito(root: string, threadId: string): boolean {
   const folder = folderOf(root, threadId);
   if (!folder) return false;
   if (!fs.existsSync(path.join(folder, INCOGNITO_MARK))) throw new Error("this question is not incognito; it is kept");
-  fs.rmSync(folder, { recursive: true, force: true });
+  removeMarked(folder);
   unlinkTo(root, new Set([path.basename(folder)]));
   return true;
 }
@@ -427,13 +565,18 @@ export function sweepIncognito(root: string): number {
     return 0;
   }
   const gone = new Set<string>();
+  let count = 0;
   for (const entry of entries) {
     if (!entry.isDirectory() || !/^q-[0-9a-f]+$/.test(entry.name)) continue;
     const folder = path.join(root, entry.name);
     if (!fs.existsSync(path.join(folder, INCOGNITO_MARK))) continue;
-    fs.rmSync(folder, { recursive: true, force: true });
-    gone.add(entry.name);
+    try {
+      if (removeMarked(folder)) count += 1;
+      gone.add(entry.name);
+    } catch {
+      // A file in use: the mark is back, the next sweep tries again.
+    }
   }
   if (gone.size) unlinkTo(root, gone);
-  return gone.size;
+  return count;
 }

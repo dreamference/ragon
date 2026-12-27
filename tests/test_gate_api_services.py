@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
 from api_service import EMBEDDED, HEARD, SPEECH, ApiService, staged
 from test_model_gate_claude_access import LAN, OVERLAY, Node
 
+from dreamference.chat.embedding import MODEL_ID, EmbeddingService
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import model_gate, model_gate_api_services
 from dreamference.vllm_server.model_gate_service import API_SERVICE_PATHS
@@ -199,6 +200,79 @@ def test_a_port_that_is_none_is_no_service(front, entry):
     refused(front.post(EMBEDDINGS), 503, "server_error", "service_unavailable")
 
 
+def entry_of(front, path, **entry):
+    """`node.json` with one service of the node's own, whose model is named."""
+    kept = {"claude_api": True, "api_services": {NAMES[path]: entry}}
+    (front.state / "node.json").write_text(json.dumps(kept), encoding="utf-8")
+
+
+@pytest.mark.parametrize("path", [EMBEDDINGS, SPOKEN])
+def test_a_platform_without_the_service_is_named(front, path):
+    entry_of(front, path, platform="macOS")
+    sentence = refused(front.post(path), 503, "server_error", "service_unavailable")
+    assert "macOS nodes yet" in sentence
+
+
+@pytest.mark.parametrize("path", [EMBEDDINGS, SPOKEN])
+def test_a_service_of_the_node_that_does_not_run_says_what_starts_it(front, path):
+    entry_of(front, path, port=front.services[path].port, model="own/model")
+    front.services[path].stop()
+    sentence = refused(front.post(path), 503, "server_error", "service_unavailable")
+    assert "is not running" in sentence and "ragon-admin server start" in sentence
+
+
+def test_a_model_that_is_not_fetched_yet_is_a_service_that_is_not_ready(front):
+    entry_of(front, SPOKEN, port=front.services[SPOKEN].port, model="own/model")
+    front.services[SPOKEN].says({"detail": "Model 'own/model' is not installed locally"}, 404)
+    answer = front.post(SPOKEN)
+    sentence = refused(answer, 503, "server_error", "service_unavailable")
+    assert "does not have its model yet" in sentence and answer[1]["x-should-retry"] == "true"
+
+
+@pytest.mark.parametrize(
+    ("voice", "sent", "mapped"),
+    [("nova", "af_nova", "voice"), ("af_heart", "af_heart", None), (None, None, None)],
+)
+def test_the_nodes_own_model_and_voice_take_the_place_of_the_vendors(front, voice, sent, mapped):
+    entry_of(front, SPOKEN, port=front.services[SPOKEN].port, model="own/model")
+    asked = {"model": "gpt-4o-mini-tts", "voice": voice, "input": "ping"}
+    status, headers, _ = front.post(SPOKEN, body=json.dumps(asked).encode())
+    assert status == 200 and headers["ragon-served-model"] == "own/model"
+    got = json.loads(front.services[SPOKEN].seen[0][2])
+    assert got == {"model": "own/model", "voice": sent, "input": "ping"}
+    assert "model" in headers["ragon-compat"]
+    assert ("voice" in headers["ragon-compat"]) == (mapped is not None)
+
+
+@pytest.mark.parametrize("body", [b"{", b"[1]"])
+def test_a_body_that_is_no_object_reaches_the_service_as_it_is(front, body):
+    entry_of(front, EMBEDDINGS, port=front.services[EMBEDDINGS].port, model="own/model")
+    front.post(EMBEDDINGS, body=body)
+    assert front.services[EMBEDDINGS].seen[0][2] == body
+
+
+def test_the_embedding_service_itself_answers_behind_the_gate(front):
+    class Model:
+        def tokens(self, text):
+            return list(range(len(text.split())))
+
+        def vector(self, tokens):
+            return [float(len(tokens))] + [0.0] * 767
+
+    server = EmbeddingService(Model()).server("127.0.0.1", 0)
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+    try:
+        entry_of(front, EMBEDDINGS, port=server.server_address[1], model=MODEL_ID)
+        status, headers, text = front.post(EMBEDDINGS)
+        assert (status, json.loads(text)["data"][0]["embedding"][0]) == (200, 1.0)
+        assert headers["ragon-served-model"] == json.loads(text)["model"] == MODEL_ID
+        numbers = front.post(EMBEDDINGS, body=b'{"model": "m", "input": [1, 2]}')
+        assert "token numbers" in refused(numbers, 400, "invalid_request_error")
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
 # -- the rules of the Messages API ----------------------------------------------------------------
 
 
@@ -317,7 +391,8 @@ def test_the_services_are_staged_with_the_switch(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().err == ""
     for wrong in ('"8201"', "0", "70000", "true"):
         settings.write_text(f"[api_services]\nembeddings_port = {wrong}\n")
-        assert NodeSettings.api_services() == {"transcriptions": speech}
+        told = NodeSettings.api_services()
+        assert "embeddings" not in told and told["transcriptions"] == speech
         assert "embeddings_port" in capsys.readouterr().err
     assert "model_gate_api_services.py" in [path.name for path in model_gate.CLAUDE_SOURCES]
     assert tuple(model_gate_api_services.SERVICES) == API_SERVICE_PATHS

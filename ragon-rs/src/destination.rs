@@ -11,6 +11,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Network {
@@ -100,7 +101,14 @@ impl Network {
         if let Some(network) = tests::FAKE_NETWORK.with(|value| value.borrow().clone()) {
             return Self::remember_at(path, Some(network));
         }
-        let Some(program) = netbird_program() else {
+        #[cfg(all(test, unix))]
+        if tests::VPN_ANSWERS.with(|slot| slot.borrow().is_some()) {
+            return Self::ask(path, tests::answer_vpn_question);
+        }
+        let program = netbird_program();
+        #[cfg(test)]
+        let program = tests::VPN_PROGRAM.with(|slot| slot.borrow().clone()).unwrap_or(program);
+        let Some(program) = program else {
             // An unsupported install can still own the last network. Never run a PATH lookalike.
             if netbird_on_path() {
                 let previous = Self::recorded(&read_record(path)?)?;
@@ -110,11 +118,18 @@ impl Network {
             }
             return Ok(None);
         };
-        let mut command = std::process::Command::new(program);
-        command.args(["status", "--json"]);
-        let status = locator::output_within(command, std::time::Duration::from_secs(2))
-            .and_then(|text| serde_json::from_str(&text).ok());
-        Self::network_for_status(path, status.as_ref())
+        Self::ask(path, |limit| {
+            let mut command = std::process::Command::new(&program);
+            command.args(["status", "--json"]);
+            locator::output_within(command, limit).and_then(|text| serde_json::from_str(&text).ok())
+        })
+    }
+
+    /// The VPN's network from its status, else the recorded one. A new home has none recorded: there
+    /// a busy machine's slow answer is asked for again, with more time, before the command ends.
+    fn ask(path: &Path, mut status: impl FnMut(Duration) -> Option<Value>) -> Result<Option<Self>> {
+        Self::network_for_status(path, status(Duration::from_secs(2)).as_ref())
+            .or_else(|_| Self::network_for_status(path, status(Duration::from_secs(15)).as_ref()))
     }
 
     fn network_for_status(path: &Path, status: Option<&Value>) -> Result<Option<Self>> {
@@ -215,7 +230,7 @@ fn netbird_on_path() -> bool {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn routed_by(ip: IpAddr, devices: &[if_addrs::Interface]) -> Result<bool> {
-    use std::{process::Command, time::Duration};
+    use std::process::Command;
     #[cfg(target_os = "linux")]
     let command = {
         let mut command = Command::new(if Path::new("/usr/sbin/ip").is_file() {
@@ -436,7 +451,18 @@ pub(crate) fn inspect(url: &str, home: &Path) -> Result<Destination> {
     Ok(destination)
 }
 
+/// Codex's clients use `addresses` for `host` in this process and never look it up; with none, they
+/// cannot reach it.
+pub(crate) fn hold(host: &str, addresses: Vec<SocketAddr>) {
+    DIRECT.lock().expect("destination bindings").insert(host.to_owned(), addresses);
+    codex_http_client::ragon_set_routes(apply);
+}
+
 fn resolve(host: &str, port: u16) -> Vec<SocketAddr> {
+    #[cfg(test)]
+    if tests::NOTHING_RESOLVES.with(std::cell::Cell::get) {
+        return Vec::new();
+    }
     #[cfg(test)]
     if let Some(ip) = tests::FAKE_ADDRESS.with(std::cell::Cell::get) {
         return vec![SocketAddr::new(ip, port)];
@@ -505,9 +531,55 @@ pub(crate) fn require_direct(url: &str, home: &Path) -> Result<CheckedRoute> {
 
 /// This thread's test sees a computer without a VPN: the host's own program can take longer than
 /// its 2-second limit on a busy test host, and every node check then fails closed.
-#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+#[cfg(all(test, unix))]
 pub(crate) fn without_vpn() {
     tests::NO_VPN.with(|slot| slot.set(true));
+}
+
+/// This thread's stand-in VPN for a test, as [`fake_vpn`], on which no name resolves: a machine
+/// that is off takes its own name with it.
+#[cfg(test)]
+pub(crate) fn fake_vpn_nothing_resolves(domain: &str, ip: IpAddr) {
+    let network = Network {
+        addresses: vec![format!("{ip}/32")],
+        domain: domain.into(),
+    };
+    tests::FAKE_NETWORK.with(|slot| *slot.borrow_mut() = Some(network));
+    tests::NOTHING_RESOLVES.with(|slot| slot.set(true));
+}
+
+/// What `netbird status --json` prints. A test that called [`without_vpn`] sees a computer whose
+/// client says nothing, and never runs the host's own `netbird` from the PATH (tracker #2511).
+pub(crate) fn netbird_status() -> Option<String> {
+    #[cfg(all(test, unix))]
+    if tests::NO_VPN.with(std::cell::Cell::get) {
+        return None;
+    }
+    locator::netbird_status()
+}
+
+/// Windows tests run no VPN client of the host's either way: nothing to switch off.
+#[cfg(all(test, not(unix)))]
+pub(crate) fn without_vpn() {}
+
+/// This thread's test gets these as its installed VPN client's answers, one per question and the
+/// last one again after that; `None` is a question that got no answer. No process is started, so
+/// how busy the machine is decides nothing (tracker #2413).
+#[cfg(all(test, unix))]
+pub(crate) fn vpn_answers(answers: &[Option<serde_json::Value>]) {
+    tests::VPN_ANSWERS.with(|slot| *slot.borrow_mut() = Some((answers.to_vec(), Vec::new())));
+}
+
+/// The time each question asked of [`vpn_answers`] was given.
+#[cfg(all(test, unix))]
+pub(crate) fn vpn_questions() -> Vec<std::time::Duration> {
+    tests::VPN_ANSWERS.with(|slot| slot.borrow().as_ref().map(|(_, asked)| asked.clone()).unwrap_or_default())
+}
+
+/// This thread's test finds `program` as the installed VPN client, or none, and never the host's own.
+#[cfg(all(test, unix))]
+pub(crate) fn vpn_program(program: Option<PathBuf>) {
+    tests::VPN_PROGRAM.with(|slot| *slot.borrow_mut() = Some(program));
 }
 
 /// This thread's stand-in VPN for a test: `domain` and `ip` are on it, and every name resolves to
@@ -548,8 +620,28 @@ mod tests {
 
     thread_local! {
         pub(super) static NO_VPN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        pub(super) static VPN_ANSWERS: std::cell::RefCell<Option<(Vec<Option<serde_json::Value>>, Vec<std::time::Duration>)>> = const { std::cell::RefCell::new(None) };
+        pub(super) static VPN_PROGRAM: std::cell::RefCell<Option<Option<PathBuf>>> = const { std::cell::RefCell::new(None) };
         pub(super) static FAKE_ADDRESS: std::cell::Cell<Option<IpAddr>> = const { std::cell::Cell::new(None) };
+        pub(super) static NOTHING_RESOLVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         pub(super) static FAKE_NETWORK: std::cell::RefCell<Option<Network>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[cfg(unix)]
+    pub(super) fn answer_vpn_question(limit: std::time::Duration) -> Option<serde_json::Value> {
+        VPN_ANSWERS.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let (answers, asked) = slot.as_mut()?;
+            asked.push(limit);
+            answers.get(asked.len() - 1).or_else(|| answers.last()).cloned().flatten()
+        })
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_test_without_a_vpn_never_asks_the_hosts_netbird_client() {
+        super::without_vpn();
+        assert_eq!(super::netbird_status(), None);
     }
 
     // Each entry point runs in a fresh process with a private home and a synthetic NetBird view.
@@ -769,6 +861,42 @@ mod tests {
         );
         assert_eq!(Network::remember_at(&path, None).unwrap(), Some(state));
         assert_eq!(locator::remembered_at(&path).unwrap().node, "chosen");
+    }
+
+    #[test]
+    fn a_slow_first_status_is_asked_for_again_when_no_network_is_recorded() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join(locator::NODE_FILE);
+        let local = Ipv4Addr::new(100, 96, 7, 1);
+        let slow = |asked: &mut Vec<Duration>, limit: Duration| {
+            asked.push(limit);
+            (limit > Duration::from_secs(5)).then(|| {
+                serde_json::json!({"netbirdIp": format!("{local}/16"), "fqdn": "peer.overlay.invalid"})
+            })
+        };
+        let mut asked = Vec::new();
+        let network = Network::ask(&path, |limit| slow(&mut asked, limit)).unwrap();
+        assert!(network.is_some_and(|network| network.covers_name("peer.overlay.invalid")));
+        assert_eq!(asked.len(), 2);
+        // Now it is recorded: a slow answer costs one short question.
+        asked.clear();
+        assert!(
+            Network::ask(&path, |limit| slow(&mut asked, limit))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(asked, [Duration::from_secs(2)]);
+        // No answer at all still ends the command.
+        let empty = temp.path().join("empty.json");
+        let mut times = 0;
+        assert!(
+            Network::ask(&empty, |_| {
+                times += 1;
+                None
+            })
+            .is_err()
+        );
+        assert_eq!(times, 2);
     }
 
     #[test]

@@ -41,7 +41,10 @@ export class Bridge {
 
   connect(pairingCode) {
     const p = parsePairing(pairingCode);
-    if (!p) { this.#set("refused: bad pairing code"); return false; }
+    if (!p) {
+      if (!this.#ws) this.#set("refused: bad pairing code");
+      return false;
+    }
     this.disconnect();
     this.#key = p.token;
     this.#set("connecting");

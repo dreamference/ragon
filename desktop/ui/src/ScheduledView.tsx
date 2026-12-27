@@ -244,8 +244,6 @@ export function ScheduledView(props: {
             <button className="pill" onClick={() => compose()}>New task</button>
             <button className="pill" title={runNowTitle} onClick={runNow}>Run now</button>
           </div>
-          {/* Only a timer that will not start the queue is worth a line here; Run now's tooltip has the words for one that will. */}
-          {status && status.timer !== "on" ? (() => { const chip = nightTimerChip(status); return <p className={chip.className} role="status">{chip.text}</p>; })() : null}
         </div>
         {props.automations}
         <div className="template-grid" role="list" aria-label="Templates">
@@ -257,6 +255,8 @@ export function ScheduledView(props: {
             </button>
           ))}
         </div>
+        {/* Only a timer that will not start the queue is worth a line here; Run now's tooltip has the words for one that will. */}
+        {status && status.timer !== "on" ? (() => { const chip = nightTimerChip(status); return <p className={chip.className} role="status">{chip.text}</p>; })() : null}
         {said ? <div className="notice">{said}</div> : null}
         {finished.length === 0 ? null : (
           <div className="night-inbox-head">

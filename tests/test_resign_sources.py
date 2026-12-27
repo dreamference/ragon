@@ -9,6 +9,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,16 @@ def new_key(path: Path) -> Path:
     return path
 
 
+def shell() -> str:
+    """The bash the steps run in; on Windows the one that keeps the caller's PATH order."""
+    found = shutil.which("bash")
+    assert found is not None
+    if sys.platform == "win32":  # Git's outer bash.exe puts its own tools before the caller's
+        inner = Path(found).parent.parent / "usr" / "bin" / "bash.exe"
+        return str(inner) if inner.is_file() else found
+    return "bash"
+
+
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -59,11 +70,11 @@ class Release:
         public = self.key.with_suffix(".pub").read_text()
         (self.workspace / "source/ragon-rs/release-signing.pub").write_text("# key\n" + public)
         for name in (BINARY, "install.sh", SDIST, WHEEL):
-            (self.published / name).write_text(f"published {name}\n")
+            (self.published / name).write_text(f"published {name}\n", newline="\n")
         for name in (SDIST, WHEEL):
-            (self.workspace / "dist" / name).write_text(f"rebuilt {name}\n")
+            (self.workspace / "dist" / name).write_text(f"rebuilt {name}\n", newline="\n")
         sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(self.published.iterdir()))
-        (self.published / "SHA256SUMS").write_text(sums)
+        (self.published / "SHA256SUMS").write_text(sums, newline="\n")  # sha256sum reads no CRLF
         self.sign(self.key)
         (root / "bin/gh").write_text(FAKE_GH)
         (root / "bin/gh").chmod(0o755)
@@ -82,8 +93,9 @@ class Release:
     def resign(self, secret: Path) -> tuple[bool, str]:
         """Run the job's `run:` steps until one fails: (all passed, the output)."""
         steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["resign"]["steps"]
+        caller_path = os.environ.get("PATH", "")
         env = {
-            "PATH": f"{self.root / 'bin'}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "PATH": os.pathsep.join((str(self.root / "bin"), caller_path, "/usr/bin", "/bin")),
             "HOME": str(self.root),
             "TMPDIR": str(self.root),
             "PUBLISHED": str(self.published),
@@ -97,7 +109,7 @@ class Release:
             if "run" not in step:
                 continue
             done = subprocess.run(
-                ["bash", "-e", "-c", step["run"]],
+                [shell(), "-e", "-c", step["run"]],
                 cwd=self.workspace,
                 env=env,
                 capture_output=True,
@@ -138,7 +150,16 @@ def test_only_the_sources_and_their_two_lines_change_and_the_new_signature_holds
             after["SHA256SUMS"],
         ),
     ):
-        subprocess.run(command, cwd=release.published, input=stdin, check=True, capture_output=True)
+        if sys.platform == "win32":  # Windows' own ssh-keygen can wait on a piped input for ever
+            command = [str(Path(shell()).parent / command[0]), *command[1:]]
+        subprocess.run(
+            command,
+            cwd=release.published,
+            input=stdin,
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
 
 
 def test_a_signing_secret_that_is_not_the_release_key_publishes_nothing(tmp_path):
@@ -164,3 +185,30 @@ def test_a_release_that_does_not_verify_as_published_is_left_alone(tmp_path, tam
 
     assert not passed, output
     assert release.snapshot() == before
+
+
+def test_resign_uses_tools_from_caller_path_while_keeping_fake_gh_first(tmp_path, monkeypatch):
+    real_sha256sum = shutil.which("sha256sum")
+    assert real_sha256sum is not None
+    extra_bin = tmp_path / "extra-bin"
+    extra_bin.mkdir()
+    marker = tmp_path / "sha256sum-called"
+    wrapper = extra_bin / "sha256sum"
+    wrapper.write_text(
+        f'#!/bin/sh\n: > "{marker}"\nexec "{real_sha256sum}" "$@"\n',
+        encoding="utf-8",
+        newline="\n",
+    )
+    wrapper.chmod(0o755)
+    decoy_gh = extra_bin / "gh"
+    decoy_gh.write_text("#!/bin/sh\nexit 97\n", encoding="utf-8")
+    decoy_gh.chmod(0o755)
+
+    root = tmp_path / "rel"
+    root.mkdir()
+    release = Release(root)
+    monkeypatch.setenv("PATH", f"{extra_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    passed, output = release.resign(release.key)
+
+    assert passed, output
+    assert marker.is_file()

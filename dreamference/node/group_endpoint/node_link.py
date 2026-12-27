@@ -110,7 +110,7 @@ class NodeLink:
         Raises:
             NodeFailedError: The connection ended, or the node takes no more bytes.
         """
-        lines = [f"POST {request.path} HTTP/1.1", f"host: {self._node.host}"]
+        lines = [f"{request.method} {request.path} HTTP/1.1", f"host: {self._node.host}"]
         lines += [f"{name}: {value}" for name, value in request.headers]
         if self._node.engine_key:
             lines.append(f"authorization: Bearer {self._node.engine_key}")

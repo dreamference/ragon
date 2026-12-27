@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { command, pathKey, programOnPath, realPath, resolvedPath, samePath, slashed, taskShell, withPathFirst } from "./platform";
+import { skipWithoutLinks } from "./symlink-support";
 
 let dir = "";
 beforeEach(() => {
@@ -13,10 +14,11 @@ afterEach(() => {
 });
 
 describe("paths", () => {
-  it("realPath follows links", () => {
+  it("realPath follows links", (context) => {
     const target = path.join(dir, "target");
     fs.mkdirSync(target);
     const link = path.join(dir, "link");
+    skipWithoutLinks(context);
     fs.symlinkSync(target, link);
     expect(realPath(link)).toBe(target);
   });

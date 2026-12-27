@@ -87,6 +87,7 @@ SIBLING_BINARIES: Final[tuple[str, ...]] = (
     "ragon-node-monitor",
     "ragon-rescue",
     "ragon-primary-watchdog",
+    "ragon-name",
 )
 # A remote update runs as an Operation (HTTP 202); it is polled to a terminal state.
 OPERATION_POLL_S: Final[float] = 2.0
@@ -476,6 +477,7 @@ class AdminUpdatePowerActions:
             answer = cls._local_rollback(record_status=False)
             if answer["ok"] is not True:
                 ok, retry = False, True
+                changed = answer.get("fields", {}).get("changed") is True
                 reason = failure or "The update was cut off."
                 detail = f"{reason} The update is not undone yet. {answer['summary']}{cls._way_out(kept)}"
             else:
@@ -507,7 +509,10 @@ class AdminUpdatePowerActions:
             },
         )
         if retry:
-            return {**cls._refused(detail, code="unavailable"), "fields": {"version": installed}}
+            return {
+                **cls._refused(detail, code="unavailable"),
+                "fields": {"version": installed, "changed": changed},
+            }
         marker.unlink(missing_ok=True)
         return {"ok": ok, "summary": detail, "fields": {"version": installed, "changed": changed}}
 
@@ -653,7 +658,7 @@ class AdminUpdatePowerActions:
                     "fields": {
                         "previousVersion": prev_ver,
                         "version": undone["fields"]["version"],
-                        "changed": False,
+                        "changed": undone["ok"] is not True,
                         "restartNeeded": [],
                     },
                 }
@@ -668,6 +673,11 @@ class AdminUpdatePowerActions:
         new_ver = cls._installed_version() if ok else prev_ver
         changed = ok and new_ver != prev_ver
         restart_needed = list(RESTART_GROUPS) if ok else []
+        # Not at the top: that package takes a while to load.
+        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+        if ok and (lost_guard := PsiGuardUnit.notice()) is not None and lost_guard not in summary:
+            summary = f"{summary} {lost_guard}"
         cls._write_state_json(
             UPDATE_STATUS_FILE,
             {
@@ -817,11 +827,13 @@ class AdminUpdatePowerActions:
                 fields = res if isinstance(res, dict) else {}
                 return {"ok": True, "summary": f"Node {node_id} updated.", "fields": fields}
             if state in OPERATION_FAILED:
+                res = current.get("result")
                 err = current.get("error")
                 msg = err.get("message") if isinstance(err, dict) else None
                 return {
                     "ok": False,
                     "summary": str(msg or f"Update on node {node_id} ended {state}."),
+                    **({"fields": res} if isinstance(res, dict) else {}),
                 }
             if time.monotonic() >= deadline:
                 return {
@@ -853,6 +865,7 @@ class AdminUpdatePowerActions:
         own = NodeIdentity.read() or ""
         rows: list[dict[str, Any]] = []
         changed_nodes: list[str] = []
+        changed = False
         for nid in targets:
             ans = (
                 cls.update_run({})
@@ -862,6 +875,8 @@ class AdminUpdatePowerActions:
             ok = ans.get("ok") is True
             raw_fields = ans.get("fields")
             fields: Mapping[str, Any] = raw_fields if isinstance(raw_fields, Mapping) else {}
+            if (ok and fields.get("changed") is not False) or fields.get("changed") is True:
+                changed = True
             rows.append(
                 {
                     "id": nid,
@@ -880,7 +895,12 @@ class AdminUpdatePowerActions:
                 return {
                     "ok": False,
                     "summary": f"Rolling update stopped on {nid}: {ans.get('summary')}",
-                    "fields": {"items": rows, "completedNodes": changed_nodes, "stoppedOn": nid},
+                    "fields": {
+                        "items": rows,
+                        "completedNodes": changed_nodes,
+                        "stoppedOn": nid,
+                        "changed": changed,
+                    },
                 }
             changed_nodes.append(nid)
         cls._write_state_json(
@@ -928,14 +948,14 @@ class AdminUpdatePowerActions:
             return {
                 "ok": False,
                 "summary": "Could not restore the previous Ragon binary.",
-                "fields": {},
+                "fields": {"changed": False},
             }
         failed = cls._restore_siblings(prev, target)
         if failed:
             return {
                 "ok": False,
                 "summary": f"Restored ragon but not {', '.join(sorted(failed))}.",
-                "fields": {},
+                "fields": {"changed": True},
             }
         restored_ver = str(prev.get("previousVersion") or cls._installed_version())
         if record_status:
@@ -1029,6 +1049,7 @@ class AdminUpdatePowerActions:
             # For this node alone, and in the words of `ragon-rescue`.
             return cls._own_rollback(inputs, targets)
         rows: list[dict[str, Any]] = []
+        changed = False
         for nid in targets:
             ans = (
                 cls._own_rollback(inputs, targets)
@@ -1038,6 +1059,8 @@ class AdminUpdatePowerActions:
             ok = ans.get("ok") is True
             raw_fields = ans.get("fields")
             fields: Mapping[str, Any] = raw_fields if isinstance(raw_fields, Mapping) else {}
+            if (ok and fields.get("changed") is not False) or fields.get("changed") is True:
+                changed = True
             rows.append(
                 {
                     "id": nid,
@@ -1051,7 +1074,7 @@ class AdminUpdatePowerActions:
                 return {
                     "ok": False,
                     "summary": f"Rollback stopped on {nid}: {ans.get('summary')}",
-                    "fields": {"items": rows, "stoppedOn": nid},
+                    "fields": {"items": rows, "stoppedOn": nid, "changed": changed},
                     **({"refused": ans["refused"]} if ans.get("refused") else {}),
                 }
         return {

@@ -1,0 +1,20 @@
+diff --git a/codex-rs/http-client/src/transport_tests.rs b/codex-rs/http-client/src/transport_tests.rs
+--- a/codex-rs/http-client/src/transport_tests.rs
++++ b/codex-rs/http-client/src/transport_tests.rs
+@@ -8,12 +8,14 @@ use tracing_subscriber::Layer;
+ use tracing_subscriber::layer::SubscriberExt;
+ 
+ #[tokio::test]
+-async fn enabled_request_logging_emits_transport_url_and_body() {
++async fn enabled_request_logging_emits_transport_url_and_body_size() {
+     let logs = capture_transport_logs(HttpClient::new(test_reqwest_client())).await;
+ 
+     assert!(logs.contains("log capture sentinel"));
+     assert!(logs.contains("url-secret"));
+-    assert!(logs.contains("body-secret"));
++    // Ragon (patch 0081): the size of the body, never the body.
++    assert!(logs.contains("<json body: 23 bytes>"), "{logs}");
++    assert!(!logs.contains("body-secret"), "{logs}");
+ }
+ 
+ #[tokio::test]

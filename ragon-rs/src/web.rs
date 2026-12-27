@@ -74,6 +74,24 @@ pub fn choose_home(args: &mut Vec<String>, windows: bool, node_home: &std::path:
     ))
 }
 
+/// The variables that make `dir` the home folder. Everything this process and its app-server child read
+/// from the home (the air-gap setting, the node's advertisement, the Ragon home) is the node's, not the
+/// service account's profile: on Windows that is what `USERPROFILE` names, and it goes before `HOME`.
+fn node_environment(dir: &Path, windows: bool) -> Vec<(&'static str, PathBuf)> {
+    ragon_supervisor::node_home::environment(dir, dir, windows)
+}
+
+/// Makes `dir` the home folder of this process and of what it starts.
+///
+/// # Safety
+/// As `std::env::set_var`: no other thread may read the environment meanwhile.
+unsafe fn enter_node_home(dir: &Path) {
+    for (name, value) in node_environment(dir, cfg!(windows)) {
+        // SAFETY: the caller's promise.
+        unsafe { std::env::set_var(name, value) };
+    }
+}
+
 /// `ragon web …` from a shell. Returns the exit code.
 pub async fn run_cli(args: &[String]) -> i32 {
     let mut args = args.to_vec();
@@ -91,14 +109,9 @@ pub async fn run_cli(args: &[String]) -> i32 {
         }
     };
     if let Home::Node(dir) = home {
-        // Everything this process and its app-server child read from the home (the air-gap
-        // setting, the node's advertisement, the Ragon home) is the node's, not the service
-        // account's profile. SAFETY: set once at the start of the command, before this process
-        // starts any thread of its own that reads the environment.
-        unsafe {
-            std::env::set_var("HOME", &dir);
-            std::env::set_var("CODEX_HOME", dir.join(".ragon"));
-        }
+        // SAFETY: set once at the start of the command, before this process starts any thread of
+        // its own that reads the environment.
+        unsafe { enter_node_home(&dir) };
         return run_in(&args, dir.join(".ragon"), dir).await;
     }
     let args = args.as_slice();
@@ -106,8 +119,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("Could not resolve CODEX_HOME.");
         return 1;
     };
-    // Windows names the home USERPROFILE.
-    let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from) else {
+    let Some(home) = ragon_node_locator::home_dir() else {
         eprintln!("HOME is not set.");
         return 1;
     };
@@ -127,8 +139,9 @@ fn primary_page_for(
     if node_id.is_empty() || !node_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-') {
         return None;
     }
-    let pin = crate::remote_attach::load_pin(crate::remote_attach::Host::current().ok()?, codex_home, node_id).ok()?;
-    let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes()).ok()?;
+    let host_os = crate::remote_attach::Host::current().ok()?;
+    // No pin, no search.
+    crate::remote_attach::load_pin(host_os, codex_home, node_id).ok()?;
 
     let mut seen = HashSet::new();
     let mut endpoints = Vec::new();
@@ -147,7 +160,11 @@ fn primary_page_for(
         for address in advert.addresses.iter().filter_map(|address| address.parse().ok()) {
             let socket = SocketAddr::new(address, port);
             if seen.insert((host.clone(), socket)) {
-                endpoints.push((host.clone(), socket));
+                // The authority that this port shows, which need not be the pin itself.
+                let url = format!("https://{host}:{port}");
+                if let Ok(pin) = crate::remote_attach::load_pin_at(host_os, codex_home, node_id, &url) {
+                    endpoints.push((host.clone(), socket, pin));
+                }
             }
         }
     }
@@ -157,7 +174,7 @@ fn primary_page_for(
     tokio::runtime::Handle::current().block_on(async {
         use futures::StreamExt;
         let probes = futures::stream::iter(endpoints)
-            .map(|(host, socket)| verify_primary_web(host, socket, ca.clone()))
+            .map(|(host, socket, pin)| verify_primary_web(host, socket, pin))
             .buffer_unordered(8)
             .filter_map(futures::future::ready);
         tokio::pin!(probes);
@@ -165,15 +182,14 @@ fn primary_page_for(
     })
 }
 
-async fn verify_primary_web(host: String, address: SocketAddr, ca: reqwest::Certificate) -> Option<PrimaryPage> {
+async fn verify_primary_web(host: String, address: SocketAddr, pin: crate::remote_attach::Pin) -> Option<PrimaryPage> {
     // Use the advertised IP for this connection and the advertised DNS hostname for TLS and Host.
-    // Send no credentials and trust only the CA saved when this primary was paired.
+    // Send no credentials and trust only this primary, by the CA saved when it was paired.
     let url = format!("https://{host}:{}", address.port());
-    let client = reqwest::Client::builder()
+    let trust = crate::auth::pin::trust(pin.pem.as_bytes(), &pin.node_id, &url);
+    let client = crate::proxy::trusting(reqwest::Client::builder(), &trust)
         .no_proxy()
         .https_only(true)
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(ca)
         .redirect(reqwest::redirect::Policy::none())
         .resolve(&host, address)
         .timeout(Duration::from_secs(2))
@@ -203,9 +219,12 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
     let gate = ragon_web_server::RunnerGate::new(std::sync::Arc::new(move || {
         let home = gate_home.clone();
         Box::pin(async move {
-            crate::update::reconcile_missing_runner(&home)
-                .await
-                .can_admit_runs()
+            // On Windows also the sandbox: without it no run would be held as on Linux, none is
+            // admitted, and the app says so. Looked at again until it is set up.
+            crate::airgapped::windows_commands_are_held(&home)
+                && crate::update::reconcile_missing_runner(&home)
+                    .await
+                    .can_admit_runs()
         })
     }));
     // The desk environment first on the `PATH` of a thread that works in a desk folder (desk_path.rs).
@@ -220,6 +239,70 @@ async fn run_in(args: &[String], codex_home: PathBuf, home: PathBuf) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_windows_nodes_home_goes_before_the_service_profile() {
+        let dir = Path::new("/ProgramData/Ragon/web");
+        let home_of = |windows| {
+            // What the service starts with: its account's profile, and no `HOME`.
+            let mut given = std::collections::BTreeMap::from([("USERPROFILE", PathBuf::from("/service-profile"))]);
+            given.extend(node_environment(dir, windows));
+            let value = |name: &str| given.get(name).map(|value| value.clone().into_os_string());
+            assert_eq!(value("CODEX_HOME"), Some(dir.join(".ragon").into_os_string()));
+            assert_eq!(ragon_airgapped::old_home_from(value("HOME"), value("USERPROFILE"), windows), None);
+            let (first, second) = if windows { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+            ragon_airgapped::home_from(value(first), value(second))
+        };
+        assert_eq!(home_of(true).as_deref(), Some(dir));
+        assert_eq!(home_of(false).as_deref(), Some(dir));
+    }
+
+    /// The web server's process, started with the service's profile as its home.
+    fn node_home_probe(dir: &Path) {
+        // SAFETY: this child process runs this one test. The service starts it without `HOME`.
+        unsafe { std::env::remove_var("HOME") };
+        // SAFETY: as above.
+        unsafe { enter_node_home(dir) };
+        let policy = dir.join(".config").join("dreamference").join("config.toml");
+        assert_eq!(ragon_airgapped::user_config_file().as_ref(), Some(&policy));
+        assert_eq!(ragon_node_locator::home_dir().as_deref(), Some(dir));
+        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+        // The file that Admin's `airgap.set` writes in the home that this server is given.
+        std::fs::write(&policy, "ragon_airgapped = \"on\"\n").unwrap();
+        assert!(ragon_web_server::server::public_airgap_on());
+        assert!(ragon_web_server::server::thread_airgapped_on(None, None));
+        assert!(ragon_airgapped::Open::now(&["thread"], &[dir]).is_none(), "no turn may leave");
+        std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
+        assert!(!ragon_web_server::server::public_airgap_on());
+        println!("{PROBED}");
+    }
+
+    /// Said by a probe that made all its checks: one that made none must not count as a pass (#3032).
+    const PROBED: &str = "every check of the node's home was made";
+
+    #[test]
+    fn a_node_set_air_gapped_in_admin_is_air_gapped_for_its_web_server() {
+        if let Some(dir) = std::env::var_os("RAGON_NODE_HOME_PROBE") {
+            return node_home_probe(Path::new(&dir));
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (node, profile) = (root.path().join("web"), root.path().join("service-profile"));
+        std::fs::create_dir_all(&node).unwrap();
+        std::fs::create_dir_all(&profile).unwrap();
+        // This same test again: only so does the child keep the environment it is given
+        // (test_home.rs), and only with a `HOME` in the test's folder.
+        let mut probe = std::process::Command::new(std::env::current_exe().unwrap());
+        probe
+            .args(["--exact", "web::tests::a_node_set_air_gapped_in_admin_is_air_gapped_for_its_web_server", "--nocapture"])
+            .env("RAGON_NODE_HOME_PROBE", &node)
+            .env("USERPROFILE", &profile)
+            .env("HOME", &profile)
+            .env_remove("CODEX_HOME")
+            .current_dir(root.path());
+        let out = probe.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains(PROBED), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    }
 
     #[test]
     fn the_app_server_child_is_pointed_at_the_configured_model_server() {
@@ -395,6 +478,63 @@ mod tests {
             let page = primary_page_for(PRIMARY_ID, &codex_home, || vec![first, web_advert(non_web_port), trusted])
                 .expect("paired HTTPS sign-in origin");
             assert_eq!(page.url, format!("https://{PRIMARY_NAME}:{trusted_port}"));
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Tracker #2535: a primary first met at its door has the cluster's authority as the pin, and what
+    /// its web port shows is signed by the machine's own, kept beside it.
+    #[test]
+    async fn the_page_of_a_primary_first_met_at_its_door_is_found() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (tls, own) = tls_fixture(&fixture.path().join("own"));
+        let (_, cluster) = tls_fixture(&fixture.path().join("cluster"));
+        let port = web_fixture(&fixture.path().join("web"), tls, true).await;
+        let codex_home = fixture.path().join(".ragon");
+        let pin = crate::auth::pin::path(&codex_home, PRIMARY_ID);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, cluster).unwrap();
+        std::fs::write(pin.with_file_name("machine-ca.pem"), own).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let page = primary_page_for(PRIMARY_ID, &codex_home, || vec![web_advert(port)]).map(|page| page.url);
+            assert_eq!(page, Some(format!("https://{PRIMARY_NAME}:{port}")));
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Tracker #2507: a former primary of the cluster still has a certificate with the cluster's names.
+    #[test]
+    async fn the_primary_page_is_not_a_former_primarys() {
+        use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+
+        let fixture = tempfile::tempdir().unwrap();
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let key = KeyPair::generate().unwrap();
+        let ca = params.self_signed(&key).unwrap().pem();
+        let issuer = Issuer::new(params, key);
+        let shown_by = async |node: &str| {
+            let dir = fixture.path().join(node);
+            let key = KeyPair::generate().unwrap();
+            let mut params = CertificateParams::new(vec![PRIMARY_NAME.into(), format!("{node}.node.ragon.internal")]).unwrap();
+            params.distinguished_name.push(DnType::OrganizationName, "ragon-primary");
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("server.pem"), params.signed_by(&key, &issuer).unwrap().pem()).unwrap();
+            std::fs::write(dir.join("server.key"), key.serialize_pem()).unwrap();
+            let tls = ragon_web_server::tls::load(&dir).unwrap().unwrap();
+            web_fixture(&dir.join("web"), tls, true).await
+        };
+        let (primary, former) = (shown_by(PRIMARY_ID).await, shown_by("former-primary").await);
+        let codex_home = fixture.path().join(".ragon");
+        let pin = crate::auth::pin::path(&codex_home, PRIMARY_ID);
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(pin, ca).unwrap();
+        tokio::task::spawn_blocking(move || {
+            let page = |port| primary_page_for(PRIMARY_ID, &codex_home, || vec![web_advert(port)]).map(|page| page.url);
+            assert_eq!(page(primary), Some(format!("https://{PRIMARY_NAME}:{primary}")));
+            assert_eq!(page(former), None);
         })
         .await
         .unwrap();

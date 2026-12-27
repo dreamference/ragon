@@ -73,6 +73,8 @@ class FakeRelease:
     def __init__(self, assets, tag="v9.9.9", need_token=None, indent=2, rate_limited=False):
         self.indent = indent
         self.rate_limited = rate_limited
+        self.browser_base = None
+        self.rate_limit_assets = False
         self.assets_gone = False
         self.assets = dict(assets)
         self.tag = tag
@@ -86,24 +88,10 @@ class FakeRelease:
 
             def do_GET(self):
                 release.requests.append((self.path, self.headers.get("Authorization")))
-                if release.rate_limited:
-                    return self._send(403, RATE_LIMIT_BODY)
-                if (
-                    release.need_token
-                    and self.headers.get("Authorization") != f"Bearer {release.need_token}"
-                ):
-                    return self._send(404, b'{"message": "Not Found"}')
-                if self.path.endswith("/releases/latest") or self.path.endswith(
-                    f"/releases/tags/{release.tag}"
-                ):
-                    return self._send(200, release.document(self.server.server_address[1]).encode())
-                if "/releases/assets/" in self.path:
-                    index = int(self.path.rsplit("/", 1)[1])
-                    if release.assets_gone and "code-mode-host" in list(release.assets)[index]:
-                        return self._send(404, b'{"message": "Not Found"}')
-                    return self._send(200, list(release.assets.values())[index])
-                self._send(404, b'{"message": "Not Found"}')
-                return None
+                code, body = release._reply(
+                    self.path, self.headers.get("Authorization"), self.server
+                )
+                self._send(code, body)
 
             def _send(self, code, body):
                 self.send_response(code)
@@ -119,16 +107,47 @@ class FakeRelease:
             target=lambda: self.server.serve_forever(poll_interval=0.02), daemon=True
         ).start()
 
+    def _reply(self, path, auth, server):
+        if self.rate_limited:
+            return 403, RATE_LIMIT_BODY
+        if self.need_token and auth != f"Bearer {self.need_token}":
+            return 404, b'{"message": "Not Found"}'
+        if path.endswith(("/releases/latest", f"/releases/tags/{self.tag}")):
+            return 200, self.document(server.server_address[1]).encode()
+        return self._asset_reply(path)
+
+    def _asset_reply(self, path):
+        if "/releases/assets/" in path:
+            if self.rate_limit_assets:
+                return 403, RATE_LIMIT_BODY
+            index = int(path.rsplit("/", 1)[1])
+            name = list(self.assets)[index]
+            body = list(self.assets.values())[index]
+        elif f"/releases/download/{self.tag}/" in path:
+            name = path.split(f"/releases/download/{self.tag}/", 1)[1]
+            if name not in self.assets:
+                return 404, b'{"message": "Not Found"}'
+            body = self.assets[name]
+        else:
+            return 404, b'{"message": "Not Found"}'
+        if self.assets_gone and "code-mode-host" in name:
+            return 404, b'{"message": "Not Found"}'
+        return 200, body
+
     def requested_assets(self):
         names = list(self.assets)
-        return [
-            names[int(path.rsplit("/", 1)[1])]
-            for path, _ in self.requests
-            if "/releases/assets/" in path
-        ]
+        download_prefix = f"/releases/download/{self.tag}/"
+        requested = []
+        for path, _ in self.requests:
+            if "/releases/assets/" in path:
+                requested.append(names[int(path.rsplit("/", 1)[1])])
+            elif download_prefix in path:
+                requested.append(path.split(download_prefix, 1)[1])
+        return requested
 
     def document(self, port):
         base = f"http://127.0.0.1:{port}/repos/test/ragon"
+        dl_base = self.browser_base or f"http://127.0.0.1:{port}"
         return json.dumps(
             {
                 "url": f"{base}/releases/1",
@@ -141,6 +160,9 @@ class FakeRelease:
                         "name": name,
                         "uploader": {"login": "bot", "url": "http://127.0.0.1/users/bot"},
                         "size": len(body),
+                        "browser_download_url": (
+                            f"{dl_base}/test/ragon/releases/download/{self.tag}/{name}"
+                        ),
                     }
                     for index, (name, body) in enumerate(self.assets.items())
                 ],
@@ -369,9 +391,13 @@ if [ "$1 $2" = "-m venv" ]; then
         echo "The virtual environment was not created successfully because ensurepip is not available." >&2; exit 1
     fi
     mkdir -p "$3/bin"
+    echo "home = /usr/bin" > "$3/pyvenv.cfg"
     cat > "$3/bin/python" <<EOF
 #!/bin/sh
+[ "\$*" = "-m pip --version" ] && exit 0
 echo "\$*" >> "\$HOME/pip.log"
+mkdir -p "$3/lib/python3.12/site-packages/dreamference-9.9.9.dist-info"
+echo "Name: dreamference" > "$3/lib/python3.12/site-packages/dreamference-9.9.9.dist-info/METADATA"
 cat > "$3/bin/ragon-admin" <<'ADMIN'
 #!/bin/sh
 echo "\$*" >> "\$HOME/admin.log"
@@ -585,6 +611,7 @@ def run_install(
     env = {
         "HOME": str(home),
         "PATH": f"{fake_bin}:/usr/bin:/bin",
+        "RAGON_MAC_PATH": f"{fake_bin}:/usr/bin:/bin",
         "RAGON_PCI_DEVICES": str(pci_dir),
         "RAGON_RELEASE_API": server.url,
         "RAGON_RELEASE_REPO": "test/ragon",
@@ -1151,8 +1178,7 @@ def linux_release(target=TARGET, deb="ragon_9.9.9_arm64.deb", listed=None):
 
 
 def asset_requested(server, name):
-    index = list(server.assets).index(name)
-    return any(path.endswith(f"/releases/assets/{index}") for path, _ in server.requests)
+    return name in server.requested_assets()
 
 
 @pytest.mark.parametrize(
@@ -1185,6 +1211,17 @@ def test_a_mac_gets_the_desktop_app_from_its_own_dmg_with_no_quarantine(
     # The record `ragon update` reads to update the app too (update.rs, APP_RECORD).
     record = tmp_path / ".local/share/dreamference/ragon/desktop-app"
     assert record.read_text(encoding="utf-8") == f"path={app}\nversion=v9.9.9\n"
+
+
+def test_a_mac_gets_the_automations_runner_and_no_linux_sibling(tmp_path, release_server):
+    names = ("ragon", "codex-code-mode-host", "ragon-automation-run-one", "ragon-automations")
+    server = release_server(binaries(names, target="aarch64-apple-darwin"))
+    result = run_install(tmp_path, server, "--no-app", uname_s="Darwin", uname_m="arm64")
+    assert result.returncode == 0, result.stdout + result.stderr
+    installed = tmp_path / ".local/share/dreamference/ragon/bin"
+    assert (installed / "ragon-automation-run-one").is_file()
+    assert not (installed / "ragon-automations").exists()
+    assert not (tmp_path / ".local/bin/ragon-automation-run-one").exists()
 
 
 def test_running_it_again_replaces_the_app_in_place(tmp_path, release_server):
@@ -2279,7 +2316,19 @@ def test_a_node_reinstalls_a_wheel_of_the_same_version(tmp_path, release_server)
 
 
 def _real_wheel(folder):
-    """The repository's real wheel, built by setuptools from setup.py (its dependencies not fetched)."""
+    """The repository's real wheel, built by setuptools from a copy of what setup.py packages.
+
+    The build writes `build/` and `*.egg-info/`; in the checkout they would make tests that run
+    beside this one read the package version as None, so it builds from a copy.
+    """
+    root = INSTALL_SH.parent
+    source = folder / "source"
+    source.mkdir(parents=True)
+    for name in ("setup.py", "pyproject.toml", "README.md"):
+        shutil.copy2(root / name, source / name)
+    shutil.copytree(
+        root / "dreamference", source / "dreamference", ignore=shutil.ignore_patterns("__pycache__")
+    )
     subprocess.run(
         [
             sys.executable,
@@ -2292,12 +2341,24 @@ def _real_wheel(folder):
             "--disable-pip-version-check",
             "-w",
             str(folder),
-            str(INSTALL_SH.parent),
+            str(source),
         ],
         check=True,
         capture_output=True,
     )
+    shutil.rmtree(source)
     return next(folder.glob("dreamference-*.whl"))
+
+
+def test_the_real_wheel_is_built_without_writing_into_the_checkout(tmp_path):
+    """Bug #4029: a build in the checkout left build/ and egg-info beside the importing workers."""
+    root = INSTALL_SH.parent
+    watched = [root / "build", root / "dreamference.egg-info"]
+    before = {path: path.stat().st_mtime_ns if path.exists() else None for path in watched}
+    wheel = _real_wheel(tmp_path / "wheel")
+    after = {path: path.stat().st_mtime_ns if path.exists() else None for path in watched}
+    assert wheel.name.startswith("dreamference-")
+    assert after == before, "the wheel build wrote into the checkout"
 
 
 def _installed_satisfies(metadata, requirement):
@@ -2314,6 +2375,7 @@ def test_a_node_installs_the_real_wheel_and_the_real_ragon_admin_runs(tmp_path, 
     # packages as the offline wheelhouse of a release bundle would hand it the dependencies.
     venv = tmp_path / "venv"
     subprocess.run([sys.executable, "-m", "venv", str(venv)], check=True, capture_output=True)
+    (venv / "first-install-unfinished").touch()  # install.sh's own mark: the venv is one of its own
     site = next((venv / "lib").glob("python*/site-packages"))
     (site / "deps.pth").write_text(
         "\n".join(p for p in sys.path if p.endswith("site-packages")) + "\n"
@@ -2407,6 +2469,24 @@ def test_node_package_upgrade_reissues_the_bridge_keys_and_a_failure_only_warns(
     assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
     assert "node user rekey-bridges" in logged(tmp_path, "admin.log").splitlines()
     assert "kept a binding key the accounts service refuses" in upgraded.stdout
+
+
+@pytest.mark.parametrize("fails", ["", "images renew"])
+def test_node_package_upgrade_replaces_a_sidecar_that_reports_usage(
+    tmp_path, release_server, fails
+):
+    """Also without the model steps, whose `server start` would do it (#2279)."""
+    options = ("--role", "node", "--no-advertise", "--no-host-setup", "--no-model", "--no-app")
+    initial = run_install(tmp_path, release_server(node_release(), tag="v9.9.8"), *options)
+    assert initial.returncode == 0, initial.stdout + initial.stderr
+    assert "images renew" not in logged(tmp_path, "admin.log")
+
+    upgraded = run_install(
+        tmp_path, release_server(node_release()), *options, env_extra={"FAKE_ADMIN_FAIL": fails}
+    )
+    assert upgraded.returncode == 0, upgraded.stdout + upgraded.stderr
+    assert "images renew" in logged(tmp_path, "admin.log").splitlines()
+    assert ("run `ragon-admin images renew`" in upgraded.stdout) is bool(fails)
 
 
 def test_a_bundle_with_a_wheelhouse_installs_the_node_without_a_package_index(
@@ -2718,6 +2798,7 @@ def test_a_fresh_machine_gets_every_fix_the_check_asks_for(host):
         sar=False,
         oom_problem="No userspace OOM handler is running.",
         earlyoom=None,
+        missing={"earlyoom"},
         swap_gb=8.0,
         areas=[{"name": "/swap.img", "type": "file", "size_gb": 8.0, "used_gb": 0.5}],
         sysctl={"vm.min_free_kbytes": 45_056, "vm.watermark_scale_factor": 10},
@@ -2749,6 +2830,22 @@ def test_a_fresh_machine_gets_every_fix_the_check_asks_for(host):
     assert "/etc/fstab" in swap[5]
     assert commands_of(steps[3])[0] == "sysctl -w vm.min_free_kbytes=1048576"
     assert "/etc/sysctl.d/99-dreamference.conf" in commands_of(steps[3])[1]
+
+
+@pytest.mark.parametrize("airgapped", [True, False], ids=["airgapped", "open"])
+def test_an_installed_earlyoom_that_is_stopped_is_armed_without_a_download(
+    host, monkeypatch, airgapped
+):
+    """Bug #2611: the package is there, so an air-gapped node has nothing to fetch either."""
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: airgapped),
+    )
+    host.update(oom_problem="No userspace OOM handler is running.", earlyoom=None)
+    (step,) = HostSafetySetup.steps()
+    assert "manual" not in step and step["name"] == "arm earlyoom"
+    assert "-m 5,2 -s 100 -r 60" in commands_of(step)[0]
+    assert commands_of(step)[1:] == ["systemctl enable earlyoom", "systemctl restart earlyoom"]
 
 
 def test_a_misconfigured_earlyoom_is_rearmed_not_reinstalled(host):
@@ -3005,6 +3102,11 @@ def test_without_a_terminal_setup_prints_the_commands_and_changes_nothing(
     host, monkeypatch, capsys
 ):
     host["sar"] = False
+    # The level is read through `subprocess.run`, which is stubbed below.
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
     monkeypatch.setattr(host_safety_setup.sys.stdin, "isatty", lambda: False, raising=False)
     monkeypatch.setattr(
         host_safety_setup.subprocess, "run", lambda *a, **k: pytest.fail("sudo must not run")
@@ -3049,6 +3151,11 @@ def test_setup_with_yes_runs_through_sudo_n_with_no_terminal(host, monkeypatch, 
 
 def test_setup_with_yes_never_asks_for_a_password_even_at_a_terminal(host, monkeypatch, capsys):
     host["sar"] = False
+    # The level is read through `subprocess.run`, which is stubbed below.
+    monkeypatch.setattr(
+        "dreamference.config.airgapped_resolver.AirgappedResolver.node_is_airgapped",
+        classmethod(lambda cls: False),
+    )
     monkeypatch.setattr(host_safety_setup.sys.stdin, "isatty", lambda: True, raising=False)
     monkeypatch.setattr(
         host_safety_setup.subprocess, "run", lambda *a, **k: pytest.fail("sudo must not run")
@@ -4251,7 +4358,8 @@ def test_a_release_fleet_bundle_refreshes_incomplete_caches_and_installs_offline
         (cache / "fit.sh").unlink()
         assert FleetBundle.build("release=9.9.9") == cache
         assert FleetBundle.build("release=9.9.9") == cache
-    assert len(downloads) == 2
+    # Each download is two calls: the signed list, then what it names.
+    assert len(downloads) == 4
 
     server = release_server({})
     result = run_install(
@@ -4867,3 +4975,39 @@ def test_the_update_container_exception_covers_only_the_scenario_argv(monkeypatc
     external.mkdir()
     (tmp_path / "fixture").symlink_to(external, target_is_directory=True)
     assert not allowed(request(), good)
+
+
+@pytest.mark.parametrize("indent", [2, None])
+def test_anonymous_install_downloads_assets_from_browser_download_url_with_one_api_call(
+    tmp_path, release_server, indent
+):
+    """Bug #2057: anonymous public installs take browser_download_url and use 1 API call."""
+    downloads = release_server(binaries())
+    api = release_server(binaries(), indent=indent)
+    api.browser_base = downloads.url
+    api.rate_limit_assets = True
+    home = tmp_path / "anon"
+    home.mkdir()
+    result = run_install(
+        home,
+        api,
+        "--role",
+        "client",
+        env_extra={"RAGON_RELEASE_REPO": "dreamference/ragon"},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert [path for path, _ in api.requests] == ["/repos/dreamference/ragon/releases/latest"]
+    assert "ragon-aarch64-unknown-linux-gnu.gz" in downloads.requested_assets()
+    assert all(auth is None for _, auth in downloads.requests)
+
+    # Authenticated / private-repo fetches keep api.github.com/releases/assets/<id>.
+    auth_downloads = release_server(binaries())
+    auth_api = release_server(binaries(), indent=indent, need_token="sekret")
+    auth_api.browser_base = auth_downloads.url
+    auth_home = tmp_path / "authed"
+    auth_home.mkdir()
+    authed = run_install(auth_home, auth_api, "--role", "client", token="sekret")
+    assert authed.returncode == 0, authed.stdout + authed.stderr
+    assert auth_downloads.requests == []
+    assert "ragon-aarch64-unknown-linux-gnu.gz" in auth_api.requested_assets()
+    assert all(auth == "Bearer sekret" for _, auth in auth_api.requests)

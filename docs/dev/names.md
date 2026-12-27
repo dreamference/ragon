@@ -36,5 +36,6 @@ certificate authority.
   refused before anything is sent, and a record without one is dropped only by a release that service
   accepts. There is no default service address (`--service` or `RAGON_NAME_SERVICE`).
 - **Switch:** `[features] public_names` in `~/.config/dreamference/config.toml`, off by default: `claim`
-  and `update` refuse, `release` still works. No release carries `ragon-name` yet (the service has no
-  domain and is not deployed, §13); without it the command says so.
+  and `update` refuse, `release` still works. `ragon-name` is built and packaged beside `ragon` on every
+  platform (never linked onto `PATH`); no public name service is deployed or configured by default (§13),
+  so every command requires `--service https://<host>` or `RAGON_NAME_SERVICE`.

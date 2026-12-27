@@ -194,6 +194,8 @@ pub fn pin_path_ok(host: Host, text: &str) -> Result<(), Refusal> {
 /// A node's pinned CA, read and checked: exactly one certificate, at a path Codex may be handed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pin {
+    /// The node it is the pin of.
+    pub node_id: String,
     pub ca_path: PathBuf,
     pub fingerprint: String,
     pub pem: String,
@@ -209,7 +211,20 @@ impl Pin {
 /// Reads the pin of `node_id`. Never creates one: a missing pin is [`Refusal::NotPinned`], so this
 /// path has no trust on first use.
 pub fn load_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Refusal> {
-    let ca_path = crate::auth::pin::path(ragon_home, node_id);
+    read_pin(host, crate::auth::pin::path(ragon_home, node_id), node_id)
+}
+
+/// [`load_pin`] for the machine itself, at its model port or its VPN name.
+pub fn load_machine_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Refusal> {
+    read_pin(host, crate::auth::pin::of_machine(ragon_home, node_id), node_id)
+}
+
+/// [`load_pin`] for a connection to `url`: the authority proven for that address, where one is kept.
+pub fn load_pin_at(host: Host, ragon_home: &Path, node_id: &str, url: &str) -> Result<Pin, Refusal> {
+    read_pin(host, crate::auth::pin::path_at(ragon_home, node_id, url), node_id)
+}
+
+fn read_pin(host: Host, ca_path: PathBuf, node_id: &str) -> Result<Pin, Refusal> {
     // The path rule is the running system's: a Windows path is meaningless on a Linux test host,
     // where the rule itself is exercised through `pin_path_ok` alone.
     if Host::current().ok() == Some(host) {
@@ -220,7 +235,7 @@ pub fn load_pin(host: Host, ragon_home: &Path, node_id: &str) -> Result<Pin, Ref
         .ok_or_else(|| Refusal::NotPinned(node_id.to_string()))?;
     let pem = crate::remote_join::one_certificate(&text).map_err(|_| Refusal::PinNotOneCertificate)?;
     let fingerprint = fingerprint(&pem)?;
-    Ok(Pin { ca_path, fingerprint, pem })
+    Ok(Pin { node_id: node_id.to_string(), ca_path, fingerprint, pem })
 }
 
 /// What Ragon's own attach needs, after every check.
@@ -230,14 +245,12 @@ pub struct Plan {
     pub pin: Pin,
 }
 
-/// A client that trusts the plan's pinned CA and nothing else: no proxy, no system roots, no
+/// A client that trusts the plan's node by its pinned CA and nothing else: no proxy, no system roots, no
 /// redirect, https only for a secure target, every call bounded.
 pub fn pinned_client(plan: &Plan) -> Result<reqwest::Client, Refusal> {
-    let certificate = reqwest::Certificate::from_pem(plan.pin.pem.as_bytes()).map_err(|_| Refusal::PinNotOneCertificate)?;
-    crate::destination::apply(reqwest::Client::builder())
+    let trust = crate::auth::pin::trust(plan.pin.pem.as_bytes(), &plan.pin.node_id, &plan.target.http_url());
+    crate::proxy::trusting(crate::destination::apply(reqwest::Client::builder()), &trust)
         .no_proxy()
-        .tls_built_in_root_certs(false)
-        .add_root_certificate(certificate)
         .https_only(plan.target.secure)
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
@@ -257,7 +270,7 @@ pub fn prepare(os: &str, ragon_home: &Path, node_id: &str, address: &str, bearer
     if !target.secure && !target.loopback {
         return Err(Refusal::BearerOverPlain);
     }
-    let pin = load_pin(host, ragon_home, node_id)?;
+    let pin = load_pin_at(host, ragon_home, node_id, &target.http_url())?;
     if let Some(seen) = presented
         && fingerprint(seen)? != pin.fingerprint
     {

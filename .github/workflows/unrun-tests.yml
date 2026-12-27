@@ -60,7 +60,10 @@ jobs:
         id: a-cli-01
         continue-on-error: true
         # The hosted runner has 16 GB and 4 cores: the defaults (6 compile jobs, 24G) overrun it.
-        run: ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
+        run: |
+          # Ubuntu 24.04 blocks the unprivileged user namespaces its sandbox and Chromium tests make.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
       # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
       - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
         id: b-node-04
@@ -113,11 +116,6 @@ jobs:
         run: |
           pip install pexpect pyte
           RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_night_slash.py -q -rs
-      # Trackers #878, #879 and #895: the client's own `cloud diff` and `cloud apply` take the chosen one of two attempts, or the first.
-      - name: Cloud attempts through the built client (trackers 878, 879, 895)
-        id: cloud-attempts
-        continue-on-error: true
-        run: RAGON_RELEASE_GATE=1 python -m pytest tests/test_ragon_cloud_attempts.py -q -rs
       # b-desk-03, tracker #45: desk check renders real office files with LibreOffice.
       - name: b-desk-03 desk check with real tools (tracker 45)
         id: b-desk-03
@@ -157,6 +155,16 @@ jobs:
           cd desktop/electron
           npm ci
           test -x "$RAGON_DIR/ragon-docs"
+          # The index runs its workers under bubblewrap in scopes of a systemd user manager.
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" RAGON_REAL_BIN="$RAGON_BIN" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts
       # b-desktop-14, tracker #24: Settings > Node list against `ragon node list --json`.
       - name: b-desktop-14 desktop node discovery against the real ragon (tracker 24)

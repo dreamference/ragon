@@ -15,9 +15,11 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
+use ragon_log::shown::{FileChange, field, literal, marked, quoted, visible};
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::agent::Accepted;
 use crate::agent::AgentHandle;
@@ -30,6 +32,8 @@ use crate::limits;
 use crate::limits::Limits;
 use crate::limits::Verdict;
 use crate::limits::Watch;
+use crate::msglog::Direction;
+use crate::offer;
 use ragon_web_server::chat_settings::ChatSettings;
 
 use crate::repo_notice::BranchName;
@@ -81,9 +85,14 @@ pub enum Inbound {
     GroupStop { chat: String, sender: String },
     /// A button pressed on an approval in a group: `sender` is who pressed it (GR-7).
     GroupAnswer { chat: String, sender: String, approval: String, choice: usize },
+    /// The adapter could not show this approval, or not all of it: nobody may answer it here.
+    NotShown { chat: String, approval: String },
     /// A node-pairing approval includes the messenger's authenticated sender.
     NodePairAnswer { chat: String, identity: String, approval: String, choice: usize },
 }
+
+/// The reply where an answer needs the primary and it gave none.
+const ACCOUNTS_SILENT: &str = "The accounts server did not answer; try again in a moment.";
 
 // Existing app and agent approvals use shorter hex nonces. The distinct length and
 // prefix let adapters retain their existing button protocol.
@@ -101,6 +110,24 @@ impl Inbound {
             Self::NodePairAnswer { chat, identity, approval, choice }
         } else {
             Self::Answer { chat, approval, choice }
+        }
+    }
+}
+
+/// The way back to the hub for an approval that a renderer could not show: a typed yes would answer it
+/// unseen. It does not keep the hub running.
+#[derive(Clone, Default)]
+pub struct Unshown(Option<tokio::sync::mpsc::WeakUnboundedSender<Inbound>>);
+
+impl Unshown {
+    pub fn to(hub: &tokio::sync::mpsc::UnboundedSender<Inbound>) -> Unshown {
+        Unshown(Some(hub.downgrade()))
+    }
+
+    pub fn tell(&self, chat: &str, approval: &str) {
+        eprintln!("ragon chat: a request could not be shown in full; it is declined");
+        if let Some(hub) = self.0.as_ref().and_then(tokio::sync::mpsc::WeakUnboundedSender::upgrade) {
+            let _ = hub.send(Inbound::NotShown { chat: chat.to_string(), approval: approval.to_string() });
         }
     }
 }
@@ -285,6 +312,9 @@ pub struct HubConfig {
     pub max_threads: usize,
     /// Whether this bridge accepts group messages and stops.
     pub messenger_groups: bool,
+    /// `[features] message_log`: private messages of the logged bridges are kept 30 days for the
+    /// primary's admins (`msglog.rs`). Read again with `settings_file`, every minute.
+    pub message_log: bool,
     /// How often the air-gap level is read (and the chat settings, when `reload_settings`).
     pub airgap_interval: Duration,
     /// How often a running answer's own thread is asked for its level (an off-node messenger only).
@@ -325,6 +355,7 @@ impl HubConfig {
             draft_refresh: Duration::from_secs(20),
             max_threads: 10,
             messenger_groups: false,
+            message_log: false,
             airgap_interval: Duration::from_secs(60),
             thread_airgap_interval: Duration::from_secs(2),
             recheck_interval: Duration::from_secs(1),
@@ -378,11 +409,11 @@ struct Turn {
     changes: Changes,
 }
 
-/// The file changes of a group's turn, as (item, path, diff): those proposed, so an approval can be
-/// checked against the group's folder, and those made.
+/// The file changes of a turn: those proposed, by item, so an approval names them (and a group's is
+/// checked against its folder), and those a group's turn made, as (path, diff).
 #[derive(Default)]
 struct Changes {
-    proposed: HashMap<String, Vec<String>>,
+    proposed: HashMap<String, Vec<FileChange>>,
     made: Vec<(String, String)>,
     /// Over the caps: nothing of the turn's changes is shown.
     overflow: bool,
@@ -395,14 +426,18 @@ const CHANGE_BYTES: usize = 16_384;
 const DIFF_CHARS: usize = 3_000;
 
 impl Changes {
-    fn proposed(&mut self, item: &Value) {
-        let Some(id) = item["id"].as_str().filter(|_| item["type"] == "fileChange") else { return };
-        // A list that cannot be read whole is not remembered, so its approval is declined.
-        let paths = item["changes"].as_array().and_then(|changes| changes.iter().map(changed_paths).collect::<Option<Vec<_>>>());
-        match paths {
-            Some(paths) if !paths.is_empty() => self.proposed.insert(id.to_string(), paths.concat()),
-            _ => self.proposed.remove(id),
+    /// Remembers what `item` is about to change, in place of what it said before. A list that cannot
+    /// be read whole is not remembered, so its approval is declined. Whether the list is another one now.
+    fn proposed(&mut self, item: &str, changes: &Value) -> bool {
+        let files = FileChange::list(changes);
+        if self.proposed.get(item) == files.as_ref() {
+            return false;
+        }
+        match files {
+            Some(files) => self.proposed.insert(item.to_string(), files),
+            None => self.proposed.remove(item),
         };
+        true
     }
 
     fn made(&mut self, item: &Value) {
@@ -452,13 +487,6 @@ impl Changes {
         }
         Some(text)
     }
-}
-
-/// The paths one change touches: its own, and where it moves the file. None when it names none.
-fn changed_paths(change: &Value) -> Option<Vec<String>> {
-    let path = change["path"].as_str().filter(|path| !path.is_empty())?;
-    let moved = change.pointer("/kind/move_path").or_else(|| change.pointer("/kind/movePath")).and_then(Value::as_str);
-    Some(std::iter::once(path).chain(moved).map(str::to_string).collect())
 }
 
 /// Whether `path` is the group's folder or under it: compared by path components (`/srv/projectX` is
@@ -573,7 +601,12 @@ impl Turn {
 
 /// How many messages may wait behind a group thread's running turn, and how many of them one sender's.
 pub const GROUP_QUEUE_PER_THREAD: usize = 8;
+/// Answers-only turns running at once on the node (GR-9); GR-11 adds the per-user and per-group rates.
+pub const ANSWERS_RUNNING_MAX: usize = 4;
 pub const GROUP_QUEUE_PER_SENDER: usize = 2;
+/// How long the pushes leave a primary that did not answer alone: the hub's other work waits
+/// behind each question.
+const PRIMARY_SILENCE: Duration = Duration::from_secs(30);
 
 /// When no repository can take a phone's Night Shift task.
 pub const NO_NIGHT_REPOS: &str = "Night Shift has no repository to queue in from the phone yet. Queue one task from a checkout on the node (`ragon`, then /night add), or list it as night_repos = [\"~/path/to/repo\"] under [chat] in ~/.config/dreamference/config.toml.";
@@ -837,6 +870,10 @@ enum Reply {
     Choice(&'static str),
 }
 
+/// Every request in a Discord chat is answered with its buttons, and one whose text could not be shown
+/// whole has none. So a typed yes never answers one there: it could approve what nobody has read.
+const DISCORD_BUTTONS_ONLY: &str = "Answer with the buttons on the request, or at a computer: a typed answer does not count in Discord.";
+
 /// The browser's questions waiting on the phone at once; more are refused.
 const MAX_BROWSER_QUESTIONS: usize = 32;
 
@@ -872,7 +909,7 @@ fn browser_question(params: &Value) -> Option<(String, Vec<String>, Vec<Reply>)>
     }
     options.push("Deny".to_string());
     replies.push(Reply::Decline);
-    Some((format!("Ragon's browser asks:\n{message}"), options, replies))
+    Some((format!("Ragon's browser asks:\n{}", literal(message)), options, replies))
 }
 
 struct Pending {
@@ -933,6 +970,14 @@ struct NodePairPrompt {
 pub struct Hub {
     config: HubConfig,
     agent: AgentHandle,
+    /// The link that `ragon web` holds to the answers-only profile (`policy.json` `answersOnly`):
+    /// a stranger's tag in a group runs on it and nowhere else. `None` means no answers-only turn
+    /// runs at all (fail closed, GR-9).
+    answers: Option<AgentHandle>,
+    /// The threads of running answers-only turns: each runs on `answers`, alone in its own thread.
+    answers_threads: HashSet<String>,
+    /// The hourly limits of answers-only turns in groups (GR-11).
+    rate: crate::groups::RateLimits,
     /// One link to `ragon web` per bound user (their binding key), started on first use.
     agents: std::sync::Mutex<HashMap<String, AgentHandle>>,
     /// Starts a link that signs in with a binding key; `None` keeps every chat on `agent`.
@@ -942,6 +987,11 @@ pub struct Hub {
     owner: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
     /// Binding keys `ragon web` refused with 403, and when: their chats are told once a day.
     refused: HashMap<String, Instant>,
+    /// Binding keys of the owner that the primary said still stand, at the last time it was asked:
+    /// `bindings.json` alone does not learn of a binding revoked on the Account page.
+    confirmed: HashSet<String>,
+    /// When the primary last left a push's question about a binding unanswered.
+    primary_silent: Option<Instant>,
     threads: Threads,
     adapters: HashMap<String, mpsc::UnboundedSender<Outbound>>,
     turns: HashMap<String, Turn>,
@@ -954,17 +1004,26 @@ pub struct Hub {
     /// Strangers' group messages of the last hour, so a flood cannot grow the records (GR-11).
     limiter: crate::grouplog::Limiter,
     retention: crate::grouplog::Retention,
+    /// The 30-day log of private messages (KW-6), written while `message_log` is on.
+    message_log: Arc<crate::msglog::Log>,
     /// Who was told they may not answer an approval, as (approval, sender): once each.
     refusal_told: HashSet<(String, String)>,
     /// Seconds since the epoch; a test replaces it (GR-14's 30 days).
     clock: Box<dyn Fn() -> u64 + Send>,
+    /// Milliseconds since the epoch, for the silence rule (§16.2); a test replaces it.
+    silence_clock: Box<dyn Fn() -> u64 + Send>,
     /// The names the user's own attachments were saved under, per thread: never offered back.
     uploaded: HashMap<String, HashSet<String>>,
     /// Pending approvals by their nonce.
     approvals: HashMap<String, Pending>,
-    /// Automation approval nonces that overlapped with another pending prompt in the same chat,
-    /// requiring explicit `YES <code>` / `NO <code>` (or the inline button callback) on the text path.
-    ambiguous_autos: HashSet<String>,
+    /// Approval nonces that overlapped with another prompt in the same chat, or came after one that
+    /// closed without an answer: on the text path they require `YES <code>` / `NO <code>`.
+    by_name: HashSet<String>,
+    /// The chats where a question closed without an answer from there: one may be on its way, and the
+    /// next question has to be named until somebody answers there.
+    late: HashSet<String>,
+    /// The text and the choices of each open question, to ask it again.
+    cards: HashMap<String, (String, Vec<String>)>,
     /// The order approvals were asked in, for a typed "yes" (the newest open one).
     next_approval: u64,
     /// Nonces of approvals that were answered or closed, so a late press is told so; a nonce the
@@ -1035,6 +1094,142 @@ fn cut(text: &str, limit: usize) -> String {
     out
 }
 
+/// What a chat is told about a request that its messenger cannot show whole.
+pub(crate) const TOO_LONG_TO_APPROVE: &str = "A request is too long to approve here, so it was declined. Answer such a request in the app.";
+/// What a chat is told about a question with more choices than its messenger offers.
+const TOO_MANY_CHOICES: &str = "A question has choices that cannot all be shown here, so it was declined. Answer such a request in the app.";
+/// What a chat is told about a request that its messenger did not take.
+const NOT_SHOWN: &str = "A request could not be shown here, so it was declined. Answer such a request in the app.";
+/// What a chat is told about a change of files that did not say what it changes.
+const FILES_NOT_KNOWN: &str = "Ragon wants to change files, but it did not say which files, so it was declined. Answer such a request in the app.";
+/// The most characters of a command that an approval shows, and the fewest that are worth showing.
+const COMMAND_SHOWN: usize = 1000;
+const COMMAND_SHOWN_MIN: usize = 100;
+
+/// Whether an approval's text reaches the person whole on `adapter`'s messenger, with room for what
+/// the adapter adds to it: the outcome on Telegram, a code or a list of numbers elsewhere.
+fn fits(adapter: &str, text: &str) -> bool {
+    let limit = match adapter {
+        // UTF-16 units there, 4,096 of them.
+        "telegram" => return text.encode_utf16().count() <= 3900,
+        // Nothing is added: the answers are quick replies.
+        "kakao" => crate::kakao::APPROVAL_TEXT,
+        // One message, so that it arrives whole or not at all.
+        "wechat" => crate::wechat_ilink::MESSAGE_LIMIT - 150,
+        "wecom" => crate::wecom::MESSAGE_LIMIT - 150,
+        // Sent in several messages before the card.
+        "discord" => 6000,
+        _ => 4000,
+    };
+    text.chars().count() <= limit
+}
+
+/// A name or a folder in a sentence of a card: one line, and in code marks where a messenger would
+/// take a part of it for markup of its own (`__init__.py`).
+pub(crate) fn named(text: &str) -> String {
+    let shown = field(text);
+    // An underscore after a letter or a digit is no markup (`my_file.py`).
+    let underscore = shown.match_indices('_').any(|(at, _)| !shown[..at].ends_with(char::is_alphanumeric));
+    if underscore || shown.contains(['*', '`', '[']) || shown.contains("~~") { format!("`{}`", shown.replace('`', "\\u{60}")) } else { shown }
+}
+
+/// Whether a question reaches the person whole, and every one of its choices with it: as buttons, or
+/// listed below the text.
+fn offered(adapter: &str, text: &str, options: &[String]) -> bool {
+    offer::can_be_offered(adapter, options) && fits(adapter, &format!("{text}\n\n{}", offer::listed(options)))
+}
+
+/// The start of `text`, at most `limit` characters and whole as they are read, and how many are left.
+fn start_of(text: &str, limit: usize) -> (&str, usize) {
+    let mut taken = 0;
+    let end = text.grapheme_indices(true).find(|(_, one)| {
+        taken += one.chars().count();
+        taken > limit
+    });
+    let end = end.map_or(text.len(), |(at, _)| at);
+    (&text[..end], text[end..].graphemes(true).count())
+}
+
+/// The task a night takes, as the question for it shows it: marked, and above it how much is not shown.
+fn night_task(task: &str) -> String {
+    let (shown, left) = start_of(task, 400);
+    let note = if left > 0 { format!("⚠️ The last {left} characters of the task are not shown.\n") } else { String::new() };
+    format!("{note}```\n{}\n```", marked(shown))
+}
+
+/// Why the agent asks, in its own words: one line, so that it cannot look like another part of the
+/// card, and below it how much is not shown.
+fn prose(reason: &str, limit: usize) -> String {
+    let (shown, left) = start_of(reason, limit);
+    let note = if left > 0 { format!("\n⚠️ The last {left} characters of the reason are not shown.") } else { String::new() };
+    format!("{}{note}", named(shown))
+}
+
+/// The permissions a request asks for, in a block: outside one, a messenger takes the asterisks of a
+/// pattern for bold text and leaves them out.
+fn permissions_block(permissions: &Value) -> String {
+    format!("\n```\n{}\n```", literal(&permissions.to_string()))
+}
+
+/// The approval of a command: the command in a block of its own, as much of it as `adapter`'s
+/// messenger has room for beside `below`, and above it how many characters are not shown. None when
+/// the messenger has no room for a useful part.
+fn command_card(adapter: &str, command: Option<&str>, below: &str) -> Option<String> {
+    const HEAD: &str = "Ragon wants to run a command";
+    let Some(command) = command else {
+        return Some(format!("{HEAD}{below}")).filter(|text| fits(adapter, text));
+    };
+    // Counted and cut as they are read: a flag or a letter with its accent is one character.
+    let ends: Vec<usize> = command.grapheme_indices(true).map(|(at, one)| at + one.len()).collect();
+    let total = ends.len();
+    let card = |shown: usize| {
+        let part = &command[..shown.checked_sub(1).map_or(0, |last| ends[last])];
+        let mut part = if adapter == "kakao" { marked(part) } else { literal(part) };
+        let mut note = String::new();
+        if shown < total {
+            part.push('…');
+            note = format!("⚠️ The last {} characters of the command are not shown.\n", total - shown);
+        }
+        let text = Some(format!("{HEAD}:\n{note}```\n{part}\n```{below}")).filter(|text| part.chars().count() <= COMMAND_SHOWN + 1 && fits(adapter, text));
+        text.map(|text| (text, part.chars().count()))
+    };
+    if let Some((whole, _)) = card(total) {
+        return Some(whole);
+    }
+    // The text only grows with what is shown, so the most that fits is found by halving.
+    let shown = most(total.min(COMMAND_SHOWN + 1), |shown| card(shown).is_some());
+    // In the unit it is shown in: a family of four is one character and takes the room of twenty-eight.
+    card(shown).filter(|(_, part)| shown > 0 && *part > COMMAND_SHOWN_MIN).map(|(text, _)| text)
+}
+
+/// The approval of a change of files: each file in a block, as many as `adapter`'s messenger has room
+/// for beside `below`, and above them how many are not shown. None when there is no room for one.
+fn files_card(adapter: &str, files: &[String], below: &str) -> Option<String> {
+    let card = |shown: usize| {
+        let list = files[..shown].join("\n");
+        // KakaoTalk has no code blocks: a mark on every line says what belongs to the list.
+        let list = if adapter == "kakao" { quoted(&list) } else { list };
+        let left = files.len() - shown;
+        let note = if left > 0 { format!("⚠️ {left} more files are not shown.\n") } else { String::new() };
+        Some(format!("Ragon wants to change files:\n{note}```\n{list}\n```{below}")).filter(|text| fits(adapter, text))
+    };
+    // The text only grows with what is shown, so the most that fits is found by halving.
+    card(files.len()).or_else(|| {
+        let shown = most(files.len(), |shown| card(shown).is_some());
+        if shown == 0 { None } else { card(shown) }
+    })
+}
+
+/// The largest number below `over` that `fits`, when every smaller one does too; 0 when none does.
+fn most(mut over: usize, fits: impl Fn(usize) -> bool) -> usize {
+    let mut under = 0;
+    while over - under > 1 {
+        let middle = under + (over - under) / 2;
+        if fits(middle) { under = middle } else { over = middle }
+    }
+    under
+}
+
 fn thread_name(text: &str) -> String {
     let line = text.lines().find(|line| !line.trim().is_empty()).unwrap_or_default().trim();
     cut(line, 60)
@@ -1045,13 +1240,19 @@ impl Hub {
     pub fn new(config: HubConfig, agent: AgentHandle, airgap: Box<dyn Fn() -> bool + Send>) -> Hub {
         let threads = Threads::load(&config.dir);
         let airgapped = airgap();
+        let message_log = Arc::new(crate::msglog::Log::open(&config.dir));
         Hub {
             config,
             agent,
+            answers: None,
+            answers_threads: HashSet::new(),
+            rate: crate::groups::RateLimits::default(),
             agents: std::sync::Mutex::new(HashMap::new()),
             factory: None,
             owner: None,
             refused: HashMap::new(),
+            confirmed: HashSet::new(),
+            primary_silent: None,
             threads,
             adapters: HashMap::new(),
             turns: HashMap::new(),
@@ -1059,10 +1260,14 @@ impl Hub {
             group_queue: HashMap::new(),
             limiter: crate::grouplog::Limiter::default(),
             retention: crate::grouplog::Retention::default(),
+            message_log,
             refusal_told: HashSet::new(),
             clock: Box::new(crate::store::now_secs),
+            silence_clock: Box::new(now_ms),
             approvals: HashMap::new(),
-            ambiguous_autos: HashSet::new(),
+            by_name: HashSet::new(),
+            late: HashSet::new(),
+            cards: HashMap::new(),
             next_approval: 0,
             uploaded: HashMap::new(),
             closed: std::collections::VecDeque::new(),
@@ -1077,6 +1282,12 @@ impl Hub {
             airgap_read: Instant::now(),
             accepted: None,
         }
+    }
+
+    /// The answers-only link (GR-9): without it a stranger's tag starts nothing.
+    pub fn with_answers_link(mut self, answers: AgentHandle) -> Hub {
+        self.answers = Some(answers);
+        self
     }
 
     /// Makes every chat with a binding reach the model as its user: `factory` opens a link that
@@ -1104,6 +1315,59 @@ impl Hub {
         crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).is_some_and(|binding| binding.username == owner)
     }
 
+    /// Asks the primary whether the binding of `key` still stands; `None` when it did not say.
+    async fn binding_stands(&mut self, key: &str) -> Option<bool> {
+        let dir = self.config.dir.clone();
+        let home = dir.parent().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf).unwrap_or_default();
+        let stands = match crate::bindings::Primary::load(&dir, &home) {
+            Some(primary) => primary.stands(key).await,
+            None => None,
+        };
+        if stands == Some(true) {
+            self.confirmed.insert(key.to_string());
+        } else {
+            self.confirmed.remove(key);
+        }
+        stands
+    }
+
+    /// Asks again whether the owner's binding of `sender` stands, before [`Hub::is_owner`] is read
+    /// for what `sender` just did. Anyone else has nothing to ask about.
+    async fn confirm_owner(&mut self, chat: &str, sender: &str) {
+        if self.factory.is_none() {
+            return;
+        }
+        let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).get(adapter_of(chat), sender).cloned() else { return };
+        if self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner) {
+            self.binding_stands(&binding.key).await;
+        }
+    }
+
+    /// The chats of `chats` the owner's link may push to: bound to the owner, by a binding that
+    /// still stands. `None` when the primary did not say, so the push waits for a later look.
+    async fn owner_chats(&mut self, chats: Vec<String>) -> Option<Vec<String>> {
+        let mut kept = Vec::new();
+        for chat in chats {
+            if !self.owner_bound(&chat) {
+                continue;
+            }
+            if self.factory.is_some() {
+                if self.primary_silent.is_some_and(|at| at.elapsed() < PRIMARY_SILENCE) {
+                    return None;
+                }
+                let key = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(&chat)).map(|binding| binding.key.clone());
+                let Some(key) = key else { continue };
+                let stands = self.binding_stands(&key).await;
+                self.primary_silent = stands.is_none().then(Instant::now);
+                if !stands? {
+                    continue;
+                }
+            }
+            kept.push(chat);
+        }
+        Some(kept)
+    }
+
     /// Enables account-bound pairing requests over the accounts proxy, independently of Ask.
     #[must_use]
     pub fn with_node_pairing(mut self, request: NodePairRequest) -> Self {
@@ -1125,6 +1389,11 @@ impl Hub {
             return AgentHandle::channel().0;
         };
         let mut agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // An adapter pairs a revoked chat again on its own: the link of its old key goes here, once no
+        // question it asked is open (that one is still declined on it).
+        agents.retain(|key, agent| {
+            !bindings.chats_of_key(key).is_empty() || self.approvals.values().any(|open| open.link.as_ref().is_some_and(|link| link.is(agent)))
+        });
         agents.entry(binding.key.clone()).or_insert_with(|| factory(&binding.key)).clone()
     }
 
@@ -1157,7 +1426,53 @@ impl Hub {
         self.adapters.insert(prefix.to_string(), sender);
     }
 
+    /// Keeps one private message of a logged bridge while `[features] message_log` is on (KW-6).
+    /// What goes wrong is said without the message, which is delivered either way.
+    fn log_message(&self, direction: Direction, chat: &str, text: &str) {
+        if !self.config.message_log || !crate::msglog::is_logged(chat) {
+            return;
+        }
+        let sender = match direction {
+            Direction::In => chat.split_once(':').map_or(chat, |(_, rest)| rest.rsplit('/').next().unwrap_or(rest)),
+            Direction::Out => "ragon",
+        };
+        if !self.message_log.record((self.clock)(), direction, chat, sender, text) {
+            eprintln!("ragon chat: the message log could not be written ({} failures so far)", self.message_log.failures());
+        }
+    }
+
+    fn log_inbound(&self, message: &Inbound) {
+        match message {
+            Inbound::Text { chat, text } | Inbound::WecomText { chat, text, .. } => self.log_message(Direction::In, chat, text),
+            Inbound::Media { chat, text, attachments, dropped } => {
+                let names: Vec<String> = attachments.iter().map(|m| format!("{} ({} bytes)", m.name, m.bytes.len())).collect();
+                self.log_message(Direction::In, chat, &format!("{text}\n[attachments: {}; dropped: {}]", names.join(", "), dropped.join(", ")));
+            }
+            Inbound::Stop { chat } => self.log_message(Direction::In, chat, "[stop]"),
+            Inbound::Answer { chat, choice, .. } | Inbound::WecomAnswer { chat, choice, .. } => {
+                self.log_message(Direction::In, chat, &format!("[approval answer: option {}]", choice.saturating_add(1)));
+            }
+            // Groups keep their own log, and no logged bridge answers a node pairing.
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } | Inbound::NodePairAnswer { .. } => {}
+        }
+    }
+
+    fn log_outbound(&self, out: &Outbound) {
+        let text = match out {
+            Outbound::Message { markdown, .. } => markdown.clone(),
+            Outbound::Notice { text, .. } => text.clone(),
+            Outbound::Approval { text, options, .. } => format!("{text}\n[options: {}]", options.join(" | ")),
+            Outbound::File { name, bytes, .. } => format!("[file: {name} ({} bytes)]", bytes.len()),
+            Outbound::RepoTypedRefusal { .. } => "[refused: repository work happens in the app]".to_string(),
+            // Not messages of their own: drafts, callback ids, closings, names and the end of a turn.
+            Outbound::WecomCallback { .. } | Outbound::Draft { .. } | Outbound::RepoNotice { .. } | Outbound::NodePairApproval { .. }
+            | Outbound::ApprovalClosed { .. } | Outbound::ThreadNamed { .. } | Outbound::TurnEnded { .. } => return,
+        };
+        self.log_message(Direction::Out, out.chat(), &text);
+    }
+
     fn send(&self, out: Outbound) {
+        self.log_outbound(&out);
         if let Some(adapter) = self.adapters.get(adapter_of(out.chat())) {
             let _ = adapter.send(out);
         }
@@ -1170,6 +1485,9 @@ impl Hub {
         while self.closed.len() > 200 {
             self.closed.pop_front();
         }
+        self.by_name.remove(&id);
+        self.cards.remove(&id);
+        self.late.insert(chat.clone());
         self.send(Outbound::ApprovalClosed { chat, id, outcome: outcome.to_string() });
     }
 
@@ -1180,6 +1498,12 @@ impl Hub {
     /// Replaces the clock the group records read (seconds since the epoch).
     pub fn with_clock(mut self, clock: Box<dyn Fn() -> u64 + Send>) -> Hub {
         self.clock = clock;
+        self
+    }
+
+    /// Replaces the clock the silence rule reads (milliseconds since the epoch).
+    pub fn with_silence_clock(mut self, clock: Box<dyn Fn() -> u64 + Send>) -> Hub {
+        self.silence_clock = clock;
         self
     }
 
@@ -1263,13 +1587,14 @@ impl Hub {
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
             Inbound::WecomText { chat, .. } | Inbound::WecomAnswer { chat, .. } | Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Stop { chat } | Inbound::Answer { chat, .. } | Inbound::NodePairAnswer { chat, .. } => Some(chat),
-            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } => None,
+            Inbound::WecomGroup { .. } | Inbound::Group { .. } | Inbound::GroupStop { .. } | Inbound::GroupAnswer { .. } | Inbound::NotShown { .. } => None,
         };
         if let Some(chat) = named
             && (crate::wecom::group_of(chat).is_some() || Groups::load(&self.config.dir).is_allowed(chat))
         {
             return;
         }
+        self.log_inbound(&message);
         match message {
             Inbound::WecomText { chat, request, text } => {
                 self.send(Outbound::WecomCallback { chat: chat.clone(), request });
@@ -1321,6 +1646,7 @@ impl Hub {
                 if !Groups::load(&self.config.dir).is_allowed(&chat) {
                     return;
                 }
+                self.confirm_owner(&chat, &sender).await;
                 if self.group_role(&chat, &sender) == Role::Member {
                     self.stop(&chat).await;
                 } else {
@@ -1328,12 +1654,19 @@ impl Hub {
                 }
             }
             Inbound::GroupAnswer { chat, sender, approval, choice } if self.config.messenger_groups => {
+                self.confirm_owner(&chat, &sender).await;
                 self.group_answer(&chat, &sender, &approval, choice);
             }
             Inbound::Group { chat, sender, tagged, text } if self.config.messenger_groups => {
                 self.group_message(&chat, &sender, tagged, &text).await;
             }
             Inbound::Group { .. } | Inbound::GroupAnswer { .. } | Inbound::GroupStop { .. } => {}
+            Inbound::NotShown { chat, approval } => {
+                if self.approvals.get(&approval).is_some_and(|pending| pending.chat == chat) {
+                    self.resolve(&approval, Reply::Decline);
+                    self.notice(&chat, NOT_SHOWN);
+                }
+            }
             Inbound::NodePairAnswer { chat, identity, approval, choice } => {
                 self.answer_node_pair(&chat, &identity, &approval, choice).await;
             }
@@ -1379,6 +1712,7 @@ impl Hub {
         if !tagged || text.is_empty() {
             return;
         }
+        self.confirm_owner(chat, sender).await;
         // A typed yes or no while the group's task asks (GR-7).
         if self.group_text_answer(chat, sender, text) {
             return;
@@ -1386,11 +1720,40 @@ impl Hub {
         // Size (GR-12): 8,000 characters reach the model.
         let text = crate::grouplog::cut_for_model(text);
         let role = self.group_role(chat, sender);
-        // Fail closed (GR-9): an answers-only sender gets no turn, no thread and no queue place
-        // until the answers-only profile (GR1) can run one without tools.
-        if role != Role::Member {
+        // Fail closed (GR-9): without the answers-only link, an answers-only sender gets no turn,
+        // no thread and no queue place.
+        if role != Role::Member && self.answers.is_none() {
             if self.refuse(chat, sender, "not-a-member") {
                 crate::grouplog::record(&self.config.dir, (self.clock)(), chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
+            }
+            return;
+        }
+        if role != Role::Member {
+            if off_node(adapter_of(chat)) && self.airgapped {
+                self.notice(chat, airgap_pause(adapter_of(chat)));
+                return;
+            }
+            // GR-11: counted per user and per group, and only here: a member's task is not.
+            let now = (self.clock)();
+            let (line, kind) = match self.rate.check_answers(chat, sender, now) {
+                crate::groups::RateVerdict::Allowed => (None, ""),
+                crate::groups::RateVerdict::User { tell } => (tell.then_some(crate::groups::USER_OVER_LIMIT), "refused-rate-user"),
+                crate::groups::RateVerdict::Group { tell } => (tell.then_some(crate::groups::GROUP_OVER_LIMIT), "refused-rate-group"),
+            };
+            if kind.is_empty() {
+                // The count stays only when a turn started: a busy or unreachable backend costs nothing.
+                if self.answers_turn(chat, sender, &text).await {
+                    crate::grouplog::record(&self.config.dir, now, chat, sender, role.as_str(), crate::grouplog::Way::In, &text);
+                } else {
+                    self.rate.refund_answers(chat, sender, now);
+                }
+            } else {
+                // A refusal is audited (GR-15), up to the hourly count of lines; the line to the
+                // group is said once an hour.
+                self.refuse(chat, sender, kind);
+                if let Some(line) = line {
+                    self.notice(chat, line);
+                }
             }
             return;
         }
@@ -1473,7 +1836,7 @@ impl Hub {
             self.notice(chat, "Night Shift does not work in this group's folder. The owner adds the folder to `night_repos` under `[chat]` in the node's configuration.");
             return;
         }
-        let text = format!("Queue this for Night Shift tonight, in this group's folder?\n\n{}\n\nOnly the owner or a named member can answer this.", cut(task, 400));
+        let text = format!("Queue this for Night Shift tonight, in this group's folder?\n\n{}\n\nOnly the owner or a named member can answer this.", night_task(task));
         self.group_confirm(chat, folder, Local::NightAdd { task: task.to_string() }, text, "Queue it", Reply::Answer(folder.to_string()));
     }
 
@@ -1486,7 +1849,7 @@ impl Hub {
         };
         match self.agent_for(chat).web("/api/automations", None).await {
             Ok(listed) if automation_in_folder(&listed, id, folder) => {
-                let text = format!("{verb} the automation {id}?\n\nOnly the owner or a named member can answer this.");
+                let text = format!("{verb} the automation {}?\n\nOnly the owner or a named member can answer this.", named(id));
                 self.group_confirm(chat, folder, Local::AutoOp { op }, text, "Yes", Reply::Approve);
             }
             Ok(_) => self.notice(chat, format!("No automation \"{id}\" belongs to this group's folder.")),
@@ -1496,11 +1859,15 @@ impl Hub {
 
     /// The bridge's own question to a group, answered as its task's approvals are (GR-7).
     fn group_confirm(&mut self, chat: &str, folder: &str, local: Local, text: String, yes: &str, reply: Reply) {
+        if !fits(adapter_of(chat), &text) {
+            self.notice(chat, TOO_LONG_TO_APPROVE);
+            return;
+        }
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
-        self.insert_approval(
-            id.clone(),
+        self.offer(
+            id,
             Pending {
                 chat: chat.to_string(),
                 thread,
@@ -1515,8 +1882,9 @@ impl Hub {
                 link: None,
                 group: Some(GroupAsk { folder: folder.to_string(), owner_only: false }),
             },
+            text,
+            vec![yes.to_string(), "Cancel".to_string()],
         );
-        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec![yes.to_string(), "Cancel".to_string()] });
     }
 
     /// Writes a refusal in the group's log (GR-15); false when `sender` or the group is over the
@@ -1533,10 +1901,12 @@ impl Hub {
     }
 
     /// Whether `sender` is the owner: the identity a pairing bound on this messenger, and, with
-    /// accounts on, bound to the account that owns this home.
+    /// accounts on, bound to the account that owns this home by a binding the primary said still
+    /// stands ([`Hub::confirm_owner`], asked first): one revoked, or not confirmed, is no owner's.
     fn is_owner(&self, chat: &str, sender: &str) -> bool {
         let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).get(adapter_of(chat), sender).cloned() else { return false };
-        self.factory.is_none() || self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner)
+        self.factory.is_none()
+            || (self.confirmed.contains(&binding.key) && self.owner.as_ref().and_then(|owner| owner()).is_some_and(|owner| binding.username == owner))
     }
 
     /// The role of `sender` in `chat` now (GR-2, GR-10).
@@ -1549,6 +1919,45 @@ impl Hub {
         if let Some(turn) = self.turns.get_mut(thread) {
             turn.role = Some(role);
             turn.sender = Some(sender.to_string());
+        }
+    }
+
+    /// A stranger's tag (GR-9): a thread of its own on the answers-only link, so it shares nothing
+    /// with the group's thread, the owner's threads or another stranger's tag (GR-10), and a
+    /// request of its own is never run with a member's tools. Capped, so a flood is told to wait.
+    async fn answers_turn(&mut self, chat: &str, sender: &str, text: &str) -> bool {
+        let Some(link) = self.answers.clone() else { return false };
+        if self.answers_threads.len() >= ANSWERS_RUNNING_MAX {
+            // A refusal for capacity is a refusal too (GR-15): audited, though the allowance is refunded.
+            self.refuse(chat, sender, "refused-capacity");
+            self.notice(chat, "Too many questions are being answered right now: ask again in a minute.");
+            return false;
+        }
+        let started = match link.request("thread/start", json!({ "prompt": "ask" })).await {
+            Ok(started) => started,
+            Err(err) => {
+                self.notice(chat, format!("Ragon is not reachable right now: {err}"));
+                return false;
+            }
+        };
+        let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return false };
+        self.subscribed.insert(thread.clone());
+        self.answers_threads.insert(thread.clone());
+        self.start_turn(chat, &thread, text_input(text)).await;
+        if let Some(turn) = self.turns.get_mut(&thread) {
+            turn.sender = Some(sender.to_string());
+            true
+        } else {
+            self.answers_threads.remove(&thread);
+            false
+        }
+    }
+
+    /// The link a turn on `thread` for `chat` runs on: the answers-only one for a stranger's.
+    fn link_for_turn(&self, chat: &str, thread: &str) -> AgentHandle {
+        match &self.answers {
+            Some(answers) if self.answers_threads.contains(thread) => answers.clone(),
+            _ => self.agent_for(chat),
         }
     }
 
@@ -1667,7 +2076,7 @@ impl Hub {
                     Some(thread) => {
                         let entry = self.threads.chats.entry(chat.to_string()).or_default();
                         entry.current = Some(thread.id.clone());
-                        entry.last_ms = Some(now_ms());
+                        entry.last_ms = Some((self.silence_clock)());
                         self.save_threads(Some(chat));
                         self.notice(chat, format!("Continuing \"{}\".", thread.name));
                     }
@@ -1711,13 +2120,10 @@ impl Hub {
                 chat, format!("{HELP}\n/desk <task> — work in the desk folder on your machine."),
             ),
             "/help" | "/start" => self.notice(chat, HELP),
-            "/pair" => self.notice(chat, "This chat is already paired."),
+            "/pair" => self.pair_again(chat).await,
             "/whoami" | "/sessions" if self.factory.is_none() => self.notice(chat, crate::bindings::NO_ACCOUNTS.to_string()),
             "/whoami" => {
-                let line = match crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)) {
-                    Some(b) => crate::bindings::whoami(&b.username, &crate::bindings::node_name(&self.config.dir)),
-                    None => crate::bindings::instruction(adapter_of(chat)),
-                };
+                let line = self.whoami(chat).await;
                 self.notice(chat, line);
             }
             "/sessions" => {
@@ -1730,17 +2136,36 @@ impl Hub {
         }
     }
 
-    /// A revoked session: its binding leaves `bindings.json` and its link is dropped, so the open
-    /// socket closes and the chat is unbound from now on.
-    fn forget_binding(&mut self, kind: &str, identity: &str) {
-        let mut bindings = crate::bindings::Bindings::load(&self.config.dir);
-        let Some(binding) = bindings.get(kind, identity).cloned() else { return };
-        bindings.remove(kind, identity);
-        if bindings.save(&self.config.dir).is_err() {
+    /// A revoked session: its binding leaves `bindings.json`, unless the identity was paired again since
+    /// `key` was read, and its link is dropped, so the open socket closes.
+    fn forget_binding(&mut self, kind: &str, identity: &str, key: &str) {
+        if crate::bindings::Bindings::replace_if(&self.config.dir, kind, identity, key, None).is_err() {
             eprintln!("ragon chat: could not remove the revoked binding from bindings.json");
         }
-        self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&binding.key);
-        self.refused.remove(&binding.key);
+        self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(key);
+        self.refused.remove(key);
+        self.confirmed.remove(key);
+    }
+
+    /// The identity a private chat is bound to, and its binding.
+    fn bound(&self, chat: &str) -> Option<(String, crate::bindings::Binding)> {
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        bindings.for_kind(adapter_of(chat)).find(|(_, binding)| binding.chat == base_of(chat)).map(|(identity, binding)| (identity.to_string(), binding.clone()))
+    }
+
+    /// `/whoami`: the account of a pairing the primary says stands. One it says was revoked is no
+    /// account's any more, and without its answer nothing is said of whose it is.
+    async fn whoami(&mut self, chat: &str) -> String {
+        let kind = adapter_of(chat);
+        let Some((identity, binding)) = self.bound(chat) else { return crate::bindings::instruction(kind) };
+        match self.binding_stands(&binding.key).await {
+            Some(true) => crate::bindings::whoami(&binding.username, &crate::bindings::node_name(&self.config.dir)),
+            Some(false) => {
+                self.forget_binding(kind, &identity, &binding.key);
+                crate::bindings::instruction(kind)
+            }
+            None => ACCOUNTS_SILENT.to_string(),
+        }
     }
 
     /// `/sessions`: the chats bound to this chat's user; `/sessions revoke <n>` unbinds one.
@@ -1751,15 +2176,21 @@ impl Hub {
         };
         let home = dir.parent().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf).unwrap_or_default();
         let Some(primary) = crate::bindings::Primary::load(&dir, &home) else { return "The accounts server is not known to this bridge.".to_string() };
-        let Ok(listed) = primary.sessions(&binding.key).await else { return "The accounts server did not answer; try again.".to_string() };
+        let Ok(listed) = primary.sessions(&binding.key).await else {
+            // A revoked key is refused too: /whoami tells the two apart.
+            return if self.binding_stands(&binding.key).await == Some(false) { self.whoami(chat).await } else { "The accounts server did not answer; try again.".to_string() };
+        };
         match args {
             ["revoke", n] => {
                 let Some((id, kind, identity)) = ragon_web_server::ascii_uint::<usize>(n).and_then(|n| n.checked_sub(1)).and_then(|n| listed.get(n)) else {
                     return "No such session: /sessions lists them.".to_string();
                 };
+                let held = crate::bindings::Bindings::load(&dir).get(kind, identity).map(|held| held.key.clone());
                 match primary.revoke(&binding.key, id).await {
                     Ok(()) => {
-                        self.forget_binding(kind, identity);
+                        if let Some(key) = held {
+                            self.forget_binding(kind, identity, &key);
+                        }
                         format!("Revoked the {kind} session.")
                     }
                     Err(_) => "The accounts server refused that.".to_string(),
@@ -1771,6 +2202,22 @@ impl Hub {
             }
             _ => "Usage: /sessions, or /sessions revoke <n>.".to_string(),
         }
+    }
+
+    /// `/pair` in a chat that has a binding. A code for one the primary says was revoked never comes
+    /// this far: the adapter redeems it as it does a first one, inside its own limits. What comes is
+    /// `/pair` alone, or a binding that stood (or could not be asked about) when the adapter looked.
+    async fn pair_again(&mut self, chat: &str) {
+        let bound = if self.factory.is_some() { self.bound(chat) } else { None };
+        if let Some((identity, binding)) = bound
+            && self.binding_stands(&binding.key).await == Some(false)
+        {
+            let kind = adapter_of(chat);
+            self.forget_binding(kind, &identity, &binding.key);
+            self.notice(chat, crate::bindings::instruction(kind));
+            return;
+        }
+        self.notice(chat, "This chat is already paired.");
     }
 
     async fn stop(&mut self, chat: &str) {
@@ -1790,7 +2237,7 @@ impl Hub {
     /// A message after a long silence goes to a new thread, said in one line (§16.2). Then the
     /// conversation has moved now.
     fn fresh_after_silence(&mut self, chat: &str) {
-        let now = now_ms();
+        let now = (self.silence_clock)();
         // A topic is the user saying which thread a message belongs to: no gap rule (MOONSHOT D2).
         if topic_of(chat).is_some() {
             self.threads.chats.entry(chat.to_string()).or_default().last_ms = Some(now);
@@ -2012,9 +2459,30 @@ impl Hub {
             self.notice(chat, "Say the task after the command: /desk make a one-page summary of notes.docx");
             return;
         }
-        if self.chat_refused(chat) || !self.owner_bound(chat) {
-            self.notice(chat, "Desk work from the phone is for the owner of this machine's account.");
-            return;
+        // Asked here and now, not through `owner_chats`: a person is waiting, so the silence a
+        // background push ran into does not answer for the primary.
+        let owners = !self.chat_refused(chat) && self.owner_bound(chat);
+        let stands = if owners && self.factory.is_some() {
+            let key = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).map(|binding| binding.key.clone());
+            let stands = match key {
+                Some(key) => self.binding_stands(&key).await,
+                None => Some(false),
+            };
+            self.primary_silent = stands.is_none().then(Instant::now);
+            stands
+        } else {
+            Some(owners)
+        };
+        match stands {
+            Some(true) => {}
+            Some(false) => {
+                self.notice(chat, "Desk work from the phone is for the owner of this machine's account.");
+                return;
+            }
+            None => {
+                self.notice(chat, ACCOUNTS_SILENT);
+                return;
+            }
         }
         if self.airgapped {
             self.notice(chat, "The air gap is on, so desk work from the phone is off: its files could not be sent back.");
@@ -2170,7 +2638,8 @@ impl Hub {
     }
 
     async fn start_turn(&mut self, chat: &str, thread: &str, input: Value) {
-        let agent = self.agent_for(chat);
+        let agent = self.link_for_turn(chat, thread);
+        let strangers = self.answers_threads.contains(thread);
         self.mark_browser(chat, thread);
         self.turns.insert(
             thread.to_string(),
@@ -2190,7 +2659,7 @@ impl Hub {
                 sealed: Arc::default(),
                 level_asked: Instant::now(),
                 started_ms: now_ms(),
-                role: None,
+                role: strangers.then_some(Role::AnswersOnly),
                 sender: None,
                 changes: Changes::default(),
             },
@@ -2236,6 +2705,11 @@ impl Hub {
             return;
         }
         if let Some(id) = event.get("id").cloned() {
+            // A group's task asks only while its sender still may.
+            let turn = params.get("threadId").and_then(Value::as_str).and_then(|thread| self.turns.get(thread));
+            if let Some((chat, sender)) = turn.and_then(|turn| Some((turn.chat.clone(), turn.sender.clone()?))) {
+                self.confirm_owner(&chat, &sender).await;
+            }
             self.server_request(id, &method, params);
             return;
         }
@@ -2253,8 +2727,8 @@ impl Hub {
                 }
             }
             "item/started" => {
-                if let Some(turn) = self.turns.get_mut(&thread).filter(|turn| turn.role.is_some()) {
-                    turn.changes.proposed(&params["item"]);
+                if params.pointer("/item/type").and_then(Value::as_str) == Some("fileChange") {
+                    self.files_proposed(&thread, &params["item"]["id"], &params["item"]["changes"]);
                 }
                 if let Some(turn) = self.turns.get_mut(&thread)
                     && let Some(kind) = params.pointer("/item/type").and_then(Value::as_str)
@@ -2265,6 +2739,7 @@ impl Hub {
                     turn.watch.tool_started(item, command, now_ms());
                 }
             }
+            "item/fileChange/patchUpdated" => self.files_proposed(&thread, &params["itemId"], &params["changes"]),
             "item/completed" => {
                 if let Some(turn) = self.turns.get_mut(&thread) {
                     if params.pointer("/item/type").and_then(Value::as_str) == Some("agentMessage") {
@@ -2313,7 +2788,7 @@ impl Hub {
             }
         }
         let chat = turn.chat.clone();
-        self.threads.chats.entry(chat.clone()).or_default().last_ms = Some(now_ms());
+        self.threads.chats.entry(chat.clone()).or_default().last_ms = Some((self.silence_clock)());
         self.save_threads(Some(&chat));
         if withheld {
             self.after_turn(&chat, thread).await;
@@ -2417,14 +2892,18 @@ impl Hub {
             }
             offered += 1;
             if file.bytes > limit {
-                self.notice(chat, format!("Ragon made {} ({}), larger than the {} this messenger takes, so it stays in the thread's folder.", file.name, size(file.bytes), size(limit)));
+                self.notice(chat, format!("Ragon made {} ({}), larger than the {} this messenger takes, so it stays in the thread's folder.", named(&file.name), size(file.bytes), size(limit)));
                 continue;
             }
             self.next_approval += 1;
             let id = ragon_web_server::auth::random_hex(8);
-            let text = format!("Ragon made {} ({}). Send it here?", file.name, size(file.bytes));
-            self.insert_approval(
-                id.clone(),
+            let text = format!("Ragon made {} ({}). Send it here?", named(&file.name), size(file.bytes));
+            if !fits(adapter, &text) {
+                self.notice(chat, TOO_LONG_TO_APPROVE);
+                continue;
+            }
+            self.offer(
+                id,
                 Pending {
                     local: Some(Local::SendFile { thread: thread.to_string(), name: file.name.clone() }),
                     chat: chat.to_string(),
@@ -2439,8 +2918,9 @@ impl Hub {
                     link: None,
                     group: None,
                 },
+                text,
+                vec!["Send it".to_string(), "No".to_string()],
             );
-            self.send(Outbound::Approval { chat: chat.to_string(), id, text, options: vec!["Send it".to_string(), "No".to_string()] });
         }
     }
 
@@ -2508,26 +2988,30 @@ impl Hub {
             return;
         }
         let task = with_context(task, last_exchange(self.agent_for(chat).clone(), self.current(chat)).await.as_ref());
-        let preview = cut(&task, 400);
+        let preview = night_task(&task);
         let (text, options, replies) = if repos.len() == 1 {
-            let (path, name) = &repos[0];
+            let (path, repo) = &repos[0];
             (
-                format!("Queue this for Night Shift tonight, in {name}?\n\n{preview}"),
+                format!("Queue this for Night Shift tonight, in {}?\n\n{preview}", named(repo)),
                 vec!["Queue it".to_string(), "Cancel".to_string()],
                 vec![Reply::Answer(path.clone()), Reply::Decline],
             )
         } else {
-            let mut options: Vec<String> = repos.iter().map(|(_, name)| name.clone()).collect();
+            let mut options = offer::told_apart(repos.iter().map(|(path, repo)| (path.as_str(), repo.as_str())));
             options.push("Cancel".to_string());
             let mut replies: Vec<Reply> = repos.iter().map(|(path, _)| Reply::Answer(path.clone())).collect();
             replies.push(Reply::Decline);
             (format!("Queue this for Night Shift tonight? Choose the repository.\n\n{preview}"), options, replies)
         };
+        if !offered(adapter_of(chat), &text, &options) {
+            self.notice(chat, TOO_LONG_TO_APPROVE);
+            return;
+        }
         self.next_approval += 1;
         let id = ragon_web_server::auth::random_hex(8);
         let thread = self.current(chat).unwrap_or_default();
-        self.insert_approval(
-            id.clone(),
+        self.offer(
+            id,
             Pending {
                 local: Some(Local::NightAdd { task }),
                 chat: chat.to_string(),
@@ -2542,8 +3026,9 @@ impl Hub {
                 link: None,
                 group: None,
             },
+            text,
+            options,
         );
-        self.send(Outbound::Approval { chat: chat.to_string(), id, text, options });
     }
 
 }
@@ -2654,12 +3139,12 @@ impl Hub {
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.night_report_to.iter().any(|m| m == adapter_of(key)))
                 .filter(|key| pushable(adapter_of(key)))
-                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
             keys
         };
+        let Some(targets) = self.owner_chats(if reports.is_empty() { Vec::new() } else { targets }).await else { return };
         for report in &reports {
             let (Some(name), Some(text)) = (report.get("name").and_then(Value::as_str), report.get("text").and_then(Value::as_str)) else { continue };
             for chat in &targets {
@@ -2690,6 +3175,8 @@ impl Hub {
         let Some(reports) = value.get("reports").and_then(Value::as_array).cloned() else { return };
         let latest = value.get("latest").and_then(Value::as_i64).unwrap_or(after);
         if seen.is_none() {
+            // `latest` ends one page; what is older than now is not sent, however many pages it is.
+            let latest = value.get("bootstrap_latest").and_then(Value::as_i64).unwrap_or(latest);
             let _ = crate::store::write_private(&seen_file, &latest.to_string());
             return;
         }
@@ -2701,12 +3188,12 @@ impl Hub {
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.automation_report_to.iter().any(|m| m == adapter_of(key)))
                 .filter(|key| pushable(adapter_of(key)))
-                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
             keys
         };
+        let Some(targets) = self.owner_chats(if reports.is_empty() { Vec::new() } else { targets }).await else { return };
         let mut next_seen = after;
         for report in &reports {
             let Some(markdown) = auto_report_text(report) else { continue };
@@ -2716,7 +3203,7 @@ impl Hub {
                 }
                 self.send(Outbound::Message { chat: chat.clone(), markdown: markdown.clone() });
             }
-            if let Some(stamp) = report.get("stamp_ms").or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
+            if let Some(stamp) = report.get("cursor").or_else(|| report.get("stamp_ms")).or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
                 next_seen = next_seen.max(stamp);
                 let _ = crate::store::write_private(&seen_file, &next_seen.to_string());
             }
@@ -2747,13 +3234,14 @@ impl Hub {
                 .map(|key| base_of(key).to_string())
                 .filter(|key| self.config.settings.sync_notices_to.iter().any(|m| m == adapter_of(key)))
                 .filter(|key| pushable(adapter_of(key)))
-                .filter(|key| self.owner_bound(key))
                 .collect();
             keys.sort();
             keys.dedup();
             keys
         };
-        for notice in value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default() {
+        let notices = value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default();
+        let Some(targets) = self.owner_chats(if notices.is_empty() { Vec::new() } else { targets }).await else { return };
+        for notice in notices {
             let (Some(seq), Some(text)) = (notice.get("seq").and_then(Value::as_u64), notice.get("text").and_then(Value::as_str)) else { continue };
             for chat in &targets {
                 if off_node(adapter_of(chat)) && self.airgapped {
@@ -2791,6 +3279,10 @@ impl Hub {
             (items, server_seq.unwrap_or(seen))
         };
 
+        let mut chats: Vec<String> = list.iter().filter_map(RepoNotice::parse).map(|notice| notice.chat_key).collect();
+        chats.sort();
+        chats.dedup();
+        let Some(owners) = self.owner_chats(chats).await else { return };
         for raw in &list {
             if let Some(item_seq) = raw.get("seq").and_then(Value::as_u64) {
                 highest = highest.max(item_seq);
@@ -2813,7 +3305,7 @@ impl Hub {
             }
             // The owner's link sees every chat's notices: only the owner's chats get theirs, and a
             // group is told of its checkout by its own task's answer.
-            if !self.owner_bound(&notice.chat_key) || Groups::load(&self.config.dir).is_allowed(&notice.chat_key) {
+            if !owners.contains(&notice.chat_key) || Groups::load(&self.config.dir).is_allowed(&notice.chat_key) {
                 continue;
             }
             let chat = notice.chat_key.clone();
@@ -2911,8 +3403,8 @@ impl Hub {
         };
         self.next_approval += 1;
         let nonce = ragon_web_server::auth::random_hex(8);
-        self.insert_approval(
-            nonce.clone(),
+        self.offer(
+            nonce,
             Pending {
                 local: Some(Local::RepoConfirm { action, thread: thread.to_string(), confirm: confirm.to_string(), repo, notified }),
                 chat: chat.to_string(),
@@ -2927,8 +3419,9 @@ impl Hub {
                 link: None,
                 group: None,
             },
+            text,
+            vec![option.to_string(), "Cancel".to_string()],
         );
-        self.send(Outbound::Approval { chat: chat.to_string(), id: nonce, text, options: vec![option.to_string(), "Cancel".to_string()] });
     }
 
     /// Sends a confirmed `/push` or `/merge` to `ragon web` with its nonce, off the hub's loop, and
@@ -3001,6 +3494,7 @@ impl Hub {
                         return true;
                     }
                     if !prompt.answered {
+                        self.late.insert(prompt.chat.clone());
                         let _ = adapter.send(Outbound::ApprovalClosed {
                             chat: prompt.chat.clone(), id: nonce.clone(),
                             outcome: "Node pairing request is no longer pending.".to_string(),
@@ -3018,9 +3512,11 @@ impl Hub {
                     let nonce = format!("{NODE_PAIR_NONCE_PREFIX}{}", ragon_web_server::auth::random_hex(8));
                     let output = Outbound::NodePairApproval {
                         chat: binding.chat.clone(), identity: identity.to_string(), id: nonce.clone(),
-                        text: format!("Node {node} requests pairing. Compare {code} with the code on the secondary before approving."),
+                        text: format!("Node {} requests pairing. Compare {} with the code on the secondary before approving.", named(node), named(code)),
                     };
                     if adapter.send(output).is_ok() {
+                        // A yes that is typed now may be meant for the pairing.
+                        self.by_name.extend(self.approvals.iter().filter(|(_, p)| p.chat == binding.chat).map(|(id, _)| id.clone()));
                         self.node_pair_prompts.insert(nonce, NodePairPrompt {
                             request: id.to_string(), chat: binding.chat.clone(), identity: identity.to_string(),
                             key: binding.key.clone(), answered: false,
@@ -3056,6 +3552,7 @@ impl Hub {
             "Node pairing could not be approved. Check the pending requests on the primary."
         };
         self.close(chat.to_string(), nonce.to_string(), outcome);
+        self.answered(chat);
     }
 
     /// Pending Telegram Mini App first-launch device pairing requests (`GET /api/telegram/pending-pairs`,
@@ -3094,7 +3591,10 @@ impl Hub {
                 continue;
             };
             let chat = format!("telegram:{user}");
-            if !self.owner_bound(&chat) {
+            if self.seen_pairs.contains(id) {
+                continue;
+            }
+            if self.owner_chats(vec![chat.clone()]).await.is_none_or(|chats| chats.is_empty()) {
                 continue;
             }
             if !self.seen_pairs.insert(id.to_string()) {
@@ -3115,11 +3615,11 @@ impl Hub {
             }
             self.next_approval += 1;
             let nonce = ragon_web_server::auth::random_hex(8);
-            self.insert_approval(
-                nonce.clone(),
+            self.offer(
+                nonce,
                 Pending {
                     local: Some(Local::LaunchPair { id: id.to_string() }),
-                    chat: chat.clone(),
+                    chat,
                     thread: String::new(),
                     request: Value::Null,
                     method: "local/launchPair".to_string(),
@@ -3131,13 +3631,9 @@ impl Hub {
                     link: None,
                     group: None,
                 },
+                format!("A Mini App on a new device asks to pair (code {}).", named(code)),
+                vec!["Approve".to_string(), "Decline".to_string()],
             );
-            self.send(Outbound::Approval {
-                chat,
-                id: nonce,
-                text: format!("A Mini App on a new device asks to pair (code {code})."),
-                options: vec!["Approve".to_string(), "Decline".to_string()],
-            });
         }
     }
 
@@ -3218,6 +3714,7 @@ impl Hub {
     /// After a turn's answer: its approvals close, and messages that waited start the next turn.
     async fn after_turn(&mut self, chat: &str, thread: &str) {
         let chat = chat.to_string();
+        self.answers_threads.remove(thread);
         // Approvals of a finished turn can no longer be answered.
         let stale: Vec<String> = self.approvals.iter().filter(|(_, p)| p.local.is_none() && p.thread == thread).map(|(id, _)| id.clone()).collect();
         for id in stale {
@@ -3231,6 +3728,7 @@ impl Hub {
             if !Groups::load(&self.config.dir).is_allowed(&group) {
                 continue;
             }
+            self.confirm_owner(&group, &sender).await;
             let role = self.group_role(&group, &sender);
             if role != Role::Member {
                 continue;
@@ -3260,6 +3758,13 @@ impl Hub {
     /// that ended while the bridge was away.
     async fn reconnected(&mut self) {
         self.subscribed.clear();
+        // A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+        for thread in std::mem::take(&mut self.answers_threads) {
+            if let Some(turn) = self.turns.remove(&thread) {
+                self.send(Outbound::TurnEnded { chat: turn.chat.clone() });
+                self.notice(&turn.chat, "That answer was cut off; ask again.");
+            }
+        }
         let running: Vec<String> = self.turns.keys().cloned().collect();
         for thread in running {
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
@@ -3301,35 +3806,63 @@ impl Hub {
         }
     }
 
-    fn insert_approval(&mut self, id: String, pending: Pending) {
+    /// Asks `text` with `options` in the chat of `pending` and keeps it open. While another question is
+    /// open there, or closed without an answer, a plain yes does not say which one it is for.
+    fn offer(&mut self, id: String, pending: Pending, text: String, options: Vec<String>) {
         let chat = pending.chat.clone();
-        let is_auto = pending.method == "item/tool/call";
-        let is_text_open = !matches!(pending.local, Some(Local::LaunchPair { .. }));
-        if is_text_open {
-            let existing_in_chat: Vec<(String, bool)> = self
-                .approvals
-                .iter()
-                .filter(|(_, p)| p.chat == chat && !matches!(p.local, Some(Local::LaunchPair { .. })))
-                .map(|(k, p)| (k.clone(), p.method == "item/tool/call"))
-                .collect();
-            if !existing_in_chat.is_empty() {
-                for (existing_id, existing_is_auto) in existing_in_chat {
-                    if existing_is_auto {
-                        self.ambiguous_autos.insert(existing_id);
-                    }
-                }
-                if is_auto {
-                    self.ambiguous_autos.insert(id.clone());
-                }
-            }
+        let pairs = |p: &Pending| matches!(p.local, Some(Local::LaunchPair { .. }));
+        let beside = |p: &Pending| p.chat == chat || ((pairs(p) || pairs(&pending)) && base_of(&p.chat) == base_of(&chat));
+        let others: Vec<String> = self.approvals.iter().filter(|(_, p)| beside(p)).map(|(id, _)| id.clone()).collect();
+        let node = self.node_pair_prompts.values().any(|prompt| prompt.chat == chat && !prompt.answered);
+        if !others.is_empty() || node || self.late.contains(&chat) {
+            self.by_name.insert(id.clone());
         }
-        self.approvals.insert(id, pending);
+        self.by_name.extend(others);
+        self.cards.insert(id.clone(), (text.clone(), options.clone()));
+        self.approvals.insert(id.clone(), pending);
+        self.send(Outbound::Approval { chat, id, text, options });
+    }
+
+    /// Somebody answered a question here, so they are up to date: with one question left, a plain
+    /// answer can only be for that one. An automation keeps its code.
+    fn answered(&mut self, chat: &str) {
+        self.late.remove(chat);
+        let open: Vec<&String> = self.approvals.iter().filter(|(_, p)| p.chat == chat).map(|(id, _)| id).collect();
+        if let [left] = open[..]
+            && self.approvals[left].method != "item/tool/call"
+        {
+            self.by_name.remove(left);
+        }
+    }
+
+    /// The agent names the files of a change, or names others than before: a question that is open
+    /// about the older list is declined, because a yes to it would allow what it does not show.
+    fn files_proposed(&mut self, thread: &str, item: &Value, changes: &Value) {
+        let (Some(turn), Some(item)) = (self.turns.get_mut(thread), item.as_str()) else { return };
+        if !turn.changes.proposed(item, changes) {
+            return;
+        }
+        let asked = |pending: &Pending| pending.method == "item/fileChange/requestApproval" && pending.thread == thread && pending.params["itemId"] == item;
+        let older: Vec<String> = self.approvals.iter().filter(|(_, pending)| asked(pending)).map(|(id, _)| id.clone()).collect();
+        for approval in older {
+            self.resolve(&approval, Reply::Decline);
+        }
     }
 
     fn server_request(&mut self, id: Value, method: &str, mut params: Value) {
         let thread = params.get("threadId").and_then(Value::as_str).unwrap_or_default().to_string();
         // Only the threads this bridge is answering on; another client answers the rest.
         let Some(chat) = self.turns.get(&thread).map(|t| t.chat.clone()) else { return };
+        // A stranger's turn asks no one and answers nothing: its link refuses every answer, so the
+        // turn is interrupted instead of left waiting.
+        if self.answers_threads.contains(&thread) {
+            if let (Some(link), Some(turn)) = (self.answers.clone(), self.turns.get(&thread).and_then(|t| t.id.clone())) {
+                tokio::spawn(async move {
+                    let _ = link.request("turn/interrupt", json!({ "threadId": thread, "turnId": turn })).await;
+                });
+            }
+            return;
+        }
         // A group's task asks the owner and the named members, and only about its own folder (GR-7);
         // every other request of a group's turn is declined.
         let in_group = self.turns.get(&thread).is_some_and(|t| t.role.is_some()) || Groups::load(&self.config.dir).is_allowed(&chat);
@@ -3384,6 +3917,7 @@ impl Hub {
             None => path.to_string(),
         };
         let mut deadline = Instant::now() + self.config.approval_timeout;
+        let mut files: Vec<String> = Vec::new();
         let (mut text, options, replies, free_text) = match method {
             // This chat's own policy is `never`, where a host that is not on the managed list is refused
             // unasked. The policy that lets the browser ask makes the app-server ask about the host too.
@@ -3392,34 +3926,47 @@ impl Hub {
                 return;
             }
             "item/commandExecution/requestApproval" => {
-                let mut text = "Ragon wants to run a command".to_string();
-                if let Some(command) = params.get("command").and_then(Value::as_str) {
-                    text.push_str(&format!(":\n```\n{}\n```", cut(command, 1000)));
-                }
+                // The command itself is added last, in the room that everything else leaves (`command_card`).
+                let mut text = String::new();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!("\nWhy: {}", cut(reason, 300)));
+                    text.push_str(&format!("\nWhy: {}", prose(reason, 300)));
                 }
                 if let Some(cwd) = params.get("cwd").and_then(Value::as_str) {
-                    text.push_str(&format!("\nIn: {}", place(cwd)));
+                    text.push_str(&format!("\nIn: {}", named(&place(cwd))));
+                }
+                // Both whole: the end of a host's name says whose it is.
+                if let Some(host) = params.pointer("/networkApprovalContext/host").and_then(Value::as_str) {
+                    text.push_str(&format!("\nTo reach: {}", named(host)));
+                }
+                if !params["additionalPermissions"].is_null() {
+                    text.push_str(&format!("\nWith more permissions:{}", permissions_block(&params["additionalPermissions"])));
                 }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/fileChange/requestApproval" => {
-                let mut text = "Ragon wants to change files".to_string();
+                let known = params["itemId"].as_str().and_then(|item| self.turns.get(&thread)?.changes.proposed.get(item));
+                let Some(known) = known else {
+                    agent.respond(id, json!({ "decision": "decline" }));
+                    self.notice(&chat, FILES_NOT_KNOWN);
+                    return;
+                };
+                files = known.iter().map(|file| file.lines(place)).collect();
+                // The files themselves are added last, in the room that everything else leaves (`files_card`).
+                let mut text = String::new();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!(": {}", cut(reason, 500)));
+                    text.push_str(&format!("\nWhy: {}", prose(reason, 500)));
                 }
                 if let Some(root) = params.get("grantRoot").and_then(Value::as_str) {
-                    text.push_str(&format!("\nUnder: {}", place(root)));
+                    text.push_str(&format!("\nUnder: {}", named(&place(root))));
                 }
                 (text, vec!["Approve once".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/permissions/requestApproval" => {
                 let mut text = "Ragon asks for more permissions".to_string();
                 if let Some(reason) = params.get("reason").and_then(Value::as_str) {
-                    text.push_str(&format!(": {}", cut(reason, 500)));
+                    text.push_str(&format!(": {}", prose(reason, 500)));
                 }
-                text.push_str(&format!("\n{}", cut(&params.get("permissions").cloned().unwrap_or(Value::Null).to_string(), 600)));
+                text.push_str(&permissions_block(&params["permissions"]));
                 (text, vec!["Approve for this answer".to_string(), "Decline".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "item/tool/requestUserInput" => {
@@ -3438,17 +3985,22 @@ impl Hub {
                     return;
                 }
                 let question = &questions[0];
-                let mut text = question.get("header").and_then(Value::as_str).unwrap_or_default().to_string();
+                let mut text = field(question.get("header").and_then(Value::as_str).unwrap_or_default());
                 let body = question.get("question").and_then(Value::as_str).unwrap_or_default();
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                text.push_str(body);
-                let labels: Vec<String> = question
-                    .get("options")
-                    .and_then(Value::as_array)
-                    .map(|options| options.iter().filter_map(|o| o.get("label").and_then(Value::as_str).map(str::to_string)).collect())
-                    .unwrap_or_default();
+                text.push_str(&visible(body));
+                let labels: Option<Vec<String>> = match &question["options"] {
+                    Value::Null => Some(Vec::new()),
+                    Value::Array(options) => options.iter().map(|option| option["label"].as_str().map(str::to_owned)).collect(),
+                    _ => None,
+                };
+                let Some(labels) = labels else {
+                    agent.respond(id, json!({ "answers": {} }));
+                    self.notice(&chat, TOO_MANY_CHOICES);
+                    return;
+                };
                 if labels.is_empty() && adapter_of(&chat) == "discord" {
                     // Discord cannot collect a typed approval response.
                     agent.respond(id, json!({ "answers": {} }));
@@ -3456,11 +4008,18 @@ impl Hub {
                     return;
                 }
                 if labels.is_empty() {
-                    text.push_str("\n(Reply with your answer.)");
+                    text.push_str("\n(Reply with your answer, or NO to decline.)");
                     (text, vec!["Decline".to_string()], vec![Reply::Decline], true)
                 } else {
-                    let mut options = labels.clone();
-                    options.push("Decline".to_string());
+                    let mut options: Vec<String> = labels.iter().map(|label| field(label)).collect();
+                    // The refusal has a name that no answer of the agent's has.
+                    let refusal = ["Decline", "Give no answer"].into_iter().find(|refusal| !labels.iter().any(|label| label.trim().eq_ignore_ascii_case(refusal)));
+                    options.extend(refusal.map(str::to_string));
+                    if refusal.is_none() || options.len() > 50 || !offer::can_be_offered(adapter_of(&chat), &options) {
+                        agent.respond(id, json!({ "answers": {} }));
+                        self.notice(&chat, TOO_MANY_CHOICES);
+                        return;
+                    }
                     let mut replies: Vec<Reply> = labels.into_iter().map(Reply::Answer).collect();
                     replies.push(Reply::Decline);
                     (text, options, replies, false)
@@ -3494,7 +4053,12 @@ impl Hub {
                     });
                     return;
                 }
-                let Some(text) = ragon_web_server::automation_tool::phone_question_with_code(&op, &approval[..8]) else { return };
+                // On Discord only the buttons answer, so its card asks for no typed answer.
+                let discord = adapter_of(&chat) == "discord";
+                let Some(mut text) = ragon_web_server::automation_tool::phone_question_with_code(&op, if discord { "" } else { &approval[..8] }) else { return };
+                if discord && let Some(question) = text.strip_suffix("\n\nReply YES or NO.") {
+                    text = question.to_string();
+                }
                 (text, vec!["Yes".to_string(), "No".to_string()], vec![Reply::Approve, Reply::Decline], false)
             }
             "mcpServer/elicitation/request" if ragon_web_server::phone_browser::is_question(method, &json!({ "params": &params })) => {
@@ -3536,38 +4100,38 @@ impl Hub {
             _ => return,
         };
         if let Some(ask) = &ask {
-            if let Some(paths) = params["itemId"].as_str().and_then(|item| self.turns.get(&thread)?.changes.proposed.get(item)) {
-                let shown: Vec<String> = paths.iter().take(10).map(|path| crate::grouplog::plain(&place(path))).collect();
-                let more = if paths.len() > shown.len() { format!(" and {} more", paths.len() - shown.len()) } else { String::new() };
-                text.push_str(&format!("\nFiles: {}{more}", shown.join(", ")));
-            }
-            if let Some(host) = params.pointer("/networkApprovalContext/host").and_then(Value::as_str) {
-                text.push_str(&format!("\nTo reach: {}", crate::grouplog::plain(&cut(host, 200))));
-            }
-            if !params["additionalPermissions"].is_null() {
-                text.push_str(&format!("\nWith more permissions: {}", cut(&params["additionalPermissions"].to_string(), 600)));
-            }
             text.push_str(if ask.owner_only { "\nOnly the owner can answer this." } else { "\nOnly the owner or a named member can answer this." });
         }
+        let adapter = adapter_of(&chat);
+        let card = if method == "item/commandExecution/requestApproval" {
+            command_card(adapter, params.get("command").and_then(Value::as_str), &text)
+        } else if method == "item/fileChange/requestApproval" {
+            files_card(adapter, &files, &text)
+        } else {
+            offered(adapter, &text, &options).then_some(text)
+        };
         self.next_approval += 1;
-        self.insert_approval(
-            approval.clone(),
-            Pending {
-                local: None,
-                chat: chat.clone(),
-                thread,
-                request: id,
-                method: method.to_string(),
-                params,
-                replies,
-                free_text,
-                deadline,
-                seq: self.next_approval,
-                link: Some(agent.id()),
-                group: ask,
-            },
-        );
-        self.send(Outbound::Approval { chat, id: approval, text, options });
+        let pending = Pending {
+            local: None,
+            chat: chat.clone(),
+            thread,
+            request: id,
+            method: method.to_string(),
+            params,
+            replies,
+            free_text,
+            deadline,
+            seq: self.next_approval,
+            link: Some(agent.id()),
+            group: ask,
+        };
+        // Nobody approves what they were not shown.
+        let Some(text) = card else {
+            Self::respond(&pending, Self::payload(&pending, &Reply::Decline));
+            self.notice(&chat, TOO_LONG_TO_APPROVE);
+            return;
+        };
+        self.offer(approval, pending, text, options);
     }
 
     /// Answers the server's request on the link that asked, never on one the chat was paired to since.
@@ -3598,8 +4162,8 @@ impl Hub {
             "item/commandExecution/requestApproval" if params["command"].is_string() || widens => widens,
             // The request names only the item: what it changes came with the item itself.
             "item/fileChange/requestApproval" => {
-                let paths = turn.changes.proposed.get(params["itemId"].as_str()?)?;
-                if !paths.iter().all(|path| inside_folder(folder, path)) {
+                let files = turn.changes.proposed.get(params["itemId"].as_str()?)?;
+                if !files.iter().flat_map(FileChange::paths).all(|path| inside_folder(folder, path)) {
                     return None;
                 }
                 false
@@ -3627,7 +4191,11 @@ impl Hub {
     }
 
     fn group_reply(&mut self, chat: &str, sender: &str, approval: &str, reply: Reply) {
-        let Err(line) = self.may_answer(chat, sender, approval) else { return self.resolve(approval, reply) };
+        let Err(line) = self.may_answer(chat, sender, approval) else {
+            self.resolve(approval, reply);
+            self.answered(chat);
+            return;
+        };
         // One line per approval and person, and none in a flood (GR-11).
         let told = (approval.to_string(), sender.to_string());
         if !self.refusal_told.contains(&told) && self.refuse(chat, sender, "approval") {
@@ -3664,6 +4232,10 @@ impl Hub {
             self.notice(chat, "Several requests are open here: press the button of the one you mean.");
             return true;
         }
+        if self.by_name.contains(&approval) && !several && self.may_answer(chat, sender, &approval).is_ok() {
+            self.notice(chat, "Another request was open here before this one, so nothing was answered: use the button, the reaction or the code of the one you mean.");
+            return true;
+        }
         self.group_reply(chat, sender, &approval, reply);
         true
     }
@@ -3696,7 +4268,6 @@ impl Hub {
     }
 
     fn resolve(&mut self, approval: &str, reply: Reply) {
-        self.ambiguous_autos.remove(approval);
         let Some(pending) = self.approvals.remove(approval) else { return };
         if let Some(local) = pending.local.clone() {
             let outcome = match (&local, &reply) {
@@ -3750,6 +4321,8 @@ impl Hub {
             self.close(pending.chat, approval.to_string(), outcome);
             return;
         }
+        // Looking up the chat's link drops one it no longer uses; the one that asked still gets its answer.
+        let _asked = pending.link.as_ref().and_then(LinkId::handle);
         // A YES counts only while the chat still uses the link that asked, and only in time: a chat
         // paired again in between may belong to another account.
         let refused = if pending.deadline <= Instant::now() {
@@ -3803,7 +4376,7 @@ impl Hub {
         let outcome = match &reply {
             Reply::Approve | Reply::Choice(_) => "Approved.".to_string(),
             Reply::Decline => "Declined.".to_string(),
-            Reply::Answer(answer) => format!("Answered: {}", cut(answer, 100)),
+            Reply::Answer(answer) => format!("Answered: {}", cut(&field(answer), 100)),
         };
         self.close(pending.chat, approval.to_string(), &outcome);
     }
@@ -3826,13 +4399,72 @@ impl Hub {
             return;
         }
         let Some(reply) = pending.replies.get(choice).cloned() else { return };
+        let asked_in = pending.chat.clone();
         self.resolve(approval, reply);
+        self.answered(&asked_in);
+    }
+
+    /// What the typed `words` answer the open question `approval` with.
+    fn typed_reply(&self, approval: &str, words: &str) -> Option<Reply> {
+        let pending = self.approvals.get(approval)?;
+        if pending.free_text {
+            let refused = matches!(words.trim().to_ascii_lowercase().as_str(), "no" | "decline");
+            return Some(if refused { Reply::Decline } else { Reply::Answer(words.trim().to_string()) });
+        }
+        let choice = text_choice(words, pending.replies.len())?;
+        pending.replies.get(choice).cloned()
+    }
+
+    /// An answer that names its question: the answer, and then the first eight digits of the nonce.
+    /// True when it was one.
+    fn answer_by_name(&mut self, chat: &str, text: &str) -> bool {
+        let Some((words, code)) = text.trim().trim_end_matches(['.', '!']).rsplit_once(char::is_whitespace) else { return false };
+        if words.starts_with('/') || code.len() < 8 || !code.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+        let named = |id: &String| id.eq_ignore_ascii_case(code) || id.get(..8).is_some_and(|short| short.eq_ignore_ascii_case(code));
+        let answers = |p: &Pending| p.chat == chat && p.group.is_none() && p.method != "item/tool/call" && !matches!(p.local, Some(Local::LaunchPair { .. }));
+        let Some(approval) = self.approvals.iter().find(|(id, p)| named(id) && answers(p)).map(|(id, _)| id.clone()) else {
+            let over = text_choice(words, 9).or_else(|| text_choice(words, 2)).is_some() && self.closed.iter().any(named);
+            if over {
+                self.notice(chat, "That request is no longer open.");
+            }
+            return over;
+        };
+        if adapter_of(chat) == "discord" {
+            self.notice(chat, DISCORD_BUTTONS_ONLY);
+            return true;
+        }
+        match self.typed_reply(&approval, words) {
+            Some(reply) => {
+                self.resolve(&approval, reply);
+                self.answered(chat);
+            }
+            None => self.ask_again(chat, &approval),
+        }
+        true
+    }
+
+    /// A plain answer that may be meant for another question answers nothing: the open question is
+    /// shown again, with the answer that names it.
+    fn ask_again(&self, chat: &str, approval: &str) {
+        let (Some((text, options)), Some(pending)) = (self.cards.get(approval), self.approvals.get(approval)) else { return };
+        let code = &approval[..8.min(approval.len())];
+        let how = match options.as_slice() {
+            _ if pending.free_text => format!("Reply with your answer and then {code}, or NO {code}."),
+            [yes, no] => format!("Reply YES {code} or NO {code}.\nYES: {yes}\nNO: {no}"),
+            _ => format!("Reply with the number and the code, such as 1 {code}, or NO {code}.\n{}", offer::listed(options)),
+        };
+        self.notice(chat, format!("Another question was open before this one, so nothing was answered. This one is open:\n\n{text}\n\n{how}"));
     }
 
     /// `yes`/`no`/a number/free text, when the chat has an open approval. Returns true when the
     /// message was taken as the answer. `Local::LaunchPair` is answered only by the inline button's
     /// callback nonce, never by chat text (CHAT_REPOS §12.1 G2).
     fn answer_by_text(&mut self, chat: &str, text: &str) -> bool {
+        if self.answer_by_name(chat, text) {
+            return true;
+        }
         if let Some((approve, Some(code))) = ragon_web_server::automation_tool::parse_automation_confirmation(text)
             && code.len() >= 8
         {
@@ -3846,7 +4478,12 @@ impl Hub {
                 })
                 .map(|(id, _)| id.clone());
             if let Some(approval) = matched {
+                if adapter_of(chat) == "discord" {
+                    self.notice(chat, DISCORD_BUTTONS_ONLY);
+                    return true;
+                }
                 self.resolve(&approval, if approve { Reply::Approve } else { Reply::Decline });
+                self.answered(chat);
                 return true;
             }
             if self
@@ -3878,12 +4515,21 @@ impl Hub {
             || matches!(word.as_str(), "yes" | "y" | "approve" | "ok" | "✅" | "no" | "n" | "decline" | "❌")
             || ragon_web_server::ascii_uint::<usize>(&word).is_some_and(|n| (1..=9).contains(&n));
 
+        // Before any choice of a card, so a typed yes never reaches an older one either.
+        if adapter_of(chat) == "discord" {
+            if looks_like_generic_reply {
+                self.notice(chat, DISCORD_BUTTONS_ONLY);
+            }
+            return looks_like_generic_reply;
+        }
+
         if let Some((auto_id, _)) = open.iter().filter(|(_, p)| p.method == "item/tool/call").max_by_key(|(_, p)| p.seq) {
             let code = &auto_id[..8.min(auto_id.len())];
-            if open.len() == 1 && !self.ambiguous_autos.contains(auto_id) {
+            if open.len() == 1 && !self.by_name.contains(auto_id) {
                 if let Some((approve, None)) = ragon_web_server::automation_tool::parse_automation_confirmation(text) {
                     let target = auto_id.clone();
                     self.resolve(&target, if approve { Reply::Approve } else { Reply::Decline });
+                    self.answered(chat);
                     return true;
                 }
                 if looks_like_generic_reply {
@@ -3901,39 +4547,36 @@ impl Hub {
             return false;
         }
 
-        let (approval, pending) = open.into_iter().max_by_key(|(_, p)| p.seq).unwrap();
-        if pending.free_text && !word.starts_with('/') {
-            let reply = if matches!(word.as_str(), "no" | "decline") { Reply::Decline } else { Reply::Answer(text.trim().to_string()) };
-            self.resolve(&approval, reply);
+        let Some((approval, free_text)) = open.into_iter().max_by_key(|(_, p)| p.seq).map(|(id, p)| (id, p.free_text)) else { return false };
+        if free_text && word.starts_with('/') {
+            return false;
+        }
+        let reply = self.typed_reply(&approval, text);
+        // An answer in words can not be meant for a question of yes or no.
+        if self.by_name.contains(&approval) && (looks_like_generic_reply || (reply.is_some() && !free_text)) {
+            self.ask_again(chat, &approval);
             return true;
         }
-        let decline = pending.replies.len() - 1;
-        let choice = match word.as_str() {
-            "yes" | "y" | "approve" | "ok" | "✅" if pending.replies.len() == 2 => Some(0),
-            "no" | "n" | "decline" | "❌" => Some(decline),
-            number => ragon_web_server::ascii_uint::<usize>(number).and_then(|n| n.checked_sub(1)).filter(|n| *n < pending.replies.len()),
-        };
-        match choice {
-            Some(choice) => {
-                let reply = pending.replies[choice].clone();
-                self.resolve(&approval, reply);
-                true
-            }
-            None => false,
-        }
+        let Some(reply) = reply else { return false };
+        self.resolve(&approval, reply);
+        self.answered(chat);
+        true
     }
 
     pub fn on_tick(&mut self) {
         let now = Instant::now();
         let at = (self.clock)();
         self.retention.tick(&self.config.dir, at);
+        // Also while the log is off: what it holds still goes after 30 days.
+        self.message_log.purge_in_background(at);
         self.limiter.sweep(at);
         self.check_limits();
         if now.duration_since(self.airgap_read) >= self.config.airgap_interval {
             self.airgapped = (self.airgap)();
             self.airgap_read = now;
             if let Some(file) = &self.config.settings_file {
-                self.config.settings = ChatSettings::load_from(Some(file));
+                self.config.settings = ChatSettings::load_for(self.config.browser_home.as_deref(), Some(file));
+                self.config.message_log = ragon_web_server::admin::messages::switch_on(file);
             }
         }
         self.withhold_sealed();
@@ -3954,7 +4597,6 @@ impl Hub {
         let moved = |p: &Pending| p.group.as_ref().is_some_and(|ask| groups.as_ref().and_then(|groups| groups.folder(&p.chat)) != Some(ask.folder.as_str()));
         let expired: Vec<String> = self.approvals.iter().filter(|(_, p)| p.deadline <= now || moved(p)).map(|(id, _)| id.clone()).collect();
         for approval in expired {
-            self.ambiguous_autos.remove(&approval);
             if let Some(pending) = self.approvals.remove(&approval) {
                 if let Some(local) = &pending.local {
                     let outcome = match local {
@@ -3982,6 +4624,16 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bug_3729_the_browsers_question_shows_what_can_not_be_seen() {
+        let ask = |message: &str| {
+            let schema = json!({ "properties": { "decision": { "default": "deny", "enum": ["once", "deny"] } } });
+            browser_question(&json!({ "message": message, "requestedSchema": schema })).unwrap().0
+        };
+        assert_eq!(ask("Open shop.example?\nFor this answer."), "Ragon's browser asks:\nOpen shop.example?\nFor this answer.");
+        assert_eq!(ask("Open \u{202e}moc.live\u{2066}?"), "Ragon's browser asks:\nOpen \\u{202e}moc.live\\u{2066}?");
+    }
 
     fn turn(items: &[(&str, &str, Option<&str>)]) -> Turn {
         Turn {

@@ -102,6 +102,30 @@ impl<T: Transport> NodeBridge<T> {
         true
     }
 
+    /// The client asks to attach to this session: the node issues the epoch, one above the highest
+    /// it has issued or accepted. None for an unattended run or an unusable id. The client never
+    /// chooses its epoch, so its clock, a restart or an older process cannot put it below the floor.
+    pub fn issue_attach(&self, session_id: &str) -> Option<u64> {
+        if self.unattended || session_id.is_empty() || session_id.len() > 128 {
+            return None;
+        }
+        let mut s = self.lock();
+        if s.closed {
+            return None;
+        }
+        let Some(epoch) = s.epoch.checked_add(1) else {
+            s.attached = false;
+            s.session_id.clear();
+            s.pending.clear();
+            return None;
+        };
+        s.attached = true;
+        s.epoch = epoch;
+        s.session_id = session_id.to_owned();
+        s.pending.clear();
+        Some(epoch)
+    }
+
     /// The client detached: calls in flight and later ones now fail.
     /// This clears whatever attachment is live; a report that names the attachment it ends uses
     /// [`Self::on_detached_at`], so a close from an old connection cannot end a newer one.
@@ -767,6 +791,22 @@ mod tests {
         assert!(!r.node.on_attached("s1", e), "an old epoch cannot come back");
         r.node.on_detached();
         assert!(!r.node.on_attached("s1", e + 1), "nor after a detach");
+    }
+
+    #[test]
+    fn a_node_session_issues_a_higher_epoch_to_every_attach_even_after_a_restart() {
+        let r = rig(Outcome::Approved(Grant::Once), false);
+        let mut last = 0;
+        for _ in 0..3 {
+            let e = r.node.issue_attach("s1").unwrap();
+            assert!(e > last);
+            last = e;
+            r.node.on_detached();
+        }
+        assert_eq!(r.node.issue_attach(""), None);
+        let unattended = rig(Outcome::Approved(Grant::Once), true);
+        assert_eq!(unattended.node.issue_attach("s1"), None);
+        assert!(!r.node.on_attached("s1", last), "the issued floor holds against a client-chosen epoch");
     }
 
     #[test]

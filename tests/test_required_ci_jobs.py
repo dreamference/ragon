@@ -153,6 +153,7 @@ def replay_landing(
             "lint (ragon-code-rs)",
             "lint (ragon-docs-rs)",
             "lint (ragon-docs-rs/eval/rustpdf)",
+            "lint-watchdog",
         )
     ]
     total = len(rust_jobs) + int(rust_job is not None) + int(incomplete)
@@ -500,6 +501,27 @@ class TestRequiredCIJobs(unittest.TestCase):
                     check=False,
                 )
                 self.assertEqual(result.returncode, int(status != "success"))
+
+    def test_release_build_plans_the_packaged_stop_and_revert_jobs(self) -> None:
+        """Tracker #1321: the job inventory lists both jobs under the names the workflow gives them."""
+        hosted = workflow("release-build.yml")["jobs"]
+        mac = f"build / {hosted['desktop-stop-revert-mac']['name']}"
+        windows = f"build / {hosted['desktop-stop-revert-windows']['name']}"
+        for preview, clients, build_windows in product((True, False), repeat=3):
+            inputs = release_defaults()
+            inputs.update(
+                {
+                    "build_mac_preview": preview,
+                    "build_clients": clients,
+                    "build_windows": build_windows,
+                }
+            )
+            planned = required_ci.release_build_jobs(
+                inputs, mac_engine_staged="", windows_runner_configured=False
+            )
+            with self.subTest(preview=preview, clients=clients, windows=build_windows):
+                self.assertEqual(mac in planned, preview and clients)
+                self.assertEqual(windows in planned, build_windows)
 
     def test_release_build_refuses_a_green_test_job_when_tests_were_disabled(self) -> None:
         inputs = release_defaults()
@@ -1248,3 +1270,48 @@ def test_the_tested_merge_must_be_a_full_commit(capsys: pytest.CaptureFixture[st
     with patch.object(sys, "argv", [*LANDING_ARGS, "--merge", MERGE[:12]]):
         assert required_ci.main() == 1
     assert "full commit SHA of the tested merge" in capsys.readouterr().err
+
+
+def test_a_hosted_job_runs_clippy_on_the_watchdog_crate():
+    """Bug #2566: no hosted job linted ragon-rs/watchdog, so an x86_64 lint failure went unseen."""
+    data = yaml.safe_load((ROOT / ".github/workflows/rust-lint.yml").read_text(encoding="utf-8"))
+    found = [
+        step
+        for job in data["jobs"].values()
+        for step in job.get("steps", [])
+        if "clippy" in step.get("run", "") and "ragon-rs/watchdog" in step.get("run", "")
+    ]
+    assert found, "no clippy step in rust-lint.yml names ragon-rs/watchdog"
+    assert "-D warnings" in found[0]["run"]
+
+
+def test_a_landing_waits_for_every_lint_job():
+    """Bug #2606: a landing did not ask for lint-watchdog, so a red or missing one went unseen."""
+    jobs = workflow(WORKFLOW)["jobs"]
+    crates = jobs["lint"]["strategy"]["matrix"]["crate"]
+    others = [name for name in jobs if name not in ("lint", required_ci.SELECT)]
+    expected = [*(f"lint ({crate})" for crate in crates), *others]
+    assert list(required_ci.LANDING_JOBS[WORKFLOW]) == expected
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell")
+@pytest.mark.parametrize("code", [0, 101])
+def test_the_watchdog_lint_puts_the_launchers_manifest_back(tmp_path: Path, code: int):
+    """Bug #2606: the launcher's manifest stayed moved aside, whether clippy was content or not."""
+    steps = workflow(WORKFLOW)["jobs"]["lint-watchdog"]["steps"]
+    [run] = [step["run"] for step in steps if "clippy" in step.get("run", "")]
+    manifest = tmp_path / "ragon-rs" / "Cargo.toml"
+    (tmp_path / "ragon-rs" / "watchdog").mkdir(parents=True)
+    manifest.write_text("launcher")
+    cargo = tmp_path / "bin" / "cargo"
+    cargo.parent.mkdir()
+    # The crate is linted from its own folder, with no launcher's manifest above it.
+    cargo.write_text(
+        f'#!/bin/sh\n[ ! -e ../Cargo.toml ] || exit 9\n[ "${{PWD##*/}}" = watchdog ] || exit 8\nexit {code}\n'
+    )
+    cargo.chmod(0o755)
+    env = {"PATH": f"{cargo.parent}:/usr/bin:/bin"}
+    done = subprocess.run(["bash", "-e", "-c", run], cwd=tmp_path, env=env, check=False)
+    assert done.returncode == code
+    assert manifest.read_text() == "launcher"
+    assert not manifest.with_name("Cargo.toml.launcher").exists()

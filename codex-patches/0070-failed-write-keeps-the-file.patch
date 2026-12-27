@@ -1,0 +1,131 @@
+diff --git a/codex-rs/apply-patch/src/lib.rs b/codex-rs/apply-patch/src/lib.rs
+--- a/codex-rs/apply-patch/src/lib.rs
++++ b/codex-rs/apply-patch/src/lib.rs
+@@ -756,6 +756,3 @@ async fn apply_hunks_to_files(
+                         .await
+-                        .with_context(|| format!(
+-                            "Failed to write file {}",
+-                            path_uri.inferred_native_path_string()
+-                        )),
++                        .map_err(|error| ragon_same_file::failed_write(&path_uri, error)),
+                         &path_uri,
+@@ -906,16 +903,6 @@ async fn write_file_with_missing_parent_retry(
+             .await
+-            .with_context(|| {
+-                format!(
+-                    "Failed to write file {}",
+-                    path.inferred_native_path_string()
+-                )
+-            })?;
++            .map_err(|error| ragon_same_file::failed_write(path, error))?;
+             Ok(())
+         }
+-        Err(err) => Err(err).with_context(|| {
+-            format!(
+-                "Failed to write file {}",
+-                path.inferred_native_path_string()
+-            )
+-        }),
++        Err(error) => Err(ragon_same_file::failed_write(path, error)),
+     }
+diff --git a/codex-rs/exec-server/Cargo.toml b/codex-rs/exec-server/Cargo.toml
+--- a/codex-rs/exec-server/Cargo.toml
++++ b/codex-rs/exec-server/Cargo.toml
+@@ -53,2 +53,3 @@ opentelemetry = { workspace = true }
+ prost = "0.14.3"
++ragon-whole-write = { path = "../ragon/whole-write" }
+ serde = { workspace = true, features = ["derive"] }
+diff --git a/codex-rs/exec-server/src/local_file_system.rs b/codex-rs/exec-server/src/local_file_system.rs
+--- a/codex-rs/exec-server/src/local_file_system.rs
++++ b/codex-rs/exec-server/src/local_file_system.rs
+@@ -663,3 +663,5 @@ impl DirectFileSystem {
+         if options.follow_symlinks {
+-            tokio::fs::write(path.as_path(), contents).await
++            tokio::task::spawn_blocking(move || ragon_whole_write::write(path.as_path(), &contents))
++                .await
++                .map_err(|error| io::Error::other(format!("filesystem task failed: {error}")))?
+         } else {
+diff --git a/codex-rs/exec-server/src/no_follow/unix.rs b/codex-rs/exec-server/src/no_follow/unix.rs
+--- a/codex-rs/exec-server/src/no_follow/unix.rs
++++ b/codex-rs/exec-server/src/no_follow/unix.rs
+@@ -19,3 +19,2 @@ use std::ffi::OsString;
+ use std::io;
+-use std::io::Write;
+ use std::os::fd::OwnedFd;
+@@ -126,18 +125,24 @@ pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<(
+         // descriptor can be validated as a regular file below.
+-        let file = openat(
+-            &parent,
+-            leaf,
+-            OFlags::WRONLY | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+-            Mode::from_raw_mode(0o666),
+-        )
+-        .map_err(io::Error::from)?;
+-        let mut file = std::fs::File::from(file);
+-        if !file.metadata()?.is_file() {
+-            return Err(io::Error::new(
+-                io::ErrorKind::InvalidInput,
+-                "path is not a regular file",
+-            ));
+-        }
+-        file.set_len(0)?;
+-        file.write_all(&contents)
++        let open = |read| {
++            let file = openat(
++                &parent,
++                &leaf,
++                (if read { OFlags::RDWR } else { OFlags::WRONLY })
++                    | OFlags::CREATE
++                    | OFlags::NOFOLLOW
++                    | OFlags::NONBLOCK
++                    | OFlags::CLOEXEC,
++                Mode::from_raw_mode(0o666),
++            )
++            .map_err(io::Error::from)?;
++            let file = std::fs::File::from(file);
++            if !file.metadata()?.is_file() {
++                return Err(io::Error::new(
++                    io::ErrorKind::InvalidInput,
++                    "path is not a regular file",
++                ));
++            }
++            Ok(file)
++        };
++        ragon_whole_write::overwrite(&path, &contents, None, open)
+     })
+diff --git a/codex-rs/exec-server/src/no_follow/windows.rs b/codex-rs/exec-server/src/no_follow/windows.rs
+--- a/codex-rs/exec-server/src/no_follow/windows.rs
++++ b/codex-rs/exec-server/src/no_follow/windows.rs
+@@ -4,3 +4,2 @@ use std::ffi::c_void;
+ use std::io;
+-use std::io::Write;
+ use std::mem::size_of;
+@@ -28,2 +27,3 @@ use windows_sys::Win32::Storage::FileSystem::FILE_GENERIC_READ;
+ use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
++use windows_sys::Win32::Storage::FileSystem::FILE_READ_DATA;
+ use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+@@ -227,12 +227,14 @@ pub(super) async fn write_file(path: PathBuf, contents: Vec<u8>) -> io::Result<(
+     tokio::task::spawn_blocking(move || {
+-        let handle = open_handle(
+-            &path,
+-            FILE_READ_ATTRIBUTES | FILE_WRITE_DATA,
+-            FILE_OPEN_IF,
+-            FILE_NON_DIRECTORY_FILE,
+-        )?;
+-        let mut file = std::fs::File::from(handle);
+-        validate_regular_file(&file, &path)?;
+-        file.set_len(0)?;
+-        file.write_all(&contents)
++        let open = |read| {
++            let handle = open_handle(
++                &path,
++                FILE_READ_ATTRIBUTES | FILE_WRITE_DATA | if read { FILE_READ_DATA } else { 0 },
++                FILE_OPEN_IF,
++                FILE_NON_DIRECTORY_FILE,
++            )?;
++            let file = std::fs::File::from(handle);
++            validate_regular_file(&file, &path)?;
++            Ok(file)
++        };
++        ragon_whole_write::overwrite(&path, &contents, None, open)
+     })

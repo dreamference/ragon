@@ -153,30 +153,18 @@ export function createAskActionPort(transport: AdminTransport): AskActionPortAda
     },
     async execute(request, ticket, typed, proof) {
       const flow = reviewedFlows.get(ticket.ticket);
-      const idempotencyKey = flow?.idempotencyKey ?? keyForTicket(ticket.ticket);
-      const trimmed = typed?.trim();
-      let asked: Request;
-      if (flow) {
-        if (request.action !== flow.review.action || (request.node !== flow.review.node && request.node !== flow.review.target.id)) {
-          throw Object.assign(new Error(en.failed), { refused: "ask_mismatch" });
-        }
-        asked = askRequest(
-          { node: flow.review.node, action: flow.review.action, inputs: request.inputs, words: "" },
-          flow.review,
-          trimmed ?? "",
-          request.inputs,
-          idempotencyKey,
-        );
-      } else {
-        asked = {
-          ...request,
-          ask: {
-            ticket: ticket.ticket,
-            idempotencyKey,
-            ...(trimmed ? { confirm: trimmed } : {}),
-          },
-        };
+      // Only what the node reviewed for this card runs: nothing is sent, and no password asked, for any other ticket.
+      if (!flow) throw Object.assign(new Error(t.reviewExpired), { refused: "ask_unknown" });
+      if (request.action !== flow.review.action || (request.node !== flow.review.node && request.node !== flow.review.target.id)) {
+        throw Object.assign(new Error(en.failed), { refused: "ask_mismatch" });
       }
+      const asked = askRequest(
+        { node: flow.review.node, action: flow.review.action, inputs: request.inputs, words: "" },
+        flow.review,
+        typed?.trim() ?? "",
+        request.inputs,
+        flow.idempotencyKey,
+      );
       const answer = await submit(transport, asked, proof);
       if (!needsStepUp(answer) && (answer.ok === false || answer.refused)) {
         throw Object.assign(new Error(answer.summary || en.failed), { refused: answer.refused });

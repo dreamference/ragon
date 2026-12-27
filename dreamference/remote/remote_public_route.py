@@ -29,6 +29,7 @@ import secrets
 import shlex
 import struct
 import tempfile
+import textwrap
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Final
@@ -38,6 +39,7 @@ from dreamference.node.service_key import is_private_path, set_windows_acl
 from dreamference.remote.remote_box import (
     AS_ROOT,
     HAPROXY_CONFIG,
+    PUBLIC_ROUTE_STATE,
     SSHD_DROP_IN,
     RemoteBox,
 )
@@ -226,7 +228,8 @@ class RemotePublicRoute:
         cls._close_to_others(path.parent)
         descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=".route-secret-")
         try:
-            with os.fdopen(descriptor, "w") as handle:
+            # A plain newline on Windows too: `ragon web` reads no more than the secret and one.
+            with os.fdopen(descriptor, "w", newline="\n") as handle:
                 cls._close_to_others(Path(name))
                 handle.write(secret + "\n")
             Path(name).replace(path)
@@ -453,6 +456,7 @@ if ! id -u "$user" >/dev/null 2>&1; then
 fi
 before=$(sshd -T -C user=root,host=localhost,addr=127.0.0.1)
 {PublicBoxLog.setup_lines()}publish "$stage"/haproxy.cfg "$cfg" 0600
+{RemoteBox.start_step()}
 systemctl enable haproxy
 if ! systemctl restart haproxy; then
     restore cfg "$cfg"
@@ -494,7 +498,7 @@ echo {PUBLIC_READY_MARK}
         """Serialize public-route changes and keep snapshots outside the tunnel account's home."""
         return f"""set -eu
 umask 077
-state=/opt/ragon-public-route
+state={PUBLIC_ROUTE_STATE}
 manifest={BOX_RELAY_DIR}/MANIFEST
 cfg={HAPROXY_CONFIG}
 drop={SSHD_DROP_IN}
@@ -541,6 +545,10 @@ if [ -f "$state/original/fresh" ] && [ -f "$manifest" ]; then
     if grep -Fq "{ROUTE_MARK}" "$cfg.ragon-orig" 2>/dev/null; then rm "$cfg.ragon-orig"; fi
 elif [ -d "$state/original" ]; then
     restore cfg "$cfg"
+    # Remote access, when it is set up here, still has its own lines to keep.
+    if [ ! -f "$manifest" ]; then
+{textwrap.indent(RemoteBox.remove_start_step(), " " * 8)}
+    fi
     if [ -f "$state/original/active" ]; then
         haproxy -c -q -f "$cfg"
         systemctl restart haproxy

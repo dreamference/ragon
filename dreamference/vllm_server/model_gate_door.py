@@ -6,7 +6,9 @@ then treats the connection as if that client had connected to it over HTTPS. Loo
 do: there the gate takes the caller for a program on this machine.
 
 With `--local-only` the model port listens on loopback and on the gateways of Docker's own
-networks, from where this machine's containers call it, and no longer on the network.
+networks, from where this machine's containers call it, and no longer on the network. There it
+speaks plain HTTP; the forge's own network gets HTTPS too, because the forge asks the sign-in's
+issuer, an https URL (tracker #2813).
 
 The first part needs Unix sockets: a gate on Windows has no door.
 
@@ -37,8 +39,13 @@ DOCKER_INTERFACE: Final[re.Pattern[str]] = re.compile(r"docker\d+|br-[0-9a-f]{12
 SIOCGIFADDR: Final[int] = 0x8915
 SIOCGIFNETMASK: Final[int] = 0x891B
 LOOK_S: Final[float] = 5.0
+# In the gate's state: which of Docker's gateways the forge asks the sign-in at.
+FORGE_FILE: Final[str] = "forge.json"
+FORGE_GATEWAY: Final[str] = "gateway"
 
 Handler = Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]]
+# Serves an address and port for the callers of one network.
+Opener = Callable[[tuple[str, int], str, Handler], Awaitable[asyncio.AbstractServer]]
 
 
 class ModelGateDoor(asyncio.StreamWriter):
@@ -145,7 +152,7 @@ class ModelGateDoor(asyncio.StreamWriter):
 
     @classmethod
     async def follow_docker(
-        cls, port: int, handler: Handler, limit: int, log: Callable[[str], None]
+        cls, port: int, handler: Handler, opener: Opener, log: Callable[[str], None]
     ) -> None:
         """Serves the port on Docker's gateways as networks come and go, until cancelled.
 
@@ -155,7 +162,7 @@ class ModelGateDoor(asyncio.StreamWriter):
         servers: dict[str, asyncio.AbstractServer] = {}
         try:
             while True:
-                await cls.follow(servers, port, handler, limit, log)
+                await cls.follow(servers, port, handler, opener, log)
                 await asyncio.sleep(LOOK_S)
         finally:
             for server in servers.values():
@@ -167,7 +174,7 @@ class ModelGateDoor(asyncio.StreamWriter):
         servers: dict[str, asyncio.AbstractServer],
         port: int,
         handler: Handler,
-        limit: int,
+        opener: Opener,
         log: Callable[[str], None],
     ) -> None:
         """Brings `servers` in line with the gateways there are now."""
@@ -176,29 +183,23 @@ class ModelGateDoor(asyncio.StreamWriter):
             servers.pop(address).close()
         for address in [found for found in now if found not in servers]:
             served = cls.only_from(now[address], handler)
-            server = await cls.listen(served, address, port, limit)
-            if server is not None:
-                servers[address] = server
+            # An address that is not there yet is tried again in a moment.
+            with contextlib.suppress(OSError):
+                servers[address] = await opener((address, port), now[address], served)
                 log(f"also on {address}:{port} for this machine's containers")
 
     @staticmethod
-    async def listen(
-        handler: Handler, address: str, port: int, limit: int
-    ) -> asyncio.AbstractServer | None:
-        """Serves one address; None while it is not there yet."""
-        try:
-            return await asyncio.start_server(handler, address, port, limit=limit)
-        except OSError:
-            return None
+    def inside(network: str, peer: str) -> bool:
+        """Whether a caller's address is in a network."""
+        return ipaddress.ip_address(peer) in ipaddress.ip_network(network, strict=False)
 
-    @staticmethod
-    def only_from(network: str, handler: Handler) -> Handler:
+    @classmethod
+    def only_from(cls, network: str, handler: Handler) -> Handler:
         """Returns `handler` for the callers of one network; any other caller is closed."""
-        inside = ipaddress.ip_network(network, strict=False)
 
         async def checked(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             peer = writer.get_extra_info("peername")
-            if peer and ipaddress.ip_address(peer[0]) in inside:
+            if peer and cls.inside(network, peer[0]):
                 await handler(reader, writer)
             else:
                 writer.close()

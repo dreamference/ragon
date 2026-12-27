@@ -5,19 +5,42 @@
 import { createAskActionPort } from "../askActions/askActions";
 import { AskAdvisorError, AskModeUnknownError, type AdminTransport, type AskMode } from "../transport";
 import { createAskAnswerPort } from "./answer";
-import type { AskActionPort, AskPorts } from "./port";
+import type { AskActionPort, AskPorts, AskProposal } from "./port";
+import { resolveAction, resolveProposal } from "./resolve";
 
 export function connectAsk(transport: AdminTransport): AskPorts {
+  const answer = createAskAnswerPort(async ({ operation, inputs }) => {
+    if (!transport.askAnswer) throw new Error("unavailable");
+    return transport.askAnswer(operation, inputs);
+  });
   return {
-    answer: createAskAnswerPort(async ({ operation, inputs }) => {
-      if (!transport.askAnswer) throw new Error("unavailable");
-      return transport.askAnswer(operation, inputs);
-    }),
+    answer: {
+      ...answer,
+      async ask(question, context, signal) {
+        const reply = await answer.ask(question, context, signal);
+        if (reply.kind === "proposal") await readNamedLists(transport, reply.proposal);
+        return reply;
+      },
+    },
     actions: actingOnly(createAskActionPort(transport), transport),
   };
 }
 
 export { AskAdvisorError, AskModeUnknownError } from "../transport";
+
+/**
+ * A proposal may name something the open page has not listed: an account made since it read its lists, or
+ * a list another page shows. The action's lists are read again before the reply is shown, so the card is
+ * checked against what the node holds now; a list that cannot be read stays as it was.
+ */
+async function readNamedLists(transport: AdminTransport, proposal: AskProposal): Promise<void> {
+  const checked = resolveProposal(transport, proposal);
+  const owner = resolveAction(transport, proposal);
+  if (checked.ok || checked.reason !== "inputs" || !owner.ok || !transport.fetchPicks) return;
+  const lists = Object.values(owner.action.inputs)
+    .flatMap(({ kind }) => typeof kind === "string" ? /^(?:list:)?pick:(.+?)\??$/.exec(kind)?.[1] ?? [] : []);
+  await Promise.allSettled([...new Set(lists)].map(list => transport.fetchPicks!(owner.node.id, list)));
+}
 
 /**
  * The review card's port, only while the node is acting. Before a card reviews, runs or cancels anything

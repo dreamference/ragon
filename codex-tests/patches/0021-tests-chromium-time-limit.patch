@@ -1,0 +1,14 @@
+--- a/codex-rs/.config/nextest.toml
++++ b/codex-rs/.config/nextest.toml
+@@ -36,6 +36,11 @@
+ filter = 'package(ragon-launcher) & test(=node_pairing::ends_tests::pairing_again_works_after_every_ending)'
+ slow-timeout = { period = "1m", terminate-after = 3 }
+ 
++[[profile.default.overrides]]
++# Drives a real Chromium through every gate, several seconds for each refused Enter: 118 s measured.
++filter = 'package(ragon-browser) & binary(real_chromium_smoke) & test(=real_chromium_gates_hold_over_the_devtools_pipe)'
++slow-timeout = { period = "1m", terminate-after = 4 }
++
+ [profile.default.junit]
+ path = "junit.xml"
+ 

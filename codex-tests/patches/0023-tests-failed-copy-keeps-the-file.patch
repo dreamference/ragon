@@ -1,0 +1,40 @@
+diff --git a/codex-rs/exec-server/tests/file_system_unix.rs b/codex-rs/exec-server/tests/file_system_unix.rs
+--- a/codex-rs/exec-server/tests/file_system_unix.rs
++++ b/codex-rs/exec-server/tests/file_system_unix.rs
+@@ -1615 +1615,36 @@ async fn file_system_write_file_stays_in_the_file_and_keeps_its_attributes(
+ }
++
++/// Ragon (tracker #2635): a copy that fails leaves the file it was to replace, and no half of a new
++/// one. `/proc/self/mem` is a regular file that opens and whose first bytes cannot be read.
++#[cfg(target_os = "linux")]
++#[test_case(FileSystemImplementation::Local ; "local")]
++#[test_case(FileSystemImplementation::Remote ; "remote")]
++#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
++async fn file_system_copy_that_fails_leaves_the_destination_as_it_was(
++    implementation: FileSystemImplementation,
++) -> Result<()> {
++    let context = create_file_system_context(implementation).await?;
++    let tmp = TempDir::new()?;
++    let old = tmp.path().join("note.txt");
++    std::fs::write(&old, "the old text")?;
++    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o640))?;
++
++    for target in [&old, &tmp.path().join("new.txt")] {
++        let copied = context
++            .file_system
++            .copy(
++                &PathUri::from_host_native_path("/proc/self/mem")?,
++                &PathUri::from_host_native_path(target)?,
++                CopyOptions { recursive: false },
++                /*sandbox*/ None,
++            )
++            .await;
++        copied.expect_err("the source cannot be read");
++    }
++
++    assert_eq!(std::fs::read_to_string(&old)?, "the old text");
++    let mode = std::fs::metadata(&old)?.permissions().mode();
++    assert_eq!(mode & 0o777, 0o640);
++    assert_eq!(std::fs::read_dir(tmp.path())?.count(), 1);
++    Ok(())
++}

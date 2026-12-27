@@ -946,6 +946,7 @@ ROUND3_TABLE_CASES: Final[tuple[tuple[str, str, str, bool], ...]] = (
     ),
     ("R1_count_assign_str", "secret_count=SampleTblR1Assign", "SampleTblR1Assign", False),
     ("R2_query_first_param", "GET /invite?token=SampleTblR2Q1&a=1", "SampleTblR2Q1", False),
+    ("R2_fragment_param", "open /invite#token=SampleTblR2Fragment", "SampleTblR2Fragment", False),
     ("R2_query_second_param", "GET /cb?a=1&access_token=SampleTblR2Q2", "SampleTblR2Q2", False),
     ("R2_matrix_param", "GET /app;jsessionid=SampleTblR2Matrix", "SampleTblR2Matrix", False),
     ("R3_marker_secret_hdr", '[secret]\nvalue = "SampleTblR3Secret"\n', "SampleTblR3Secret", True),
@@ -1199,3 +1200,86 @@ def test_binary_fd_readers_preserve_crlf_and_ctrl_z_bytes(tmp_path: Path) -> Non
     sample.write_bytes(payload)
     assert SupportBundle._read_regular_bytes(sample, len(payload)) == payload
     assert SupportBundle._read_tail_bytes(sample, len(payload)) == (payload, False)
+
+
+def _build_bundle_members(near: Path, **kwargs: object) -> tuple[list[str], str]:
+    out = near.parent / "bundle-out"
+    out.mkdir(exist_ok=True)
+    destination = out / "bundle.tar.gz"
+    SupportBundle.build_for_job(destination, expected_node=NODE_A, **kwargs)  # type: ignore[arg-type]
+    names: list[str] = []
+    text = ""
+    with tarfile.open(destination, "r:gz") as archive:
+        for member in archive.getmembers():
+            names.append(member.name)
+            extracted = archive.extractfile(member)
+            assert extracted is not None
+            text += extracted.read().decode("utf-8")
+    return names, text
+
+
+@pytest.mark.parametrize(
+    ("linked", "planted", "member"),
+    [
+        (".config", "dreamference/config.toml", "config/config.toml"),
+        (".config", "dreamference/node-advertise.json", "config/node-advertise.json"),
+        (".config/dreamference/config.toml", "", "config/config.toml"),
+        (".local", "state/dreamference/outside.log", "outside.log"),
+        (".local/state", "dreamference/outside.log", "outside.log"),
+        (".cache", "dreamference/logs/outside.log", "outside.log"),
+        (".cache/dreamference", "logs/outside.log", "outside.log"),
+    ],
+)
+def test_bundle_follows_no_link_below_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, linked: str, planted: str, member: str
+) -> None:
+    """A link at any step below home leaves what lies behind it out of the bundle (#2509)."""
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
+    home = Path.home()
+    link = home / linked
+    outside = tmp_path / "outside"
+    target = outside / planted if planted else outside
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('note = "OUTSIDE_MARKER"\n', encoding="utf-8")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    assert not link.exists()
+    link.symlink_to(outside, target_is_directory=bool(planted))
+
+    names, text = _build_bundle_members(home)
+
+    assert "OUTSIDE_MARKER" not in text
+    assert not any(name.endswith(member) for name in names)
+
+
+def test_bundle_refuses_a_record_behind_a_linked_ragon_home(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A linked `.ragon` is refused like a linked record folder (#2509)."""
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: NODE_A))
+    home = Path.home()
+    outside = tmp_path / "outside"
+    (outside / "content-debug").mkdir(parents=True)
+    name = "1766620800000-0123abcd"
+    (outside / "content-debug" / f"{name}.jsonl").write_text('{"text": "OUTSIDE_MARKER"}\n')
+    assert not (home / ".ragon").exists()
+    (home / ".ragon").symlink_to(outside, target_is_directory=True)
+
+    with pytest.raises(SupportBundleError, match="No content-debug record"):
+        _build_bundle_members(home, home=None, content_records=[name])
+
+
+def test_bundle_still_reads_a_home_that_lies_behind_a_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only the steps below home count: the home folder itself may be a link (#2509)."""
+    real = tmp_path / "real-home"
+    cfg = real / ".config" / "dreamference"
+    cfg.mkdir(parents=True)
+    (cfg / "node-id").write_text(f"{NODE_A}\n", encoding="utf-8")
+    (cfg / "config.toml").write_text('note = "INSIDE_MARKER"\n', encoding="utf-8")
+    home = tmp_path / "linked-home"
+    home.symlink_to(real, target_is_directory=True)
+
+    _names, text = _build_bundle_members(home, home=home)
+
+    assert "INSIDE_MARKER" in text

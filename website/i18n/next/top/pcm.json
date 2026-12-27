@@ -1,5 +1,5 @@
 {
-  "top.tagline": "Nothing dey leave di machine.",
+  "top.tagline": "By default, no telemetry dey leave di machine.",
   "top.nav_label": "Di top",
   "top.features": "Wetin e get",
   "top.menu_features": "Wetin e get",
@@ -18,7 +18,7 @@
   "top.benchmarks": "Speed tests",
   "top.community": "Pipul dem",
   "top.d_terminal": "Ask for change inside your repository and check di diff.",
-  "top.d_web": "Ask and Work inside browser, for dis machine only.",
+  "top.d_web": "Ask and Work inside browser: for dis machine only, or, for node wey dey share am, from your network too with di Ragon account wey dis web UI dey serve.",
   "top.d_phone": "Ask question and get status line from di machine.",
   "top.d_node": "Run di model for DGX Spark, AMD Ryzen AI Max (Linux abi Windows 11) abi Apple silicon Mac.",
   "top.d_linux": "Connect from any Linux PC, abi run Linux AMD Ryzen AI Max node.",
@@ -38,5 +38,7 @@
   "top.d_proof": "Di numbers, with where each one come from.",
   "top.discussions": "Talk-talk",
   "top.d_issues": "Report bug or ask for feature.",
-  "top.d_discussions": "Ask question or share how you dey use Ragon."
+  "top.d_discussions": "Ask question or share how you dey use Ragon.",
+  "top.whitepaper": "Whitepaper (PDF)",
+  "top.d_whitepaper": "Di technology whitepaper"
 }

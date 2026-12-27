@@ -59,7 +59,9 @@ pub(crate) fn host_candidates_with_layouts(extended: bool) -> Vec<PathBuf> {
 }
 
 fn host_candidates_for(extended: bool, os: &str, var: impl Fn(&str) -> Option<PathBuf>) -> Vec<PathBuf> {
-    let home = var("HOME").or_else(|| var("USERPROFILE"));
+    // As `ragon_airgapped::home_dir`, for a given system.
+    let (first, second) = if os == "windows" { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
+    let home = var(first).or_else(|| var(second));
     let local = var("LOCALAPPDATA");
     if extended && os == "macos" {
         return home
@@ -316,6 +318,20 @@ mod tests {
         assert!(!looks_like_installer(&other));
         assert!(!looks_like_installer(&folder), "a folder is not an installer");
         assert!(!looks_like_installer(&dir.path().join("libreoffice-missing.msi")));
+    }
+
+    #[test]
+    fn the_applications_folder_is_in_the_profile_folder_on_windows_when_home_names_another_one() {
+        let var = |name: &str| match name {
+            "HOME" => Some(PathBuf::from("/shell-home")),
+            "USERPROFILE" => Some(PathBuf::from("/profile")),
+            _ => None,
+        };
+        let has = |os, home: &str| {
+            host_candidates_for(false, os, var).contains(&Path::new(home).join("Applications").join(MAC_PROGRAM))
+        };
+        assert!(has("windows", "/profile") && !has("windows", "/shell-home"));
+        assert!(has("linux", "/shell-home") && !has("linux", "/profile"));
     }
 
     #[test]

@@ -6,9 +6,11 @@ The engines are stand-ins that read a prompt and write an answer at a given spee
 the suite works and is red when the product is not right. It is no two-box run: that needs machines.
 """
 
+import collections
 import contextlib
 import http.client
 import json
+import math
 import os
 import re
 import shutil
@@ -18,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import types
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -39,6 +42,7 @@ from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
 )
 from tests.test_cluster_door import DOOR, HOST
 from tests.test_front_door_gate import PRIMARY, USAGE, Engine, Machine, listed
+from tests.test_node_report import end_process, left_running, started  # noqa: F401 - a fixture
 
 REPO = Path(__file__).resolve().parents[1]
 SCRIPT = REPO / "scripts" / "frontdoor_two_box.py"
@@ -47,6 +51,8 @@ import frontdoor_two_box as suite  # noqa: E402
 
 USER_CAP, SEATS_EACH = 2, 2
 USERS = ("t-anna", "t-ben", "t-carla", "t-dora")
+ENDED = "not shown: an answer that takes a seat ended by itself"
+FREED = "an answer once a seat is free"
 CONTROL = "import sys, urllib.request; urllib.request.urlopen(sys.argv[1], timeout=30).read()"
 
 
@@ -56,18 +62,54 @@ class PacedEngine(Engine):
     READS, WRITES = 40_000, 50
     ROOM = 200_000
     THINKS_S = 0  # before it says anything
+    LASTS_S = math.inf  # a long answer ends by itself after this
+    EARLY = 0  # how many first long answers end by themselves after `EARLY_S`
+    EARLY_S = 1.5
+    SLOT_S = 0  # a request beside another one waits so long for its session slot
+    FIRST_LATE_S = 0  # the first long answer begins so much later, as on a busy machine
+    ONE_A_PROMPT = False  # a request waits for the answer to the same prompt
+
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.busy, self.prompts = 0, collections.defaultdict(threading.Lock)
+        self.longs, self.late, self.counter = 0, False, threading.Lock()
 
     def answer(self, call, body):
+        prompt = json.loads(body)["input"]
+        turn = self.prompts[prompt] if self.ONE_A_PROMPT else contextlib.nullcontext()
+        self.busy += 1
+        try:
+            time.sleep(self.SLOT_S if self.busy > 1 else 0)
+            with turn:
+                self.write(call, body)
+        finally:
+            self.busy -= 1
+
+    def write(self, call, body):
         asked = json.loads(body)
-        tokens = 3 if "yes" in asked["input"] else asked["max_output_tokens"]
+        short = "yes" in asked["input"]
+        tokens = 3 if short else asked["max_output_tokens"]
+        if not short and (counted := re.search(r"Count from 1 to (\d+)", asked["input"])):
+            tokens = min(tokens, int(counted.group(1)))
+        lasts_s = self.LASTS_S
+        if not short and self.EARLY:
+            with self.counter:
+                self.longs += 1
+                if self.longs <= self.EARLY:
+                    lasts_s = self.EARLY_S
+        tokens = min(tokens, lasts_s * self.WRITES)
         time.sleep(self.THINKS_S)
+        with self.counter:
+            first, self.late = not (short or self.late), self.late or not short
+        if first:
+            time.sleep(self.FIRST_LATE_S)
         call.send_response(200)
         call.send_header("Content-Type", "text/event-stream")
         call.end_headers()
         try:
             self.say(call, {"type": "response.created", "response": {"model": self.model}})
             time.sleep(len(body) / self.READS)
-            for _ in range(tokens):
+            for _ in range(int(tokens)):
                 self.say(call, {"type": "response.output_text.delta", "delta": "1 "})
                 time.sleep(1 / self.WRITES)
             self.say(call, {"type": "response.completed", "response": {"usage": USAGE}})
@@ -135,6 +177,11 @@ class Elsewhere:
         self.url = f"http://127.0.0.1:{self.server.server_port}"
 
 
+# The rig's limit for a step. The cases measure order and answers, not how fast a busy machine
+# fills the seats; one that is about the limit sets its own (tracker #3953, #4211).
+PATIENT_S = 120
+
+
 class Rig:
     """The cluster and its cluster file."""
 
@@ -159,7 +206,7 @@ class Rig:
                 for node_id in boxes
             },
             "slow_prompt_words": 20_000,
-            "limit_s": 15,
+            "limit_s": PATIENT_S,
         }
 
     def run(self, *scenarios):
@@ -186,67 +233,90 @@ class Rig:
         self.front.start()
 
 
+def two_boxes(nodes, tmp_path):  # noqa: F811 - the fixture
+    with contextlib.ExitStack() as cleanup:  # undone in reverse, each one (#2979)
+        for node_id in (NODE, OTHER):
+            assert nodes[node_id].certify() == ""
+        NodeCertificate.ensure_primary(ClusterName.names())
+        # Short: a Unix socket's path has room for about 100 characters.
+        folder = Path(
+            subprocess.check_output(["mktemp", "-d", "/tmp/fd2XXXXXX"], text=True).strip()
+        )
+        cleanup.callback(shutil.rmtree, folder)
+        store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+        for user in USERS:
+            store.create_user(user, "correct horse battery")
+            (tmp_path / f"{user}.key").write_text(store.mint_key(user, "work") + "\n")
+        accounts = AccountsService.server(AccountsService.build(store), port=0)
+        threading.Thread(target=accounts.serve_forever, daemon=True).start()
+        cleanup.callback(accounts.server_close)
+        cleanup.callback(accounts.shutdown)
+
+        (folder / "g/runtime").mkdir(parents=True)
+        front = Machine(folder / "g", PRIMARY, PacedEngine("m", SEATS_EACH), ClusterTls.directory())
+        cleanup.callback(front.close)
+        boxes = {}
+        for node_id, name in ((NODE, "a"), (OTHER, "b")):
+            boxes[node_id] = Machine(
+                tmp_path / name, node_id, PacedEngine(name, SEATS_EACH), nodes[node_id].folder
+            )
+            cleanup.callback(boxes[node_id].close)
+        for node_id, box in boxes.items():
+            paired = {"node_id": node_id, "secondary": True, "follows_name": "the primary"}
+            (box.folder / "node.json").write_text(json.dumps(paired))
+            box.until(lambda box=box: box.is_open(box.link))
+        front.stop()
+        front.accounts = accounts.server_address[1]
+        settings = {"version": 1, "user_cap": USER_CAP, "nodes": {}}
+        (front.folder / SETTINGS_FILE).write_text(json.dumps(settings))
+        listed(front, *boxes.values())
+        front.start()
+
+        listener = socket.create_server(("127.0.0.1", 0))
+        cleanup.callback(listener.close)
+        with (folder / "door.log").open("w") as log:
+            door = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    DOOR,
+                    str(listener.fileno()),
+                    str(front.port),
+                    str(folder / "g"),
+                ],
+                pass_fds=[listener.fileno()],
+                env={**os.environ, "PYTHONPATH": str(REPO)},
+                stderr=log,
+            )
+        cleanup.callback(end_process, door, 20)
+        made = Rig(front, boxes, listener.getsockname()[1], tmp_path)
+        for server in (made.control.server, *(client.server for client in made.elsewhere.values())):
+            cleanup.callback(server.server_close)
+            cleanup.callback(server.shutdown)
+        yield made
+
+
 @pytest.fixture
 def rig(nodes, tmp_path):  # noqa: F811 - the fixture above
-    for node_id in (NODE, OTHER):
-        assert nodes[node_id].certify() == ""
-    NodeCertificate.ensure_primary(ClusterName.names())
-    # Short: a Unix socket's path has room for about 100 characters.
-    folder = Path(subprocess.check_output(["mktemp", "-d", "/tmp/fd2XXXXXX"], text=True).strip())
-    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
-    for user in USERS:
-        store.create_user(user, "correct horse battery")
-        (tmp_path / f"{user}.key").write_text(store.mint_key(user, "work") + "\n")
-    accounts = AccountsService.server(AccountsService.build(store), port=0)
-    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    yield from two_boxes(nodes, tmp_path)
 
-    (folder / "g/runtime").mkdir(parents=True)
-    front = Machine(folder / "g", PRIMARY, PacedEngine("m", SEATS_EACH), ClusterTls.directory())
-    boxes = {
-        node_id: Machine(
-            tmp_path / name, node_id, PacedEngine(name, SEATS_EACH), nodes[node_id].folder
-        )
-        for node_id, name in ((NODE, "a"), (OTHER, "b"))
-    }
-    for node_id, box in boxes.items():
-        paired = {"node_id": node_id, "secondary": True, "follows_name": "the primary"}
-        (box.folder / "node.json").write_text(json.dumps(paired))
-        box.until(lambda box=box: box.is_open(box.link))
-    front.stop()
-    front.accounts = accounts.server_address[1]
-    settings = {"version": 1, "user_cap": USER_CAP, "nodes": {}}
-    (front.folder / SETTINGS_FILE).write_text(json.dumps(settings))
-    listed(front, *boxes.values())
-    front.start()
 
-    listener = socket.create_server(("127.0.0.1", 0))
-    with (folder / "door.log").open("w") as log:
-        door = subprocess.Popen(
-            [
-                sys.executable,
-                "-c",
-                DOOR,
-                str(listener.fileno()),
-                str(front.port),
-                str(folder / "g"),
-            ],
-            pass_fds=[listener.fileno()],
-            env={**os.environ, "PYTHONPATH": str(REPO)},
-            stderr=log,
-        )
-    made = Rig(front, boxes, listener.getsockname()[1], tmp_path)
-    yield made
-    for server in (made.control.server, *(client.server for client in made.elsewhere.values())):
-        server.shutdown()
-        server.server_close()
-    door.terminate()
-    door.wait(20)
-    listener.close()
-    for machine in (front, *boxes.values()):
-        machine.close()
-    accounts.shutdown()
-    accounts.server_close()
-    shutil.rmtree(folder)
+def test_a_rig_that_fails_while_it_is_set_up_leaves_no_process(
+    nodes,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture
+):
+    """#2979: three gates and a door run before the rig is whole."""
+
+    def broken(*_):
+        raise RuntimeError("no rig")
+
+    monkeypatch.setitem(globals(), "Rig", broken)
+    with pytest.raises(RuntimeError, match="no rig"):
+        next(two_boxes(nodes, tmp_path))
+    assert left_running(started) == [False] * 4  # the primary's gate starts twice
+    assert [p.poll() is None for p in started if DOOR in p.args] == [False]
 
 
 # Each part has a cluster of its own, so that they can run side by side.
@@ -320,6 +390,12 @@ def test_a_scenario_is_red_when_the_primary_is_wrong(rig, name):
     assert why in row["detail"], said
 
 
+def test_a_machine_slow_to_fill_the_seats_is_not_red(rig):
+    """Tracker #3953: the first answer of each machine begins later than the rig's 15 s limit."""
+    engines(rig, FIRST_LATE_S=16.0)
+    test_the_suite_passes_and_names_what_has_not_landed(rig, "seats")
+
+
 @pytest.mark.parametrize("thinks_s", [0, suite.WATCH_S + 0.5])
 def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(rig, thinks_s):
     """Also when an engine says nothing for longer than the suite watches: that is not a wait."""
@@ -330,6 +406,146 @@ def test_the_queue_scenario_is_red_when_more_requests_run_than_there_are_seats(r
     code, (row,), said = rig.run("queue-when-all-seats-are-taken")
     assert (code, row["result"]) == (suite.RED, "fail"), said
     assert "a request ran although all seats were taken" in row["detail"], said
+
+
+def engines(rig, **how):
+    """Changes how each machine's engine answers."""
+    for machine in (rig.front, *rig.boxes.values()):
+        vars(machine.engine).update(how)
+
+
+@pytest.mark.parametrize("name", ["queue-when-all-seats-are-taken", "queue-position", "user-cap"])
+def test_a_held_answer_that_ends_by_itself_shows_nothing(rig, name):
+    """The door gave the free seat to the request that waited, as it must (issue 2503)."""
+    engines(rig, LASTS_S=1.5)
+    code, (row,), said = rig.run(name)
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert row["detail"] == ENDED, said
+
+
+@pytest.mark.parametrize(
+    "how", [{"ONE_A_PROMPT": True, "LASTS_S": 10}, {"SLOT_S": 3, "LASTS_S": 11}]
+)
+def test_answers_that_an_engine_begins_late_still_hold_the_seats(rig, how):
+    """As a real engine does with equal prompts, and with a session slot it protects."""
+    engines(rig, **how)
+    code, (row,), said = rig.run("queue-when-all-seats-are-taken")
+    assert (code, row["result"]) == (suite.GOOD, "pass"), said
+
+
+@pytest.mark.parametrize(
+    "how",
+    [
+        {"WRITES": 4500},
+        {"EARLY": 1, "EARLY_S": 1.5, "SLOT_S": 2.5},
+        {"EARLY": 2, "EARLY_S": 1.5},
+    ],
+)
+def test_queue_position_keeps_its_seats_when_answers_end_early(rig, how):
+    """Issue 3812: early-ending seat holders are replaced or the scenario starts over in time."""
+    engines(rig, **how)
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"]) == (suite.GOOD, "pass"), said
+
+
+@pytest.mark.parametrize(
+    ("name", "how"),
+    [
+        ("queue-when-all-seats-are-taken", {"WRITES": 8000}),
+        ("queue-when-all-seats-are-taken", {"EARLY": 2, "EARLY_S": 1.5}),
+        ("user-cap", {"WRITES": 8000}),
+        ("user-cap", {"EARLY": 2, "EARLY_S": 1.5}),
+        ("node-dies-in-the-answer", {"EARLY": 1, "EARLY_S": 0.2}),
+    ],
+)
+def test_other_scenarios_keep_their_seats_when_answers_end_early(rig, name, how):
+    """The other scenarios that rely on a long answer recover from an early finish the same way."""
+    if name == "node-dies-in-the-answer":
+        for node in rig.data["nodes"].values():
+            node["stop"] = [
+                sys.executable,
+                "-c",
+                f"import time; time.sleep(0.6); {CONTROL}",
+                node["stop"][-1],
+            ]
+    engines(rig, **how)
+    code, (row,), said = rig.run(name)
+    assert (code, row["result"]) == (suite.GOOD, "pass"), said
+
+
+def test_queue_position_is_red_when_the_door_gives_a_wrong_position(rig):
+    """A wrong queue position fails even when early seat holders trigger a restart."""
+    engines(rig, EARLY=2, EARLY_S=1.5)
+    rig.change(
+        "front_door.py",
+        "self._placement.position(request_id)",
+        "(1 if self._placement.position(request_id) else None)",
+    )
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "a request has position 1, not 2" in row["detail"], said
+
+
+def test_queue_position_is_red_when_the_door_gives_no_position(rig):
+    """A door that omits the waiting position fails even when early seat holders restart."""
+    engines(rig, EARLY=2, EARLY_S=1.5)
+    rig.change(
+        "front_door.py",
+        "return min((place for place in places if place is not None), default=None)",
+        "return None",
+    )
+    code, (row,), said = rig.run("queue-position")
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert (
+        "the door says that a request does not wait although all seats were taken"
+        in (row["detail"])
+    ), said
+
+
+@pytest.mark.parametrize("fill_s", [0.0, 6.0], ids=["seats at once", "seats after 6 s"])
+def test_queue_position_is_red_when_a_waiter_never_gets_its_seat(rig, fill_s, monkeypatch, capsys):
+    """A waiter left queued after a seat frees up fails within `limit_s` without retrying.
+
+    The suite runs here, not as a process: the short limit is for the step this case is about, and
+    filling the seats before it has `PATIENT_S` (tracker #4211). No held answer ends by itself: one
+    that did while the seats were still filling would never be replaced by this door.
+    """
+    rig.data["limit_s"] = 5
+    take_seats, running = suite.Suite.take_seats, suite.Suite.seats_running
+    began: list[float] = []
+
+    def filled_late(self, held):
+        began.append(time.monotonic())
+        return time.monotonic() - began[0] >= fill_s and running(self, held)
+
+    def patient(self, keys, what):
+        step, self.cluster.limit_s = self.cluster.limit_s, PATIENT_S
+        self.deadline = time.monotonic() + PATIENT_S
+        try:
+            return take_seats(self, keys, what)
+        finally:
+            self.cluster.limit_s = step
+            self.deadline = time.monotonic() + suite.TRIES * step
+
+    monkeypatch.setattr(suite.Suite, "seats_running", filled_late)
+    monkeypatch.setattr(suite.Suite, "take_seats", patient)
+    rig.change(
+        "placement.py",
+        "        elif self._queue.remove(request_id, now) is None and request_id in self._running:\n"
+        "            self._release(request_id)\n"
+        "        return self._run(now)",
+        "        if request_id > 1:\n"
+        "            return PlacementStep((), ())\n"
+        "        if self._queue.remove(request_id, now) is None and request_id in self._running:\n"
+        "            self._release(request_id)\n"
+        "        return self._run(now)",
+    )
+    cluster, out = rig.folder / "cluster.json", rig.folder / "report.json"
+    cluster.write_text(json.dumps(rig.data))
+    code = suite.main([str(cluster), "--out", str(out), "--only", "queue-position"])
+    (row,), said = json.loads(out.read_text())["scenarios"], capsys.readouterr().out
+    assert (code, row["result"]) == (suite.RED, "fail"), said
+    assert "not within 5 s: an answer once a seat is free" in row["detail"], said
 
 
 def test_a_node_that_answers_a_client_is_red(rig):
@@ -348,6 +564,21 @@ def test_a_node_whose_stop_reports_a_failure_is_started_again(rig):
     assert "a command of the cluster file ended with 3" in row["detail"], said
     for box in rig.boxes.values():
         assert box.process.poll() is None and box.is_open(box.link)
+
+
+def test_a_killed_node_is_started_again_when_the_scenario_has_no_time_left(tmp_path, monkeypatch):
+    """Issue 3891: the way back has its own time, and what it takes is not the scenario's."""
+    came_back = tmp_path / "started"
+    touch = [sys.executable, "-c", "import pathlib, sys; pathlib.Path(sys.argv[1]).touch()"]
+    node = {"stop": [*touch, str(tmp_path / "stopped")], "start": [*touch, str(came_back)]}
+    one = suite.Suite(types.SimpleNamespace(nodes={"node": node}, limit_s=30))
+    monkeypatch.setattr(one, "takes_requests", lambda _node: came_back.exists())
+    one.deadline = time.monotonic() + 30
+    with pytest.raises(suite.TooLateError, match="a step"), one.killed("node"):
+        one.deadline = time.monotonic()
+        one.until("a step", lambda: False)
+    assert came_back.exists()
+    assert one.deadline < math.inf, "the scenario's own limit is back"
 
 
 def test_an_answer_that_comes_while_the_stop_command_still_returns_is_no_output_of_the_dead_node(
@@ -409,20 +640,21 @@ class Waiting:
     """A request that waits; leaving frees its seat."""
 
     def __init__(self, key="key"):
-        self.key, self.session = key, object()
+        self.key, self.session, self.left = key, object(), False
         self.began = threading.Event()
         self.began.set()
         self.heard = getattr(self, "heard", None) or threading.Event()
+        self.ended = getattr(self, "ended", None) or threading.Event()
 
     def leave(self):
-        pass
+        self.left = True
 
 
 class Told(suite.Suite):
     """All seats taken at a door that answers the question for the position from a list."""
 
     def __init__(self, *answers):
-        self.model, self.turns, self.answers = "m", [], list(answers)
+        self.model, self.turns, self.sent, self.answers = "m", [], [], list(answers)
 
     @contextlib.contextmanager
     def full(self):
@@ -545,6 +777,63 @@ def test_late_headers_alone_do_not_show_that_a_request_waited(monkeypatch, name)
     monkeypatch.setattr(suite, "OPEN_ISSUES", {name: 1112})
     row = suite.run_scenario(Late(), name)
     assert (row["result"], row.get("issue")) == ("expected-fail", 1112), row
+
+
+class Ending(Told):
+    """Two seats, and an answer that ends by itself at a moment of the scenario."""
+
+    full, still_held = suite.Suite.full, staticmethod(suite.Suite.still_held)
+
+    def __init__(self, moment, which, *positions):
+        super().__init__(*places(*positions))
+        self.cluster = type("Cluster", (), {"user_cap": 1, "seats": 2, "keys": ["a", "b", "c"]})
+        self.moment, self.which, self.made = moment, which, []
+
+    def hold(self, key):
+        self.made.append(Waiting(key))
+        return self.made[-1]
+
+    def must_wait(self, *_):
+        self.comes("the watch")
+        return True
+
+    def until(self, what, done):
+        self.comes(what)
+        super().until(what, done)
+
+    def comes(self, moment):
+        if moment == self.moment:
+            self.made[self.which].ended.set()
+
+
+@pytest.mark.parametrize(
+    ("name", "moment", "which", "positions"),
+    [
+        ("queue-position", "the watch", 1, [None]),  # it runs, so it has no place any more
+        ("queue-position", FREED, 1, [1, 2, 1, None, None]),
+        ("queue-position", FREED, 2, [1, 2, 1, None, None]),  # the first waiter's own answer
+        ("queue-when-all-seats-are-taken", FREED, 1, []),  # whose seat did it get?
+        ("user-cap", "an answer once the user is below the cap", 1, []),
+    ],
+)
+def test_no_verdict_stands_when_a_held_answer_ended_by_itself(name, moment, which, positions):
+    door = Ending(moment, which, *positions)
+    if name == "user-cap":
+        door.cluster.user_cap = 2
+        door.send = Late.send.__get__(door)
+    row = suite.run_scenario(door, name)
+    assert (row["result"], row.get("detail")) == ("fail", ENDED), row
+
+
+def test_a_waiter_that_gets_no_seat_is_a_fault_also_when_the_held_answers_ended():
+    """A door that leaves a free seat unused must not be excused (issue 2503)."""
+    held = [Waiting()]
+    held[0].ended.set()
+    with pytest.raises(suite.NotAsAskedError, match="not within 0 s: a seat"):
+        door = Told()
+        door.cluster = type("Cluster", (), {"limit_s": 0})
+        with suite.Suite.holding(door, held):
+            suite.Suite.until(door, "a seat", lambda: False)
 
 
 class Early(Told):

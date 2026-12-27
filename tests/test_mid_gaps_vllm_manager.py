@@ -9,6 +9,9 @@ import pytest
 
 from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE, VLLMServerManager
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 
 @pytest.mark.parametrize(
     "error, text",

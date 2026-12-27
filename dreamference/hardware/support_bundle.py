@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Final
 from dreamference import __version__, toml_reader
 from dreamference.hardware.gpu_platform import current_platform
 from dreamference.hardware.support_bundle_error import SupportBundleError
+from dreamference.link_or_copy import is_link
 
 if TYPE_CHECKING:
     from dreamference.config.log_redactor import LogRedactor
@@ -1741,13 +1742,17 @@ class SupportBundle:
             raise SupportBundleError(f"A bundle takes at most {MAX_CONTENT_RECORDS} records.")
         ragon_home = home / ".ragon" if home is not None else Path(CodexInstaller.home_dir())
         directory = ragon_home / CONTENT_DEBUG_DIR
+        base = home if home is not None else Path.home()
+        if not ragon_home.is_relative_to(base):
+            base = ragon_home.parent
         entries: list[tuple[str, str]] = []
         redacted = 0
         for name in wanted:
             path = directory / f"{name}.jsonl"
             if (
                 not CONTENT_RECORD_RE.fullmatch(name)
-                or directory.is_symlink()
+                or not cls._reached_without_link(directory, base)
+                or not cls._lies_below(path, directory)
                 or not path.is_file()
             ):
                 raise SupportBundleError(f"No content-debug record {name!r}.")
@@ -1761,6 +1766,24 @@ class SupportBundle:
             entries.append((f"{CONTENT_RECORDS_ARCHIVE_ROOT}/{name}.jsonl", clean))
             redacted += count
         return entries, redacted
+
+    @staticmethod
+    def _reached_without_link(path: Path, base: Path) -> bool:
+        """Whether no step of `path` below `base` is a link; `base` itself may be one."""
+        step = base
+        for part in path.relative_to(base).parts:
+            step = step / part
+            if is_link(step):
+                return False
+        return True
+
+    @staticmethod
+    def _lies_below(path: Path, folder: Path) -> bool:
+        """Whether `path` is the entry of that name in `folder`, and no link leads elsewhere."""
+        try:
+            return not is_link(path) and path.resolve(strict=True).parent == folder.resolve()
+        except (OSError, RuntimeError):
+            return False
 
     @classmethod
     def _collect_entries(
@@ -1791,27 +1814,19 @@ class SupportBundle:
         redacted_total += count
 
         cfg_dir = base_home / ".config" / "dreamference"
-        toml_entry = cls._collect_grammar_file(
-            cfg_dir / "config.toml",
-            MAX_FILE_BYTES,
-            is_toml=True,
-            redactor=redactor,
-            extra_secrets=extra_secrets,
-        )
-        if toml_entry is not None:
-            entries.append(("config/config.toml", toml_entry[0]))
-            redacted_total += toml_entry[1]
-
-        adv_entry = cls._collect_grammar_file(
-            cfg_dir / "node-advertise.json",
-            MAX_FILE_BYTES,
-            is_toml=False,
-            redactor=redactor,
-            extra_secrets=extra_secrets,
-        )
-        if adv_entry is not None:
-            entries.append(("config/node-advertise.json", adv_entry[0]))
-            redacted_total += adv_entry[1]
+        for file_name, is_toml in (("config.toml", True), ("node-advertise.json", False)):
+            if not cls._reached_without_link(cfg_dir / file_name, base_home):
+                continue
+            entry = cls._collect_grammar_file(
+                cfg_dir / file_name,
+                MAX_FILE_BYTES,
+                is_toml=is_toml,
+                redactor=redactor,
+                extra_secrets=extra_secrets,
+            )
+            if entry is not None:
+                entries.append((f"config/{file_name}", entry[0]))
+                redacted_total += entry[1]
 
         log_entries, log_redacted = cls._collect_logs(
             base_home,
@@ -1921,6 +1936,8 @@ class SupportBundle:
         content_free = cls._content_free(base_home)
 
         for prefix, root in roots:
+            if not cls._reached_without_link(root, base_home):
+                continue
             for file_path, arc_rel in cls._iter_safe_log_files(root, excluded):
                 component = file_path.name.split(".", 1)[0]
                 if content_free and not cls._is_component_log(arc_rel, component):
@@ -2020,7 +2037,7 @@ class SupportBundle:
 
     @classmethod
     def _iter_safe_log_files(cls, root: Path, excluded: Path) -> list[tuple[Path, str]]:
-        if not root.exists() or root.is_symlink() or not root.is_dir():
+        if is_link(root) or not root.is_dir():
             return []
         found: list[tuple[Path, str]] = []
         stack: list[tuple[Path, tuple[str, ...]]] = [(root, ())]
@@ -2043,7 +2060,7 @@ class SupportBundle:
         except OSError:
             return
         for child in children:
-            if child.is_symlink():
+            if not cls._lies_below(child, current):
                 continue
             if child.is_dir() and cls._allow_dir(child, parts, excluded):
                 stack.append((child, (*parts, child.name)))

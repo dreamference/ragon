@@ -8,6 +8,7 @@ import pytest
 from dreamference.cli import dreamference_cli_controller as ctl
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as C
 from dreamference.hardware import ModelMatrixRegistry
+from dreamference.node.node_job import NodeJob
 
 
 def _engines(monkeypatch, engines):
@@ -317,6 +318,8 @@ def test_tools_probe():
 def test_moe_probe(monkeypatch):
     import requests
 
+    monkeypatch.setattr(C, "_is_airgapped", classmethod(lambda cls: False))
+
     def get(cfg, status=200):
         return lambda *a, **k: MagicMock(status_code=status, json=lambda: cfg)
 
@@ -350,3 +353,25 @@ def test_no_fall_back_to_sglang_on_a_strix_halo_linux_node(monkeypatch):
     assert C._may_fall_back("qwen3.8-27b-nvfp4-dflash2", None, False) is True
     monkeypatch.setenv("DREAMFERENCE_PLATFORM", "strix-halo-linux")
     assert C._may_fall_back("qwen3.8-27b-nvfp4-dflash2", None, False) is False
+
+
+@pytest.fixture(params=["on", "off"], ids=["airgapped", "open"])
+def level(request, monkeypatch):
+    """The node's air-gap level, as the one reader answers it."""
+    monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: request.param))
+    return request.param
+
+
+def test_deep_inspection_does_not_ask_the_hub_when_airgapped(level, monkeypatch):
+    import requests
+
+    monkeypatch.setattr(C, "_is_airgapped", classmethod(lambda cls: level == "on"))
+    asked = []
+
+    def get(url, **kw):
+        asked.append(url)
+        raise requests.ConnectionError
+
+    monkeypatch.setattr(requests, "get", get)
+    assert C._inspect_probe_moe("org/Mixtral-8x7B") == "Yes (heuristic)"
+    assert bool(asked) is (level == "off")

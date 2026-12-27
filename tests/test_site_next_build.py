@@ -31,6 +31,7 @@ SECTION_IDS = [
     "compare",
     "faq",
     "comparison",
+    "companies",
     "cta",
     "footer",
 ]
@@ -69,13 +70,12 @@ def test_next_scaffold_writes_concatenated_css_and_js(
     src = WEBSITE / "src" / "next"
     css = (tmp_path / "next" / "next.css").read_text(encoding="utf-8")
     js = (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
-    assert (
-        css
-        == "\n".join(
-            p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "css").glob("*.css"))
-        )
-        + "\n"
+    sources = "\n".join(
+        p.read_text(encoding="utf-8").rstrip("\n") for p in sorted((src / "css").glob("*.css"))
     )
+    # Comments are left out: they count against the page's size budget.
+    assert "/*" not in css
+    assert css == BUILDER.strip_css_comments(sources + "\n")
     assert css.strip() and js.strip()
     assert js == (
         "\n".join(
@@ -196,7 +196,7 @@ def test_size_budget_names_the_page_and_its_size(
     first = f"next/{CODES[0]}/index.html"
     assert first in message, message
     assert re.search(rf"{first} with its assets is \d{{6,}} bytes", message), message
-    assert "KB" in message and "290" in message, message
+    assert "KB" in message and "305" in message, message
     assert not (tmp_path / "next" / CODES[0] / "index.html").exists()
 
 
@@ -404,7 +404,7 @@ def _png_size(data: bytes) -> tuple[int, int]:
 def test_og_image_svg_is_drawn_with_the_headline_and_no_raster() -> None:
     svg = OG_SVG.read_text(encoding="utf-8")
     assert 'width="1200" height="630"' in svg
-    assert "Nothing leaves" in svg and "the machine." in svg
+    assert ">By default,<" in svg and ">no telemetry<" in svg and ">leaves the machine.<" in svg
     assert "<image" not in svg and "data:image" not in svg
 
 

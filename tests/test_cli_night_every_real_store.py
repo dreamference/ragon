@@ -48,7 +48,7 @@ def test_add_list_drop_roundtrip_writes_a_parseable_template(home, tmp_path, cap
     template_id = files[0].parent.name
     automation = tomllib.loads(files[0].read_text())
     assert automation["prompt"] == "fix the flaky test"
-    assert automation["rrule"] == "FREQ=WEEKLY;BYDAY=MO,WE;BYHOUR=1;BYMINUTE=0"
+    assert automation["rrule"] == "FREQ=WEEKLY;BYDAY=MO,WE;BYHOUR=20;BYMINUTE=0"
     assert automation["status"] == "ACTIVE"
     sidecar = tomllib.loads((home / "ragon-automations" / template_id / "ragon.toml").read_text())
     assert (sidecar["kind"], sidecar["role"]) == ("night", "template")

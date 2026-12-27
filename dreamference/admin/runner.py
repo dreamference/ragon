@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, ClassVar, Final, TextIO, TypeGuard
 
@@ -54,6 +54,7 @@ from dreamference.admin.local_reads import (
     STORAGE_USAGE,
     AdminLocalReads,
 )
+from dreamference.admin.unread_list_error import UnreadListError
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES, LabsRegistry
 
@@ -75,7 +76,9 @@ TEXT: Final[dict[str, str]] = {
     "done": "Done.",
     "secret_output": "This action prints a secret; it comes with the one-time result work.",
     "argv_secret": "`{field}` would reach the engine's argument list; it comes with a safer hand-over.",
+    "no_folder": "The folder picked for `{field}` is no longer on this node.",
     "no_list": "`{field}` has no list this node can check it against yet.",
+    "unread_list": "This node could not read its list `{field}`.",
     "not_choice": "`{field}` is not one of the choices.",
     "unplaceable": "`{field}` cannot be placed on this command.",
     "unknown_action": "This node does not know that action. Update it to use this page.",
@@ -199,6 +202,10 @@ TABLE_SAMPLES: Final[str] = "samples"
 TABLE_METRICS: Final[str] = "metrics"
 STATE_OK: Final[str] = "ok"
 STATE_DOWN: Final[str] = "down"
+# The update jobs whose failed answer still says whether a node was changed (`fields.changed`).
+UPDATE_JOB_ACTIONS: Final[frozenset[str]] = frozenset(
+    {"update.run", "update.roll", "update.rollback"}
+)
 STATE_FAILED: Final[str] = "failed"
 BAD_PROBE_STATES: Final[frozenset[str]] = frozenset({"degraded", "down"})
 DAY_SECONDS: Final[int] = 86400
@@ -246,6 +253,7 @@ AUDIT_EGRESS: Final[str] = "audit.egress"
 ALWAYS_ON: Final[dict[str, tuple[str, ...]]] = {
     AUDIT_EGRESS: ("json",),
     "node.remove": ("yes",),
+    "matrix.remove": ("yes",),
 }
 AUDIT_SURFACE_FIELD: Final[str] = "surface"
 COMPAT_FIELD: Final[str] = "compat"
@@ -267,6 +275,9 @@ _PICK_FORBIDDEN_CHARS: Final[tuple[str, str]] = ("/", "\\")
 _IMAGE_REF_SEPARATORS: Final[tuple[str, str]] = (":", "/")
 # The marker of an input chosen from a list: `pick:<list>` or `list:pick:<list>`.
 PICK: Final[str] = "pick:"
+# Their lists show an ID or a name; the command takes the folder and the host behind it.
+INDEX_ACTION: Final[str] = "index"
+TRAIN_ACTION: Final[str] = "adapter.train"
 # Handlers that print no secret: their jobs keep a log, scrubbed as every other one is. The output of
 # any other handler is thrown away, except a backup's.
 KEPT_OUTPUT: Final[frozenset[str]] = frozenset({HOST_SETUP})
@@ -389,6 +400,8 @@ NO_SECRET_OUTPUT: Final[frozenset[str]] = frozenset(
         "second-step.remove",
         "node.user.second-step.reset",
         AIRGAP_SET,
+        "telemetry.export.set",
+        "telemetry.export.off",
         CERT_LIST,
         CERT_RENEW,
         CERT_REVOKE,
@@ -538,6 +551,7 @@ class AdminRunner:
             or AdminEnterprise.runner_handlers().get(action)
             or AdminLocalReads.runner_handlers().get(action)
             or cls._cluster_index_handlers().get(action)
+            or cls._telemetry_export_handlers().get(action)
             or cls._chat_handlers().get(action)
         )
 
@@ -865,7 +879,7 @@ class AdminRunner:
             else:
                 setattr(namespace, surface, True)
         vars(namespace).update(dict.fromkeys(ALWAYS_ON.get(action, ()), True))
-        for field, value in inputs.items():
+        for field, value in cls._named(action, inputs).items():
             if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
                 continue
             option = cls._option(parser, cls._dest(action, field))
@@ -879,6 +893,33 @@ class AdminRunner:
             needed = item.required if item.option_strings else item.nargs in (None, "+")
             if needed and item.dest not in given and not isinstance(item, argparse._HelpAction):
                 raise AdminRefusalError(f"`{action}`: {cls._text('not_wired')} (`{item.dest}`)")
+
+    @classmethod
+    def _resolved(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """The inputs as the command takes them, where a list shows a name for the value itself.
+
+        Raises:
+            AdminRefusalError: The picked folder is not there any more.
+        """
+        given = dict(inputs)
+        if action == INDEX_ACTION and given.get("dir"):
+            from dreamference.admin.cluster_index_actions import AdminClusterIndexActions
+
+            folder = AdminClusterIndexActions.index_folder(given["dir"])
+            if folder is None:
+                raise AdminRefusalError(f"`{action}`: {cls._text('no_folder', field='dir')}")
+            given["dir"] = str(folder)
+        return given
+
+    @staticmethod
+    def _named(action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
+        """The inputs with a picked Forge repository named as the training command takes it."""
+        from dreamference.forge.forge_repositories import CHECKOUT_PREFIX
+
+        given = dict(inputs)
+        if action == TRAIN_ACTION and given.get("repo"):
+            given["repo"] = f"{CHECKOUT_PREFIX}{given['repo']}"
+        return given
 
     @classmethod
     def _fill_lists(
@@ -987,7 +1028,7 @@ class AdminRunner:
         spec = catalogue.load_catalogue()["actions"][action]["inputs"]
         words = ["ragon-admin", *action.split(".")]
         positional: list[str] = []
-        for field, value in inputs.items():
+        for field, value in cls._named(action, inputs).items():
             if action == AUDIT_EGRESS and field == AUDIT_SURFACE_FIELD:
                 if not isinstance(value, str) or value not in AUDIT_SURFACES:
                     raise AdminRefusalError(
@@ -1128,7 +1169,8 @@ class AdminRunner:
             section = catalogue.load_catalogue()
             if action not in section["actions"]:
                 return cls._unlisted(action, inputs, op)
-            picker_lists = cls._picker_lists(action, lists)
+            closed = cls._closed_here(action, section, effective_platform)
+            picker_lists = cls._picker_lists(action, lists, None if closed else inputs)
             try:
                 catalogue.vet_action_inputs(action, inputs, picker_lists, section)
             except AdminRefusalError as error:
@@ -1166,7 +1208,13 @@ class AdminRunner:
             list_name = request.get("list")
             if not isinstance(list_name, str) or not list_name:
                 return cls._refused(cls._text("bad_request"), refused="request")
-            values = AdminLocalReads.choices(list_name)
+            try:
+                with contextlib.redirect_stdout(sys.stderr):
+                    values = AdminLocalReads.choices(list_name)
+            except UnreadListError as error:
+                return cls._refused(str(error), refused="unreadable")
+            except Exception:  # noqa: BLE001 - a failure is an answer, and names no message
+                return cls._refused(cls._text("unread_list", field=list_name), refused="unreadable")
             items = [{"id": val, "label": val} for val in values]
             return {
                 "ok": True,
@@ -1311,8 +1359,18 @@ class AdminRunner:
             return busy or cls._execute(action, inputs, spec)
 
     @classmethod
-    def _picker_lists(cls, action: str, lists: Mapping[str, Any] | None) -> dict[str, Any]:
-        """Builds the picker lists for an action, adding local defaults when absent."""
+    def _picker_lists(
+        cls,
+        action: str,
+        lists: Mapping[str, Any] | None,
+        inputs: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Builds the picker lists for an action, adding local defaults when absent.
+
+        A request brings no lists, so each picked field in `inputs` is checked against the list
+        that this node offers for it now. A list that cannot be read stays absent, and the pick is
+        refused. An action that is closed here anyway passes no inputs: its answer is the reason.
+        """
         resolved = (
             {**AdminBackups().lists(), **dict(lists or {})}
             if action.startswith(BACKUP_PREFIX)
@@ -1357,7 +1415,22 @@ class AdminRunner:
             for key, items in cls._swe_bench_lists().items():
                 resolved.setdefault(key, items)
         cls._apply_cluster_index_lists(action, lists, resolved)
+        if lists is None and inputs:
+            cls._offer_lists(action, inputs, resolved)
         return resolved
+
+    @staticmethod
+    def _offer_lists(action: str, inputs: Mapping[str, Any], resolved: dict[str, Any]) -> None:
+        """Adds this node's own list for each picked field that has none yet."""
+        spec = catalogue.load_catalogue()["actions"][action]["inputs"]
+        kinds = (str(spec.get(field, "")) for field in inputs)
+        names = {kind.split(PICK, 1)[1].rstrip("?") for kind in kinds if PICK in kind}
+        for name in sorted(names - resolved.keys()):
+            offered = None
+            with contextlib.suppress(Exception), contextlib.redirect_stdout(sys.stderr):
+                offered = AdminLocalReads.offered(name)
+            if offered is not None:
+                resolved[name] = offered
 
     @staticmethod
     def _record_changing(record: Mapping[str, Any]) -> bool:
@@ -1509,7 +1582,8 @@ class AdminRunner:
             return cls._refused(cls._text("not_long"), refused="not_long")
         if effective["root"] != NO_ROOT and action != HOST_SETUP:
             return cls._refused(cls._text("root_unavailable"), refused="root_unavailable")
-        picker_lists = cls._picker_lists(action, lists)
+        closed = cls._closed_here(action, section, platform)
+        picker_lists = cls._picker_lists(action, lists, None if closed else inputs)
         try:
             catalogue.vet_action_inputs(action, inputs, picker_lists, section)
         except AdminRefusalError as error:
@@ -1523,7 +1597,7 @@ class AdminRunner:
         if blocked is not None or cls.handler(action) is not None:
             return blocked
         try:
-            cls.build_namespace(action, inputs)
+            cls.build_namespace(action, cls._resolved(action, inputs))
         except AdminRefusalError as error:
             return cls._refused(str(error), refused="inputs")
         return None
@@ -1797,7 +1871,7 @@ class AdminRunner:
                 return {"ok": False, "local": True, "refused": kind, "summary": message}
             with contextlib.suppress(ValueError, OSError):
                 AdminJobs.index_record(record)
-            return {"ok": True, "local": True, "record": AdminJobs.present(record)}
+            return {"local": True, **AdminJobs.cancel_answer(record)}
         return {"ok": False, "local": False, "refused": "no_job", "summary": cls._text("no_job")}
 
     @classmethod
@@ -2015,6 +2089,29 @@ class AdminRunner:
         return status
 
     @classmethod
+    def _failed_queued_answer(
+        cls, action: str, raw: Mapping[str, Any], registered: Sequence[object]
+    ) -> dict[str, Any]:
+        """The answer of a queued handler that said `ok: false`, without the handler's fields.
+
+        An update job that stopped half way still says whether it changed a node: a boolean
+        `changed` stays. Every other field can carry a member's error text, a path or a host
+        name, which `scrub` does not know, so none of them reaches the record.
+        """
+        summary = (
+            str(raw.get("summary", ""))
+            if action not in cls.HANDLERS and action.startswith(BACKUP_PREFIX)
+            else ""
+        ) or cls._text("failed")
+        hidden = {str(number): value for number, value in enumerate(registered)}
+        failed: dict[str, Any] = {"ok": False, "summary": str(AdminJobs.scrub(summary, hidden))}
+        fields = raw.get("fields")
+        changed = fields.get("changed") if isinstance(fields, Mapping) else None
+        if action in UPDATE_JOB_ACTIONS and isinstance(changed, bool):
+            failed["fields"] = {"changed": changed}
+        return failed
+
+    @classmethod
     def _run_queued_action(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Runs a vetted queued action inside `AdminJobs.unit_output` without temporary files."""
         bag: dict[str, Any] = {}
@@ -2028,17 +2125,11 @@ class AdminRunner:
                 cls._register_sidecar_secrets(action)
                 ok = bool(raw.get("ok", True))
                 if not ok:
-                    summary = (
-                        str(raw.get("summary", ""))
-                        if action not in cls.HANDLERS and action.startswith(BACKUP_PREFIX)
-                        else ""
-                    ) or cls._text("failed")
-                    hidden_err = {str(number): value for number, value in enumerate(registered)}
-                    return {"ok": False, "summary": str(AdminJobs.scrub(summary, hidden_err))}
+                    return cls._failed_queued_answer(action, raw, registered)
                 summary = str(raw.get("summary", "")) or cls._text("done")
                 fields = raw.get("fields", {})
             else:
-                namespace = cls.build_namespace(action, inputs)
+                namespace = cls.build_namespace(action, cls._resolved(action, inputs))
                 cls._call_command(namespace)
                 cls._register_sidecar_secrets(action)
                 ok, summary, fields = True, cls._text("done"), {}
@@ -2117,6 +2208,18 @@ class AdminRunner:
         return None
 
     @classmethod
+    def _closed_here(cls, action: str, section: Mapping[str, Any], platform: str | None) -> bool:
+        """Whether this node greys the action out, whatever its inputs are."""
+        by_command = cls.handler(action) is None
+        return (
+            PLANNED in section["actions"][action]
+            or cls._accounts_gate(action) is not None
+            or cls.platform_answer(action, platform) is not None
+            or cls.source_answer(action) is not None
+            or (by_command and (action in SECRET_OUTPUT or not cls.wired(action, {})))
+        )
+
+    @classmethod
     def _blocked(
         cls,
         action: str,
@@ -2179,7 +2282,7 @@ class AdminRunner:
         namespace: argparse.Namespace | None = None
         if cls.handler(action) is None:
             try:
-                namespace = cls.build_namespace(action, inputs)
+                namespace = cls.build_namespace(action, cls._resolved(action, inputs))
             except AdminRefusalError as error:
                 return cls._refused(str(error), refused="inputs")
         bag: dict[str, Any] = {}
@@ -3194,6 +3297,7 @@ class AdminRunner:
     @classmethod
     def _forge_repositories(cls, running: bool) -> tuple[list[dict[str, Any]], bool]:
         """Reads non-secret repository descriptors when the Forge container runs."""
+        from dreamference.forge.forge_mirrors import ForgeMirrors
         from dreamference.forge.forge_repositories import ForgeRepositories
 
         if not running:
@@ -3218,7 +3322,7 @@ class AdminRunner:
                 "name": full_name,
                 "private": ForgeRepositories.never_mirrored(dict(repo)),
                 "archived": bool(repo.get("archived")),
-                "mirror": bool(repo.get("mirror")),
+                "mirror": ForgeMirrors.working(dict(repo)),
             }
             for repo in entries
             if _FORGE_REPO_NAME.fullmatch(full_name := str(repo.get("full_name") or ""))
@@ -3321,7 +3425,7 @@ class AdminRunner:
         ok = ForgeService.on(show_password=False) == 0
         cls._register_forge_secrets()
         if not ok:
-            why = ForgeService.last_failure
+            why = ForgeService.last_failure.removesuffix(".")
             summary = f"Could not start Forge: {why}." if why else "Could not start Forge."
             return {"ok": False, "summary": summary, "fields": {}}
         return {
@@ -4042,6 +4146,11 @@ class AdminRunner:
             summary = f"Applied {done_count} host fix(es)."
         else:
             summary = f"Applied {done_count} fix(es); {remaining} step(s) need manual action."
+            # On an air-gapped node: which package to bring, and how.
+            for item in steps:
+                manual = str(item.get("manual") or "") if isinstance(item, Mapping) else ""
+                if manual.startswith("This node is air-gapped"):
+                    summary += f" {manual}"
         return {
             "ok": True,
             "summary": summary,
@@ -5062,9 +5171,12 @@ class AdminRunner:
         if not has_home:
             return ON, False
         user_path = ConfigPathResolver.user_path()
-        if not user_path.exists():
-            return OFF, True
-        if user_path.is_dir():
+        try:
+            if ConfigPathResolver.is_missing(user_path):
+                return OFF, True
+            if not user_path.is_file():
+                return ON, False
+        except OSError:
             return ON, False
         try:
             if user_path.suffix == TOML_SUFFIX:
@@ -6202,6 +6314,12 @@ class AdminRunner:
         sink.write(json.dumps(answer, ensure_ascii=False) + "\n")
         sink.flush()
         return 0
+
+    @staticmethod
+    def _telemetry_export_handlers() -> dict[str, Handler]:
+        from dreamference.admin.telemetry_export_actions import TelemetryExportActions
+
+        return TelemetryExportActions.runner_handlers()
 
     @staticmethod
     def _cluster_index_handlers() -> dict[str, Handler]:

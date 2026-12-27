@@ -1839,8 +1839,8 @@ pub(crate) fn store_new(codex_home: PathBuf) -> AutomationStore {
     AutomationStore { codex_home }
 }
 
+/// The store's lock, held until it is dropped; the system frees it when the process dies.
 struct FileLock {
-    #[cfg(unix)]
     file: fs::File,
 }
 
@@ -1856,34 +1856,15 @@ impl AutomationStore {
             .write(true)
             .truncate(false)
             .open(&lock_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            // SAFETY: file is an open descriptor owned by `file` for the duration of `flock`.
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-            if rc != 0 {
-                return Err(AutomationError::Io(
-                    std::io::Error::last_os_error().to_string(),
-                ));
-            }
-            Ok(FileLock { file })
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = file;
-            Ok(FileLock {})
-        }
+        file.lock()?;
+        Ok(FileLock { file })
     }
 }
 
-#[cfg(unix)]
 impl Drop for FileLock {
     fn drop(&mut self) {
-        use std::os::unix::io::AsRawFd;
-        // SAFETY: `self.file` remains open until after `drop` returns.
-        unsafe {
-            let _ = libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-        }
+        // Unlocked before the close: a child between its fork and its exec still has a copy open.
+        let _ = self.file.unlock();
     }
 }
 

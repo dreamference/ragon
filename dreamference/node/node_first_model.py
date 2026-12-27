@@ -20,6 +20,7 @@ IN_USE: Final[str] = "in_use"
 LOOPBACK: Final[str] = "127.0.0.1"
 CONTAINERS: Final[str] = "name=^dreamference-vllm-"
 LOOK_S: Final[float] = 5.0
+ADVISOR_HALF: Final[str] = "it runs a half of the advisor"
 
 
 class NodeFirstModel:
@@ -45,9 +46,12 @@ class NodeFirstModel:
     @classmethod
     def in_use(cls) -> str:
         """Return why this node must be left as it is; empty only when it surely is free."""
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.config import DreamferenceConfig
         from dreamference.night_shift.night_shift_queue import NightShiftQueue
 
+        if AdvisorServeOnly.on():
+            return ADVISOR_HALF
         if holder := NightShiftQueue.runner_holder():
             return f"{holder} holds it"
         if DreamferenceConfig().model_assigned:

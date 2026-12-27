@@ -134,6 +134,22 @@ fn check(method: &Method, uri: &Uri, headers: &HeaderMap, body: &Bytes) -> Resul
         if !room.starts_with('!') {
             return Err(not_found());
         }
+        if action == "state" && method == Method::GET {
+            // `!bob` is Bob's room, every other one the owner's.
+            let user = if room.starts_with("!bob") { "@bob:node.tail.ts.net" } else { OWNER };
+            let event = |kind: &str, key: &str, content: Value| json!({ "type": kind, "state_key": key, "event_id": "$s", "sender": BOT, "content": content });
+            return Ok(json!([
+                event("m.room.member", BOT, json!({ "membership": "join" })),
+                event("m.room.member", user, json!({ "membership": "join" })),
+                event("m.room.join_rules", "", json!({ "join_rule": "invite" })),
+            ]));
+        }
+        if action.trim_end_matches('/') == "state/m.room.history_visibility" && method == Method::PUT {
+            if !["invited", "joined", "shared", "world_readable"].contains(&json_body()?["history_visibility"].as_str().unwrap_or_default()) {
+                return Err(bad("unknown history visibility"));
+            }
+            return Ok(json!({ "event_id": "$h" }));
+        }
         if action == "leave" && method == Method::POST {
             json_body()?;
             return Ok(json!({}));
@@ -325,6 +341,7 @@ async fn empty_sync_keeps_the_last_served_cursor() {
 async fn every_request_the_adapter_builds_is_accepted_by_the_strict_homeserver() {
     let (strict, root) = strict_server().await;
     let dir = setup("flow", &root);
+    MatrixState { rooms: [(OWNER.to_string(), "!dm:node.tail.ts.net".to_string())].into(), ..Default::default() }.save(&dir).unwrap();
     let api = MatrixApi::new(&root, "bot-token");
     assert_eq!(api.create_direct(OWNER).await.unwrap(), "!dm:node.tail.ts.net");
     assert!(api.join("!r:node.tail.ts.net").await.is_ok());
@@ -447,13 +464,23 @@ async fn the_bridge_loop_handles_sync_events_without_a_refusal() {
 /// loopback accounts primary, saved as a Matrix binding and answered by a notice.
 #[tokio::test]
 async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
+    pairs_through_the_primary("pair", false).await;
+}
+
+/// The same for a sender whose pairing was revoked on the Account page (#3860).
+#[tokio::test]
+async fn a_revoked_sender_pairs_again_through_the_primary_and_gets_a_notice() {
+    pairs_through_the_primary("pair-again", true).await;
+}
+
+async fn pairs_through_the_primary(tag: &str, revoked: bool) {
     use axum::Json;
     use axum::routing::post;
     const BOB: &str = "@bob:node.tail.ts.net";
     const ROOM: &str = "!bob:node.tail.ts.net";
     let (strict, root) = strict_server().await;
     // The chat folder sits in `<home>/.ragon/chat`; the service key lives under `<home>/.config`.
-    let home = setup("pair", &root);
+    let home = setup(tag, &root);
     let dir = home.join(".ragon/chat");
     std::fs::create_dir_all(&dir).unwrap();
     let config = json!({ "homeserver": root, "server_name": "node.tail.ts.net", "user_id": BOT, "access_token": "bot-token", "allowed": [OWNER, BOB] });
@@ -472,11 +499,17 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
                 if good {
                     (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-matrix" })))
                 } else {
-                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
                 }
             }
         }),
-    );
+    )
+    .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }));
+    if revoked {
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("matrix", BOB, ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: format!("matrix:{ROOM}") });
+        bindings.save(&dir).unwrap();
+    }
     let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -497,7 +530,7 @@ async fn an_unbound_sender_pairs_through_the_primary_and_gets_a_notice() {
     let task = tokio::spawn(syncer.run());
     let mut done = false;
     for _ in 0..500 {
-        if ragon_chat::bindings::Bindings::load(&dir).get("matrix", BOB).is_some() && !strict.find("PUT", &format!("/rooms/{ROOM}/send/m.room.message/")).is_empty() {
+        if ragon_chat::bindings::Bindings::load(&dir).get("matrix", BOB).is_some_and(|b| b.key == "sk-ragon-matrix") && !strict.find("PUT", &format!("/rooms/{ROOM}/send/m.room.message/")).is_empty() {
             done = true;
             break;
         }

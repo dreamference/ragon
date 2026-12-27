@@ -22,6 +22,7 @@ from dreamference.cli.installed_version import InstalledVersion
 from dreamference.cli.monitor_command import MONITOR_COMMAND, MonitorCommand
 from dreamference.cli.peer_command import PEER_COMMAND, PeerCommand
 from dreamference.config import DreamferenceConfig, ProxyBypass
+from dreamference.config.airgap_refusal_error import AirgapRefusalError
 from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DEFAULT_MODEL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.config.setup_logging import command_span, setup_logging
@@ -49,10 +50,12 @@ from dreamference.runner import (
 )
 from dreamference.vllm_server import (
     DEFAULT_DIFFUSION_PORT,
+    DEFAULT_VLLM_IMAGE,
     DiffusionServerManager,
     VLLMServerManager,
 )
 from dreamference.vllm_server.model_loading_monitor import create_model_loading_monitor
+from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
 if TYPE_CHECKING:
     from rich.console import Console
@@ -72,6 +75,8 @@ def rich_console() -> "Console":
 
 
 # `ragon-admin benchmark_server` is retired in favour of `ragon-admin profile` (one release of pointer).
+# The config key `server start` says it ignores (#3811).
+SCHEDULER_STEPS_KEY: Final[str] = "num_scheduler_steps"
 BENCHMARK_SERVER_POINTER: Final[str] = (
     "`ragon-admin benchmark_server` was retired: use `ragon-admin profile` "
     "(specs/DREAMFERENCE_PROFILING.md; `ragon-admin profile --help`)."
@@ -104,6 +109,7 @@ _CODE_FENCE: Final[str] = "```"
 _ARG_ENABLE_PREFIX_CACHING: Final[str] = "--enable-prefix-caching"
 _ARG_GMAIL: Final[str] = "gmail"
 _ARG_IMAGES: Final[str] = "images"
+_ARG_RENEW: Final[str] = "renew"
 _PROBE_ERRORS: Final[tuple[type[BaseException], ...]] = (
     OSError,
     ValueError,
@@ -213,11 +219,13 @@ _ARG_PROVISION: Final[str] = "provision"
 _ARG_REMOVE: Final[str] = "remove"
 _ARG_SEARXNG: Final[str] = "searxng"
 _ARG_ADVISOR: Final[str] = "advisor"
+_AGENT_CHOICES: Final = ["codex", "cline", "continue", "openhands"]
 _WINDOWS: Final = "win32"
 _ADVISOR_SETUP: Final[str] = "setup"
 _ADVISOR_REMOVE: Final[str] = "remove"
 _ADVISOR_TEXT_ONLY: Final[str] = "text-only"
 _ARG_SERVER: Final[str] = "server"
+_ARG_GUARD: Final[str] = "guard"
 _ARG_SERVE_JOB: Final[str] = "serve-job"
 _ARG_CERTIFICATES: Final[str] = "certificates"
 _ARG_DOOR: Final[str] = "door"
@@ -247,6 +255,34 @@ def _matrix_start_words(argv: list[str]) -> list[str]:
     return []
 
 
+def _refuse_forge_record(args: argparse.Namespace) -> None:
+    """Ends `node enable` before it advertises anything when its `--forge-record` cannot be taken."""
+    if args.no_forge or args.forge_record is None:
+        return
+    from dreamference.forge.forge_service import ForgeService
+
+    refusal = ForgeService.record_refusal(args.forge_record)
+    if refusal:
+        sys.exit(f"❌ {refusal}")
+
+
+def _set_up_forge(args: argparse.Namespace) -> bool:
+    """Sets the node's forge up for `node enable`, with the record it was told of, if any.
+
+    Returns:
+        bool: False when the forge refused, to keep its role and data. One that waits for the
+        record, is off or did not start is reported and leaves the node enabled: it works without.
+    """
+    from dreamference.forge.forge_service import REFUSED, ForgeService
+
+    ForgeService.last_outcome = ""
+    if args.forge_record is not None:
+        ForgeService.setup(record=(args.forge_record, args.forge_record_name))
+    else:
+        ForgeService.setup()
+    return ForgeService.last_outcome != REFUSED
+
+
 def _start_node_monitor() -> None:
     """Start the node monitor after `node enable` and say so when it does not run."""
     from dreamference.node.node_monitor_service import NodeMonitorService
@@ -272,6 +308,35 @@ class DreamferenceCLIController:
         from dreamference.node.node_browser import NodeBrowser
 
         AccountsMigrate.choose(NodeBrowser.browse)
+
+    @classmethod
+    def _init_settings(cls, args: argparse.Namespace) -> dict[str, str]:
+        """The options given to `init` that its config file keeps, by file key.
+
+        Args:
+            args (argparse.Namespace): The parsed command line.
+
+        Returns:
+            dict[str, str]: Only the options that were given.
+
+        Raises:
+            SystemExit: An option was given an empty value.
+        """
+        options = {
+            "vllm_host": ("--vllm-host", args.vllm_host),
+            "model": ("--model", args.model),
+            "draft_model": ("--draft-model", args.draft_model),
+            "agent_runner": ("--agent", args.agent),
+            "hf_token": ("--hf-token", args.hf_token),
+        }
+        given = {}
+        for key, (flag, value) in options.items():
+            if value is None:
+                continue
+            if not value.strip():
+                sys.exit(f"❌ {flag} was given an empty value; nothing was changed.")
+            given[key] = value
+        return given
 
     @classmethod
     def display_header(cls) -> None:
@@ -599,6 +664,21 @@ class DreamferenceCLIController:
         return rows
 
     @classmethod
+    def _engine_names(cls) -> "dict[str, str]":
+        """Return the engines' names for people, by their names in the registry."""
+        from dreamference.hardware.model_matrix_registry import (
+            ENGINE_RAGON,
+            ENGINE_SGLANG,
+            ENGINE_VLLM,
+        )
+
+        return {
+            ENGINE_RAGON: "ragon-serve (ragon-engine)",
+            ENGINE_SGLANG: "SGLang",
+            ENGINE_VLLM: "vLLM",
+        }
+
+    @classmethod
     def _server_engine(cls, model: str, requested: str | None, from_flag: bool) -> str | None:
         """Resolves the engine `server start` serves a model with, and says which it is.
 
@@ -629,11 +709,7 @@ class DreamferenceCLIController:
             )
             raise SystemExit(2)
         chosen = requested or engines[0]
-        names = {
-            ENGINE_RAGON: "ragon-serve (ragon-engine)",
-            ENGINE_SGLANG: "SGLang",
-            ENGINE_VLLM: "vLLM",
-        }
+        names = cls._engine_names()
         others = [name for name in engines if name != chosen]
         line = f"⚙️  Engine: {names.get(chosen, chosen)}"
         if others:
@@ -781,6 +857,8 @@ class DreamferenceCLIController:
             reason (str): Why the engine did not start; its first line is shown.
             raw_argv (list[str]): The command line `server start` was given.
         """
+        # A setup that stopped the engine is no failure of that engine, so nothing takes its place.
+        cls._refuse_on_an_advisor_machine()
         vllm_mgr.stop_server(port=args.port)
         vllm_mgr.remove_server(port=args.port)
         first_line = (reason.strip().splitlines() or ["no reason given"])[0][:200]
@@ -910,11 +988,28 @@ class DreamferenceCLIController:
                 f"{concurrency.group(2)}x at {concurrency.group(1)} tokens/request"
             )
 
+        # SGLang's idle check is a warning on our launches (SGLangLaunchBuilder.container_env), so
+        # what it found is shown here: per pool, the total less everything it could account for.
+        reports = re.findall(r"pool memory leak detected! ((?:\[[\w-]+\] total=.*\n?)+)", blob)
+        lost = []
+        for name, total, parts in re.findall(
+            r"\[([\w-]+)\] total=(\d+)((?:, \w+=\d+)+)", reports[-1] if reports else ""
+        ):
+            missing = int(total) - sum(int(n) for n in re.findall(r"=(\d+)", parts))
+            if missing:
+                lost.append(f"{name}: {missing:,} of {int(total):,} lost")
+        if lost:
+            rows["KV Pool Leak"] = "; ".join(lost)
+
         return rows
 
     @classmethod
     def _detect_recipe_drift(
-        cls, model: str, port: int, running_cmd: "list[str]"
+        cls,
+        model: str,
+        port: int,
+        running_cmd: "list[str]",
+        running_env: "list[str] | None" = None,
     ) -> "dict[str, str]":
         """Compares the flags the server is running against the ones its recipe would generate now.
 
@@ -929,9 +1024,11 @@ class DreamferenceCLIController:
             model (str): Model whose recipe defines the expected flags.
             port (int): Port the running server uses, so the rebuilt command matches.
             running_cmd (list[str]): The container's actual argv.
+            running_env (list[str] | None): The container's environment as `NAME=value`, compared
+                for SGLang only; None or empty when it was not read, which is no drift.
 
         Returns:
-            dict[str, str]: One row per differing flag, or a single row confirming they agree.
+            dict[str, str]: One row per differing setting, or a single row confirming they agree.
         """
 
         def parse(argv: "list[str]") -> "dict[str, str]":
@@ -955,20 +1052,14 @@ class DreamferenceCLIController:
         # host and port, and the adapters only a gated launch serves, are not reported as drift.
         # Against the recipe of the engine that runs, which may be one other than the model's default.
         from dreamference.hardware import ModelMatrixRegistry
-        from dreamference.hardware.model_matrix_registry import (
-            ENGINE_RAGON,
-            ENGINE_SGLANG,
-            ENGINE_VLLM,
-        )
         from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS
         from dreamference.vllm_server.ragon_serve_launch_builder import RAGON_SERVE_PROGRAM
-        from dreamference.vllm_server.sglang_launch_builder import SGLANG_ENTRY_POINT
+        from dreamference.vllm_server.sglang_launch_builder import (
+            SGLANG_ENGINE,
+            SGLangLaunchBuilder,
+        )
 
-        running_engine = ENGINE_VLLM
-        if RAGON_SERVE_PROGRAM in running_cmd:
-            running_engine = ENGINE_RAGON
-        elif SGLANG_ENTRY_POINT in running_cmd:
-            running_engine = ENGINE_SGLANG
+        running_engine = cls._engine_of(running_cmd)
         engine = running_engine if running_engine in ModelMatrixRegistry.engines(model) else None
         try:
             expected_full = VLLMServerManager().build_launch_command(
@@ -1010,12 +1101,70 @@ class DreamferenceCLIController:
             if want != have:
                 rows[f"  drift {key}"] = f"running={have or 'absent'}  recipe={want or 'absent'}"
 
+        # A container keeps the environment it was created with: an update changes it only when
+        # `server start` makes a new one. That start needs the memory the old server holds.
+        remedy = ""
+        if running_env and running_engine == SGLANG_ENGINE:
+            env = dict(entry.partition("=")[::2] for entry in running_env)
+            for name, value in SGLangLaunchBuilder.container_env().items():
+                if env.get(name) != value:
+                    rows[f"  drift {name}"] = f"running={env.get(name, 'absent')}  recipe={value}"
+                    remedy = (
+                        "; to apply the recipe's environment: "
+                        "`ragon-admin server stop && ragon-admin server start --engine sglang`"
+                    )
+
         if not rows:
             return {"Recipe Match": "Running flags match the registry recipe"}
         return {
-            "Recipe Match": f"[yellow]{len(rows)} flag(s) differ from the recipe[/yellow]",
+            "Recipe Match": f"[yellow]{len(rows)} setting(s) differ from the recipe{remedy}[/yellow]",
             **rows,
         }
+
+    @classmethod
+    def _engine_of(cls, cmd: list[str]) -> str:
+        """Return the registry's name of the engine a container's command line starts.
+
+        Args:
+            cmd (list[str]): The container's command line.
+
+        Returns:
+            str: The engine; vLLM when the command names neither of the other two.
+        """
+        from dreamference.hardware.model_matrix_registry import (
+            ENGINE_RAGON,
+            ENGINE_SGLANG,
+            ENGINE_VLLM,
+        )
+        from dreamference.vllm_server.ragon_serve_launch_builder import RAGON_SERVE_PROGRAM
+        from dreamference.vllm_server.sglang_launch_builder import SGLANG_ENTRY_POINT
+
+        if RAGON_SERVE_PROGRAM in cmd:
+            return ENGINE_RAGON
+        return ENGINE_SGLANG if SGLANG_ENTRY_POINT in cmd else ENGINE_VLLM
+
+    @classmethod
+    def _engine_fact(cls, inspected: "dict[str, Any]") -> str:
+        """Return the `Engine` fact of `main-model inspect` and `status`.
+
+        Args:
+            inspected (dict[str, Any]): The running container's `Config` block.
+
+        Returns:
+            str: ragon-serve with its engine commit, another engine with its image, or that no
+            running container could be read.
+        """
+        from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
+
+        cmd: list[str] = inspected.get("Cmd") or []
+        if not cmd:
+            return "unknown (no running container of this server to read)"
+        image: str = inspected.get("Image") or ""
+        ragon_args = RagonServeLaunchBuilder.server_args_of(cmd)
+        if ragon_args is not None:
+            labels: dict[str, str] = inspected.get("Labels") or {}
+            return RagonServeLaunchBuilder.facts(image, labels, ragon_args)["Engine"]
+        return f"{cls._engine_names()[cls._engine_of(cmd)]} ({image or 'unknown image'})"
 
     @classmethod
     def _container_config(cls, container: str) -> "dict[str, Any]":
@@ -1036,7 +1185,8 @@ class DreamferenceCLIController:
             )
             if insp.returncode == 0:
                 data = json.loads(insp.stdout)
-                if data:
+                # An exited container keeps its name and its config, but serves nothing.
+                if data and data[0].get("State", {}).get("Running", True):
                     return data[0].get("Config", {})
         except (subprocess.SubprocessError, OSError, ValueError):
             pass
@@ -1174,6 +1324,7 @@ class DreamferenceCLIController:
             return facts
 
         facts["Image"] = cls._image_fact(image)
+        facts["Engine"] = cls._engine_fact(inspected)
         facts["Attention"] = cls._flag_value(cmd, "--attention-backend") or "vLLM default"
         facts["MoE Backend"] = cls._flag_value(cmd, "--moe-backend") or "vLLM default"
         facts["Quantization"] = cls._flag_value(cmd, "--quantization") or "from checkpoint config"
@@ -1200,7 +1351,9 @@ class DreamferenceCLIController:
             # start --model` may serve another, and comparing an SGLang server with a vLLM recipe
             # reported every flag as drift.
             facts.update(
-                cls._detect_recipe_drift(cls._served_key(vllm_host, model_alias), port, cmd)
+                cls._detect_recipe_drift(
+                    cls._served_key(vllm_host, model_alias), port, cmd, inspected.get("Env")
+                )
             )
 
         return facts
@@ -1335,8 +1488,20 @@ class DreamferenceCLIController:
         return action()
 
     @classmethod
+    def _is_airgapped(cls) -> bool:
+        """Whether this node is air-gapped, as the Admin runner decides it.
+
+        Returns:
+            bool: True at any level but `off`, also when the level cannot be read.
+        """
+        from dreamference.config.airgapped_resolver import AIRGAPPED_OFF
+        from dreamference.node.node_job import NodeJob
+
+        return NodeJob.node_airgap_level() != AIRGAPPED_OFF
+
+    @classmethod
     def _run_images(cls, args: argparse.Namespace, config: DreamferenceConfig) -> int:
-        """Runs `ragon-admin images start|stop|status` (specs/DREAMFERENCE_RAGON_ASK.md §6).
+        """Runs `ragon-admin images start|stop|status|renew` (specs/DREAMFERENCE_RAGON_ASK.md §6).
 
         Args:
             args (argparse.Namespace): The parsed arguments.
@@ -1351,25 +1516,51 @@ class DreamferenceCLIController:
         )
 
         if args.images_command == _ARG_START:
+            if cls._is_airgapped():
+                print(
+                    "❌ Image search did not start: this node is air-gapped, or its air-gap level "
+                    "could not be read. Image search downloads from the internet. `ragon airgapped` "
+                    "shows the level; `ragon airgapped default off` lifts it."
+                )
+                return 1
             if not ImageSearchSidecar.start(
                 config.vllm_host, config.model, siglip=not args.no_siglip
             ):
                 print(f"❌ Image search did not start. {ImageSearchSidecar.problem}")
                 return 1
             print(f"✅ Image search is running on http://127.0.0.1:{IMAGE_SEARCH_HOST_PORT}")
+            if ImageSearchSidecar.problem:
+                print(f"⚠️  {ImageSearchSidecar.problem}")
             print(
                 "💡 New ragon sessions on this machine get the image_search tool; it needs SearXNG "
                 "(`ragon-admin searxng start`) and the model server."
             )
             return 0
-        if args.images_command == _ARG_STOP:
-            return 0 if ImageSearchSidecar.stop() else 1
+        if args.images_command in (_ARG_STOP, _ARG_RENEW):
+            stop = args.images_command == _ARG_STOP
+            return 0 if (ImageSearchSidecar.stop() if stop else cls._renew_siglip()) else 1
         if args.images_command == _ARG_STATUS:
             for line in ImageSearchSidecar.status_lines():
                 print(line)
             return 0
-        print("usage: ragon-admin images {start,stop,status,mcp}")
+        print("usage: ragon-admin images {start,stop,status,renew,mcp}")
         return 2
+
+    @classmethod
+    def _renew_siglip(cls) -> bool:
+        """Runs `ragon-admin images renew`, silent when there is nothing to replace.
+
+        Returns:
+            bool: False if an older container could not be replaced.
+        """
+        from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+
+        renewed = ImageSearchSidecar.renew_siglip()
+        if renewed:
+            print("✅ The SigLIP pre-filter was replaced: it no longer sends usage statistics.")
+        elif renewed is False:
+            print(f"❌ {ImageSearchSidecar.problem}")
+        return renewed is not False
 
     @classmethod
     def _run_voice(cls, command: str | None) -> int:
@@ -1768,6 +1959,11 @@ class DreamferenceCLIController:
         )
 
         agent_table.add_row("Local vLLM Server", vllm_str)
+        engine_row = cls._running_engine_status(config, vllm_status["healthy"])
+        if engine_row:
+            agent_table.add_row("Engine", engine_row)
+        if (lost_guard := PsiGuardUnit.notice()) is not None:
+            agent_table.add_row("Memory Guard", f"[yellow]{lost_guard}[/yellow]")
         agent_table.add_row(
             "Active Served Models",
             ", ".join(vllm_status["models"]) if vllm_status["models"] else "None (vLLM idle)",
@@ -1800,7 +1996,6 @@ class DreamferenceCLIController:
             "Prefix Caching / Chunked",
             "[bold green]Enabled (Blackwell GB10 Optimized)[/bold green]",
         )
-        agent_table.add_row("Multi-Step Scheduling", f"{config.num_scheduler_steps} steps/iter")
         agent_table.add_row("KV Cache Dtype", config.kv_cache_dtype or "from model recipe")
         agent_table.add_row("Tool Call Parser", config.resolve_tool_call_parser())
         # Surfaced because on GB10 (SM121) the wrong MoE kernel does not error — it produces
@@ -1816,6 +2011,8 @@ class DreamferenceCLIController:
         agent_table.add_row("Continue IDE Runtime", continue_str)
         agent_table.add_row("OpenHands Docker Runtime", openhands_str)
         agent_table.add_row("ragon agent", codex_str)
+        for name, value in cls._advisor_machine_rows():
+            agent_table.add_row(name, value)
         remote_row = cls._remote_access_status()
         if remote_row:
             agent_table.add_row("Remote Access", remote_row)
@@ -1826,6 +2023,62 @@ class DreamferenceCLIController:
             config_path += " (not present; built-in defaults)"
         agent_table.add_row("Ragon Config Path", config_path)
         return agent_table
+
+    @classmethod
+    def _running_engine_status(cls, config: DreamferenceConfig, healthy: bool) -> str:
+        """The `Engine` row of `ragon-admin status`, in the words of `main-model inspect`.
+
+        Args:
+            config: Active DreamferenceConfig.
+            healthy: Whether the server passed the health check. One that is loading, or too busy
+                to answer it in 0.5 s, runs all the same, so its container is read either way.
+
+        Returns:
+            str: The running server's engine, or why it cannot be told; empty with no server.
+        """
+        from urllib.parse import urlparse
+
+        from dreamference.cli.first_run import FirstRun
+
+        # A container here says nothing about a server on another machine.
+        if not FirstRun.serves_here(config):
+            return "unknown (the server is on another machine)" if healthy else ""
+        port = urlparse(config.vllm_host).port or DEFAULT_MODEL_PORT
+        inspected = cls._container_config(f"dreamference-vllm-{port}")
+        return cls._engine_fact(inspected) if inspected or healthy else ""
+
+    @classmethod
+    def _advisor_machine_rows(cls) -> list[tuple[str, str]]:
+        """The rows of `ragon-admin status` on an advisor machine, and on a record short of copies.
+
+        Returns:
+            list[tuple[str, str]]: Name and value; none on any other machine.
+        """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+        from dreamference.forge.forge_backup import ForgeBackup
+        from dreamference.forge.forge_settings import BACKUP_COPIES, ROLE_RECORD, ForgeSettings
+
+        rows = []
+        if AdvisorServeOnly.on():
+            off, running = AdvisorServeOnly().status()
+            rows.append(("Machine Role", "advisor"))
+            if off:
+                rows.append(("Off Here", f"{off} (this machine serves the advisor model only)"))
+            if running:
+                rows.append(("Still Running", f"{running} (`ragon-admin server start` stops them)"))
+        last = ForgeBackup.status() if ForgeSettings.role() == ROLE_RECORD else None
+        sent = None if not last or last.get("ok") else last.get("sent_to")
+        if sent is not None:
+            held = (
+                f"{len(sent)} of {BACKUP_COPIES} on other nodes" if sent else "only this machine's"
+            )
+            rows.append(
+                (
+                    "Code Forge Copies",
+                    f"{held}. Pair one more node to have one more; an advisor machine holds none.",
+                )
+            )
+        return rows
 
     @classmethod
     def _remote_access_status(cls) -> str:
@@ -2003,8 +2256,14 @@ class DreamferenceCLIController:
         return accounts <= {failure["account"] for failure in failures}
 
     @classmethod
-    def build_parser(cls) -> argparse.ArgumentParser:
+    def build_parser(
+        cls, advisor_chain: bool = False, advisor_later: bool = False
+    ) -> argparse.ArgumentParser:
         """Constructs ArgumentParser with subcommands for ragon-admin operations.
+
+        Args:
+            advisor_chain: `advisor setup` knows `--machines` (`[features] advisor_mac_chain`).
+            advisor_later: The help and the usage errors of `advisor` say when it comes to Windows.
 
         Returns:
             argparse.ArgumentParser: Configured argument parser object.
@@ -2016,24 +2275,8 @@ class DreamferenceCLIController:
                 "the Ragon agent, the web chat and the desktop app; also drives Cline, Continue and OpenHands"
             ),
         )
-        agent_choices = ["codex", "cline", "continue", "openhands"]
-
-        parser.add_argument(
-            "--config",
-            default=None,
-            help="Path to custom Ragon config file (.toml, .yaml or .json)",
-        )
-        parser.add_argument(
-            "--agent",
-            choices=agent_choices,
-            default=None,
-            help="Select primary AI agent runner (default: codex)",
-        )
-        parser.add_argument(
-            "--hf-token",
-            default=None,
-            help="HuggingFace API access token (or set via HF_TOKEN env var)",
-        )
+        cls._add_global_options(parser)
+        agent_choices = _AGENT_CHOICES
         subparsers = parser.add_subparsers(dest="command", help="Available subcommands")
 
         # Command: ragon-admin init
@@ -2206,7 +2449,10 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--model",
             default=None,
-            help=f"Model name to serve (default: the configured main model; examples: {DEFAULT_MODEL}, llama-3.3-70b)",
+            help=(
+                "Model name to serve (default: the configured main model; examples: "
+                f"{DEFAULT_MODEL}, qwen3.8-flash-next-nvfp4-mtp)"
+            ),
         )
         start_server_parser.add_argument(
             "--port",
@@ -2261,7 +2507,7 @@ class DreamferenceCLIController:
             "--num-scheduler-steps",
             type=int,
             default=None,
-            help="Multi-step scheduling iterations per step",
+            help="Refused: no engine Ragon starts takes a scheduler-step count",
         )
         start_server_parser.add_argument(
             "--attention-backend",
@@ -2382,6 +2628,12 @@ class DreamferenceCLIController:
             type=int,
             default=DEFAULT_DIFFUSION_PORT,
             help=diffusion_help("Port of the diffusion sidecar to remove"),
+        )
+
+        # Command: ragon-admin server guard
+        server_subparsers.add_parser(
+            _ARG_GUARD,
+            help="Report a lost memory guard and how to check the container identity",
         )
 
         # Command: ragon-admin server logs
@@ -2535,7 +2787,9 @@ class DreamferenceCLIController:
             "enable", help="Install the systemd user timer that runs the queue every night"
         )
         night_enable_parser.add_argument(
-            "--window", default=None, help="HH:MM-HH:MM (default: [night] window, 01:00-07:00)"
+            "--window",
+            default=None,
+            help="HH:MM-HH:MM (defaults to the configured Night Shift window)",
         )
         night_subparsers.add_parser("disable", help="Remove the Night Shift timer")
         night_status_parser = night_subparsers.add_parser(
@@ -2799,7 +3053,8 @@ class DreamferenceCLIController:
         node_enable_parser.add_argument(
             "--no-web",
             action="store_true",
-            help="Keep the web UI on this machine; clients get ragon and web search only",
+            help="Close the web UI's port 3100 to the network, but not port 443, where an installed Linux node "
+            "serves it after a sign-in",
         )
         node_enable_parser.add_argument(
             "--yes",
@@ -2811,9 +3066,17 @@ class DreamferenceCLIController:
             action="store_true",
             help="Do not set up the node's forge (Forgejo); `forge on` does it later",
         )
+        node_enable_parser.add_argument(
+            "--forge-record",
+            metavar="NODE",
+            help="The node id of the forge of record, or `unknown` (provisioning passes it)",
+        )
+        node_enable_parser.add_argument(
+            "--forge-record-name", default="", help="The forge of record's host name"
+        )
         node_subparsers.add_parser(
             "disable",
-            help="Stop advertising and put the web UI and web search back on this machine only",
+            help="Stop advertising and close web search and the web UI's port 3100 to the network, but not port 443",
         )
         node_status_parser = node_subparsers.add_parser(
             "status",
@@ -3304,6 +3567,8 @@ class DreamferenceCLIController:
             "advisor", help="Set up, check or remove the Advisor (two-box larger model)"
         )
         advisor_subparsers = advisor_parser.add_subparsers(dest="advisor_command")
+        # On Windows, and with the switch for three Macs on, AdvisorCommand checks the words itself.
+        advisor_strict = not advisor_chain and sys.platform != _WINDOWS
         advisor_setup_parser = advisor_subparsers.add_parser(
             "setup",
             help="Measure the link, download the model (every box keeps all its weight files), "
@@ -3314,14 +3579,23 @@ class DreamferenceCLIController:
             "--half",
             type=int,
             choices=(0, 1),
-            required=True,
+            required=advisor_strict,
             help="Which half of the model this box runs (0 or 1)",
         )
-        advisor_setup_parser.add_argument("--peer", required=True, help="The other advisor box")
+        advisor_setup_parser.add_argument(
+            "--peer", required=advisor_strict, help="The other advisor box"
+        )
+        if advisor_chain:
+            advisor_setup_parser.add_argument(
+                "--machines",
+                nargs=3,
+                help="Three Macs instead of two boxes, in the order of their stages; run the same command on "
+                "each of them, the last one first",
+            )
         advisor_setup_parser.add_argument(
             "--keep-desktop", action="store_true", help="Do not switch the box to text-only"
         )
-        cls._add_windows_advisor_commands(advisor_setup_parser, advisor_subparsers)
+        cls._add_windows_advisor_commands(advisor_subparsers)
         advisor_subparsers.add_parser("status", help="Show the Advisor's state")
         advisor_remove_parser = advisor_subparsers.add_parser(
             "remove", help="Remove the Advisor; the model stays on disk"
@@ -3381,6 +3655,10 @@ class DreamferenceCLIController:
         )
         images_subparsers.add_parser(
             "status", help="Show the containers, the store and whether the tool is offered"
+        )
+        images_subparsers.add_parser(
+            _ARG_RENEW,
+            help="Replace a SigLIP container of an older version, which sends usage statistics",
         )
         images_subparsers.add_parser(
             "mcp", help="Serve the image_search tool over stdio (ragon starts this)"
@@ -3607,7 +3885,7 @@ class DreamferenceCLIController:
         web_subparsers = web_parser.add_subparsers(dest="web_command")
         web_public_parser = web_subparsers.add_parser(
             _ARG_PUBLIC,
-            help="The page on the internet (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §10)",
+            help="The page on the internet: setup, enable, disable, status, renew (docs/nodes/public-page.md)",
         )
         web_public_subparsers = web_public_parser.add_subparsers(dest="public_command")
         setup_public = web_public_subparsers.add_parser(
@@ -3694,18 +3972,48 @@ class DreamferenceCLIController:
                 diffusion_model_parser,
                 "diffusion_model_command",
             )
+        # The outer parser is the one that refuses an unknown option, also one of a subcommand.
+        advisor_parsers = [parser, advisor_parser, *advisor_subparsers.choices.values()]
+        cls._say_advisor_comes_later(advisor_parsers if advisor_later else [])
         return parser
 
     @staticmethod
+    def _add_global_options(parser: argparse.ArgumentParser) -> None:
+        """Adds the options that come before the command."""
+        parser.add_argument(
+            "--config",
+            default=None,
+            help="Path to custom Ragon config file (.toml, .yaml or .json)",
+        )
+        parser.add_argument(
+            "--agent",
+            choices=_AGENT_CHOICES,
+            default=None,
+            help="Select primary AI agent runner (default: codex)",
+        )
+        parser.add_argument(
+            "--hf-token",
+            default=None,
+            help="HuggingFace API access token (or set via HF_TOKEN env var)",
+        )
+
+    @staticmethod
     def _add_windows_advisor_commands(
-        advisor_setup_parser: argparse.ArgumentParser,
         advisor_subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
     ) -> None:
-        """Register the Windows service executable option and lifecycle commands."""
+        """Register the lifecycle commands of the Windows service."""
         if sys.platform == _WINDOWS:
-            advisor_setup_parser.add_argument("--service-executable", help=argparse.SUPPRESS)
             for verb in ("start", "stop", "restart"):
                 advisor_subparsers.add_parser(verb)
+
+    @staticmethod
+    def _say_advisor_comes_later(parsers: list[argparse.ArgumentParser]) -> None:
+        """Adds the release sentence to the usage, which argparse prints for `--help` and an error."""
+        from dreamference.advisor.native_node import WINDOWS_LATER
+
+        for each in parsers:
+            usage = each.format_usage().removeprefix("usage: ").strip()
+            each.usage = f"{usage}\n\n{WINDOWS_LATER}"
 
     @classmethod
     def _add_public_name_parser(
@@ -3719,7 +4027,7 @@ class DreamferenceCLIController:
         """
         name_parser = subparsers.add_parser(
             _ARG_NAME,
-            help="A name under the project's domain (off by default: `[features] public_names`)",
+            help="A name on a configured name service (off by default: `[features] public_names`)",
         )
         verbs = name_parser.add_subparsers(dest="name_command", required=True)
         claim = verbs.add_parser("claim", help="Claim a name for the relay box; names are public")
@@ -3738,7 +4046,7 @@ class DreamferenceCLIController:
             verb_parser.add_argument(
                 "--service",
                 default=None,
-                help="The name service's https address (`RAGON_NAME_SERVICE` by default)",
+                help="The name service's https address (required unless `RAGON_NAME_SERVICE` is set)",
             )
 
     @classmethod
@@ -3876,7 +4184,11 @@ class DreamferenceCLIController:
         install_parser = browser_subparsers.add_parser(
             _ARG_INSTALL,
             aliases=[_ARG_SETUP],
-            help="Download or unpack the pinned Chrome for Testing build into $CODEX_HOME/browser/bin",
+            help=(
+                "Download or unpack the pinned Chrome for Testing build into "
+                "$CODEX_HOME/browser/bin. "
+                "On macOS the browser runs without the sandbox confinement other platforms add"
+            ),
         )
         install_parser.add_argument(
             "--from",
@@ -4343,10 +4655,15 @@ class DreamferenceCLIController:
         unknown = "Unknown"
         is_moe = unknown
         try:
-            hf_resp = requests.get(
-                f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+            # An air-gapped node asks nobody: the name decides.
+            hf_resp = (
+                None
+                if cls._is_airgapped()
+                else requests.get(
+                    f"https://huggingface.co/{model_name}/raw/main/config.json", timeout=3
+                )
             )
-            if hf_resp.status_code == _HTTP_OK:
+            if hf_resp is not None and hf_resp.status_code == _HTTP_OK:
                 model_cfg = hf_resp.json()
                 moe_keys = [
                     "num_experts_per_tok",
@@ -4920,8 +5237,58 @@ class DreamferenceCLIController:
         sys.exit(0)
 
     @classmethod
+    def _end_node_sidecars(cls, remove: bool) -> None:
+        """Takes this node's embedding and speech services with the model server.
+
+        Args:
+            remove (bool): Whether the containers are removed too, or only stopped.
+        """
+        from dreamference.chat.api_sidecars import ApiSidecars
+
+        end = ApiSidecars.remove_on_node if remove else ApiSidecars.stop_on_node
+        for problem in end():
+            print(f"⚠️  {problem}")
+
+    @classmethod
     def _ensure_node_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
         """Start the sidecars a node runs by default; a failure warns and never blocks the model.
+
+        An air-gapped node gets none that goes online. What needs no download still starts.
+
+        Args:
+            config: Active DreamferenceConfig, used for the model server's host.
+            model (str): The model about to be served.
+        """
+        import subprocess
+
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+        from dreamference.node.node_identity import NodeIdentity
+
+        # What the end of an advisor setup could not start; this command starts the model server itself.
+        AdvisorServeOnly().turn_on_again(server=False)
+        airgapped = bool(NodeIdentity.read()) and cls._is_airgapped()
+        if airgapped:
+            print(
+                "💡 This node is air-gapped, so a Google, image search or speech-to-text service that "
+                "is not here yet is not set up."
+            )
+            # An old SigLIP container that sends usage statistics is still replaced, from the image
+            # it ran: nothing is downloaded (#2279).
+            try:
+                cls._renew_siglip()
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"⚠️  The SigLIP pre-filter was not checked for usage statistics: {exc}")
+        else:
+            cls._ensure_online_sidecars(config, model)
+        # The embedding and text-to-speech services of the node's API ([features] claude_api).
+        from dreamference.chat.api_sidecars import ApiSidecars
+
+        for problem in ApiSidecars.ensure_on_node(airgapped=airgapped):
+            print(f"⚠️  {problem} The model starts anyway; the next `server start` tries again.")
+
+    @classmethod
+    def _ensure_online_sidecars(cls, config: DreamferenceConfig, model: str) -> None:
+        """Start the Google, image-search and speech-to-text services, which use the internet.
 
         Args:
             config: Active DreamferenceConfig, used for the model server's host.
@@ -4950,15 +5317,19 @@ class DreamferenceCLIController:
             )
 
     @classmethod
-    def _start_diffusion_sidecar(cls, args: argparse.Namespace, config: DreamferenceConfig):
+    def _start_diffusion_sidecar(
+        cls, args: argparse.Namespace, config: DreamferenceConfig, engine: str | None = None
+    ):
         """Start the diffusion sidecar when it is switched on, and remove a leftover when it is not.
 
         Args:
             args: The parsed `server start` command line.
             config: Active DreamferenceConfig, used for the sidecar's model and the HF token.
+            engine (str | None): The engine the main model is about to run on (None: its default).
 
         Returns:
-            The sidecar's manager, or None when no sidecar was started.
+            The sidecar's manager; None when no sidecar was started, unless only its image is
+            missing (the manager's `missing_image`), which is fetched once the main model serves.
         """
         # The diffusion sidecar starts *before* the vLLM launch on purpose: vLLM's
         # pre-flight reads current free memory, so a sidecar already resident is
@@ -4972,6 +5343,9 @@ class DreamferenceCLIController:
         elif not args.no_diffusion:
             diffusion_model = args.diffusion_model or config.diffusion_model
             diffusion_mgr = DiffusionServerManager(host=f"http://localhost:{args.diffusion_port}")
+            from dreamference.hardware import get_model_launch_overrides
+
+            recipe = get_model_launch_overrides(args.model, engine)
             try:
                 # A False return is a docker failure already reported by the manager;
                 # nulling the handle here is what keeps the post-launch health poll from
@@ -4981,8 +5355,10 @@ class DreamferenceCLIController:
                     main_model=args.model,
                     port=args.diffusion_port,
                     hf_token=config.hf_token,
+                    main_image=getattr(args, "docker_image", None)
+                    or recipe.get("docker_image", DEFAULT_VLLM_IMAGE),
                 ):
-                    diffusion_mgr = None
+                    diffusion_mgr = diffusion_mgr if diffusion_mgr.missing_image else None
             except Exception as exc:  # noqa: BLE001
                 print(f"⚠️  Diffusion sidecar failed to start: {exc}")
                 diffusion_mgr = None
@@ -5147,7 +5523,7 @@ class DreamferenceCLIController:
             monitor: The model loading monitor, which holds the load time.
             args: The parsed `server start` command line.
             engine (str | None): The engine serving the model.
-            diffusion_mgr: The diffusion sidecar's manager, None when none was started.
+            diffusion_mgr: What `_start_diffusion_sidecar` returned.
         """
         from dreamference.node import NodeAdvertiser
 
@@ -5174,7 +5550,7 @@ class DreamferenceCLIController:
         # only place a transformers-version mismatch with the checkpoint's remote
         # code surfaces — but never fails the start: the model keeps loading in
         # the background and the endpoint comes up when it does.
-        if diffusion_mgr is not None:
+        if diffusion_mgr is not None and not diffusion_mgr.missing_image:
             cls._report_diffusion_state(diffusion_mgr, args.diffusion_port)
 
     @classmethod
@@ -5194,6 +5570,81 @@ class DreamferenceCLIController:
                 vllm_mgr.process.kill()
 
     @classmethod
+    def _prepare_model_load(
+        cls, vllm_mgr, args: argparse.Namespace, config: DreamferenceConfig, engine: str | None
+    ):
+        """Advertise the load, start the sidecars and watch for the model server's progress.
+
+        Args:
+            vllm_mgr: The server's manager.
+            args: The parsed `server start` command line.
+            config: Active DreamferenceConfig.
+            engine (str | None): The engine to serve with.
+
+        Returns:
+            What `_start_diffusion_sidecar` returned, and the started model loading monitor.
+        """
+        # A machine that loads a model is a node; an advertised one says `loading`.
+        from dreamference.node import NodeAdvertiser
+
+        try:
+            NodeAdvertiser.on_server_starting(args.model, args.port)
+            cls._ensure_node_sidecars(config, args.model)
+
+            diffusion_mgr = cls._start_diffusion_sidecar(args, config, engine)
+
+            # Start monitoring thread before server launch
+            from dreamference.hardware import get_model_launch_overrides
+
+            recipe = get_model_launch_overrides(args.model, engine)
+            monitor = create_model_loading_monitor(
+                vllm_mgr, recipe_env_keys=set(recipe.get("env", {}).keys())
+            )
+            monitor.start()
+            return diffusion_mgr, monitor
+        except BaseException:
+            # Ctrl-C while a sidecar is set up: nothing was launched, so, as after a
+            # failed launch, the node must not go on saying `loading`.
+            NodeAdvertiser.on_server_stopped()
+            raise
+
+    @staticmethod
+    def _refuse_on_an_advisor_machine() -> None:
+        """Ends a start on a machine that holds a half of the advisor model.
+
+        Raises:
+            SystemExit: This machine holds a half, or nobody can tell.
+        """
+        from dreamference.advisor.serve_only import AdvisorServeOnly
+
+        AdvisorServeOnly().refuse_a_server()
+
+    @classmethod
+    def _refuse_scheduler_steps(cls, args: argparse.Namespace, config: DreamferenceConfig) -> None:
+        """Refuse `--num-scheduler-steps`, and say the old config key is ignored.
+
+        No engine Ragon starts has a setting for it, so a value given would change nothing. A line
+        left in a config file does not stop the start: the node's own service starts from that file.
+
+        Args:
+            args: The parsed `server start` command line.
+            config: Active DreamferenceConfig, for the config file's contents.
+
+        Raises:
+            SystemExit: The flag was given.
+        """
+        if getattr(args, "num_scheduler_steps", None) is not None:
+            raise SystemExit(
+                "❌ --num-scheduler-steps is not accepted: no engine Ragon starts takes a "
+                "scheduler-step count. Leave the option out."
+            )
+        if SCHEDULER_STEPS_KEY in config.file_data:
+            print(
+                "⚠️  The config key num_scheduler_steps is ignored: no engine Ragon starts takes "
+                "a scheduler-step count. Remove the line."
+            )
+
+    @classmethod
     def _handle_server_start(
         cls, args: argparse.Namespace, config: DreamferenceConfig, raw_argv: list[str]
     ) -> None:
@@ -5205,7 +5656,9 @@ class DreamferenceCLIController:
             raw_argv (list[str]): The command line given, for the hand-over to SGLang.
         """
         VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
+        cls._refuse_scheduler_steps(args, config)
         cls._refuse_during_night_run("server start")
+        cls._refuse_on_an_advisor_machine()
         cls.display_header()
         # An explicit --model wins; otherwise the configured main model serves, so
         # `main-model set` and `server start` can never disagree again.
@@ -5222,28 +5675,21 @@ class DreamferenceCLIController:
         )
         fallback_reason = None
         vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
-        # A machine that loads a model is a node; an advertised one says `loading`.
+        from dreamference.advisor.serve_only import AdvisorServeOnly
         from dreamference.node import NodeAdvertiser
 
-        NodeAdvertiser.on_server_starting(args.model, args.port)
-        cls._ensure_node_sidecars(config, args.model)
-
-        diffusion_mgr = cls._start_diffusion_sidecar(args, config)
-
-        # Start monitoring thread before server launch
-        from dreamference.hardware import get_model_launch_overrides
-
-        recipe_env_keys = set(get_model_launch_overrides(args.model, engine).get("env", {}).keys())
-        monitor = create_model_loading_monitor(vllm_mgr, recipe_env_keys=recipe_env_keys)
-        monitor.start()
-
-        print(f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n")
-
+        diffusion_mgr, monitor = cls._prepare_model_load(vllm_mgr, args, config, engine)
         try:
+            print(
+                f"📊 Model Loading Monitor: Tracking initialization progress for '{args.model}'...\n"
+            )
+            # Again: a setup may have begun since, and stops nothing that this start brings up later.
+            cls._refuse_on_an_advisor_machine()
             cls._launch_model_server(vllm_mgr, args, config, engine)
             cls._wait_for_model_server(monitor, vllm_mgr)
 
             if monitor.server_ready:
+                AdvisorServeOnly().server_answers(args.port)
                 cls._after_server_ready(vllm_mgr, monitor, args, engine, diffusion_mgr)
             elif monitor.fatal:
                 # The log showed a load that cannot succeed: stop it rather than wait.
@@ -5262,6 +5708,9 @@ class DreamferenceCLIController:
 
             # Do not block: exit after health check passes (server keeps running)
 
+        except AirgapRefusalError as exc:
+            # Nothing was started or replaced; another engine would need a download as well.
+            raise SystemExit(str(exc)) from None
         except RuntimeError as exc:
             # Before the container ran (the image, Docker, the hardware): the default engine
             # hands over to SGLang; otherwise SGLang is named and the error reported as before.
@@ -5269,6 +5718,7 @@ class DreamferenceCLIController:
         except KeyboardInterrupt:
             print("\n⏹️  Shutting down server...")
             cls._terminate_server_process(vllm_mgr)
+            diffusion_mgr = None  # no download for someone who is leaving
         finally:
             monitor.stop()
             # Whatever ended the start without a ready server (a refused pre-flight, a
@@ -5278,6 +5728,9 @@ class DreamferenceCLIController:
                 NodeAdvertiser.on_server_stopped()
         if fallback_reason:
             cls._fall_back_to_sglang(vllm_mgr, args, fallback_reason, raw_argv)
+        elif diffusion_mgr is not None and monitor.server_ready:
+            # Out here, a Ctrl-C ends the download and not the server.
+            diffusion_mgr.fetch_missing_image()
 
     @classmethod
     def _handle_model_list(cls, console: "Console") -> None:
@@ -5310,31 +5763,53 @@ class DreamferenceCLIController:
             config: The resolved configuration (token, default model, draft model).
         """
         cls.display_header()
+        try:
+            complete = cls._download_models(args, config)
+        except AirgapRefusalError as refusal:
+            sys.exit(str(refusal))
+        # `init` and `node enable` go by this code (#2679).
+        sys.exit(0 if complete else 1)
+
+    @classmethod
+    def _download_models(cls, args: argparse.Namespace, config: DreamferenceConfig) -> bool:
+        """Download what `model download` asks for.
+
+        Args:
+            args: The parsed `model download` arguments.
+            config: The resolved configuration (token, default model, draft model).
+
+        Returns:
+            bool: False when something that was asked for is not there afterwards.
+        """
         auto_t = getattr(args, "tensorize", False)
         if getattr(args, "all", False):
-            download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
-        else:
-            target_model = args.model or config.model
-            if target_model and not ModelMatrixRegistry.is_offered(target_model):
-                print(f"❌ '{target_model}' is not a model Ragon offers.")
-                sys.exit(1)
-            if target_model:
-                # At the registry's pinned commits, the recipe's drafter included: what
-                # `server start` serves, so it fetches nothing more.
-                download_model_with_drafter(
-                    target_model, hf_token=config.hf_token, auto_tensorize=auto_t
-                )
-                if config.draft_model:
+            results = download_all_models(hf_token=config.hf_token, auto_tensorize=auto_t)
+            return all(results.values())
+        target_model = args.model or config.model
+        if target_model and not ModelMatrixRegistry.is_offered(target_model):
+            print(f"❌ '{target_model}' is not a model Ragon offers.")
+            sys.exit(1)
+        if target_model:
+            # At the registry's pinned commits, the recipe's drafter included: what
+            # `server start` serves, so it fetches nothing more.
+            complete = download_model_with_drafter(
+                target_model, hf_token=config.hf_token, auto_tensorize=auto_t
+            )
+            if config.draft_model:
+                # The draft model is fetched even after a failed main model.
+                complete = (
                     download_model(
                         config.draft_model, hf_token=config.hf_token, auto_tensorize=auto_t
                     )
-            else:
-                print(
-                    "⚠️  No model specified. Use --model <model_name> or initialize config "
-                    "with 'ragon-admin init "
-                    "--model <model_name>'"
+                    and complete
                 )
-        sys.exit(0)
+            return complete
+        print(
+            "⚠️  No model specified. Use --model <model_name> or initialize config "
+            "with 'ragon-admin init "
+            "--model <model_name>'"
+        )
+        return True
 
     @classmethod
     def _handle_audit(cls, args: argparse.Namespace) -> None:
@@ -5413,6 +5888,36 @@ class DreamferenceCLIController:
                 sys.exit(0)
 
     @classmethod
+    def _parser_for(cls, raw_argv: list[str]) -> argparse.ArgumentParser:
+        """The parser of these words; `advisor` has more where the settings they name switch it on."""
+        if _ARG_ADVISOR not in raw_argv:
+            return cls.build_parser()
+        from dreamference.cli.advisor_command import AdvisorCommand
+
+        words = argparse.ArgumentParser(add_help=False, exit_on_error=False)
+        cls._add_global_options(words)
+        words.add_argument("command", nargs=argparse.REMAINDER, help="The command and its words")
+        try:
+            known, _ = words.parse_known_args(raw_argv)
+        except argparse.ArgumentError:
+            return cls.build_parser()  # `--config` without a path: the real parser says so
+        if known.command[:1] != [_ARG_ADVISOR]:
+            return cls.build_parser()
+        return cls.build_parser(
+            advisor_chain=AdvisorCommand.chain_enabled(known.config),
+            advisor_later=AdvisorCommand.windows_later(known.config),
+        )
+
+    @staticmethod
+    def _leaves_no_trace(args: argparse.Namespace) -> bool:
+        """Whether these words are a clean-up of the advisor on a machine that has none of it."""
+        if args.command != _ARG_ADVISOR:
+            return False
+        from dreamference.cli.advisor_command import AdvisorCommand
+
+        return AdvisorCommand.leaves_no_trace(args.advisor_command, args.config)
+
+    @classmethod
     def run_cli(
         cls,
         argv: list[str] | None = None,
@@ -5435,7 +5940,7 @@ class DreamferenceCLIController:
                 sys.exit(2)
             if args is None:
                 cls._exit_if_night_read_fast_path(raw_argv)
-            parser = cls.build_parser()
+            parser = cls._parser_for(raw_argv)
             if args is None:
                 args = parser.parse_args(cls.night_every_shorthand(raw_argv))
         except BaseException:
@@ -5447,17 +5952,20 @@ class DreamferenceCLIController:
         cls._exit_if_secondary_matrix_start(raw_argv if parsed_on_entry else [], args)
         if args.command == _ARG_SERVER and args.server_command == _ARG_START:
             # Before the log makes its files, and the sandbox check below may ask for sudo.
+            from dreamference.node.node_settings import NodeSettings
             from dreamference.node.unpaired_node import UnpairedNode
 
             try:
                 UnpairedNode.refuse_start()
+                if not getattr(args, "no_gate", False):
+                    NodeSettings.auth_enforce()  # Refuses a config.toml that cannot be read.
                 VLLMServerManager.refuse_small_context(getattr(args, "max_context", None))
             except Exception:
                 # The refusal is a SystemExit; a check that fails itself is logged like any run.
                 if log_startup:
                     setup_logging("admin")
                 raise
-        if log_startup:
+        if log_startup and not cls._leaves_no_trace(args):
             setup_logging("admin")
         if args.command == _ARG_NODE and args.node_command == _ARG_FEATURES:
             import json
@@ -5757,7 +6265,14 @@ class DreamferenceCLIController:
 
             target_config_path = getattr(args, "config", None)
             resolved_path = ConfigPathResolver.resolve_path(target_config_path)
-            saved_config_path = generate_default_init_config(resolved_path)
+            try:
+                saved_config_path = generate_default_init_config(
+                    resolved_path,
+                    cls._init_settings(args),
+                    ConfigPathResolver.is_repository_file(resolved_path, target_config_path),
+                )
+            except (ValueError, OSError) as error:
+                sys.exit(f"❌ {error}")
             cls._ask_auth_role()
             from dreamference.context_engine import ContextEngine
 
@@ -5884,6 +6399,7 @@ class DreamferenceCLIController:
                 from dreamference.node import NodeAdvertiser
 
                 NodeAdvertiser.on_server_stopped()
+                cls._end_node_sidecars(remove=False)
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"
@@ -5894,15 +6410,21 @@ class DreamferenceCLIController:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
                 vllm_mgr.remove_server(port=args.port)
+                from dreamference.advisor.serve_only import AdvisorServeOnly
                 from dreamference.node import NodeAdvertiser
 
+                AdvisorServeOnly().forget_server(args.port)
+
                 NodeAdvertiser.on_server_stopped()
+                cls._end_node_sidecars(remove=True)
                 if ModelMatrixRegistry.diffusion_enabled():
                     DiffusionServerManager(
                         host=f"http://localhost:{args.diffusion_port}"
                     ).remove_server(port=args.diffusion_port)
                 else:
                     DiffusionServerManager.remove_leftover(args.diffusion_port)
+            elif args.server_command == _ARG_GUARD:
+                PsiGuardUnit.tell()
             elif args.server_command == _ARG_LOGS:
                 cls.display_header()
                 vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
@@ -5949,17 +6471,17 @@ class DreamferenceCLIController:
                 sys.exit(AccountsEnterpriseAdmin.run(args))
 
             if args.node_command == _ARG_ENABLE:
-                enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
-                if enabled and not args.no_forge:
-                    # The forge is part of the node (FORGEJO O1); a node works without it, so its
-                    # failure is reported and does not fail the enable.
-                    from dreamference.forge.forge_service import ForgeService
-
-                    ForgeService.setup()
+                _refuse_forge_record(args)
+                try:
+                    enabled = NodeAdvertiser.enable(no_web=args.no_web, yes=args.yes)
+                except AirgapRefusalError as refusal:
+                    sys.exit(str(refusal))
+                # The forge is part of the node (FORGEJO O1).
+                forge_done = not enabled or args.no_forge or _set_up_forge(args)
                 if enabled:
                     # On by default on every node (MONITORING O11); a failure does not fail the enable.
                     _start_node_monitor()
-                sys.exit(0 if enabled else 1)
+                sys.exit(0 if enabled and forge_done else 1)
             if args.node_command == _ARG_DISABLE:
                 disabled = NodeAdvertiser.disable()
                 if disabled:
@@ -6160,15 +6682,10 @@ class DreamferenceCLIController:
             from dreamference.night_shift import (
                 NightShiftRunner,
                 NightShiftScheduler,
-                NightShiftSettings,
             )
 
             if args.night_command == _ARG_ENABLE:
-                sys.exit(
-                    0
-                    if NightShiftScheduler.enable(args.window or NightShiftSettings().window)
-                    else 1
-                )
+                sys.exit(0 if NightShiftScheduler.enable(args.window) else 1)
             if args.night_command == _ARG_DISABLE:
                 sys.exit(0 if NightShiftScheduler.disable() else 1)
             if args.night_command == _ARG_STATUS:
@@ -6291,6 +6808,9 @@ class DreamferenceCLIController:
             cls._refuse_during_night_run("index")
             cls.display_header()
             target_dir = args.dir or str(pathlib.Path.cwd())
+            if not pathlib.Path(target_dir).is_dir():
+                console.print("❌ There is no such folder; nothing was indexed.")
+                sys.exit(1)
             from dreamference.context_engine import ContextEngine
 
             ctx_engine = ContextEngine(workspace_root=target_dir)
@@ -6322,21 +6842,18 @@ class DreamferenceCLIController:
 
             words = [args.advisor_command or ""]
             if words[0] == _ADVISOR_SETUP:
-                words += ["--half", str(args.half), "--peer", args.peer]
+                words += [] if args.half is None else ["--half", str(args.half)]
+                words += [] if args.peer is None else ["--peer", args.peer]
+                machines = getattr(args, "machines", None)
+                words += ["--machines", *machines] if machines else []
                 words += ["--keep-desktop"] if args.keep_desktop else []
-                executable = getattr(args, "service_executable", None)
-                if executable is not None:
-                    words += ["--service-executable", executable]
             elif words[0] == _ADVISOR_REMOVE and args.purge:
                 words.append("--purge")
             elif words[0] == _ADVISOR_TEXT_ONLY:
                 words.append(args.state)
             advisor_args = [w for w in words if w]
-            if sys.platform == _WINDOWS:
-                sys.exit(
-                    AdvisorCommand.run(advisor_args, env=AdvisorCommand.default_env(args.config))
-                )
-            sys.exit(AdvisorCommand.run(advisor_args))
+            env = AdvisorCommand.default_env(args.config)
+            sys.exit(AdvisorCommand.run(advisor_args, env=env))
 
         elif args.command == _ARG_GOOGLE:
             cls._run_google(args.google_command)
@@ -6452,6 +6969,15 @@ def _utf8_output() -> None:
                 reconfigure(encoding="utf-8", errors="replace")
 
 
+def _current_folder_is_gone() -> bool:
+    """Tells whether the folder this program was started in has been removed."""
+    try:
+        pathlib.Path.cwd()
+    except FileNotFoundError:
+        return True
+    return False
+
+
 def main(argv: list[str] | None = None) -> None:
     """Standalone CLI main function.
 
@@ -6470,3 +6996,13 @@ def main(argv: list[str] | None = None) -> None:
     except KeyboardInterrupt:
         print("\nGoodbye!")
         sys.exit(0)
+    except FileNotFoundError as error:
+        # A relative path, or none at all, in a removed folder is the folder's fault (#1650).
+        absolute = error.filename is not None and pathlib.Path(error.filename).is_absolute()
+        if absolute or not _current_folder_is_gone():
+            raise
+        print(
+            "❌ The current folder was removed: change to another folder and run this again.",
+            file=sys.stderr,
+        )
+        sys.exit(1)

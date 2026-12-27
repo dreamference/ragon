@@ -4,7 +4,7 @@
 // store rules directly under `$CODEX_HOME/automations/` and `$CODEX_HOME/ragon-automations/` so a
 // Linux client running `ragon-automations.service` without `ragon web` works identically.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type http from "node:http";
@@ -13,7 +13,10 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
-import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
+import { stringify as stringifyToml } from "smol-toml";
+import { requirementsFileFault } from "./ask";
+import { command } from "./platform";
+import { parseToml } from "./toml";
 
 export type AutomationHttpMethod = "GET" | "POST" | "PATCH" | "DELETE";
 
@@ -1386,9 +1389,71 @@ const GIT_TIMEOUT_MS = 120_000;
 
 export const WEB_NEEDED = "Automation runs need ragon web on this machine: start it with `ragon web`.";
 
-/** What this computer's own store says where nothing runs a schedule (`not_run_here`); null on Linux. */
-function notRunHere(platform: NodeJS.Platform): string | null {
-  return platform === "linux" ? null : "Scheduled automations run on Linux only. Nothing on this computer runs them.";
+/** The scheduler ticks at least once a minute (`MAX_SLEEP_MS` in ragon-rs/automations-sched/src/engine.rs). */
+const TICK_IS_FRESH_MS = 120_000;
+
+/** Whether a scheduler of this user ticks over this store now: a tick waits for its runner to be there. */
+function schedulerTicks(codexHome: string, nowMs: number): boolean {
+  try {
+    const state: unknown = JSON.parse(fs.readFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), "utf8"));
+    return isObject(state) && typeof state.last_tick_ms === "number" && Math.abs(nowMs - state.last_tick_ms) <= TICK_IS_FRESH_MS;
+  } catch {
+    return false;
+  }
+}
+
+/** What to say on a platform where nothing runs a schedule now. Every test that expects these words takes them from here. */
+export function nothingRunsHere(platform: NodeJS.Platform): string {
+  if (platform === "darwin") return "Nothing on this Mac runs scheduled automations now. Start `ragon web` with `ragon web start`.";
+  if (platform === "win32") {
+    return "Nothing on this PC runs scheduled automations now. Start `ragon web` with `ragon web start`; it runs them only in the elevated Windows sandbox, which install.ps1 sets up.";
+  }
+  return "Scheduled automations run on Linux, macOS and Windows only. Nothing on this computer runs them.";
+}
+
+/**
+ * What this computer's own store says where nothing runs a schedule (`not_run_here`), or null. On Linux
+ * `ragon web` is there from the installation; on a Mac and on Windows it runs once its user started it,
+ * and on Windows its scheduler waits for the sandbox.
+ */
+function notRunHere(platform: NodeJS.Platform, codexHome: string): string | null {
+  if (platform === "linux") return null;
+  const startable = platform === "darwin" || platform === "win32";
+  return startable && schedulerTicks(codexHome, Date.now()) ? null : nothingRunsHere(platform);
+}
+
+/**
+ * What the scheduler's own code says of the machine's requirements file: why it cannot be read, null
+ * when nothing is wrong with it, undefined when it could not be asked.
+ */
+export type MachineRequirements = (codexHome: string) => Promise<string | null | undefined>;
+
+const NOT_ASKED = "Ragon could not ask the scheduler for this machine's requirements file, so it is not known whether that file can be read. `ragon automations doctor` says more.";
+
+/**
+ * Asks `ragon automations doctor`, which finds and reads the file with the scheduler's code
+ * (`system_requirements_path` in automations-sched/src/host.rs): the app has no rule of its own for its place.
+ */
+export function machineRequirements(ragon: () => string | null, env: NodeJS.ProcessEnv = process.env): MachineRequirements {
+  return (codexHome) =>
+    new Promise((resolve) => {
+      const program = ragon();
+      if (!program) return resolve(undefined);
+      const run = command(program, ["automations", "doctor", "--json"]);
+      // It exits with 1 when it reports an issue: only what it printed tells an answer from none.
+      execFile(run.file, run.args, { env: { ...env, CODEX_HOME: codexHome }, timeout: 10_000, shell: run.shell, windowsHide: true }, (_error, stdout) => {
+        try {
+          const report = JSON.parse(String(stdout)) as { automations_enabled: unknown; issues: string[] };
+          if (typeof report.automations_enabled !== "boolean") return resolve(undefined);
+          // A file that cannot be read turns automations off and is the first issue, in the words `ragon web`
+          // uses; off without one, the first issue is that a file says so (doctor.rs).
+          const first = report.issues.at(0) ?? "";
+          resolve(!report.automations_enabled && first.includes(" could not be read, so what it can restrict is off: ") ? first : null);
+        } catch {
+          resolve(undefined);
+        }
+      });
+    });
 }
 
 /** Refuses to save an automation, or to resume one, that nothing here would ever run. */
@@ -1426,8 +1491,9 @@ function allowedRoute(method: unknown, routePath: unknown, webRoutes: boolean): 
  * and refuses the app is an error the window shows: an automation written past it could be one its
  * scheduler never runs. Runs and their actions (`WEB_ROUTES`, with `scheduled_view` on) have no local
  * fallback: Apply and Discard change checkouts, and only the scheduler's own code does that.
- * Off Linux nothing runs what the local store holds: it takes no new automation there and resumes
- * none, and its other answers say so in `not_run_here`.
+ * Where nothing runs what the local store holds ({@link notRunHere}), it takes no new automation and
+ * resumes none, and its other answers say so in `not_run_here`. The list also names a requirements
+ * file that cannot be read there; `askMachine` ({@link machineRequirements}) answers for the machine's.
  */
 export async function automationsRequest(
   codexHome: string,
@@ -1437,6 +1503,7 @@ export async function automationsRequest(
   body?: unknown,
   renew?: RenewSignIn,
   platform: NodeJS.Platform = process.platform,
+  askMachine: MachineRequirements = async () => undefined,
 ): Promise<unknown> {
   const { method, routePath, webOnly } = allowedRoute(rawMethod, rawPath, scheduledViewEnabled(codexHome));
   const session = await localWebSession(codexHome, false, renew);
@@ -1471,11 +1538,17 @@ export async function automationsRequest(
     }
   }
 
-  const why = notRunHere(platform);
+  const why = notRunHere(platform, codexHome);
   if (webOnly) throw new Error(why ?? WEB_NEEDED);
   if (why) refuseUnrunnable(codexHome, method, routePath, body, why);
   const answer = method === "GET"
     ? localAutomationsRequest(codexHome, homeDir, method, routePath, body)
     : await withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
-  return why ? { ...(answer as JsonObject), not_run_here: why } : answer;
+  if (method !== "GET" || routePath !== "/api/automations") return why ? { ...(answer as JsonObject), not_run_here: why } : answer;
+  // The list says an unreadable requirements file before anything else, the user's first, as `ragon web` does (api.rs).
+  const own = requirementsFileFault(path.join(codexHome, "requirements.toml"));
+  const machine = own ? null : await askMachine(codexHome);
+  const fault = own ? `${own.file} could not be read, so what it can restrict is off: ${own.why}` : machine;
+  const said = fault ?? [why, machine === undefined ? NOT_ASKED : null].filter(Boolean).join(" ");
+  return said ? { ...(answer as JsonObject), not_run_here: said } : answer;
 }

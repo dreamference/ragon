@@ -4,7 +4,6 @@
 //! where things are, and how to find the node: by the node tiers, without asking its model server,
 //! so a sync cycle connects to the node's `ragon web` port and nothing else.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::node;
@@ -36,7 +35,7 @@ pub async fn run_cli(args: &[String]) -> i32 {
         eprintln!("Could not resolve CODEX_HOME.");
         return 1;
     };
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let Some(home) = ragon_node_locator::home_dir() else {
         eprintln!("HOME is not set.");
         return 1;
     };

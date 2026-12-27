@@ -326,3 +326,61 @@ fn the_program_alerts_and_serves_its_page_with_no_other_service() {
     wait_for("the waiting alert", || node.sent().len() == 2);
     assert!(node.sent()[1].contains("/rooms/%21bea%3Anode/"));
 }
+
+/// What is checked is the record itself, and another file could be put behind a link.
+#[cfg(unix)]
+#[test]
+fn an_install_record_that_is_a_link_is_refused() {
+    let node = Node::new();
+    node.switch(false, "");
+    let given = json!({ "sender": node.sender("one"), "recipients": recipients(&["!ada:node"]) });
+    assert!(node.setup(&given).status.success());
+    node.ask_for_a_test();
+    let (record, target) = (node.state("install.json"), node.dir.path().join("other"));
+    fs::rename(&record, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &record).unwrap();
+    // The link has no access list of its own, and the mode of its target is still 0600.
+    #[cfg(target_os = "macos")]
+    assert!(
+        Command::new("/bin/chmod")
+            .args(["+a", "everyone allow write"])
+            .arg(&target)
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(!node.call(&["test-alert"], "").status.success());
+}
+
+/// macOS keeps an access list beside the mode, and `ls -l` shows the same mode with one.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_folder_or_file_that_an_access_list_opens_is_refused() {
+    let node = Node::new();
+    node.switch(false, "");
+    let given = json!({ "sender": node.sender("one"), "recipients": recipients(&["!ada:node"]) });
+    assert!(node.setup(&given).status.success());
+    let chmod = |arguments: &[&str], path: &Path| {
+        let done = Command::new("/bin/chmod")
+            .args(arguments)
+            .arg(path)
+            .status();
+        assert!(done.unwrap().success());
+    };
+    for (path, right) in [
+        (node.dir.path().join("state"), "add_file"),
+        (node.dir.path().join("state"), "list"),
+        (node.state("install.json"), "write"),
+        (node.state("install.json"), "read"),
+    ] {
+        node.ask_for_a_test();
+        chmod(&["+a", &format!("everyone allow {right}")], &path);
+        let done = node.call(&["test-alert"], "");
+        assert!(!done.status.success(), "{} {right}", path.display());
+        chmod(&["-N"], &path);
+        // As every home folder on a Mac has it: this takes rights away.
+        chmod(&["+a", "everyone deny delete"], &path);
+        node.ask_for_a_test();
+        chmod(&["-N"], &path);
+    }
+}

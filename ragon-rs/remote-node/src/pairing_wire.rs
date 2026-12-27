@@ -3,14 +3,15 @@
 //!
 //! The rules are the Linux node's (dreamference/node/secondary_pairing.py `_connect`, `_send`;
 //! pairing_proof.py). First contact reads the primary's public CA and nothing else; every later
-//! call is verified against that one certificate. The CA belongs to one node, so the name in the
-//! gate's certificate is not compared: a primary may be reached at a typed address. The admin
+//! call is verified against that one certificate. The host name in the certificate is not
+//! compared with the address, since a primary may be reached at a typed one; at the door it has to name
+//! the primary's id (`Holder`). The admin
 //! compares the two displayed codes before approving, which is what catches a wrong first contact.
 
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
@@ -20,6 +21,8 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use sha2::{Digest, Sha256};
 
+use crate::primary_trust;
+
 pub const CA_PATH: &str = "/ragon/v1/ca.pem";
 pub const INFO_PATH: &str = "/ragon/v1/info";
 pub const REQUESTS_PATH: &str = "/ragon/v1/nodes/pairing/requests";
@@ -28,6 +31,8 @@ pub const PREPARE_PATH: &str = "/ragon/v1/nodes/pairing/prepare";
 pub const COMPLETE_PATH: &str = "/ragon/v1/nodes/pairing/complete";
 /// The model port, where a primary's gate also answers for accounts (`DEFAULT_MODEL_PORT`).
 pub const DEFAULT_PORT: u16 = 8000;
+/// A primary's door, the one address of its cluster (`DOOR_PORT`).
+pub const DOOR_PORT: u16 = 443;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an address may take to connect while the name has another one to try.
@@ -88,6 +93,24 @@ pub fn is_address(address: &str) -> bool {
     }
 }
 
+/// A typed address, and the port when it names one: `<name>:<port>`, `[<IPv6 address>]:<port>`.
+pub fn typed(text: &str) -> Option<(&str, Option<u16>)> {
+    let (address, port) = match text.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((address, "")) => (address, None),
+        Some((address, rest)) => (address, Some(rest.strip_prefix(':')?)),
+        None => match text.split_once(':') {
+            Some((address, port)) if !port.contains(':') => (address, Some(port)),
+            _ => (text, None), // An IPv6 address has more colons.
+        },
+    };
+    let number = |port: &str| port.bytes().all(|b| b.is_ascii_digit()).then(|| port.parse::<u16>().ok()).flatten().filter(|port| *port != 0);
+    let port = match port {
+        Some(port) => Some(number(port)?),
+        None => None,
+    };
+    is_address(address).then_some((address, port))
+}
+
 fn is_label(label: &str) -> bool {
     (1..=63).contains(&label.len())
         && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
@@ -113,10 +136,45 @@ fn fingerprint(der: &[u8]) -> String {
     Sha256::digest(der).iter().map(|byte| format!("{byte:02X}")).collect::<Vec<_>>().join(":")
 }
 
-/// Trusts one authority whatever the certificate's name; without one, anything (first contact).
+/// Holds the verified certificate of every connection to one primary against that primary's id
+/// ([`primary_trust::check`]).
+#[derive(Debug)]
+struct Holder {
+    /// The port is the door's, where a certificate without a role is refused too.
+    at_door: bool,
+    /// The primary's id: the one the person chose, else the one it says on the first connection.
+    node: OnceLock<String>,
+    /// The certificate of that first connection.
+    first: OnceLock<Vec<u8>>,
+}
+
+impl Holder {
+    fn new(port: u16, node: Option<&str>) -> Holder {
+        Holder { at_door: port == DOOR_PORT, node: node.map(|node| OnceLock::from(node.to_string())).unwrap_or_default(), first: OnceLock::new() }
+    }
+
+    /// Checks a connection's certificate, before anything is sent on it.
+    fn check(&self, certificate: &[u8]) -> Result<(), String> {
+        primary_trust::check(certificate, None, self.at_door)?;
+        self.first.get_or_init(|| certificate.to_vec());
+        primary_trust::check(certificate, self.node.get().map(String::as_str), self.at_door)
+    }
+
+    /// Takes the id that the primary said on the first connection, and keeps it for the later ones.
+    fn belongs_to(&self, node: &str) -> Result<(), String> {
+        let kept = self.node.get_or_init(|| node.to_string());
+        match self.first.get() {
+            Some(certificate) if kept == node => self.check(certificate),
+            _ => Err(format!("its certificate does not name node {node}")),
+        }
+    }
+}
+
+/// Trusts one authority, and under it the certificate of one primary (`Holder`), whatever address it
+/// was reached at; without one, anything (first contact).
 #[derive(Debug)]
 struct OneAuthority {
-    roots: Option<rustls::RootCertStore>,
+    trust: Option<(rustls::RootCertStore, Arc<Holder>)>,
     provider: Arc<rustls::crypto::CryptoProvider>,
 }
 
@@ -129,10 +187,11 @@ impl ServerCertVerifier for OneAuthority {
         _ocsp_response: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        if let Some(roots) = &self.roots {
+        if let Some((roots, holder)) = &self.trust {
             let leaf = rustls::server::ParsedCertificate::try_from(end_entity)?;
             let algorithms = self.provider.signature_verification_algorithms.all;
             rustls::client::verify_server_cert_signed_by_trust_anchor(&leaf, roots, intermediates, now, algorithms)?;
+            holder.check(end_entity).map_err(rustls::Error::General)?;
         }
         Ok(ServerCertVerified::assertion())
     }
@@ -160,19 +219,27 @@ impl ServerCertVerifier for OneAuthority {
     }
 }
 
-fn tls_config(authority: Option<&[u8]>) -> Result<Arc<rustls::ClientConfig>, Fault> {
+fn tls_config(authority: Option<(&[u8], Arc<Holder>)>) -> Result<Arc<rustls::ClientConfig>, Fault> {
     let invalid = |error: rustls::Error| Fault::Invalid(error.to_string());
-    let roots = authority
-        .map(|der| {
+    // Under an authority no server name is sent, as with a typed IP: for `localhost`, by which a relay on
+    // this machine is reached, the door shows the model port's own certificate, of another authority
+    // (`GATE_PROOF_NAME` in dreamference/node/cluster_tls.py).
+    let named = authority.is_none();
+    let trust = authority
+        .map(|(der, holder)| {
             let mut roots = rustls::RootCertStore::empty();
-            roots.add(CertificateDer::from(der.to_vec())).map(|()| roots)
+            roots.add(CertificateDer::from(der.to_vec())).map(|()| (roots, holder))
         })
         .transpose()
         .map_err(invalid)?;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = rustls::ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().map_err(invalid)?;
-    let verifier = Arc::new(OneAuthority { roots, provider });
-    Ok(Arc::new(builder.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth()))
+    let verifier = Arc::new(OneAuthority { trust, provider });
+    let mut config = builder.dangerous().with_custom_certificate_verifier(verifier).with_no_client_auth();
+    // A resumed session shows no certificate, and every connection has to show its own.
+    config.resumption = rustls::client::Resumption::disabled();
+    config.enable_sni = named;
+    Ok(Arc::new(config))
 }
 
 /// A socket whose whole exchange ends at one deadline, or when the person stops it.
@@ -415,11 +482,20 @@ impl PrimaryLink {
         if !is_address(address) || port == 0 {
             return Err(invalid("invalid primary address"));
         }
-        let pem = match expected_id.and_then(pinned) {
+        // The door shows the cluster's authority, the model port the machine's own (R35).
+        let other_ca = |node: &str| {
+            Fault::Invalid(format!(
+                "its certificate is not from the authority this machine remembers for it. If you are sure that it is the \
+                 right primary, delete ~/.ragon/nodes/{node}/ca.pem and try again"
+            ))
+        };
+        let kept = expected_id.and_then(pinned);
+        let known = expected_id.filter(|_| kept.is_some());
+        let pem = match kept {
             Some(pem) => pem,
             None => match send(address, port, tls_config(None)?, ("GET", CA_PATH), None, stop)? {
                 (200, pem) => pem,
-                _ => return Err(invalid("primary CA unavailable")),
+                (status, _) => return Err(Fault::Invalid(format!("it showed no certificate authority (status {status})"))),
             },
         };
         let der = single_certificate(&pem).ok_or_else(|| invalid("primary CA unavailable"))?;
@@ -427,20 +503,27 @@ impl PrimaryLink {
         if expected_ca.is_some_and(|expected| expected != ca_fingerprint) {
             return Err(invalid("primary CA changed since the request"));
         }
-        let config = tls_config(Some(&der))?;
-        let (status, raw) = send(address, port, config.clone(), ("GET", INFO_PATH), None, stop)?;
+        let holder = Arc::new(Holder::new(port, expected_id));
+        let config = tls_config(Some((&der, holder.clone())))?;
+        let (status, raw) = send(address, port, config.clone(), ("GET", INFO_PATH), None, stop).map_err(|fault| match (known, fault) {
+            (Some(node), Fault::Network(why)) if why.starts_with("invalid peer certificate") => other_ca(node),
+            (_, fault) => fault,
+        })?;
+        if status != 200 {
+            return Err(Fault::Invalid(format!("it did not say which node it is (status {status})")));
+        }
         let info = object(&raw)?;
         let field = |name: &str| info.get(name).and_then(Value::as_str);
         let node = field("node_id").filter(|node| {
-            status == 200
-                && is_node_id(node)
+            is_node_id(node)
                 && expected_id.is_none_or(|expected| expected == *node)
                 && field("primary_id") == Some(*node)
                 && field("ca_fingerprint_sha256") == Some(&ca_fingerprint)
         });
         let node = node.ok_or_else(|| invalid("gate identity does not match the primary"))?.to_string();
+        holder.belongs_to(&node).map_err(Fault::Invalid)?;
         if pinned(&node).is_some_and(|held| single_certificate(&held).map(|der| fingerprint(&der)) != Some(ca_fingerprint.clone())) {
-            return Err(invalid("primary CA changed"));
+            return Err(other_ca(&node));
         }
         Ok(PrimaryLink { node, ca_fingerprint, address: address.into(), port, config, stop: stop.clone() })
     }
@@ -618,6 +701,24 @@ mod tests {
             started.elapsed()
         });
         assert!(took < Duration::from_secs(2), "{took:?}");
+    }
+
+    #[test]
+    fn at_the_doors_port_a_certificate_without_a_role_has_to_name_the_primary_too() {
+        let certificate = |name: &str| {
+            let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).unwrap();
+            params.distinguished_name = rcgen::DistinguishedName::new();
+            params.self_signed(&rcgen::KeyPair::generate().unwrap()).unwrap().der().to_vec()
+        };
+        for (port, name, passes) in [(DOOR_PORT, "box.local", false), (DEFAULT_PORT, "box.local", true), (DOOR_PORT, "primary-a.node.ragon.internal", true)] {
+            assert_eq!(Holder::new(port, Some("primary-a")).check(&certificate(name)).is_ok(), passes, "{port} {name}");
+            let holder = Holder::new(port, None);
+            assert_eq!(holder.check(&certificate(name)), Ok(()), "nobody said an id yet");
+            assert_eq!(holder.belongs_to("primary-a").is_ok(), passes, "{port} {name}");
+        }
+        // No certificate can name such an id.
+        let long = "a".repeat(64);
+        assert!(is_node_id(&long) && Holder::new(DOOR_PORT, Some(&long)).check(&certificate("box.local")).is_err());
     }
 
     #[test]

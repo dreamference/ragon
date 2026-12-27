@@ -3,7 +3,7 @@
   "comparison.row.licence": "Conditions de licence",
   "comparison.row.where": "Où il tourne",
   "comparison.row.phone_home": "Connexions vers le fournisseur",
-  "comparison.ragon.licence": "selon LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "sur votre machine",
   "comparison.ragon.phone_home": "0, vérifié par audit egress",
   "comparison.ollama.licence": "MIT",

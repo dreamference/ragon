@@ -59,6 +59,7 @@ LANDING_JOBS: Final = {
         "lint (ragon-code-rs)",
         "lint (ragon-docs-rs)",
         "lint (ragon-docs-rs/eval/rustpdf)",
+        "lint-watchdog",
     ),
     "search-service-conformance.yml": ("conformance",),
     # Green while it only warns; it goes red on a lowered number once tests/coverage/floors.toml says so.
@@ -144,6 +145,7 @@ def release_build_jobs(
         if mac_engine_staged != ENABLED:
             jobs.append("mac-engine / Mac engine (Apple silicon)")
     jobs.extend(client_jobs(inputs))
+    jobs.extend(stop_revert_jobs(inputs))
     return [f"build / {name}" for name in jobs]
 
 
@@ -169,6 +171,16 @@ def client_jobs(inputs: dict[str, bool | str]) -> list[str]:
     if inputs["build_mac_preview"]:
         arches = json.loads(str(inputs["dmg_arches"])) if inputs["dmg_arches"] else ("arm64", "x64")
         jobs.extend(f"desktop-mac / Mac preview - {arch}" for arch in arches)
+    return jobs
+
+
+def stop_revert_jobs(inputs: dict[str, bool | str]) -> list[str]:
+    """List the packaged Stop and Revert jobs; the macOS one runs on a staged DMG too."""
+    jobs = []
+    if inputs["build_mac_preview"] and inputs["build_clients"]:
+        jobs.append("Packaged Stop and Revert (macOS)")
+    if inputs["build_windows"]:
+        jobs.append("Packaged Stop and Revert (Windows)")
     return jobs
 
 

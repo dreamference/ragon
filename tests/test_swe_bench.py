@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import types
 from datetime import UTC, datetime
@@ -124,12 +125,16 @@ IDS = ["acme__widget-1", "acme__widget-2", "beta__gadget-7", "beta__gadget-9"]
 class FakeProcess:
     """The `docker exec … ragon exec` client: finished at once, or hanging until stopped."""
 
+    on_hang: ClassVar[object] = None
+
     def __init__(self, code, hang=False):
         self.code, self.hang, self.stopped = code, hang, False
 
     def wait(self, timeout=None):
         if self.hang and not self.stopped:
             time.sleep(0.01)
+            if callable(FakeProcess.on_hang):
+                FakeProcess.on_hang()
             raise subprocess.TimeoutExpired("docker", timeout)
         return self.code
 
@@ -1179,7 +1184,28 @@ class FakeHost:
 
 
 @pytest.fixture
-def bench(tmp_path, monkeypatch):
+def _bench_clock(monkeypatch):
+    clock_lock = threading.Lock()
+    clock_now = [time.time()]
+
+    def advance_hang() -> None:
+        with clock_lock:
+            clock_now[0] += 0.2
+
+    fake_time = types.SimpleNamespace(
+        time=lambda: clock_now[0],
+        localtime=time.localtime,
+        strftime=time.strftime,
+        monotonic=time.monotonic,
+        sleep=time.sleep,
+    )
+    monkeypatch.setattr(FakeProcess, "on_hang", advance_hang)
+    monkeypatch.setattr("dreamference.swe_bench.swe_bench_runner.time", fake_time)
+    monkeypatch.setattr("dreamference.swe_bench.swe_bench_instance_run.time", fake_time)
+
+
+@pytest.fixture
+def bench(tmp_path, monkeypatch, _bench_clock):
     """A machine after `setup`: dataset snapshot, image tags, runtime, and the stand-ins."""
     docker = FakeDocker(tmp_path)
     harness = FakeHarness()
@@ -4577,6 +4603,9 @@ def test_the_review_turn_resumes_the_same_session_in_the_same_container_before_c
 
 
 def test_a_review_that_changes_the_diff_is_what_is_collected_and_its_lines_are_counted(bench):
+    # Subprocess setup (`git gc` in SCRUB_SCRIPT) taking longer in wall clock than the budget must
+    # not eat the simulated task's time before the review turn (#1540).
+    bench["settings"].task_timeout_s = 0.01
     bench["docker"].review_modes = {"acme__widget-1": "edit"}
     assert run(bench, instances=["acme__widget-1", "acme__widget-2"], review_turn=True) == 0
     store = SweBenchRunStore("r1")
@@ -6723,6 +6752,7 @@ def test_a_resumed_shard_keeps_its_shard_and_a_merged_run_is_never_run(bench, ca
     assert "only reports" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("followed_junction")
 def test_merged_shards_report_as_one_run(bench):
     bench["docker"].modes = dict.fromkeys(IDS, "with_tests")
     assert run(bench, name="s1", shard="1/2", evaluate=True) == 0
@@ -6761,6 +6791,42 @@ def test_merged_shards_report_as_one_run(bench):
     assert SweBenchReport.against(merged, merged).startswith("m against m:")
     assert SweBenchReport.against(merged, s1).startswith(
         "Not compared: m and s1 cover different instances"
+    )
+
+
+@pytest.mark.usefixtures("followed_junction")
+def test_merged_shards_link_scratch_without_the_symlink_privilege(
+    bench, monkeypatch, no_symlinks, tmp_path
+):
+    from dreamference import link_or_copy as link_module
+
+    junctions: list[tuple[Path, Path]] = []
+    if sys.platform != "win32":
+        monkeypatch.setattr(
+            link_module,
+            "_junction",
+            lambda source, link: (junctions.append((source, link)), shutil.copytree(source, link)),
+        )
+
+    assert run(bench, name="s1", shard="1/2") == 0
+    assert run(bench, name="s2", shard="2/2") == 0
+    assert SweBenchShardMerge.merge("m", ["s1", "s2"]) == 0
+
+    merged, s1, s2 = (SweBenchRunStore(name) for name in ("m", "s1", "s2"))
+    manifest = merged.manifest()
+    assert manifest is not None
+    for instance in manifest["instances"]:
+        owner = s1 if instance in s1.manifest()["instances"] else s2
+        linked = merged.directory / "scratch" / instance
+        expected = owner.directory / "scratch" / instance
+        if sys.platform == "win32":
+            assert link_module.is_junction(linked)
+            assert linked.resolve() == expected.resolve()
+        else:
+            assert (expected.resolve(), linked) in junctions
+    assert (
+        SweBenchReport.summary(merged)["resolved"]
+        == SweBenchReport.summary(s1)["resolved"] + SweBenchReport.summary(s2)["resolved"]
     )
 
 

@@ -37,6 +37,16 @@ pub fn home() -> PathBuf {
     user_home().join(".ragon")
 }
 
+/// `[features] telemetry` in the home's `config.toml`, read as ragon-code reads it: off unless
+/// it is `true`.
+pub fn telemetry_on() -> bool {
+    std::fs::read_to_string(home().join("config.toml"))
+        .ok()
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|config| config.get("features")?.get("telemetry")?.as_bool())
+        .unwrap_or(false)
+}
+
 /// The user's home directory.
 pub fn user_home() -> PathBuf {
     #[cfg(unix)]

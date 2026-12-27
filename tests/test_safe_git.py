@@ -35,6 +35,13 @@ def _plain(repo: Path, *args: str) -> None:
     )
 
 
+def _git_runs_key_command() -> bool:
+    """gpg.ssh.defaultKeyCommand arrived with SSH signing in git 2.34 (Apple Git 2.32.1 lacks it)."""
+    out = subprocess.run(["git", "version"], check=True, capture_output=True, text=True).stdout
+    major, minor = re.search(r"(\d+)\.(\d+)", out).groups()
+    return (int(major), int(minor)) >= (2, 34)
+
+
 def _script(directory: Path, name: str, marker: Path) -> str:
     if os.name == "nt":
         py_helper = directory / f"{name}_run.py"
@@ -348,7 +355,9 @@ def test_a_git_proxy_and_a_signing_key_command_in_the_checkout_never_run(tmp_pat
             capture_output=True,
             env={k: v for k, v in PLAIN_ENV.items() if k != "GIT_PROXY_COMMAND"},
         )
-    assert "ran-proxy" in _ran(marker) and "ran-keycommand" in _ran(marker)
+    assert "ran-proxy" in _ran(marker), _ran(marker)
+    if _git_runs_key_command():
+        assert "ran-keycommand" in _ran(marker), _ran(marker)
     marker.unlink()
 
     repo = make("repo")

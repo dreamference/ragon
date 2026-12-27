@@ -20,10 +20,18 @@ impl System for Recorded {
         (!self.deaf).then(|| self.services.get(name).cloned())
     }
 
-    fn restart(&mut self, name: &str, limit: Duration) -> bool {
+    fn restart(
+        &mut self,
+        name: &str,
+        limit: Duration,
+        allowed: &mut dyn FnMut() -> bool,
+    ) -> io::Result<Option<()>> {
         assert_eq!(limit, RESTART);
         self.restarted.push(name.to_owned());
-        !self.fails
+        if self.fails {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(allowed().then_some(()))
     }
 
     fn is_protected(&self, program: &Path) -> bool {
@@ -60,6 +68,10 @@ fn chat(shown: Shown) -> Services<Recorded> {
 fn set(services: &mut Services<Recorded>, shown: Shown) {
     let all = &mut services.system.services;
     all.insert("ragon-chat".to_owned(), shown);
+}
+
+fn restart(services: &mut Services<Recorded>) -> RequestResult {
+    services.restart(Service::Chat, &mut || true)
 }
 
 fn after(start: Instant, seconds: u64) -> Instant {
@@ -119,6 +131,33 @@ fn a_service_that_windows_starts_again_and_again_is_dead_after_a_minute() {
         [at(62), at(91), at(92)],
         [Unit::Starting, Unit::Starting, Unit::Passing]
     );
+}
+
+#[test]
+fn a_service_that_always_runs_as_another_process_is_restarted_once() {
+    let start = Instant::now();
+    let mut services = chat(running(CHAT));
+    let look = |services: &mut Services<Recorded>, second: u32| {
+        set(services, shown(CHAT, State::Running, 0, 100 + second));
+        services.unit(Service::Chat, after(start, second.into()))
+    };
+    let units: Vec<_> = (0..=80)
+        .step_by(5)
+        .map(|at| look(&mut services, at))
+        .collect();
+    assert_eq!(units[..2], [Unit::Passing; 2]);
+    assert_eq!(units[2..13], [Unit::Starting; 11]);
+    assert_eq!(units[13..], [Unit::Dead; 4]);
+    assert_eq!(services.turn(Service::Chat, after(start, 80)), Turn::Free);
+    assert_eq!(restart(&mut services), RequestResult::Submitted);
+    // It goes on, and gets no second restart.
+    let units: Vec<_> = (85..=600)
+        .step_by(5)
+        .map(|at| look(&mut services, at))
+        .collect();
+    assert_eq!(units.last(), Some(&Unit::Dead));
+    assert_eq!(services.turn(Service::Chat, after(start, 600)), Turn::Spent);
+    assert_eq!(services.system.restarted, ["ragon-chat"]);
 }
 
 #[test]
@@ -214,7 +253,7 @@ fn a_dead_service_gets_one_restart_by_its_own_name() {
     let dead = after(start, 60);
     assert_eq!(services.unit(Service::Chat, dead), Unit::Dead);
     assert_eq!(services.turn(Service::Chat, after(start, 75)), Turn::Free);
-    assert_eq!(services.restart(Service::Chat), RequestResult::Submitted);
+    assert_eq!(restart(&mut services), RequestResult::Submitted);
     assert_eq!(services.system.restarted, ["ragon-chat"]);
     assert_eq!(services.turn(Service::Chat, after(start, 76)), Turn::Spent);
     // What came up with the restart is well at once.
@@ -224,5 +263,91 @@ fn a_dead_service_gets_one_restart_by_its_own_name() {
         Unit::Passing
     );
     services.system.fails = true;
-    assert_eq!(services.restart(Service::Signal), RequestResult::Failed);
+    assert_eq!(
+        services.restart(Service::Signal, &mut || true),
+        RequestResult::Failed
+    );
+}
+
+/// One restart that notes its steps.
+struct Noted {
+    stops: bool,
+    steps: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
+}
+
+impl Steps for Noted {
+    fn stop(&mut self) -> io::Result<bool> {
+        self.steps.borrow_mut().push("stop");
+        Ok(self.stops)
+    }
+
+    fn end(&mut self) -> io::Result<()> {
+        self.steps.borrow_mut().push("end");
+        Ok(())
+    }
+
+    fn start(&mut self) -> io::Result<()> {
+        self.steps.borrow_mut().push("start");
+        Ok(())
+    }
+}
+
+#[test]
+fn a_service_is_neither_ended_nor_started_once_the_watchdog_is_switched_off() {
+    // The owner switches it off after so many steps.
+    for (stops, off, steps) in [
+        (true, 9, vec!["stop", "start"]),
+        (false, 9, vec!["stop", "end", "start"]),
+        // During the wait for the stop, and during the wait for the end.
+        (true, 1, vec!["stop"]),
+        (false, 1, vec!["stop"]),
+        (false, 2, vec!["stop", "end"]),
+    ] {
+        let noted = std::rc::Rc::default();
+        let mut service = Noted {
+            stops,
+            steps: std::rc::Rc::clone(&noted),
+        };
+        let done = replace(&mut service, &mut || noted.borrow().len() < off).unwrap();
+        assert_eq!(*noted.borrow(), steps, "{stops} {off}");
+        assert_eq!(done.is_some(), off == 9);
+    }
+}
+
+#[test]
+fn a_restart_that_was_no_longer_allowed_leaves_the_service_its_try() {
+    let start = Instant::now();
+    let mut services = chat(shown(CHAT, State::Stopped, 1, 0));
+    for seconds in [0, 60, 75] {
+        services.unit(Service::Chat, after(start, seconds));
+    }
+    let refused = services.restart(Service::Chat, &mut || false);
+    assert_eq!(refused, RequestResult::Refused);
+    assert_eq!(services.turn(Service::Chat, after(start, 75)), Turn::Free);
+    assert_eq!(restart(&mut services), RequestResult::Submitted);
+    assert_eq!(services.turn(Service::Chat, after(start, 75)), Turn::Spent);
+}
+
+#[test]
+fn a_service_is_the_watchdogs_only_when_it_runs_that_very_program() {
+    let program = r"C:\Program Files\Ragon-Primary-Watchdog\ragon-primary-watchdog.exe";
+    for line in [
+        format!("\"{program}\" run"),
+        format!("\"{}\" run", program.to_uppercase()),
+        format!("\"{program}\""),
+    ] {
+        assert!(runs(&line, program), "{line}");
+    }
+    for line in [
+        r#""C:\other\program.exe" run"#.to_owned(),
+        format!("\"{program}.other.exe\" run"),
+        format!("\"{program}\".other.exe run"),
+        format!("\"{program}"),
+        // Windows starts `C:\Program.exe` with this one, if it is there.
+        format!("{program} run"),
+        format!(r#"C:\other.exe "{program}" run"#),
+        String::new(),
+    ] {
+        assert!(!runs(&line, program), "{line}");
+    }
 }

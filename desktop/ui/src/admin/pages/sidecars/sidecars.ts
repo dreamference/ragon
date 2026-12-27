@@ -57,6 +57,8 @@ export interface AirgapSnapshot {
   configWritable: boolean;
   lastAudit: LastEgressAudit | null;
   items: SidecarCardData[];
+  /** Why an air gap that is set to on is not confirmed: a sentence of the web server's own list. */
+  unconfirmed?: string;
 }
 
 export interface MockSidecarNode {
@@ -74,6 +76,8 @@ export const NETWORK_SIDECAR_ACTIONS: ReadonlySet<string> = new Set([
   "google.start",
   "google.stop",
   "google.status",
+  "images.start",
+  "voice.start",
   "code.setup",
   "docs.setup",
   "desktop.install",
@@ -443,6 +447,8 @@ export function parseAirgapSnapshot(fields: unknown): AirgapSnapshot | null {
     configWritable,
     lastAudit: parseLastAudit(obj.lastAudit),
     items,
+    ...(level === "off" && configured === "on" && typeof obj.unconfirmed === "string"
+      && { unconfirmed: obj.unconfirmed }),
   };
 }
 

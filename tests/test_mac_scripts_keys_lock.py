@@ -77,6 +77,9 @@ def test_the_key_waits_for_a_change_that_goes_on(script, flock, tmp_path):
         keys.write_text(read + "ssh-ed25519 AAAApaired ragon-node\n", encoding="utf-8")
     said, _ = script_runs.communicate(timeout=20)
     assert script_runs.returncode == 0, said
+    # Without a file of its own (curl ... | bash) the script has no BASH_SOURCE. An older bash only says
+    # so and goes on; bash 5.3 ends there.
+    assert "unbound variable" not in said
     assert KEY in keys.read_text(encoding="utf-8").splitlines(), said
     assert "ssh-ed25519 AAAApaired ragon-node" in keys.read_text(encoding="utf-8")
 

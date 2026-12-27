@@ -20,7 +20,6 @@
 
 use std::io::Read;
 use std::io::Write;
-use std::net::SocketAddr;
 use std::net::TcpStream;
 use std::net::ToSocketAddrs;
 use std::path::Path;
@@ -42,6 +41,9 @@ pub const NODE_FILE: &str = "node.json";
 
 /// The model server's port when an address is given without one.
 pub const DEFAULT_MODEL_PORT: u16 = 8000;
+
+/// The port of the cluster's own address, the primary's door. It speaks TLS only.
+pub const DOOR_PORT: u16 = 443;
 
 /// The prefix of a node's peer name in the overlay: `ragon-<node id>`.
 pub const OVERLAY_PREFIX: &str = "ragon-";
@@ -250,7 +252,12 @@ pub fn host_as_url(host: &str) -> String {
     if address.is_empty() || address.contains(['/', ' ', '@']) {
         return host.to_string();
     }
-    Node { address: address.to_string(), model_port: port, ..Default::default() }.model_url()
+    Node {
+        address: address.to_string(),
+        model_port: port,
+        ..Default::default()
+    }
+    .model_url()
 }
 
 /// Whether a model server URL names this machine. Services that only the machine itself offers are
@@ -331,18 +338,32 @@ pub fn info_urls(host: &str) -> Vec<String> {
     ]
 }
 
+/// The door of the machine whose model server has the base address `host`: the cluster's own address,
+/// which still serves while the model port is closed to the network (tracker #2047). Whoever is there
+/// has not proved to be that machine. `None` for this machine, whose model port is never closed to
+/// itself, and for an address without a port of its own, or below a path, as a proxy's is.
+pub fn door_of(host: &str) -> Option<String> {
+    let host = host.trim();
+    let rest = after(host, "http://").or_else(|| after(host, "https://"))?;
+    let (name, port) = rest.trim_end_matches('/').rsplit_once(':')?;
+    let port: u16 = port.parse().ok()?;
+    let bare = !name.is_empty() && !name.contains(['/', '\\', '@', '?', '#']);
+    (bare && port != DOOR_PORT && !host_is_local(host)).then(|| format!("https://{name}"))
+}
+
 /// The primary that a machine follows, by the fields of its [`INFO_PATH`] document: the one it
-/// names, else one of its accounts that is not itself (a node older than `follows`). `None` when it
-/// follows none, or names it by what is no id.
+/// names in `follows`, else, for a node older than that field, one of its accounts that is not
+/// itself. `follows` is `None` when the document has no such field and empty when it is null or
+/// empty there: the machine says that it follows nobody. `None` when it follows none, or names it
+/// by what is no id.
 pub fn followed<'a>(
     node_id: &str,
     primary_id: Option<&'a str>,
     follows: Option<&'a str>,
 ) -> Option<&'a str> {
     follows
-        .filter(|id| !id.is_empty())
-        .or(primary_id.filter(|id| !id.is_empty() && *id != node_id))
-        .filter(|id| id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+        .or(primary_id.filter(|id| *id != node_id))
+        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
 }
 
 /// Tells a child program that the `DREAMFERENCE_VLLM_HOST` it is given is an address saved in a
@@ -476,11 +497,31 @@ fn hex4(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<u32> {
     u32::from_str_radix(&code, 16).ok()
 }
 
-/// The user's home folder: `HOME`, or `USERPROFILE` on Windows.
+/// The user's home folder: `HOME`; on Windows `USERPROFILE`, else `HOME` (Git Bash sets a
+/// `HOME` of its own, which the desktop app and Windows itself do not use).
 pub fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .or_else(|| std::env::var_os("USERPROFILE").filter(|home| !home.is_empty()))
+    home_from(
+        std::env::var_os("HOME"),
+        std::env::var_os("USERPROFILE"),
+        cfg!(windows),
+    )
+}
+
+/// [`home_dir`] on given values.
+fn home_from(
+    home: Option<std::ffi::OsString>,
+    userprofile: Option<std::ffi::OsString>,
+    windows: bool,
+) -> Option<PathBuf> {
+    let order = if windows {
+        [userprofile, home]
+    } else {
+        [home, userprofile]
+    };
+    order
+        .into_iter()
+        .flatten()
+        .find(|value| !value.is_empty())
         .map(PathBuf::from)
 }
 
@@ -548,9 +589,7 @@ pub struct OwnRole {
 
 /// This machine's [`OwnRole`]. Both parts come from one question to the service.
 pub fn own_role() -> OwnRole {
-    own_role_beside(is_node(), home_dir().as_deref(), || {
-        SERVICE_PRIMARY.get().and_then(|ask| ask())
-    })
+    own_role_beside(is_node(), home_dir().as_deref(), service_says)
 }
 
 static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::OnceLock::new();
@@ -560,6 +599,11 @@ static SERVICE_PRIMARY: std::sync::OnceLock<fn() -> ServiceSays> = std::sync::On
 /// it says is read by a crate that is too large for this one (`ragon_supervisor::followed_primary`).
 pub fn set_service_primary(ask: fn() -> ServiceSays) {
     let _ = SERVICE_PRIMARY.set(ask);
+}
+
+/// What the installed node's service says; `None` also in a program that cannot ask it.
+pub fn service_says() -> ServiceSays {
+    SERVICE_PRIMARY.get().and_then(|ask| ask())
 }
 
 /// Whether this program can ask the node's service ([`set_service_primary`]).
@@ -1068,6 +1112,32 @@ pub fn is_overlay_name(host: &str, remembered: Option<&Node>) -> bool {
         || remembered.is_some_and(|node| !node.remote.is_empty() && same_host(&node.remote, &name))
 }
 
+/// Whether a primary shows its cluster's certificate at `host` and `port`, its own id in it. For
+/// `localhost` a door shows the model port's own, and at a VPN name every port does.
+#[must_use]
+pub fn shows_door(host: &str, port: u16) -> bool {
+    port == DOOR_PORT && !is_overlay_name(host, None) && !host.eq_ignore_ascii_case("localhost")
+}
+
+/// The file with the authority that the machine pinned at `pin` shows at `host` and `port`, as the
+/// launcher's `pin::path_at`. A node first met at its door has the cluster's authority as the pin:
+/// the machine's own beside it signs what its model port shows, and any port at its VPN name; the
+/// door's beside a pin of the machine's own signs what port [`DOOR_PORT`] shows. Neither counts
+/// without the pin, and without them the pin does.
+pub fn authority_file(pin: &Path, host: &str, port: u16) -> PathBuf {
+    let door = port == DOOR_PORT && !is_overlay_name(host, None);
+    let beside = pin.with_file_name(if door {
+        "door-ca.pem"
+    } else {
+        "machine-ca.pem"
+    });
+    if pin.is_file() && beside.is_file() {
+        beside
+    } else {
+        pin.to_path_buf()
+    }
+}
+
 /// The node a peer name names: a node prefix, an id of at least eight hex digits and dashes, a
 /// dot and a domain. Known by its id and overlay name only (its address is that name, see
 /// [`Node::overlay_only`]); its ports are the defaults until the node itself says otherwise.
@@ -1117,16 +1187,22 @@ pub fn management_connected(status: &str) -> bool {
         .starts_with("true")
 }
 
-/// Whether the node's LAN address accepts a connection on the model port, within a moment.
+/// Whether the node's LAN address accepts a connection on the model port, within a moment. A primary
+/// may have closed that port to the network (tracker #2047): then on its door and its search port, as
+/// many another machine that has the address elsewhere listens on the door's port alone.
 fn lan_answers(node: &Node) -> bool {
-    let addresses: Vec<SocketAddr> =
-        match (node.address.as_str(), node.model_port).to_socket_addrs() {
-            Ok(addresses) => addresses.collect(),
-            Err(_) => return false,
-        };
-    addresses
-        .iter()
-        .any(|address| TcpStream::connect_timeout(address, LAN_PROBE).is_ok())
+    lan_answers_on(node, DOOR_PORT)
+}
+
+fn lan_answers_on(node: &Node, door: u16) -> bool {
+    let accepts = |port: u16| {
+        (node.address.as_str(), port)
+            .to_socket_addrs()
+            .is_ok_and(|mut addresses| {
+                addresses.any(|address| TcpStream::connect_timeout(&address, LAN_PROBE).is_ok())
+            })
+    };
+    accepts(node.model_port) || (node.search_port.is_some_and(accepts) && accepts(door))
 }
 
 /// [`remote_node`] with its two inputs given.
@@ -1756,6 +1832,26 @@ fn json_number_strict(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> O
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn windows_home_is_the_profile_folder_when_home_names_another_one() {
+        let (shell, profile) = (
+            || Some(std::ffi::OsString::from("E:\\shell-home")),
+            || Some(std::ffi::OsString::from("D:\\profile")),
+        );
+        assert_eq!(
+            super::home_from(shell(), profile(), true),
+            Some(std::path::PathBuf::from("D:\\profile"))
+        );
+        assert_eq!(
+            super::home_from(shell(), None, true),
+            Some(std::path::PathBuf::from("E:\\shell-home"))
+        );
+        assert_eq!(
+            super::home_from(shell(), profile(), false),
+            Some(std::path::PathBuf::from("E:\\shell-home"))
+        );
+    }
+
     use super::*;
 
     fn node() -> Node {
@@ -2357,6 +2453,53 @@ mod tests {
         assert_eq!(over_tls("https://h"), None);
     }
 
+    /// Tracker #2047.
+    #[test]
+    fn the_door_of_a_machine_is_its_https_port_and_nothing_of_a_proxy() {
+        for (host, door) in [
+            ("http://192.0.2.7:8000", "https://192.0.2.7"),
+            (" HTTP://box.local:8000/ ", "https://box.local"),
+            ("https://box.local:8000", "https://box.local"),
+            ("http://[2001:db8::7]:8000", "https://[2001:db8::7]"),
+        ] {
+            assert_eq!(door_of(host).as_deref(), Some(door), "{host}");
+        }
+        for none in [
+            "http://localhost:8000",
+            "http://127.0.0.1:8000",
+            "http://[::1]:8000",
+            "http://box.local",
+            "http://[2001:db8::7]",
+            "https://box.local:443",
+            "https://models.example:8443/team",
+            "http://user:password@box.local:8000",
+            "ftp://box.local:8000",
+            "",
+        ] {
+            assert_eq!(door_of(none), None, "{none}");
+        }
+    }
+
+    /// Tracker #2047: a primary at home stays the one on the LAN when only its door is open there.
+    #[test]
+    fn a_closed_model_port_does_not_send_a_client_at_home_over_the_vpn() {
+        let listen = || std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = |listener: &std::net::TcpListener| listener.local_addr().unwrap().port();
+        let (door, search) = (listen(), listen());
+        // One end of a connection: its port is taken, and nobody listens there.
+        let held = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+        let closed = held.local_addr().unwrap().port();
+        let at = |search_port| Node {
+            address: "127.0.0.1".to_string(),
+            model_port: closed,
+            search_port,
+            ..Node::default()
+        };
+        assert!(lan_answers_on(&at(Some(port(&search))), port(&door)));
+        assert!(!lan_answers_on(&at(None), port(&door)));
+        assert!(!lan_answers_on(&at(Some(port(&search))), closed));
+    }
+
     /// Tracker #1875. The launcher and the scheduler both judge a name by this.
     #[test]
     fn an_overlay_name_is_known_by_its_domain_its_form_or_the_remembered_node() {
@@ -2411,35 +2554,68 @@ mod tests {
                 ("box.vpn.example", Some(SESSION_OWN)),
             ] {
                 let mut asked = None;
-                let used = node_beside(Some(pin), session, true, primary, Some(remembered.clone()), |node| {
-                    asked = Some(is_overlay_name(&node.address, Some(node)));
-                    None
-                });
+                let used = node_beside(
+                    Some(pin),
+                    session,
+                    true,
+                    primary,
+                    Some(remembered.clone()),
+                    |node| {
+                        asked = Some(is_overlay_name(&node.address, Some(node)));
+                        None
+                    },
+                );
                 assert_eq!(asked, Some(true), "{pin} {primary:?} {session:?}");
                 assert_eq!(used.unwrap().address, pin, "as it was typed");
             }
         }
         // Any other name is asked as before.
-        node_beside(Some("other.example"), None, false, None, Some(remembered), |node| {
-            assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
-            None
-        });
+        node_beside(
+            Some("other.example"),
+            None,
+            false,
+            None,
+            Some(remembered),
+            |node| {
+                assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
+                None
+            },
+        );
     }
 
     #[test]
     fn a_machine_says_which_primary_it_follows() {
         let answer =
             |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{body}");
-        let serve = |answer: String| {
+        let serve_with = |answer: String, spawn_delay: Duration, chunk: usize| {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             let model_port = listener.local_addr().unwrap().port();
+            let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(0);
             let served = std::thread::spawn(move || {
+                if !spawn_delay.is_zero() {
+                    std::thread::sleep(spawn_delay);
+                }
+                ready_tx.send(()).unwrap();
                 let (mut stream, _) = listener.accept().unwrap();
-                let mut request = [0u8; 1024];
-                let read = stream.read(&mut request).unwrap();
+                let _ = stream.set_read_timeout(Some(WHO_WAIT));
+                let mut request = Vec::new();
+                let mut part = vec![0u8; chunk];
+                loop {
+                    let read = stream.read(&mut part).unwrap_or(0);
+                    if read == 0 {
+                        break;
+                    }
+                    request.extend_from_slice(&part[..read]);
+                    if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
                 stream.write_all(answer.as_bytes()).unwrap();
-                String::from_utf8_lossy(&request[..read]).to_string()
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.read(&mut [0u8; 64]);
+                String::from_utf8_lossy(&request).to_string()
             });
+            ready_rx.recv().unwrap();
             let at = Node {
                 address: "127.0.0.1".to_string(),
                 model_port,
@@ -2454,16 +2630,30 @@ mod tests {
             );
             said
         };
+        let serve = |answer: String| serve_with(answer, Duration::ZERO, 1024);
         let member = answer(
             r#"{"node_id": "b", "primary_id": null, "accounts": false, "follows": "11111111-aaaa"}"#,
         );
-        assert_eq!(serve(member).as_deref(), Some("11111111-aaaa"));
+        assert_eq!(serve(member.clone()).as_deref(), Some("11111111-aaaa"));
+        assert_eq!(
+            serve_with(member.clone(), Duration::ZERO, 32).as_deref(),
+            Some("11111111-aaaa"),
+            "segmented request read must not reset the answer on Windows"
+        );
+        assert_eq!(
+            serve_with(member, WHO_WAIT + Duration::from_millis(200), 1024).as_deref(),
+            Some("11111111-aaaa"),
+            "slow OS thread startup before accept must not eat WHO_WAIT"
+        );
         // A node older than `follows`: its accounts are another machine's.
         let older = answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa"}"#);
         assert_eq!(serve(older).as_deref(), Some("11111111-aaaa"));
         for other in [
             answer(r#"{"node_id": "a", "primary_id": "a"}"#),
             answer(r#"{"follows": null}"#),
+            // It says that it follows nobody: whose accounts it names does not count.
+            answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa", "follows": null}"#),
+            answer(r#"{"node_id": "b", "primary_id": "11111111-aaaa", "follows": ""}"#),
             answer(r#"{"node_id": "b", "follows": "a/b"}"#),
             "HTTP/1.1 404 Not Found\r\n\r\n{\"follows\": \"a\"}".to_string(),
         ] {
@@ -2512,7 +2702,10 @@ mod tests {
                 let nowhere = nowhere.expect("never loopback");
                 assert!(nowhere.leads_nowhere(), "{nowhere:?}");
                 assert_eq!(nowhere.node, id);
-                assert!(nowhere.name.contains("primary node-7c1e0c7a"), "{nowhere:?}");
+                assert!(
+                    nowhere.name.contains("primary node-7c1e0c7a"),
+                    "{nowhere:?}"
+                );
                 assert!(nowhere.search_url().unwrap().contains(".invalid:"));
             }
         }
@@ -2520,10 +2713,7 @@ mod tests {
         let pinned = beside(Some("192.0.2.7"), None, Some(id), None).unwrap();
         assert_eq!(pinned.address, "192.0.2.7");
         let session = node().render_line();
-        assert_eq!(
-            beside(None, Some(&session), Some(id), None),
-            Some(node())
-        );
+        assert_eq!(beside(None, Some(&session), Some(id), None), Some(node()));
         assert_eq!(beside(None, Some(SESSION_OWN), Some(id), None), None);
         // A single machine, and the primary itself, follow nobody: their own server.
         assert_eq!(beside(None, None, None, None), None);
@@ -2828,8 +3018,15 @@ mod tests {
                 address: "192.0.2.3".into(),
                 ..Node::default()
             };
-            node_beside(None, None, is_node, primary.as_deref(), Some(remembered), |_| None)
-                .map(|node| node.address)
+            node_beside(
+                None,
+                None,
+                is_node,
+                primary.as_deref(),
+                Some(remembered),
+                |_| None,
+            )
+            .map(|node| node.address)
         };
         assert_eq!(role(false, None), (false, None), "a client");
         assert_eq!(leads(role(false, None)).as_deref(), Some("192.0.2.3"));

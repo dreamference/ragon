@@ -51,6 +51,8 @@ struct Stand {
     live: Arc<Mutex<Option<mpsc::UnboundedSender<Option<Value>>>>>,
     subscribed: Arc<Mutex<u32>>,
     closed: Arc<Mutex<u32>>,
+    /// How many of the next pings find the whole host busy before their pong is sent.
+    slow_pongs: Arc<Mutex<u32>>,
     /// The secret the server accepts.
     secret: Arc<Mutex<String>>,
 }
@@ -110,6 +112,12 @@ async fn connection(stand: Stand, mut socket: WebSocket) {
                         }
                         Some(json!({ "headers": { "req_id": req_id }, "errcode": if ok { 0 } else { 40001 }, "errmsg": if ok { "ok" } else { "invalid secret" } }))
                     }
+                    Some("ping") if std::mem::take(&mut *stand.slow_pongs.lock().unwrap()) > 0 => {
+                        // Holds up the only thread, so the bridge too, with the pong still to come.
+                        std::thread::sleep(Duration::from_millis(250));
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Some(json!({ "headers": { "req_id": req_id }, "errcode": 0, "errmsg": "ok" }))
+                    }
                     Some("ping") => Some(json!({ "headers": { "req_id": req_id }, "errcode": 0, "errmsg": "ok" })),
                     _ => None,
                 };
@@ -166,8 +174,15 @@ fn stand_secret(stand: &Stand) {
     *stand.secret.lock().unwrap() = SECRET.to_string();
 }
 
+/// Short waits for everything but the heartbeat: a beat whose pong is late drops the link and what
+/// waited to be sent, and a loaded host stalls a test for longer than a short beat (tracker #2450).
+/// A test about the beat itself asks for [`beating`].
 fn fast() -> Timing {
-    Timing { heartbeat: Duration::from_millis(100), draft_every: Duration::from_millis(10), end_grace: Duration::from_millis(300), refusal_every: Duration::from_secs(30), rate_limit: 30, rate_window: Duration::from_secs(60), backoff_start: Duration::from_millis(20) }
+    Timing { heartbeat: Duration::from_secs(30), draft_every: Duration::from_millis(10), end_grace: Duration::from_millis(300), refusal_every: Duration::from_secs(30), rate_limit: 30, rate_window: Duration::from_secs(60), backoff_start: Duration::from_millis(20) }
+}
+
+fn beating() -> Timing {
+    Timing { heartbeat: Duration::from_millis(100), ..fast() }
 }
 
 /// A message callback as the service sends it.
@@ -310,7 +325,7 @@ async fn default_rig(tag: &str) -> Rig {
 
 #[tokio::test]
 async fn the_connection_subscribes_with_the_bot_and_beats() {
-    let rig = default_rig("subscribe").await;
+    let rig = rig("subscribe", false, beating(), config()).await;
     let subscribe = rig.stand.frames("aibot_subscribe");
     assert_eq!((subscribe[0]["body"]["bot_id"].as_str(), subscribe[0]["body"]["secret"].as_str()), (Some(BOT), Some(SECRET)));
     assert!(subscribe[0]["headers"]["req_id"].as_str().is_some_and(|id| !id.is_empty()));
@@ -377,7 +392,8 @@ async fn a_refused_secret_stops_the_link_and_says_so_without_the_secret() {
 
 #[tokio::test]
 async fn turning_wecom_off_closes_the_connection() {
-    let rig = default_rig("off").await;
+    // The link reads its settings at each beat.
+    let rig = rig("off", false, beating(), config()).await;
     std::fs::remove_file(WecomConfig::path(&rig.dir)).unwrap();
     until("the connection closed", || *rig.stand.closed.lock().unwrap() >= 1).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
@@ -607,6 +623,16 @@ async fn a_question_with_options_is_answered_by_its_number_and_a_yes_cannot_pick
     assert_eq!(rig.responses.lock().unwrap()[0].1, json!({ "answers": { "q1": { "answers": ["Blue"] } } }));
 }
 
+/// Tracker #2450: the whole test runs on one thread, so a busy host holds the bridge and the
+/// stand-in service up together; that must not end the link the other tests talk over.
+#[tokio::test]
+async fn a_stalled_host_keeps_the_link_up() {
+    let rig = default_rig("stalled").await;
+    *rig.stand.slow_pongs.lock().unwrap() = 1;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(rig.stand.subscriptions(), 1, "the link was dropped and opened again");
+}
+
 // ---------------------------------------------------------------------------------- groups
 
 #[tokio::test]
@@ -789,7 +815,7 @@ async fn the_socket_rechecks_replies_that_were_already_rendered() {
     let dir = scratch("queued-frame");
     let mut cfg = config();
     cfg.save(dir.path()).unwrap();
-    let timing = fast();
+    let timing = beating();
     let (to_socket, incoming) = mpsc::channel(4);
     let (events, _rx) = mpsc::channel(4);
     let link = wecom::Link::new(&url, &cfg, dir.path().into(), events, incoming, timing);
@@ -1078,7 +1104,7 @@ async fn a_queued_part_is_not_written_once_the_air_gap_is_on() {
     let url = serve(&stand).await;
     let dir = scratch("gap-queued");
     config().save(dir.path()).unwrap();
-    let timing = fast();
+    let timing = beating();
     let level = Arc::new(AtomicBool::new(false));
     let read = level.clone();
     let (to_socket, incoming) = mpsc::channel(4);
@@ -1429,6 +1455,8 @@ async fn accounts_service(initial: u16) -> (String, Arc<std::sync::atomic::Atomi
             };
             (StatusCode::from_u16(code).unwrap(), axum::Json(body))
         }))
+        // Every key was revoked.
+        .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }))
         .with_state((status.clone(), answered.clone()));
     let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let gate = format!("http://{}", socket.local_addr().unwrap());
@@ -1469,4 +1497,93 @@ async fn real_invalid_code_answers_still_exhaust_a_members_budget() {
     rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "ABC234"));
     settle().await;
     assert!(ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).is_none(), "ten wrong codes lock this member out");
+}
+
+/// A member unpaired on the Account page pairs again with `/pair <code>` inside the adapter's own
+/// limits: ten wrong codes, however they came, end it (#3860).
+#[tokio::test]
+async fn a_revoked_member_pairs_again_inside_the_members_budget() {
+    use std::sync::atomic::Ordering;
+    for (tag, wrong, pairs) in [("again", 9, true), ("again-locked", 10, false)] {
+        let (gate, status, answered) = accounts_service(400).await;
+        let rig = rig_with_primary(tag, &gate).await;
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("wecom", STRANGER, ragon_chat::bindings::Binding { username: "member".into(), key: "sk-ragon-old".into(), chat: format!("wecom:{STRANGER}") });
+        bindings.save(&rig.dir).unwrap();
+        let key = || ragon_chat::bindings::Bindings::load(&rig.dir).get("wecom", STRANGER).map(|b| b.key.clone());
+        for n in 0..wrong {
+            rig.deliver(callback(&format!("req-{n}"), &format!("m{n}"), STRANGER, None, "/pair ZZZ999"));
+        }
+        until("the wrong codes", || answered.load(Ordering::SeqCst) == wrong).await;
+        settle().await;
+        assert_eq!(key(), None, "{tag}: the revoked pairing is gone");
+        status.store(200, Ordering::SeqCst);
+        rig.deliver(callback("req-ok", "m-ok", STRANGER, None, "/pair ABC234"));
+        settle().await;
+        assert_eq!((key().as_deref(), answered.load(Ordering::SeqCst)), (pairs.then_some("sk-ragon-bound"), wrong + u16::from(pairs)), "{tag}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_every_answer_is_named_in_the_text_with_what_it_does() {
+    let cases: [(&[&str], &str, &str); 5] = [
+        (&["Approve once", "Decline"], "\nYES: Approve once\nNO: Decline", "Reply YES or NO (code "),
+        (&["Queue it", "Cancel"], "\nYES: Queue it\nNO: Cancel", "Reply YES or NO (code "),
+        // The answers say it themselves.
+        (&["Yes", "No"], "", "Reply YES or NO (code "),
+        (&["Delete it", "Keep it", "Decline"], "\n1. Delete it\n2. Keep it\n3. Decline", "Reply with the number of your choice (code "),
+        // The answer is typed, and the question says how to decline.
+        (&["Decline"], "", "(code "),
+    ];
+    let rig = default_rig("choices").await;
+    rig.deliver(callback("req-1", "m1", OWNER, None, "hello"));
+    until("the turn", || !rig.turn_starts().is_empty()).await;
+    for (n, (options, choices, how)) in cases.into_iter().enumerate() {
+        let text = format!("Question {n}?");
+        rig.out.send(Outbound::Approval { chat: wecom::chat_key(OWNER), id: format!("c{n}"), text: text.clone(), options: options.iter().map(|o| o.to_string()).collect() }).unwrap();
+        until("the question", || rig.stand.texts().iter().any(|sent| sent.starts_with(&text))).await;
+        let sent = rig.stand.texts().into_iter().find(|sent| sent.starts_with(&text)).unwrap();
+        assert!(sent.starts_with(&format!("{text}{choices}\n")) && sent.lines().last().unwrap().starts_with(how), "{options:?}: {sent}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3730_a_yes_written_under_a_question_that_is_gone_needs_the_code_of_the_next_one() {
+    // The question is named by the code under it, or by the one in the line that asks again.
+    for by_the_question in [true, false] {
+        let rig = default_rig("late-yes").await;
+        let first = open_approval(&rig, None, OWNER, 71).await;
+        rig.events.send(event("serverRequest/resolved", json!({ "threadId": "th1", "requestId": 71 }))).unwrap();
+        rig.events.send(json!({ "id": 72, "method": "item/commandExecution/requestApproval", "params": { "threadId": "th1", "command": "rm x", "reason": "clean", "cwd": "/w" } })).unwrap();
+        let codes = |rig: &Rig| rig.stand.texts().iter().filter_map(|t| t.split("Reply YES or NO (code ").nth(1).map(|rest| rest[..4].to_string())).collect::<Vec<_>>();
+        until("the next question", || codes(&rig).len() == 2).await;
+        let next = codes(&rig).remove(1);
+        assert_ne!(first, next);
+        rig.deliver(callback("req-b", "mb", OWNER, None, "YES"));
+        settle().await;
+        assert!(rig.responses.lock().unwrap().is_empty(), "a delayed yes answered the next question");
+        let asked_again = || rig.stand.texts().into_iter().find(|t| t.contains("nothing was answered") && t.contains("rm x"));
+        until("the question again", || asked_again().is_some()).await;
+        let again = asked_again().unwrap();
+        let name = again.split("Reply YES ").nth(1).unwrap()[..8].to_string();
+        assert!(again.contains(&format!("or NO {name}.\nYES: Approve once\nNO: Decline")), "{again}");
+        rig.deliver(callback("req-c", "mc", OWNER, None, &format!("YES {}", if by_the_question { &next } else { &name })));
+        until("the answer", || !rig.responses.lock().unwrap().is_empty()).await;
+        let (id, result) = rig.responses.lock().unwrap()[0].clone();
+        assert_eq!((id, result["decision"].as_str()), (json!(72), Some("accept")));
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_wecom_does_not_take_is_reported_to_the_hub() {
+    let dir = scratch("not-shown");
+    let timing = fast();
+    let (tx, mut frames) = mpsc::channel(8);
+    let (hub, mut inbound) = mpsc::unbounded_channel();
+    // The user has not written since the bridge started, so nothing can be sent to them.
+    let mut renderer = wecom::Renderer::new(dir.path().into(), Arc::default(), wecom::Replier::new(tx, &timing), &timing).with_hub(&hub);
+    let chat = format!("wecom:{OWNER}");
+    renderer.render(Outbound::Approval { chat: chat.clone(), id: "ab".into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] }).await;
+    assert!(frames.try_recv().is_err(), "nothing is sent");
+    assert_eq!(inbound.try_recv().ok(), Some(ragon_chat::hub::Inbound::NotShown { chat, approval: "ab".into() }));
 }

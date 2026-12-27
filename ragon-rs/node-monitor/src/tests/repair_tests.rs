@@ -1285,6 +1285,11 @@ fn the_watchdog_shares_the_tries_and_may_restart_what_hangs() {
         run("active", &[], "true", true),
         (["later", "refused", "free", "submitted", "later"], 1)
     );
+    // Between two of the starts of one that systemd starts again and again.
+    let (words, restarts) = run("activating", &[], "true", true);
+    assert_eq!((words[0], words[2], restarts), ("later", "free", 1));
+    let (words, restarts) = run("deactivating", &[], "true", true);
+    assert_eq!((words[2], words[3], restarts), ("starting", "refused", 0));
     for hung in [false, true] {
         let active = if hung { "active" } else { "failed" };
         let (words, restarts) = run(active, &[], "false", hung);

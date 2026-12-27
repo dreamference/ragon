@@ -98,7 +98,9 @@ of the installer.
   RC. It goes to the box over ssh, takes the GPU lock, and pulls the pinned `ragon-serve-hip` digest.
   `--no-pull` uses an image already in the box's Docker; `--image` names another one. It then runs the
   engine's ctest (at least 25 tests) and the 64-token BF16 smoke with the sparse head. The smoke's ids
-  must equal `scripts/amd_linux_release_check.ids`. Last come the quick node checks. It prints one
+  must equal `scripts/amd_linux_release_check.ids`. With `--install-from` it also installs the RC and
+  starts its server, only on a box that holds nothing of a node (containers, user services, ports,
+  advertisement); otherwise it refuses first and names what to remove. Last come the quick node checks. It prints one
   `AMD_LINUX_RELEASE_CHECK PASS|FAIL` line.
 - `scripts/amd_linux_node_gate.sh` is the node acceptance and platform quality gate, G1 to G20. Run it
   on the node after install. `--stage full` requires all twenty checks. `--stage preview` skips the

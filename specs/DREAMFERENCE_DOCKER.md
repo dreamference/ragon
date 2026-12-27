@@ -99,7 +99,7 @@ Tensorizer serializes weights into one `model.tensors` file for faster loading. 
 
 **Before launch:**
 1. `ensure_docker_image(image)` (§5.3).
-2. Force-remove any stale `dreamference-vllm-<port>` (`docker rm -f`), and start the model gate (`ModelGate.start`, `dreamference-gate-<port>`) on the public port (`0.0.0.0:<port>`) so the engine listens behind it on loopback (`127.0.0.1:<port + 10000>`, i.e. `18000` for port `8000`). If the gate cannot start, `ModelGate.remove` removes it and the engine serves the public port itself.
+2. Force-remove any stale `dreamference-vllm-<port>` (`docker rm -f`), and start the model gate (`ModelGate.start`, `dreamference-gate-<port>`) on the public port (`0.0.0.0:<port>`) so the engine listens behind it on loopback (`127.0.0.1:<port + 10000>`, i.e. `18000` for port `8000`). If the gate cannot start, `ModelGate.remove` removes it and the engine serves the public port itself; with `[node] auth_enforce` on, the start ends instead.
 
 **Launch** (full flag list in `DREAMFERENCE_CODEBASE.md` §5). All three engines (`sglang`, `ragon` and `vllm`) share the prefix up to the image (`_docker_run_prefix`), so the memory cap, CPU limit, OOM score, mounts and PSI watchdog do not depend on the engine. The main model's default recipe is `engine: ragon` since 0.9.0 (`ragon-serve`), with `engine: sglang` the fallback via `server start --engine sglang` or `server_engine = "sglang"` and runs the image's own entrypoint, with `SGLangRuntimePatcher.mount_args(...)` mounting the recipe's runtime patches (and `AdapterServing` when LoRA adapters are installed):
 ```bash
@@ -109,7 +109,8 @@ docker run --ipc=host --network host --restart unless-stopped \
   -v <$HF_HOME or ~/.cache/huggingface>:/root/.cache/huggingface \
   -v ~/.cache/dreamference:/root/.cache/dreamference \
   -e VLLM_NO_USAGE_STATS=1 -e DO_NOT_TRACK=1 [-e HF_TOKEN=<token>] [recipe env] \
-  -e HF_HUB_OFFLINE=1 -e TORCHINDUCTOR_CACHE_DIR=/root/.cache/dreamference/sglang/inductor \
+  -e HF_HUB_OFFLINE=1 -e SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false \
+  -e TORCHINDUCTOR_CACHE_DIR=/root/.cache/dreamference/sglang/inductor \
   [SGLangRuntimePatcher mounts] \
   lmsysorg/sglang@sha256:… python3 -m sglang.launch_server --model-path <snapshot dir> … [recipe extra_args] [AdapterServing args]
 ```
@@ -188,7 +189,7 @@ A recipe can pin its own image in `launch_overrides["docker_image"]`, and name i
 
 **Removed:** the DFlash vLLM images for the 122B recipes (`dreamference-vllm-dflash:0.23.0-aeon-dense5` and `-dense9`, ~41 GB each, built by hand from `Dockerfile.dflash` and `Dockerfile.dense` on top of the AEON sm121 vLLM) went with their recipes, and so did both Dockerfiles. Images already on a machine are not deleted by Ragon; `docker image rm` frees them.
 
-The diffusion sidecar, when diffusion is switched on, runs in the **main model's** resolved image, not in `DEFAULT_VLLM_IMAGE`.
+The diffusion sidecar, when diffusion is switched on, runs in the image of the main model's **vLLM or SGLang recipe**: beside the default model, whose ragon-serve image has no torch, that is the pinned SGLang image. `DEFAULT_VLLM_IMAGE` is only for a main model without a pinned image.
 
 ### 5.3. How images are acquired (`ensure_docker_image`)
 
@@ -212,7 +213,7 @@ The diffusion sidecar, when diffusion is switched on, runs in the **main model's
 | Container | Started by | Notes |
 | --- | --- | --- |
 | `dreamference-gate-<port>` | `server start`, before the engine (`ModelGate`, `vllm_server/model_gate.py`) | Runs `model_gate_service.py` in the engine's image (`--entrypoint python3`), `--network host`, `--memory=256m`, swap equal, `--cpus=2`, as the invoking user, `~/.local/state/dreamference/model-gate` mounted read-only at `/ragon-gate` (plus `AdapterServing.gate_mounts()`); listens on `0.0.0.0:<port>` and forwards to `127.0.0.1:<port + 10000>` |
-| `dreamference-diffusion-8001` | `server start`, before vLLM, **only with `DIFFUSION_ENABLED` on** (off; a leftover is removed) | `--memory=8g`, swap equal; `diffusion_openai_service.py` |
+| `dreamference-diffusion-8001` | `server start`, before vLLM, **only with the `diffusion_sidecar` lab on** (off by default; a leftover is removed) | `--memory=8g`, swap equal; `diffusion_openai_service.py` |
 | `dreamference-gmail` (the Google service) | `ragon-admin google start`, and `server start` on a node when it is absent (`GoogleService`, `chat/google_service.py`) | `python:3-slim`, pinned by digest, running the staged `service.py`, as the invoking user, `127.0.0.1:8767`; created on `dreamference-sidecars` |
 | `dreamference-image-search`, `dreamference-siglip` | `ragon-admin images start` (`ImageSearchSidecar`, `chat/image_search_sidecar.py`); image search alone (no SigLIP, no health wait) by `server start` on a node when absent | Created on `dreamference-sidecars`, replacing one found on another network; image search as the invoking user with `~/.config/dreamference/image-search` as `/config`, `127.0.0.1:8768`; SigLIP best-effort, `127.0.0.1:9100`, weights in the volume `dreamference-siglip-cache` |
 | `dreamference-stt` | `ragon-admin voice start` (`SpeechSidecar`, `chat/speech_sidecar.py`), and `server start` on a node when absent (the model download detached) | speaches on the CPU, created on `dreamference-sidecars` (one on another network is replaced), `127.0.0.1:8100`, model in the volume `dreamference-stt-cache` |
@@ -220,7 +221,7 @@ The diffusion sidecar, when diffusion is switched on, runs in the **main model's
 | `dreamference-searxng` | `ragon-admin searxng start` (`SearxngSidecar`) | `127.0.0.1:8888`; created on the project's own network `dreamference-sidecars`; one still on the default bridge is recreated, rejoining any other user-defined network it was on |
 | `ragon-forge` | `ragon-admin forge on\|run` (`ForgeContainer`, `forge/forge_container.py`; user unit `ragon-forge.service`, on by default on a node) | `codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c8…`, `--rm` under the user unit, `--memory=1g`, swap equal, `--cpu-shares=256`; on the user-defined network `ragon-forge`; HTTP port 3200 (also proxied at `/forge/` on `ragon web` port 3100) and SSH port 2222 published on loopback and the advertised LAN addresses (`ForgeBind`) |
 | `dreamference-remote` | `ragon-admin remote setup\|start` (`RemoteControlPlane`, `remote/remote_control_plane.py`); off by default | `netbirdio/netbird-server:0.80.0@sha256:05b3d8d6d056…`; on the **internal** network `dreamference-remote` (subnet `172.31.232.0/24`, IP `172.31.232.10`, no route out); reached through a loopback `systemd-socket-proxyd` on `127.0.0.1:33443` and the reverse SSH tunnel to the relay box (`RemoteBox` also runs a short-lived `docker create`/`cp`/`rm` on `netbirdio/relay@sha256:…` to extract `/go/bin/netbird-relay`) |
-| `dreamference-openhands` | `ragon-admin run --agent openhands` | `ghcr.io/all-hands-ai/openhands:main`, pulled on demand, `--rm`, UI on **`127.0.0.1:3001`** (`OPENHANDS_HOST_PORT`): loopback only because the container mounts the Docker socket (`DREAMFERENCE_AGENTS.md` §5) |
+| `dreamference-openhands` | `ragon-admin run --agent openhands` | `ghcr.io/all-hands-ai/openhands`, pinned by digest (`OPENHANDS_IMAGE`) and started with a configuration class that takes its PostHog key away, pulled on demand, `--rm`, UI on **`127.0.0.1:3001`** (`OPENHANDS_HOST_PORT`): loopback only because the container mounts the Docker socket (`DREAMFERENCE_AGENTS.md` §5) |
 | `ragon-swe-<run>-<instance>` (one per SWE-bench instance, labelled `ragon.swe-bench.run=<run>`) | `ragon-admin swe-bench run` and `smoke` (`SweBenchInstanceRun`) | The instance's own image (third-party arm64 builds, `greynewell/swe-bench-arm64`); on the **internal** network `ragon-swe-bench` (`docker network create --internal`), which reaches the model server at the network's gateway and nothing else; `--memory` and `--memory-swap` at `[swe_bench] task_memory` (8G), `--cpus` 4, `--pids-limit 4096`; the relocated `ragon` mounted read-only at `/opt/ragon`. Grading containers are the upstream harness's own, capped afterwards at `eval_memory` (4G) with `docker update` |
 
 **What `ragon-admin node enable` changes** (`node/node_settings.py`; `DREAMFERENCE_RAGON_NODE.md` §4). On a node that is advertised, SearXNG is published on every interface instead of `127.0.0.1:8888`, and so is the web UI's port 3100 (`ragon web`) unless the node was enabled with `--no-web`; `searxng start` recreates a container that is published on the other address. The Gmail, image-search and speech-to-text sidecars never leave loopback. `node disable` puts both back on loopback.
@@ -239,7 +240,7 @@ docker run --rm -it --name dreamference-openhands \
   -e LLM_MODEL=openai/{hf_repo} -e LLM_BASE_URL={DockerBridge.container_vllm_url(vllm_host)} -e LLM_API_KEY=gb10-local-token \
   -e WORKSPACE_BASE={cwd} \
   -v /var/run/docker.sock:/var/run/docker.sock -v {cwd}:/opt/workspace_base \
-  -p 127.0.0.1:3001:3000 ghcr.io/all-hands-ai/openhands:main
+  -p 127.0.0.1:3001:3000 ghcr.io/all-hands-ai/openhands@sha256:0dcd216f296c…
 ```
 
 `LLM_BASE_URL` has loopback rewritten to the Docker bridge gateway (`DockerBridge`, `chat/docker_bridge.py`): vLLM runs with `--network host`, and `localhost` inside the container is the container. Originally the launch passed the host's `localhost` URL and published `3000:3000` on every interface.

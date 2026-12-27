@@ -6,6 +6,7 @@
   "dreamference/forge/forge_backup.py",
   "dreamference/forge/forge_mirrors.py",
   "dreamference/forge/forge_move.py",
+  "dreamference/forge/forge_service.py",
   "dreamference/night_shift/night_shift_remote.py",
   "dreamference/node/move_primary.py",
   "dreamference/node/node_adapter_sync.py",
@@ -18,6 +19,7 @@
   "dreamference/node/node_pool_check.py",
   "dreamference/node/old_way_nodes.py",
   "dreamference/node/node_power_cycle.py",
+  "dreamference/node/node_forge_record.py",
   "dreamference/node/node_provisioner.py",
   "dreamference/node/node_remote.py",
   "dreamference/node/node_remove.py",
@@ -83,8 +85,11 @@
     "forge-mirror-plan",
     "forge-mirror-apply"
    ],
+   "forge.follow": "local",
    "forge.off": "local",
-   "forge.on": "local",
+   "forge.on": [
+    "forge-mirror-plan"
+   ],
    "forge.password": "local",
    "forge.promote": [
     "forge-promote",
@@ -251,6 +256,7 @@
    "node.sso.clear-deny": "local",
    "node.sso.denied": "local",
    "node.sso.endpoints": "local",
+   "node.sso.lift-suspension": "local",
    "node.sso.links": "local",
    "node.sso.mode": "local",
    "node.sso.password-policy": "local",
@@ -318,6 +324,9 @@
     "info"
    ],
    "swe-bench.status": "local",
+   "telemetry.export.off": "no-cli",
+   "telemetry.export.set": "no-cli",
+   "telemetry.export.status": "no-cli",
    "update.check": "no-cli",
    "update.full": "no-cli",
    "update.restart": "no-cli",
@@ -508,7 +517,7 @@
     "forge tick",
     "forge move",
     "forge promote",
-    "node provision --role"
+    "node provision"
    ],
    "actions": [],
    "note": "Plan on standard input.",
@@ -525,7 +534,7 @@
     "forge tick",
     "forge move",
     "forge promote",
-    "node provision --role"
+    "node provision"
    ],
    "actions": [],
    "note": "",
@@ -986,7 +995,8 @@
    "unauthorize": "local",
    "id": "local",
    "request": "local",
-   "serve-job": "serving side"
+   "serve-job": "serving side",
+   "advisor-stage": "local"
   }
  },
  "call_sites": {
@@ -1003,6 +1013,7 @@
    "dreamference/forge/forge_move.py::ForgeMove.pull_here": 3,
    "dreamference/forge/forge_move.py::ForgeMove.receive_hand_over": 1,
    "dreamference/forge/forge_move.py::ForgeMove.promote": 1,
+   "dreamference/forge/forge_service.py::ForgeService._record_name": 1,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.submit": 3,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.collect": 2,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote._bring_back": 1,
@@ -1028,6 +1039,7 @@
    "dreamference/node/old_way_nodes.py::OldWayNodes._not_ready": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._plug": 1,
    "dreamference/node/node_power_cycle.py::NodePowerCycle._answers": 1,
+   "dreamference/node/node_forge_record.py::NodeForgeRecord._hand_over": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._step_pair": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._start_and_verify": 1,
    "dreamference/node/node_provisioner.py::NodeProvisioner._info": 1,

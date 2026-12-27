@@ -9,25 +9,24 @@ from collections.abc import Callable, Iterable
 from typing import Any, Final
 
 from dreamference.advisor.manifest_entry import ManifestEntry
+from dreamference.advisor.stage_layout import PAIR, StageLayout
 
-REPO: Final[str] = "nvidia/GLM-5.3-Flash-NVFP4"
-REVISION: Final[str] = "1d00738646cbb0c6d0a9eb403dac5f366f1473a7"  # the commit the build pins
-MANIFEST_SHA256: Final[str] = "93cef40c71a66910ca1ad1bb547b1a922941eaf52bf10336811e33ca9a6dc984"
 API: Final[str] = "https://huggingface.co/api/models/{repo}/tree/{revision}?recursive=1"
 FILE: Final[str] = "https://huggingface.co/{repo}/resolve/{revision}/{name}"
 INDEX: Final[str] = "model.safetensors.index.json"
 CHUNK: Final[int] = 1 << 20
 LAYER_RE: Final[re.Pattern[str]] = re.compile(r"\.layers\.(\d+)\.")
-FIRST_LAYER_OF_HALF_1: Final[int] = 24
 ONE_OWNER: Final[int] = 1
 EMBED: Final[str] = "embed"
 HEAD_MARKERS: Final[tuple[str, ...]] = ("lm_head", ".norm.")
 KIND_FILE: Final[str] = "file"
 TIMEOUT_S: Final[int] = 60
-METADATA_FILE_LIMIT: Final[int] = 16 * CHUNK
+METADATA_FILE_LIMIT: Final[int] = 40 * CHUNK  # the largest index is 32 MB
 METADATA_TOTAL_LIMIT: Final[int] = 64 * CHUNK
 TREE_ENTRY_LIMIT: Final[int] = 128
-TENSOR_LIMIT: Final[int] = 500_000  # the pinned index lists 147,661; its bytes are capped too
+TENSOR_LIMIT: Final[int] = (
+    500_000  # the largest pinned index lists 301,593; its bytes are capped too
+)
 METADATA_TIMEOUT_S: Final[int] = 120
 
 
@@ -35,26 +34,29 @@ class HuggingFaceSource:
     """Lists a checkpoint by the sha256 Hugging Face publishes for each LFS file.
 
     Weight files need an LFS hash. Other files are hashed within the metadata budget.
-    A shard belongs to half 0 or half 1 by the layers its tensors hold (per the index; the
-    embedding is half 0's, the final norm and head half 1's); a shard holding both halves,
-    and every non-weight file, is for both.
+    A shard belongs to one stage by the layers its tensors hold (per the index; the embedding is the
+    first stage's, the final norm and head the last one's). A shard with tensors of more stages, and
+    every non-weight file, is for all of them.
     """
 
     def __init__(
         self,
-        repo: str = REPO,
+        repo: str | None = None,
         get: Callable[[str], Any] | None = None,
-        revision: str = REVISION,
+        revision: str | None = None,
+        layout: StageLayout = PAIR,
     ) -> None:
         """Binds the checkpoint.
 
         Args:
-            repo (str): The checkpoint.
+            repo (str | None): The checkpoint; the layout's when None.
             get (Callable | None): url -> readable response (urllib by default).
-            revision (str): The checkpoint's pinned commit.
+            revision (str | None): The checkpoint's pinned commit; the layout's when None.
+            layout (StageLayout): The layers of each stage.
         """
-        self.repo = repo
-        self.revision = revision
+        self.layout = layout
+        self.repo = repo or layout.repo
+        self.revision = revision or layout.revision
         self._get = get or (lambda url: urllib.request.urlopen(url, timeout=TIMEOUT_S))
 
     def _metadata(self, url: str, budget: list[int], deadline: float) -> Iterable[bytes]:
@@ -93,14 +95,13 @@ class HuggingFaceSource:
                 raise RuntimeError("checkpoint index contains an invalid shard")
             found = LAYER_RE.search(tensor)
             if found:
-                half = int(int(found.group(1)) >= FIRST_LAYER_OF_HALF_1)
-                halves.setdefault(shard, set()).add(half)
+                halves.setdefault(shard, set()).add(self.layout.stage_of(int(found.group(1))))
             elif EMBED in tensor:
                 halves.setdefault(shard, set()).add(0)
             elif any(m in tensor for m in HEAD_MARKERS) or tensor.startswith("model.norm"):
-                halves.setdefault(shard, set()).add(1)
+                halves.setdefault(shard, set()).add(self.layout.stages - 1)
             else:
-                halves.setdefault(shard, set()).update((0, 1))
+                halves.setdefault(shard, set()).update(range(self.layout.stages))
         return halves
 
     def manifest(self) -> list[ManifestEntry]:

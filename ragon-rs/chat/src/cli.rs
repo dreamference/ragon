@@ -283,9 +283,17 @@ fn kakao_images_enabled(text: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The hub's settings: the defaults, with the user's `[chat]` values over them.
+/// The hub's settings: the defaults, with the user's `[chat]` values over them and `desk_work`
+/// from `<codex_home>/config.toml`.
 pub fn hub_config(environment: &Environment) -> HubConfig {
-    hub_config_in(&environment.user_config(), &environment.dir())
+    let mut config = hub_config_in(&environment.user_config(), &environment.dir());
+    config.browser_home = Some(environment.codex_home.clone());
+    config.settings.desk_work = ragon_web_server::chat_settings::ChatSettings::load_for(
+        Some(&environment.codex_home),
+        None,
+    )
+    .desk_work;
+    config
 }
 
 /// [`hub_config`] reading `[chat]` settings from `user_config_path` and storing thread/cursor state in `dir`.
@@ -308,6 +316,7 @@ pub fn hub_config_in(user_config_path: &Path, dir: &Path) -> HubConfig {
     // The settings both bridges share (RAGON_CHAT §16), read again every minute.
     config.settings = ragon_web_server::chat_settings::ChatSettings::from_toml(&text);
     config.settings_file = Some(user_config_path.to_path_buf());
+    config.message_log = ragon_web_server::admin::messages::switch_on(user_config_path);
     config
 }
 
@@ -435,8 +444,10 @@ fn wecom_off(dir: &Path) -> i32 {
 /// Whether the user-level air gap is `on`: the environment, then the user's config file, never a
 /// repository's (RAGON_CHAT §3).
 pub fn user_airgapped(user_config: &Path) -> bool {
-    let configs: Vec<(PathBuf, String)> =
-        std::fs::read_to_string(user_config).ok().map(|text| vec![(user_config.to_path_buf(), text)]).unwrap_or_default();
+    let configs: Vec<(PathBuf, String)> = ragon_airgapped::with_old_home(user_config)
+        .into_iter()
+        .filter_map(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text)))
+        .collect();
     let environment = std::env::var(ragon_airgapped::ENV_VAR).ok();
     ragon_airgapped::resolve_from(None, environment.as_deref(), &configs).level == ragon_airgapped::Level::On
 }
@@ -585,6 +596,11 @@ pub async fn run_cli_with_browse_supervised(
             }
             lock
         } else {
+            // The Admin page runs this without a terminal, for the owner it has checked.
+            if !matrix_group_confirmed(args, stdin_is_terminal(), |prompt| read_line(prompt, false)) {
+                eprintln!("The group was not allowed.");
+                return 1;
+            }
             None
         };
         let (code, line) = match args.get(2..).unwrap_or_default() {
@@ -830,6 +846,11 @@ pub async fn serve_with_dirs(
     let events_for_users = events_tx.clone();
     let mut settings = hub_config_in(&user_config, &dir);
     settings.browser_home = Some(web_home.clone());
+    settings.settings.desk_work = ragon_web_server::chat_settings::ChatSettings::load_for(
+        Some(&web_home),
+        None,
+    )
+    .desk_work;
     let airgapped_fn: std::sync::Arc<dyn Fn() -> bool + Send + Sync> = if supervised_node {
         let watch = crate::sidecar::AirgapWatch::new(dirs.node_dir.as_deref(), &environment.home);
         std::sync::Arc::new(move || watch.is_airgapped())
@@ -1190,16 +1211,16 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         }
         None => println!("Discord: off"),
     }
-    match WechatConfig::load(&dir) {
-        Some(config) => {
-            println!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len());
-            if let Some(line) = wechat_ilink::health_line(&dir, wechat_ilink::Lang::En) {
-                println!("WeChat: {line}");
-            }
-        }
-        None => println!("WeChat: off (`ragon chat wechat setup`)"),
+    let user_config = dirs.user_config_for(environment);
+    let lang = crate::hooks::read_regular(&user_config, 1024 * 1024, false)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .and_then(|text| chat_language(&text))
+        .unwrap_or(wechat_ilink::Lang::En);
+    for line in vendor_status_lines(&dir, lang) {
+        println!("{line}");
     }
-    match WecomConfig::load(&dir).filter(|_| messenger_groups_enabled(&dirs.user_config_for(environment))) {
+    match WecomConfig::load(&dir).filter(|_| messenger_groups_enabled(&user_config)) {
         Some(config) => {
             println!("WeCom: on (Tencent reads the messages), {} paired member(s), {} allowed group(s)", config.users.len(), crate::groups::Groups::load(&dir).wecom_count());
             if let Some(line) = wecom::health_line(&dir) {
@@ -1208,7 +1229,46 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
         }
         None => println!("WeCom: off (`ragon chat wecom setup`)"),
     }
-    0
+    hooks_status_line(&environment.home)
+}
+
+/// KW6: while the hooks name is on, the public handshake must present the node's current leaf. Prints
+/// the line and returns the exit status: 1 for another certificate or none on the node (fail closed),
+/// 0 otherwise (nothing answering is a warning: the bridge may simply not be running).
+fn hooks_status_line(home: &Path) -> i32 {
+    let Some(name) = crate::hooks::recorded_name(home) else { return 0 };
+    let cert = crate::hooks::folder(home).join(crate::hooks::CERT_FILE);
+    let leaf = crate::hooks::check_leaf(&format!("{name}:{}", crate::hooks::PUBLIC_PORT), &name, &cert);
+    println!("{}", crate::hooks::leaf_line(&name, leaf));
+    i32::from(matches!(leaf, crate::hooks::Leaf::Other | crate::hooks::Leaf::NoCertificate))
+}
+
+/// The status page's lines for KakaoTalk and WeChat (KW-8). A bridge that is on carries the
+/// vendor-reads-your-messages warning on a line of its own, every time; one that is off says how to
+/// turn it on and carries no warning.
+pub fn vendor_status_lines(dir: &Path, lang: wechat_ilink::Lang) -> Vec<String> {
+    use crate::lines::{Line, render};
+    let mut out = Vec::new();
+    match crate::kakao::KakaoConfig::load(dir) {
+        Some(config) => {
+            out.push(format!("KakaoTalk: on (Kakao reads the messages), {} paired user(s)", config.users.len()));
+            out.push(format!("KakaoTalk: {}", render(&Line::VendorReadsKakao, lang)));
+            out.push(format!("KakaoTalk: {}", render(&Line::GroupsUnsupported, lang)));
+        }
+        None => out.push("KakaoTalk: off".to_string()),
+    }
+    match WechatConfig::load(dir) {
+        Some(config) => {
+            out.push(format!("WeChat: on (Tencent reads the messages), {} paired user(s)", config.users.len()));
+            out.push(format!("WeChat: {}", render(&Line::VendorReadsWeChat, lang)));
+            out.push(format!("WeChat: {}", render(&Line::GroupsUnsupported, lang)));
+            if let Some(line) = wechat_ilink::health_line(dir, lang) {
+                out.push(format!("WeChat: {line}"));
+            }
+        }
+        None => out.push("WeChat: off (`ragon chat wechat setup`)".to_string()),
+    }
+    out
 }
 
 /// `[chat] language = "en" | "ko" | "zh"`: the language of the fixed lines, over the message's own.
@@ -1429,6 +1489,17 @@ fn wecom_group_confirmed(dir: &Path, ask: impl FnOnce(&str) -> Option<String>) -
         eprintln!("Set up WeCom before allowing a group.");
         return false;
     }
+    group_confirmed(ask)
+}
+
+/// Whether a group command for Matrix may run: at a terminal, `allow` needs the typed yes.
+fn matrix_group_confirmed(args: &[String], terminal: bool, ask: impl FnOnce(&str) -> Option<String>) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    !(terminal && matches!(words.as_slice(), ["matrix", "group", "allow", _, ..])) || group_confirmed(ask)
+}
+
+/// Whether the owner typed yes to who can read a group's answers (MESSENGER_GROUPS GR-5).
+fn group_confirmed(ask: impl FnOnce(&str) -> Option<String>) -> bool {
     ask("Every member of the group can read the bot's answers. Type yes to allow the group: ").as_deref() == Some("yes")
 }
 
@@ -1754,7 +1825,7 @@ fn valid_host(host: &str) -> bool {
 /// The hooks name `ragon-admin remote hooks on` recorded (`host` in `hooks.json`), if it is a DNS name.
 fn hooks_host(home: &Path) -> Option<String> {
     let bytes = crate::hooks::read_file(&crate::hooks::folder(home).join(crate::hooks::SETTINGS_FILE), 4096, false)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let value = ragon_web_server::admin::wire_json::value(&bytes)?;
     value.get("name").or_else(|| value.get("host"))?.as_str().map(str::to_string).filter(|host| valid_host(host))
 }
 
@@ -2442,12 +2513,18 @@ mod tests {
         }
         std::fs::remove_file(role).unwrap();
         std::fs::write(cfg.join("config.toml"), r#"ragon_airgapped = "on"
+[features]
+desk_work = true
 [chat]
 approval_timeout_s = 81
 "#).unwrap();
         let scoped = env.clone().for_command(&bridge).unwrap();
         assert_eq!(scoped.codex_home, node.join(".ragon"));
         assert_eq!(hub_config(&scoped).approval_timeout, Duration::from_secs(81));
+        assert!(!hub_config(&scoped).settings.desk_work);
+        std::fs::create_dir_all(&scoped.codex_home).unwrap();
+        std::fs::write(scoped.codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+        assert!(hub_config(&scoped).settings.desk_work);
         if std::env::var_os(ragon_airgapped::ENV_VAR).is_none() {
             assert!(user_airgapped(&scoped.user_config()));
         }
@@ -2594,6 +2671,21 @@ approval_timeout_s = 81
             assert!(!wecom_group_confirmed(dir, |_| answer.map(str::to_string)), "{answer:?}");
         }
         assert!(wecom_group_confirmed(dir, |prompt| prompt.contains("Every member of the group can read").then(|| "yes".to_string())));
+    }
+
+    #[test]
+    fn a_matrix_group_is_allowed_at_a_terminal_only_after_a_typed_yes() {
+        let words = |line: &str| line.split_whitespace().map(str::to_string).collect::<Vec<_>>();
+        let allow = words("matrix group allow !team:x Team");
+        for answer in [None, Some(""), Some("y"), Some("YES")] {
+            assert!(!matrix_group_confirmed(&allow, true, |_| answer.map(str::to_string)), "{answer:?}");
+        }
+        assert!(matrix_group_confirmed(&allow, true, |prompt| prompt.contains("Every member of the group can read").then(|| "yes".to_string())));
+        // The Admin page runs the command without a terminal; the other group commands ask nothing.
+        assert!(matrix_group_confirmed(&allow, false, |_| panic!("nobody is there to ask")));
+        for line in ["matrix group list", "matrix group disallow !team:x", "telegram group allow -100"] {
+            assert!(matrix_group_confirmed(&words(line), true, |_| panic!("{line} asks nothing")));
+        }
     }
 
     #[tokio::test]
@@ -2905,8 +2997,28 @@ approval_timeout_s = 81
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
-    #[tokio::test]
-    async fn the_group_commands_run_through_the_audited_store_on_the_primary() {
+    /// `allow` asks for a typed yes when stdin is a terminal, so the commands run in a child of
+    /// this test binary with stdin closed: the test never reads the console.
+    #[test]
+    fn the_group_commands_run_through_the_audited_store_on_the_primary() {
+        const CHILD: &str = "RAGON_CHAT_TEST_STDIN_CLOSED";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(!stdin_is_terminal());
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(group_commands());
+            return;
+        }
+        let test = std::thread::current().name().unwrap().to_string();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &test, "--nocapture"])
+            .env(CHILD, "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        let (out, err) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success() && out.contains("1 passed"), "{out}\n{err}");
+    }
+
+    async fn group_commands() {
         let scratch = std::env::temp_dir().join(format!("ragon-chat-group-cli-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&scratch);
         let env = Environment { codex_home: scratch.join("codex-home"), home: scratch.join("home"), ragon: PathBuf::from("/nonexistent/ragon"), accounts: None };
@@ -3194,6 +3306,14 @@ approval_timeout_s = 81
         assert_eq!(host(r#"{"host":"localhost"}"#), None, "a bare label is no DNS name");
         assert_eq!(host(r#"{"host":"-bad.example.com"}"#), None);
         assert_eq!(host(r#"{"host":"1.2.3.4:80"}"#), None);
+        for n in include_str!("../../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"name":"a.example.org","future":{n}}}"#);
+            assert_eq!(
+                host(&text).as_deref(),
+                (n != "1e400").then_some("a.example.org"),
+                "{n}"
+            );
+        }
         assert_eq!(host("not json"), None);
         let _ = std::fs::remove_dir_all(&home);
     }
@@ -3214,5 +3334,31 @@ approval_timeout_s = 81
         assert!(matrix_node_home(&words(&["serve", "--matrix-node", "bridge", "0", "/a/b", "/c"])).is_err());
         assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "rel", "100.64.0.1"])).is_err());
         assert!(matrix_node_home(&words(&["serve", "--matrix-sidecar", "8008", "/", "100.64.0.1"])).is_err(), "a root data dir has no parent");
+    }
+
+    #[test]
+    fn kw8_the_status_page_carries_the_vendor_warning_while_a_bridge_is_on_and_not_when_it_is_off() {
+        use wechat_ilink::Lang;
+        let held = tempfile::tempdir().unwrap();
+        let dir = held.path();
+        let off = vendor_status_lines(dir, Lang::En).join("\n");
+        assert!(off.contains("KakaoTalk: off") && off.contains("WeChat: off"), "{off}");
+        assert!(!off.contains("reads every message"), "no warning for a bridge that is off: {off}");
+
+        let kakao = crate::kakao::KakaoConfig { bot_id: "b".into(), consented: 5, ..Default::default() };
+        kakao.save(dir).unwrap();
+        let wechat = WechatConfig { bot_token: "t".into(), ilink_bot_id: "i".into(), baseurl: "https://ilinkai.weixin.qq.com".into(), binder: "u".into(), consented: 5, users: vec!["u".into()] };
+        wechat.save(dir).unwrap();
+        let on = vendor_status_lines(dir, Lang::En);
+        assert!(on.contains(&"KakaoTalk: Warning: KakaoTalk reads every message you and Ragon exchange.".to_string()), "{on:?}");
+        assert!(on.contains(&"WeChat: Warning: Tencent reads every message you and Ragon exchange.".to_string()), "{on:?}");
+        for lang in [Lang::Ko, Lang::Zh] {
+            let text = vendor_status_lines(dir, lang).join("\n");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::VendorReadsKakao, lang)), "{text}");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::VendorReadsWeChat, lang)), "{text}");
+            assert!(text.contains(&crate::lines::render(&crate::lines::Line::GroupsUnsupported, lang)), "{text}");
+        }
+        crate::kakao::KakaoConfig { consented: 0, ..kakao }.save(dir).unwrap();
+        assert!(vendor_status_lines(dir, Lang::En).join("\n").contains("KakaoTalk: off"));
     }
 }

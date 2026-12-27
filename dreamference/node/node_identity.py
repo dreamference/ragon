@@ -28,11 +28,11 @@ class NodeIdentity:
         """This machine's node id.
 
         Returns:
-            Optional[str]: The id, or None if this machine has none (or the file is not a UUID).
+            Optional[str]: The id, or None if this machine has none (or the file is not a UUID or not text).
         """
         try:
             text = cls.path().read_text().strip()
-        except OSError:
+        except (OSError, ValueError):
             return None
         try:
             return str(uuid.UUID(text))

@@ -426,8 +426,11 @@ def test_rust_only_table_and_json_with_windows_source_root(tmp_path):
         "rust:ragon-node-locator",
         "rust:ragon-remote-node",
         "rust:ragon-safegit",
+        "rust:ragon-same-file",
+        "rust:ragon-telemetry-export",
         "rust:ragon-update-rollback",
         "rust:ragon-web-server",
+        "rust:ragon-whole-write",
     }
     launcher = components["rust:ragon-launcher"]
     assert launcher["class"] == "P"

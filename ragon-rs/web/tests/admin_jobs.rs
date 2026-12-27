@@ -2401,9 +2401,9 @@ sys.exit(2)
     assert_ne!(jw["result"]["summary"], j1["result"]["summary"]);
 }
 
-/// Tracker #1913: the records are what the node's `job.status` answers, with `changed` inside `fields`.
+/// Tracker #1913 and #2537: the records are what the node's `job.status` answers, with `changed` inside `fields`.
 #[tokio::test]
-async fn a_failed_rollback_says_whether_the_version_changed() {
+async fn a_failed_update_says_whether_the_version_changed() {
     let (env, board) = with_board("rollback-changed").await;
     let line = "The previous version is installed, but version 0.9.12 failed its health check.";
     let id = "eeeeeeeeeeeeeeee";
@@ -2412,7 +2412,11 @@ async fn a_failed_rollback_says_whether_the_version_changed() {
         ("update.rollback", json!({ "changed": false }), json!({ "summary": line, "changed": false })),
         // Not known, so nothing is claimed.
         ("update.rollback", json!({}), Value::Null),
-        ("update.run", json!({ "changed": true }), Value::Null),
+        ("update.run", json!({ "changed": true }), json!({ "summary": line, "changed": true })),
+        ("update.run", json!({ "changed": false }), json!({ "summary": line, "changed": false })),
+        ("update.roll", json!({ "changed": true }), json!({ "summary": line, "changed": true })),
+        ("update.roll", json!({ "changed": false }), json!({ "summary": line, "changed": false })),
+        ("update.run", json!({}), Value::Null),
     ] {
         let mut record = entry(id, N1, action, "failed", "2026-12-01T11:00:00Z");
         record["result"] = json!({ "ok": false, "summary": line, "fields": fields });
@@ -2425,6 +2429,51 @@ async fn a_failed_rollback_says_whether_the_version_changed() {
         let shown = json_of(&body);
         assert_eq!((status, &shown["state"]), (StatusCode::OK, &json!("failed")), "{body}");
         assert_eq!((&shown["result"], &shown["error"]["message"]), (&expected, &json!(line)), "{action} {fields}");
+    }
+}
+
+/// Tracker #1983: succeeded job records store `changed` under `result.fields.changed` (as `cluster_index_actions.py` does).
+#[tokio::test]
+async fn a_succeeded_operation_projects_the_stored_changed_value() {
+    let (env, board) = with_board("succeeded-changed").await;
+    let line = "Memory budget remains 1024 MB.";
+    let id = "ffffffffffffffff";
+    for (result, expected_changed, expected_restart) in [
+        (
+            json!({ "ok": true, "summary": line, "fields": { "memoryMb": 1024, "changed": false } }),
+            false,
+            None,
+        ),
+        (
+            json!({ "ok": true, "summary": line, "fields": { "memoryMb": 2048, "changed": true } }),
+            true,
+            None,
+        ),
+        (
+            json!({ "ok": true, "summary": line, "fields": { "changed": true, "restartRequired": true } }),
+            true,
+            Some(true),
+        ),
+        (json!({ "ok": true, "summary": line, "fields": {} }), true, None),
+        (json!({ "ok": true, "summary": line, "changed": false }), false, None),
+    ] {
+        let mut record = entry(id, N1, "index.budget", "done", "2026-12-01T11:00:00Z");
+        record["result"] = result.clone();
+        {
+            let mut entries = board.entries.lock().unwrap();
+            entries.retain(|entry| entry["id"] != id);
+            entries.push(record);
+        }
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/operations/{id}"))).await;
+        let shown = json_of(&body);
+        assert_eq!((status, &shown["state"]), (StatusCode::OK, &json!("succeeded")), "{body}");
+        assert_eq!(shown["result"]["summary"], json!(line), "{result}");
+        assert_eq!(shown["result"]["changed"], json!(expected_changed), "{result}");
+        assert_eq!(
+            shown["result"].get("restartRequired").and_then(Value::as_bool),
+            expected_restart,
+            "{result}"
+        );
     }
 }
 

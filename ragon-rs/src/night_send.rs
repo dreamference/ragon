@@ -74,6 +74,8 @@ pub struct Record {
     pub ssh_port: u16,
     pub address: Option<String>,
     pub overlay_name: Option<String>,
+    /// The person gave the address, so it belongs to the way to the node.
+    pub address_fixed: bool,
 }
 
 impl Record {
@@ -92,6 +94,7 @@ impl Record {
             ssh_port: value["ssh_port"].as_u64().and_then(|port| u16::try_from(port).ok()).filter(|port| *port != 0).unwrap_or(22),
             address: some("address"),
             overlay_name: some("overlay_name"),
+            address_fixed: value["address_fixed"] == true,
         })
     }
 
@@ -105,6 +108,17 @@ impl Record {
                 || wanted == node
                 || (wanted.len() >= MIN_PARTIAL_ID_LENGTH && node.starts_with(wanted)))
     }
+}
+
+/// The `records` that `name` fits: two nodes may have one name. An id is one node's, whatever the
+/// others are called.
+pub(crate) fn fitting(records: impl Iterator<Item = Record>, name: &str) -> Vec<Record> {
+    let wanted = name.trim().to_lowercase();
+    let mut found: Vec<Record> = records.filter(|record| record.named(&wanted)).collect();
+    if found.iter().any(|record| record.node.to_lowercase() == wanted) {
+        found.retain(|record| record.node.to_lowercase() == wanted);
+    }
+    found
 }
 
 /// What a command run for the sender answered.
@@ -124,8 +138,9 @@ impl Reply {
 
 /// Everything the sender does outside this process: finding the node, asking it, and git.
 pub trait Transport {
-    /// The paired node `name` names (name, address or id), if there is one.
-    fn find(&self, name: &str) -> Option<Record>;
+    /// The paired node `name` names (name, address or id), if there is one; an error that names each
+    /// of them when it fits several, for none of those may be taken.
+    fn find(&self, name: &str) -> Result<Option<Record>, String>;
     /// Where the node answers now: a browse for its id, the remembered node, the record's address.
     fn address(&self, record: &Record) -> Option<String>;
     /// Sends one request to the node through the pairing's forced command, `input` on its standard input.
@@ -216,6 +231,12 @@ fn tail(text: &str, count: usize) -> String {
     chars[chars.len().saturating_sub(count)..].iter().collect()
 }
 
+/// Why a request was not sent at all, when the check of an older pairing held it back.
+fn held_back(answer: &Reply) -> Option<String> {
+    let why = answer.stderr.strip_prefix(crate::node_records::NOT_SENT)?;
+    Some(format!("{}{}", crate::node_records::NOT_SENT, why.trim_end().trim_end_matches('.')))
+}
+
 /// A branch the node names in a result: `night/` and a plain name, nothing git would read as more.
 fn plain_branch(branch: &str) -> bool {
     branch.strip_prefix("night/").is_some_and(|rest| {
@@ -297,8 +318,17 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
     for task in candidates.iter().filter(|task| queued_for_a_node(task)) {
         let id = text(task, "id");
         let on = text(task, "on");
-        let Some(record) = transport.find(&on) else {
-            let message = format!("{on} is not a paired node: pair once with `ragon node pair`, then queue the task again.");
+        let found = match transport.find(&on) {
+            Ok(found) => found,
+            Err(several) => {
+                let why = format!("{several} The task stays queued.");
+                note_task(dir, &id, &why);
+                lines.push(format!("{id}: {why}"));
+                continue;
+            }
+        };
+        let Some(record) = found else {
+            let message = format!("{on} is not a paired node: pair once with `ragon node pair <user@host> [port]`, then queue the task again.");
             let fields = [("result", json!({"last_message": message}))];
             if transition(dir, &id, &["queued"], "failed", Some(&format!("{on} is not a paired node")), &fields) {
                 lines.push(format!("{id}: {message}"));
@@ -322,8 +352,8 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
             Some(&record),
         );
         if pushed.code != 0 {
-            let tail = tail(&pushed.stderr, 200);
-            stays(&mut lines, format!("could not reach {} ({tail}); the task stays queued for it.", record.name));
+            let why = held_back(&pushed).unwrap_or_else(|| format!("could not reach {} ({})", record.name, tail(&pushed.stderr, 200)));
+            stays(&mut lines, format!("{why}; the task stays queued for it."));
             continue;
         }
         let config = |key: &str| {
@@ -334,7 +364,8 @@ pub fn hand_off(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> 
         let answer = submit(transport, &record, &payload(&request));
         let reply = json_line(&answer.stdout).unwrap_or_else(|| json!({}));
         if answer.code == SSH_FAILED {
-            stays(&mut lines, format!("{} did not answer; the task stays queued for it.", record.name));
+            let why = held_back(&answer).unwrap_or_else(|| format!("{} did not answer", record.name));
+            stays(&mut lines, format!("{why}; the task stays queued for it."));
             continue;
         }
         if answer.code != 0 {
@@ -386,12 +417,17 @@ pub fn collect(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> V
         let Some(task) = read_task(&dir.join("tasks").join(format!("{id}.json"))).filter(held_by_a_node) else { continue };
         let target = &task["sent_to"];
         let wanted = target["node"].as_str().map(str::to_string).unwrap_or_else(|| text(&task, "on"));
-        let Some(record) = transport.find(&wanted) else {
-            let name = target["name"].as_str().map(str::to_string).unwrap_or_else(|| text(&task, "on"));
-            let why = format!("{name} is no longer paired, so its result cannot be fetched.");
-            note_task(dir, &id, &why);
-            lines.push(format!("{id}: {why}"));
-            continue;
+        let found = transport.find(&wanted).and_then(|found| {
+            let name = || target["name"].as_str().map(str::to_string).unwrap_or_else(|| text(&task, "on"));
+            found.ok_or_else(|| format!("{} is no longer paired, so its result cannot be fetched.", name()))
+        });
+        let record = match found {
+            Ok(record) => record,
+            Err(why) => {
+                note_task(dir, &id, &why);
+                lines.push(format!("{id}: {why}"));
+                continue;
+            }
         };
         if silent.contains(&record.node) {
             continue;
@@ -402,7 +438,8 @@ pub fn collect(dir: &Path, transport: &dyn Transport, candidates: &[Value]) -> V
         let answer = transport.node(&record, &format!("night-status {id}"), None);
         let Some(status) = json_line(&answer.stdout).filter(|_| answer.code == 0) else {
             silent.insert(record.node.clone());
-            let why = format!("{} did not answer about its tasks; they stay sent.", record.name);
+            let why = held_back(&answer).unwrap_or_else(|| format!("{} did not answer about its tasks", record.name));
+            let why = format!("{why}; they stay sent.");
             note_task(dir, &id, &why);
             lines.push(why);
             continue;
@@ -502,6 +539,23 @@ impl Real {
         Some(crate::node_pairing::ssh_options(&crate::node_pairing::key_path(&home), &known, &record.node, record.ssh_port))
     }
 
+    /// The way a record names to its node: an address that was found for another way is not used again.
+    fn way(record: &Record) -> String {
+        let fixed = record.address.as_deref().filter(|_| record.address_fixed);
+        format!("{} {fixed:?} {:?}", record.node, record.overlay_name)
+    }
+
+    /// Whether the node at `address` may be sent anything (`check_old_pairing`); the lost request if not.
+    fn check(record: &Record, address: &str) -> Result<(), Reply> {
+        let home = crate::node_pairing::home().ok_or_else(|| Reply::lost("no home folder"))?;
+        let chosen = json!({
+            "user": record.user, "ssh_port": record.ssh_port, "overlay_name": record.overlay_name,
+            "address": record.address, "address_fixed": record.address_fixed,
+        });
+        let chosen = chosen.as_object().cloned().unwrap_or_default();
+        crate::node_records::check_old_pairing(&home, &record.node, &chosen, address).map_err(|why| Reply::lost(&why))
+    }
+
     pub(crate) fn resolve(record: &Record) -> Option<String> {
         use crate::node::Browser as _;
         let wanted = ragon_node_locator::Node { node: record.node.clone(), name: record.name.clone(), ..Default::default() };
@@ -550,20 +604,27 @@ pub(crate) fn reply_of(output: std::io::Result<std::process::Output>) -> Reply {
 }
 
 impl Transport for Real {
-    fn find(&self, name: &str) -> Option<Record> {
-        let wanted = name.trim().to_lowercase();
-        Real::records().into_iter().find(|record| record.named(&wanted))
+    fn find(&self, name: &str) -> Result<Option<Record>, String> {
+        let mut found = fitting(Real::records().into_iter(), name);
+        if found.len() > 1 {
+            let nodes: Vec<String> = found.iter().map(|record| format!("{} ({})", record.name, record.node)).collect();
+            return Err(format!("{name} fits {} nodes, name one by its id: {}.", nodes.len(), nodes.join(", ")));
+        }
+        Ok(found.pop())
     }
 
     fn address(&self, record: &Record) -> Option<String> {
         let mut known = self.addresses.lock().ok()?;
-        known.entry(record.node.clone()).or_insert_with(|| Real::resolve(record)).clone()
+        known.entry(Real::way(record)).or_insert_with(|| Real::resolve(record)).clone()
     }
 
     fn node(&self, record: &Record, request: &str, input: Option<&str>) -> Reply {
         let (Some(address), Some(options)) = (self.address(record), Real::ssh_options(record)) else {
             return Reply::lost(&format!("{} is not on the network", record.name));
         };
+        if let Err(lost) = Real::check(record, &address) {
+            return lost;
+        }
         let mut command = Command::new("ssh");
         command.args(options);
         if input.is_none() {
@@ -599,7 +660,12 @@ impl Transport for Real {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         let mut command = ragon_safegit::command(repo, &words);
         if let Some(record) = remote {
-            let Some(options) = Real::ssh_options(record) else { return Reply::lost("no home folder") };
+            let (Some(address), Some(options)) = (self.address(record), Real::ssh_options(record)) else {
+                return Reply::lost(&format!("{} is not on the network", record.name));
+            };
+            if let Err(lost) = Real::check(record, &address) {
+                return lost;
+            }
             command.env("GIT_SSH_COMMAND", git_ssh_command(&options)).env("GIT_TERMINAL_PROMPT", "0");
         }
         reply_of(ragon_safegit::run(command, GIT_TIMEOUT))
@@ -700,4 +766,4 @@ pub fn in_background(dir: PathBuf) {
 
 #[cfg(test)]
 #[path = "night_send_tests.rs"]
-mod tests;
+pub(crate) mod tests;

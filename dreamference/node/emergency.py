@@ -28,7 +28,6 @@ import json
 import os
 import platform
 import secrets
-import shutil
 import socket
 import stat
 import subprocess
@@ -40,14 +39,15 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import unquote, urlsplit
 
 from dreamference.admin.root_ticket import RootTicket
-from dreamference.cli.host_root_helper_cmds import MANUAL_INSTALL
 from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.node import primary_door
 from dreamference.vllm_server.host_root_helper import (
     EMERGENCY_FAILS,
     EMERGENCY_FILE,
     HELPER_PATH,
     STATE_DIR,
 )
+from dreamference.vllm_server.host_safety_setup import MANUAL_HELPER_INSTALL
 
 if TYPE_CHECKING:
     from dreamference.admin.backups import AdminBackups
@@ -69,7 +69,7 @@ STATUS: Final[str] = "status"
 RESTART: Final[str] = "restart"
 VERBS: Final[tuple[str, ...]] = (STATUS, RESTART, "promote")
 MINT_COMMAND: Final[str] = "sudo ragon-admin node emergency-code"
-HELPER_COMMAND: Final[str] = MANUAL_INSTALL
+HELPER_COMMAND: Final[str] = MANUAL_HELPER_INSTALL
 PAGE_PATH: Final[str] = "/emergency"
 
 MESSAGES: Final[dict[str, str]] = {
@@ -118,13 +118,22 @@ def _tcp_open(host: str, port: int) -> bool:
         return False
 
 
+def _gate_down(host: str, node_id: str) -> bool:
+    """Whether the pinned primary's door, proven to be its own, says that its gate does not run."""
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+
+    try:
+        pinned = AccountsSecondary.ca_path(node_id).read_bytes()
+    except OSError:
+        return False  # Nobody could prove to be the primary.
+    return primary_door.PrimaryDoor(host, node_id, PROBE_TIMEOUT_S).gate_is_down(pinned)
+
+
 def _admin_argv(*args: str) -> list[str]:
-    """`ragon-admin <args>`: the user's install (as `ragon web` runs it), else the one on PATH."""
-    installed = Path("~/.local/bin/ragon-admin").expanduser()
-    program = (
-        str(installed) if installed.exists() else (shutil.which("ragon-admin") or "ragon-admin")
-    )
-    return [program, *args]
+    """`ragon-admin <args>` by the path of this node's own program: PATH may not name it."""
+    from dreamference.node.node_serve import NodeServe
+
+    return [NodeServe.admin_executable(), *args]
 
 
 def _spawn_detached(argv: list[str]) -> None:
@@ -153,6 +162,15 @@ def restart_argv(port: int) -> list[str]:
     program = _admin_argv()[0]
     script = '"$0" server stop --port "$1"; exec "$0" server start --port "$1"'
     return ["/bin/sh", "-c", script, program, str(port)]
+
+
+def start_server(port: int) -> None:
+    """Runs `server start --port P` on its own, with its output in RESTART_LOG.
+
+    Raises:
+        OSError: The command did not start.
+    """
+    _spawn_detached(_admin_argv("server", "start", "--port", str(port)))
 
 
 def _model_port() -> int:
@@ -329,6 +347,7 @@ class Emergency:
     advertisement: Callable[[], dict[str, Any]] = _advertisement
     own_id: Callable[[], str] = _own_id
     reachable: Callable[[str, int], bool] = _tcp_open
+    gate_down: Callable[[str, str], bool] = _gate_down
     spawn: Callable[[list[str]], None] = _spawn_detached
     model_port: Callable[[], int] = _model_port
     locate: Callable[[str], str | None] = _locate_primary
@@ -401,6 +420,18 @@ class Emergency:
             address = gate_address(self.locate(primary))
         return primary, address
 
+    def _answers(self, host: str, port: int) -> bool:
+        """Whether the primary answers, at its door too: its model port may be closed.
+
+        The door's socket is systemd's and accepts connections without a gate behind it. That counts as
+        no answer only when the primary itself says so there; a door that proves nothing is an answer.
+        """
+        if self.reachable(host, port):
+            return True
+        return self.reachable(host, primary_door.DOOR_PORT) and not self.gate_down(
+            host, self._pinned()
+        )
+
     def helper_present(self) -> bool:
         """Whether the root helper is installed and this user may run it without a password."""
         try:
@@ -429,6 +460,7 @@ class Emergency:
         primary, address = self._primary()
         port = self.model_port()
         secondary = bool(primary)
+        half = self._half_refusal()
         greyed = (
             self._greyed() if secondary else {"reason": MESSAGES["not_secondary"], "command": None}
         )
@@ -436,6 +468,8 @@ class Emergency:
             verb: {"available": greyed is None, **(greyed or {"reason": None, "command": None})}
             for verb in ("restart", "promote")
         }
+        if greyed is None and half:
+            actions["restart"] = {"available": False, "reason": half, "command": None}
         return {
             "ok": True,
             "node": self.own_id() or None,
@@ -443,7 +477,7 @@ class Emergency:
             "primary": {
                 "id": primary or None,
                 "address": _host_port(address) if address else None,
-                "reachable": address is not None and self.reachable(*address),
+                "reachable": address is not None and self._answers(*address),
             },
             "modelServer": {
                 "port": port,
@@ -461,9 +495,16 @@ class Emergency:
         greyed = self._greyed()
         return None if greyed is None else greyed["reason"]
 
+    @staticmethod
+    def _half_refusal() -> str | None:
+        """Why the model server of an advisor machine is not started, or None on another machine."""
+        from dreamference.advisor.serve_only import NO_SERVER, AdvisorServeOnly
+
+        return NO_SERVER if AdvisorServeOnly.on() else None
+
     def restart(self, code: str) -> dict[str, Any]:
         """Restart the model server with its configured options, after a valid code."""
-        refused = self._refusal() or self._code_refusal(code)
+        refused = self._refusal() or self._half_refusal() or self._code_refusal(code)
         if refused:
             return {"ok": False, "error": refused}
         port = self.model_port()
@@ -486,7 +527,7 @@ class Emergency:
         if not passphrase:
             return MESSAGES["no_passphrase"]
         _, address = self._primary()
-        if address is not None and self.reachable(*address):
+        if address is not None and self._answers(*address):
             return MESSAGES["primary_up"]
         if not self.has_backup():
             return MESSAGES["no_backup"]

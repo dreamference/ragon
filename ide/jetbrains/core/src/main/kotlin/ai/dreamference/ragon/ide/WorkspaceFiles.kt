@@ -65,7 +65,8 @@ object NioFileSystemReader : FileSystemReader {
     override fun isSymlink(path: String): Boolean = try { Files.isSymbolicLink(Paths.get(path)) } catch (_: Exception) { false }
 }
 
-data class ResolvedFile(val fsPath: String, val displayPath: String, val rootPath: String)
+/** `realPath`: where the file is on the disk once every link on the way to it is followed; it may not exist yet. */
+data class ResolvedFile(val fsPath: String, val displayPath: String, val rootPath: String, val realPath: String)
 
 /** A path from the server, resolved inside the project's folders or refused (the port of `resolveWorkspaceFile`). */
 object WorkspaceFiles {
@@ -100,18 +101,24 @@ object WorkspaceFiles {
         return false
     }
 
+    /**
+     * `cwd`: the folder a relative path starts from; null when the path is of no thread: then the first of `roots`. One
+     * that was named and is not a folder of the project has no stand-in: a relative path is refused then.
+     */
     fun resolve(rawPath: String, roots: List<String>, cwd: String? = null, fs: FileSystemReader = NioFileSystemReader): ResolvedFile? {
         if (rawPath.isEmpty() || rawPath.contains('\u0000') || touchesGit(rawPath)) return null
         val rootPaths = roots.mapNotNull(::pathOrNull).filter(Path::isAbsolute).map(Path::normalize)
         if (rootPaths.isEmpty()) return null
-        var baseDir = rootPaths[0]
-        val workingDir = cwd?.let(::pathOrNull)?.normalize()
-        if (workingDir != null && workingDir.isAbsolute) {
-            val c = workingDir
-            if (rootPaths.any { c == it || inside(it, c) }) baseDir = c
-        }
         val raw = pathOrNull(rawPath) ?: return null
-        val candidate = (if (raw.isAbsolute) raw else baseDir.resolve(raw)).normalize()
+        val candidate = when {
+            raw.isAbsolute -> raw
+            cwd == null -> rootPaths[0].resolve(raw)
+            else -> {
+                val base = pathOrNull(cwd)?.takeIf(Path::isAbsolute)?.normalize() ?: return null
+                if (rootPaths.none { base == it || inside(it, base) }) return null
+                base.resolve(raw)
+            }
+        }.normalize()
         val root = rootPaths.firstOrNull { inside(it, candidate) } ?: return null
         val lexicalRel = root.relativize(candidate).toString()
         if (touchesGit(candidate.toString())) return null
@@ -128,16 +135,18 @@ object WorkspaceFiles {
         }
         // The nearest existing ancestor must also stay inside (a dangling or new path below a link).
         var ancestor: Path? = candidate
+        var target = candidate
         while (ancestor != null && ancestor.startsWith(root)) {
             val real = fs.realpath(ancestor.toString())
             if (real != null) {
                 val realPath = pathOrNull(real) ?: return null
                 if ((!inside(realRoot, realPath) && !(ancestor == root && realPath == realRoot)) ||
                     touchesGit(realPath.toString())) return null
+                target = realPath.resolve(ancestor.relativize(candidate))
                 break
             }
             ancestor = ancestor.parent
         }
-        return ResolvedFile(candidate.toString(), lexicalRel.replace(File.separatorChar, '/'), root.toString())
+        return ResolvedFile(candidate.toString(), lexicalRel.replace(File.separatorChar, '/'), root.toString(), target.toString())
     }
 }

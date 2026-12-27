@@ -221,7 +221,7 @@ Rule 3 weights the load with the speed reading of the self-test: the smallest `(
 - **R35.** The link is mutual TLS on the LAN. The primary issues the node's certificate at pairing. The node port accepts only the primary's certificate. [A9, A25]
 - **R36.** The node's own service enforces this. The firewall is not changed. [A57] It covers all of Ragon's own ports on a node. SSH stays for the admin and the primary. [A40]
 - **R37.** The certificate authority's key is on the primary in a file that only root can read. It is part of the backup. [A75]
-- **R38.** The backup covers the primary only: accounts, folders, settings and the certificate authority. Nodes can be rebuilt. [A74] Moving the primary to another box is a documented restore from backup. [A47]
+- **R38.** The backup covers the primary only: accounts, folders, settings and the certificate authority. Nodes can be rebuilt. [A74] Moving the primary to another box is a documented restore from backup. [A47] Each client asks once whether to trust the new box, also under the restored authority (OP24).
 
 ### 2.6 Nodes: joining, holding out, draining, removing
 
@@ -389,7 +389,7 @@ Each is one question with a recommended default. The text above uses the default
 | OP21 | How do other tools come to trust the primary's certificate? | Admin offers the authority's certificate as a download, with one line per common tool |
 | OP22 | Search moves in the next stage (A1), but a node's ports close now (A40, A58). Where does a client's search go in 0.9.12? | To the primary's own search service on its present port. Node search ports close. That port is the one exception to R9 until stage 2 |
 | OP23 | On a primary with no nodes, A59 keeps the model port open on the network with an optional key; A93 says loopback only. Which holds? | The port: A93 and A101, so the door replaces it. The key: A59, so it stays optional while there are no nodes |
-| OP24 | A fresh primary under the old cluster name (R6) has a new certificate. What do old clients do? | They stop, say the primary was replaced, and ask once whether to trust the new one |
+| OP24 | A fresh primary under the old cluster name (R6) has a new certificate. What do old clients do? | They stop, say the primary was replaced, and ask once whether to trust the new one. The same when another node answers at the known name under the same authority: a restore on another box, or a former primary that is on again |
 
 **Install and upgrade**
 
@@ -453,7 +453,7 @@ Sizes are those of the audit: S is half a working day, M is 1, L is 2. "Audit n"
 | 25 | The Nodes page: table, drain, one-click pairing, caps | M | 8, 22 | `admin/fleet.py:58,286` | actions on several nodes exist; the page is missing; tracker #371 |
 | 26 | A cap and a queue for agent runs on the primary | M | 5 | the existing memory checks | not covered by the audit |
 | 27 | Holds: a benchmark or GPU job on a node moves traffic; on the primary it leaves the door open | S + M + M | 8, 10 | `model_gate_service.py` | missing; audit 13; depends on OP31 |
-| 28 | The advisor through the primary, only if it ships in 0.9.12 | M | 9 | `ragon-rs/advise/src/resolve.rs:1`, `client.rs:58` | missing; audit 12 |
+| 28 | The advisor through the primary, only if it ships in 0.9.12 | M | 9 | `ragon-rs/advise/src/resolve.rs:1`, `client.rs:58` | built (#1122): `advisor_pool.py`, `advisor_link_server.py`, `ragon-rs/src/advise/door.rs`; the check on two real machines is open |
 | 29 | The routing log | S | 10 | the gate's request line | missing |
 | 30 | Egress audit and air gap on the primary | S | 9 | `egress_audit.py:1025` | the audit exists; the cluster's connections are not declared |
 | 31 | The backup holds the certificate authority; restoring on another box is documented | S | 6 | the primary's backup | not covered by the audit |

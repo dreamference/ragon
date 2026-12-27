@@ -1,6 +1,6 @@
 # Accounts and signing in
 
-Each person gets their own account, so your node answers only people you let in. You sign in once per machine.
+Each person gets their own account. You sign in once per machine, and `ragon` remembers it. A program that sends the model a prompt with no sign-in is still answered, unless the node requires one ([how to require it](../reference/privacy.md#network-exposure)).
 
 The first time, run `ragon` in a terminal on the node and create the account it asks for. That account is the admin. On other computers, run `ragon` and sign in, or `ragon login`.
 
@@ -59,8 +59,9 @@ box has no accounts yet. Its first account is made on box itself: run ragon in a
 
 ## Signing in on the web
 
-The web page signs in with a username and a password, from any address. Wrong passwords are slowed
-down in two ways. For one account and one address, each wrong password makes the next try wait twice
+The web page opens only for the one account that this `ragon web` serves, with
+its username and password or, where the administrator has set it up, with [company sign-in](enterprise-sign-in.md); another account is refused.
+It can be asked from any address. Wrong passwords are slowed down in two ways. For one account and one address, each wrong password makes the next try wait twice
 as long (1, 2, 4 seconds and so on); the tenth wrong password locks that account for that address
 for 15 minutes. Another account, or the same account from another address, is not affected. On top
 of that, more than 50 wrong passwords for one account within an hour, from all addresses other than
@@ -106,26 +107,104 @@ ragon logout                         # this machine only
 ragon logout --all                   # every machine; API keys stay until revoked by name
 ```
 
+## A forgotten password
+
+If you forget your password, ask the admin of your node. The admin resets it on the primary with
+`ragon-admin node user reset <name>`, and you get a one-time password to replace at the next sign-in.
+Dreamference and its support cannot reset it, because accounts exist only on your node.
+
+* The reset ends every sign-in of your account, within a minute. API keys and chat pairings stay.
+* An admin who forgot their own password runs the same command. It needs shell access on the primary,
+  not a Ragon sign-in. Without that access, nobody can reset the password.
+* An account that only uses [company sign-in](enterprise-sign-in.md) has no password on the node: ask your
+  company's provider.
+* When company sign-in is **Required**, someone who is not an admin cannot finish a password reset:
+  sign in with the company account.
+
+## A lost or stolen phone
+
+**Do this first.** On a computer where you are signed in, run:
+
+```bash
+ragon logout --all
+```
+
+`ragon logout --all` ends every sign-in of your account, the web page on the phone and its
+notifications included. Your computers are signed out too. Then sign in again with `ragon login` and change your password, because the
+phone may have saved the old one: inside `ragon`, type `/password <current> <new>`. A password with spaces
+is changed on the web page's **Account** page instead.
+
+No such computer? If your node has a web page for your account, open it on any other computer, sign in,
+and on the **Account** page use **Revoke all sessions**, then change your password there. If you cannot
+sign in at all, ask your node's admin to run `ragon-admin node user reset <name>` on the primary.
+
+Signing out does **not** end chat pairings, API keys, the web page's devices or remote access. End each one the
+phone had.
+
+### What you can do yourself
+
+* **Chat pairing** (Telegram, Discord, Matrix and the other messengers): on the **Account** page, under
+  **Phones and chats**, revoke it. Or, in another chat that is still paired, `/sessions` lists the
+  pairings and `/sessions revoke <n>` removes one.
+* **API key** kept on the phone: `/apikey` lists your keys and `/apikey revoke <name>` ends one. The
+  **Account** page does the same.
+
+### What needs your node's admin
+
+Tell your admin what was on the phone. These commands run on the node:
+
+* **A chat pairing you cannot reach:** `ragon-admin node user list --sessions` shows them and
+  `ragon-admin node user unbind <name> <kind> <identity>` removes one.
+* **Messenger groups:** unpairing does not take the phone's messenger account out of a group that uses the
+  bot. Turn the bot off in that group with `ragon chat <messenger> group disallow <group>` (WeCom:
+  `ragon chat wecom group remove <chatid>`). If that messenger account was a named member, also run
+  `ragon chat <messenger> group members remove <group> <user id>`.
+* **A chat connection that is already open:** after unpairing, restart the chat bridge with
+  `ragon chat stop` and then `ragon chat start`. This ends an open connection at once on every version.
+* **Signal:** the phone can still write to the bridge, both when it is linked to your Signal account
+  (Note to Self) and when it has its own number. Run `ragon signal remove`, or, with more than one Signal
+  bridge, `ragon signal remove --name <name>`. It asks for sudo.
+* **Devices of the web page:** on the primary, `ragon web devices` lists them: sync agents (from
+  `ragon sync enable`), phone bridges and `telegram-app`, which is made when a phone opens the Telegram
+  Mini App. `ragon web revoke <device id or name>` ends one.
+* **Remote access:** if the phone joined your node's [private network](remote.md), run
+  `ragon-admin remote peers` and then `ragon-admin remote revoke <peer>`. If it reaches the node through
+  Tailscale or another VPN, remove the phone there.
+
+### What stays open, and how fast each step works
+
+| Step | Takes effect |
+|---|---|
+| Sign out everywhere, or a password reset, for the web page | from the next request; an open page closes within 30 seconds, or 5 seconds when it is signed in over the internet |
+| The same for a session token or API key at the model server or another node | within 60 seconds |
+| Revoking a chat pairing | an open chat connection closes within 30 seconds; restart the bridge to be sure |
+| Revoking a device of the web page | from its next request; an open connection closes within 30 seconds |
+| Removing remote access or the Signal bridge | at once |
+
+No command erases what is already on the phone, such as messenger history and pages it has shown. Use the
+phone maker's lock or erase for that.
+
 ## Slash commands
 
-These work in the terminal, and the desktop app and `ragon web` have the same actions in their
-account menu and Account page.
+These work in the terminal. The **Account** page of the desktop app and of `ragon web` covers your
+password, API keys, sessions and pairings.
 
 | Command | Does |
 |---|---|
-| `/whoami` | user, role, node and primary, and today's usage |
-| `/password` | changes your password: the current one, then the new one twice |
-| `/apikey`, `/apikey list`, `/apikey revoke <name>` | mints, lists and revokes your API keys |
-| `/sessions` | lists and revokes your sessions and your phone or chat pairings |
+| `/whoami` | your user name, role and node |
+| `/password <current> <new>` | changes your password; neither may contain spaces |
+| `/apikey`, `/apikey new [name]`, `/apikey revoke <name>` | lists, mints and revokes your API keys |
+| `/sessions`, `/sessions revoke <id>`, `/sessions revoke --all` | lists your signed-in sessions, ends one or all; phone and chat pairings are on the web [Account page](#a-lost-or-stolen-phone) |
 | `/logout` | signs this machine out |
-| `/users` | admins only: list, reset, remove, promote, demote, and see everyone's sessions |
-| `/delete-account` | removes your account after you type your username; the last admin cannot |
+| `/users` | admins only: lists the accounts; `/users reset\|promote\|demote\|remove <name> <your password>` changes one and needs your own password again, after one blank and exactly as it is; a line queued while a task runs is not sent. `ragon-admin node user` on the primary changes accounts too |
+| `/delete-account <your username>` | removes your account, the name confirming it; the last admin cannot |
 
-In a chat (Signal, Telegram, Matrix) only `/whoami` and `/sessions` exist, and read only.
+In a Telegram, Discord, Matrix or other chat run by `ragon chat`, only `/whoami` and `/sessions` of these
+exist. There `/sessions` lists your paired chats and `/sessions revoke <n>` unpairs one. Signal has neither.
 
 ## API keys
 
-A key looks like `sk-ragon-…` and is shown once, when you mint it with `/apikey` or an admin mints
+A key looks like `sk-ragon-…` and is shown once, when you mint it with `/apikey new` or an admin mints
 it with `ragon-admin node user key <name>`. Ragon stores only a hash, so a lost key is replaced,
 not recovered. You may hold several and revoke each by name. Use a key where a tool wants an API
 key for an OpenAI-compatible server.
@@ -162,9 +241,11 @@ first time it meets the node (the file is `~/.ragon/nodes/<node id>/ca.pem`), wi
 The terminal, the desktop app and the editor extension on your computer share it. A certificate
 renewed by the same authority changes nothing.
 
-If the primary was replaced or set up again, its authority is another one. `ragon` then stops and
-asks once whether to trust the new one; the app and the extension ask in their window. Without a
-terminal, for example in a script, it stops and names the command that says yes:
+If the primary was replaced or set up again, `ragon` stops and asks once whether to trust the new
+one; the app and the extension ask in their window. It asks also when another machine of the same
+cluster answers at the primary's name: one that its backup was restored on, or a former primary that
+was switched on again. Without a terminal, for example in a script, it stops and names the command that
+says yes:
 
 ```bash
 ragon login --reset-pin
@@ -270,7 +351,8 @@ pairing, repeat `node add` from the current primary to bind its ID to its key.
 
 The primary's backup holds the accounts, the settings, the users' folders (Ask and sessions), the
 pairing with its nodes and the certificate authority. Restored on another machine, it makes that
-machine the primary. The nodes accept it without being paired again.
+machine the primary. The nodes accept it without being paired again. Each computer that signs in to it
+[asks once](#trusting-the-nodes-certificate) whether to trust the new machine.
 
 1. **On the primary**, open Backups in [Admin mode](../apps/admin.md). Choose the destination, set
    the passphrase and back up now. The result names anything that is not in the backup. A primary
@@ -326,7 +408,7 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 |---|---|
 | `list [--sessions]` | users, roles and last use; the sessions and pairings with the flag |
 | `add <name>` | creates a user, the password read without echo |
-| `reset <name>` | prints a one-time password; the user sets a new one at the next sign-in |
+| `reset <name>` | prints a one-time password and ends the user's sign-ins; API keys and pairings stay |
 | `remove <name>` | removes the user with their sessions, keys and pairings |
 | `promote <name>` / `demote <name>` | changes the role; the last admin cannot be demoted |
 | `key <name>` | mints an API key for the user |
@@ -334,6 +416,18 @@ On the primary, `ragon-admin node user` manages accounts (the full list is in
 | `home <name> --port <n>` / `move-threads` | gives a second person on a shared node their own Linux user, folder and web page, and moves their bridge's threads there |
 | `log [--admin]` | the audit lines; `--admin` filters them to [Admin mode](../apps/admin.md) actions |
 | `usage [--days N]` | requests and tokens per user per day |
+
+In [Admin mode](../apps/admin.md), the **Accounts** page makes an invite or a password reset link. The
+person opens the link, chooses a password (and, for an invite, a name) and signs in with it. A link works
+once: an invite lasts as long as the admin chose, a reset one hour, and a reset signs the person out everywhere.
+
+The person sets a password behind the link, so it is an HTTPS address: the one Admin is open on, or the
+node's own address on its network (turned on with `ragon web start --lan` and served with the node's
+certificate). It opens on that network, not over the internet page. Without such an address (a Mac node
+has no certificate until it has paired another node, for example) Admin makes no link and says why. A
+proxy of your own in front of the node must send `X-Forwarded-Proto: https`; without it the page is
+refused there. Over plain HTTP, `/invite` answers another machine with one sentence and no form; on the
+node itself it works. A link from before 0.9.12 still opens over HTTPS; elsewhere, make a new one.
 
 Each node has one account of its own for the unattended jobs (Night Shift, the benchmark harness,
 the egress audit); its key sits in a file under `~/.config/dreamference/`, readable by you alone,

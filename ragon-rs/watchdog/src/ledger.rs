@@ -21,10 +21,28 @@ struct Frame {
 /// A locked ledger in a protected machine-state directory. Keep the file in place
 /// throughout the installation, including upgrades, rollbacks and concurrent readers.
 pub struct FileLedger {
-    file: File,
+    file: Lease,
     frame: Frame,
     #[cfg(unix)]
     path: std::path::PathBuf,
+}
+
+/// The ledger's file with its lock. Closing the file is not enough to give the lock back: a program that
+/// another thread starts at that moment has a copy of every open file until it runs.
+struct Lease(File);
+
+impl Lease {
+    fn take(file: File) -> io::Result<Self> {
+        lock(&file)?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // Without an answer the lock goes when the last copy closes.
+        let _ = self.0.unlock();
+    }
 }
 
 impl FileLedger {
@@ -39,11 +57,11 @@ impl FileLedger {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(path)?;
-        lock(&file)?;
+        let mut lease = Lease::take(options.open(path)?)?;
+        let file = &mut lease.0;
         let record = Record::default();
         for generation in 1..=SLOT_COUNT {
-            write_frame(&mut file, &Frame { generation, record })?;
+            write_frame(file, &Frame { generation, record })?;
         }
         file.sync_all()?;
         #[cfg(unix)]
@@ -54,13 +72,13 @@ impl FileLedger {
     /// Take the exclusive lease without waiting. Existing ledger corruption is an error
     /// even if one of the slots still passes its checksum.
     pub fn try_open(path: &Path) -> io::Result<Self> {
-        let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-        lock(&file)?;
+        let mut lease = Lease::take(OpenOptions::new().read(true).write(true).open(path)?)?;
+        let file = &mut lease.0;
         if file.metadata()?.len() != FILE_BYTES {
             return Err(invalid());
         }
-        let even = read_frame(&mut file, 0)?;
-        let odd = read_frame(&mut file, 1)?;
+        let even = read_frame(file, 0)?;
+        let odd = read_frame(file, 1)?;
         if even.generation.abs_diff(odd.generation) != 1 {
             return Err(invalid());
         }
@@ -70,7 +88,7 @@ impl FileLedger {
             odd
         };
         Ok(Self {
-            file,
+            file: lease,
             frame,
             #[cfg(unix)]
             path: path.to_owned(),
@@ -97,8 +115,8 @@ impl Store for FileLedger {
         }
         let generation = self.frame.generation.checked_add(1).ok_or_else(invalid)?;
         let frame = Frame { generation, record };
-        write_frame(&mut self.file, &frame)?;
-        self.file.sync_all()?;
+        write_frame(&mut self.file.0, &frame)?;
+        self.file.0.sync_all()?;
         self.frame = frame;
         Ok(())
     }
@@ -158,4 +176,22 @@ fn read_frame(file: &mut File, slot: u64) -> io::Result<Frame> {
         return Err(invalid());
     }
     Ok(frame)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a program started by another thread has until it runs: a copy of the open file.
+    #[test]
+    fn a_ledger_given_back_is_free_although_a_starting_program_has_a_copy_of_its_file() {
+        let (_directory, path) = crate::tests::ledger();
+        let ledger = FileLedger::try_open(&path).unwrap();
+        let copy = ledger.file.0.try_clone().unwrap();
+        let refused = FileLedger::try_open(&path).err().unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::WouldBlock);
+        drop(ledger);
+        FileLedger::try_open(&path).unwrap();
+        drop(copy);
+    }
 }

@@ -115,12 +115,12 @@ pub fn advertised_web(home: &Path) -> bool {
 }
 
 /// Why `--lan` is refused on a machine that is not an advertised node, and what to do. Windows has
-/// no `ragon-admin`: there the node's service serves the LAN (from the node's web home, at boot),
-/// so a user's own `ragon web` is sent to the node install, not to a step it cannot run; the
+/// no `ragon-admin`: there a user's own `ragon web` is sent to the node install, not to a step it
+/// cannot run, and then starts the page itself (no service of the node serves it); the
 /// installer (`install.ps1 -Role node`) writes the same file this reads.
 pub fn lan_refusal(windows: bool) -> &'static str {
     if windows {
-        "--lan serves the web UI to the network, which on Windows only the node's service does: install the node (install.ps1 -Role node) and its service serves the web UI at boot, or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
+        "--lan serves the web UI to the network, which on Windows only an advertised node does: install the node (install.ps1 -Role node), then run `ragon web start --lan` (the node's service does not serve the web UI by itself), or set \"advertise\": true in .config\\dreamference\\node-advertise.json in your user folder."
     } else {
         "--lan serves the web UI to the network, which only an advertised node does: run `ragon-admin node enable` first."
     }
@@ -157,7 +157,7 @@ pub fn overlay_name(home: &Path) -> Option<String> {
 /// both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
 pub fn overlay_name_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> Option<String> {
     let text = std::fs::read_to_string(remote_record(home, windows, node_dir)).ok()?;
-    let value = serde_json::from_str::<Value>(&text).ok()?;
+    let value = crate::admin::wire_json::value(text.as_bytes())?;
     if value.get("node_peer") != Some(&Value::Bool(true)) {
         return None;
     }
@@ -211,13 +211,49 @@ pub fn host_label(computer_name: &str) -> String {
 /// This node's label: the advertisement's host name (rel11/w-shared's `mdns_host_name` of
 /// `ragon_supervisor::host::host_name()`: on Windows the DNS host name, up to 63 characters, rather
 /// than the NetBIOS `COMPUTERNAME` cut to 15), so the certificate's names, the Host check and the
-/// mDNS record agree.
+/// mDNS record agree. Elsewhere it is the first of [`labels_in`].
 pub fn node_label() -> String {
     #[cfg(windows)]
     let name = ragon_supervisor::host::host_name();
     #[cfg(not(windows))]
-    let name = std::fs::read_to_string("/etc/hostname").ok();
+    let name = Some(label_in(Path::new(HOSTNAME_FILE), &system_host_names()));
     host_label(&name.unwrap_or_default())
+}
+
+#[cfg(not(windows))]
+const HOSTNAME_FILE: &str = "/etc/hostname";
+
+/// [`node_label`] with the file of the name and the names the system gives (for the tests).
+#[cfg(not(windows))]
+fn label_in(file: &Path, system: &[String]) -> String {
+    labels_in(file, system).into_iter().next().unwrap_or_else(|| host_label(&std::fs::read_to_string(file).unwrap_or_default()))
+}
+
+/// The labels this machine is reached by on its network, the file's before the system's: the node's
+/// certificate is for the system's name (`ModelGateTls.names`), which a file that is missing, empty,
+/// unreadable or older does not say (tracker #4025). Of a full name it is the first label, as there.
+#[cfg(not(windows))]
+fn labels_in(file: &Path, system: &[String]) -> Vec<String> {
+    let mut labels = Vec::new();
+    for name in std::fs::read_to_string(file).ok().iter().chain(system) {
+        let first = || name.trim().split_once('.').filter(|(_, rest)| !rest.is_empty()).and_then(|(first, _)| clean_local_host_label(first));
+        if let Some(label) = clean_local_host_label(name).or_else(first)
+            && !labels.contains(&label)
+        {
+            labels.push(label);
+        }
+    }
+    labels
+}
+
+/// The names the system gives: on a Mac the one Bonjour serves first.
+#[cfg(not(windows))]
+fn system_host_names() -> Vec<String> {
+    #[cfg(target_os = "macos")]
+    let names = macos_host_candidates().into_iter().rev().collect();
+    #[cfg(not(target_os = "macos"))]
+    let names = posix_hostname().into_iter().collect();
+    names
 }
 
 /// This machine's addresses and names on the network: what a device on the LAN may put in `Host`.
@@ -253,21 +289,12 @@ pub fn lan_names() -> Vec<String> {
             names.push(host);
         }
     }
-    // Elsewhere: `/etc/hostname` when it holds a clean label, else the kernel's host name.
+    // Elsewhere: `/etc/hostname` and the system's own name; macOS has no such file, and serves one
+    // label over Bonjour.
     #[cfg(not(windows))]
-    for candidate in unix_host_candidates() {
-        if let Some(host) = clean_local_host_label(&candidate) {
-            names.push(format!("{host}.local"));
-            names.push(host);
-        }
-    }
-    // macOS has no /etc/hostname: its names come from the system, as the one label Bonjour serves.
-    #[cfg(target_os = "macos")]
-    for candidate in macos_host_candidates() {
-        if let Some(host) = clean_local_host_label(&candidate) {
-            names.push(format!("{host}.local"));
-            names.push(host);
-        }
+    for host in labels_in(Path::new(HOSTNAME_FILE), &system_host_names()) {
+        names.push(format!("{host}.local"));
+        names.push(host);
     }
     names.sort();
     names.dedup();
@@ -330,18 +357,7 @@ fn clean_local_host_label(raw: &str) -> Option<String> {
     Some(label.to_string())
 }
 
-/// `/etc/hostname` when it holds a clean label, else `gethostname`.
-#[cfg(not(windows))]
-fn unix_host_candidates() -> Vec<String> {
-    if let Ok(etc_host) = std::fs::read_to_string("/etc/hostname")
-        && clean_local_host_label(&etc_host).is_some()
-    {
-        return vec![etc_host];
-    }
-    posix_hostname().into_iter().collect()
-}
-
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "macos")))]
 fn posix_hostname() -> Option<String> {
     let mut buf = [0u8; 256];
     let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast::<libc::c_char>(), buf.len()) };
@@ -422,6 +438,12 @@ pub fn running_port(state: &Path) -> u16 {
 
 /// Asks `/healthz` on loopback with the owner token. Returns its JSON when the server answers.
 pub fn probe(state: &Path, port: u16) -> Option<Value> {
+    let (status, body) = ask_healthz(state, port)?;
+    if status == 200 { serde_json::from_str(&body).ok() } else { None }
+}
+
+/// The status and the body of `/healthz` on loopback, asked with the owner token.
+pub(crate) fn ask_healthz(state: &Path, port: u16) -> Option<(u16, String)> {
     let token = std::fs::read_to_string(state.join("token")).ok()?;
     let address = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).ok()?;
@@ -433,10 +455,8 @@ pub fn probe(state: &Path, port: u16) -> Option<Value> {
     stream.write_all(request.as_bytes()).ok()?;
     let mut response = String::new();
     stream.read_to_string(&mut response).ok()?;
-    if !response.starts_with("HTTP/1.1 200") {
-        return None;
-    }
-    serde_json::from_str(response.split("\r\n\r\n").nth(1)?).ok()
+    let status = response.strip_prefix("HTTP/1.1 ")?.get(..3)?.parse().ok()?;
+    Some((status, response.split("\r\n\r\n").nth(1)?.to_string()))
 }
 
 /// The user unit's text, on the default port.
@@ -544,82 +564,299 @@ fn launchd_domain() -> String {
     "gui/0".to_string()
 }
 
-/// Where a server `ragon web start` detached on Windows writes its output.
-#[cfg(windows)]
+/// Where the server `ragon web start` starts on Windows writes its output.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
 fn windows_log(state: &Path) -> PathBuf {
     state.join("web.log")
 }
 
-/// Stops the server `server.json` names, on Windows: no user unit there, so the process itself.
-#[cfg(windows)]
-fn stop_windows(state: &Path) -> Result<(), String> {
-    let pid = std::fs::read_to_string(server_file(state))
-        .ok()
-        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-        .and_then(|value| value.get("pid")?.as_u64())
-        .ok_or_else(|| "The Ragon web server is not running.".to_string())?;
-    let status = std::process::Command::new("taskkill")
-        .args(["/PID", &pid.to_string(), "/T", "/F"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map_err(|err| format!("could not run taskkill: {err}"))?;
-    // A killed server cannot remove its own file.
-    remove_server_file_if_ours(state, u32::try_from(pid).unwrap_or(0));
-    if status.success() { Ok(()) } else { Err(format!("taskkill /PID {pid} failed ({status})")) }
+/// The words after `ragon.exe` that serve what `ragon web start [--lan] [--port N]` asked for.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
+pub(crate) fn windows_serve_args(lan: bool, port: u16, log: &Path) -> Vec<String> {
+    let mut args = vec!["web".to_string(), "serve".to_string()];
+    args.extend(lan.then(|| "--lan".to_string()));
+    if port != DEFAULT_PORT {
+        args.extend(["--port".to_string(), port.to_string()]);
+    }
+    args.extend(["--log".to_string(), log.display().to_string()]);
+    args
 }
 
-/// Starts `ragon web serve` detached from this console, on Windows, after stopping one running.
+/// The task that starts the server at `user`'s sign-in, as that user and never with an administrator's
+/// rights, and once more within five minutes after it ended. `conhost --headless`: no window.
+#[cfg_attr(not(windows), allow(dead_code, reason = "Windows only; tested everywhere"))]
+pub(crate) fn windows_task(ragon: &Path, serve: &[String], user: &str) -> String {
+    use ragon_automations_sched::service::windows_quote;
+    let escape = |text: &str| text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let words: Vec<String> = std::iter::once(windows_quote(&ragon.display().to_string())).chain(serve.iter().map(|word| windows_quote(word))).collect();
+    let (user, arguments) = (escape(user), escape(&words.join(" ")));
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>
+<!-- Written by `ragon web start`; `ragon web stop` removes it. -->
+<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">
+  <Triggers>
+    <LogonTrigger>
+      <Repetition>
+        <Interval>PT5M</Interval>
+      </Repetition>
+      <UserId>{user}</UserId>
+    </LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id=\"Author\">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>LeastPrivilege</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+  </Settings>
+  <Actions Context=\"Author\">
+    <Exec>
+      <Command>conhost.exe</Command>
+      <Arguments>--headless {arguments}</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"
+    )
+    .replace('\n', "\r\n")
+}
+
+/// Runs a program of System32 without a window; its output, or what it said went wrong.
+#[cfg(windows)]
+fn windows_tool(name: &str, args: &[&str]) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let output = std::process::Command::new(root.join("System32").join(name))
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .creation_flags(0x0800_0000)
+        .output()
+        .map_err(|err| format!("could not run {name}: {err}"))?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).trim().to_string());
+    }
+    Err(format!("{name} {} failed: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&output.stderr).trim()))
+}
+
+/// This user (`computer\name`; over SSH `USERDOMAIN` names no computer) and the name of the user's task.
+#[cfg(windows)]
+pub fn windows_user_task() -> Result<(String, String), String> {
+    let user = windows_tool("whoami.exe", &[])?;
+    let task = format!("Ragon web ({})", user.replace('\\', " "));
+    Ok((user, task))
+}
+
+/// This home's server and the task that starts it, as page_process.rs proves them: nothing has changed
+/// yet, and nothing changes when one cannot be proven.
+#[cfg(windows)]
+fn windows_running(state: &Path, own: bool) -> Result<crate::page_process::Running, String> {
+    use crate::page_process::{Running, windows};
+    let task = own.then(|| windows_user_task().map(|(_, task)| task)).transpose()?;
+    Running::look(state, task.as_deref(), &windows::Windows, &windows::powershell)
+}
+
+/// What starts the server at the user's sign-in (the task on Windows, the agent on macOS) carries no
+/// `CODEX_HOME`: it belongs to the user's own `.ragon`, and only that home may take it away.
+const FOREIGN_HOME: &str = "CODEX_HOME names another folder than your own .ragon";
+
+/// The refusal of `ragon web start` for a home that is not the user's own: the one agent (macOS) or
+/// unit (Linux) carries no `CODEX_HOME`, so it would restart the user's own server and serve nothing
+/// of the folder named. Windows starts that home's server beside the task.
+fn start_refusal(system: &str, own: bool) -> Option<String> {
+    (!own && system != "windows").then(|| {
+        format!(
+            "Nothing was started: {FOREIGN_HOME}, and the server that starts in the background belongs to your own. Run `ragon web serve --port <port>` to serve that folder, or `ragon web start` without CODEX_HOME for your own."
+        )
+    })
+}
+
+/// Stops the server of one home. `own`: the home is the user's own `.ragon`; any other leaves the
+/// start at the sign-in alone. On macOS and Linux that is the only server there is to stop.
+fn stop_server(
+    system: &str,
+    own: bool,
+    remove_sign_in: impl FnOnce() -> Result<bool, String>,
+    end_server: impl FnOnce() -> Result<bool, String>,
+) -> Result<(), String> {
+    if !own && system != "windows" {
+        return Err(format!(
+            "Nothing was stopped: {FOREIGN_HOME}, and the server that starts in the background belongs to your own. Run `ragon web stop` without CODEX_HOME to stop that one."
+        ));
+    }
+    // The start at the sign-in first: it would start the server again.
+    let removed = if own { remove_sign_in() } else { Ok(false) };
+    let ended = end_server()?;
+    if removed? || ended { Ok(()) } else { Err("The Ragon web server is not running.".to_string()) }
+}
+
+/// For `ragon uninstall`: false when there was nothing to take away. A home that is not the user's own
+/// keeps the start at the sign-in; `there` gives the command that removes it when there is one.
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code, reason = "Windows and macOS only; tested everywhere"))]
+fn remove_for(
+    own: bool,
+    there: impl FnOnce() -> Option<String>,
+    remove_sign_in: impl FnOnce() -> Result<bool, String>,
+    end_server: impl FnOnce() -> Result<bool, String>,
+) -> Result<bool, String> {
+    let removed = if own { remove_sign_in() } else { Ok(false) };
+    let ended = end_server()?;
+    if !own && let Some(command) = there() {
+        return Err(format!("kept, because {FOREIGN_HOME}. To remove it: {command}"));
+    }
+    Ok(removed? || ended)
+}
+
+#[cfg(windows)]
+fn stop_windows(environment: &Environment) -> Result<(), String> {
+    use crate::page_process::windows::{Windows, powershell};
+    let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+    let state = environment.state_dir();
+    let running = windows_running(&state, own)?;
+    let removed = running.remove_task(&powershell);
+    stop_server("windows", own, || removed, || running.end(&state, &Windows))
+}
+
+/// Starts the server on Windows, after ending one running: through a task that also starts it at the
+/// user's next sign-in. A task runs only while the user is signed in at the screen, so over SSH the
+/// server is also started here, detached.
 #[cfg(windows)]
 fn start_windows(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
-    /// `CREATE_NEW_PROCESS_GROUP | DETACHED_PROCESS | CREATE_NO_WINDOW`.
-    const FLAGS: u32 = 0x0000_0200 | 0x0000_0008 | 0x0800_0000;
+    /// `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`.
+    const FLAGS: u32 = 0x0000_0200 | 0x0800_0000;
     let state = environment.state_dir();
-    let _ = stop_windows(&state);
+    // A task has none of this console's environment: it would serve the user's own `.ragon`.
+    let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+    // A task that is not the page's, or cannot be read, is left alone: the server runs without one.
+    let (running, foreign) = match windows_running(&state, own) {
+        Ok(running) => (running, None),
+        Err(why) => (windows_running(&state, false)?, Some(why)),
+    };
+    // One that stays is written over below, or the person reads why not.
+    let _ = running.remove_task(&crate::page_process::windows::powershell);
+    // Beside a server that still runs, another would take its record and its phones.
+    running.end(&state, &crate::page_process::windows::Windows)?;
     auth::private_dir(&state).map_err(|err| format!("Could not create {}: {err}", state.display()))?;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(windows_log(&state))
-        .map_err(|err| format!("Could not open {}: {err}", windows_log(&state).display()))?;
-    let mut command = std::process::Command::new(&environment.ragon);
-    command.args(["web", "serve"]);
-    if lan {
-        command.arg("--lan");
+    let serve = windows_serve_args(lan, port, &windows_log(&state));
+    let user = match foreign {
+        Some(why) => Err(why),
+        None if own => windows_user_task(),
+        None => Err(format!("{FOREIGN_HOME}.")),
+    };
+    let registered = user.and_then(|(user, task)| {
+        let file = state.join("web-task.xml");
+        let text = ragon_automations_sched::service::utf16le_with_bom(&windows_task(&environment.ragon, &serve, &user));
+        std::fs::write(&file, text).map_err(|err| format!("could not write {}: {err}", file.display()))?;
+        windows_tool("schtasks.exe", &["/Create", "/F", "/TN", &task, "/XML", &file.display().to_string()])?;
+        windows_tool("schtasks.exe", &["/Run", "/TN", &task])
+    });
+    match registered {
+        Ok(_) if answers_within(&state, port, Duration::from_secs(10)) => return Ok(()),
+        Ok(_) => {}
+        Err(why) => eprintln!("The server will not start by itself at your next sign-in: {why}"),
     }
-    if port != DEFAULT_PORT {
-        command.args(["--port", &port.to_string()]);
-    }
-    command
+    std::process::Command::new(&environment.ragon)
+        .args(&serve)
         .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone().map_err(|err| err.to_string())?)
-        .stderr(log)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .creation_flags(FLAGS)
         .spawn()
         .map(|_| ())
         .map_err(|err| format!("could not start {} web serve: {err}", environment.ragon.display()))
 }
 
-/// Stops the web server: the user unit on Linux, the launchd agent on macOS, the process on Windows.
-fn stop(state: &Path) -> i32 {
-    #[cfg(not(windows))]
-    let _ = state;
+/// Whether this user's server is up on `port` before `wait` is over.
+#[cfg(windows)]
+fn answers_within(state: &Path, port: u16, wait: Duration) -> bool {
+    let until = std::time::Instant::now() + wait;
+    while std::time::Instant::now() < until {
+        if crate::page_process::up(state, port, &crate::page_process::windows::Windows).is_some() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
+}
+
+/// Sends what the server prints to `path`: a task gives it no file.
+#[cfg(windows)]
+fn write_output_to(path: &Path) -> std::io::Result<()> {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(path)?;
+    let (out, err) = (log.try_clone()?, log);
+    for (which, file) in [(STD_OUTPUT_HANDLE, out), (STD_ERROR_HANDLE, err)] {
+        // SAFETY: the handle is an open file's that is never closed from here on.
+        if unsafe { SetStdHandle(which, file.into_raw_handle() as _) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// For `ragon uninstall`: ends the server and takes away what `ragon web start` left to start it at the
+/// next sign-in. False when there was nothing; an error when `codex_home` is not the user's own and
+/// that start stays.
+pub fn remove_service(home: &Path, codex_home: &Path) -> Result<bool, String> {
+    let own = ragon_automations_sched::host::is_owner_home(codex_home, home);
     #[cfg(windows)]
-    let result = stop_windows(state);
+    {
+        use crate::page_process::Task;
+        use crate::page_process::windows::{Windows, powershell};
+        let state = auth::state_dir(codex_home);
+        let there = || {
+            let (_, task) = windows_user_task().ok()?;
+            Task::read(&task, &powershell).ok().flatten().map(|_| format!("schtasks /Delete /F /TN \"{task}\""))
+        };
+        let running = windows_running(&state, own)?;
+        let removed = running.remove_task(&powershell);
+        remove_for(own, there, || removed, || running.end(&state, &Windows))
+    }
     #[cfg(not(windows))]
-    let result = if cfg!(target_os = "macos") {
+    {
+        let agent = launchd_plist_path(home);
+        if !cfg!(target_os = "macos") || !agent.is_file() {
+            return Ok(false);
+        }
         let target = format!("{}/{LAUNCHD_LABEL}", launchd_domain());
-        launchctl(&["bootout", &target])
-    } else {
-        let stopped = systemctl(&["stop", UNIT_NAME]);
-        // A server that had already failed stays "failed" after a stop, and the node monitor would
-        // take it for one to repair.
-        let _ = std::process::Command::new("systemctl")
-            .args(["--user", "reset-failed", UNIT_NAME])
-            .stderr(std::process::Stdio::null())
-            .status();
-        stopped
+        let there = || Some(format!("launchctl bootout {target}; rm \"{}\"", agent.display()));
+        let remove = || {
+            // Not loaded while the user is not signed in at the screen.
+            let _ = launchctl(&["bootout", &target]);
+            std::fs::remove_file(&agent).map(|()| true).map_err(|err| format!("{}: {err}", agent.display()))
+        };
+        remove_for(own, there, remove, || Ok(false))
+    }
+}
+
+/// Stops the web server: the user unit on Linux, the launchd agent on macOS, the process on Windows.
+fn stop(environment: &Environment) -> i32 {
+    #[cfg(windows)]
+    let result = stop_windows(environment);
+    #[cfg(not(windows))]
+    let result = {
+        let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+        let service = || {
+            if cfg!(target_os = "macos") {
+                return launchctl(&["bootout", &format!("{}/{LAUNCHD_LABEL}", launchd_domain())]).map(|()| true);
+            }
+            let stopped = systemctl(&["stop", UNIT_NAME]);
+            // A server that had already failed stays "failed" after a stop, and the node monitor would
+            // take it for one to repair.
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "reset-failed", UNIT_NAME])
+                .stderr(std::process::Stdio::null())
+                .status();
+            stopped.map(|()| true)
+        };
+        stop_server(std::env::consts::OS, own, service, || Ok(false))
     };
     match result {
         Ok(()) => {
@@ -633,7 +870,6 @@ fn stop(state: &Path) -> i32 {
     }
 }
 
-/// Starts the server detached on Windows, which has no user unit.
 #[cfg(windows)]
 fn install_and_restart(environment: &Environment, lan: bool, port: u16) -> Result<(), String> {
     start_windows(environment, lan, port)
@@ -698,6 +934,7 @@ fn flag_value<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
 fn unexpected_argument(args: &[String]) -> Option<String> {
     let (command, rest) = args.split_first()?;
     let (switches, valued): (&[&str], &[&str]) = match command.as_str() {
+        "serve" if cfg!(windows) => (&["--lan"], &["--port", "--accounts-port", "--log"]),
         "serve" => (&["--lan"], &["--port", "--accounts-port"]),
         "start" => (&["--lan"], &["--port"]),
         "open" => (&["--no-browser", "--print-url"], &[]),
@@ -835,7 +1072,7 @@ pub async fn run_cli_with_runner_gate(
     match words.first().copied() {
         Some("serve") => serve_command(&args[1..], &environment, runner_gate).await,
         Some("start") => start(&args[1..], &environment),
-        Some("stop") => stop(&state),
+        Some("stop") => stop(&environment),
         Some("status") => status(&state),
         Some("open") if words.contains(&"--print-url") => print_login_url(&state),
         Some("open") => open(&state, words.contains(&"--no-browser")),
@@ -890,7 +1127,7 @@ pub async fn prepare_accounts_forward(
     accounts_addr: &str,
 ) -> Result<(tokio::net::TcpListener, crate::accounts_forward::Upstream, std::sync::Arc<rustls::ClientConfig>), String> {
     let upstream = crate::accounts_forward::upstream(home, codex_home)?;
-    let tls = crate::accounts_forward::tls_config(&upstream.ca_pem).map_err(|why| format!("the primary's {why}"))?;
+    let tls = crate::accounts_forward::tls_config(&upstream).map_err(|why| format!("the primary's {why}"))?;
     let listener = tokio::net::TcpListener::bind(accounts_addr).await.map_err(|err| format!("port {accounts_addr} is taken ({err})"))?;
     Ok((listener, upstream, tls))
 }
@@ -1110,6 +1347,13 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // Listening for a stop from the start: a request that comes while the server starts ends it
     // cleanly too, never by the console's default handler.
     let stop = StopSignals::listen();
+    #[cfg(windows)]
+    if let Some(log) = flag_value(args, "--log")
+        && let Err(err) = write_output_to(Path::new(log))
+    {
+        eprintln!("Could not open {log}: {err}");
+        return 1;
+    }
     let lan = args.iter().any(|arg| arg == "--lan");
     if lan && !advertised_web(&environment.home) {
         eprintln!("{}", lan_refusal(cfg!(windows)));
@@ -1186,8 +1430,12 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     };
     server.primary.follow(&environment.home);
     crate::admin::runtime::install(&server, &environment.home);
-    if let Some(dir) = node_dir.clone() {
-        server.set_supervised(dir);
+    let supervised = node_dir.is_some();
+    if let Some(node_dir) = node_dir.clone() {
+        let state_dir = crate::primary_only::state_folder_in(&node_dir)
+            .inspect_err(|unsure| eprintln!("ragon web: the node's voice, images and forge stay off, for it is not known which service started this server: {unsure}"))
+            .ok();
+        server.set_supervised(crate::node_sidecars::Supervisor { node_dir, state_dir });
     }
     // The certificate first, then the listeners: a Windows node serving the LAN serves it over
     // HTTPS or not at all, so the supervisor's check never sees a node without it as up.
@@ -1224,10 +1472,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             (tls, None)
         }
     };
+    #[cfg(windows)]
+    let started = crate::page_process::started().map(|time| time.to_string());
+    #[cfg(not(windows))]
+    let started: Option<String> = None;
     let _ = auth::write_private(
         &server_file(&state),
         &json!({
-            "pid": std::process::id(), "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
+            "pid": std::process::id(), "started": started, "port": port, "lan": lan, "urls": urls, "https_urls": https_urls,
             "desktop_certificate": desktop_certificate,
         }).to_string(),
     );
@@ -1244,8 +1496,7 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
         eprintln!("HTTPS with the node's certificate on {}", https_urls.join(", "));
     }
     let shutdown = stop.requested();
-    #[cfg(target_os = "linux")]
-    let scheduler = {
+    let scheduler = schedules_here(std::env::consts::OS, supervised).then(|| {
         let model_host = ragon_automations_sched::host::ModelHost::given(&environment.child_env);
         let (prepared, api) = ragon_automations_sched::serve::prepare(
             environment.codex_home.clone(),
@@ -1262,13 +1513,14 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             server.clone(),
             runner_gate,
         )
-    };
-    #[cfg(target_os = "linux")]
+    });
     let shutdown = {
-        let stop_scheduler = scheduler.stop_tx.clone();
+        let stop_scheduler = scheduler.as_ref().map(|scheduler| scheduler.stop_tx.clone());
         async move {
             shutdown.await;
-            let _ = stop_scheduler.send(true);
+            if let Some(stop) = stop_scheduler {
+                let _ = stop.send(true);
+            }
         }
     };
     // The public page (PUBLIC_WEB PW3): only when `ragon-admin web public enable` recorded it; a page
@@ -1336,8 +1588,9 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
             unrecorded = true;
         }
     }
-    #[cfg(target_os = "linux")]
-    scheduler.stop().await;
+    if let Some(scheduler) = scheduler {
+        scheduler.stop().await;
+    }
     remove_server_file_if_ours(&state, std::process::id());
     if result.is_ok() {
         eprintln!("Ragon web server stopped.");
@@ -1353,13 +1606,22 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     }
 }
 
-#[cfg(target_os = "linux")]
+/// Whether this server runs its user's scheduled automations. On Linux every one does. On a Mac only the
+/// one the user started: the page a node's supervisor starts (`supervised`) runs as the node's own account,
+/// which has neither the user's automations nor the right to open their projects. Windows is the same.
+fn schedules_here(system: &str, supervised: bool) -> bool {
+    match system {
+        "linux" => true,
+        "macos" | "windows" => !supervised,
+        _ => false,
+    }
+}
+
 struct GatedScheduler {
     stop_tx: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<Option<ragon_automations_sched::serve::Handle>>,
 }
 
-#[cfg(target_os = "linux")]
 impl GatedScheduler {
     async fn stop(self) {
         let _ = self.stop_tx.send(true);
@@ -1369,7 +1631,6 @@ impl GatedScheduler {
     }
 }
 
-#[cfg(target_os = "linux")]
 async fn wait_for_stop(stop_rx: &mut tokio::sync::watch::Receiver<bool>) {
     if *stop_rx.borrow() {
         return;
@@ -1398,7 +1659,6 @@ async fn close_public_route(home: &std::path::Path) {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn spawn_gated_scheduler(
     prepared: ragon_automations_sched::serve::PreparedScheduler,
     ragon: PathBuf,
@@ -1447,6 +1707,23 @@ fn spawn_gated_scheduler(
     GatedScheduler { stop_tx, task }
 }
 
+/// Whether a failed bind means that the port is not to be had. Windows answers "access denied"
+/// (WSAEACCES) for a port that a program holds for itself alone or that the system has reserved.
+fn port_is_held(failed: std::io::ErrorKind, windows: bool) -> bool {
+    failed == std::io::ErrorKind::AddrInUse || (windows && failed == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Whether a program other than this user's running server listens on `port` here. launchd would start
+/// the new server over and over, and the caller be told that it runs.
+///
+/// Asked for the addresses the server will bind ([`bind`]): with `lan` the wildcard too, which a
+/// program on one other address of this machine keeps from it.
+fn taken_by_another(state: &Path, port: u16, lan: bool) -> bool {
+    let held = |address: [u8; 4]| std::net::TcpListener::bind(SocketAddr::from((address, port))).is_err_and(|err| port_is_held(err.kind(), cfg!(windows)));
+    let busy = held([127, 0, 0, 1]) || (lan && held([0, 0, 0, 0]));
+    busy && !(running_port(state) == port && probe(state, port).is_some())
+}
+
 fn start(args: &[String], environment: &Environment) -> i32 {
     let lan = args.iter().any(|arg| arg == "--lan");
     let port = match flag_value(args, "--port").map(str::parse::<u16>) {
@@ -1459,6 +1736,18 @@ fn start(args: &[String], environment: &Environment) -> i32 {
     };
     if lan && !advertised_web(&environment.home) {
         eprintln!("{}", lan_refusal(cfg!(windows)));
+        return 1;
+    }
+    let own = ragon_automations_sched::host::is_owner_home(&environment.codex_home, &environment.home);
+    if let Some(refused) = start_refusal(std::env::consts::OS, own) {
+        eprintln!("{refused}");
+        return 1;
+    }
+    if !cfg!(target_os = "linux") && taken_by_another(&environment.state_dir(), port, lan) {
+        eprintln!(
+            "Port {port} is taken by another program (a node's own page has {DEFAULT_PORT}). Choose another: `ragon web start --port {}`.",
+            port.checked_add(1).unwrap_or(DEFAULT_PORT)
+        );
         return 1;
     }
     if let Err(err) = install_and_restart(environment, lan, port) {
@@ -1766,6 +2055,20 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
+    /// The button runs `ragon-admin`, which a Windows node does not have: not even a file of that name
+    /// beside the launcher may bring back a button that answers 502 on every click.
+    #[cfg(windows)]
+    #[test]
+    fn a_windows_remote_access_node_is_not_offered_the_phone_button() {
+        let home = scratch("phone-admin-windows");
+        let launcher = home.join("ragon.exe");
+        for name in ["ragon-admin", "ragon-admin.exe"] {
+            std::fs::write(home.join(name), "").unwrap();
+        }
+        assert_eq!(phone_admin_for(&home, &launcher, true), None);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[test]
     fn ipv6_lan_addresses_are_host_names_but_loopback_and_multicast_are_not() {
         let v6 = |text: &str| lan_ipv6(text.parse().unwrap());
@@ -1784,7 +2087,9 @@ mod tests {
         assert!(lan_refusal(false).contains("ragon-admin node enable"));
         let windows = lan_refusal(true);
         assert!(!windows.contains("ragon-admin"), "{windows}");
-        assert!(windows.contains("only the node's service") && windows.contains("-Role node"), "{windows}");
+        // The node's service serves no page: the person starts it (#3749).
+        assert!(!windows.contains("at boot") && !windows.contains("its service serves"), "{windows}");
+        assert!(windows.contains("-Role node") && windows.contains("`ragon web start --lan`"), "{windows}");
         assert!(!windows.contains("does not do yet"), "a Windows node serves the LAN now: {windows}");
         assert!(windows.contains("install.ps1 -Role node") && windows.contains("node-advertise.json"), "{windows}");
     }
@@ -1861,6 +2166,15 @@ mod tests {
         assert_eq!(overlay_name_in(&home, false, None), None, "not yet a peer");
         std::fs::write(&file, format!(r#"{{"overlay_name": "{name}", "node_peer": true}}"#)).unwrap();
         assert_eq!(overlay_name_in(&home, false, None).as_deref(), Some(name));
+        for n in include_str!("../../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"overlay_name":"{name}","node_peer":true,"future":{n}}}"#);
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(
+                overlay_name_in(&home, false, None).as_deref(),
+                (n != "1e400").then_some(name),
+                "{n}"
+            );
+        }
         std::fs::write(&file, r#"{"overlay_name": "evil.example.org", "node_peer": true}"#).unwrap();
         assert_eq!(overlay_name_in(&home, false, None), None, "only the node's own shape");
         std::fs::write(&file, r#"{"overlay_name": "ragon-x.y/z", "node_peer": true}"#).unwrap();
@@ -2018,11 +2332,9 @@ mod tests {
             }
         }
         #[cfg(not(windows))]
-        for candidate in unix_host_candidates() {
-            if let Some(label) = clean_local_host_label(&candidate) {
-                assert!(names.contains(&label), "missing {label} in {names:?}");
-                assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
-            }
+        for label in system_host_names().iter().filter_map(|name| clean_local_host_label(name)) {
+            assert!(names.contains(&label), "missing {label} in {names:?}");
+            assert!(names.contains(&format!("{label}.local")), "missing {label}.local in {names:?}");
         }
         #[cfg(target_os = "macos")]
         {
@@ -2031,6 +2343,41 @@ mod tests {
                 assert!(!name.ends_with(".local.local") && name != "localhost.local", "{name}");
             }
         }
+    }
+
+    /// Tracker #4025: the name for the network, whatever the state of the file it is kept in. The node's
+    /// certificate is for the system's name, so that one is always among them.
+    #[cfg(not(windows))]
+    #[test]
+    fn the_nodes_name_is_found_with_the_hostname_file_present_absent_empty_or_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, text: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        std::fs::create_dir(dir.path().join("folder")).unwrap();
+        let unreadable = [dir.path().join("folder"), file("bytes", b"\xff\xfe\n")];
+        let nameless = [dir.path().join("absent"), file("empty", b""), file("blank", b" \n"), file("local", b"localhost\n")];
+        for path in nameless.iter().chain(&unreadable) {
+            for (system, label) in [("buildbox", "buildbox"), ("Build-Box.local", "build-box"), ("buildbox.example.org", "buildbox")] {
+                assert_eq!(labels_in(path, &[system.to_string()]), [label], "{path:?} {system}");
+                assert_eq!(label_in(path, &[system.to_string()]), label, "{path:?} {system}");
+            }
+            for system in [vec![], vec!["localhost".to_string()], vec!["localhost.localdomain".to_string()], vec!["192.0.2.9".to_string()]] {
+                assert!(labels_in(path, &system).is_empty(), "{path:?} {system:?}");
+            }
+        }
+        let present = file("present", b"buildbox\n");
+        assert_eq!(labels_in(&present, &["buildbox".to_string()]), ["buildbox"]);
+        assert_eq!(label_in(&present, &["buildbox".to_string()]), "buildbox");
+        // Renamed since the start, or a container: two names, and the certificate is for the second.
+        assert_eq!(labels_in(&present, &["other".to_string()]), ["buildbox", "other"]);
+        // A full name in the file: the network knows its first label.
+        let full = file("full", b"buildbox.example.org\n");
+        assert_eq!(labels_in(&full, &["buildbox.example.org".to_string()]), ["buildbox"]);
+        assert_eq!(label_in(&full, &["buildbox.example.org".to_string()]), "buildbox");
+        assert_eq!(label_in(&nameless[0], &[]), "ragon-node");
     }
 
     #[test]
@@ -2107,22 +2454,199 @@ mod tests {
         let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_port_another_program_holds_is_told_before_the_server_is_installed() {
+        let state = scratch("port-taken");
+        // Another test or program can be given a port in the moment it is let go, so one port that is
+        // taken again proves nothing: of ten, one at least must be told as free.
+        let told_as_free = (0..10).any(|_| {
+            let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = held.local_addr().unwrap().port();
+            assert!(taken_by_another(&state, port, false));
+            assert!(taken_by_another(&state, port, true));
+            drop(held);
+            !taken_by_another(&state, port, false) && !taken_by_another(&state, port, true)
+        });
+        assert!(told_as_free);
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// Bug #2663: `--lan` binds every address, so a program on any of them keeps the port. macOS lets
+    /// the loopback alone be bound beside a wildcard; Linux has the whole 127/8 to hold one of.
+    #[test]
+    fn a_port_held_on_another_address_is_taken_for_the_lan() {
+        let state = scratch("port-taken-lan");
+        let other = if cfg!(target_os = "linux") { "127.0.0.2:0" } else { "0.0.0.0:0" };
+        let held = std::net::TcpListener::bind(other).unwrap();
+        assert!(taken_by_another(&state, held.local_addr().unwrap().port(), true));
+        let _ = std::fs::remove_dir_all(&state);
+    }
+
+    /// Bug #2663: Windows says "access denied" for a port held for one program alone or reserved; on
+    /// Unix the same word means a port below 1024, which no program needs to hold.
+    #[test]
+    fn a_denied_port_is_taken_on_windows_only() {
+        use std::io::ErrorKind;
+        assert!(port_is_held(ErrorKind::PermissionDenied, true) && !port_is_held(ErrorKind::PermissionDenied, false));
+        assert!(port_is_held(ErrorKind::AddrInUse, true) && port_is_held(ErrorKind::AddrInUse, false));
+        assert!(!port_is_held(ErrorKind::AddrNotAvailable, true));
+    }
+
+    /// Bug #2662: `ragon web start` and `stop` with another `CODEX_HOME` leave the user's own agent or
+    /// unit alone. The real commands, in a child process whose only `launchctl` and `systemctl` are
+    /// stand-ins that write down what they were asked.
+    #[cfg(unix)]
+    #[test]
+    fn start_and_stop_with_another_codex_home_leave_the_users_own_server_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "RAGON_WEB_START_TEST_CHILD";
+        if let Some(home) = std::env::var_os(CHILD).map(PathBuf::from) {
+            let environment = |codex_home: PathBuf| Environment { codex_home, home: home.clone(), ragon: home.join("bin/ragon"), child_env: Vec::new() };
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port().to_string();
+            let args = ["--port".to_string(), port];
+            let asked = || std::fs::read_to_string(home.join("asked")).unwrap_or_default();
+            let own = environment(home.join(".ragon"));
+            assert_eq!(start(&args, &own), 0);
+            let (before, service) = (asked(), if cfg!(target_os = "macos") { launchd_plist_path(&home) } else { home.join(".config/systemd/user").join(UNIT_NAME) });
+            let written = std::fs::read(&service).unwrap();
+            assert!(before.contains("bootstrap") || before.contains("restart"), "{before}");
+
+            let other = environment(home.join("other"));
+            assert_eq!(start(&["--port".to_string(), "1".to_string()], &other), 1, "started: {}", asked());
+            assert_eq!(stop(&other), 1, "stopped: {}", asked());
+            assert_eq!((asked(), std::fs::read(&service).unwrap()), (before, written));
+            assert_eq!(stop(&own), 0);
+            return;
+        }
+        let home = scratch("start-other-home");
+        for folder in ["bin", ".ragon", "other"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        for tool in ["launchctl", "systemctl"] {
+            let path = home.join("bin").join(tool);
+            std::fs::write(&path, format!("#!/bin/sh\necho \"$@\" >> '{}'\n", home.join("asked").display())).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["cli::tests::start_and_stop_with_another_codex_home_leave_the_users_own_server_alone", "--exact", "--nocapture"])
+            .env(CHILD, &home)
+            .env("PATH", home.join("bin"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// The answer of `stop` or of an uninstall, and the operations it did, in their order.
+    fn done_for<T>(run: impl FnOnce(&dyn Fn(&'static str)) -> T) -> (T, Vec<&'static str>) {
+        let did = std::cell::RefCell::new(Vec::new());
+        let answer = run(&|name| did.borrow_mut().push(name));
+        (answer, did.into_inner())
+    }
+
+    #[test]
+    fn stopping_another_homes_server_keeps_the_users_own_start_at_sign_in() {
+        let stop = |system: &'static str, own: bool, running: bool| {
+            done_for(|did| {
+                let remove = || {
+                    did("sign-in removed");
+                    Ok(true)
+                };
+                let end = || {
+                    did("server ended");
+                    Ok(running)
+                };
+                stop_server(system, own, remove, end)
+            })
+        };
+        for system in ["windows", "macos"] {
+            assert_eq!(stop(system, true, true), (Ok(()), vec!["sign-in removed", "server ended"]), "{system}");
+        }
+        assert_eq!(stop("windows", false, true), (Ok(()), vec!["server ended"]));
+        assert_eq!(stop("windows", false, false), (Err("The Ragon web server is not running.".to_string()), vec!["server ended"]));
+        // The agent or unit is the only server macOS and Linux start, and it is the user's own.
+        for system in ["macos", "linux"] {
+            let (answer, did) = stop(system, false, true);
+            assert!(answer.unwrap_err().contains("CODEX_HOME names another folder than your own .ragon"), "{system}");
+            assert!(did.is_empty(), "{system}: {did:?}");
+        }
+    }
+
+    #[test]
+    fn uninstalling_another_home_keeps_the_users_own_start_at_sign_in_and_names_it() {
+        let remove_with = |own: bool, there: Option<&str>| {
+            done_for(|did| {
+                let remove = || {
+                    did("sign-in removed");
+                    Ok(true)
+                };
+                let end = || {
+                    did("server ended");
+                    Ok(true)
+                };
+                remove_for(own, || there.map(str::to_string), remove, end)
+            })
+        };
+        assert_eq!(remove_with(true, Some("the command")), (Ok(true), vec!["sign-in removed", "server ended"]));
+        assert_eq!(remove_with(false, None), (Ok(true), vec!["server ended"]));
+        let (answer, did) = remove_with(false, Some("the command"));
+        let why = answer.unwrap_err();
+        assert!(why.contains("CODEX_HOME names another folder than your own .ragon") && why.ends_with("the command"), "{why}");
+        assert_eq!(did, ["server ended"]);
+    }
+
+    #[test]
+    fn a_failed_step_is_said_and_the_server_is_still_ended() {
+        let (answer, did) = done_for(|did| {
+            let end = || {
+                did("server ended");
+                Ok(true)
+            };
+            stop_server("windows", true, || Err("no rights".to_string()), end)
+        });
+        assert_eq!((answer, did), (Err("no rights".to_string()), vec!["server ended"]));
+    }
+
+    #[test]
+    fn the_windows_task_starts_the_server_at_sign_in_without_administrator_rights() {
+        let serve = windows_serve_args(true, 3101, Path::new(r"C:\Users\A & B\.ragon\web\web.log"));
+        let task = windows_task(Path::new(r"C:\Users\A & B\bin\ragon.exe"), &serve, r"PC\A & B");
+        assert!(task.contains(r"<UserId>PC\A &amp; B</UserId>"), "{task}");
+        assert!(task.contains("<LogonTrigger>") && task.contains("<Interval>PT5M</Interval>"));
+        assert!(task.contains("<RunLevel>LeastPrivilege</RunLevel>") && task.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(task.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>"));
+        assert!(
+            task.contains(
+                r#"<Arguments>--headless "C:\Users\A &amp; B\bin\ragon.exe" web serve --lan --port 3101 --log "C:\Users\A &amp; B\.ragon\web\web.log"</Arguments>"#
+            ),
+            "{task}"
+        );
+        assert_eq!(windows_serve_args(false, DEFAULT_PORT, Path::new("l")), ["web", "serve", "--log", "l"]);
+    }
+
+    #[test]
+    fn a_node_s_own_page_runs_no_automations_off_linux() {
+        assert!(schedules_here("linux", false) && schedules_here("linux", true));
+        assert!(schedules_here("macos", false) && !schedules_here("macos", true));
+        assert!(schedules_here("windows", false) && !schedules_here("windows", true));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn serve_keeps_management_available_and_retains_due_runs_until_runner_is_executable() {
         check_deferred_runner_repair("deferred-runner-repair", None).await;
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    #[ignore = "requires a packaged runner and a Linux systemd user manager"]
+    #[ignore = "requires a packaged runner (on Linux also a systemd user manager)"]
     async fn the_packaged_runner_completes_the_retained_occurrence_from_a_native_path() {
         let runner = std::env::var_os("RAGON_AUTOMATIONS_RUNNER_TEST_BIN")
             .expect("set RAGON_AUTOMATIONS_RUNNER_TEST_BIN to the packaged runner");
         check_deferred_runner_repair("packaged-runner-repair", Some(Path::new(&runner))).await;
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn check_deferred_runner_repair(scratch_tag: &str, packaged_runner: Option<&Path>) {
         use std::ffi::OsStr;
         use std::os::unix::{ffi::OsStrExt, fs::PermissionsExt};
@@ -2131,7 +2655,8 @@ mod tests {
 
         let home = scratch(scratch_tag);
         let codex_home = home.join(".ragon");
-        let bin_dir = home.join(OsStr::from_bytes(b"bin-\xff"));
+        // A name that is no UTF-8, where the system has such names (a Mac has none).
+        let bin_dir = home.join(OsStr::from_bytes(if cfg!(target_os = "macos") { b"bin \xc3\xa4" } else { b"bin-\xff" }));
         let project_dir = home.join("project");
         std::fs::create_dir_all(&bin_dir).unwrap();
         std::fs::create_dir_all(&project_dir).unwrap();
@@ -2188,7 +2713,7 @@ for line in sys.stdin:
                 let mut buf = [0u8; 512];
                 let _ = stream.read(&mut buf).await;
                 let _ = stream
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"session_pool\":3}")
                     .await;
             }
         });

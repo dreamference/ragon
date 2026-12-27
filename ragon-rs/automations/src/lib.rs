@@ -7,5 +7,7 @@
 
 mod definition;
 mod engine;
+mod report_index;
 
 pub use definition::*;
+pub use report_index::ReportPage;

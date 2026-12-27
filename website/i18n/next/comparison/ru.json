@@ -3,7 +3,7 @@
   "comparison.row.licence": "Тип лицензии",
   "comparison.row.where": "Где работает",
   "comparison.row.phone_home": "Соединения, которые звонят домой",
-  "comparison.ragon.licence": "по LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "на вашей машине",
   "comparison.ragon.phone_home": "0, проверено audit egress",
   "comparison.ollama.licence": "MIT",

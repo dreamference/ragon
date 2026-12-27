@@ -1,15 +1,13 @@
-"""What one half of the pair runs, as the two boxes compare it."""
+"""What one stage runs, as the machines of a setup compare it."""
 
 import json
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from typing import Final
-
-HALVES: Final[frozenset[int]] = frozenset({0, 1})
 
 
 @dataclass(frozen=True)
 class StageRecord:
-    """The engine program's SHA-256, the pinned model manifest's digest and the layers of each half."""
+    """The engine program's SHA-256, the pinned model manifest's digest and the layers of each stage."""
 
     half: int
     build: str
@@ -32,11 +30,18 @@ class StageRecord:
         named = all(isinstance(text, str) and text for text in texts)
         return record if named and type(record.half) is int else None
 
-    def completes(self, other: "StageRecord | None") -> bool:
-        """Whether the two are the two halves of one pair: the same but for the half."""
+    def matches(self, other: "StageRecord") -> bool:
+        """Whether the two are of one setup: the same program, model and split."""
+        return (self.build, self.manifest, self.split) == (other.build, other.manifest, other.split)
+
+    @staticmethod
+    def complete(records: Iterable["StageRecord | None"]) -> bool:
+        """Whether the records are all the stages of one setup, each of them once."""
+        found = list(records)
+        first = found[0] if found else None
         return (
-            other is not None
-            and {self.half, other.half} == HALVES
-            and (self.build, self.manifest, self.split)
-            == (other.build, other.manifest, other.split)
+            first is not None
+            and all(each is not None and first.matches(each) for each in found)
+            and sorted(each.half for each in found if each)
+            == list(range(len(first.split.split("/"))))
         )

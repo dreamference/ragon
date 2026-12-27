@@ -51,6 +51,7 @@ from dreamference.node.group_endpoint.forward_node import ForwardNode
 from dreamference.node.group_endpoint.node_failed_error import NodeFailedError
 from dreamference.node.group_endpoint.node_report import READY
 from dreamference.node.key_accounts import UNCONFIRMED
+from dreamference.node.node_forge_record import NodeForgeRecord
 from dreamference.node.node_pairing import NODE_ID, NodePairing
 from dreamference.node.node_reboot_record import NodeRebootRecord
 from dreamference.node.node_role_provisioner import NodeRoleProvisioner
@@ -155,6 +156,10 @@ class NodeProvisioner:
                 "⚠️  --mesh is not built yet: only this machine is paired with each node "
                 "(run `ragon-admin node add` on another node to manage the fleet from there)."
             )
+        for host, result in self.results.items():
+            # The node serves without its forge; the run is not complete without it.
+            if result.get("forge_left") and result.get("complete"):
+                result.update(complete=False, left=f"its forge: ragon-admin node provision {host}")
         self.print_summary()
         return 0 if all(result.get("complete") for result in self.results.values()) else 1
 
@@ -375,6 +380,9 @@ class NodeProvisioner:
         ]
         if self.role is not None:
             steps = self.role.steps(steps)
+        else:
+            # After the pairing: an older Ragon learns the record only over it.
+            steps.append(NodeForgeRecord(self).deliver)
         for step in steps:
             if not step(host, session):
                 return
@@ -543,8 +551,8 @@ class NodeProvisioner:
         arguments = (
             ["node", "enable"] if self.options.get("web") else ["node", "enable", "--no-web"]
         )
-        if self.options.get("no_forge"):
-            arguments.append("--no-forge")
+        # Which machine holds the forge of record: a new one never decides that alone.
+        arguments += NodeForgeRecord(self).enable_arguments(host, session)
         enabled = session.run_admin(arguments, docker=True)
         if enabled.returncode != 0:
             return self._fail(
@@ -577,7 +585,7 @@ class NodeProvisioner:
         if not self._images(host, session):
             return False
         self._record_copy(host, needed, time.monotonic() - started)
-        if state.get("searxng") == FLAG_TRUE:
+        if state.get("searxng") == FLAG_TRUE or FleetProbe.advisor(state):
             return True
         searxng = session.run_admin(["searxng", "start"], docker=True)
         if searxng.returncode != 0:
@@ -942,6 +950,7 @@ class NodeProvisioner:
         node_id = state.get("node_id", "")
         if not node_id or NodePairing.find(node_id, browse=False) is None:
             changes.append("pair (node add over the session)")
+        changes += NodeForgeRecord(self).dry_run_changes(host)
         if not self.options.get("no_start"):
             changes.append(
                 "start the model server and verify"
@@ -993,7 +1002,7 @@ class NodeProvisioner:
                 state, self.plan["copy_images"] + self.plan["pull_images"]
             )
         ]
-        if state.get("searxng") != CONTAINER_RUNNING:
+        if state.get("searxng") != CONTAINER_RUNNING and not FleetProbe.advisor(state):
             changes.append("searxng start")
         if (state.get("model") or DEFAULT_MODEL_ALIAS) != self.model:
             changes.append(f"main-model set {self.model}")

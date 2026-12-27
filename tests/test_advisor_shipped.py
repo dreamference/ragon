@@ -3,6 +3,7 @@
 import json
 import socket
 import sys
+from dataclasses import replace
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
@@ -37,6 +38,12 @@ else:
 """
 
 
+# Native Windows has its own Advisor preview behind a switch, and cannot start a #! stand-in.
+linux_box = pytest.mark.skipif(
+    sys.platform == "win32", reason="the Linux box's set-up; Windows has its own Advisor preview"
+)
+
+
 def _program(folder: Path, name: str, text: str) -> None:
     folder.mkdir(exist_ok=True)
     path = folder / name
@@ -60,12 +67,15 @@ def _pair(name: str, node: str, *, pinned: bool = True, **fields: object) -> Non
 
     path = NodePairing.record_path(node)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": node, "name": name, "user": "u", **fields}))
+    path.write_text(
+        json.dumps({"node": node, "name": name, "user": "u", "old_way": False, **fields})
+    )
     if pinned:
         with NodePairing.known_hosts().open("a") as hosts:
             hosts.write(f"{NodePairing.host_alias(node)} ssh-ed25519 AAAAhost\n")
 
 
+@linux_box
 @pytest.mark.parametrize("half", ["0", "1"])
 def test_the_shipped_setup_says_no_engine_is_available_and_changes_nothing(
     shipped, tmp_path: Path, capsys: pytest.CaptureFixture[str], half: str
@@ -81,6 +91,7 @@ def test_the_shipped_setup_says_no_engine_is_available_and_changes_nothing(
     assert "not available on this box" in capsys.readouterr().out
 
 
+@linux_box
 def test_the_shipped_setup_refuses_an_untrusted_peer_in_one_line(
     shipped, tmp_path: Path, monkeypatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -114,6 +125,7 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     """A box paired with "peer"; the network's far ends (ssh, the checkpoint) are fixtures."""
     from dreamference.advisor import hf_model_source, process_engine
     from dreamference.advisor.ssh_reply import SshReply
+    from dreamference.advisor.stage_layout import PAIR
     from dreamference.advisor.systemd_host import SystemdHost
     from dreamference.cli import advisor_command
     from dreamference.node.node_pairing import NodePairing
@@ -132,7 +144,7 @@ def paired(shipped, tmp_path: Path, monkeypatch) -> Path:
     (root / "model").mkdir(parents=True)
     _tokenizer_json(root / "model" / "tokenizer.json")
     pin = ModelStore.manifest_digest(HuggingFaceSource("r/m", fake_get).manifest())
-    monkeypatch.setattr(advisor_command, "MANIFEST_SHA256", pin)
+    monkeypatch.setattr(advisor_command, "PAIR", replace(PAIR, manifest=pin))
     monkeypatch.setattr(SystemdHost, "default_target", lambda self: "graphical.target")
     real_urlopen = hf_model_source.urllib.request.urlopen
 
@@ -177,6 +189,7 @@ RECORDS = {
 }
 
 
+@linux_box
 @pytest.mark.parametrize("case", product(("peer", "This box"), ("peer", "new-name"), RECORDS))
 def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anything(
     shipped, paired: Path, tmp_path: Path, monkeypatch, capsys, case: tuple[str, str, str]
@@ -205,6 +218,7 @@ def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anythi
     assert _contents(tmp_path) == before
 
 
+@linux_box
 def test_a_native_node_refuses_setup_without_looking_for_the_other_box(
     shipped, paired: Path, tmp_path: Path, monkeypatch, capsys
 ) -> None:
@@ -237,7 +251,7 @@ def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program()
         PEER_KEY, ASKED, windows_executable=r"C:\Program Files\Ragon\ragon-admin.exe"
     )
     linux = NodePairing.authorized_line(PEER_KEY, f"/home/u/.local/bin/ragon-admin {ASKED}")
-    assert (NativeNode.here("linux"), NativeNode.here("win32")) == (False, True)  # no key let in
+    assert not NativeNode.here("linux") and not NativeNode.here("win32")  # no key let in
     for lines, native in (
         (windows, False),
         (linux, False),
@@ -246,7 +260,19 @@ def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program()
         (f"{linux}\n{NATIVE_LINE} # the user's own line", False),
     ):
         auth.write_text(lines + "\n")
-        assert (NativeNode.here("linux"), NativeNode.here("win32")) == (native, native), lines
+        assert (NativeNode.here("linux"), NativeNode.here("win32")) == (native, False), lines
+
+
+def test_a_setup_elsewhere_sends_nobody_to_a_windows_box() -> None:
+    """Only the Windows half of a pair that is being set up can use the hint to run the setup there."""
+    from dreamference.advisor.native_node import NativeNode
+
+    for platform in ("linux", "darwin"):
+        said = NativeNode.refusal("box-b", platform)
+        assert said.startswith("box-b cannot be half of an Advisor pair")
+        assert "The Advisor for Windows comes in Ragon 0.9.13." in said
+        assert "advisor_windows_pair" not in said
+    assert "run it there, and then here again" in NativeNode.refusal("box-b", "win32")
 
 
 def _stopped(shipped, root: Path) -> None:

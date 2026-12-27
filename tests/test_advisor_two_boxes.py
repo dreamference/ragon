@@ -107,9 +107,9 @@ def test_two_boxes_set_up_as_the_same_half_are_not_healthy_and_do_not_ask_foreve
     boxes[0].write()
     for box in boxes:
         config = json.loads((box.home / "box.json").read_text())
-        config["node"] = ("b" * 32, "a" * 32)[box is boxes[1]]
+        peer = ("b" * 32, "a" * 32)[box is boxes[1]]
+        config["others"] = dict(zip([peer], config["others"].values(), strict=True))
         (box.home / "box.json").write_text(json.dumps(config))
-        peer = config["node"]
         done = box.run("setup", "--half", "1", "--peer", peer, "--keep-desktop")
         assert done.returncode == 0, done.stdout
     assert [box.run("status").returncode for box in boxes] == [1, 1]

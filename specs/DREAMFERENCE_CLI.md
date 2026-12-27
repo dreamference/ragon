@@ -43,7 +43,7 @@ There is no `chat` subcommand. The interactive agent is `ragon`. The other agent
 - **Measurement and checks:** `swe-bench {setup,build-images,smoke,run,eval,report,status,clean,shard,merge}`, `audit {egress}`
 - **Model server and fleet:** `server {start,stop,remove,logs}`, `logs [server|mcp]`, `endpoints`, `profile`, `node {enable,disable,status,id,list,add,remove,set,start,stop,sync-model,power-cycle,power-config,run,jobs,logs,cancel,fetch,provision,prepare}` (plus `authorize`, `serve-job`, `job-exec` and `askpass`, which a person does not type, §4.25), `forge {status,on,off,move,promote,backup,restore,key,github-mirror,password,import,archive,mirrors}` (plus `run` and `tick`, §4.30), `remote {setup,status,remove,code,peers,revoke,certificate}` (§4.31)
 - **Web UI, desktop and messengers:** `desktop {install,run,build,status}`, `matrix {start,stop,status,add-user,push,remove}`; `ragon web` itself is the launcher's
-- **Agent tools:** `gmail {search,read,status}`, `google {start,stop,status}`, `images {start,stop,status,mcp}`, `voice {start,stop,status}`, `searxng {start,status}`, `code setup`; search and fetch are commands of their own, `ragon-search` and `ragon-fetch` (§4.16), and so is the code index, `ragon-code` (§4.22)
+- **Agent tools:** `gmail {search,read,status}`, `google {start,stop,status}`, `images {start,stop,status,renew,mcp}`, `voice {start,stop,status}`, `searxng {start,status}`, `code setup`; search and fetch are commands of their own, `ragon-search` and `ragon-fetch` (§4.16), and so is the code index, `ragon-code` (§4.22)
 - **Context and IDE:** `index`, `mcp`, `web`, `status`
 
 ---
@@ -95,7 +95,7 @@ These options come before the subcommand (`ragon-admin --agent cline run "…"`)
 | **`audit egress`** | Trace one real `ragon` session (or the TUI, the desktop app, `ragon web`, the document index, `ragon sync`) and list every network destination and process, with a verdict | `[--tui \| --app \| --web \| --docs \| --sync \| --compat claude] [--prompt P] [--json]`; see §4.24 |
 | **`node …`** | Advertise this machine on the local network so clients find it with no address typed; list other nodes and, once paired over SSH, manage them, copy a model to them and run jobs on them | `enable [--no-web] [--yes] [--no-forge]`, `disable`, `status [NAME]`, `id`, `list`, `add NAME`, `remove NAME`, `set NAME --model M`, `start NAME`, `stop NAME`, `sync-model NAME MODEL`, `power-cycle NAME`, `power-config {plug,node,show}`, `run NAME [--gpu] … -- CMD`, `jobs`, `logs`, `cancel`, `fetch`, `provision [HOST…]`, `prepare`; see §4.25 |
 | **`host …`** | The host settings a model load is refused without: report them, or apply them with sudo | `check`, `setup [--yes]`; also Wi-Fi power saving, which blocks no load; see §4.26 |
-| **`images …`** | Image search: the sidecar and the `image_search` tool's MCP server | `start [--no-siglip]`, `stop`, `status`, `mcp`; see §4.19 |
+| **`images …`** | Image search: the sidecar and the `image_search` tool's MCP server | `start [--no-siglip]`, `stop`, `status`, `renew`, `mcp`; see §4.19 |
 | **`voice …`** | Speech-to-text for the microphone in the app and `ragon web` | `start`, `stop`, `status`; see §4.19 |
 | **`desktop …`** | The Electron desktop app (`ragon-app`) | `install`, `run`, `build`, `status` |
 | **`docs setup`** | Fetch what `ragon-docs` loads: PDFium, ONNX Runtime, the embedding model and OCR's models and libraries, pinned | — |
@@ -134,7 +134,7 @@ ragon-admin init [--model MODEL] [--draft-model DRAFT_MODEL] [--vllm-host HOST] 
 
 ### 4.2. `ragon-admin main-model` / `diffusion-model`
 
-> **The diffusion model is switched off** (`DIFFUSION_ENABLED` in `hardware/model_matrix_registry.py`). While it is off, `diffusion-model` is not a command, `server start` starts no sidecar and removes a leftover one without a word, `server stop`/`remove` remove a leftover too, `endpoints` prints no diffusion URL, and `model list`/`model download` leave the diffusion model out. The `--diffusion-*` flags are accepted with their help suppressed. Everything about the sidecar in this document describes it switched on.
+> **The diffusion model is switched off** unless the `diffusion_sidecar` lab is on (Admin, Labs; `[labs]` in the user's `config.toml`). While it is off, `diffusion-model` is not a command, `server start` starts no sidecar and removes a leftover one without a word, `server stop`/`remove` remove a leftover too, `endpoints` prints no diffusion URL, and `model list`/`model download` leave the diffusion model out. The `--diffusion-*` flags are accepted with their help suppressed. Everything about the sidecar in this document describes it switched on.
 
 ```bash
 ragon-admin main-model set MODEL
@@ -172,6 +172,7 @@ ragon-admin run "PROMPT" [--model MODEL] [--draft-model DRAFT_MODEL] [--agent �
 1. **NVIDIA GB10 Hardware Status:** GB10 qualification, GPU name, driver version, total / used / available unified memory, architecture.
 2. **vLLM & Agent Status:**
    - vLLM health and served models;
+   - while a server runs (also one that is loading or too busy for the health check), its engine in the words of `main-model inspect`: ragon-serve with the ragon-engine commit, SGLang or vLLM with the image; read from the running container, and `unknown (...)` with the reason when that cannot be read or the server is on another machine;
    - active agent runner (default CODEX), configured model, tensorize status, draft model;
    - HF token presence;
    - prefix caching / chunked prefill, multi-step scheduling, KV cache dtype (`from model recipe` unless overridden), tool-call parser;
@@ -195,7 +196,7 @@ Indexes the workspace, the current directory unless `--dir` is given, with Pytho
 
 ```bash
 ragon-admin server start [--model MODEL] [--port 8000] [--engine ragon|sglang] [--quantization Q] [--draft-model D] [--num-speculative-tokens N]
-  [--hf-token T] [--num-scheduler-steps N] [--attention-backend B] [--kv-cache-dtype D] [--api-key K]
+  [--hf-token T] [--attention-backend B] [--kv-cache-dtype D] [--api-key K]
   [--enable-auto-tool-choice] [--tool-call-parser P] [--reasoning-parser P] [--moe-backend B]
   [--max-num-batched-tokens N] [--guided-decoding-backend B] [--tensorize/--no-tensorize]
   [--docker-image IMG] [--diffusion-model M] [--diffusion-port 8001] [--no-diffusion] [--no-gate]
@@ -204,7 +205,7 @@ ragon-admin server start [--model MODEL] [--port 8000] [--engine ragon|sglang] [
 **Behaviour:**
 1. Refuses while a Night Shift run holds its lock (§4.21), then runs the host-safety pre-flight (`check_host_safety`).
 2. Resolves the serving engine (`--engine`, else `server_engine` in the config, else the model's default: `ragon-serve` for the default model since 0.9.0, with SGLang one flag away; when LoRA adapters are installed for the model and `ragon-serve` is resolved without `--engine`, it falls back to SGLang, and an explicit `--engine ragon` is refused). On a node it then starts the Google service, image search and speech-to-text when absent (`ensure_on_node`); a failure is a warning naming the command to retry and never blocks the model.
-3. Starts the diffusion sidecar `dreamference-diffusion-<diffusion-port>` **first**, unless `--no-diffusion`, so that vLLM's free-memory check accounts for it.
+3. Starts the diffusion sidecar `dreamference-diffusion-<diffusion-port>` **first**, unless `--no-diffusion`, so that vLLM's free-memory check accounts for it. When its image is not on the machine, the model starts without it, the image is downloaded once the model serves, and the sidecar starts when the model server is restarted (`server stop`, then `server start`).
 4. Starts the engine in Docker, under the PSI memory-pressure watchdog. It streams logs and memory until the health check passes, runs the correctness and streamed `/v1/responses` tool-call canaries (`ToolCallCanary`), then exits, leaving the server running.
 
 **The model gate** (`RAGON_SWE_BENCH.md` §18). The engine listens on `127.0.0.1:<port + 10000>` and a second container, `dreamference-gate-<port>` (the engine's image, `--network host`, the same restart policy, 256 MiB), serves `<port>` on every interface in front of it. Every client reaches the model through it; it passes everything through untouched unless a SWE-bench run holds it. It starts after the old engine container is removed and before the new one; if it cannot start, the engine serves `<port>` itself, as before. `--no-gate` does the same on purpose. `server stop` and `remove` stop and remove the gate with the engine.
@@ -236,10 +237,12 @@ The container's memory limit is derived from the model's `gpu_memory_utilization
 ```bash
 ragon-admin server stop   [--port 8000] [--diffusion-port 8001]
 ragon-admin server remove [--port 8000] [--diffusion-port 8001]
+ragon-admin server guard
 ```
 
 - `stop` runs `docker stop` on both `dreamference-vllm-<port>` and `dreamference-diffusion-<diffusion-port>` (and stops/removes `dreamference-gate-<port>`).
 - `remove` runs `docker rm -f` on both (and `dreamference-gate-<port>`).
+- `guard` prints one line if the running model server lost its memory guard, as after an update from a version that kept no record of its container, with a read-only command to check container identities; nothing otherwise.
 
 Both are safe no-ops when the containers don't exist.
 
@@ -384,7 +387,7 @@ Containers write parts of these caches as root, which `rmtree` cannot remove as 
 ### 4.19. `ragon-admin images` and `voice`
 
 ```bash
-ragon-admin images start [--no-siglip] | stop | status | mcp
+ragon-admin images start [--no-siglip] | stop | status | renew | mcp
 ragon-admin voice start | stop | status
 ```
 
@@ -617,7 +620,6 @@ agent_runner = "codex"
 num_speculative_tokens = 8
 enable_prefix_caching = true
 enable_chunked_prefill = true
-num_scheduler_steps = 8
 attention_backend = "auto"
 # kv_cache_dtype unset = use the model recipe's value
 # server_engine unset = use the model's default ("sglang"; "ragon" opts into ragon-serve)
@@ -691,7 +693,7 @@ A `sandbox = …` line left in an older file is ignored: the option was removed.
 | `RAGON_NODE` | (unset) | On a client: the node one `ragon` command uses, by name, address or id, instead of the remembered one |
 | `RAGON_RELEASE_REPO` | `dreamference/ragon` | Where `ragon update` looks for releases, e.g. a fork |
 | `RAGON_RELEASE_API` | GitHub's API | Another API root for `install.sh` (the tests' stand-in server, or a draft release's) |
-| `RAGON_INSTALL_DIR`, `RAGON_VENV` | `~/.local/share/dreamference/ragon`, `~/.local/share/dreamference/venv` | Where `install.sh` puts the binaries and `ragon-admin`'s virtualenv |
+| `RAGON_INSTALL_DIR`, `RAGON_VENV` | `~/.local/share/dreamference/ragon`, `~/.local/share/dreamference/venv` | Where `install.sh` puts the binaries and `ragon-admin`'s virtualenv. `RAGON_VENV` names a folder that is new, empty or the virtualenv of an earlier install; any other is refused before anything is written |
 | `HF_TOKEN` / `DREAMFERENCE_HF_TOKEN` | (unset) | HuggingFace token |
 | `HF_HOME` | `~/.cache/huggingface` | HF cache root (the hub cache is `$HF_HOME/hub`) |
 
@@ -700,7 +702,6 @@ The table lists what a user sets. Left out on purpose are the variables one comp
 **Tuning keys** (config file or CLI only, no environment variable):
 - `enable_prefix_caching`;
 - `enable_chunked_prefill`;
-- `num_scheduler_steps`;
 - `attention_backend`;
 - `kv_cache_dtype` (default: unset, so the model recipe decides);
 - `tool_call_parser` (default `hermes`, overridden by the recipe);

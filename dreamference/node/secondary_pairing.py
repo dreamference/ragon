@@ -23,7 +23,7 @@ from dreamference.accounts.accounts_secondary import (
     INFO_PATH,
     AccountsSecondary,
 )
-from dreamference.config.ports import DEFAULT_MODEL_PORT
+from dreamference.config.ports import DEFAULT_MODEL_PORT, DOOR_PORT
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.join_transport import (
     ALPHABET,
@@ -51,6 +51,7 @@ from dreamference.node.node_settings import (
 from dreamference.node.pairing_completion import TERMINAL_REFUSALS, PairingCompletion
 from dreamference.node.pairing_requests import PENDING_TTL_S
 from dreamference.node.primary_link import PrimaryLink, Wire
+from dreamference.node.primary_trust import PrimaryTrust
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
@@ -63,6 +64,8 @@ CODE: Final = re.compile("-".join([CODE_GROUP] * CODE_GROUPS))
 POLL_S: Final = 2.0
 MAX_HOST_LENGTH: Final = 253
 MAX_PORT: Final = 65535
+BRACKETED: Final = re.compile(r"\[([^\[\]]+)\](?::([0-9]{1,5}))?")
+WITH_PORT: Final = re.compile(r"([^:]+):([0-9]{1,5})")  # an IPv6 address has more colons
 PENDING: Final = "pending"
 APPROVED: Final = "approved"
 REQUEST_MISSING: Final = "request_missing"
@@ -95,8 +98,14 @@ NONE_FOUND: Final = (
     "A first machine is listed once its first account is made."
 )
 OFFER_FIRST: Final = "Make this the first machine instead? [Y/n] "
-Choice = tuple[str, int, str | None]
-Opened = tuple[PrimaryLink, Choice, dict[str, str], str]
+NO_ADDRESS: Final = "Choose a listed number or enter a host name or IP address."
+# The other client says the same of a primary that it could not verify (pairing_request.rs).
+AT_THE_PRIMARY: Final = (
+    "On the primary, `ragon-admin node door` shows whether its door is open, and "
+    "`ragon-admin node door --install` opens it. Then run `{command}` again."
+)
+Choice = tuple[str, tuple[int, ...], str | None]  # the address, the ports to ask, the node's id
+Opened = tuple[PrimaryLink, tuple[str, int], dict[str, str], str]
 
 
 class SecondaryPairing:
@@ -132,11 +141,10 @@ class SecondaryPairing:
         except (EOFError, KeyboardInterrupt):
             sys.stdout.write("\nPairing cancelled.\n")
             return 130
-        except (OSError, ValueError, http.client.HTTPException):
-            sys.stdout.write(
-                "Could not verify the primary or prepare the secondary's pairing key.\n"
+        except (OSError, ValueError) as error:
+            return cls._say(
+                (f"Could not prepare this machine's pairing key: {cls._reason(error)}.", 1)
             )
-            return 1
         return opened if isinstance(opened, int) else cls._request(*opened)
 
     @classmethod
@@ -153,16 +161,43 @@ class SecondaryPairing:
         if host_key is None:
             sys.stdout.write(NO_SSH_SERVER)
             return 1
-        choice: Choice | None = (
-            (address, DEFAULT_MODEL_PORT, None) if address else cls._choose(primaries)
-        )
+        choice = cls._typed(address) if address else cls._choose(primaries)
         if choice is None:
-            return int(installer)
-        link = cls._connect(*choice)
+            return cls._say((NO_ADDRESS, 1)) if address else int(installer)
+        reached = cls._reach(*choice)
+        if reached is None:
+            return 1
+        link, port = reached
         public_key = NodePairing.ensure_key()
         if not public_key:
-            raise OSError("no public key")
-        return link, choice, {"node_id": node_id, "public_key": public_key}, host_key
+            raise OSError("there is no public key")
+        identity = {"node_id": node_id, "public_key": public_key}
+        return link, (choice[0], port), identity, host_key
+
+    @classmethod
+    def _reach(
+        cls, address: str, ports: tuple[int, ...], expected_id: str | None
+    ) -> tuple[PrimaryLink, int] | None:
+        """Verifies the primary at the first of `ports` where it can be; says why when at none.
+
+        Each port has to pass the whole check by itself, so a failed one makes no other weaker.
+        """
+        causes = []
+        for port in dict.fromkeys(ports):
+            try:
+                return cls._connect(address, port, expected_id), port
+            except (OSError, ValueError, http.client.HTTPException) as error:
+                door = " (its door)" if port == DOOR_PORT else ""
+                causes.append(f"  port {port}{door}: {cls._reason(error)}\n")
+        sys.stdout.write(f"Could not verify the primary at {address}.\n" + "".join(causes))
+        sys.stdout.write(AT_THE_PRIMARY.format(command=cls.command) + "\n")
+        return None
+
+    @staticmethod
+    def _reason(error: Exception) -> str:
+        """What went wrong, on one line without control characters: it may quote the network."""
+        text = getattr(error, "strerror", None) or str(error)
+        return "".join(char for char in text if char.isprintable()) or type(error).__name__
 
     @classmethod
     def _unavailable(cls, node_id: str | None, record: SecondaryPairingRecord | None) -> str:
@@ -225,16 +260,22 @@ class SecondaryPairing:
                 index = int(choice)
                 if 1 <= index <= len(primaries):
                     advert = primaries[index - 1]
-                    return advert["address"], int(advert["port"]), advert["node"]
-            else:
-                address = (
-                    choice.removeprefix("[").removesuffix("]")
-                    if choice.startswith("[") and choice.endswith("]")
-                    else choice
-                )
-                if cls._valid_address(address):
-                    return address, DEFAULT_MODEL_PORT, None
-            sys.stdout.write("Choose a listed number or enter a host name or IP address.\n")
+                    return advert["address"], (DOOR_PORT, int(advert["port"])), advert["node"]
+            elif typed := cls._typed(choice):
+                return typed
+            sys.stdout.write(NO_ADDRESS + "\n")
+
+    @classmethod
+    def _typed(cls, text: str) -> Choice | None:
+        """Reads a typed address: with a port it is asked there only, else at the door first.
+
+        A primary without a door, one before 0.9.12, answers at the model port.
+        """
+        found = BRACKETED.fullmatch(text) or WITH_PORT.fullmatch(text)
+        address, port = found.groups() if found else (text, None)
+        if not cls._valid_address(address) or (port and not 1 <= int(port) <= MAX_PORT):
+            return None
+        return address, (int(port),) if port else (DOOR_PORT, DEFAULT_MODEL_PORT), None
 
     @staticmethod
     def _valid_address(address: str) -> bool:
@@ -264,6 +305,9 @@ class SecondaryPairing:
         with closing(
             http.client.HTTPSConnection(address, port, timeout=timeout, context=context)
         ) as connection:
+            connection.connect()
+            if isinstance(context, PrimaryTrust):
+                context.check(connection.sock)
             body = json.dumps(fields).encode() if fields is not None else None
             connection.request(
                 method, path, body=body, headers={"Content-Type": "application/json"}
@@ -288,41 +332,37 @@ class SecondaryPairing:
         if not cls._valid_address(address) or not 1 <= port <= MAX_PORT:
             raise ValueError("invalid primary address")
         pinned = AccountsSecondary.ca_path(expected_id) if expected_id else None
-        if pinned and pinned.is_file():
-            pem = pinned.read_bytes()
-        else:
-            # First contact only reads the public CA. Every identity or request call verifies
-            # TLS against that CA. The admin compares the displays before giving approval.
-            bootstrap = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            bootstrap.check_hostname = False
-            bootstrap.verify_mode = ssl.CERT_NONE
-            status, pem = cls._send(address, port, bootstrap, "GET", CA_PATH)
-            if status != HTTPStatus.OK:
-                raise OSError("primary CA unavailable")
+        kept = pinned if pinned and pinned.is_file() else None
+        pem = kept.read_bytes() if kept else cls._shown_ca(address, port)
 
         # Load the same single certificate whose fingerprint is checked below.
         der = ssl.PEM_cert_to_DER_cert(pem.decode("ascii").strip())
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-        context.check_hostname = False  # The CA belongs to one node, including at a typed IP.
-        context.load_verify_locations(cadata=der)
+        context = PrimaryTrust(der, port == DOOR_PORT, expected_id)
         fingerprint = ModelGateTls.fingerprint(ssl.DER_cert_to_PEM_cert(der).encode("ascii"))
         if expected_ca is not None and fingerprint != expected_ca:
             raise OSError("primary CA changed since the request")
-        status, raw = cls._send(address, port, context, "GET", INFO_PATH)
+        try:
+            status, raw = cls._send(address, port, context, "GET", INFO_PATH)
+        except ssl.SSLCertVerificationError as error:
+            if kept is None:
+                raise
+            raise OSError(cls._other_ca(kept)) from error
+        if status != HTTPStatus.OK:
+            raise OSError(f"it did not say which node it is (status {status})")
         info = cls._object(raw)
         node = info.get("node_id")
         if (
-            status != HTTPStatus.OK
-            or not isinstance(node, str)
+            not isinstance(node, str)
             or not NODE_ID.fullmatch(node)
             or (expected_id is not None and node != expected_id)
             or info.get("primary_id") != node
             or info.get("ca_fingerprint_sha256") != fingerprint
         ):
             raise OSError("gate identity does not match the primary")
+        context.belongs_to(node)
         existing = AccountsSecondary.ca_path(node)
         if existing.is_file() and ModelGateTls.fingerprint(existing.read_bytes()) != fingerprint:
-            raise OSError("primary CA changed")
+            raise OSError(cls._other_ca(existing))
 
         def call(method: str, path: str, fields: dict[str, str]) -> tuple[int, dict[str, object]]:
             result, data = cls._send(address, port, context, method, path, fields or None)
@@ -331,10 +371,33 @@ class SecondaryPairing:
         return PrimaryLink(node, fingerprint, call)
 
     @classmethod
+    def _shown_ca(cls, address: str, port: int) -> bytes:
+        """The public CA a primary shows at first contact, which reads nothing else.
+
+        Every identity or request call verifies TLS against that CA. The admin compares the
+        displays before giving approval.
+        """
+        bootstrap = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        bootstrap.check_hostname = False
+        bootstrap.verify_mode = ssl.CERT_NONE
+        status, pem = cls._send(address, port, bootstrap, "GET", CA_PATH)
+        if status != HTTPStatus.OK:
+            raise OSError(f"it showed no certificate authority (status {status})")
+        return pem
+
+    @staticmethod
+    def _other_ca(kept: Path) -> str:
+        """The door shows the cluster's authority, the model port the machine's own (R35)."""
+        return (
+            "its certificate is not from the authority this machine remembers for it. If you are "
+            f"sure that it is the right primary, delete {kept} and try again"
+        )
+
+    @classmethod
     def _request(
         cls,
         link: PrimaryLink,
-        choice: Choice,
+        reached: tuple[str, int],
         identity: dict[str, str],
         host_key: str,
     ) -> int:
@@ -356,8 +419,8 @@ class SecondaryPairing:
             ):
                 raise ValueError("invalid pending pairing response")
             record = SecondaryPairingRecord(
-                address=choice[0],
-                port=choice[1],
+                address=reached[0],
+                port=reached[1],
                 primary_id=link.node,
                 ca_fingerprint=link.ca_fingerprint,
                 request_id=request_id,
@@ -414,11 +477,10 @@ class SecondaryPairing:
             status, answer = call("POST", PAIRING_STATUS_PATH, {"receipt": record.receipt})
         except KeyboardInterrupt:
             return cls._say(("\nStopped. The request stays open: " + cls._again(), 130))
-        except (OSError, ValueError, http.client.HTTPException):
+        except (OSError, ValueError, http.client.HTTPException) as error:
             message = (
-                "The primary did not answer as before. When it is back, "
-                + cls._again()
-                + " To start "
+                f"The primary did not answer as before (port {record.port}: "
+                f"{cls._reason(error)}). When it is back, " + cls._again() + " To start "
                 f"over instead, delete {SecondaryPairingRecord.path()}."
             )
             return cls._say((message, 1))

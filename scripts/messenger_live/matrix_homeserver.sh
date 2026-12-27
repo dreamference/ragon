@@ -3,6 +3,16 @@
 set -euo pipefail
 
 fail() { echo "Matrix lifecycle: $*" >&2; exit 1; }
+# systemd refuses a unit that was started too often in a short time, and this script restarts
+# Docker twice within seconds: the count is cleared first (#2567).
+restart_docker() {
+    sudo -n systemctl reset-failed docker.service docker.socket || true
+    if ! sudo -n systemctl restart docker.service; then
+        sudo -n systemctl status --no-pager docker.service docker.socket >&2 || true
+        sudo -n journalctl --no-pager -n 50 -u docker.service >&2 || true
+        fail "docker.service did not start again"
+    fi
+}
 
 [[ ${RAGON_MATRIX_DISPOSABLE:-} == 1 ]] || fail "requires a disposable runner"
 unset DOCKER_CONTEXT
@@ -107,7 +117,7 @@ echo "Matrix lifecycle: private start and password login passed"
 # bring the existing container back. A changed StartedAt rules out live-restore.
 container_id=$(docker container inspect -f '{{.Id}}' "$container")
 started_at=$(docker container inspect -f '{{.State.StartedAt}}' "$container")
-sudo -n systemctl restart docker.service
+restart_docker
 policy=$(docker container inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container")
 [[ $policy == unless-stopped ]] || fail "expected Docker restart policy unless-stopped (got $policy)"
 wait_for_matrix
@@ -126,7 +136,7 @@ if systemctl --user is-active --quiet "$proxy_socket"; then
 fi
 [[ $(systemctl --user is-enabled "$proxy_socket" || true) == disabled ]] ||
     fail "loopback socket stayed enabled after stop"
-sudo -n systemctl restart docker.service
+restart_docker
 [[ $(docker container inspect -f '{{.State.Running}}' "$container") == false ]] ||
     fail "stopped homeserver came back with Docker"
 echo "Matrix lifecycle: explicit stop survived Docker restart"

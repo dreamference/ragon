@@ -112,10 +112,15 @@ class AccountsService:
         """After the node's first account, this node becomes the primary.
 
         As `node migrate` makes it: `auth=primary` advertised and its service account registered,
-        so phones and the other nodes find it (specs/DREAMFERENCE_AUTH.md §8.6).
+        so phones and the other nodes find it (specs/DREAMFERENCE_AUTH.md §8.6). A machine that
+        accepts only its primary stays its node: as a primary it would open to everybody again.
         """
         from dreamference.accounts.accounts_migrate import AccountsMigrate
+        from dreamference.node.node_primary_only import NodePrimaryOnly
 
+        if NodePrimaryOnly.on():
+            cls.log("first account made: this machine stays a node of its primary")
+            return
         AccountsMigrate.migrate(store, NodeIdentity.read() or "", [])
         cls.log("first account made: this node is the primary")
 
@@ -314,7 +319,7 @@ class AccountsService:
                 f"no CA pinned for the primary {node_id}: run `ragon-admin node primary {node_id}`"
                 " again while it is up"
             )
-        return AccountsSecondary(primary_url, ca_file)
+        return AccountsSecondary(primary_url, ca_file, node_id=node_id)
 
     @classmethod
     def await_primary(cls, node_id: str) -> str:

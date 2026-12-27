@@ -114,6 +114,7 @@ pub struct Record {
     pub(super) count: Option<u64>,
     pub(super) attempt: Option<u32>,
     pub(super) severity: Option<Severity>,
+    pub(super) exportable: bool,
 }
 
 impl Record {
@@ -130,6 +131,7 @@ impl Record {
             count: None,
             attempt: None,
             severity: None,
+            exportable: false,
         }
     }
 
@@ -199,6 +201,17 @@ impl Record {
         self
     }
 
+    /// Says that the turn it is of may leave the machine: whoever makes the record knew the level of
+    /// that turn's session and folder, and it was `off` all the time. Without it a record stays here.
+    pub fn exportable(mut self, exportable: bool) -> Record {
+        self.exportable = exportable;
+        self
+    }
+
+    pub fn is_exportable(&self) -> bool {
+        self.exportable
+    }
+
     pub fn component(&self) -> &'static str {
         self.operation.component
     }
@@ -230,6 +243,7 @@ impl Record {
         put("count", self.count.map(Into::into));
         put("attempt", self.attempt.map(Into::into));
         put("severity", self.severity.map(|s| s.word().into()));
+        put("exportable", self.exportable.then_some(Value::Bool(true)));
         Value::Object(out).to_string()
     }
 
@@ -263,6 +277,7 @@ impl Record {
                     out.attempt?;
                 }
                 "severity" => out.severity = Some(Severity::from_word(value.as_str()?)?),
+                "exportable" => out.exportable = value.as_bool()?,
                 _ => return None,
             }
         }
@@ -314,7 +329,8 @@ mod tests {
         .bytes(u64::MAX);
         let event = Record::event(op("web", "web.turn"), Severity::Info, 7)
             .in_span(&root)
-            .count(3);
+            .count(3)
+            .exportable(true);
         for record in [span, event] {
             assert_eq!(Record::from_json(record.to_json().as_bytes()), Some(record));
         }
@@ -338,6 +354,7 @@ mod tests {
             with(r#""bytes":-1"#),
             with(r#""count":1.5"#),
             with(r#""attempt":0"#),
+            with(r#""exportable":"yes""#),
             with(r#""error_kind":"internal""#),
             with(r#""outcome":"ok","error_kind":"internal""#),
             with(r#""trace_id":"1234567890abcdef1234567890abcdef""#),

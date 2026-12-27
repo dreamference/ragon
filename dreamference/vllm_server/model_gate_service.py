@@ -139,6 +139,7 @@ except ImportError:
     gate_cloud = importlib.import_module("model_gate_cloud")
 GateCloud = gate_cloud.CloudTasks
 if TYPE_CHECKING:  # the names annotations use; the module itself is imported above
+    from dreamference.vllm_server.model_gate_door import Handler
     from dreamference.vllm_server.model_gate_placement import Config, Decision, Target
 
 # Answered by the gate itself, never forwarded: what the gate is doing, as JSON.
@@ -159,8 +160,13 @@ OPENAI_PLAN: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar(
 CALLER_KEY: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
     "caller_key", default=None
 )
-# What reads that key's usage from the answer of a generation request (`ModelGateKeyMeter`).
+# What reads the usage of that key or of the request's account from the answer of a generation
+# request (`ModelGateKeyMeter`).
 KEY_METER: Final[contextvars.ContextVar[Any]] = contextvars.ContextVar("key_meter", default=None)
+# The account a connection's request came from, for its count of tokens (`end_tap`).
+CALLER_SUBJECT: Final[contextvars.ContextVar[str | None]] = contextvars.ContextVar(
+    "caller_subject", default=None
+)
 CLAUDE_PATHS: Final[tuple[str, ...]] = ("/v1/messages", "/v1/models")
 CLAUDE_HEADER: Final[bytes] = b"anthropic-version"
 # The routes that this node's own services answer while the same switch is on
@@ -178,7 +184,16 @@ CHUNKED_TOKEN: Final[bytes] = b"chunked"
 EXPECT_CONTINUE: Final[bytes] = b"100-continue"
 NO_USER: Final[str] = "-"
 CRLF: Final[bytes] = b"\r\n"
-URL_SCHEME_SEP: Final[str] = "://"
+# The absolute form of a target: a scheme and a host without user data, then the path or the query.
+ABSOLUTE_FORM: Final[re.Pattern[str]] = re.compile(r"https?://[^/?#\\@]+(?=[/?]|$)", re.IGNORECASE)
+TARGET_CHARACTERS: Final[re.Pattern[str]] = re.compile(r"[\x21\x22\x24-\x7e\x80-\xff]+")
+# A `%` that starts no escape, and the escapes of the characters that never need one (RFC 3986).
+BROKEN_ESCAPE: Final[re.Pattern[str]] = re.compile(r"%(?![0-9A-Fa-f]{2})")
+NEEDLESS_ESCAPE: Final[re.Pattern[str]] = re.compile(
+    r"%(?:2[DdEe]|3[0-9]|4[1-9A-Fa-f]|5[0-9AaFf]|6[1-9A-Fa-f]|7[0-9AaEe])"
+)
+# The engine routes that print its launch settings, the engine key among them.
+ENGINE_SETTINGS_PATHS: Final[tuple[str, ...]] = ("/server_info", "/get_server_info")
 SECONDS_PER_MINUTE: Final[int] = 60
 SHORT_ETA_MAX_HOURS: Final[int] = 3
 SHORT_ETA_MIN_MINUTES: Final[int] = 5
@@ -269,6 +284,10 @@ READ_ONLY_PATHS: Final[tuple[str, ...]] = (
     "/ping",
     PROBE_PATH,
 )
+# Every engine route outside `/v1/` that the public port passes on. The others run the model past
+# the gate's checks (`/generate`) or act on the engine for everybody (`/flush_cache`): a caller on
+# this machine who needs one asks the engine's own port.
+ENGINE_ROUTES: Final[tuple[str, ...]] = (*READ_ONLY_PATHS, "/tokenize")
 
 HEAD_LIMIT: Final[int] = 1 << 20
 BUFFER: Final[int] = 1 << 16
@@ -327,6 +346,8 @@ CLOSE_BRACE: Final[int] = ord("}")
 INFO_PATH: Final[str] = "/ragon/v1/info"
 # The files that make this machine a paired node (`cluster_tls.py`, `NodePrimaryOnly`).
 CLUSTER_FILES: Final[tuple[str, ...]] = ("node.pem", "trust.pem")
+# There from the moment a pairing closed this node until it leaves its cluster (`NodePrimaryOnly`).
+PAIRED_FILE: Final[str] = "paired"
 PRIMARY_ONLY_CODE: Final[str] = "primary_only"
 PRIMARY_ONLY: Final[str] = (
     "This machine is a node of a Ragon cluster and serves only its primary, {primary}. "
@@ -482,6 +503,7 @@ class ModelGateService:
         self.api_services: Any = None  # the services' routes, loaded so too
         self.stopping: asyncio.Future[None] | None = None  # the last write of those counts
         self.key_usage: Any = None  # what each API key used, loaded with the first count
+        self.account_usage: Any = None  # the tokens of accounts' requests no node answered
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
@@ -684,6 +706,62 @@ class ModelGateService:
     # -- HTTP ----------------------------------------------------------------------------------
 
     @classmethod
+    def origin_form(cls, target: str) -> str | None:
+        """The one form of a request target that is judged, and the one that is forwarded.
+
+        The absolute form loses its scheme and host, and an escaped letter, digit or one of `-._~`
+        is written plainly; every other escape and the query stay as sent.
+
+        Args:
+            target: The target of the request line.
+
+        Returns:
+            Optional[str]: The target, beginning with `/`; None if two parsers could read it
+            differently (a fragment, user data, another scheme, a broken escape).
+        """
+        absolute = ABSOLUTE_FORM.match(target)
+        if absolute is not None:
+            target = target[absolute.end() :]
+            target = target if target.startswith("/") else "/" + target
+        path, mark, query = target.partition("?")
+        if (
+            not path.startswith("/")
+            or TARGET_CHARACTERS.fullmatch(target) is None
+            or BROKEN_ESCAPE.search(path) is not None
+        ):
+            return None
+        plain = NEEDLESS_ESCAPE.sub(lambda escape: chr(int(escape[0][1:], 16)), path)
+        return plain + mark + query
+
+    @classmethod
+    def judged_head(cls, head: bytes) -> bytes:
+        """A head `parse_head` accepted, with the target it judged: what may be forwarded."""
+        method, target, rest = head.split(b" ", 2)
+        judged = cls.origin_form(target.decode("latin-1"))
+        return head if judged is None else b" ".join((method, judged.encode("latin-1"), rest))
+
+    @staticmethod
+    def ambiguous(path: str) -> bool:
+        """Whether an engine that decodes or folds a path could read another route than the gate.
+
+        A model's name below `/v1/models/` may hold an encoded slash or percent sign; a `.` or
+        `..` segment has no place in any path.
+        """
+        plain = path
+        while (decoded := urllib.parse.unquote(plain)) != plain:
+            plain = decoded
+        segments = plain.replace("\\", "/").split("/")
+        if not {".", ".."}.isdisjoint(segments):
+            return True
+        if path.startswith("/v1/models/"):
+            return False
+        return (
+            "" in segments[1:-1]
+            or len(segments) != len(path.split("/"))
+            or gate_auth.ENCODED_PERCENT in path
+        )
+
+    @classmethod
     def parse_head(cls, head: bytes) -> tuple[str, str, list[tuple[bytes, bytes]]] | None:
         """Parse a request's line and headers.
 
@@ -691,8 +769,8 @@ class ModelGateService:
             head: The request line and headers, ending with an empty line.
 
         Returns:
-            Optional[tuple]: `(method, path, headers)`, the path without its query; None if
-            the head is not an HTTP/1.x request.
+            Optional[tuple]: `(method, path, headers)`, the path of `origin_form` without its
+            query; None if the head is not an HTTP/1.x request with one readable target.
         """
         lines = head.split(b"\r\n")
         parts = lines[0].split(b" ")
@@ -700,11 +778,10 @@ class ModelGateService:
             return None
         method = parts[0].decode("latin-1")
         target = parts[1].decode("latin-1")
-        # Absolute form only: a `://` in an origin-form target's query
-        # (`/health_generate?u=http://x/v1/models`) must not make it a read-only path.
-        if not target.startswith("/") and URL_SCHEME_SEP in target:
-            target = "/" + target.split(URL_SCHEME_SEP, 1)[1].partition("/")[2]
-        path = target.split("?", 1)[0] or "/"
+        judged = cls.origin_form(target)
+        if judged is None:
+            return None
+        path = judged.split("?", 1)[0]
         headers = []
         # A bare LF or CR (or NUL) inside a line would be read as a line end by a lenient
         # parser downstream (httparse in the app-server): refuse the request as malformed.
@@ -927,7 +1004,8 @@ class ModelGateService:
     ) -> None:
         """Copies bytes as they arrive until the source ends, replacing one id with another of its length.
 
-        Each piece, once written, is fed to the usage tap (`usage_tap`) when there is one.
+        Each piece, once written, is fed to the usage tap (`usage_tap`) when there is one, and to
+        the meter of a stream that did not come through it (`along`).
         """
         carry = b""
         while True:
@@ -944,6 +1022,8 @@ class ModelGateService:
             await sink.drain()
             if tap is not None:
                 cls.feed_usage(tap, data)
+                if tap.get("along") is not None:
+                    tap["along"].feed(data)
 
     @classmethod
     async def pipe_response(
@@ -1166,13 +1246,17 @@ class ModelGateService:
         """Whether this node accepts only its primary: `NodePrimaryOnly.on`, read here again.
 
         Args:
-            node: The node's own record, `node.json`.
+            node: The node's own record, `node.json`; empty when it is missing or damaged. A
+                machine that has a pairing's certificate is closed then: nothing says it left.
         """
         folder = self.cluster_dir
-        return (
-            folder is not None
-            and node.get("secondary") is True
-            and all((folder / name).is_file() for name in CLUSTER_FILES)
+        if folder is None:
+            return False
+        kept = (folder / PAIRED_FILE).is_file()
+        if not node:
+            return kept or (folder / CLUSTER_FILES[0]).is_file()
+        return (node.get("secondary") is True or isinstance(node.get("only_primary"), str)) and (
+            kept or all((folder / name).is_file() for name in CLUSTER_FILES)
         )
 
     @classmethod
@@ -1368,12 +1452,17 @@ class ModelGateService:
         )
         return True
 
-    def node_info(self, door_ca: str | None = None) -> dict[str, Any]:
+    def node_info(
+        self, door_ca: str | None = None, *, here: Callable[[], bool] | None = None
+    ) -> dict[str, Any]:
         """`/ragon/v1/info`: the node's id and name, its primary, and its CA's fingerprint.
 
         Args:
             door_ca: The fingerprint of the cluster's authority, for a client at the door: the
                 certificate it sees there is that one's, not this node's own CA's.
+            here: Tells whether a program of this machine asks (`None`: it does). Asked only on a
+                machine that `node add` paired, which has no role: its own programs stay there,
+                and only other machines go to its primary. No other answer depends on the caller.
         """
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         info: dict[str, Any] = {
@@ -1381,7 +1470,10 @@ class ModelGateService:
             for key in ("node_id", "name", "primary_id", "primary_name", "issuer", "cluster")
         }
         # A node of a cluster names its primary: a client that reaches it by an address turns there.
-        if follows := node.get("follows"):
+        follows = node.get("follows")
+        if not follows and node.get("only_primary") and self.primary_only(node):
+            follows = None if here is None or here() else node["only_primary"]
+        if follows:
             info["follows"] = follows
         # The launcher asks for a sign-in only when this is true; the node opts in with
         # `[accounts] enabled` (off in 0.9.8, on by default from 0.9.9).
@@ -1393,6 +1485,9 @@ class ModelGateService:
         if door_ca is not None:
             info["tls"] = True
             info["ca_fingerprint_sha256"] = door_ca
+        # Then a client's sessions ask it here (`ModelGateNodes.answer_advisor`).
+        if self.nodes is not None and self.nodes.advisors():
+            info["advisor"] = True
         return info
 
     def desktop_asset(self, name: str) -> Path | None:
@@ -1467,7 +1562,12 @@ class ModelGateService:
             await self.respond_raw(writer, (200, "OK", content_type), script, head_only=head_only)
         elif route == INFO_PATH:
             door_ca = writer.get_extra_info(gate_door.DOOR_FINGERPRINT)
-            await self.respond(writer, 200, "OK", self.node_info(door_ca), head_only=head_only)
+            peer = str((writer.get_extra_info("peername") or ("",))[0])
+            info = self.node_info(
+                door_ca,
+                here=lambda: self.on_this_machine(writer, peer) or self.from_container(peer),
+            )
+            await self.respond(writer, 200, "OK", info, head_only=head_only)
         elif route == VERSION_PATH:
             node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
             await self.respond(
@@ -1537,7 +1637,12 @@ class ModelGateService:
             or await self.answer_cloud_route(reader, writer, request, peer_address)
             or (
                 self.nodes is not None
-                and await self.nodes.answer_queue(writer, request, (peer_address, head))
+                and (
+                    await self.nodes.answer_queue(writer, request, (peer_address, head))
+                    or await self.nodes.answer_advisor(
+                        reader, writer, request, (peer_address, head)
+                    )
+                )
             )
         ):
             return True
@@ -1606,6 +1711,7 @@ class ModelGateService:
                 await self.respond_bad_request(writer)
                 return
             method, path, headers = request
+            head = self.judged_head(head)
             state = self.state(self.state_dir)
             context = (peer_address, state, head)
             if (
@@ -2000,7 +2106,7 @@ class ModelGateService:
         headers: list[tuple[bytes, bytes]],
         body: bytes | None = None,
     ) -> dict[str, Any] | None:
-        """What reads the usage of an answer: for a request that names its job or came with a key.
+        """What reads the usage of an answer: for a request with a job, a key or an account.
 
         Args:
             method: The request's method.
@@ -2012,26 +2118,40 @@ class ModelGateService:
             dict | None: The tap for `feed_usage` and `end_tap`; None when nothing is counted.
         """
         tap = self.usage_tap(method, path, headers)
-        key = CALLER_KEY.get()
-        if (
-            key is None
-            or method != POST
-            or path not in gate_adapters.GENERATION_PATHS
-            or not self.claude_api()
-        ):
+        if method != POST:
             return tap
-        meter = KEY_METER.get() if body is None else self.key_meter(path, body)
-        counted = {"key": key, "requests": 1, "meter": meter}
-        return {"carry": b"", "usage": None, **(tap or {}), **counted}
+        counted = self.account_tap()
+        if path in gate_adapters.GENERATION_PATHS and self.counts_caller():
+            meter = KEY_METER.get() if body is None else self.key_meter(path, body)
+            counted["meter"] = meter
+            if body is None and meter is not None and not self.rewrites(meter):
+                counted["along"] = meter
+            if self.counts_key():
+                counted |= {"key": CALLER_KEY.get(), "requests": 1}
+        return {"carry": b"", "usage": None, **(tap or {}), **counted} if counted else tap
+
+    @classmethod
+    def account_tap(cls) -> dict[str, Any]:
+        """What a tap has so that `end_tap` counts the request for its account; empty without one."""
+        account = CALLER_SUBJECT.get()
+        return {} if account is None else {"account": account}
+
+    def counts_key(self) -> bool:
+        """Whether this request is counted for an API key."""
+        return CALLER_KEY.get() is not None and self.claude_api()
+
+    def counts_caller(self) -> bool:
+        """Whether this request is counted for an account or an API key."""
+        return CALLER_SUBJECT.get() is not None or self.counts_key()
 
     def key_meter(self, path: str, body: bytes) -> Any:  # noqa: ANN401 - as `load_key_usage`
         """A `ModelGateKeyMeter` for a request; None when nothing is counted."""
-        if CALLER_KEY.get() is None or not self.claude_api():
+        if not self.counts_caller():
             return None
         return self.load_key_usage("model_gate_key_meter").ModelGateKeyMeter(path, body)
 
     def end_tap(self, tap: dict[str, Any] | None, *, left: bool = False) -> None:
-        """Logs a tagged request's usage and counts a key's, once its connection is closed.
+        """Logs a tagged request's usage, counts a key's and an account's, once it is over.
 
         Args:
             tap: `answer_tap()`'s answer after the engine's was copied.
@@ -2044,19 +2164,39 @@ class ModelGateService:
             tap["usage"] = meter.usage
         if tap.get("job"):
             self.log_usage(tap)
+        used = tap["usage"]
+        if used is None and meter is not None:
+            used = meter.used(tap.get("status"), left=left)
+        if tap.get("account") and used is not None and not tap.get("routed"):
+            self.count_for_account(tap["account"], used)
         if tap.get("key"):
             if self.key_usage is None:
                 counts = self.load_key_usage().ModelGateKeyUsage
                 self.key_usage = counts(self.state_dir, self.log)
                 self.write_when_stopped()
-            used = tap["usage"]
-            if used is None and meter is not None:
-                used = meter.used(tap.get("status"), left=left)
             self.key_usage.add(tap["key"], used, tap["requests"])
+
+    def count_for_account(self, account: str, usage: dict[str, Any]) -> None:
+        """Writes an account's tokens where Admin's usage adds them up.
+
+        Only for requests the FrontDoor did not place: it writes a line for each of its own.
+
+        Args:
+            account: The account's subject.
+            usage: The answer's report, or the estimate of one that ended before it.
+        """
+        if self.account_usage is None:
+            nodes = self.load_key_usage("model_gate_nodes").ModelGateNodes
+            logs = nodes.imported("dreamference.node.group_endpoint.routing_log")
+            self.account_usage = logs.RoutingLog(Path(self.state_dir), name=logs.DIRECT_NAME)
+        self.account_usage.count(account, usage)
 
     def write_when_stopped(self) -> None:
         """Has the keys' counts written at `docker stop`, whose signal does to the gate what it did."""
-        loop = asyncio.get_running_loop()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # a tap ended after the loop stopped: no signal is left to wait for
 
         async def write() -> None:
             await self.key_usage.close()
@@ -2116,14 +2256,19 @@ class ModelGateService:
         OPENAI_PLAN.set(plan)
         return json.dumps(plan.record).encode("utf-8")
 
+    def rewrites(self, meter: Any) -> bool:  # noqa: ANN401 - a `ModelGateKeyMeter`
+        """Whether a stream goes to its client through its meter, which ends it in its own way."""
+        return bool(meter.stream and (meter.hides or self.counts_key()))
+
     def openai_reader(self, source: asyncio.StreamReader) -> Any:  # noqa: ANN401 - a reader's two calls
         """The engine's answer; through the adapter for a client that sent `functions`.
 
-        A stream that is counted for a key is read along on its way.
+        A stream that is counted for a key is read along on its way, and so is an account's where
+        the gate asked for the usage. Another of an account passes as it is: `pipe` reads it along.
         """
         plan, meter = OPENAI_PLAN.get(), KEY_METER.get()
         functions = plan is not None and plan.functions
-        metered = meter is not None and meter.stream
+        metered = meter is not None and self.rewrites(meter)
         if not functions and not metered:
             return source
         pieces = functools.partial(self.load_claude().ModelGateClaudeRoute(self).pieces, tap=None)
@@ -3153,6 +3298,7 @@ class ModelGateService:
             self.log(f"request user={user} kind={kind} {method} {path}")
             key = outcome.get("key")
             CALLER_KEY.set(key if isinstance(key, str) else None)
+            CALLER_SUBJECT.set(outcome["sub"])
         return str(user), outcome["sub"] if credentialed else None
 
     async def divert(
@@ -3906,7 +4052,10 @@ class ModelGateService:
         request: tuple[str, str],
         framing: tuple[str, int],
     ) -> bool:
-        """Refuses a path that is the gate's own to call, or that a node does not have.
+        """Refuses a path that is the gate's own to call, or that the public port does not serve.
+
+        So is one that can be read as two routes and, where the gate adds the engine's key, a
+        route that prints it.
 
         Args:
             reader: The client.
@@ -3918,7 +4067,17 @@ class ModelGateService:
             bool: True when the request was answered here.
         """
         method, path = request
-        if path in gate_adapters.REFUSED_PATHS:
+        if self.ambiguous(path):
+            status, reason = HTTP_BAD_REQUEST, "Bad Request"
+            body = GateAdapters.refusal(
+                HTTP_BAD_REQUEST, "ambiguous_path", "This path can be read as more than one route."
+            )[1]
+        elif path.rstrip("/") in ENGINE_SETTINGS_PATHS and self.adapters.listing() is not None:
+            status, reason = FORBIDDEN, "Forbidden"
+            body = GateAdapters.refusal(
+                FORBIDDEN, "engine_settings_refused", "The engine's settings hold its key."
+            )[1]
+        elif path in gate_adapters.REFUSED_PATHS:
             self.log(f"refused {method} {path}: only the gate loads adapters")
             status, reason = FORBIDDEN, "Forbidden"
             body = GateAdapters.refusal(
@@ -3927,8 +4086,12 @@ class ModelGateService:
                 "Adapters are loaded by the node's model gate only.",
             )[1]
         else:
-            module = self.openai() if path.startswith("/v1/") else None
-            if module is None or not module.ModelGateOpenai.unserved(path):
+            if path.startswith("/v1/"):
+                module = self.openai()
+                known = module is None or not module.ModelGateOpenai.unserved(path)
+            else:
+                known = (path.rstrip("/") or path) in ENGINE_ROUTES
+            if known:
                 return False
             status, reason, body = HTTP_NOT_FOUND, "Not Found", GateCompat.unknown_url(path)
         if framing[0] in (FRAMING_LENGTH, FRAMING_CHUNKED):
@@ -4008,9 +4171,8 @@ class ModelGateService:
         return None, body
 
     def counts_chunked(self, framing: tuple[str, int]) -> bool:
-        """Whether a chunked body is read all the same, to count what its key uses."""
-        chunked = framing[0] == gate_adapters.FRAMING_CHUNKED
-        return chunked and CALLER_KEY.get() is not None and self.claude_api()
+        """Whether a chunked body is read all the same, to count what its caller uses."""
+        return framing[0] == gate_adapters.FRAMING_CHUNKED and self.counts_caller()
 
     @classmethod
     def body_is_read(cls, listing: dict[str, object] | None, framing: tuple[str, int]) -> bool:
@@ -4111,9 +4273,36 @@ class ModelGateService:
         await self.start_door(port)
         if self.local_only:
             self.following = asyncio.create_task(
-                GateDoor.follow_docker(port, self.handle, HEAD_LIMIT, self.log)
+                GateDoor.follow_docker(port, self.handle, self.open_bridge, self.log)
             )
         return port
+
+    async def open_bridge(
+        self, address: tuple[str, int], network: str, handler: "Handler"
+    ) -> asyncio.AbstractServer:
+        """Serves the closed port at one of Docker's gateways; HTTPS there is the forge's alone.
+
+        Which gateway is the forge's is read at each handshake: the forge names it when it starts.
+
+        Args:
+            address: The gateway and the port.
+            network: The gateway's network; other callers are closed.
+            handler: Gets the connections.
+
+        Raises:
+            OSError: While the address is not there.
+        """
+        if self.tls_context is None:
+            return await asyncio.start_server(handler, *address, limit=HEAD_LIMIT)
+        record = Path(self.state_dir) / gate_door.FORGE_FILE
+
+        def admits(peer: str, tls: bool) -> bool:
+            if not GateDoor.inside(network, peer):
+                return False
+            named = (self.read_json(record) or {}) if tls else {}
+            return not tls or named.get(gate_door.FORGE_GATEWAY) == address[0]
+
+        return await GateListener.open(address, handler, self.tls_context, HEAD_LIMIT, admits)
 
     async def start_door(self, port: int) -> None:
         """Listens for the primary's door; a gate that cannot still serves its own port."""

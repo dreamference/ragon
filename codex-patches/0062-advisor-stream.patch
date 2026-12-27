@@ -1,0 +1,18 @@
+diff --git a/codex-rs/tui/src/chatwidget/hook_lifecycle.rs b/codex-rs/tui/src/chatwidget/hook_lifecycle.rs
+--- a/codex-rs/tui/src/chatwidget/hook_lifecycle.rs
++++ b/codex-rs/tui/src/chatwidget/hook_lifecycle.rs
+@@ -125,3 +125,7 @@
+             .and_then(HookCell::running_status_summary);
+-        self.bottom_pane.set_hook_status_message(status_message);
++        if self.active_hook_cell.is_some() && ragon_launcher::advise::session_stream_enabled() && let Some(advice) = ragon_launcher::advise::hook_preview(self.thread_id) {
++            self.bottom_pane.set_hook_status_message(Some(advice));
++        } else {
++            self.bottom_pane.set_hook_status_message(status_message);
++        }
+     }
+@@ -129,2 +133,5 @@
+     pub(super) fn schedule_hook_timer_if_needed(&self) {
++        if self.active_hook_cell.is_some() && ragon_launcher::advise::session_stream_enabled() {
++            self.frame_requester.schedule_frame_in(Duration::from_millis(100));
++        }
+         if self.local_settings.tui.animations

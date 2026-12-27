@@ -29,6 +29,12 @@ def test_an_allow_ace_for_another_user_or_everyone_makes_it_not_private():
     assert not service_key._sddl_allows_only_owner(_sddl("XA;;FR;;;BU"), USER)
 
 
+def test_the_built_in_administrator_is_named_by_its_alias():
+    sddl = _sddl("A;;FA;;;SY", "A;;FA;;;BA", "A;;FA;;;LA")
+    assert service_key._sddl_allows_only_owner(sddl, "S-1-5-21-1-2-3-500") is True
+    assert not service_key._sddl_allows_only_owner(sddl, USER)
+
+
 def test_a_deny_ace_for_another_principal_does_not_count_as_access():
     sddl = _sddl("D;;FA;;;WD", f"A;;FA;;;{USER}")
     assert service_key._sddl_allows_only_owner(sddl, USER) is True

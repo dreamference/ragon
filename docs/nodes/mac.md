@@ -50,7 +50,7 @@ If you enabled Remote Login through the installer, run `bash install.sh --role n
 
 The model listens on port 8000 on your local network. The node announces itself with Bonjour, so `ragon` on your other computers finds it, or you name it as `http://<mac-name>.local:8000`.
 
-Unlike a DGX Spark node, a Mac node has nothing in front of the model: no sign-in, no API key, no HTTPS and no per-person request count. It stays open on a network marked public. The exception is a Mac node that was paired with a cluster's primary: its model then answers only the Mac itself and that primary, and any other computer gets an error that names the primary. Pair it with an account that is an administrator of the Mac. On a network you do not trust, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`), or turn on the macOS firewall with incoming connections blocked and install with `--no-advertise`.
+A Mac node has nothing in front of the model: no sign-in, no API key, no HTTPS and no per-person request count. It stays open on a network marked public. The exception is a Mac node that was paired with a cluster's primary: its model then answers only the Mac itself and that primary, and any other computer gets an error that names the primary. Pair it with an account that is an administrator of the Mac. On a network you do not trust, stop the node (`sudo launchctl bootout system/ai.dreamference.ragon-node`), or turn on the macOS firewall with incoming connections blocked and install with `--no-advertise`. A DGX Spark node differs: it has a model gate on port 8000, which by default also serves a request that brings no sign-in or key.
 
 ## What works
 
@@ -66,7 +66,7 @@ How fast it is: [Mac node speed](mac-speed.md).
 ## Mac node limitations
 
 - **Images.** A request with an image gets an HTTP 400 error. Send text and code, or use a DGX Spark node.
-- **Network audit.** `ragon audit egress` covers Windows and Linux only, so a Mac node has no machine-checked proof that it opens no outside connection.
+- **Network audit.** The audit (`ragon-admin audit egress` on Linux, `ragon audit egress` on Windows) runs on those two systems only, so a Mac node has no machine-checked proof that it opens no outside connection.
 - **Sign-in.** See [On your local network](#on-your-local-network).
 - **Other node services.** Model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
 
@@ -103,7 +103,7 @@ No quality figure is claimed for M3 and M4 Macs.
 
 ### A Mac with 32 GiB starts small, with a warning
 
-A Mac below 36 GB is not refused: the installer and `ragon server` print the small-memory warning, and `ragon-serve` starts one session at a context that fits alongside macOS (expect one short conversation at a time, and requests answered `503` while other apps use memory). It exits with status `3` and one plain sentence only when even that does not fit, for example while other apps hold the memory for the whole start wait, or when you ask for more sessions or context than the memory holds. For everyday use, use such a Mac as a client connected to a 64 GB+ node ([Installation](../get-started/installation.md#install-macos)).
+The fit check counts an M5 Mac below 48 GB as **Client only**. From 32 GB to below 48 GB you can still install it as a node by hand, for one short conversation at a time, and the installer says so. Below 32 GB the model does not fit, so neither offers this. A Mac below 36 GB is not refused: the installer and `ragon server` print the small-memory warning, and `ragon-serve` starts one session at a context that fits alongside macOS (expect one short conversation at a time, and requests answered `503` while other apps use memory). It exits with status `3` and one plain sentence only when even that does not fit, for example while other apps hold the memory for the whole start wait, or when you ask for more sessions or context than the memory holds. For everyday use, use such a Mac as a client connected to a 64 GB+ node ([Installation](../get-started/installation.md#install-macos)).
 
 ### An image request fails with an HTTP 400 error
 

@@ -1,5 +1,6 @@
 //! The conversation model against a scripted agent: no `ragon web`, no messenger.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -69,6 +70,10 @@ fn rig(tag: &str, script: Script, airgapped: bool, tweak: impl FnOnce(&mut HubCo
 }
 
 fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, tweak: impl FnOnce(&mut HubConfig)) -> Rig {
+    rig_built(tag, script, airgap, tweak, |hub| hub)
+}
+
+fn rig_built(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, tweak: impl FnOnce(&mut HubConfig), build: impl FnOnce(Hub) -> Hub) -> Rig {
     let dir = scratch(tag);
     let (agent, mut commands) = AgentHandle::channel();
     let log = Log::default();
@@ -211,7 +216,7 @@ fn rig_with(tag: &str, script: Script, airgap: Box<dyn Fn() -> bool + Send>, twe
     let mut config = HubConfig::new(dir.clone());
     config.draft_interval = Duration::from_millis(10);
     tweak(&mut config);
-    let mut hub = Hub::new(config, agent, airgap);
+    let mut hub = build(Hub::new(config, agent, airgap));
     let (tg_tx, telegram) = mpsc::unbounded_channel();
     let (mx_tx, matrix) = mpsc::unbounded_channel();
     hub.add_adapter("telegram", tg_tx);
@@ -414,6 +419,11 @@ async fn open_approval(rig: &mut Rig, method: &str, params: Value) -> (String, V
     settle().await;
     let mut params = params;
     params["threadId"] = json!("th1");
+    if method == "item/fileChange/requestApproval" {
+        params["itemId"] = json!("f");
+        let item = json!({ "type": "fileChange", "id": "f", "changes": [{ "path": "/w/notes.md", "kind": { "type": "add" }, "diff": "" }] });
+        rig.events.send(event("item/started", json!({ "threadId": "th1", "turnId": "tu1", "item": item }))).unwrap();
+    }
     rig.events.send(json!({ "id": 55, "method": method, "params": params })).unwrap();
     loop {
         if let Outbound::Approval { id, options, text, .. } = next(&mut rig.telegram).await {
@@ -1035,28 +1045,47 @@ async fn a_screenshot_goes_in_as_its_text_and_as_an_image_for_a_model_that_takes
 }
 
 
+/// Waits for the hub's `n`th turn, completes it and waits until the hub has ended it.
+async fn complete_turn(rig: &mut Rig, thread: &str, n: usize) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while rig.log.params("turn/start").len() < n {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("no turn/start in time");
+    rig.events.send(event("turn/completed", json!({ "threadId": thread, "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    while !matches!(next(&mut rig.telegram).await, Outbound::TurnEnded { .. }) {}
+}
+
 /// A message after a long silence starts a new thread and says how to go back; `/use 2` does.
 #[tokio::test]
 async fn a_message_after_a_long_silence_starts_a_new_thread() {
-    let mut rig = rig("silence", default_script(), false, |config| {
-        config.settings.new_thread_after = Some(Duration::from_millis(300));
-    });
+    // The silence is measured on the test's own clock: a stalled machine adds none.
+    let now = Arc::new(AtomicU64::new(1_000_000));
+    let clock = now.clone();
+    let mut rig = rig_built(
+        "silence",
+        default_script(),
+        Box::new(|| false),
+        |config| config.settings.new_thread_after = Some(Duration::from_millis(300)),
+        |hub| hub.with_silence_clock(Box::new(move || clock.load(Ordering::SeqCst))),
+    );
     rig.inbound.send(text(CHAT, "about a song")).unwrap();
-    settle().await;
-    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
-    settle().await;
-    // Soon after: the same thread.
-    rig.inbound.send(text(CHAT, "and the chorus?")).unwrap();
-    settle().await;
-    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
-    assert_eq!(rig.log.params("thread/start").len(), 1);
+    complete_turn(&mut rig, "th1", 1).await;
+    // The test machine stalls for longer than the gap.
     tokio::time::sleep(Duration::from_millis(400)).await;
+    // Soon after on the hub's clock: the same thread.
+    rig.inbound.send(text(CHAT, "and the chorus?")).unwrap();
+    complete_turn(&mut rig, "th1", 2).await;
+    assert_eq!(rig.log.params("thread/start").len(), 1);
+    now.fetch_add(400, Ordering::SeqCst);
     while rig.telegram.try_recv().is_ok() {}
     rig.inbound.send(text(CHAT, "compare it with a Dyson")).unwrap();
     let notice = next_settled(&mut rig.telegram).await;
     let Outbound::Notice { text: line, .. } = notice else { panic!("{notice:?}") };
     assert!(line.starts_with("New thread (the last message was") && line.ends_with("; /use 2 to go back."), "{line}");
-    settle().await;
+    complete_turn(&mut rig, "th2", 3).await;
     assert_eq!(rig.log.params("thread/start").len(), 2);
     let threads = ragon_chat::store::Threads::load(&rig.dir);
     assert_eq!(threads.chats[CHAT].current.as_deref(), Some("th2"));
@@ -2323,11 +2352,12 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
                     let answer = if path == "/api/automations/reports?after=0" {
                         json!({
                             "reports": [{ "run_id": "run-old", "stamp_ms": 1_000, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                            "latest": 1_000
+                            "latest": 900,
+                            "bootstrap_latest": 1_000
                         })
                     } else if path == "/api/automations/reports?after=1000" {
                         json!({
-                            "reports": [{ "run_id": "run-2", "stamp_ms": 2_000, "text": "**Daily check** (app)\nTwo findings\nragon://automations/run-2" }],
+                            "reports": [{ "run_id": "run-2", "stamp_ms": 950, "cursor": 2_000, "text": "**Daily check** (app)\nTwo findings\nragon://automations/run-2" }],
                             "latest": 2_000
                         })
                     } else {
@@ -2349,7 +2379,7 @@ async fn automation_reports_push_once_to_the_messengers_named_and_stay_silent_wh
     hub.on_inbound(text("matrix:!r:x", "hello")).await;
     hub.on_inbound(text(CHAT, "hello")).await;
 
-    // First look after a fresh start only notes `latest` (1000); nothing old is sent.
+    // First look after a fresh start only notes the newest place (1000), not the end of the page; nothing old is sent.
     hub.push_automation_reports().await;
     assert_eq!(std::fs::read_to_string(dir.join("automation-report-seen")).unwrap(), "1000");
 
@@ -2825,4 +2855,284 @@ async fn node_pairing_needs_a_private_chat_an_approval_and_the_binding_it_was_sh
     hub.on_inbound(answer(0)).await;
     assert_eq!(*decisions.lock().unwrap(), vec!["key-1".to_string()]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn the_tool_text_fields_hide_nothing_from_the_owners_question() {
+    // Red-team F5: the question prints name, schedule, folder and prompt verbatim; characters that
+    // reorder or hide text, or fake a new line, are refused in every field.
+    let hostile = [
+        "a\u{202e}b",
+        "a\u{2028}Schedule: FREQ=SECONDLY",
+        "a\u{2029}b",
+        "a\u{200b}b",
+        "a\u{e0041}b",
+        "a\u{e007f}",
+        "a\u{feff}b",
+        "a\u{2066}b",
+        "a\u{2069}b",
+        "a\u{200f}b",
+        "a\u{2060}b",
+    ];
+    for text in hostile {
+        let create = |name: &str, prompt: &str, rrule: &str, cwd: &str| {
+            ragon_web_server::automation_tool::parse_call(
+                &json!({ "mode": "create", "name": name, "rrule": rrule, "prompt": prompt, "cwds": [cwd] }),
+                None,
+                None,
+                None,
+            )
+        };
+        assert!(create(text, "p", "FREQ=DAILY", "/srv/p").is_err(), "name {text:?}");
+        assert!(create("n", text, "FREQ=DAILY", "/srv/p").is_err(), "prompt {text:?}");
+        assert!(create("n", "p", &format!("FREQ=DAILY;{text}"), "/srv/p").is_err(), "rrule {text:?}");
+        assert!(create("n", "p", "FREQ=DAILY", &format!("/srv/{text}")).is_err(), "folder {text:?}");
+    }
+    assert!(
+        ragon_web_server::automation_tool::parse_call(
+            &json!({ "mode": "create", "name": "Morning", "rrule": "FREQ=DAILY;BYHOUR=9", "prompt": "check\nthe build", "cwds": ["/srv/p"] }),
+            None,
+            None,
+            None,
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_tool_folder_and_schedule_are_bounded() {
+    // Red-team F6.
+    let create = |rrule: &str, cwd: Option<&str>| {
+        let mut a = json!({ "mode": "create", "name": "n", "rrule": rrule, "prompt": "p" });
+        if let Some(c) = cwd {
+            a["cwds"] = json!([c]);
+        }
+        ragon_web_server::automation_tool::parse_call(&a, None, None, None)
+    };
+    for bad in [
+        "../../etc",
+        "relative",
+        "/a/../../etc",
+        "~",
+        "~/x",
+        "/a/~b",
+        "/a\u{202e}b",
+        "/a\u{e0041}b",
+        "/.",
+        "/./",
+        "/./.",
+        "/.//",
+        "C:/.",
+        "C:\\.\\",
+        "/ . ",
+        "/",
+        "//",
+        "/a\\..\\b",
+        "C:\\",
+        "C:",
+        "",
+        "//server/share",
+        "//server/share/",
+        "//server/.",
+        "//server/share/proj",
+        "/\\server\\share",
+        "\\\\server\\share",
+        "C://x",
+    ] {
+        assert!(create("FREQ=DAILY", Some(bad)).is_err(), "folder {bad:?} accepted");
+    }
+    for good in ["/srv/p", "/srv/p/", "/srv/my project", "C:\\work\\app", "D:/work/app"] {
+        assert!(create("FREQ=DAILY", Some(good)).is_ok(), "folder {good:?} refused");
+    }
+    for bad in [
+        "FREQ=SECONDLY",
+        "FREQ=MINUTELY;INTERVAL=1",
+        "FREQ=SECONDLY;INTERVAL=1;COUNT=999999999",
+        "x FREQ=",
+        "FREQ=",
+        "FREQ=DAILY;FREQ=SECONDLY",
+        "BYHOUR=9",
+        "FREQ=DAILY;;",
+        "FREQ=DAILY;X",
+        "FREQ=DAILY junk",
+        "FREQ=HOURLY;BYSECOND=0,30",
+        "FREQ=HOURLY;BYSECOND=5",
+        "FREQ=DAILY;BYMINUTE=0,5,10,15",
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1",
+    ] {
+        assert!(create(bad, None).is_err(), "schedule {bad:?} accepted");
+    }
+    for good in [
+        "FREQ=DAILY",
+        "freq=weekly;byday=mo,we",
+        "FREQ=HOURLY;INTERVAL=2",
+        "FREQ=MONTHLY;BYMONTHDAY=1;BYHOUR=9",
+        "FREQ=DAILY;BYHOUR=9;BYMINUTE=30",
+    ] {
+        assert!(create(good, None).is_ok(), "schedule {good:?} refused");
+    }
+}
+
+#[tokio::test]
+async fn automation_update_in_hub_refuses_hostile_fields_folders_and_subhourly_schedules_without_asking() {
+    let mut rig = rig("auto-f5-f6", default_script(), false, |_| {});
+    rig.inbound.send(text(CHAT, "set up a daily check")).unwrap();
+    let _ = next(&mut rig.telegram).await;
+    settle().await;
+
+    let rejected_calls = [
+        (701, json!({ "mode": "create", "name": "Safe\u{202e}ekaF", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/srv/p"] })),
+        (702, json!({ "mode": "create", "name": "Escape", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/srv/../../etc"] })),
+        (703, json!({ "mode": "create", "name": "Fast", "prompt": "p", "rrule": "FREQ=MINUTELY;INTERVAL=1", "cwds": ["/srv/p"] })),
+        (704, json!({ "mode": "create", "name": "MultiMin", "prompt": "p", "rrule": "FREQ=DAILY;BYHOUR=9;BYMINUTE=0,1", "cwds": ["/srv/p"] })),
+        (705, json!({ "mode": "create", "name": "DotRoot", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["/."] })),
+        (706, json!({ "mode": "create", "name": "TagName", "prompt": "check\u{e0041}build", "rrule": "FREQ=DAILY", "cwds": ["/srv/p"] })),
+        (707, json!({ "mode": "create", "name": "UncShare", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["//server/share"] })),
+        (708, json!({ "mode": "create", "name": "UncBackslash", "prompt": "p", "rrule": "FREQ=DAILY", "cwds": ["\\\\server\\share"] })),
+    ];
+    for (idx, (req_id, arguments)) in rejected_calls.into_iter().enumerate() {
+        rig.events
+            .send(json!({
+                "id": req_id,
+                "method": "item/tool/call",
+                "params": {
+                    "threadId": "th1",
+                    "turnId": "tu1",
+                    "callId": format!("f5f6-{idx}"),
+                    "namespace": "codex_app",
+                    "tool": "automation_update",
+                    "arguments": arguments
+                }
+            }))
+            .unwrap();
+        settle().await;
+        while let Ok(out) = rig.telegram.try_recv() {
+            assert!(!matches!(out, Outbound::Approval { .. }), "hostile call {req_id} must never ask for approval: {out:?}");
+        }
+        let responses = rig.log.responses.lock().unwrap();
+        assert_eq!(responses[idx].0, json!(req_id));
+        assert_eq!(responses[idx].1["success"], false, "hostile call {req_id} must fail");
+    }
+    assert!(rig.log.params("web_request").is_empty(), "rejected calls must never touch /api/automations");
+}
+
+/// The message log as it is on disk: direction, chat, sender and text of each line.
+fn message_log(dir: &std::path::Path) -> Vec<(String, String, String, String)> {
+    let text = std::fs::read_to_string(dir.join("message-log.jsonl")).unwrap_or_default();
+    text.lines()
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            assert!(row["t"].as_u64().unwrap() > 0);
+            let field = |name: &str| row[name].as_str().unwrap().to_string();
+            (field("dir"), field("chat"), field("sender"), field("text"))
+        })
+        .collect()
+}
+
+fn with_message_log(config: &mut HubConfig, on: bool) {
+    ragon_web_server::auth::private_dir(&config.dir).unwrap();
+    let file = config.dir.join("user-config.toml");
+    std::fs::write(&file, format!("[features]\nmessage_log = {on}\n")).unwrap();
+    let interval = config.draft_interval;
+    *config = ragon_chat::cli::hub_config_in(&file, &config.dir.clone());
+    config.draft_interval = interval;
+    config.airgap_interval = Duration::from_millis(100);
+}
+
+#[tokio::test]
+async fn kw6_the_logged_bridges_leave_a_record_of_each_message_in_and_out_and_telegram_does_not() {
+    let mut rig = rig("kw6", default_script(), false, |config| with_message_log(config, true));
+    rig.inbound.send(text("kakao:alice", "/help")).unwrap();
+    let Outbound::Notice { text: help, .. } = next_settled(&mut rig.kakao).await else { panic!() };
+    rig.inbound.send(text(CHAT, "/help")).unwrap();
+    assert!(matches!(next_settled(&mut rig.telegram).await, Outbound::Notice { .. }));
+    settle().await;
+    let row = |dir: &str, sender: &str, text: &str| (dir.to_string(), "kakao:alice".to_string(), sender.to_string(), text.to_string());
+    assert_eq!(message_log(&rig.dir), [row("in", "alice", "/help"), row("out", "ragon", &help)]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(rig.dir.join("message-log.jsonl")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[tokio::test]
+async fn kw6_with_the_switch_off_nothing_is_logged_and_turning_it_off_needs_no_restart() {
+    let mut off = rig("kw6off", default_script(), false, |config| with_message_log(config, false));
+    off.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut off.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    assert!(!off.dir.join("message-log.jsonl").exists());
+
+    let mut on = rig("kw6on", default_script(), false, |config| with_message_log(config, true));
+    on.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut on.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    let logged = message_log(&on.dir);
+    assert_eq!(logged.len(), 2);
+    std::fs::write(on.dir.join("user-config.toml"), "[features]\nmessage_log = false\n").unwrap();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    on.inbound.send(text("kakao:alice", "/help")).unwrap();
+    assert!(matches!(next_settled(&mut on.kakao).await, Outbound::Notice { .. }));
+    settle().await;
+    assert_eq!(message_log(&on.dir), logged);
+}
+
+/// Messages logged before the switch went off still go after their 30 days.
+#[tokio::test]
+async fn kw6_old_messages_go_after_30_days_also_while_the_log_is_off() {
+    let rig = rig("kw6old", default_script(), false, |config| {
+        with_message_log(config, false);
+        let old = json!({ "t": 1, "dir": "in", "chat": "kakao:alice", "sender": "alice", "text": "old" });
+        ragon_web_server::auth::write_private(&config.dir.join("message-log.jsonl"), &format!("{old}\n")).unwrap();
+    });
+    for _ in 0..50 {
+        if message_log(&rig.dir).is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(message_log(&rig.dir).is_empty());
+}
+
+/// `/status` answers with the chat's thread, whether it is answering, and the air gap: before a turn, while one
+/// runs, and at `/airgapped on`.
+#[tokio::test]
+async fn status_names_the_thread_whether_it_answers_and_the_air_gap() {
+    let gap = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let read = gap.clone();
+    let mut rig = rig_with("status-reply", default_script(), Box::new(move || read.load(std::sync::atomic::Ordering::SeqCst)), |_| {});
+    let status = async |rig: &mut Rig| {
+        rig.inbound.send(text("matrix:!s:x", "/status")).unwrap();
+        loop {
+            if let Outbound::Notice { chat, text } = next(&mut rig.matrix).await
+                && text.starts_with("Thread: ")
+            {
+                assert_eq!(chat, "matrix:!s:x");
+                break text;
+            }
+        }
+    };
+    assert_eq!(status(&mut rig).await, "Thread: none (the next message starts one)\nAnswering: no\nAir gap: off");
+
+    rig.inbound.send(text("matrix:!s:x", "Fix the parser")).unwrap();
+    settle().await;
+    assert_eq!(status(&mut rig).await, "Thread: Fix the parser\nAnswering: yes\nAir gap: off");
+
+    rig.events.send(event("turn/completed", json!({ "threadId": "th1", "turn": { "id": "tu1", "status": "completed", "items": [] } }))).unwrap();
+    settle().await;
+    gap.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(status(&mut rig).await, "Thread: Fix the parser\nAnswering: no\nAir gap: on");
+}
+
+/// Without accounts on this node `/whoami` and `/sessions` say so.
+#[tokio::test]
+async fn whoami_and_sessions_say_that_this_node_has_no_accounts() {
+    let mut rig = rig("no-accounts", default_script(), false, |_| {});
+    let said = "This node has no accounts: everyone paired with this bot talks to it as its owner.";
+    for command in ["/whoami", "/sessions"] {
+        rig.inbound.send(text("matrix:!s:x", command)).unwrap();
+        assert_eq!(next(&mut rig.matrix).await, Outbound::Notice { chat: "matrix:!s:x".into(), text: said.into() }, "{command}");
+    }
 }

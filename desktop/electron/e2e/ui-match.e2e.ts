@@ -256,6 +256,25 @@ test("home has a New tab button at the header's right end, whose menu opens a ta
   }
 });
 
+test("beside the review pane an edit's row stays on one line, and the sidebar's marks stand clear of the row's edge (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await mode(page, "Work");
+    await page.locator(".thread", { hasText: "flaky retry" }).click();
+    const view = page.getByRole("button", { name: "View changes" }).first();
+    await view.click();
+    await page.locator(".review-pane").waitFor();
+    const lines = await view.evaluate((element) => Math.round(element.getBoundingClientRect().height / parseFloat(getComputedStyle(element).lineHeight)));
+    expect(lines, "View changes wraps").toBe(1);
+    const name = page.locator(".item.files summary code").first();
+    expect((await name.boundingBox())!.width, "the file's name beside its actions").toBeGreaterThanOrEqual(90);
+    const row = page.locator(".thread-row:has(.agent-mark)").first();
+    await row.waitFor();
+    const [outer, mark] = [(await row.boundingBox())!, (await row.locator(".agent-mark").last().boundingBox())!];
+    expect(outer.x + outer.width - mark.x - mark.width, "room right of the mark").toBeGreaterThanOrEqual(8);
+  } finally { await close(); }
+});
+
 test("R5, R6, R7: the permission picker's names, the model chip's effort, the + menu", async () => {
   const { page, shoot, close } = await open();
   try {
@@ -284,6 +303,23 @@ test("R5, R6, R7: the permission picker's names, the model chip's effort, the + 
   } finally {
     await close();
   }
+});
+
+test("the review pane is a card of the window's frame, and its first action is the filled one (tracker #79)", async () => {
+  const { page, close } = await open();
+  try {
+    await mode(page, "Work");
+    await page.locator(".thread", { hasText: "flaky retry" }).click();
+    await page.getByRole("button", { name: "View changes" }).first().click();
+    const pane = page.locator(".review-pane");
+    await pane.waitFor();
+    expect(await pane.evaluate((element) => { const s = getComputedStyle(element); return [s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderTopRightRadius, s.borderBottomRightRadius]; })).toEqual(["1px", "1px", "1px", "10px", "10px"]);
+    const [chat, side] = [(await page.locator(".thread-pane").boundingBox())!, (await pane.boundingBox())!];
+    expect([side.y, side.y + side.height], "as high as the chat's card").toEqual([chat.y, chat.y + chat.height]);
+    const first = page.locator(".review-empty-actions button").first();
+    await first.waitFor();
+    expect(await first.evaluate((element) => getComputedStyle(element).backgroundColor)).toBe("rgb(26, 28, 31)");
+  } finally { await close(); }
 });
 
 test("R9: the top holds no chips; the header is one row with or without a chat open", async () => {

@@ -204,6 +204,62 @@ async fn a_paired_account_does_not_spend_a_code() {
     assert_eq!(stand.bodies("sendMessage").last().unwrap()["text"], "This Telegram account is already paired.");
 }
 
+/// A stand-in primary in `dir/primary.json`: the paired account's key is revoked, `ABC234` is the
+/// one fresh code. `home` is a scratch chat folder; the answer is one under it, as a user's is, so
+/// that the node's service key has a place.
+async fn revoked_primary(home: &std::path::Path) -> std::path::PathBuf {
+    let dir = home.join(".ragon").join("chat");
+    std::fs::create_dir_all(&dir).unwrap();
+    for entry in std::fs::read_dir(home).unwrap().map(Result::unwrap).filter(|entry| entry.file_type().unwrap().is_file()) {
+        std::fs::copy(entry.path(), dir.join(entry.file_name())).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    let redeem = axum::routing::post(|axum::Json(body): axum::Json<Value>| async move {
+        if body["code"] == "ABC234" {
+            (StatusCode::OK, axum::Json(json!({ "id": "b2", "username": "ada", "key": "sk-ragon-fresh" })))
+        } else {
+            (StatusCode::BAD_REQUEST, axum::Json(json!({ "error": { "code": "invalid_code" } })))
+        }
+    });
+    let app = Router::new()
+        .route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED }))
+        .route("/ragon/v1/bindings/redeem", redeem);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    ragon_chat::bindings::write_primary(&dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    dir
+}
+
+/// An account unpaired on the Account page is not "already paired": a spent code stays refused, a
+/// fresh one pairs it again (#3860).
+#[tokio::test]
+async fn a_revoked_account_pairs_again_with_a_fresh_code() {
+    let (stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked")).await;
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub);
+    poller.handle(&private_message(111, "/pair OLD999")).await;
+    assert_eq!(stand.bodies("sendMessage").last().unwrap()["text"], ragon_chat::bindings::instruction("telegram"));
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").is_none());
+    poller.handle(&private_message(111, "/pair ABC234")).await;
+    assert_eq!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").unwrap().key, "sk-ragon-fresh");
+}
+
+/// The limit on wrong codes holds for an account that pairs again too.
+#[tokio::test]
+async fn a_revoked_account_pairs_again_only_inside_the_limit() {
+    let (_stand, api) = stand_in(default_answer()).await;
+    let dir = revoked_primary(&scratch("revoked-limit")).await;
+    let (hub, _inbound) = mpsc::unbounded_channel();
+    let mut poller = Poller::new(api, dir.clone(), hub);
+    for _ in 0..10 {
+        poller.handle(&private_message(111, "/pair OLD999")).await;
+    }
+    poller.handle(&private_message(111, "/pair ABC234")).await;
+    assert!(ragon_chat::bindings::Bindings::load(&dir).get("telegram", "111").is_none());
+}
+
 /// A message is judged by who sent it, not by the chat it is in.
 #[tokio::test]
 async fn a_message_from_a_stranger_is_refused_even_in_a_paired_users_chat() {
@@ -1304,8 +1360,18 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
         async move {
             let path = uri.path().to_string();
             let parsed = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+            let state = path.ends_with("/state");
             calls.lock().unwrap().push((path, parsed));
-            Json(json!({ "event_id": "$mx1" }))
+            Json(if state {
+                json!([
+                    { "type": "m.room.member", "state_key": "@ragon:node.tail.ts.net", "content": { "membership": "join" } },
+                    { "type": "m.room.member", "state_key": "@owner:node.tail.ts.net", "content": { "membership": "join" } },
+                    { "type": "m.room.join_rules", "state_key": "", "content": { "join_rule": "invite" } },
+                    { "type": "m.room.history_visibility", "state_key": "", "content": { "history_visibility": "invited" } },
+                ])
+            } else {
+                json!({ "event_id": "$mx1" })
+            })
         }
     });
     let mx_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1354,6 +1420,12 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
     let (mx_out_tx, mut mx_out_rx) = mpsc::unbounded_channel();
     hub.add_adapter("matrix", mx_out_tx);
     let (mx_dummy_tx, _mx_dummy_rx) = mpsc::unbounded_channel();
+    // The direct room the bridge opened for the one allowed person.
+    let mx_config = json!({ "homeserver": mx_root, "user_id": "@ragon:node.tail.ts.net", "access_token": "bot-token", "allowed": ["@owner:node.tail.ts.net"] });
+    let mx_state = json!({ "rooms": { "@owner:node.tail.ts.net": "!dm:node.tail.ts.net" } });
+    for (name, value) in [("matrix.json", mx_config), ("matrix-state.json", mx_state)] {
+        ragon_chat::store::write_private(&root_dir.join("mx-state").join(name), &value.to_string()).unwrap();
+    }
     let (_, mx_renderer) = ragon_chat::matrix::pair_for_tests(
         MatrixApi::new(&mx_root, "bot-token"),
         root_dir.join("mx-state"),
@@ -1527,9 +1599,13 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
         &tg_wt,
         true,
     );
+    // The page answers for what it showed.
+    let mut seen = Value::Null;
     while let Some(Ok(Message::Text(txt))) = page_ws.next().await {
         let v: Value = serde_json::from_str(&txt).unwrap();
         if v.pointer("/event/payload/id").and_then(Value::as_u64) == Some(901) {
+            let asked = v.pointer("/event/payload").unwrap();
+            seen = json!({ "method": asked["method"], "params": asked["params"], "item": null });
             break;
         }
     }
@@ -1539,7 +1615,7 @@ async fn repo_turns_send_no_content_to_telegram_or_discord() {
                 "call": 6,
                 "message": {
                     "type": "work/send",
-                    "message": { "jsonrpc": "2.0", "id": 901, "result": { "decision": "accept" } }
+                    "message": { "jsonrpc": "2.0", "id": 901, "result": { "decision": "accept" }, "seen": seen }
                 }
             })
             .to_string()
@@ -2963,6 +3039,62 @@ async fn a_named_member_is_answered_in_the_group_and_may_stop_it_a_stranger_may_
 }
 
 #[tokio::test]
+async fn a_button_in_a_group_reaches_the_hub_as_a_group_answer_only_with_groups_on() {
+    let press = |user: i64, kind: &str, data: &str, topic: Option<i64>| {
+        let mut msg = json!({ "message_id": 9, "chat": { "id": GROUP, "type": kind } });
+        if let Some(t) = topic {
+            msg["is_topic_message"] = json!(true);
+            msg["message_thread_id"] = json!(t);
+        }
+        json!({ "update_id": 50, "callback_query": { "id": "cb-g", "from": { "id": user, "is_bot": false }, "data": data, "message": msg } })
+    };
+
+    // Negative control: with the Telegram groups switch off, a group button press starts nothing.
+    let (off_stand, off_api) = stand_in(group_answer()).await;
+    let (off_tx, mut off_rx) = mpsc::unbounded_channel();
+    let mut off_poller = Poller::new(off_api, scratch("g-press-off"), off_tx);
+    off_poller.handle(&press(77, "supergroup", "a:abc123:1", None)).await;
+    off_poller.handle(&press(111, "group", "a:abc123:0", None)).await;
+    assert!(off_rx.try_recv().is_err(), "with groups off, group button presses are ignored");
+    assert!(off_stand.bodies("answerCallbackQuery").is_empty());
+
+    // With groups on, anyone's approval press in a group or supergroup (topics included) becomes GroupAnswer.
+    let (stand, api) = stand_in(group_answer()).await;
+    let (mut poller, mut inbound) = group_poller(api, "g-press-on");
+    poller.handle(&press(77, "supergroup", "a:abc123:1", Some(41))).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}"), sender: "77".into(), approval: "abc123".into(), choice: 1 }
+    );
+    assert_eq!(stand.bodies("answerCallbackQuery"), vec![json!({ "callback_query_id": "cb-g" })]);
+
+    poller.handle(&press(111, "group", "a:abc123:0", None)).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::GroupAnswer { chat: format!("telegram:{GROUP}"), sender: "111".into(), approval: "abc123".into(), choice: 0 }
+    );
+
+    // Non-groups, non-approval data, node-pairing nonces, bots and missing senders never become GroupAnswer.
+    poller.handle(&press(77, "channel", "a:abc123:1", None)).await;
+    poller.handle(&press(77, "supergroup", "not-an-approval", None)).await;
+    poller.handle(&press(111, "supergroup", "a:f0410011223344556677:0", None)).await;
+    let mut from_bot = press(77, "supergroup", "a:abc123:1", None);
+    from_bot["callback_query"]["from"]["is_bot"] = json!(true);
+    poller.handle(&from_bot).await;
+    let mut no_from = press(77, "supergroup", "a:abc123:1", None);
+    no_from["callback_query"]["from"] = json!({});
+    poller.handle(&no_from).await;
+    assert!(inbound.try_recv().is_err());
+
+    // Private 1:1 approval buttons for a paired user remain Inbound::Answer.
+    poller.handle(&callback(111, "a:abc123:0")).await;
+    assert_eq!(
+        inbound.try_recv().unwrap(),
+        Inbound::Answer { chat: "telegram:111".into(), approval: "abc123".into(), choice: 0 }
+    );
+}
+
+#[tokio::test]
 async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_private_chat() {
     use ragon_chat::agent::AgentHandle;
     use ragon_chat::hub::{Hub, HubConfig};
@@ -3016,4 +3148,57 @@ async fn node_pairing_button_is_delivered_and_accepted_only_in_the_bound_private
     renderer.render(messages.try_recv().unwrap()).await;
     assert!(messages.try_recv().is_err());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The choices of a request, and what stands for them: more text, and the labels of the buttons.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn bug_3729_every_choice_is_named_on_its_button_or_in_the_text() {
+    let long = ["Keep the settings of the node as they are", "Keep the settings of the node, but restart", "Decline"];
+    let cases: [Case; 5] = [
+        (&["Approve", "Decline"], "", &["Approve", "Decline"]),
+        (&["Approve once", "Decline"], "", &["Approve once", "Decline"]),
+        (&["Queue it", "Cancel"], "", &["Queue it", "Cancel"]),
+        (&long, "\n\n1. Keep the settings of the node as they are\n2. Keep the settings of the node, but restart\n3. Decline", &["1", "2", "3. Decline"]),
+        // A letter outside ASCII is wide on a phone.
+        (&["노드의 설정을 지금 그대로 둡니다", "거절"], "\n\n1. 노드의 설정을 지금 그대로 둡니다\n2. 거절", &["1", "2. 거절"]),
+    ];
+    let (stand, api) = stand_in(default_answer()).await;
+    let renderer = Renderer::new(api);
+    for (n, (options, listed, labels)) in cases.into_iter().enumerate() {
+        renderer.render(Outbound::Approval { chat: "telegram:111".into(), id: format!("c{n}"), text: "Which?".into(), options: options.iter().map(|o| o.to_string()).collect() }).await;
+        let sent = &stand.bodies("sendMessage")[n];
+        let buttons: Vec<(&str, &str)> = sent["reply_markup"]["inline_keyboard"].as_array().unwrap().iter().map(|row| (row[0]["text"].as_str().unwrap(), row[0]["callback_data"].as_str().unwrap())).collect();
+        let presses: Vec<String> = (0..options.len()).map(|choice| format!("a:c{n}:{choice}")).collect();
+        assert_eq!(buttons, labels.iter().copied().zip(presses.iter().map(String::as_str)).collect::<Vec<_>>(), "{options:?}");
+        assert_eq!(sent["text"], format!("Which?{listed}"), "{options:?}");
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_an_approval_that_telegram_does_not_take_is_reported_to_the_hub() {
+    let refuses: Answer = Arc::new(|method, _, _| match method {
+        "sendMessage" => (StatusCode::BAD_REQUEST, json!({ "ok": false, "error_code": 400, "description": "Bad Request: message is too long" })),
+        _ => ok(json!({ "message_id": 900 })),
+    });
+    let ask = |id: &str| Outbound::Approval { chat: "telegram:111".into(), id: id.into(), text: "Run?".into(), options: vec!["Approve once".into(), "Decline".into()] };
+    for (answer, unshown) in [(refuses, true), (default_answer(), false)] {
+        let (_stand, api) = stand_in(answer).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        Renderer::new(api).with_hub(&hub).render(ask("ab")).await;
+        assert_eq!(inbound.try_recv().ok(), unshown.then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }));
+    }
+}
+
+#[tokio::test]
+async fn bug_3729_more_choices_than_telegram_has_buttons_are_not_offered_in_part() {
+    for (count, offered) in [(100, true), (101, false)] {
+        let (stand, api) = stand_in(default_answer()).await;
+        let (hub, mut inbound) = mpsc::unbounded_channel();
+        let options = (1..count).map(|n| format!("choice {n}")).chain(["Decline".to_string()]).collect();
+        Renderer::new(api).with_hub(&hub).render(Outbound::Approval { chat: "telegram:111".into(), id: "ab".into(), text: "Which?".into(), options }).await;
+        assert_eq!(stand.bodies("sendMessage").len(), usize::from(offered), "{count}");
+        assert_eq!(inbound.try_recv().ok(), (!offered).then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }), "{count}");
+    }
 }

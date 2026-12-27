@@ -22,6 +22,9 @@ const OPEN_MAX: usize = 256;
 
 type Ending = (Outcome, Option<ErrorKind>);
 
+/// Whether what is known of a turn may leave the machine, asked at each of its records.
+type Exportable = Box<dyn Fn() -> bool + Send + Sync>;
+
 /// One component's way to the writer, open while telemetry is on and shared by its connections.
 pub struct Channel {
     component: &'static str,
@@ -101,6 +104,14 @@ struct Turn {
     id: Option<String>,
     /// Whether the first word of its answer was seen.
     spoken: bool,
+    /// `None`: nobody said it, so the records stay here.
+    exportable: Option<Exportable>,
+}
+
+impl Turn {
+    fn may_leave(&self) -> bool {
+        self.exportable.as_ref().is_some_and(|may| may())
+    }
 }
 
 /// Follows the turns one connection passes on, to their end.
@@ -158,11 +169,19 @@ impl TurnTraces {
             request: Some(request),
             id: None,
             spoken: false,
+            exportable: None,
         });
         if self.open.len() > OPEN_MAX {
             self.open.pop_front();
         }
         Some(child)
+    }
+
+    /// Says of the turn that [`TurnTraces::begin`] took in last when its records may leave.
+    pub fn exportable_while(&mut self, may: impl Fn() -> bool + Send + Sync + 'static) {
+        if let Some(turn) = self.open.back_mut() {
+            turn.exportable = Some(Box::new(may));
+        }
     }
 
     /// Records nothing about the turns' input (a messenger's).
@@ -248,7 +267,8 @@ impl TurnTraces {
         let now = (turn.ts + turn.at.elapsed()).as_nanos() as u64;
         let event = Record::event(self.root, Severity::Info, now)
             .in_span(&turn.parent)
-            .duration_ns(elapsed);
+            .duration_ns(elapsed)
+            .exportable(turn.may_leave());
         self.producer.emit(&event);
     }
 
@@ -340,7 +360,7 @@ impl TurnTraces {
         } else {
             span
         };
-        self.record(span, how.1);
+        self.record(span.exportable(turn.may_leave()), how.1);
     }
 
     fn record_child(&self, turn: &Turn, how: Ending) {
@@ -354,7 +374,7 @@ impl TurnTraces {
             elapsed,
             how.0,
         );
-        self.record(span, how.1);
+        self.record(span.exportable(turn.may_leave()), how.1);
     }
 
     fn record(&self, span: Record, kind: Option<ErrorKind>) {

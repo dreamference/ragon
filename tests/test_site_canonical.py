@@ -97,7 +97,9 @@ def test_site_root_has_robots_txt_that_allows_all_and_names_both_sitemaps() -> N
 def test_site_root_sitemap_lists_every_language_front_page() -> None:
     sitemap = (WEBSITE / "sitemap.xml").read_text(encoding="utf-8")
     assert sitemap == BUILDER.sitemap(LANGUAGES, privacy=True)
-    locs = [loc for loc in re.findall(r"<loc>([^<]+)</loc>", sitemap) if "/privacy/" not in loc]
+    found = re.findall(r"<loc>([^<]+)</loc>", sitemap)
+    assert sum(loc.endswith("/companies/") for loc in found) == len(CODES)
+    locs = [loc for loc in found if "/privacy/" not in loc and "/companies/" not in loc]
     assert sorted(locs) == sorted(f"{SITE}{BUILDER.page_path(code)}" for code in CODES)
     assert len(set(locs)) == len(CODES) == 20
     assert f"{SITE}/" in locs
@@ -128,3 +130,11 @@ def test_architecture_diagrams_render_without_a_remote_script(built_docs: Path) 
     for name in ("service-routes.svg", "build-route.svg"):
         assert f'src="../../assets/{name}"' in page
         assert (built_docs / "assets" / name).is_file()
+
+
+@pytest.mark.parametrize("language", LANGUAGES, ids=lambda language: language["code"])
+def test_the_privacy_page_names_itself_in_every_other_language(language: dict[str, str]) -> None:
+    page = (WEBSITE / language["code"] / "privacy" / "index.html").read_text(encoding="utf-8")
+    alternates = re.findall(r'<link rel="alternate" hreflang="[^"]+" href="([^"]+)">', page)
+    expected = [SITE + BUILDER.privacy_path(other["code"]) for other in LANGUAGES]
+    assert sorted(alternates) == sorted([*expected, SITE + BUILDER.privacy_path("en")])

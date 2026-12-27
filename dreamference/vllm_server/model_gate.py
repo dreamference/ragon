@@ -14,6 +14,7 @@ import os
 import shutil
 import socket
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.parse
@@ -27,10 +28,12 @@ from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
+from dreamference.vllm_server.model_gate_door import FORGE_FILE, FORGE_GATEWAY
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_nodes import PACKAGE_DIR
 from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
 from dreamference.vllm_server.model_gate_service import (
+    APP_SERVER_SOCKET_ENV,
     NODE_FILE,
     PAUSE_FILE,
     PROBE_PATH,
@@ -174,6 +177,9 @@ WEB_SERVER_FILE: Final[tuple[str, str]] = ("web", "server.json")
 # `ragon-rs/web/src/app_server.rs` `default_socket` names under a user manager.
 APP_SERVER_UNIT: Final[str] = "ragon-app-server.service"
 APP_SERVER_SOCKET: Final[tuple[str, str]] = ("ragon", "app-server.sock")
+# Carries the gate's connections to that socket (`gate_app_server_relay.py`).
+RELAY_UNIT: Final[str] = "ragon-gate-app-server.service"
+RELAY_SOCKET: Final[str] = "app-server.sock"
 # The settings the shared server runs with: the same list as `SHARED_SETTINGS` in app_server.rs
 # (a test compares them). The shared realtime RPCs have a separate, node-owned setting below.
 APP_SERVER_SETTINGS: Final[tuple[str, ...]] = (
@@ -284,6 +290,7 @@ class ModelGate:
             f"{ClusterTls.directory()}:{CONTAINER_CLUSTER_DIR}:ro",
             *AdapterServing.gate_mounts(),
             *cls.runtime_mounts(),
+            *cls.app_server_variable(),
             *cls.cloud_mounts(),
             *cls.desktop_mounts(),
             *cls.telemetry_mounts(),
@@ -334,6 +341,21 @@ class ModelGate:
         except OSError:
             return []
         return ["-v", f"{host_dir}:{CONTAINER_STATE_DIR}/{RUNTIME_DIR}:rw"]
+
+    @classmethod
+    def app_server_variable(cls) -> list[str]:
+        """Tells the container where the relay to the shared app-server listens.
+
+        The app-server's own folders are not mounted: after a reboot Docker would make them as
+        root. The relay's socket is in the gate's writable folder, which is on disk.
+
+        Returns:
+            list[str]: The environment flag, or empty without a launcher or without that folder.
+        """
+        if cls.app_server_launcher() is None or not cls.runtime_mounts():
+            return []
+        inside = f"{CONTAINER_STATE_DIR}/{RUNTIME_DIR}/{RELAY_SOCKET}"
+        return ["-e", f"{APP_SERVER_SOCKET_ENV}={inside}"]
 
     @classmethod
     def cloud_mounts(cls) -> list[str]:
@@ -439,8 +461,12 @@ class ModelGate:
 
         Returns:
             bool: Whether the container started.
+
+        Raises:
+            SystemExit: The node's `config.toml` cannot be read; the gate that runs stays.
         """
         GATE_DIR.mkdir(parents=True, exist_ok=True)
+        cls.write_auth_settings()  # First: it ends the start before anything else is changed.
         GateSettings(GATE_DIR).set_aside_legacy()
         shutil.copyfile(SERVICE_SOURCE, GATE_DIR / SERVICE_COPY)
         for source in (
@@ -466,7 +492,6 @@ class ModelGate:
         cls.copy_pdf_library()
         cls.stage_tls()
         cls.write_node_info()
-        cls.write_auth_settings()
         cls.write_remote_session_features()
         cls.remove(port)
         if cls.app_server_launcher() is not None:
@@ -589,9 +614,7 @@ class ModelGate:
 
     @classmethod
     def prepare_app_server_dirs(cls) -> bool:
-        """Creates the socket folders owner-only before the gate's container mounts them.
-
-        Docker would create a missing mount source owned by root, which Codex then refuses.
+        """Creates the app-server's socket folders owner-only, as Codex requires of them.
 
         Returns:
             bool: True when both folders exist, are this user's and are 0700.
@@ -744,24 +767,68 @@ class ModelGate:
                 "`ragon web` starts its own app-server."
             )
             return False
+        started = cls.keep_unit(APP_SERVER_UNIT, cls.app_server_unit_text(ragon, port))
+        if not started:
+            print(  # noqa: T201 - console output of server start
+                f"⚠️  The shared app-server did not start: systemctl --user status {APP_SERVER_UNIT}"
+            )
+        if not cls.keep_unit(RELAY_UNIT, cls.relay_unit_text()):
+            print(  # noqa: T201 - console output of server start
+                "⚠️  `ragon --remote` from another computer will not reach this node's sessions: "
+                f"systemctl --user status {RELAY_UNIT}"
+            )
+        return started
+
+    @classmethod
+    def relay_unit_text(cls) -> str:
+        """The user unit of the relay between the gate's container and the shared app-server.
+
+        Returns:
+            str: The unit file.
+        """
+        from dreamference.config.unit_log_directives import UnitLogDirectives
+
+        command = " ".join(
+            cls.unit_word(part)
+            for part in (
+                sys.executable,
+                "-m",
+                "dreamference.node.gate_app_server_relay",
+                str(GATE_DIR / RUNTIME_DIR / RELAY_SOCKET),
+                str(cls.app_server_socket()),
+            )
+        )
+        return (
+            "[Unit]\n"
+            "Description=Ragon relay from the model gate to the shared app-server\n"
+            "StartLimitIntervalSec=0\n\n"
+            "[Service]\n" + UnitLogDirectives.block("gate") + f"ExecStart={command}\n"
+            "Restart=on-failure\n"
+            "RestartSec=10\n\n"
+            "[Install]\n"
+            "WantedBy=default.target\n"
+        )
+
+    @classmethod
+    def keep_unit(cls, name: str, text: str) -> bool:
+        """Writes a user unit, enables it and starts it; it is restarted only when it changed.
+
+        Args:
+            name: The unit.
+            text: Its file.
+
+        Returns:
+            bool: True when systemd accepted the start.
+        """
         folder = Path("~/.config/systemd/user").expanduser()
         folder.mkdir(parents=True, exist_ok=True)
-        unit = folder / APP_SERVER_UNIT
-        text = cls.app_server_unit_text(ragon, port)
+        unit = folder / name
         changed = not unit.is_file() or unit.read_text() != text
         if changed:
             unit.write_text(text)
             cls.systemctl("daemon-reload")
         verb = "restart" if changed else "start"
-        started = (
-            cls.systemctl("enable", APP_SERVER_UNIT) == 0
-            and cls.systemctl(verb, APP_SERVER_UNIT) == 0
-        )
-        if not started:
-            print(  # noqa: T201 - console output of server start
-                f"⚠️  The shared app-server did not start: systemctl --user status {APP_SERVER_UNIT}"
-            )
-        return started
+        return cls.systemctl("enable", name) == 0 and cls.systemctl(verb, name) == 0
 
     @classmethod
     def stage_tls(cls) -> bool:
@@ -891,6 +958,8 @@ class ModelGate:
         from dreamference.node.node_settings import UNPAIRED, NodeSettings
         from dreamference.node.unpaired_node import UnpairedNode
 
+        # On a machine without a role too, whose person keeps what a secondary has at its primary.
+        only = NodePrimaryOnly.primary()
         unpaired = UnpairedNode.line()
         node_id = NodeIdentity.read()
         name = socket.gethostname().split(".", 1)[0]
@@ -913,7 +982,11 @@ class ModelGate:
             "secondary": NodeSettings.pinned_primary() is not None,
             **({UNPAIRED: unpaired} if unpaired else {}),
             # What a refused client reads; a browse of the network, so only where it is needed.
-            **({"follows_name": NodeSettings.primary_name()} if NodePrimaryOnly.on() else {}),
+            **(
+                {"only_primary": only, "follows_name": NodeSettings.primary_name()}
+                if only is not None
+                else {}
+            ),
             **(
                 {"claude_api": True, "api_services": NodeSettings.api_services()}
                 if NodeSettings.claude_api()
@@ -998,9 +1071,21 @@ class ModelGate:
         """Writes `auth.json`, the gate's copy of `[node] auth_enforce` (read on every request)."""
         from dreamference.node.node_settings import NodeSettings
 
-        (GATE_DIR / AUTH_FILE).write_text(
-            json.dumps({"enforce": NodeSettings.auth_enforce()}) + "\n"
-        )
+        cls._write(GATE_DIR / AUTH_FILE, {"enforce": NodeSettings.auth_enforce()})
+
+    @classmethod
+    def write_forge(cls, gateway: str) -> None:
+        """Tells the closed gate where the forge asks the sign-in, so that HTTPS answers there.
+
+        Args:
+            gateway: The machine's address on the forge's bridge; empty while the port is open.
+
+        Raises:
+            OSError: When the gate's folder cannot be written.
+        """
+        target = GATE_DIR / FORGE_FILE
+        if gateway or target.exists():
+            cls._write(target, {FORGE_GATEWAY: gateway})
 
     @classmethod
     def stop(cls, port: int) -> None:

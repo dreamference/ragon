@@ -204,7 +204,10 @@ pub fn window(args: &[String]) -> Result<Window, String> {
 }
 
 /// Finds the HTTPS gate of the primary with this id; it may block on the network.
-type PrimaryFinder = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+type PrimaryFinder = Arc<dyn Fn(PathBuf, String) -> FoundGate + Send + Sync>;
+
+/// The gate of the primary, when it is found.
+type FoundGate = std::pin::Pin<Box<dyn Future<Output = anyhow::Result<Option<String>>> + Send>>;
 
 /// The machine `ragon app` works on: its platform, where the app is, what installs it and where
 /// its primary is. The tests describe one of their own.
@@ -232,6 +235,118 @@ struct Desktop<'a> {
     log: &'a (dyn Fn() -> Option<PathBuf> + Sync),
 }
 
+/// What `/app` puts before `--thread`: this option, the session's root session and its folder. With
+/// them the installer can ask the level that session is at; without them it installs nothing.
+const FROM_SESSION: &str = "--from-session";
+
+/// The exit code when the app is not installed and `/airgapped` keeps it from being fetched.
+const REFUSED: i32 = 3;
+
+/// Why nothing may be fetched; [`open_on`] ends with [`REFUSED`].
+#[derive(Debug)]
+struct Refused(&'static str);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+/// The sessions and folders that `ragon app` was asked to open: their level decides, with the one
+/// of new sessions, whether the app may be fetched.
+struct Origin {
+    ids: Vec<String>,
+    folders: Vec<PathBuf>,
+    /// Whether all that decides the level is here: a thread's id does not say where it works.
+    known: bool,
+}
+
+impl Origin {
+    fn new(window: &Window, session: Option<(&str, &Path)>) -> Self {
+        let mut origin = Self { ids: Vec::new(), folders: Vec::new(), known: true };
+        if let Window::Work(args) = window {
+            for pair in args.windows(2) {
+                match pair[0].as_str() {
+                    "--thread" => origin.ids.push(pair[1].clone()),
+                    "--cwd" => origin.folders.push(pair[1].clone().into()),
+                    _ => {}
+                }
+            }
+        }
+        if !origin.ids.is_empty() {
+            origin.known = origin.ids.len() == 1 && session.is_some();
+        }
+        if let Some((root, folder)) = session {
+            origin.ids.push(root.to_string());
+            origin.folders.push(folder.to_path_buf());
+        }
+        origin
+    }
+
+    fn may_fetch(&self) -> Result<(), Refused> {
+        if crate::airgapped::resolve(None).level == crate::airgapped::Level::On {
+            return Err(Refused("downloads are disabled while /airgapped is on"));
+        }
+        if self.ids.is_empty() && self.folders.is_empty() {
+            return Ok(());
+        }
+        let ids: Vec<&str> = self.ids.iter().map(String::as_str).collect();
+        let folders: Vec<&Path> = self.folders.iter().map(PathBuf::as_path).collect();
+        // A folder that is not here, as a remote session's, has settings that cannot be read.
+        let open = self.known
+            && folders.iter().all(|folder| folder.is_dir())
+            && ragon_airgapped::Open::now(&ids, &folders).is_some();
+        open.then_some(()).ok_or(Refused(
+            "/airgapped is on for this session or folder, or its level cannot be read here; run ragon app in a shell to install the app first",
+        ))
+    }
+}
+
+/// `/app` in the terminal: `ragon app` on `thread`, whose root session is `root` and which works in
+/// `folder`, `None` when that is on another machine: a folder of the same name here has other
+/// settings. Then, or when its level was fixed at `on` at its launch, the session says neither, and
+/// nothing is installed. No pipes: on Windows the window would inherit them and hold them open.
+pub fn open_from_session(ragon: &Path, thread: &str, root: Option<&str>, folder: Option<&Path>) -> Result<(), String> {
+    let mut command = Command::new(ragon);
+    command.arg("app");
+    if let Some((root, folder)) = root.zip(folder).filter(|_| crate::airgapped::open_at_launch()) {
+        command.args([FROM_SESSION, root]).arg(folder);
+    }
+    let status = command
+        .args(["--thread", thread])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|err| format!("could not run `ragon app`: {err}"))?;
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(REFUSED) => Err("the Desktop app is not installed, and this session may not fetch it: /airgapped is on for it, or its level cannot be read on this machine; run `ragon app` in a shell to install it first".to_string()),
+        _ => Err(format!("`ragon app --thread {thread}` failed ({status}); run it in a shell to see why")),
+    }
+}
+
+/// The root session and the folder that [`FROM_SESSION`] names, and the arguments after them.
+fn from_session(args: &[String]) -> (Option<(&str, &Path)>, &[String]) {
+    match args {
+        [flag, root, folder, rest @ ..] if flag == FROM_SESSION => {
+            (Some((root.as_str(), Path::new(folder))), rest)
+        }
+        _ => (None, args),
+    }
+}
+
+/// Whether `ragon app <args>` may fetch a missing app: what [`install_desktop`] asks before it does.
+/// Public for the terminal's tests, which put what `/app` really runs to it.
+#[doc(hidden)]
+pub fn may_fetch(args: &[String]) -> Result<(), String> {
+    let (session, args) = from_session(args);
+    let (window, _) = app_request(args, true)?;
+    Origin::new(&window, session).may_fetch().map_err(|refused| refused.to_string())
+}
+
 /// Handles `ragon app [args...]` and returns the process exit code.
 pub async fn open(args: &[String]) -> i32 {
     let desktop = Desktop {
@@ -247,7 +362,7 @@ pub async fn open(args: &[String]) -> i32 {
             .and_then(|exe| exe.parent().map(Path::to_path_buf)),
         issuer: crate::auth::signin_rpc::issuer(),
         host: &crate::configured_vllm_host,
-        find_primary: Arc::new(crate::remote_default::primary_gate),
+        find_primary: Arc::new(|home, id| Box::pin(crate::remote_default::primary_gate(home, id))),
         find_app: &|bundles| {
             find_executable().or_else(|| if bundles { find_macos_app() } else { None })
         },
@@ -261,6 +376,7 @@ pub async fn open(args: &[String]) -> i32 {
 
 /// [`open`] on the machine `desktop` describes.
 async fn open_on(args: &[String], desktop: &Desktop<'_>) -> i32 {
+    let (session, args) = from_session(args);
     let config = desktop
         .home
         .as_ref()
@@ -291,7 +407,7 @@ async fn open_on(args: &[String], desktop: &Desktop<'_>) -> i32 {
 
     let existing = (desktop.find_app)(install_enabled);
     let download = install_enabled
-        .then(|| install_desktop(download_url.as_deref(), config.as_deref(), desktop));
+        .then(|| install_desktop(download_url.as_deref(), config.as_deref(), desktop, Origin::new(&window, session)));
     let executable = match app_executable(existing, download).await {
         Ok(Some(executable)) => executable,
         Ok(None) => {
@@ -301,7 +417,7 @@ async fn open_on(args: &[String], desktop: &Desktop<'_>) -> i32 {
         }
         Err(error) => {
             eprintln!("❌ Could not install ragon-app: {error:#}");
-            return 1;
+            return if error.is::<Refused>() { REFUSED } else { 1 };
         }
     };
     // Nothing to check first: the app starts its own app-server, and says in its window
@@ -577,7 +693,7 @@ const IDENTITY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A client for the installer at `url`, or for the node that serves it. Over HTTPS a node is
 /// trusted by its `pin` alone, as for a remote session; a release URL by the public authorities.
-fn installer_client(
+pub(crate) fn installer_client(
     url: &reqwest::Url,
     home: &Path,
     pin: Option<&Path>,
@@ -592,10 +708,9 @@ fn installer_client(
     if url.scheme() == "https"
         && let Some(pin) = pin
     {
-        let pin = reqwest::Certificate::from_pem(&std::fs::read(pin)?)?;
-        builder = builder
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(pin);
+        let node = crate::auth::pin::node_of(pin).context("the certificate is no node's")?;
+        let trust = crate::auth::pin::trust(&std::fs::read(pin)?, &node, url.as_str());
+        builder = builder.use_preconfigured_tls(trust.config().map_err(anyhow::Error::msg)?);
     }
     Ok(builder.build()?)
 }
@@ -617,35 +732,35 @@ async fn primary_distribution(
             gate.context("no primary is configured; connect to a primary or use --download-url")?;
         return Ok((primary_installers(gate)?, None));
     };
-    let pin = Some(crate::auth::pin::path(home, &primary)).filter(|pin| pin.is_file());
+    let pin_at = |url: &str| {
+        Some(crate::auth::pin::path_at(home, &primary, url)).filter(|pin| pin.is_file())
+    };
     if let Some(url) = gate.and_then(|gate| installer_url(gate).ok())
-        && let Ok(client) = installer_client(&url, home, pin.as_deref(), IDENTITY_TIMEOUT)
+        && let Ok(client) =
+            installer_client(&url, home, pin_at(url.as_str()).as_deref(), IDENTITY_TIMEOUT)
         && let Some(info) =
             crate::auth::fetch_info(&client, &url.origin().ascii_serialization()).await
         && info.node_id == primary
     {
-        return Ok((primary_installers(url.as_str())?, pin));
+        return Ok((primary_installers(url.as_str())?, pin_at(url.as_str())));
     }
-    // The search blocks: off the runtime's thread.
-    let (find, id) = (find.clone(), primary.clone());
-    let found = tokio::task::spawn_blocking(move || find(&id)).await?;
+    // The pin's file is chosen after the search, which may keep the door's authority beside the pin.
+    let found = find(home.to_path_buf(), primary.clone()).await?;
     let found = found.with_context(|| {
         format!(
             "your primary {primary} was not found on the network, and only it serves the desktop installer: run ragon node use <primary address>, or use --download-url"
         )
     })?;
-    Ok((primary_installers(&found)?, pin))
+    Ok((primary_installers(&found)?, pin_at(&found)))
 }
 
 async fn install_desktop(
     override_url: Option<&str>,
     config: Option<&str>,
     desktop: &Desktop<'_>,
+    origin: Origin,
 ) -> anyhow::Result<PathBuf> {
-    anyhow::ensure!(
-        crate::airgapped::resolve(None).level != crate::airgapped::Level::On,
-        "downloads are disabled while /airgapped is on"
-    );
+    origin.may_fetch()?;
     let explicit = override_url.map(installer_url).transpose()?;
     let home = desktop
         .home
@@ -657,6 +772,8 @@ async fn install_desktop(
     if let Some(existing) = (desktop.find_app)(true) {
         return Ok(existing);
     }
+    // Again: another install may have held the lock for minutes.
+    origin.may_fetch()?;
 
     let (url, pin) = if let Some(url) = explicit {
         (url, None)
@@ -673,6 +790,7 @@ async fn install_desktop(
             .map(|gate| crate::reachable_gate(&gate));
         primary_distribution(gate.as_deref(), home, &desktop.find_primary).await?
     };
+    origin.may_fetch()?;
     let client = installer_client(&url, home, pin.as_deref(), INSTALLER_TIMEOUT)?;
     let work = tempfile::tempdir()?;
     let installer = installer_file(
@@ -1159,11 +1277,16 @@ mod tests {
     /// Writes a stand-in app that prints its arguments, one to a line. A child writes it: a file
     /// this process had open for writing could still be busy in another test's fork (ETXTBSY).
     #[cfg(unix)]
-    fn put_app(app: &Path) {
-        let script = r#"mkdir -p "$(dirname "$1")" && printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$@\"" > "$1" && chmod 700 "$1""#;
+    fn put_app(app: &Path, slow_start: bool) {
+        let delay = if slow_start { "sleep 6\n" } else { "" };
+        let body = format!(
+            "#!/bin/sh\n{delay}printf '%s\\n' \"$@\" && : > \"${{0%/*}}/started\"\n"
+        );
+        let script = r#"mkdir -p "$(dirname "$1")" && printf '%s' "$2" > "$1" && chmod 700 "$1""#;
         let status = Command::new("/bin/sh")
             .args(["-c", script, "sh"])
             .arg(app)
+            .arg(body)
             .status()
             .unwrap();
         assert!(status.success());
@@ -1177,6 +1300,7 @@ mod tests {
         arch: &'static str,
         /// The primary's gate as the network search finds it.
         primary: Option<String>,
+        slow_start: bool,
         searches: Requests,
         /// The text of each installer that ran.
         installs: std::sync::Mutex<Vec<String>>,
@@ -1200,6 +1324,7 @@ mod tests {
                 os,
                 arch,
                 primary: None,
+                slow_start: false,
                 searches: Requests::default(),
                 installs: Default::default(),
             }
@@ -1237,13 +1362,18 @@ mod tests {
                 .map(ToString::to_string)
                 .chain([project])
                 .collect();
+            self.run(&args).await
+        }
+
+        /// `ragon app` with these arguments: the exit code.
+        async fn run(&self, args: &[String]) -> i32 {
             let (found, searches) = (self.primary.clone(), self.searches.clone());
             let install = |installer: &Path, app: &Path| {
                 self.installs
                     .lock()
                     .unwrap()
                     .push(std::fs::read_to_string(installer).unwrap());
-                put_app(app);
+                put_app(app, self.slow_start);
             };
             let dmg = std::sync::Mutex::new(PathBuf::new());
             let desktop = Desktop {
@@ -1254,9 +1384,10 @@ mod tests {
                 install_dir: Some(self.install_dir()),
                 issuer: None,
                 host: &|| None,
-                find_primary: Arc::new(move |id: &str| {
-                    searches.lock().unwrap().push(id.to_string());
-                    found.clone()
+                find_primary: Arc::new(move |_home, id| {
+                    searches.lock().unwrap().push(id);
+                    let found = found.clone();
+                    Box::pin(async move { Ok(found) })
                 }),
                 find_app: &|_| Some(self.app()).filter(|app| is_executable(app)),
                 run_tool: &|tool, args| {
@@ -1277,7 +1408,7 @@ mod tests {
                 release_keys: &|| Ok(vec![release_key().verifying_key().to_bytes()]),
                 log: &|| Some(self.dir.path().join(LOG_FILE)),
             };
-            open_on(&args, &desktop).await
+            open_on(args, &desktop).await
         }
 
         fn installs(&self) -> Vec<String> {
@@ -1289,7 +1420,17 @@ mod tests {
         }
 
         /// The app started once, on the project.
-        fn assert_project_opened(&self) {
+        async fn assert_project_opened(&self) {
+            // The launcher can return while the detached app is still starting. Wait for the
+            // stand-in to finish writing its arguments before reading the log.
+            let started = self.app().parent().unwrap().join("started");
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while !started.exists() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{} app did not log its arguments", self.os));
             let project = self.dir.path().join("test project").canonicalize().unwrap();
             assert_eq!(
                 std::fs::read_to_string(self.dir.path().join(LOG_FILE)).unwrap(),
@@ -1314,6 +1455,174 @@ mod tests {
     }
 
     #[cfg(unix)]
+    const THREAD: &str = "33333333-3333-7333-8333-333333333333";
+
+    /// Writes the level of one session, as `/airgapped` does.
+    #[cfg(unix)]
+    fn set_level(thread: &str, level: &str) {
+        let file = ragon_airgapped::session_file(thread).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, level).unwrap();
+    }
+
+    /// #2809. `/app` in a session: its own level decides, not only the one of new sessions.
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_keeps_to_the_level_of_the_session_it_is_opened_from() {
+        use crate::airgapped::{Level, resolve};
+        for (os, arch, _) in INSTALLERS {
+            let mut files = release(PRIMARY_INSTALLERS);
+            files.push(info(PRIMARY));
+            let (primary, asked) = node(None, files).await;
+            let mut machine = Machine::new(os, arch, true, &primary);
+            machine.primary = Some(primary);
+            machine.sign_in("");
+            set_level(THREAD, "on\n");
+            assert_eq!(resolve(Some(THREAD)).level, Level::On);
+            assert_eq!(resolve(None).level, Level::Off);
+
+            let code = machine.run(&args(&format!("--thread {THREAD}"))).await;
+            assert_eq!(*asked.lock().unwrap(), Vec::<String>::new(), "{os}");
+            assert_eq!(machine.searches(), Vec::<String>::new(), "{os}");
+            assert_eq!(machine.installs(), Vec::<String>::new(), "{os}");
+            assert_ne!(code, 0, "{os}");
+            machine.assert_nothing_opened();
+
+            put_app(&machine.app(), false);
+            let code = machine.run(&args(&format!("--thread {THREAD}"))).await;
+            assert_eq!(code, 0, "{os}: an installed app opens");
+            assert_eq!(*asked.lock().unwrap(), Vec::<String>::new(), "{os}");
+        }
+    }
+
+    /// What `/app` runs, taken from a stand-in for `ragon`, without its `app`; `code` is its exit.
+    #[cfg(unix)]
+    fn handed_over(root: Option<&str>, folder: Option<&Path>, code: i32) -> (Vec<String>, Result<(), String>) {
+        let dir = tempfile::tempdir().unwrap();
+        let ragon = dir.path().join("ragon");
+        let body = format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.args\"\nexit {code}\n");
+        // A child writes it, as in `put_app`.
+        let script = r#"printf '%s' "$2" > "$1" && chmod 700 "$1""#;
+        let written = Command::new("/bin/sh").args(["-c", script, "sh"]).arg(&ragon).arg(body).status();
+        assert!(written.unwrap().success());
+        let opened = open_from_session(&ragon, THREAD, root, folder);
+        let said = std::fs::read_to_string(format!("{}.args", ragon.display())).unwrap();
+        let mut args: Vec<String> = said.lines().map(String::from).collect();
+        assert_eq!(args.remove(0), "app");
+        (args, opened)
+    }
+
+    /// #2809, from the command `/app` runs to the installer: each thing that decides a session's
+    /// level keeps the app from being fetched, and an open session still installs it.
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_asks_all_that_decides_the_level_of_the_session() {
+        const ROOT: &str = "44444444-4444-7444-8444-444444444444";
+        crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
+        let clear = || {
+            for id in [THREAD, ROOT] {
+                let _ = std::fs::remove_file(ragon_airgapped::session_file(id).unwrap());
+            }
+        };
+        let work = tempfile::tempdir().unwrap();
+        let settings = work.path().join("dreamference.toml");
+        let away = work.path().join("not here");
+        for (os, arch, installer) in INSTALLERS {
+            for case in ["open", "thread", "root", "folder", "unreadable", "away", "remote", "no root", "shell", "url"] {
+                clear();
+                let _ = std::fs::remove_file(&settings);
+                let mut files = release(PRIMARY_INSTALLERS);
+                files.push(info(PRIMARY));
+                let (primary, asked) = node(None, files).await;
+                let mut machine = Machine::new(os, arch, true, &primary);
+                machine.primary = Some(primary.clone());
+                machine.sign_in("");
+                let (mut root, mut folder) = (Some(ROOT), Some(work.path()));
+                match case {
+                    "thread" | "url" => set_level(THREAD, "on\n"),
+                    "root" => set_level(ROOT, "on\n"),
+                    "folder" => std::fs::write(&settings, "ragon_airgapped = \"on\"\n").unwrap(),
+                    "unreadable" => set_level(THREAD, "neither\n"),
+                    "away" => folder = Some(&away),
+                    // The folder of that name here is `work`, whose settings are as open as in "open".
+                    "remote" => folder = None,
+                    "no root" => root = None,
+                    _ => {}
+                }
+                assert_eq!(crate::airgapped::resolve(None).level, crate::airgapped::Level::Off);
+                let (mut argv, _) = handed_over(root, folder, 0);
+                if case == "shell" {
+                    argv = args(&format!("--thread {THREAD}"));
+                } else if case == "url" {
+                    argv.push(format!("--download-url={primary}{PRIMARY_INSTALLERS}{installer}"));
+                }
+
+                assert_eq!(may_fetch(&argv).is_ok(), case == "open", "{os}, {case}");
+                let code = machine.run(&argv).await;
+                if case == "open" {
+                    assert_eq!(code, 0, "{os}");
+                    assert_eq!(machine.installs(), [installer]);
+                    continue;
+                }
+                assert_eq!(*asked.lock().unwrap(), Vec::<String>::new(), "{os}, {case}");
+                assert_eq!(machine.searches(), Vec::<String>::new(), "{os}, {case}");
+                assert_eq!(machine.installs(), Vec::<String>::new(), "{os}, {case}");
+                assert_eq!(code, REFUSED, "{os}, {case}");
+                machine.assert_nothing_opened();
+                put_app(&machine.app(), false);
+                assert_eq!(machine.run(&argv).await, 0, "{os}, {case}: an installed app opens");
+            }
+        }
+    }
+
+    /// The level of new sessions still decides too, and so does the folder that is opened.
+    #[cfg(unix)]
+    #[test]
+    async fn desktop_installer_asks_the_level_of_new_sessions_and_of_the_folder() {
+        crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
+        let work = tempfile::tempdir().unwrap();
+        let (gate, asked) = node(None, vec![info(PRIMARY)]).await;
+        let machine = Machine::new("windows", "x86_64", true, &gate);
+        let settings = machine.dir.path().join("test project/dreamference.toml");
+        std::fs::write(&settings, "ragon_airgapped = \"on\"\n").unwrap();
+        assert_eq!(machine.open(&[]).await, REFUSED, "the folder says on");
+        std::fs::remove_file(&settings).unwrap();
+
+        // A session at off does not open what the machine keeps closed.
+        set_level(THREAD, "off\n");
+        let user = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+        std::fs::write(&user, "ragon_airgapped = \"on\"\n").unwrap();
+        let (argv, _) = handed_over(Some(THREAD), Some(work.path()), 0);
+        assert_eq!(machine.run(&argv).await, REFUSED);
+        assert_eq!(*asked.lock().unwrap(), Vec::<String>::new());
+        machine.assert_nothing_opened();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_session_is_told_how_ragon_app_ended() {
+        crate::airgapped::note_launch_level(crate::airgapped::Level::Off);
+        let folder = Some(Path::new("/a folder"));
+        let (argv, opened) = handed_over(Some("root"), folder, 0);
+        assert_eq!(argv, [FROM_SESSION, "root", "/a folder", "--thread", THREAD]);
+        assert_eq!(opened, Ok(()));
+        let refused = handed_over(Some("root"), folder, REFUSED).1.unwrap_err();
+        assert!(refused.contains("/airgapped"), "{refused}");
+        let failed = handed_over(Some("root"), folder, 1).1.unwrap_err();
+        assert!(failed.contains("run it in a shell"), "{failed}");
+    }
+
+    /// Where the level is fixed at launch, a session launched at on says nothing that could open it.
+    #[cfg(unix)]
+    #[test]
+    fn a_session_whose_level_was_fixed_at_on_hands_nothing_over() {
+        crate::airgapped::note_launch_level(crate::airgapped::Level::On);
+        let (argv, _) = handed_over(Some("root"), Some(Path::new("/w")), 0);
+        assert_eq!(argv.contains(&FROM_SESSION.to_string()), !cfg!(target_os = "macos"));
+    }
+
+    #[cfg(unix)]
     #[test]
     async fn desktop_installer_fresh_install_from_the_primary_opens_the_project() {
         for (os, arch, installer) in INSTALLERS {
@@ -1328,7 +1637,7 @@ mod tests {
             assert_eq!(machine.installs(), [installer]);
             assert_eq!(machine.searches(), [PRIMARY]);
             assert!(!asked_for_an_installer(&asked), "{asked:?}");
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1345,8 +1654,71 @@ mod tests {
             assert_eq!(machine.open(&[]).await, 0, "{os}");
             assert_eq!(machine.installs(), [installer]);
             assert!(machine.searches().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
+    }
+
+    /// Tracker #2322: the primary's model port is closed and this client uses another node. Each case has
+    /// a process, a home and a network of its own.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    async fn desktop_installer_comes_from_the_door_while_the_model_port_is_closed() {
+        const NAME: &str = "app::tests::desktop_installer_comes_from_the_door_while_the_model_port_is_closed";
+        let Ok(case) = std::env::var("RAGON_TEST_DOOR_CASE") else {
+            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
+            let run = |case: &str| {
+                let mut run = Command::new("python3");
+                run.arg(&fixture).arg(case).arg(std::env::current_exe().unwrap()).args(["--exact", NAME, "--nocapture"]).output().unwrap()
+            };
+            let failed: Vec<String> = std::thread::scope(|scope| {
+                let runs = ["remembered", "open-again", "impostor", "intercepted"].map(|case| (case, scope.spawn(move || run(case))));
+                let ends = runs.map(|(case, run)| (case, run.join().unwrap()));
+                ends.into_iter()
+                    .filter(|(_, end)| !end.status.success())
+                    .map(|(case, end)| format!("{case}: {}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr)))
+                    .collect()
+            });
+            assert!(failed.is_empty(), "{} cases failed\n{}", failed.len(), failed.join("\n"));
+            return;
+        };
+        crate::destination::without_vpn();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
+        let port: u16 = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
+        let primary = ragon_node_locator::Node {
+            node: "fixture-id".into(),
+            name: "fixture".into(),
+            address: "::ffff:127.0.0.1".into(),
+            model_port: port,
+            ..ragon_node_locator::Node::default()
+        };
+        crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &primary).unwrap();
+        crate::auth::switcher::save_entry(&home, "fixture-id", serde_json::json!({})).unwrap();
+        let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("machine.pem"), &pin).unwrap();
+        if case == "intercepted" {
+            std::fs::write(home.join("intercepted"), "").unwrap();
+        }
+        // The node this client uses does not answer; the search is the one of `ragon app`.
+        let find: PrimaryFinder = Arc::new(|home, id| Box::pin(crate::remote_default::primary_gate(home, id)));
+        let found = primary_distribution(Some("http://127.0.0.1:9"), &home, &find).await;
+        let at_port = format!("https://fixture.local:{port}/ragon/v1/desktop/");
+        if case == "impostor" || case == "intercepted" {
+            // Another machine at the door serves no installer: what is left is the closed model port.
+            assert!(found.as_ref().map_or(true, |(url, _)| url.as_str() == at_port), "{found:?}");
+            assert!(!pin.with_file_name("door-ca.pem").exists());
+            return;
+        }
+        let (url, trusted) = found.unwrap();
+        let (expected, file) = match case.as_str() {
+            "remembered" => ("https://fixture.local/ragon/v1/desktop/", pin.with_file_name("door-ca.pem")),
+            _ => (at_port.as_str(), pin),
+        };
+        assert_eq!((url.as_str(), trusted.as_deref()), (expected, Some(file.as_path())));
+        // The certificate it is trusted by is the one that is shown there.
+        let client = installer_client(&url, &home, trusted.as_deref(), IDENTITY_TIMEOUT).unwrap();
+        let info = crate::auth::fetch_info(&client, &url.origin().ascii_serialization()).await;
+        assert_eq!(info.unwrap().node_id, "fixture-id");
     }
 
     #[cfg(unix)]
@@ -1387,7 +1759,7 @@ mod tests {
             assert_eq!(machine.open(&["--download-url", &url]).await, 0, "{os}");
             assert_eq!(machine.installs(), [installer]);
             assert!(asked.lock().unwrap().is_empty() && machine.searches().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1405,7 +1777,7 @@ mod tests {
             let three = ["SHA256SUMS", "SHA256SUMS.sig", installer].map(|name| format!("/override/{name}"));
             assert_eq!(*asked.lock().unwrap(), three);
             assert_eq!(*served.lock().unwrap(), three);
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1475,10 +1847,12 @@ mod tests {
             assert_eq!((record.path, record.version.as_str()), (app, "v0.9.12"));
 
             // An app whose record cannot be written is still installed and opened.
-            let machine = Machine::new(os, arch, true, &primary);
+            let mut machine = Machine::new(os, arch, true, &primary);
+            // The app may first run after the launcher's startup watch has elapsed.
+            machine.slow_start = true;
             std::fs::create_dir(machine.dir.path().join("ragon/desktop-app")).unwrap();
             assert_eq!(machine.open(&[]).await, 0, "{os}");
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1488,11 +1862,11 @@ mod tests {
         for (os, arch, _) in INSTALLERS {
             let (gate, asked) = node(None, release(PRIMARY_INSTALLERS)).await;
             let machine = Machine::new(os, arch, true, &gate);
-            put_app(&machine.app());
+            put_app(&machine.app(), false);
             let url = format!("--download-url={gate}/ragon/v1/desktop/unused");
             assert_eq!(machine.open(&[&url]).await, 0, "{os}");
             assert!(machine.installs().is_empty() && asked.lock().unwrap().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 
@@ -1506,11 +1880,11 @@ mod tests {
             let url = format!("--download-url={gate}/ragon/v1/desktop/unused");
             assert_eq!(machine.open(&[&url]).await, 2, "unknown option: {os}");
             machine.assert_nothing_opened();
-            put_app(&machine.app());
+            put_app(&machine.app(), false);
             assert_eq!(machine.open(&[]).await, 0, "{os}");
             assert!(machine.installs().is_empty() && machine.searches().is_empty());
             assert!(asked.lock().unwrap().is_empty());
-            machine.assert_project_opened();
+            machine.assert_project_opened().await;
         }
     }
 

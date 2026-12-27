@@ -33,6 +33,11 @@ pub fn request_or_run(repo: &Repo, settings: &Settings, exact: bool, wait: bool)
     }
     let host = SystemdHost;
     if !host.can_create_scopes() {
+        // The session checks again before it runs anything; the user would not see it refuse.
+        if let Some(why) = crate::file_limit::held(repo, settings) {
+            println!("skipped: {why}");
+            return Ok(());
+        }
         let request = if exact {
             Request::IndexExact
         } else {
@@ -216,12 +221,7 @@ pub fn write_cbmignore(repo: &Repo, settings: &Settings) -> Result<()> {
     // The session runs outside the sandbox, and a clone or the agent can plant `.cbmignore` as a
     // symlink: its target is never read, and the rename below replaces the link.
     let existing = crate::paths::read_regular(&path).unwrap_or_default();
-    let main = Repo {
-        root: repo.main_root.clone(),
-        main_root: repo.main_root.clone(),
-        is_git: repo.is_git,
-    };
-    let excluded: Vec<String> = crate::submodules::evaluate(&main, settings)
+    let excluded: Vec<String> = crate::submodules::evaluate_main(repo, settings)
         .into_iter()
         .filter(|s| !s.indexed)
         .map(|s| s.path)

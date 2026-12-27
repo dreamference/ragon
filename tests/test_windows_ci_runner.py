@@ -8,9 +8,16 @@ have no pull request trigger. PowerShell is not on the Linux test hosts, so the 
 proved on the box (scratch proofs list); these tests pin its rules and the set-up's safeguards.
 """
 
+import hashlib
+import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,7 +140,7 @@ def test_the_forge_job_runs_the_conformance_suite_against_the_built_forge() -> N
 def test_no_other_workflow_reaches_the_rel11_runner() -> None:
     others = [
         path.name
-        for path in (ROOT / ".github" / "workflows").glob("*.yml")
+        for path in (ROOT / ".github" / "workflows").glob("*.y*ml")
         if path != WORKFLOW and "rel11-win" in path.read_text(encoding="utf-8")
     ]
     assert others == []
@@ -174,3 +181,165 @@ def test_the_setup_never_clears_the_folder_of_another_runner_service() -> None:
     guard = text.index("is the folder of the runner service")
     assert guard < text.index("Remove-Item -Recurse -Force $RunnerDir")
     assert "$_.Name -ne $service -and $_.PathName" in text
+
+
+def voice_steps() -> tuple[list[str], dict[str, str]]:
+    """Read the sidecar job's steps.
+
+    Returns:
+        tuple[list[str], dict[str, str]]: The named steps in order, and each one's script.
+    """
+    flow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    steps = [step for step in flow["jobs"]["sidecars"]["steps"] if "name" in step]
+    return [step["name"] for step in steps], {step["name"]: step.get("run", "") for step in steps}
+
+
+def test_the_voice_step_needs_nothing_set_on_the_runner() -> None:
+    names, scripts = voice_steps()
+    assert names.index("Voice inputs") < names.index("Voice sidecar, built and run")
+    inputs = scripts["Voice inputs"]
+    for name in ("RAGON_VOICE_MODEL_FILE", "RAGON_VCPKG_ROOT"):
+        assert f'-Value "{name}=' in inputs
+    assert "is not set on the runner" not in scripts["Voice sidecar, built and run"]
+    build = (ROOT / "sidecars" / "voice" / "build.ps1").read_text(encoding="utf-8")
+    pinned = re.search(r"\$hash = '([0-9a-f]{64})'", build)
+    assert pinned and f"$want = '{pinned.group(1)}'" in inputs
+    assert re.search(r"/resolve/[0-9a-f]{40}/ggml-small\.bin'", inputs)
+
+
+MODEL_BYTES = b"a stand-in for the model"
+
+# Runs the step's own Python script with its git calls replaced: they are logged, and a clone
+# only leaves the folder and the bootstrap script the step goes on to use.
+PYTHON_STAND_IN = """
+import os
+import pathlib
+import runpy
+import subprocess
+import sys
+
+
+def git(command, **_):
+    assert command[0] == "git", command
+    with open(os.environ["VOICE_TEST_LOG"], "a", encoding="utf-8") as log:
+        log.write(" ".join(command) + "\\n")
+    if command[1] == "clone":
+        folder = pathlib.Path(command[-1])
+        (folder / ".git").mkdir(parents=True)
+        boot = folder / "bootstrap-vcpkg.bat"
+        boot.write_text("@exit /b 0" if os.name == "nt" else "#!/bin/sh\\nexit 0\\n")
+        boot.chmod(0o755)
+    return subprocess.CompletedProcess(command, 0)
+
+
+subprocess.run = git
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+def run_voice_inputs(
+    tmp_path: Path, served: bytes, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str], list[str]]:
+    """Run the "Voice inputs" script under pwsh with the download and git replaced (python runs for real).
+
+    Args:
+        tmp_path: The test's folder.
+        served: What the stand-in download writes.
+        env: Extra variables, as a runner's environment would set them.
+
+    Returns:
+        tuple: The finished process, the exported variables and the stand-ins' call log.
+    """
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        pytest.skip("pwsh is not installed")
+    baseline = json.loads((ROOT / "sidecars" / "voice" / "vcpkg.json").read_text())
+    script = voice_steps()[1]["Voice inputs"]
+    script = re.sub(
+        r"\$want = '[0-9a-f]{64}'", f"$want = '{hashlib.sha256(MODEL_BYTES).hexdigest()}'", script
+    )
+    served_file, log, exported = tmp_path / "served", tmp_path / "log", tmp_path / "github_env"
+    served_file.write_bytes(served)
+    log.write_text("")
+    exported.write_text("")
+    stubs = """
+function Invoke-WebRequest($Uri, $OutFile, [switch]$UseBasicParsing) {
+  Add-Content -LiteralPath $env:VOICE_TEST_LOG "download"
+  Copy-Item -LiteralPath $env:VOICE_TEST_SOURCE -Destination $OutFile
+}
+function python { & $env:VOICE_TEST_PYTHON $env:VOICE_TEST_SHIM @args }
+"""
+    runner = tmp_path / "work" / "ragon"
+    runner.mkdir(parents=True, exist_ok=True)
+    file = tmp_path / "step.ps1"
+    file.write_text(stubs + script)
+    shim = tmp_path / "python_stand_in.py"
+    shim.write_text(PYTHON_STAND_IN, encoding="utf-8")
+    done = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(file)],
+        cwd=ROOT,
+        env={
+            **{name: os.environ[name] for name in ("SystemRoot", "ComSpec") if name in os.environ},
+            "PATH": os.defpath,
+            "VOICE_TEST_LOG": str(log),
+            "VOICE_TEST_SOURCE": str(served_file),
+            "VOICE_TEST_PYTHON": sys.executable,
+            "VOICE_TEST_SHIM": str(shim),
+            "HOME": str(tmp_path),
+            "RUNNER_WORKSPACE": str(runner),
+            "GITHUB_ENV": str(exported),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    values = dict(line.split("=", 1) for line in exported.read_text().splitlines() if line)
+    calls = log.read_text().splitlines()
+    if values and "RAGON_VCPKG_ROOT" not in env:
+        assert any(call.endswith(baseline["builtin-baseline"]) for call in calls)
+    return done, values, calls
+
+
+def test_the_voice_build_folder_leaves_room_for_the_longest_path() -> None:
+    """MSBuild stops at 260 characters; measured on Windows, 36 are left for the build folder (#2280)."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["sidecars"]["steps"]
+    script = next(s["run"] for s in steps if s.get("name") == "Voice sidecar, built and run")
+    values = dict(re.findall(r'^\s*\$(\w+) = "([^"]+)"', script, re.M))
+    build = re.search(r'-Build "?([^"\s]+)"?', script)[1]
+    build = values.get(build.removeprefix("$"), build)
+    build = build.replace("$env:RUNNER_TEMP", "C:\\" + "r" * 32)  # as long as on that runner
+    build = build.replace("$env:GITHUB_RUN_ID", "51620797393")
+    assert "$" not in build
+    assert len(build) <= 36, build
+    assert "Remove-Item -LiteralPath $build -Recurse" in script
+
+
+def test_a_bare_runner_fetches_the_voice_inputs_once(tmp_path: Path) -> None:
+    done, values, calls = run_voice_inputs(tmp_path, MODEL_BYTES, {})
+    assert done.returncode == 0, done.stderr
+    assert Path(values["RAGON_VOICE_MODEL_FILE"]).read_bytes() == MODEL_BYTES
+    assert (Path(values["RAGON_VCPKG_ROOT"]) / "bootstrap-vcpkg.bat").is_file()
+    assert calls.count("download") == 1
+    assert any(call.startswith("git clone") for call in calls)  # the stand-in was asked
+    again, _, calls = run_voice_inputs(tmp_path, MODEL_BYTES, {})
+    assert again.returncode == 0, again.stderr
+    assert "download" not in calls
+    assert not any(call.startswith("git clone") for call in calls)
+
+
+def test_a_runner_with_its_own_voice_inputs_fetches_nothing(tmp_path: Path) -> None:
+    own = {"RAGON_VOICE_MODEL_FILE": "/own/model", "RAGON_VCPKG_ROOT": "/own/vcpkg"}
+    done, values, calls = run_voice_inputs(tmp_path, MODEL_BYTES, own)
+    assert done.returncode == 0, done.stderr
+    assert values == own
+    assert calls == []
+
+
+def test_a_wrong_model_download_fails_the_voice_step(tmp_path: Path) -> None:
+    done, values, _ = run_voice_inputs(tmp_path, b"not the model", {})
+    assert done.returncode != 0
+    assert "SHA-256 mismatch" in done.stderr
+    assert values == {}
+    assert not (tmp_path / "work" / "voice-inputs" / "ggml-small.bin").exists()

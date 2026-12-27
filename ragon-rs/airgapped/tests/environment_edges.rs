@@ -75,6 +75,13 @@ fn the_process_environment_is_read_as_the_command_would_see_it() {
     std::fs::create_dir_all(run.join(SEAL_DIR)).unwrap();
     write(&run.join("stray"), "");
     assert!(!sealed(&["../stray"]));
+    // One that cannot be read is a seal: only a missing one is none.
+    let unread = "3e4f5a6b-0000-4000-8000-000000000000";
+    assert!(!sealed(&[unread]));
+    let seal = run.join(SEAL_DIR).join(unread);
+    std::os::unix::fs::symlink(base.join("gone"), &seal).unwrap();
+    assert!(sealed(&[unread]));
+    std::fs::remove_file(&seal).unwrap();
 
     // The first id with a session file decides, as the thread's own comes before its root's.
     let (thread, root) = (
@@ -121,8 +128,14 @@ fn the_process_environment_is_read_as_the_command_would_see_it() {
     assert!(!read_only_network(|_| None));
     set(READ_ONLY_NETWORK_ENV_VAR, None);
 
-    // The runtime folder's own sockets are found, and denied at `on` only.
+    // The sockets of the runtime folder and of the home are found, and denied at `on` only.
     write(&run.join("bus"), "");
+    let gate = home.join(".local/state/dreamference/model-gate/runtime");
+    write(&gate.join("app-server.sock"), "");
+    assert!(host_sockets_at(true).contains(&gate), "#2166");
+    let door = home.join(".local/state/dreamference/door");
+    write(&door.join("web.sock"), "");
+    assert!(host_sockets_at(true).contains(&door), "#2409");
     assert!(host_sockets().contains(&run.join("bus")));
     assert!(host_sockets_at(true).contains(&run.join("bus")));
     assert_eq!(host_sockets_at(false), Vec::<PathBuf>::new());

@@ -575,6 +575,7 @@ mod tests {
     fn the_forced_command_drives_the_supervisor() {
         use ragon_supervisor::job_exec::Sandbox;
         use ragon_supervisor::job_runner::{InProcessSpawner, Runner};
+        use ragon_supervisor::job_service::Permit;
         use ragon_supervisor::job_socket::SocketServer;
         use ragon_supervisor::jobs::Store;
         use std::sync::Arc;
@@ -607,7 +608,11 @@ mod tests {
         let runner_thread = {
             let (store, sandbox, stop) = (store.clone(), sandbox.clone(), Arc::clone(&stop));
             std::thread::spawn(move || {
-                let spawner = InProcessSpawner { store: store.clone(), sandbox: sandbox.clone() };
+                let spawner = InProcessSpawner {
+                    store: store.clone(),
+                    sandbox: sandbox.clone(),
+                    permit: Arc::new(|| Permit::new(Some(Box::new(|| Ok(false))))),
+                };
                 let mut runner = Runner::new(store, spawner, vec!["ragon".into(), "server".into(), "job".into(), "exec".into()], sandbox);
                 runner.run_with_wake(&stop, &wake);
             })

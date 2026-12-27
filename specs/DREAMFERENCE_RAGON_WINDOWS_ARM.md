@@ -211,7 +211,7 @@ The resolution tiers need one change: today "a node → loopback" means a machin
 
 - Commands run as `CodexSandboxOnline` or `CodexSandboxOffline`, local accounts that setup creates. **They are shared with any upstream Codex on the same machine**: `service_identity.rs` keeps "each packaged channel's service and pipe separate while accounts remain shared". A Ragon install and an Codex install coexist, and neither sees the other's `CODEX_HOME`.
 - **Filesystem:** writes are allowed only to roots that setup grants to the sandbox accounts through ACLs (`workspace_acl.rs`, `acl.rs`); reads are granted per policy (`core/src/windows_sandbox_read_grants.rs`).
-- **Network:** the offline account is blocked by Windows Firewall rules scoped to its SID and by WFP filters on `ALE_USER_ID` (`setup_provisioning/firewall.rs`, `wfp.rs`). Both are kernel-enforced and persistent. Rule names say "Codex Sandbox Offline …" in the firewall's interface. Renaming them would be a patch for no protection, so this spec leaves them.
+- **Network:** the offline account is blocked by Windows Firewall rules scoped to its SID and by WFP filters on `ALE_USER_ID` (`setup_provisioning/firewall.rs`, `wfp.rs`). Both are kernel-enforced and persistent. The firewall rules do not stop loopback; patch `0071`'s WFP filters do, except for the managed proxy's ports when a proxy is allowed. Rule names say "Codex Sandbox Offline …" in the firewall's interface. Renaming them would be a patch for no protection, so this spec leaves them.
 
 **To verify on the first machine:** whether `CodexSandboxOnline` can read `%USERPROFILE%\.ragon\node.json` (needed by `ragon-search`) and execute `ragon-search.exe` from the install directory; whether `%TEMP%` is a writable root.
 

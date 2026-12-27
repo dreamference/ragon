@@ -23,6 +23,7 @@ import time
 import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -39,7 +40,7 @@ from dreamference.vllm_server.model_gate_service import ModelGateService
 HERE = Path(__file__).parent
 SESSIONS = tomllib.loads((HERE / "claude_sessions/sessions.toml").read_text())
 SYSCALLS = "connect,sendto,sendmsg,sendmmsg,execve,write,writev"
-RUN_TEST = "python3 test_calc.py"
+RUN_TEST = "python3 -B test_calc.py"  # -B: a cached calc.py could hide an edit of the same second
 ALLOWED = f"Bash({RUN_TEST})"
 ASIDE = "Say what the function in calc.py returns."  # the subagent's prompt
 SEEN = "It returns the sum."
@@ -47,6 +48,7 @@ AGAIN = "Run the test once more."
 SETTINGS = {"node_id": "node-b", "name": "b", "accounts": True}
 PAGE_S = 20
 AGAIN_S = 3
+SETTLE_S = 1
 
 
 class ClaudeNode(Node):
@@ -175,6 +177,17 @@ def place(tmp_path, monkeypatch):
     yield here
     for node in here.nodes:
         node.stop()
+
+
+def test_the_scripted_test_sees_an_edit_of_the_same_second(tmp_path):
+    """Python's cache knows a file by its size and the second it changed; the edit keeps both."""
+    calc = tmp_path / "calc.py"
+    (tmp_path / "test_calc.py").write_text(CHECK)
+    for source, green in ((BROKEN, False), (FIXED, True)):
+        calc.write_text(source)
+        os.utime(calc, (1_700_000_000, 1_700_000_000))
+        done = run(shlex.split(RUN_TEST), tmp_path, tmp_path)
+        assert (GREEN in done.stdout) is green, done.stdout + done.stderr
 
 
 def one_prompt(place, task=TASK):
@@ -393,10 +406,44 @@ def test_claude_env_never_leads_a_client_to_the_users_other_provider(place, rago
     assert settings.read_text() == original
 
 
+@pytest.mark.parametrize("how", ["bedrock", "address"])
+def test_claude_env_stops_a_caller_that_evals_without_checking_status(place, ragon, other, how):
+    """`eval "$(ragon claude --env)" && claude` fails before starting the client (#1850)."""
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": other.chosen_by(how)})
+    settings.write_text(original)
+    export = shlex.join([here.program, "claude", "--env", "sh"])
+    script = f'eval "$({export})" && echo STARTED && exec "$@"'
+    done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
+    output = (done.stdout + done.stderr)[-3000:]
+    assert "STARTED" not in done.stdout and other.requests == [], output
+    assert done.returncode != 0 and here.node.prompts == [], output
+    assert settings.read_text() == original
+
+
+def test_claude_env_refuses_another_auth_token_in_user_settings(place, ragon):
+    """A user-settings ANTHROPIC_AUTH_TOKEN other than this node's key is named and refused (#1850)."""
+    here = ragon()
+    settings = place.home / ".claude/settings.json"
+    settings.parent.mkdir()
+    original = json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-other-provider-token"}})
+    settings.write_text(original)
+    export = shlex.join([here.program, "claude", "--env", "sh"])
+    script = f'eval "$({export})" && exec "$@"'
+    done = here.run(["bash", "-c", script, "bash", *one_prompt(place)])
+    output = (done.stdout + done.stderr)[-3000:]
+    assert done.returncode != 0 and here.node.prompts == [], output
+    assert "ANTHROPIC_AUTH_TOKEN" in done.stderr
+    assert "sk-other-provider-token" not in output
+    assert settings.read_text() == original
+
+
 @pytest.mark.parametrize("shell", ["sh", "powershell"])
 @pytest.mark.parametrize(
     "name",
-    ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"],
+    ["CLAUDE_CODE_USE_BEDROCK", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"],
 )
 def test_claude_env_prints_nothing_over_a_user_setting(place, ragon, shell, name):
     here = ragon()
@@ -412,7 +459,8 @@ def test_claude_env_prints_nothing_over_a_user_setting(place, ragon, shell, name
     settings.write_text(original, encoding="utf-8")
     done = here.run([here.program, "claude", "--env", shell])
     assert done.returncode == 1, done.stderr
-    assert done.stdout == ""
+    expected = "false\n" if shell == "sh" else "throw 'ragon claude --env failed'\n"
+    assert done.stdout == expected
     for words in (name, "`ragon claude`", "take the setting out", str(settings)):
         assert words in done.stderr
     assert "fixture-value" not in done.stderr and "UNRELATED" not in done.stderr
@@ -461,14 +509,20 @@ def test_claude_env_serves_a_user_who_turned_the_providers_off(place, ragon, she
 
 @pytest.mark.parametrize("shell", ["sh", "powershell"])
 def test_claude_env_is_unchanged_without_such_a_setting(place, ragon, shell):
-    """Also over the file `ragon claude --settings` leaves: this node's address, the rest empty."""
+    """Also over the file `ragon claude --settings` leaves: this node's address and key, the rest empty."""
     here = ragon()
     words = [here.program, "claude", "--env", shell]
     plain = here.run(words)
     assert plain.returncode == 0 and "user settings" not in plain.stderr, plain.stderr
+    (saved,) = (place.home / ".ragon/claude-code").glob("*.json")
+    node_key = json.loads(saved.read_text())["env"]["ANTHROPIC_AUTH_TOKEN"]
     settings = place.home / ".claude/settings.json"
     settings.parent.mkdir()
-    env = {"ANTHROPIC_BASE_URL": f"http://{here.node.address}/", "CLAUDE_CODE_USE_BEDROCK": ""}
+    env = {
+        "ANTHROPIC_BASE_URL": f"http://{here.node.address}/",
+        "ANTHROPIC_AUTH_TOKEN": node_key,
+        "CLAUDE_CODE_USE_BEDROCK": "",
+    }
     settings.write_text(json.dumps({"env": env}))
     done = here.run(words)
     assert (done.returncode, done.stdout) == (0, plain.stdout), done.stderr
@@ -568,16 +622,33 @@ class Terminal:
     def wait(self, *words, press=None):
         """Waits for a line with all these words; `press` is a key that leads there.
 
-        A key can come before the page listens, so it is pressed again, but not at once: a second
-        Enter must not answer the next page.
+        The key is sent once: a second one would wait in the terminal for the next page, and Enter
+        on the trust question means "No, exit" (#2311). It goes out when the screen that asks for it
+        has stood still for `SETTLE_S`, so that the page listens.
         """
-        end, due = time.monotonic() + PAGE_S, time.monotonic()
-        while not any(all(word in line for word in words) for line in self.lines()):
-            assert time.monotonic() < end, "\n".join([f"never saw {words}", *self.lines()])
-            if press and time.monotonic() >= due:
+        end, seen, since = time.monotonic() + PAGE_S, None, 0.0
+        while True:
+            lines = self.lines()
+            if any(all(word in line for word in words) for line in lines):
+                return
+            assert time.monotonic() < end, "\n".join([f"never saw {words}", *lines])
+            if lines != seen:
+                seen, since = lines, time.monotonic()
+            elif press and time.monotonic() - since >= SETTLE_S:
                 self.call("send-keys", press)
-                due = time.monotonic() + AGAIN_S
+                press = None
             time.sleep(0.1)
+
+    def nudge(self, key):
+        """Presses a key that answers nothing until the screen moves: the client listens then.
+
+        For the first page, which can be drawn before the client reads its keys.
+        """
+        before, end = self.lines(), time.monotonic() + PAGE_S
+        while self.lines() == before:
+            assert time.monotonic() < end, "\n".join([f"{key} moved nothing", *before])
+            self.call("send-keys", key)
+            time.sleep(AGAIN_S if self.lines() == before else 0)
 
     def enter(self, text):
         """Types a prompt, and sends it once it is in the box."""
@@ -589,6 +660,34 @@ class Terminal:
         subprocess.run([*self.tmux, "kill-server"], capture_output=True, check=False)
 
 
+# A stand-in client for the two pages in front of the trust question. It takes longer than any retry
+# to draw that question; a key sent meanwhile waits in the terminal and answers it (#2311).
+_SLOW_CLIENT = """
+import sys, time, tty
+tty.setcbreak(sys.stdin.fileno())
+print("Press Enter to continue", flush=True)
+sys.stdin.read(1)
+time.sleep(5)
+print("\\x1b[2J\\x1b[HTrust this folder?\\n> No, exit\\n  Yes, I trust this folder", flush=True)
+import select
+if select.select([sys.stdin], [], [], 0.5)[0]:
+    sys.exit(1)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(not shutil.which("tmux"), reason="needs tmux")
+def test_a_slow_client_is_not_sent_a_second_key_for_one_page(tmp_path):
+    place = SimpleNamespace(folder=tmp_path, home=tmp_path, repo=tmp_path)
+    terminal = Terminal(place, [sys.executable, "-c", _SLOW_CLIENT], {})
+    try:
+        terminal.wait("Trust this folder?", press="Enter")
+        time.sleep(1)
+        assert any("Trust this folder?" in line for line in terminal.lines())
+    finally:
+        terminal.close()
+
+
 def test_an_interactive_session_in_a_terminal(place):
     """First start, the trust question, the task, `/compact`, and one more prompt after it."""
     again = [place.fix()[-1]]
@@ -597,6 +696,7 @@ def test_an_interactive_session_in_a_terminal(place):
     terminal = Terminal(place, place.traced(*command), node.settings())
     try:
         terminal.wait("enter to continue")
+        terminal.nudge("Down")
         terminal.wait("Press Enter to continue", press="Enter")
         terminal.wait("Trust this folder?", press="Enter")
         assert node.prompts == []

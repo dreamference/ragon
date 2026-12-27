@@ -1,14 +1,15 @@
 import { spawn, type SpawnOptionsWithoutStdio } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { parse } from "smol-toml";
 import { ChildProcess } from "../../shared/server";
+import { Asked, permits } from "../../ui/src/approval-scope";
 import { socketStdio } from "./ssh-socket";
+import { parseToml } from "./toml";
 
 export function sshProjectsEnabled(home: string | null): boolean {
   if (!home) return false;
   try {
-    const features = parse(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
+    const features = parseToml(fs.readFileSync(path.join(home, "config.toml"), "utf8")).features;
     return record(features).remote_sessions === true;
   } catch {
     return false;
@@ -78,7 +79,10 @@ export class SshProject {
   private openRequest: string | null = null;
   private readonly lists = new Set<string>();
   private readonly threads = new Set<string>();
-  private readonly approvals = new Set<string>();
+  /** What each waiting approval asks, by id. */
+  private readonly approvals = new Map<string, Record<string, unknown>>();
+  /** What each of them asks for: what an answer is held to as it is written. */
+  private readonly asked = new Asked();
   private failOpen: ((error: Error) => void) | null = null;
 
   constructor(
@@ -145,14 +149,20 @@ export class SshProject {
     switch (message.method) {
       case undefined: {
         const { decision } = record(message.result);
-        if ((decision !== "accept" && decision !== "decline") || !this.approvals.delete(key)) {
+        const asked = this.approvals.get(key);
+        if ((decision !== "accept" && decision !== "decline") || !asked) {
           throw new Error("This SSH approval is no longer waiting.");
         }
+        if (decision === "accept" && !permits(asked, decision)) throw new Error("This SSH request does not take that answer.");
+        // An approval is held to what its card showed, by the last message the host wrote.
+        const refused = this.asked.refusal(message);
+        if (refused) throw new Error(refused);
+        this.approvals.delete(key);
         this.write({ id, result: { decision } });
         return;
       }
       case "initialize":
-        this.request(id, message.method, { clientInfo: { name: "ragon-desktop-ssh", title: "Ragon Desktop", version: "1" } });
+        this.request(id, message.method, { clientInfo: { name: "ragon-desktop-ssh", title: "Ragon Desktop", version: "1" }, capabilities: { experimentalApi: true } });
         return;
       case "thread/list":
         this.request(id, message.method, { cwd: this.cwd, cursor: typeof params.cursor === "string" ? params.cursor : null, limit: 50 });
@@ -209,6 +219,7 @@ export class SshProject {
     this.lists.clear();
     this.threads.clear();
     this.approvals.clear();
+    this.asked.clear();
     this.failOpen?.(new Error(detail));
     this.failOpen = null;
   }
@@ -242,6 +253,11 @@ export class SshProject {
     const message = record(value);
     const key = JSON.stringify(message.id);
     const params = record(message.params);
+    // What a request ends is over, whether or not this project can answer the newer one.
+    for (const { id, thread } of this.asked.take(message)) {
+      this.approvals.delete(JSON.stringify(id));
+      if (thread === this.thread) this.message({ method: "serverRequest/resolved", params: { threadId: thread, requestId: id } });
+    }
     if (typeof message.method === "string") {
       const current = this.thread !== null && params.threadId === this.thread;
       if ("id" in message) {
@@ -249,7 +265,7 @@ export class SshProject {
           this.child?.write({ id: message.id, error: { code: -32601, message: "This SSH project cannot answer that request." } });
           return;
         }
-        this.approvals.add(key);
+        this.approvals.set(key, params);
       } else {
         if (!current) return;
         if (message.method === "serverRequest/resolved") this.approvals.delete(JSON.stringify(params.requestId));

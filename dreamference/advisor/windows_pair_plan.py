@@ -4,6 +4,12 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Final
 
+from dreamference.advisor.windows_pair_box import (
+    DEDICATED_MIB,
+    DRIVER_MIB,
+    RESERVE_MIB,
+    WindowsPairBox,
+)
 from dreamference.advisor.windows_pair_loader import (
     EXPERT_WIDTH,
     EXPERTS,
@@ -18,13 +24,8 @@ LAYERS: Final = 45
 CUT: Final = 24
 CONTEXT: Final = 65_536
 CHUNK: Final = 512
-WINDOWS_RESERVE: Final = 12 * GIB
-DEDICATED_MIB: Final = 96 * 1024
-# The desktop and other programs hold about 180 MiB on an idle box.
-ADAPTER_MIB: Final = 256
-# Left for what the plan cannot count: the driver rounds up about 65 separate buffers (cache,
-# scratch, rows). That adds 1.3 MB if it rounds to 64 KiB, and 69 MB if it rounds to 2 MiB.
-MIN_MARGIN: Final = 64 * MIB
+WINDOWS_RESERVE: Final = RESERVE_MIB * MIB
+MIN_MARGIN: Final = DRIVER_MIB * MIB
 
 # Shapes and sizes from the 33 shard headers of GLM-5.3-Flash-NVFP4.
 VOCAB: Final = (154_880, HIDDEN)
@@ -191,40 +192,46 @@ class WindowsPairPlan:
             ValueError: A reading cannot be right, so the box cannot be judged.
         """
         if dedicated_mib <= 0:
-            raise ValueError(f"{self.label}: {dedicated_mib} MiB is not a dedicated memory size")
-        if in_use_mib < 0:
-            raise ValueError(f"{self.label}: {in_use_mib} MiB is not a reading of memory in use")
-        adapter = max(in_use_mib, ADAPTER_MIB) * MIB
-        return dedicated_mib * MIB - WINDOWS_RESERVE - adapter - self.peak
+            raise ValueError(f"{dedicated_mib} MiB is not a dedicated memory size")
+        if not 0 <= in_use_mib <= dedicated_mib:
+            raise ValueError(f"{in_use_mib} MiB is not a reading of memory in use")
+        return (dedicated_mib - in_use_mib) * MIB - WINDOWS_RESERVE - self.peak
+
+    def refusal(self, box: WindowsPairBox, rows_mib: int = 0) -> str:
+        """Why the engine would not load the half on this box, in its words; empty when it would."""
+        return box.refusal(-(-self.peak // MIB), rows_mib)
+
+    def budget(self, box: WindowsPairBox) -> str:
+        """The half's bytes beside the box's GPU memory; without that reading, the half's alone."""
+        parts = (
+            f"{self.label}: weights {self.weights} B + cache {self.cache} B + scratch "
+            f"{self.scratch} B + rows {self.rows} B + upload {WindowsPairLoader.UPLOAD} B"
+        )
+        if box.dedicated_mib is None or box.in_use_mib is None:
+            return f"{parts} = {self.peak / GIB:.3f} GiB"
+        try:
+            margin = self.margin(box.dedicated_mib, box.in_use_mib)
+        except ValueError:
+            return f"{parts} = {self.peak / GIB:.3f} GiB"
+        budget = box.dedicated_mib * MIB - WINDOWS_RESERVE
+        return (
+            f"{parts} + other programs {box.in_use_mib * MIB} B = {(budget - margin) / GIB:.3f} of "
+            f"{budget / GIB:.3f} GiB; margin {margin:+d} B"
+        )
 
     @classmethod
     def report(
         cls,
         emit: Callable[[str], None],
-        dedicated_mib: tuple[int, int] = (DEDICATED_MIB, DEDICATED_MIB),
-        in_use_mib: tuple[int, int] = (0, 0),
+        boxes: tuple[WindowsPairBox, WindowsPairBox],
+        rows_mib: int = 0,
     ) -> int:
-        """Prints both plans; returns failure when a box is short or its reading is invalid."""
+        """Prints both plans; returns failure when a box is short or a reading is missing."""
         emit("One 65,536-token session per box; 12 GiB of each GPU stays reserved for Windows.")
-        short = False
-        for stage, dedicated, in_use in zip(cls.pair(), dedicated_mib, in_use_mib, strict=True):
-            budget = dedicated * MIB - WINDOWS_RESERVE
-            try:
-                margin = stage.margin(dedicated, in_use)
-            except ValueError as error:
-                short = True
-                emit(f"❌ {error}. Read this box again.")
-                continue
-            emit(
-                f"{stage.label}: weights {stage.weights} B + cache {stage.cache} B + "
-                f"scratch {stage.scratch} B + rows {stage.rows} B + upload {WindowsPairLoader.UPLOAD} B + "
-                f"other programs {max(in_use, ADAPTER_MIB) * MIB} B = "
-                f"{(budget - margin) / GIB:.3f} of {budget / GIB:.3f} GiB; margin {margin:+d} B"
-            )
-            if margin < MIN_MARGIN:
-                short = True
-                emit(
-                    f"❌ {stage.label} does not fit: this box is {MIN_MARGIN - margin} B short "
-                    f"of the plan with its {MIN_MARGIN // MIB} MiB margin. Do not load it here."
-                )
-        return int(short)
+        failed = False
+        for stage, box in zip(cls.pair(), boxes, strict=True):
+            emit(stage.budget(box))
+            if why := stage.refusal(box, rows_mib):
+                failed = True
+                emit(f"❌ {stage.label} does not fit: {why}")
+        return int(failed)

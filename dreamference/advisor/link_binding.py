@@ -14,7 +14,8 @@ from typing import Final
 BIND_NAME: Final[str] = "link.bind"
 KEY_NAME: Final[str] = "link.key"
 PEERS_NAME: Final[str] = "link.peers"
-LINK_FILES: Final[tuple[str, ...]] = (KEY_NAME, PEERS_NAME, BIND_NAME)
+NEXT_NAME: Final[str] = "link.next"  # a middle stage only: the key of the stage behind it
+LINK_FILES: Final[tuple[str, ...]] = (KEY_NAME, PEERS_NAME, NEXT_NAME, BIND_NAME)
 TAG: Final[bytes] = b"ragon-advisor-link-binding-v1"
 LEN_BYTES: Final[int] = 8
 
@@ -38,6 +39,8 @@ class LinkBinding:
         Raises:
             OSError: A key file or the CA file named by `ca_file` cannot be read.
         """
+        from dreamference.advisor.setup_snapshot import SetupSnapshot
+
         ca_bytes = Path(ca_file).read_bytes() if ca_file else b""
         value = cls.digest(
             peer,
@@ -47,4 +50,4 @@ class LinkBinding:
             (root / KEY_NAME).read_bytes(),
             (root / PEERS_NAME).read_bytes(),
         )
-        (root / BIND_NAME).write_text(value + "\n", encoding="utf-8")
+        SetupSnapshot.write_private(root / BIND_NAME, f"{value}\n".encode())

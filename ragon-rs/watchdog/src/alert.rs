@@ -9,7 +9,7 @@ use crate::{Role, Settings};
 use ragon_airgapped::{FileRead, Level, read_file, resolve_read};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
@@ -607,11 +607,19 @@ fn loopback(homeserver: &str) -> Option<SocketAddr> {
 }
 
 /// Reads a file that only its owner can read. On Windows the protected folder's permissions apply.
+/// A link is refused: what is checked is this path, and the link's target can have an access list.
 pub(crate) fn read_private<D: DeserializeOwned>(path: &Path) -> io::Result<D> {
-    let file = File::open(path)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut options,
+        rustix::fs::OFlags::NOFOLLOW.bits() as i32,
+    );
+    let file = options.open(path)?;
     let metadata = file.metadata()?;
     #[cfg(unix)]
-    let private = std::os::unix::fs::PermissionsExt::mode(&metadata.permissions()) & 0o077 == 0;
+    let private = crate::local::is_private(path, &metadata);
     #[cfg(not(unix))]
     let private = true;
     if !metadata.is_file() || !private || metadata.len() > FILE_LIMIT {

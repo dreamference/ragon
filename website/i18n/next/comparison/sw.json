@@ -3,7 +3,7 @@
   "comparison.row.licence": "Aina ya leseni",
   "comparison.row.where": "Inapoendeshwa",
   "comparison.row.phone_home": "Miunganisho inayopiga simu nyumbani",
-  "comparison.ragon.licence": "kwa mujibu wa LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "kwenye mashine yako",
   "comparison.ragon.phone_home": "0, imethibitishwa na audit egress",
   "comparison.ollama.licence": "MIT",

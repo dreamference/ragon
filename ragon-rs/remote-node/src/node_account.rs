@@ -497,9 +497,11 @@ impl ServiceNode {
     #[cfg(windows)]
     fn send(&self, line: &str) -> io::Result<String> {
         use ragon_supervisor::{named_pipe, windows_service};
-        let process = match self.process {
-            Some(process) => process,
-            None => windows_service::query(&self.name)?.map(|service| service.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?,
+        // Asked before the line is sent and again after the answer.
+        let (named, service) = (self.process, self.name.clone());
+        let process = move || match named {
+            Some(process) => Ok(process),
+            None => Ok(windows_service::query(&service)?.map(|found| found.pid).filter(|pid| *pid != 0).ok_or(io::ErrorKind::NotConnected)?),
         };
         match named_pipe::call(&named_pipe::name(&self.name), process, line, ANSWER) {
             // Windows lets a stranger write nothing at all.
@@ -510,15 +512,26 @@ impl ServiceNode {
 
     #[cfg(unix)]
     fn send(&self, line: &str) -> io::Result<String> {
-        let mut stream = UnixStream::connect(self.state.join(SOCKET_NAME))?;
-        stream.set_read_timeout(Some(ANSWER))?;
-        stream.set_write_timeout(Some(REQUEST))?;
-        // A service that refuses this account answers without reading the request.
-        let sent = stream.write_all(line.as_bytes());
-        let mut answer = String::new();
-        BufReader::new(stream).read_line(&mut answer)?;
-        if answer.is_empty() { sent.and(Err(io::ErrorKind::UnexpectedEof.into())) } else { Ok(answer) }
+        exchange(UnixStream::connect(self.state.join(SOCKET_NAME))?, line)
     }
+}
+
+/// Sends `line` over a connection to the node's service and reads the line it answers.
+#[cfg(unix)]
+fn exchange(mut stream: UnixStream, line: &str) -> io::Result<String> {
+    // A service that refuses this account answers and hangs up without reading the request,
+    // perhaps before this runs. A Mac then refuses a timeout on the socket (EINVAL): nothing can
+    // block on it any more, and the answer is still there to read.
+    for set in [stream.set_read_timeout(Some(ANSWER)), stream.set_write_timeout(Some(REQUEST))] {
+        match set {
+            Err(error) if error.kind() != io::ErrorKind::InvalidInput => return Err(error),
+            _ => {}
+        }
+    }
+    let sent = stream.write_all(line.as_bytes());
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer)?;
+    if answer.is_empty() { sent.and(Err(io::ErrorKind::UnexpectedEof.into())) } else { Ok(answer) }
 }
 
 /// A node's key, certificate and pin, wherever they are kept.
@@ -669,6 +682,17 @@ mod files_tests {
         folder
     }
 
+    /// The service refuses an account without reading its request, and may have closed the
+    /// connection before the client has done anything with it (#1596).
+    #[cfg(unix)]
+    #[test]
+    fn an_answer_is_read_from_a_service_that_has_already_hung_up() {
+        let (client, mut service) = UnixStream::pair().unwrap();
+        service.write_all(b"1  refused\n").unwrap();
+        drop(service);
+        assert_eq!(exchange(client, "certificate-read \n").unwrap(), "1  refused\n");
+    }
+
     fn pin(home: &Path, text: &str) {
         let file = primary_pin::path(home);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -771,13 +795,13 @@ mod files_tests {
 
     #[test]
     fn the_installed_service_is_found_by_what_it_runs_whatever_its_name() {
-        let other = |name: &str, line: &str| (name.to_string(), line.to_string());
+        let other = |name: &str, line: &str| (name.to_string(), Ok(line.to_string()));
         let others = [
             other("EventLog", r"%SystemRoot%\System32\svchost.exe -k LocalServiceNetworkRestricted -p"),
             other("db", r#""C:\db\db.exe" server run --config C:\db"#),
         ];
         assert_eq!(among(&others), Ok(None));
-        let node = |name: &str, state: &str| (name.to_string(), service_line(name, state));
+        let node = |name: &str, state: &str| (name.to_string(), Ok(service_line(name, state)));
         for (name, state) in [("ragon-node", r"C:\ProgramData\Ragon\node"), ("custom-node", r"D:\my nodes\one\")] {
             let services = [&others[..], &[node(name, state)]].concat();
             let node = FoundNode { name: name.into(), program: r"C:\Program Files\Ragon\ragon.exe".into(), state: state.into() };
@@ -927,8 +951,9 @@ mod files_tests {
     fn the_command_lines_of_this_pcs_services_are_read() {
         let services = services::command_lines().unwrap();
         let log = services.iter().find(|(name, _)| name.eq_ignore_ascii_case("EventLog")).expect("every Windows has it");
-        assert!(log.1.to_ascii_lowercase().contains("svchost.exe"), "{log:?}");
-        assert_eq!(InstalledNode::find().unwrap().is_some(), services.iter().any(|(_, line)| line.contains("server run --service")));
+        assert!(log.1.as_ref().unwrap().to_ascii_lowercase().contains("svchost.exe"), "{log:?}");
+        let a_node = services.iter().any(|(_, line)| line.as_ref().is_ok_and(|line| line.contains("server run --service")));
+        assert_eq!(InstalledNode::find().unwrap().is_some(), a_node);
     }
 
     struct Both(io::Cursor<Vec<u8>>, Vec<u8>);

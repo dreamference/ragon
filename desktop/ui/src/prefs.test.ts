@@ -5,6 +5,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_PREFS, STORAGE_KEY, loadPrefs, sanitize, savePrefs } from "./prefs";
+import { projectFolder } from "./worktrees";
 
 /** What loads when the stored preferences cannot be read. */
 const UNREADABLE = { ...DEFAULT_PREFS, shellApprovalDeny: false };
@@ -126,5 +127,35 @@ describe("restart", () => {
     const loaded = await loadPrefs();
     expect(loaded).toEqual(sanitize(saved));
     expect(loaded.pinnedThreads).toEqual(["t1", "t2"]);
+  });
+});
+
+describe("pins, order and worktree folders saved by 0.9.11 on Windows (#2561)", () => {
+  // 0.9.11 joined the default folder as `D:\p` + `Documents/Ragon`. The app server stores a thread's folder with
+  // backslashes, but the window kept its own spelling as a worktree's `sourceCwd`, and pinned and ordered that group.
+  const mixed = "D:\\p/Documents/Ragon";
+  const spelled = "D:\\p\\Documents\\Ragon";
+  const link = { checkout: "D:\\w\\1", cwd: "D:\\w\\1", source: spelled, sourceCwd: mixed, location: "worktree", snapshot: null };
+  const groupOf = (prefs: ReturnType<typeof sanitize>) => projectFolder({ id: "t", cwd: "D:\\w\\1" }, prefs.worktreeThreads);
+
+  it("finds the pin and the place of the folder's group", () => {
+    const prefs = sanitize({ worktreeThreads: { t: link }, pinnedProjects: [mixed], projectOrder: ["project:a", `folder:${mixed}`] });
+    expect(groupOf(prefs)).toBe(spelled);
+    expect(prefs.pinnedProjects).toEqual([spelled]);
+    expect(prefs.projectOrder).toEqual(["project:a", `folder:${spelled}`]);
+  });
+
+  it("keeps the first place when both spellings stand", () => {
+    const prefs = sanitize({
+      pinnedProjects: [spelled, "D:\\other", mixed],
+      projectOrder: [`folder:${mixed}`, "folder:D:\\other", `folder:${spelled}`],
+    });
+    expect(prefs.pinnedProjects).toEqual([spelled, "D:\\other"]);
+    expect(prefs.projectOrder).toEqual([`folder:${spelled}`, "folder:D:\\other"]);
+  });
+
+  it("leaves every other folder as it was saved", () => {
+    const folders = ["/home/a/x/", "/home/a/x", "d:\\P\\documents\\ragon", spelled, "D:\\p\\Documents"];
+    expect(sanitize({ pinnedProjects: folders }).pinnedProjects).toEqual(folders);
   });
 });

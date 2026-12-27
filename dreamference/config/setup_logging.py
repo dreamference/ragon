@@ -117,9 +117,9 @@ def telemetry_enabled(environ: Mapping[str, str] | None = None) -> bool:
         text = path.read_text(encoding="utf-8")
         if "telemetry" not in text:
             return False
-        import tomllib
+        from dreamference import toml_reader
 
-        features = tomllib.loads(text).get("features")
+        features = toml_reader.loads(text).get("features")
     except (OSError, ValueError):
         return False
     return isinstance(features, dict) and features.get("telemetry") is True

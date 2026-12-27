@@ -6,6 +6,8 @@ in menu order. The English page is written to ``website/index.html`` and, as ``/
 ``website/en/index.html``; every other language goes to ``website/<code>/index.html``.
 
 Run ``python website/src/website_builder.py`` (a test checks that the committed pages are current).
+Law 10.15: ``README.md`` closely matches the built English front page
+(``website/src/site_readme_check.py``); change the README in the same landing as any front-page change.
 """
 
 from __future__ import annotations
@@ -46,6 +48,13 @@ NAMED_CRAWLERS: Final[tuple[str, ...]] = (
     "CCBot",
 )
 DEFAULT_LANGUAGE: Final[str] = "en"
+# /.well-known/security.txt (RFC 9116): where to report a vulnerability. The date is fixed so the committed file
+# is stable; tests/test_site_security_txt.py fails 60 days before it, and a new date is at most a year ahead.
+SECURITY_EMAIL: Final[str] = "security@dreamference.ai"
+SECURITY_REPORT_URL: Final[str] = "https://github.com/dreamference/ragon/security/advisories/new"
+SECURITY_POLICY_URL: Final[str] = "https://github.com/dreamference/ragon/blob/main/SECURITY.md"
+SECURITY_TXT_EXPIRES: Final[str] = "2027-12-23T00:00:00Z"
+SECURITY_TXT_PATH: Final[str] = ".well-known/security.txt"
 STRING_PLACEHOLDER: Final[re.Pattern[str]] = re.compile(r"\{\{([a-z0-9_.-]+)\}\}")
 # The new front page is built into ``website/next/`` only when this environment variable is "1" (default off).
 NEXT_SWITCH: Final[str] = "WEBSITE_NEXT"
@@ -59,7 +68,7 @@ FRONT_NEXT: Final[str] = "next"
 OLD_DIR: Final[str] = "old"
 # The new page's sources link to its own folder (/next/); when it is the front page, those links name the root.
 # The next.css and next.js assets keep their /next/ paths.
-NEXT_LINK: Final[re.Pattern[str]] = re.compile(r"/next/(?!next\.(?:css|js)\b)")
+NEXT_LINK: Final[re.Pattern[str]] = re.compile(r"/next/(?!(?:next|assist[a-z-]*)\.(?:css|js|html)\b)")
 NEXT_DIR: Final[str] = "next"
 SWITCH_ON: Final[str] = "1"
 # The new page: its sources are under ``website/src/next/``, its strings under ``website/i18n/next/<section>/``.
@@ -77,6 +86,12 @@ PRIVACY_TEMPLATE: Final[Path] = NEXT_SRC_DIR / "privacy.html"
 PRIVACY_SLUG: Final[str] = "privacy"
 # The cookie build switch (``WEBSITE_COOKIES=1``, default off). With it off, ``consent.js`` is not built into next.js.
 COOKIES_SWITCH: Final[str] = "WEBSITE_COOKIES"
+# The "Ask Ragon" panel (docs/dev/site-assistant.md): off unless the switch is set; the service is not public.
+ASSIST_SWITCH: Final[str] = "WEBSITE_ASSISTANT"
+ASSIST_URL_VARIABLE: Final[str] = "WEBSITE_ASSISTANT_URL"
+ASSIST_FILES: Final[tuple[str, str]] = ("assist-open.css", "assist-open.js", "assist.css", "assist.js")
+# Fetched on the first click only, so not part of what a page loads.
+ASSIST_LAZY: Final[tuple[str, str]] = ("assist.css", "assist.js")
 COOKIE_SCRIPT: Final[str] = "consent.js"
 SECTION_TOKEN: Final[re.Pattern[str]] = re.compile(r"\[\[section:([a-z-]+)\]\]")
 FIT_TABLE_FILE: Final[Path] = WEBSITE_DIR.parent / "release" / "fit-table.json"
@@ -93,9 +108,38 @@ FIT_FAMILY_NAMES: Final[dict[str, str]] = {
     "amd-gfx1151": "AMD Ryzen AI Max+ 395",
 }
 # A new page with next.css, next.js and every /assets/ or /demo/ file it references must stay under this many bytes.
-# 290 KB (was 200 KB, 230 KB, 250 KB, 270 KB): the picture of the desktop app takes 25 KB, and the fit-check table
-# and 0.9.10 four-platform sections ~10 KB in Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each.
-SIZE_BUDGET_BYTES: Final[int] = 290 * 1024
+# 305 KB (was 200 KB, 230 KB, 250 KB, 270 KB, 290 KB): 280 KB for the page with the companies band, the makers' logos
+# and the fit-check table in Devanagari, Bengali and Telugu, whose letters take three UTF-8 bytes each, and 25 KB for
+# the picture of the desktop app.
+SIZE_BUDGET_BYTES: Final[int] = 305 * 1024
+# The one place the company support address is written; the band's mail link and visible text take it.
+COMPANIES_EMAIL: Final[str] = "enterprise@dreamference.ai"
+# The prices and the nodes Business covers: the band, the For companies page and the README state these
+# (the support terms on the company site keep the same figures). Strings write ``[[companies_month]]``,
+# ``[[companies_price]]`` (Business by the year), ``[[companies_enterprise_price]]`` and ``[[companies_nodes]]``.
+COMPANIES_MONTH_USD: Final[int] = 5_000
+COMPANIES_PRICE_USD: Final[int] = 12 * COMPANIES_MONTH_USD
+COMPANIES_ENTERPRISE_MONTH_USD: Final[int] = 10_000
+COMPANIES_ENTERPRISE_PRICE_USD: Final[int] = 12 * COMPANIES_ENTERPRISE_MONTH_USD
+COMPANIES_NODES: Final[int] = 40
+# The third-party certification the trust section says is under way; the owner will name it. While empty the
+# page shows the generic sentence (string ``companies.page_certification``) alone.
+CERTIFICATION_NAME: Final[str] = ""
+COMPANIES_SLUG: Final[str] = "companies"
+# How a language groups thousands in a yearly price; the others use a comma. A space would let a
+# right-to-left page show the two groups reversed.
+THOUSANDS_SEPARATORS: Final[dict[str, str]] = {
+    "de": ".",
+    "es": ".",
+    "fr": "\u00a0",
+    "id": ".",
+    "pt": ".",
+    "ru": "\u00a0",
+    "tr": ".",
+    "vi": ".",
+}
+COMPANIES_TEMPLATE: Final[Path] = NEXT_SRC_DIR / "companies.html"
+COMPANIES_FEATURES: Final[Path] = WEBSITE_DIR / "src" / "company_features.json"
 ASSET_REFERENCE: Final[re.Pattern[str]] = re.compile(r"/copy\.js\b|/(?:assets|demo)/[^\s\"'<>()]+")
 # The share image: the PNG rendered from ``assets/og/main.svg`` (committed, so the build writes no extra file
 # beside the old pages); the old ``/assets/og.png`` stays the link while that PNG is missing.
@@ -113,7 +157,7 @@ STATIC_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_static_check.py"
 NUMBERS_CHECK: Final[Path] = WEBSITE_DIR / "src" / "site_numbers.py"
 FACTS_FILE: Final[Path] = WEBSITE_DIR.parent / "docs" / "facts.json"
 BRAND_MANIFEST: Final[Path] = WEBSITE_DIR / "src" / "brand-assets.json"
-ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.")
+ATTRIBUTE_KEY_PREFIXES: Final[tuple[str, ...]] = ("meta.", "ui.", "companies.page_description", "assist.ui_")
 
 GLOBE_ICON: Final[str] = (
     '<svg class="ico" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" '
@@ -177,20 +221,21 @@ class WebsiteBuilder:
         return str(language.get("html", language["code"]))
 
     @classmethod
-    def alternates(cls, languages: list[dict[str, Any]]) -> str:
+    def alternates(cls, languages: list[dict[str, Any]], tail: str = "") -> str:
         """Build the ``hreflang`` alternate links shared by every page.
 
         Args:
             languages: The language list.
+            tail: A path appended to each language's folder, such as ``"companies/"``.
 
         Returns:
             One ``<link rel="alternate">`` per language plus ``x-default``.
         """
         lines = [
-            f'<link rel="alternate" hreflang="{cls.html_lang(lang)}" href="{SITE_URL}{cls.page_path(lang["code"])}">'
+            f'<link rel="alternate" hreflang="{cls.html_lang(lang)}" href="{SITE_URL}{f"/{lang['code']}/{tail}" if tail else cls.page_path(lang["code"])}">'
             for lang in languages
         ]
-        lines.append(f'<link rel="alternate" hreflang="x-default" href="{SITE_URL}/">')
+        lines.append(f'<link rel="alternate" hreflang="x-default" href="{SITE_URL}/{f"en/{tail}" if tail else ""}">')
         return "\n".join(lines)
 
     @classmethod
@@ -357,6 +402,85 @@ class WebsiteBuilder:
         return os.environ.get(COOKIES_SWITCH, "") == SWITCH_ON
 
     @classmethod
+    def assist_enabled(cls) -> bool:
+        """Return True when the assistant switch (``WEBSITE_ASSISTANT=1``) is on; it is off by default."""
+        return os.environ.get(ASSIST_SWITCH, "") == SWITCH_ON
+
+    @classmethod
+    def assist_insert(cls, page: str, template: str, before: str) -> str:
+        """Return the page with one of the assistant's templates before ``before``, when the panel is on.
+
+        Args:
+            page: The page template.
+            template: The file under ``src/next/assist``; ``button.html`` also adds the CSS and the loader.
+            before: The closing tag the template goes in front of.
+
+        Returns:
+            The page template, unchanged when the switch is off.
+        """
+        if not cls.assist_enabled():
+            return page
+        extra = (NEXT_SRC_DIR / "assist" / template).read_text(encoding="utf-8")
+        if template == "button.html":
+            head = (
+                '<link rel="stylesheet" href="/next/assist-open.css">\n'
+                '<script src="/next/assist-open.js" defer></script>\n</head>'
+            )
+            page = page.replace("</head>", head, 1)
+        return page.replace(before, extra + before, 1)
+
+    @classmethod
+    def assist_assets(cls) -> dict[str, str]:
+        """Return the panel's own files by name, empty when the switch is off."""
+        if not cls.assist_enabled():
+            return {}
+        source = NEXT_SRC_DIR / "assist"
+        return {
+            name: (source / name.removeprefix("assist-")).read_text(encoding="utf-8")
+            for name in ASSIST_FILES
+        }
+
+    @classmethod
+    def assist_panels(
+        cls, next_dir: Path, languages: list[dict[str, Any]]
+    ) -> list[tuple[Path, str]]:
+        """Return each language's panel fragment and its path, empty when the switch is off."""
+        if not cls.assist_enabled():
+            return []
+        template = (NEXT_SRC_DIR / "assist" / "panel.html").read_text(encoding="utf-8")
+        return [
+            (
+                next_dir / f"assist-{language['code']}.html",
+                cls.fill_page(template, language, languages, cls.page_path(language["code"])),
+            )
+            for language in languages
+        ]
+
+    @classmethod
+    def write_assist(cls, next_dir: Path, assets: dict[str, str]) -> list[Path]:
+        """Write the panel's files into ``next_dir``; with the switch off, remove a preview's leftovers.
+
+        Args:
+            next_dir: The built ``next/`` directory.
+            assets: The files by name, from ``assist_assets``.
+
+        Returns:
+            The paths written.
+        """
+        written = []
+        if not assets:
+            for path in next_dir.glob("assist-*.html"):
+                path.unlink()
+        for name in ASSIST_FILES:
+            path = next_dir / name
+            if name in assets:
+                path.write_text(assets[name], encoding="utf-8", newline="\n")
+                written.append(path)
+            else:
+                path.unlink(missing_ok=True)
+        return written
+
+    @classmethod
     def concat_files(cls, directory: Path, suffix: str, skip: frozenset[str] = frozenset()) -> str:
         """Join every ``*<suffix>`` file of a directory, in name order.
 
@@ -375,6 +499,18 @@ class WebsiteBuilder:
         ]
         return "\n".join(parts) + "\n"
 
+    @staticmethod
+    def strip_css_comments(css: str) -> str:
+        """Leave the comments out of a shipped stylesheet: they count against the page's size budget.
+
+        Args:
+            css: The stylesheet's text; none of its strings holds a comment opener.
+
+        Returns:
+            The text without comments and without the lines they leave empty.
+        """
+        return re.sub(r"\n{2,}", "\n", re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)).lstrip("\n")
+
     @classmethod
     def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
         """Render one page of the new front page from ``website/src/next/page.html``.
@@ -392,17 +528,89 @@ class WebsiteBuilder:
             KeyError: When the page uses string keys this language has no value for; the message names the
                 language and lists every missing key, not just the first.
         """
-        code = language["code"]
-        page = (NEXT_SRC_DIR / "page.html").read_text(encoding="utf-8")
-        page = SECTION_TOKEN.sub(
+        page = cls.expand_sections(NEXT_SRC_DIR / "page.html")
+        page = cls.assist_insert(page, "button.html", "</body>")
+        return cls.fill_page(page, language, languages, cls.page_path(language["code"]))
+
+    @classmethod
+    def expand_sections(cls, template: Path) -> str:
+        """Return a template with each ``[[section:<id>]]`` token replaced by ``sections/<id>.html``."""
+        return SECTION_TOKEN.sub(
             lambda m: (
                 (NEXT_SRC_DIR / "sections" / f"{m.group(1)}.html")
                 .read_text(encoding="utf-8")
                 .rstrip("\n")
             ),
-            page,
+            template.read_text(encoding="utf-8"),
         )
-        return cls.fill_page(page, language, languages, cls.page_path(code))
+
+    @classmethod
+    def companies_path(cls, code: str) -> str:
+        """Return the URL path of a language's For companies page when the new page is the front page."""
+        return f"/{code}/{COMPANIES_SLUG}/"
+
+    @classmethod
+    def render_companies(
+        cls, language: dict[str, Any], languages: list[dict[str, Any]], path: str | None = None
+    ) -> str:
+        """Render the For companies page of one language from ``website/src/next/companies.html``.
+
+        Args:
+            language: The language to render.
+            languages: The language list.
+            path: The URL path of the page for its canonical link; defaults to the ``next/`` layout's path.
+
+        Returns:
+            The page HTML.
+
+        Raises:
+            KeyError: When the page uses string keys this language has no value for.
+        """
+        if path is None:
+            path = f"/next/{language['code']}/{COMPANIES_SLUG}/"
+        page = cls.expand_sections(COMPANIES_TEMPLATE)
+        page = page.replace("[[companies:features]]", cls.feature_rows())
+        strings = cls.next_strings(language["code"])
+        certification = strings["companies.page_certification"]
+        if CERTIFICATION_NAME:
+            certification += f" (<bdi>{html.escape(CERTIFICATION_NAME)}</bdi>)"
+        page = page.replace("[[certification]]", certification)
+        return cls.fill_page(page, language, languages, path, COMPANIES_SLUG)
+
+    @classmethod
+    def feature_rows(cls) -> str:
+        """Build the feature table's bodies from ``company_features.json``, with string placeholders.
+
+        Returns:
+            One ``<tbody>`` per group; a planned row carries the release it comes from.
+        """
+        data = json.loads(COMPANIES_FEATURES.read_text(encoding="utf-8"))
+        icon = (
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+            'stroke-width="2" stroke-linecap="round" stroke-linejoin="round" role="img" '
+            'aria-label="{{companies.page_yes}}"><path d="M20 6 9 17l-5-5"/></svg>'
+        )
+        bodies = []
+        for group in data["groups"]:
+            rows = [
+                f'<tr class="cp-group"><th colspan="4" scope="colgroup">{{{{companies.page_group_{group["id"]}}}}}</th></tr>'
+            ]
+            for row in group["rows"]:
+                release = row.get("release")
+                marker = ""
+                if release:
+                    marker = f' <span class="cp-from" data-release="{release}">{{{{companies.page_from}}}}</span>'
+                cells = "".join(
+                    f"<td>{icon}</td>"
+                    if included
+                    else '<td><span aria-label="{{companies.page_no}}" role="img">&ndash;</span></td>'
+                    for included in row["plans"]
+                )
+                rows.append(
+                    f'<tr data-feature="{row["id"]}"><th scope="row">{{{{companies.page_f_{row["id"]}}}}}{marker}</th>{cells}</tr>'
+                )
+            bodies.append("<tbody>\n" + "\n".join(rows) + "\n</tbody>")
+        return "\n".join(bodies)
 
     @classmethod
     def privacy_path(cls, code: str) -> str:
@@ -427,9 +635,10 @@ class WebsiteBuilder:
             KeyError: When the page uses string keys this language has no value for.
         """
         page = PRIVACY_TEMPLATE.read_text(encoding="utf-8")
+        page = cls.assist_insert(page, "privacy.html", "</main>")
         if path is None:
             path = f"{cls.page_path(language['code'])}{PRIVACY_SLUG}/"
-        return cls.fill_page(page, language, languages, path)
+        return cls.fill_page(page, language, languages, path, PRIVACY_SLUG)
 
     @classmethod
     def front_links(cls, text: str) -> str:
@@ -465,7 +674,7 @@ class WebsiteBuilder:
         """
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
-        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.front_links(cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip))
         fresh: list[tuple[Path, str]] = []
@@ -479,19 +688,24 @@ class WebsiteBuilder:
             fresh.extend((path, text) for path in targets)
             privacy = cls.render_privacy(language, languages, cls.privacy_path(code))
             fresh.append((out_dir / code / PRIVACY_SLUG / "index.html", cls.front_links(privacy)))
+            companies = cls.render_companies(language, languages, cls.companies_path(code))
+            fresh.append((out_dir / code / COMPANIES_SLUG / "index.html", cls.front_links(companies)))
             old.append((out_dir / OLD_DIR / code / "index.html", cls.render(language, languages)))
             if code == DEFAULT_LANGUAGE:
                 # /old/ is the old English page (not the old root, whose redirect would lead to the new pages).
                 old.append((out_dir / OLD_DIR / "index.html", cls.render(language, languages)))
+        assist = cls.assist_assets()
         for path, text in fresh:
-            cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
+            counted = text + "".join(v for k, v in assist.items() if k not in ASSIST_LAZY)
+            cls.check_size_budget(path, counted, out_dir, shared=(css_text, js_text))
         cls.check_front_styles(out_dir, fresh, css_text, js_text)
         next_dir.mkdir(parents=True, exist_ok=True)
         css, js = next_dir / "next.css", next_dir / "next.js"
         css.write_text(css_text, encoding="utf-8", newline="\n")
         js.write_text(js_text, encoding="utf-8", newline="\n")
-        written = [css, js]
-        for path, text in [*fresh, *old]:
+        written = [css, js, *cls.write_assist(next_dir, assist)]
+        panels = [(p, cls.front_links(t)) for p, t in cls.assist_panels(next_dir, languages)]
+        for path, text in [*fresh, *old, *panels]:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
@@ -499,6 +713,7 @@ class WebsiteBuilder:
             cls.sitemap(languages, privacy=True), encoding="utf-8", newline="\n"
         )
         (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
+        written.append(cls.write_security_txt(out_dir))
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
 
     @classmethod
@@ -526,6 +741,7 @@ class WebsiteBuilder:
         check = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(check)
         overlay = {f"/{NEXT_DIR}/next.css": css_text, f"/{NEXT_DIR}/next.js": js_text}
+        overlay.update({f"/{NEXT_DIR}/{name}": text for name, text in cls.assist_assets().items()})
         problems = []
         for path, text in pages:
             page = WEBSITE_DIR / path.relative_to(out_dir)
@@ -720,7 +936,12 @@ class WebsiteBuilder:
 
     @classmethod
     def fill_page(
-        cls, page: str, language: dict[str, Any], languages: list[dict[str, Any]], path: str
+        cls,
+        page: str,
+        language: dict[str, Any],
+        languages: list[dict[str, Any]],
+        path: str,
+        slug: str = "",
     ) -> str:
         """Fill the string keys and the head tokens of a page of the new front page.
 
@@ -729,6 +950,8 @@ class WebsiteBuilder:
             language: The language to render.
             languages: The language list.
             path: The URL path of the page, used for its canonical link.
+            slug: The page's folder inside a language's folder; empty for the front page. Its language links
+                and alternates point at the same page in other languages, its section links at the front page.
 
         Returns:
             The page HTML.
@@ -752,14 +975,24 @@ class WebsiteBuilder:
             )
 
         text = STRING_PLACEHOLDER.sub(substitute, page)
+        text = re.sub(
+            r'(data-release="([0-9.]+)">[^<]*?)\[\[v\]\]', r"\1<bdi>\2</bdi>", text
+        )
+        # Links between the new pages are written under /next/; front_links moves them to the site root.
+        home = f"/next/{code}/" if slug else ""
+        separator = THOUSANDS_SEPARATORS.get(code, ",")
+        tail = f"{slug}/" if slug else ""
+        assist_url = os.environ.get(ASSIST_URL_VARIABLE, "") or "/assist"
         values = {
             "[[lang]]": cls.html_lang(language),
+            "[[lang_code]]": code,
+            "[[assist_url]]": html.escape(assist_url, quote=True),
             "[[dir]]": language["dir"],
             "[[canonical]]": f"{SITE_URL}{path}",
             "[[og_image]]": f"{SITE_URL}{cls.og_image_path()}",
-            "[[alternates]]": cls.alternates(languages),
+            "[[alternates]]": cls.alternates(languages, tail),
             "[[langmenu]]": cls.lang_menu(
-                language, languages, strings.get("top.lang_label", "Language")
+                language, languages, strings.get("top.lang_label", "Language"), tail
             ),
             "[[langmenu_privacy]]": cls.lang_menu(
                 language, languages, strings.get("top.lang_label", "Language"), f"{PRIVACY_SLUG}/"
@@ -767,6 +1000,18 @@ class WebsiteBuilder:
         }
         values["[[machines_logos]]"] = cls.brand_strip() if "[[machines_logos]]" in text else ""
         values["[[editor_marks]]"] = cls.editor_marks() if "[[editor_marks]]" in text else ""
+        values["[[companies_email]]"] = COMPANIES_EMAIL
+        for name, amount in (
+            ("month", COMPANIES_MONTH_USD),
+            ("price", COMPANIES_PRICE_USD),
+            ("enterprise_month", COMPANIES_ENTERPRISE_MONTH_USD),
+            ("enterprise_price", COMPANIES_ENTERPRISE_PRICE_USD),
+            ("nodes", COMPANIES_NODES),
+        ):
+            values[f"[[companies_{name}]]"] = f"{amount:,}".replace(",", separator)
+        values["[[companies_path]]"] = f"/next/{code}/{COMPANIES_SLUG}/"
+        values["[[privacy_path]]"] = f"/next/{code}/{PRIVACY_SLUG}/"
+        values["[[home]]"] = home
         values["[[release]]"] = cls.latest_release()
         values["[[stars]]"] = cls.star_badge()
         if "[[fit:rows]]" in text:
@@ -861,8 +1106,9 @@ class WebsiteBuilder:
                 )
             height = int(mark["render_height_px"])
             width = round(height * mark["width"] / mark["height"])
+            logo_class = "maker-logo maker-logo-dark" if mark.get("ground") == "dark" else "maker-logo"
             items.append(
-                f'<li class="maker"><img class="maker-logo" src="/{mark["file"]}" alt="{html.escape(mark["name"])}" '
+                f'<li class="maker"><img class="{logo_class}" src="/{mark["file"]}" alt="{html.escape(mark["name"])}" '
                 f'width="{width}" height="{height}"></li>'
             )
         return "\n".join(items)
@@ -927,7 +1173,7 @@ class WebsiteBuilder:
         languages = cls.languages()
         next_dir = out_dir / NEXT_DIR
         next_dir.mkdir(parents=True, exist_ok=True)
-        css_text = cls.concat_files(NEXT_SRC_DIR / "css", ".css")
+        css_text = cls.strip_css_comments(cls.concat_files(NEXT_SRC_DIR / "css", ".css"))
         skip = frozenset() if cls.cookies_enabled() else frozenset({COOKIE_SCRIPT})
         js_text = cls.concat_files(NEXT_SRC_DIR / "js", ".js", skip)
         css = next_dir / "next.css"
@@ -946,11 +1192,21 @@ class WebsiteBuilder:
                     cls.render_privacy(language, languages),
                 )
             )
+            pages.append(
+                (
+                    next_dir / code / COMPANIES_SLUG / "index.html",
+                    cls.render_companies(language, languages),
+                )
+            )
+        assist = cls.assist_assets()
         for path, text in pages:
-            cls.check_size_budget(path, text, out_dir, shared=(css_text, js_text))
+            counted = text + "".join(v for k, v in assist.items() if k not in ASSIST_LAZY)
+            cls.check_size_budget(path, counted, out_dir, shared=(css_text, js_text))
+        written.extend(cls.write_assist(next_dir, assist))
+        pages_and_panels = [*pages, *cls.assist_panels(next_dir, languages)]
         css.write_text(css_text, encoding="utf-8", newline="\n")
         js.write_text(js_text, encoding="utf-8", newline="\n")
-        for path, text in pages:
+        for path, text in pages_and_panels:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(text, encoding="utf-8", newline="\n")
             written.append(path)
@@ -1039,7 +1295,32 @@ class WebsiteBuilder:
         (out_dir / "robots.txt").write_text(cls.robots(), encoding="utf-8", newline="\n")
         if cls.next_enabled():
             written.extend(cls.build_next(out_dir))
+        written.append(cls.write_security_txt(out_dir))
         return [*written, out_dir / "sitemap.xml", out_dir / "robots.txt"]
+
+    @classmethod
+    def security_txt(cls) -> str:
+        """Build ``/.well-known/security.txt`` (RFC 9116): contacts in order of preference, policy and expiry.
+
+        Returns:
+            The security.txt text.
+        """
+        return (
+            f"Contact: {SECURITY_REPORT_URL}\n"
+            f"Contact: mailto:{SECURITY_EMAIL}\n"
+            f"Expires: {SECURITY_TXT_EXPIRES}\n"
+            f"Policy: {SECURITY_POLICY_URL}\n"
+            "Preferred-Languages: en\n"
+            f"Canonical: {SITE_URL}/{SECURITY_TXT_PATH}\n"
+        )
+
+    @classmethod
+    def write_security_txt(cls, out_dir: Path) -> Path:
+        """Write ``security.txt`` under ``out_dir``'s ``.well-known/`` and return its path."""
+        path = out_dir / SECURITY_TXT_PATH
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(cls.security_txt(), encoding="utf-8", newline="\n")
+        return path
 
     @classmethod
     def sitemap(cls, languages: list[dict[str, Any]], privacy: bool = False) -> str:
@@ -1055,6 +1336,7 @@ class WebsiteBuilder:
         paths = [cls.page_path(lang["code"]) for lang in languages]
         if privacy:
             paths += [cls.privacy_path(lang["code"]) for lang in languages]
+            paths += [cls.companies_path(lang["code"]) for lang in languages]
         urls = "".join(f"  <url><loc>{SITE_URL}{path}</loc></url>\n" for path in paths)
         return (
             '<?xml version="1.0" encoding="UTF-8"?>\n'

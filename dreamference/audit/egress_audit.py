@@ -42,6 +42,7 @@ from dreamference.audit.ide_editor_session import CREATION_SYSCALLS, IdeEditorSe
 from dreamference.audit.preview_page import PreviewPage
 from dreamference.audit.strace_parser import StraceParser
 from dreamference.audit.tui_session import TuiSession
+from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.ports import SEARXNG_PORT, WEB_PORT
 from dreamference.node.service_key import ServiceKey
 
@@ -163,6 +164,7 @@ REMOTE_TUNNEL_UNIT: Final[str] = "ragon-remote-tunnel.service"
 # loopback proxy socket `ragon-admin matrix start` enables in front of the homeserver. Named the
 # same way when on; off, nothing of either runs.
 CHAT_UNIT: Final[str] = "ragon-chat.service"
+MATRIX_ADMIN_FILE: Final[str] = "matrix-admin.json"
 # KakaoTalk, WeChat and WeCom (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §12.1): one declared
 # exception per adapter that is on (`"enabled": true` in its chat config file), none by default.
 KAKAO_WECHAT_EXCEPTIONS: Final[tuple[tuple[str, str], ...]] = (
@@ -853,17 +855,59 @@ class EgressAudit:
         from dreamference.chat.telegram_bridge_sidecar import (
             DEFAULT_WINDOWS_PROGRAM_DATA,
             WINDOWS_PLATFORM_PREFIX,
+            TelegramBridgeSidecar,
         )
 
         raw = os.environ.get("RAGON_NODE_DIR", "").strip()
         if raw:
             return Path(raw)
+        # Whatever CODEX_HOME says (`ragon` exports it to what it runs): the node's bridge sends
+        # from this machine either way.
         if sys.platform.startswith(WINDOWS_PLATFORM_PREFIX):
             program_data = os.environ.get("PROGRAMDATA") or DEFAULT_WINDOWS_PROGRAM_DATA
             candidate = Path(program_data) / "Ragon"
-            if (candidate / "node-id").exists() or (candidate / "node").is_dir():
+            # A folder this account may not look into is a node too.
+            probe = TelegramBridgeSidecar.node_probe
+            if (
+                probe(candidate / "node-id") is not False
+                or probe(candidate / "node", directory=True) is not False
+            ):
                 return candidate
         return None
+
+    @classmethod
+    def unreadable_node_line(cls) -> str | None:
+        """Say that a supervised node is here and its exceptions could not be read.
+
+        Returns:
+            str | None: The line; None without a node or when this account may look into it.
+        """
+        from dreamference.chat.telegram_bridge_sidecar import (
+            SIDECAR_ID,
+            SUPERVISOR_STATE_FILES,
+            TelegramBridgeSidecar,
+        )
+
+        node_dir = cls._supervised_node_dir()
+        if node_dir is None:
+            return None
+        state_dir = node_dir / "node"
+        refused = TelegramBridgeSidecar.first_refused(
+            [
+                node_dir,
+                node_dir / "node-id",
+                state_dir,
+                node_dir / SIDECAR_ID,
+                *TelegramBridgeSidecar.node_token_paths(node_dir),
+                *(state_dir / name for name in SUPERVISOR_STATE_FILES),
+            ]
+        )
+        if refused is None:
+            return None
+        return (
+            f"Not checked: a Ragon node is installed in {node_dir} and this account may not read "
+            f"{refused}, so whether its Telegram bridge runs is not known. Run the audit as an administrator."
+        )
 
     @classmethod
     def telegram_configured(cls, include_node: bool = True) -> bool:
@@ -1102,6 +1146,7 @@ class EgressAudit:
     def _bridge_exceptions(cls) -> list[str]:
         """Declared exceptions for phone bridges enabled on a primary or single node."""
         from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
+        from dreamference.runner.codex_installer import CodexInstaller
 
         if NodeSettings.role() == ROLE_SECONDARY:
             return []
@@ -1134,12 +1179,15 @@ class EgressAudit:
             ):
                 lines.append(line)
         if cls._unit_enabled(MATRIX_PROXY_UNIT, user=True):
-            push = bool(cls._chat_file("matrix-admin.json").get("push"))
+            push = bool(cls._chat_file(MATRIX_ADMIN_FILE).get("push"))
+            unread = cls._first_unread([Path(CodexInstaller.home_dir(), "chat", MATRIX_ADMIN_FILE)])
             lines.append(
                 "Matrix homeserver enabled (`ragon-admin matrix`): offered to your tailnet by `tailscale serve`"
                 + (
                     "; push is on, so push notifications (event ids, no text) can leave this machine"
                     if push
+                    else "; whether push is on is not known"
+                    if unread
                     else ", with no route out"
                 )
                 + ". `ragon-admin matrix stop` turns it off."
@@ -1165,7 +1213,11 @@ class EgressAudit:
         except PublicRouteError:
             current = None
         tunnel: list[str] = []
-        if PublicWebTunnel.enabled():
+        try:
+            tunnelled = PublicWebTunnel.enabled()
+        except PermissionError:
+            tunnelled = False  # `_unread_lines` says so.
+        if tunnelled:
             left = (
                 "" if current else "; the page is off, `ragon-admin web public disable` removes it"
             )
@@ -1206,6 +1258,8 @@ class EgressAudit:
           reaches the box's relay and the peers.
         - Session placement (`placement.json` in the gate's state folder): the gate dials the other
           nodes on the local network or the overlay.
+        - Phone notifications (`[features] remote_sessions`, the phone page): the web server sends
+          Web Push messages to the push service of each browser that switched them on.
 
         Returns:
             List[str]: One line per enabled exception; empty when there is none.
@@ -1213,8 +1267,9 @@ class EgressAudit:
         if shutil.which("systemctl") is None:
             # No systemd (Windows, macOS): a supervised node's running Telegram bridge still counts.
             telegram = cls.supervised_telegram_running()
-            return ([cls._telegram_line(supervised=True)] if telegram else []) + cls.node_lines()
-        lines = cls._bridge_exceptions()
+            supervised = [cls._telegram_line(supervised=True)] if telegram else []
+            return supervised + cls._unread_lines() + cls.node_lines() + cls.phone_push_lines()
+        lines = cls._bridge_exceptions() + cls._unread_lines()
         if cls._unit_enabled(REMOTE_TUNNEL_UNIT, user=True):
             from dreamference.remote.remote_settings import RemoteSettings
 
@@ -1227,7 +1282,183 @@ class EgressAudit:
         lines += cls._public_web_exceptions()
         lines += cls.forge_lines()
         lines += cls.node_lines()
+        lines += cls.phone_push_lines()
         return lines
+
+    @classmethod
+    def _unread_lines(cls) -> list[str]:
+        """One line for each exception whose files this account may not read (#3479, #3651)."""
+        node = cls.unreadable_node_line()
+        lines = [node] if node else []
+        for unknown, paths in cls._exception_files():
+            refused = cls._first_unread(paths)
+            if refused is not None:
+                lines.append(
+                    f"Not checked: this account could not read {refused}, so {unknown} is not known."
+                )
+        return lines
+
+    @staticmethod
+    def _first_unread(paths: list[Path]) -> Path | None:
+        """The first of `paths` that is there, or may be, and cannot be read."""
+        from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
+
+        for path in paths:
+            try:
+                if TelegramBridgeSidecar.first_refused([path]) is not None:
+                    return path
+                if not path.exists() and not ConfigPathResolver.is_missing(path):
+                    return path
+            except OSError:
+                return path
+        return None
+
+    @classmethod
+    def _exception_files(cls) -> list[tuple[str, list[Path]]]:
+        """What this user's declared exceptions are read from, outside a supervised node's folder.
+
+        Only what is in use counts: a bridge whose unit is off sends nothing, whatever its file says.
+
+        Returns:
+            list[tuple[str, list[Path]]]: What stays unknown while one of the paths is refused, and
+            the paths.
+        """
+        from dreamference.vllm_server.model_gate import GATE_DIR
+        from dreamference.vllm_server.model_gate_placement import PLACEMENT_FILE, SETTINGS_FILE
+
+        gate = Path(GATE_DIR)
+        found = [
+            ("whether sessions are placed on other nodes", [gate / PLACEMENT_FILE]),
+            ("whether phone notifications are sent", cls._phone_push_files()),
+        ]
+        if cls._first_unread([gate / PLACEMENT_FILE]) is None and (gate / PLACEMENT_FILE).exists():
+            found[0][1].append(gate / SETTINGS_FILE)
+        if shutil.which("systemctl") is not None:
+            found += cls._bridge_files() + cls._public_web_files() + cls._forge_files()
+        elif cls._supervised_node_dir() is not None:
+            found.append(("whether a Telegram bot is set up", cls._user_token_files()))
+        return found
+
+    @staticmethod
+    def _user_token_files() -> list[Path]:
+        from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        return TelegramBridgeSidecar.secret_candidates(
+            Path(CodexInstaller.home_dir(), "chat"), (Path.home(),)
+        )
+
+    @classmethod
+    def _bridge_files(cls) -> list[tuple[str, list[Path]]]:
+        """The messenger bridges' files, and the folders that say which Signal bridges are on."""
+        from dreamference.node.node_settings import NodeSettings
+        from dreamference.runner.codex_installer import CodexInstaller
+
+        chat = Path(CodexInstaller.home_dir(), "chat")
+        links: list[Path] = []
+        for root in (Path(cls.SYSTEMD_SYSTEM_DIR), Path(cls.SYSTEMD_RUNTIME_DIR)):
+            links.append(root)
+            with contextlib.suppress(OSError):
+                links += sorted(
+                    p for p in root.iterdir() if p.name.endswith((".wants", ".requires"))
+                )
+        found = [
+            ("whether this node may run phone bridges", [NodeSettings.path()]),
+            ("whether further Signal bridges are on", links),
+        ]
+        if cls._unit_enabled(CHAT_UNIT, user=True):
+            names = (
+                "telegram.json",
+                "discord.json",
+                *(name for name, _ in KAKAO_WECHAT_EXCEPTIONS),
+            )
+            found.append(
+                (
+                    f"which messengers {CHAT_UNIT} connects to",
+                    [*(chat / name for name in names), *cls._user_token_files()],
+                )
+            )
+        if cls._unit_enabled(MATRIX_PROXY_UNIT, user=True):
+            found.append(("whether the Matrix homeserver's push is on", [chat / MATRIX_ADMIN_FILE]))
+        return found
+
+    @staticmethod
+    def _public_web_files() -> list[tuple[str, list[Path]]]:
+        from dreamference.remote.remote_public_web_settings import PublicWebSettings
+        from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
+
+        return [
+            ("whether the public page is on", [PublicWebSettings().path]),
+            ("whether the public page's route is open", [PublicWebTunnel.unit_path()]),
+        ]
+
+    @classmethod
+    def _forge_files(cls) -> list[tuple[str, list[Path]]]:
+        from dreamference.forge.forge_github_mirror import SETTINGS_NAME
+        from dreamference.forge.forge_repositories import CONFIG_NAME
+        from dreamference.forge.forge_settings import UNIT as FORGE_UNIT
+        from dreamference.forge.forge_settings import ForgeSettings
+
+        if not cls._unit_enabled(FORGE_UNIT, user=True):
+            return []
+        secrets = [ForgeSettings.secret_path(name) for name in (SETTINGS_NAME, CONFIG_NAME)]
+        return [("where the forge's mirror pushes to", [ForgeSettings.state_path(), *secrets])]
+
+    @staticmethod
+    def _ragon_home() -> Path:
+        return Path(os.environ.get("CODEX_HOME") or Path("~/.ragon").expanduser())
+
+    @classmethod
+    def _phone_push_files(cls) -> list[Path]:
+        """The files that decide about Web Push and are not known to be missing.
+
+        Without its key or the page the web server sends nothing, so nothing else has to be read.
+        """
+        from dreamference.chat.telegram_bridge_sidecar import TelegramBridgeSidecar
+
+        home = cls._ragon_home()
+        marks = [home / "web" / "phone-push-key", home / "web" / "phone-page"]
+        there = [TelegramBridgeSidecar.node_probe(mark) for mark in marks]
+        if False in there:
+            return []
+        unknown = [mark for mark, known in zip(marks, there, strict=True) if known is None]
+        return [*unknown, home / "config.toml"]
+
+    @classmethod
+    def _with_unread_doubt(cls, verdict: EgressVerdict) -> EgressVerdict:
+        """A pass is no pass while what an exception is read from could not be read."""
+        lines = cls._unread_lines() if verdict.status == PASS else []
+        return EgressVerdict(TRACE_FAILED, lines) if lines else verdict
+
+    @classmethod
+    def phone_push_lines(cls) -> list[str]:
+        """Name the phone page's Web Push (SYNC §7.4, O6), sent by `ragon web` itself.
+
+        The web server makes `phone-push-key` when a browser first asks for notifications, and sends
+        nothing while the switch or the page is off. Which browsers asked is in its memory only.
+
+        Returns:
+            list[str]: One line while messages may be sent; empty otherwise.
+        """
+        home = cls._ragon_home()
+        state = home / "web"
+        try:
+            if not ((state / "phone-push-key").is_file() and (state / "phone-page").is_file()):
+                return []
+        except PermissionError:
+            return []  # `_unread_lines` says so.
+        try:
+            features = toml_reader.loads((home / "config.toml").read_text("utf-8")).get("features")
+        except (OSError, ValueError):
+            return []
+        if not isinstance(features, dict) or features.get("remote_sessions") is not True:
+            return []
+        return [
+            "Phone notifications enabled: `ragon web` sends encrypted messages without any session "
+            "text to the push service of each browser that switched them on (Google, Mozilla, Apple "
+            "or Microsoft), outside this trace; refused at `/airgapped on`. `ragon web phone off` "
+            "turns them off."
+        ]
 
     @classmethod
     def node_lines(cls) -> list[str]:
@@ -1309,6 +1540,8 @@ class EgressAudit:
             + ", ".join(destinations)
             + (" (stopped: /airgapped is on)" if ForgeGithubMirror.airgapped() else "")
             if destinations
+            else "where its mirror pushes to is not known"
+            if any(cls._first_unread(paths) for _, paths in cls._forge_files())
             else "no outbound mirror is configured, so it reaches nothing outside the LAN"
         )
         return [
@@ -1538,12 +1771,14 @@ class EgressAudit:
                     "it reached for example.com, .org and .net by picture, script, stylesheet, fetch, "
                     "prefetch hints and a link"
                 )
+            traced = verdict
+            verdict = cls._with_unread_doubt(verdict)
             for line in cls.render(trace, verdict, allowed):
                 _say(line)
             cls._say_declared(cluster)
             if web:
                 _say(f"{INFO}  Image search turn: {cls.image_turn}")
-            if verdict.status == TRACE_FAILED:
+            if traced.status == TRACE_FAILED:
                 if tui and cls.tui_stage == TUI_STAGE_COMPOSER:
                     _say("💡 The interface opened and took the prompt, but no reply was recorded.")
                 if app:
@@ -1652,12 +1887,13 @@ class EgressAudit:
                 verdict = EgressVerdict(
                     TRACE_FAILED, ["the extension's `ragon` never reached the model server"]
                 )
-            verdict = cluster.apply(verdict)
+            traced = cluster.apply(verdict)
+            verdict = cls._with_unread_doubt(traced)
             for line in cls.render(trace, verdict, allowed, node):
                 _say(line)
             _say(f"{INFO}  {IdeEditorSession.outside_line(outside)}")
             cls._say_declared(cluster)
-            if verdict.status == TRACE_FAILED:
+            if traced.status == TRACE_FAILED:
                 _say(
                     f"💡 The session needs the model server at {vllm_host}: `ragon-admin server start`."
                 )

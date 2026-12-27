@@ -26,11 +26,12 @@ import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import path from "node:path";
-import { parse } from "smol-toml";
 
 import { askRoot, canonicalRoot } from "./ask";
-import { codexHome } from "./bridge";
+import { mayAnswerFrom } from "../../ui/src/approval-scope";
+import { codexHome, oldHome, userHome } from "./bridge";
 import type { ServerObserver } from "./server";
+import { parseToml } from "./toml";
 
 /** The server's notifications a host passes on (`sync_live::FOLLOWED` on the hub). */
 export const FOLLOWED: ReadonlySet<string> = new Set([
@@ -38,6 +39,7 @@ export const FOLLOWED: ReadonlySet<string> = new Set([
   "turn/completed",
   "item/started",
   "item/completed",
+  "item/fileChange/patchUpdated",
   "item/agentMessage/delta",
   "serverRequest/resolved",
   "thread/status/changed",
@@ -58,6 +60,10 @@ export const ANSWERABLE: ReadonlySet<string> = new Set(["item/commandExecution/r
 /** The refusal of a command about a thread kept on this device (`[sync] exclude`, a throwaway), the same in `sync_live`'s host. */
 const KEPT = "this thread is kept on this device";
 
+/** The refusal of an approval that has to be given here (`sync_live::ANSWER_THERE`). */
+const ANSWER_HERE = "this request can only be approved on the device itself";
+
+
 /** The largest event posted whole (`sync_live::EVENT_CAP`); a bigger one goes as the stub the hub would keep. */
 export const EVENT_CAP = 256 << 10;
 /** The most event bytes in one post; the rest go in the next (the hub takes 16 MiB). */
@@ -74,6 +80,8 @@ export interface HostedServer {
   send(message: unknown): Promise<void>;
   observe(observer: ServerObserver | null): void;
   readonly ready: boolean;
+  /** Whether it sends its requests whole (`AppServer.whole`). */
+  readonly whole: boolean;
 }
 
 /** The pairing and the hub, as the agent left them. */
@@ -141,6 +149,10 @@ interface Command {
   model?: string | null;
   request?: unknown;
   decision?: string | null;
+  /** The sender showed its user all of the request. */
+  shown?: boolean;
+  /** What the sender showed of the request (`Seen` of approval-scope.ts). */
+  seen?: unknown;
   cwd?: string | null;
   by?: string;
 }
@@ -156,6 +168,8 @@ interface HostEvent {
   thread: string;
   message: unknown;
   bytes: number;
+  /** A request the server sent whole (`sync_live::HostEvent`). */
+  whole: boolean;
 }
 
 type Json = Record<string, unknown>;
@@ -207,17 +221,25 @@ function expand(folder: unknown, home: string | null): string | null {
 
 const readToml = (file: string): Json | null => {
   try {
-    const value = parse(fs.readFileSync(file, "utf8"));
+    const value = parseToml(fs.readFileSync(file, "utf8"));
     return isObject(value) ? value : null;
   } catch {
     return null;
   }
 };
 
+/** `[sync] exclude` of the user whose home folder is `home`. */
+function excluded(home: string): string[] {
+  const user = readToml(path.join(home, ".config", "dreamference", "config.toml"));
+  const sync = user && isObject(user.sync) ? user.sync : null;
+  const folders = sync && Array.isArray(sync.exclude) ? sync.exclude : [];
+  return folders.map((folder) => expand(folder, home)).filter((folder): folder is string => folder !== null);
+}
+
 /** The host's configuration, or null when it must not run: not paired, no hub found yet, or the audit's session. */
-export function readConfig(env: NodeJS.ProcessEnv = process.env): HostConfig | null {
+export function readConfig(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): HostConfig | null {
   if (env.RAGON_APP_AUDIT) return null;
-  const home = codexHome(env);
+  const home = codexHome(env, platform);
   if (!home) return null;
   const device = readToml(path.join(home, "sync", "device.toml"));
   const id = text(device?.device);
@@ -231,10 +253,9 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env): HostConfig | n
   }
   const hub = hubBase(isObject(status) ? status.hub : null);
   if (!hub) return null;
-  const userHome = env.HOME || env.USERPROFILE || null;
-  const user = userHome ? readToml(path.join(userHome, ".config", "dreamference", "config.toml")) : null;
-  const sync = user && isObject(user.sync) ? user.sync : null;
-  const exclude = sync && Array.isArray(sync.exclude) ? sync.exclude.map((folder) => expand(folder, userHome)).filter((folder): folder is string => folder !== null) : [];
+  const own = userHome(env, platform);
+  // A folder excluded in the old home folder stays excluded.
+  const exclude = [own, oldHome(env, platform)].flatMap((folder) => folder ? excluded(folder) : []);
   return { device: id, secret, hub, exclude };
 }
 
@@ -275,8 +296,8 @@ export class SyncHost {
   private projects: string[] = [];
   /** The turn running in each thread. */
   private readonly turns = new Map<string, string>();
-  /** The server's requests waiting for an answer, by id (as JSON): their method and thread. */
-  private readonly asked = new Map<string, { method: string; thread: string | null }>();
+  /** The server's requests waiting for an answer, by id (as JSON): their method and thread, what they ask, and whether they came whole. */
+  private readonly asked = new Map<string, { method: string; thread: string | null; params: Json; whole: boolean }>();
   /** The folder each thread works in, as the server named it. */
   private readonly cwds = new Map<string, string>();
   /** Throwaway threads (a commit message's) and subagents: they stay here. */
@@ -451,7 +472,7 @@ export class SyncHost {
       holding: [...this.holding].filter((thread) => this.published(thread)),
       models: this.models,
       projects: this.projects,
-      events: events.map(({ thread, message }) => ({ thread, message })),
+      events: events.map(({ thread, message, whole }) => ({ thread, message, ...(whole ? { whole } : {}) })),
       acks,
     });
     const controller = new AbortController();
@@ -591,15 +612,18 @@ export class SyncHost {
     return !this.published(thread);
   }
 
-  private publish(thread: string, message: unknown): void {
+  private publish(thread: string, message: unknown, whole = false): void {
     if (!this.config || !this.published(thread)) return;
     let json = JSON.stringify(message);
     if (json.length > EVENT_CAP) {
       // The stub the hub would keep: a huge command output is not carried to be thrown away there.
-      const method = isObject(message) ? message.method : null;
-      json = JSON.stringify({ method, params: { threadId: thread, truncated: json.length } });
+      // It names its request and its item, whose earlier news it ends.
+      const { method = null, id = undefined, params = null } = isObject(message) ? message : {};
+      const [item, turn] = isObject(params) ? [text(params.itemId) ?? (isObject(params.item) ? text(params.item.id) : null), text(params.turnId) ?? (isObject(params.turn) ? text(params.turn.id) : null)] : [null, null];
+      json = JSON.stringify({ id, method, params: { threadId: thread, ...(turn ? { turnId: turn } : {}), ...(item ? { itemId: item } : {}), truncated: json.length } });
+      whole = false;
     }
-    this.events.push({ thread, message: JSON.parse(json) as unknown, bytes: json.length });
+    this.events.push({ thread, message: JSON.parse(json) as unknown, bytes: json.length, whole });
     if (this.events.length > QUEUE_CAP) this.events.splice(0, this.events.length - QUEUE_CAP);
     this.wake();
   }
@@ -629,8 +653,8 @@ export class SyncHost {
     const params = isObject(message.params) ? message.params : {};
     const thread = text(params.threadId);
     if (kind === "serverRequest") {
-      this.asked.set(JSON.stringify(message.id), { method, thread });
-      if (thread) this.publish(thread, message);
+      this.asked.set(JSON.stringify(message.id), { method, thread, params, whole: this.server.whole });
+      if (thread) this.publish(thread, message, this.server.whole);
       return false;
     }
     switch (method) {
@@ -710,7 +734,19 @@ export class SyncHost {
         const about = waiting.thread;
         const ack = (error: string): Ack => ({ id: command.id, ok: false, error, ...(about ? { thread: about } : {}) });
         if (!about || (await this.kept(about))) return ack(KEPT);
-        await this.server.send({ id: request, result: { decision } });
+        // The news that came during that look counts: the request is read again, with its item.
+        const now = this.asked.get(key);
+        if (!now || now.thread !== about || now.method !== waiting.method) return ack("that approval is not waiting any more");
+        // An approval needs a request that came whole, a sender that says it showed all of it (an
+        // older page or hub does not), and a request that takes the answer (`sync_live::may_answer`).
+        const shown = command.shown === true && command.seen !== undefined && command.seen !== null;
+        if (!mayAnswerFrom(now.params, decision, { whole: now.whole, shown })) return ack(ANSWER_HERE);
+        // It is given for what that page showed: the server's own connection holds it to that as it writes.
+        try {
+          await this.server.send({ id: request, result: { decision }, seen: command.seen });
+        } catch (error) {
+          return ack(error instanceof Error ? error.message : String(error));
+        }
         this.asked.delete(key);
         this.told(decision === "accept" ? `Approved from ${by}` : `Declined from ${by}`, about);
         return { id: command.id, ok: true, thread: about };

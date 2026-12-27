@@ -14,7 +14,7 @@ import { projectFolders, writeStandIn } from "./stand-in";
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 const out = process.env.RAGON_LOOK_DIR;
 
-test.skip(!process.env.DISPLAY || !fs.existsSync(main), "needs a display and the Vite build");
+test.skip((process.platform === "linux" && !process.env.DISPLAY) || !fs.existsSync(main), "needs a display and the Vite build");
 test.afterEach(closeLeftovers);
 
 async function open() {
@@ -202,8 +202,8 @@ test("a button's hint is the app's own tooltip, on hover and on keyboard focus, 
     const tip = page.locator(".title-tip");
     await expect(tip).toHaveText(hint);
     await expect(tip).toBeVisible();
-    // The system's own tooltip would come on top of it: the title is away while ours shows.
-    expect(await button.getAttribute("title")).toBeNull();
+    // The system's own tooltip would come on top of it: the title is empty while ours shows.
+    expect(await button.getAttribute("title")).toBe("");
     const [look, at, edge] = [await tip.evaluate((element) => { const s = getComputedStyle(element); return [s.fontSize, s.padding, s.backgroundColor, s.pointerEvents]; }), (await tip.boundingBox())!, page.viewportSize() ?? { width: 1440, height: 900 }];
     expect(look).toEqual(["13px", "5px 12px", "rgb(26, 28, 31)", "none"]);
     expect(at.x >= 4 && at.x + at.width <= edge.width - 4 && at.y >= 0, `inside the window: ${JSON.stringify(at)}`).toBe(true);

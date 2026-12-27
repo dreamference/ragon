@@ -1,0 +1,28 @@
+--- a/codex-rs/linux-sandbox/src/linux_run_main.rs
++++ b/codex-rs/linux-sandbox/src/linux_run_main.rs
+@@ -199,6 +199,7 @@
+     // Inner stage: apply seccomp/no_new_privs after bubblewrap has already
+     // established the filesystem view.
+     if apply_seccomp_then_exec {
++        die_with_bubblewrap();
+         if let Err(err) = crate::fd_mount::verify_fd_mounts(&verify_fd_mounts) {
+             panic!("failed to verify descriptor-backed bubblewrap mount: {err}");
+         }
+@@ -420,6 +421,17 @@
+     policy.entries.extend(sockets.into_iter().filter_map(|p| codex_utils_absolute_path::AbsolutePathBuf::from_absolute_path(p).ok()).map(|p| FileSystemSandboxEntry::new(p.into(), FileSystemAccessMode::Deny)));
+ }
+ 
++/// bubblewrap's `--die-with-parent` asks for this signal before it execs the inner stage, and an
++/// AppArmor profile change at that exec (Ubuntu's bwrap profile) clears it. With `--as-pid-1` the
++/// stage is the sandbox's only tie to bubblewrap, so a terminated command kept running.
++fn die_with_bubblewrap() {
++    // SAFETY: PR_SET_PDEATHSIG takes a signal number and reads no memory of this process.
++    if unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) } < 0 {
++        let err = std::io::Error::last_os_error();
++        panic!("failed to restore the sandbox's parent-death signal: {err}");
++    }
++}
++
+ fn ensure_inner_stage_mode_is_valid(apply_seccomp_then_exec: bool, use_legacy_landlock: bool) {
+     if apply_seccomp_then_exec && use_legacy_landlock {
+         panic!("--apply-seccomp-then-exec is incompatible with --use-legacy-landlock");

@@ -270,3 +270,32 @@ fn browser_serve_drives_headless_chromium() {
         "Verified real headless Chromium navigation, snapshot, click, and private-origin denial"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires a built launcher, Python test environment, Firefox and geckodriver"]
+fn browser_serve_drives_headless_firefox() {
+    let source = std::env::var("RAGON_TEST_SOURCE").expect("set RAGON_TEST_SOURCE to the checkout");
+    let python = std::env::var("RAGON_TEST_PYTHON").expect("set RAGON_TEST_PYTHON to the test Python");
+    let binary = std::env::var("RAGON_BIN").expect("set RAGON_BIN to the built launcher");
+    assert!(Path::new(&binary).is_absolute() && Path::new(&binary).is_file());
+
+    let home = tempfile::tempdir().unwrap();
+    let channel = home.path().join("0123456789abcdef01234567");
+    start_turn_owner(&channel);
+
+    let result = Command::new(python)
+        .current_dir(source)
+        .env("RAGON_REQUIRE_FIREFOX", "1")
+        .env("RAGON_FIREFOX_TEST_CHANNEL", channel)
+        .env("RAGON_FIREFOX_TEST_TURN", TURN)
+        .args([
+            "-m",
+            "pytest",
+            "-q",
+            "tests/test_firefox_extension_idle.py::test_real_pair_and_serve_drive_firefox_after_idle",
+        ])
+        .status()
+        .unwrap();
+    assert!(result.success(), "Firefox integration test exited with {result}");
+}

@@ -1,5 +1,9 @@
 //! Same-machine chat heartbeat integration tests across `ragon web`, `ragon_automations_sched`,
 //! and the shared `app-server` WebSocket (`specs/DREAMFERENCE_RAGON_AUTOMATIONS.md` §§4.4, 4.5, 4.9, 5, Q9).
+//!
+//! Windows runs what Windows does: the answers before the scheduler is admitted, and the pause of a
+//! heartbeat whose chat was archived. The other two start runs through `#!/bin/sh` stand-ins and, for
+//! the cold start, a Unix socket, so they are not built there.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -33,7 +37,9 @@ impl Drop for Scratch {
 }
 
 fn scratch(tag: &str) -> Scratch {
-    let dir = PathBuf::from("/tmp").join(format!("lw-autop9-{tag}-{}", std::process::id()));
+    // `/tmp` on Unix: a socket below a long temporary directory passes the length limit.
+    let base = if cfg!(windows) { std::env::temp_dir() } else { PathBuf::from("/tmp") };
+    let dir = base.join(format!("lw-autop9-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     Scratch(dir)
@@ -146,7 +152,7 @@ case "$3" in --start=*) echo start; read -r started ;; esac
     let model_task = tokio::spawn(async move {
         while let Ok((mut stream, _)) = model.accept().await {
             let _ = stream.read(&mut [0u8; 512]).await;
-            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"session_pool\":3}").await;
         }
     });
     let environment = Environment {
@@ -396,7 +402,7 @@ async fn web_shared_app_server_heartbeat_admission_dispatch_and_archive_pause() 
     std::fs::write(
         &runner_script,
         r#"#!/usr/bin/env python3
-import json, os, socket, struct, sys
+import json, os, socket, struct, sys, time
 from pathlib import Path
 
 run_id = sys.argv[1]
@@ -480,7 +486,14 @@ rec["final_message"] = final_msg
 findings = bool(final_msg.strip()) and final_msg.strip().splitlines()[-1].strip() != "NO_FINDINGS"
 rec["findings"] = findings
 rec["archived"] = not findings
-run_file.write_text(json.dumps(rec))
+# The test reads the record while this runs: it is replaced whole (tracker #3472). Written
+# slowly on purpose, so that a write in place would be read half done every time.
+text = json.dumps(rec)
+part = run_file.with_suffix(".part")
+with part.open("w") as out:
+    time.sleep(0.2)
+    out.write(text)
+os.replace(part, run_file)
 "#,
     )
     .unwrap();
@@ -495,7 +508,7 @@ run_file.write_text(json.dumps(rec))
             let mut b = [0u8; 256];
             let _ = s.read(&mut b).await;
             let _ = s
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"session_pool\":3}")
                 .await;
         }
     });
@@ -598,8 +611,12 @@ run_file.write_text(json.dumps(rec))
     let r_loud = tick_blocking(&mut sched, &mut machine, &control, t0 + 25 * min + 2_000);
     assert_eq!(r_loud.started.len(), 1, "{r_loud:?}");
     let loud_run_id = r_loud.started[0].clone();
-    let loud_rec = wait_done(&store, &mut machine, &loud_run_id).await;
+    let mut loud_rec = wait_done(&store, &mut machine, &loud_run_id).await;
     assert!(loud_rec.findings && !loud_rec.archived);
+    // The runner saves a result through the store and says whether a messenger may have it; the
+    // stand-in above only wrote the file.
+    loud_rec.report_eligible = true;
+    store.save_run(&loud_rec).unwrap();
 
     let (_, inbox) = call_json(
         &server,
@@ -658,7 +675,6 @@ run_file.write_text(json.dumps(rec))
 
 /// Archives `thr-chat-1` from a signed-in page, over the page's own socket, on an app-server that
 /// takes the archive, refuses it or goes away before it answers.
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_heartbeat_is_paused_only_when_its_chat_was_really_archived() {
     use std::time::Duration;
@@ -761,4 +777,38 @@ async fn a_heartbeat_is_paused_only_when_its_chat_was_really_archived() {
         serving.abort();
         fixture.abort();
     }
+}
+
+/// Tracker #2590: a signed-in page or Desktop on Windows learns through the real route that nothing
+/// runs automations here, and the same server takes them once the scheduler is admitted.
+#[tokio::test]
+async fn windows_answers_say_nothing_runs_until_the_scheduler_is_admitted() {
+    let scratch = scratch("web-not-admitted");
+    let home = scratch.0.join("home");
+    let codex_home = home.join(".ragon");
+    write_node_id(&home, "node-local");
+    let server = Server::new(Config::for_test(&scratch.0, codex_home.clone(), 3100)).unwrap();
+    let cookie = format!("{}={}", auth::SESSION_COOKIE, server.mint_internal_session());
+    let (prepared, api) = ragon_automations_sched::serve::prepare_on("windows", codex_home.clone(), home.clone(), Arc::new(|| false));
+    assert!(install_automations(&server, &home, api));
+    let body = json!({
+        "id": "daily", "kind": "cron", "name": "Daily", "prompt": "Check.", "status": "ACTIVE",
+        "rrule": "RRULE:FREQ=DAILY;BYHOUR=6;BYMINUTE=0", "cwds": [], "model": null,
+        "reasoning_effort": null, "target_thread_id": null, "destination": null
+    });
+
+    let (status, listed) = call_json(&server, authed_req("GET", "/api/automations", &cookie, None)).await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(listed["not_run_here"].as_str().is_some_and(|why| why.contains("sandbox")), "{listed}");
+    let (status, refused) = call_json(&server, authed_req("POST", "/api/automations", &cookie, Some(body.clone()))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert!(refused["error"].as_str().is_some_and(|why| why.starts_with("The automation was not saved. ")), "{refused}");
+    assert!(!codex_home.join("automations/daily").exists());
+
+    let handle = prepared.start_with_runner_path(home.join("no-runner"), None);
+    let (status, created) = call_json(&server, authed_req("POST", "/api/automations", &cookie, Some(body))).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let (_, listed) = call_json(&server, authed_req("GET", "/api/automations", &cookie, None)).await;
+    assert!(listed.get("not_run_here").is_none(), "{listed}");
+    handle.stop();
 }

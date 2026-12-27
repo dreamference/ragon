@@ -7,6 +7,8 @@ import { defineConfig } from "@playwright/test";
 // macOS's temporary folder is under /var, a link to /private/var: the app compares real paths, so a
 // scratch HOME made there must already be the real one (the workers inherit this).
 process.env.TMPDIR = fs.realpathSync(os.tmpdir());
+// Windows may name it in its short form (RUNNER~1): git and the app answer with the long one (tracker #2712).
+if (process.platform === "win32") process.env.TEMP = process.env.TMP = fs.realpathSync.native(os.tmpdir());
 
 export default defineConfig({
   testDir: ".",

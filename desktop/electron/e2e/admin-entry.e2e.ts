@@ -116,8 +116,8 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
     const admin = page.getByRole("button", { name: "Admin", exact: true });
     await test.step("the Admin button is there", () => expect(admin).toBeVisible({ timeout: 60_000 }));
     await test.step("Admin is pressed", () => admin.click());
-    // Admin's grant is kept in memory only: after a restart or a CLI sign-in the page asks for the password once.
-    if (mode === "restart" || mode === "cli") {
+    // Admin's grant is kept in memory only: after a restart, a CLI sign-in or a company sign-in the page asks for the password once.
+    if (mode === "restart" || mode === "cli" || mode === "company") {
       const password = app.page.locator('[data-admin-control="admin-password"]');
       const submit = app.page.locator('[data-admin-control="admin-password-submit"]');
       await password.fill(`${login!.password}-wrong`);
@@ -125,6 +125,15 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
       await expect(app.page.locator('[data-admin-control="admin-password-error"]')).toHaveText("The password was not accepted.");
       await password.fill(login!.password);
       await submit.click();
+    }
+    if (mode === "local") {
+      // A node without accounts: the app does not ask the primary, it says where Admin is opened (#845).
+      await test.step("Admin says it is opened in the browser on the node", async () => {
+        await expect(page.locator('[data-admin-state="browser-only"]')).toHaveText("Admin of this node is opened in the browser on the node itself.", { timeout: 30_000 });
+        await expect(page.getByText("Primary unreachable")).toHaveCount(0);
+        await expect(page.locator('[data-admin-control="target-node"]')).toHaveCount(0);
+      });
+      return;
     }
     await test.step("Admin shows the primary", () => expect(page.locator('[data-admin-control="target-node"]')).toHaveValue(nodeId, { timeout: 30_000 }));
     if (mode === "loopback") {

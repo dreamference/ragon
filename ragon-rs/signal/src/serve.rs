@@ -595,6 +595,8 @@ impl Daemon {
         }
         let latest = value.get("latest").and_then(Value::as_i64).unwrap_or(after);
         if self.automation_seen.is_none() {
+            // `latest` ends one page; what is older than now is not sent, however many pages it is.
+            let latest = value.get("bootstrap_latest").and_then(Value::as_i64).unwrap_or(latest);
             self.automation_seen = Some(latest);
             self.save_conversation();
             return;
@@ -604,7 +606,7 @@ impl Daemon {
             let Some(text) = crate::bridge::auto_report_text(&report) else { continue };
             let reply = crate::format::reply(&text);
             self.carry_out(vec![Action::Reply(reply)]).await;
-            if let Some(stamp) = report.get("stamp_ms").or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
+            if let Some(stamp) = report.get("cursor").or_else(|| report.get("stamp_ms")).or_else(|| report.get("ended_at_ms")).and_then(Value::as_i64) {
                 next_seen = next_seen.max(stamp);
                 self.automation_seen = Some(next_seen);
                 self.save_conversation();
@@ -893,6 +895,9 @@ impl Daemon {
     async fn on_stranger(&mut self, group: &str, sender: &str, text: &str) {
         if self.answers_allowed(group) {
             let next = self.strangers.message(group, sender, text, now_ms());
+            if let Some(kind) = self.strangers.refusal_line(group, sender, now_ms()) {
+                groups::log_refusal(&self.state_dir, kind, group, Some(sender), "answers-only");
+            }
             self.next_answer(group, next).await;
         }
     }
@@ -997,6 +1002,10 @@ impl Daemon {
                         if !self.group_authorized(&group, &sender) { break; }
                         if !self.send_group_part(&group, &part).await { break; }
                     }
+                }
+                Do::Refused { group, user, kind } => {
+                    let role = if user.is_some() { "member" } else { "unverified" };
+                    groups::log_refusal(&self.state_dir, kind, &group, user.as_deref(), role);
                 }
                 Do::Respond { id, result } => {
                     if let Some(agent) = self.agent.as_mut()
@@ -1612,6 +1621,146 @@ fn swept(age: Duration, held: bool) -> bool {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn every_refusal_and_rate_limit_of_a_group_is_a_line_with_sender_and_role_and_no_text() {
+        let dir = std::env::temp_dir().join(format!("signal-refusals-{:032x}", rand::random::<u128>()));
+        let mut daemon = fake_daemon(&dir, 9);
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon.config.own_uuid = Some("own".to_string());
+        let state = daemon.state_dir.clone();
+        groups::Groups::apply(&state, &groups::Change::Allow { group: "room", name: "Group" }).unwrap();
+        let tag = envelope::GroupMessage { group_id: "room".into(), text: "secret words".into(), mentions: vec!["own".into()], quote_author: None, quote_timestamp: None, quote_text: None };
+        let from = envelope::Envelope { source_uuid: Some("stranger".into()), source_number: None, source_device: None, timestamp: now_ms(), body: envelope::Body::Group(tag.clone()) };
+        let lines = |kind: &str| {
+            let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+            assert!(!log.contains("secret"), "no message text: {log}");
+            let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["kind"] == kind).collect();
+            for row in &rows {
+                assert_eq!((row["change"].as_str(), row["group"].as_str(), row["user"].as_str(), row["role"].as_str()), (Some("refusal"), Some("room"), Some("stranger"), Some("answers-only")), "{row}");
+                assert!(row["at"].as_u64().is_some(), "{row}");
+            }
+            rows.len()
+        };
+
+        // One question runs, a few wait, the next is turned away for room.
+        daemon.strangers_on = true;
+        for _ in 0..=crate::group_turns::WAITING + 1 {
+            daemon.on_stranger("room", "stranger", "secret words").await;
+        }
+        assert_eq!(lines("refused-capacity"), 1);
+
+        // Past the hourly limit a try is a line too, though the group is told once. These are the
+        // sender's ten lines of this hour; what comes after them is in the bug_2955 test.
+        for _ in 1..crate::strangers::USER_PER_HOUR {
+            daemon.on_stranger("room", "stranger", "secret words").await;
+        }
+        assert_eq!(lines("refused-rate-user"), crate::group_turns::WAITING + 1);
+        assert_eq!(lines("rate-limit"), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A linked daemon with one allowed group, and a tag in it by somebody not named.
+    fn tagged_by_a_stranger(dir: &std::path::Path) -> (Daemon, envelope::Envelope, envelope::GroupMessage) {
+        let mut daemon = fake_daemon(dir, 9);
+        daemon.config.mode = Mode::Linked { own_device: 2 };
+        daemon.config.own_uuid = Some("own".to_string());
+        groups::Groups::apply(&daemon.state_dir, &groups::Change::Allow { group: "room", name: "Group" }).unwrap();
+        let tag = envelope::GroupMessage { group_id: "room".into(), text: "hello".into(), mentions: vec!["own".into()], quote_author: None, quote_timestamp: None, quote_text: None };
+        let from = envelope::Envelope { source_uuid: Some("stranger".into()), source_number: None, source_device: None, timestamp: now_ms(), body: envelope::Body::Group(tag.clone()) };
+        (daemon, from, tag)
+    }
+
+    /// The refusals in the group log, as (kind, sender).
+    fn refusals(state: &std::path::Path) -> Vec<(String, String)> {
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let field = |row: &Value, name: &str| row[name].as_str().unwrap_or_default().to_string();
+        log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|r| r["change"] == "refusal").map(|r| (field(&r, "kind"), field(&r, "user"))).collect()
+    }
+
+    #[tokio::test]
+    async fn bug_2955_a_flood_of_refused_questions_has_an_hourly_limit_of_lines_per_sender_and_per_group() {
+        let dir = std::env::temp_dir().join(format!("signal-refusal-flood-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        daemon.strangers_on = true;
+        let state = daemon.state_dir.clone();
+        for _ in 0..200 {
+            daemon.on_stranger("room", "stranger", "hello").await;
+        }
+        let lines = refusals(&state);
+        assert_eq!(lines.iter().filter(|(kind, _)| kind != "rate-limit").count(), strangers::USER_PER_HOUR, "one sender: {} lines", lines.len());
+        assert_eq!(lines.iter().filter(|(kind, _)| kind == "rate-limit").count(), 1, "one line stands for the rest");
+        // Many senders: the group's own limit holds.
+        for n in 0..300 {
+            daemon.on_stranger("room", &format!("other-{n}"), "hello").await;
+        }
+        let lines = refusals(&state);
+        assert_eq!(lines.iter().filter(|(kind, _)| kind != "rate-limit").count(), strangers::GROUP_PER_HOUR, "one group: {} lines", lines.len());
+        assert_eq!(lines.iter().filter(|(kind, _)| kind == "rate-limit").count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_2958_a_declined_approval_and_a_full_queue_of_a_member_are_lines_with_the_role_member() {
+        let dir = std::env::temp_dir().join(format!("signal-member-refusals-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        let state = daemon.state_dir.clone();
+        let mut todo = Vec::new();
+        for n in 0..=crate::group_turns::WAITING + 1 {
+            todo = daemon.group_turns.message("room", "member", &format!("m{n}"));
+        }
+        daemon.carry_out_groups(todo).await;
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["change"] == "refusal").collect();
+        assert_eq!(rows.len(), 1, "{log}");
+        assert_eq!((rows[0]["kind"].as_str(), rows[0]["user"].as_str(), rows[0]["role"].as_str()), (Some("refused-queue-full"), Some("member"), Some("member")), "{log}");
+        assert!(!log.contains("m0"), "no message text: {log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_2958_a_request_on_a_thread_with_no_running_question_names_no_member() {
+        let dir = std::env::temp_dir().join(format!("signal-idle-refusals-{:032x}", rand::random::<u128>()));
+        let (mut daemon, _, _) = tagged_by_a_stranger(&dir);
+        let state = daemon.state_dir.clone();
+        daemon.group_turns.message("room", "member", "question");
+        daemon.group_turns.opened("room", Ok("t-room".into()));
+        // The turn ends with nothing waiting; the thread stays the group's.
+        let done = AgentEvent::TurnCompleted { thread: "t-room".into(), error: None };
+        daemon.group_turns.event(&done);
+        for event in [
+            AgentEvent::Approval { id: json!(7), thread: "t-room".into(), turn: "u".into(), kind: crate::bridge::ApprovalKind::Command, command: None, cwd: None, host: None, reason: None, item: "i".into(), files: Vec::new() },
+            AgentEvent::AutomationToolCall { id: json!(8), thread: "t-room".into(), arguments: json!({}) },
+        ] {
+            assert!(daemon.group_turns.owns_event(&event));
+            let todo = daemon.group_turns.event(&event);
+            assert!(todo.iter().any(|d| matches!(d, crate::group_turns::Do::Respond { .. })), "still declined: {todo:?}");
+            daemon.carry_out_groups(todo).await;
+        }
+        let log = std::fs::read_to_string(state.join("group-admin.log")).unwrap_or_default();
+        let rows: Vec<Value> = log.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["change"] == "refusal").collect();
+        assert_eq!(rows.len(), 2, "{log}");
+        for (row, kind) in rows.iter().zip(["refused-approval", "refused-automation"]) {
+            assert_eq!((row["kind"].as_str(), row["group"].as_str(), row["role"].as_str()), (Some(kind), Some("room"), Some("unverified")), "{log}");
+            assert!(row.as_object().unwrap().contains_key("user") && row["user"].is_null(), "no sender is verified: {log}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bug_2956_a_strangers_tag_leaves_no_line_while_messenger_groups_is_off() {
+        let dir = std::env::temp_dir().join(format!("signal-strangers-off-{:032x}", rand::random::<u128>()));
+        let (mut daemon, from, tag) = tagged_by_a_stranger(&dir);
+        daemon.strangers_on = false;
+        let state = daemon.state_dir.clone();
+        for n in 0..3 {
+            let again = envelope::Envelope { timestamp: from.timestamp + n, ..from.clone() };
+            daemon.on_group(&again, &tag).await;
+        }
+        assert_eq!(refusals(&state), Vec::new());
+        assert!(!std::fs::read_to_string(state.join("group-admin.log")).unwrap().contains("stranger"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn pending_airgap_holds_only_a_verified_group_question_and_its_sender() {
         let config = Config::from_json(&json!({"account":"bridge","ownUuid":"own","signalCli":"stand-in","mode":{"kind":"linked","ownDevice":2}})).unwrap();
@@ -1993,11 +2142,12 @@ done
                 let body = if first.starts_with("GET /api/automations/reports?after=0 ") {
                     json!({
                         "reports": [{ "run_id": "run-old", "stamp_ms": 500, "text": "**Old**\nOld\nragon://automations/run-old" }],
-                        "latest": 500
+                        "latest": 450,
+                        "bootstrap_latest": 500
                     })
                 } else if first.starts_with("GET /api/automations/reports?after=500 ") {
                     json!({
-                        "reports": [{ "run_id": "run-2", "stamp_ms": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
+                        "reports": [{ "run_id": "run-2", "stamp_ms": 480, "cursor": 900, "text": "**Audit** (app)\nTwo issues\nragon://automations/run-2" }],
                         "latest": 900
                     })
                 } else {
@@ -2013,7 +2163,7 @@ done
         let state = dir.join("state");
         let log = dir.join("sent.log");
 
-        // First look notes `latest` (500) without sending old reports.
+        // First look notes the newest place (500) without sending old reports.
         daemon.push_automation_reports().await;
         assert_eq!(daemon.automation_seen, Some(500));
         assert_eq!(Conversation::load(&state).automation_seen, Some(500));

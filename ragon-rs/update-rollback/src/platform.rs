@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// The two folders that no version before this one knows.
+#[derive(Clone, Debug)]
 pub struct Folders {
     pub generations: PathBuf,
     pub state: PathBuf,
@@ -137,7 +138,7 @@ pub fn sidecar_models(folder: &Path) -> Vec<String> {
     found
 }
 
-const MIRROR: &str = "plugins-mirror.tar.zst";
+pub(crate) const MIRROR: &str = "plugins-mirror.tar.zst";
 
 impl Layout {
     /// Linux and a Mac.
@@ -190,7 +191,8 @@ impl Layout {
         old.extend(installed.app.clone().map(|app| Old::new(app, "app")));
         old.extend(installed.node.as_deref().map(node).into_iter().flatten());
         old.extend(installed.venv.clone().map(|venv| Old::new(venv, "venv")));
-        old.retain(|old| old.path.exists());
+        // One that cannot be looked at stays, and whoever needs it says so (tracker #1858).
+        old.retain(|old| !matches!(old.path.try_exists(), Ok(false)));
         Self {
             generations: own(&folders.generations),
             install_lock: installed.client.as_ref().map_or_else(
@@ -200,6 +202,42 @@ impl Layout {
             state,
             reserve_bytes: RESERVE_BYTES,
             old,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Release;
+
+    /// Tracker #1858: only a path that is not there is no part. One that cannot be looked at stays in the
+    /// layout, so the set-up names it before its question.
+    #[test]
+    fn a_part_that_cannot_be_looked_at_is_not_left_out() {
+        let root = tempfile::tempdir().unwrap();
+        let folders = Folders {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+        };
+        let has_app = |app: PathBuf| {
+            let installed = Installed {
+                app: Some(app),
+                ..Installed::default()
+            };
+            let layout = Layout::unix(&folders, &installed);
+            let answer = Release::new("0.9.12").check_old(&layout);
+            assert_eq!(answer.is_err(), !layout.old.is_empty(), "{answer:?}");
+            !layout.old.is_empty()
+        };
+        assert!(!has_app(root.path().join("Ragon.app")), "it is not there");
+        // No system can look at such a name.
+        assert!(has_app(root.path().join("Ragon\0.app")));
+        #[cfg(unix)]
+        {
+            let link = root.path().join("round");
+            std::os::unix::fs::symlink(&link, &link).unwrap();
+            assert!(has_app(link.join("Ragon.app")));
         }
     }
 }

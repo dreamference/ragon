@@ -2,17 +2,11 @@ import { vetAdminInputs } from "../../../../../shared/policy";
 import { en } from "../../english";
 import { inputRisk, mockPrimary, type Action, type AdminTransport, type Job, type NodeInfo, type Request } from "../../transport";
 import type { AlertRow, MetricSample, RawProblem } from "./dashboardModel";
-import { tagActions } from "./tagActions";
+import { fleetRunAction, tagActions } from "./tagActions";
 
 const fleetActions: Action[] = [
   ...tagActions,
-  { id: "fleet.run", area: "nodes", label: en.fleetRun, risk: "read",
-    when: inputs => inputs.action === "update.run" ? "risky" : undefined,
-    inputs: { action: { label: en.fleetAction, kind: ["status", "host.check", "update.run"] },
-      inputs: { label: en.fleetAction, kind: "inputs" }, tag: { label: en.tag, kind: "name?" },
-      nodes: { label: en.targetNode, kind: "list:pick:node.list?" } },
-    effect: (_node, inputs) => en.fleetRunEffect(String(inputs.action || "status"), String(inputs.tag || "selected nodes")),
-    command: inputs => `ragon-admin admin-exec # fleet.run ${inputs.action || "status"}` },
+  fleetRunAction,
   { id: "storage.clean", area: "storage", label: en.cleanStorage, risk: "change",
     inputs: { node: { label: en.targetNode, kind: "pick:node.list" },
       kind: { label: en.cleanKind, kind: ["caches", "rotatedLogs", "unusedImages"] } },

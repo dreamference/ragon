@@ -15,6 +15,9 @@ import shutil
 import stat
 import subprocess
 import sys
+import threading
+import tomllib
+import urllib.request
 from pathlib import Path
 from typing import Any, Final
 
@@ -351,6 +354,10 @@ def test_account_browser_check_uses_only_the_current_release_build_artifact() ->
     test = job["steps"][-1]
     assert test["env"]["RAGON_E2E_REQUIRE"] == "1"
     assert "tests/test_accounts_page_browser.py" in test["run"]
+    # The create-account form of the sign-in page is pressed by this one (tracker 3051).
+    assert "tests/test_accounts_signin_browser.py" in test["run"]
+    assert "tests/test_web_ask_browser_gated.py" in test["run"]
+    assert test["env"]["RAGON_BROWSER_E2E_MODULES"] == "${{ runner.temp }}/pw"
 
 
 def test_the_dry_run_runs_by_hand_and_the_timer_and_calls_the_same_build_and_calls_the_same_build() -> (
@@ -430,6 +437,7 @@ def test_dry_run_attestation_is_opt_in_and_carries_the_signed_bundle() -> None:
     assert upload["with"]["if-no-files-found"] == "error"
 
 
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="attestation uses sha256sum")
 def test_dry_run_hashes_nested_assets_without_colliding_names(tmp_path: Path) -> None:
     assets = tmp_path / "build-output"
     payloads = {
@@ -451,6 +459,7 @@ def test_dry_run_hashes_nested_assets_without_colliding_names(tmp_path: Path) ->
     ]
 
 
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="attestation uses sha256sum")
 def test_dry_run_rejects_an_empty_attestation_manifest(tmp_path: Path) -> None:
     (tmp_path / "build-output").mkdir()
     step = workflow("release-dry-run.yml")["jobs"]["attest"]["steps"][1]
@@ -515,14 +524,17 @@ def test_electron_is_fetched_once_before_any_desktop_test() -> None:
         assert all(m.start() > fetch for m in re.finditer(r"npm test|vitest", script)), name
 
 
-def test_the_release_build_tests_every_ragon_rs_package() -> None:
+def test_the_release_build_tests_every_ragon_rs_package(tmp_path: Path) -> None:
     """Audit row 45: a crate added under ragon-rs/ must join the release's `cargo test`, or this fails.
 
     The export's codex-rs workspace holds the launcher and every crate reachable from it by path
     dependency, minus the ones the export excludes (those declare their own `[workspace]`). A `-p`
     naming anything else makes Cargo abort package selection; such a crate is tested by manifest.
+    The leaf step lists the leaf crates as members, except those the builder's export lists already.
     """
     import tomllib
+
+    from dreamference.runner.codex_branded_builder import RAGON_CRATE_DEST, CodexBrandedBuilder
 
     root = ROOT / "ragon-rs"
     manifests = {
@@ -547,7 +559,17 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
         ]
         return [path for path in paths if path in manifests]
 
-    reachable, queue = set(), [root.resolve()]
+    # A crate that a Codex patch depends on by path is a member too (0066: apply-patch asks same-file).
+    patched = {
+        (root / name).resolve()
+        for patch in (ROOT / "codex-patches").glob("*.patch")
+        for name in re.findall(
+            r'^\+.*path = "\.\./ragon/([\w-]+)"', patch.read_text(encoding="utf-8"), re.M
+        )
+    }
+    assert patched <= set(manifests)
+
+    reachable, queue = set(), [root.resolve(), *patched]
     while queue:
         directory = queue.pop()
         if directory not in reachable:
@@ -586,7 +608,20 @@ def test_the_release_build_tests_every_ragon_rs_package() -> None:
     leaf_step = steps["Test the leaf ragon-rs crates"]
     assert set(re.findall(r"-p (\S+)", leaf_step)) == leaves
     listed = set(re.findall(r'"ragon/([\w-]+)"', leaf_step))
-    assert listed == {d.name for d in manifests if names[d] in leaves}
+    # What the builder itself lists in an export that holds every crate.
+    for directory in manifests:
+        crate = tmp_path / RAGON_CRATE_DEST / directory.relative_to(root)
+        crate.mkdir(parents=True, exist_ok=True)
+        shutil.copy(directory / "Cargo.toml", crate)
+    workspace = tmp_path / "codex-rs" / "Cargo.toml"
+    workspace.write_text("[workspace]\nmembers = [\n]\n", encoding="utf-8")
+    CodexBrandedBuilder._include_exported_leaf_members(str(tmp_path))
+    built = {
+        Path(member).name
+        for member in tomllib.loads(workspace.read_text(encoding="utf-8"))["workspace"]["members"]
+    }
+    assert not listed & built, "a member listed twice"
+    assert listed | built == {d.name for d in manifests if names[d] in leaves}
 
 
 def test_programs_with_their_own_lockfile_run_their_whole_suite_and_stop_a_release() -> None:
@@ -605,6 +640,19 @@ def test_programs_with_their_own_lockfile_run_their_whole_suite_and_stop_a_relea
     }
     assert "continue-on-error" not in job
     assert whole == programs, f"no blocking step runs the whole suite of {programs - whole}"
+
+
+def test_the_file_index_that_ships_cannot_be_told_its_free_memory() -> None:
+    """Only `ragon-docs`'s own tests build its `test-host` feature (tracker #4099)."""
+    crate = tomllib.loads((ROOT / "ragon-docs-rs/Cargo.toml").read_text(encoding="utf-8"))
+    assert crate["features"] == {"test-host": []}, "nothing turns it on by default"
+    assert crate["dev-dependencies"]["ragon-docs"] == {"path": ".", "features": ["test-host"]}
+    assert "ragon-docs" not in crate["dependencies"]
+    text = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
+    assert 'grep -aq RAGON_DOCS_TEST_MEM "$bin/ragon-docs" || marker=$?' in text, "it is read"
+    assert '[ "$marker" = 1 ] || {' in text, "only a program without the marker passes"
+    builder = (ROOT / "dreamference/runner/codex_branded_builder.py").read_text(encoding="utf-8")
+    assert "test-host" not in builder and "--all-features" not in builder
 
 
 def test_the_e2e_step_leaves_no_spec_a_reason_to_skip_but_the_gate_fixtures() -> None:
@@ -898,6 +946,9 @@ def _run_post_draft_step(
     )
 
 
+@pytest.mark.skipif(
+    shutil.which("sha256sum") is None, reason="Open VSX verification uses sha256sum"
+)
 @pytest.mark.parametrize("hide_jq", [False, True])
 def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hide_jq: bool
@@ -1008,3 +1059,73 @@ def test_packaged_admin_fixture_runs_with_only_the_packages_its_step_installs(
         timeout=120,
     )
     assert result.returncode == 0, result.stderr[-4000:]
+
+
+ACCOUNTS_GATE_PROBE: Final = """
+import importlib.abc, runpy, sys
+
+blocked = set(sys.argv[2].split(","))
+
+class Missing(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path=None, target=None):
+        if name.partition(".")[0] in blocked:
+            raise ModuleNotFoundError("not installed in the accounts step: " + name, name=name)
+
+sys.meta_path.insert(0, Missing())
+sys.argv = [sys.argv[1], sys.argv[3]]
+runpy.run_path(sys.argv[0], run_name="__main__")
+"""
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="the release runs the first-account gate test on Linux"
+)
+def test_desktop_accounts_step_installs_only_what_the_real_accounts_gate_needs(
+    tmp_path: Path,
+) -> None:
+    """Tracker #1222: the embedding stack has no place in the desktop release job."""
+    run = next(
+        step["run"]
+        for step in workflow("release-build.yml")["jobs"]["desktop"]["steps"]
+        if step.get("name") == "Python for the node with accounts"
+    )
+    assert run.splitlines() == [
+        "python -m pip install --no-deps -e .",
+        "python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'",
+    ]
+    installed = set(re.findall(r"'([A-Za-z0-9_-]+)>=", run))
+    blocked = sorted(module for name, module in RUNTIME_IMPORTS.items() if name not in installed)
+    gate = ROOT / "desktop" / "electron" / "e2e" / "real-accounts-gate.py"
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path),
+        "PYTHONPATH": str(ROOT),
+        "DREAMFERENCE_ACCOUNTS_ENABLED": "1",
+    }
+    # The model server is a port nothing listens on: creating an account asks no model.
+    command = [sys.executable, "-c", ACCOUNTS_GATE_PROBE, str(gate), ",".join(blocked), "9"]
+    errors = tmp_path / "gate.err"
+    with errors.open("w") as stderr:
+        process = subprocess.Popen(
+            command, cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=stderr, text=True
+        )
+        watchdog = threading.Timer(120, process.kill)
+        watchdog.start()
+        try:
+            assert process.stdout is not None
+            line = process.stdout.readline()
+            assert line.startswith("GATE http://"), errors.read_text()[-4000:]
+            body = json.dumps(
+                {"username": "ann", "password": "scratch-first-account-1", "client_id": "codex-cli"}
+            ).encode()
+            request = urllib.request.Request(
+                line.split()[1] + "/ragon/v1/users",
+                data=body,
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=30) as answer:
+                assert json.load(answer)["access_token"]
+        finally:
+            watchdog.cancel()
+            process.kill()
+            process.wait()

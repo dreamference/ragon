@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import socket
 import ssl
 import stat
@@ -26,27 +27,43 @@ from typing import ClassVar
 
 import pytest
 from conftest import REAL_GATE_PROBE
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from dreamference.accounts import accounts_store
-from dreamference.node import node_prepare
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.config.config_path_resolver import ConfigPathResolver
+from dreamference.node import (
+    cluster_door,
+    cluster_door_setup,
+    node_prepare,
+    secondary_pairing,
+)
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, AvahiBus
 from dreamference.node.cluster_door import LINGER_S, WEB_SOCKET, ClusterDoor
 from dreamference.node.cluster_door_setup import SERVICE_UNIT, SOCKET_UNIT, ClusterDoorSetup
 from dreamference.node.cluster_name import ClusterName
 from dreamference.node.cluster_name_publisher import ClusterNamePublisher
 from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.join_transport import PAIRING_REQUESTS_PATH, PAIRING_STATUS_PATH
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_certificate import NodeCertificate
 from dreamference.node.node_certificate_receiver import NodeCertificateReceiver
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_prepare import NodePrepare
 from dreamference.node.node_settings import NodeSettings
+from dreamference.node.secondary_pairing import SecondaryPairing
+from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server import model_gate, model_gate_service
+from dreamference.vllm_server.host_root_helper import HostRootHelper
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 from tests.test_cluster_certificates import Authority, authority, primary, pytestmark  # noqa: F401
 
+pwd = pytest.importorskip("pwd")  # else Windows collects no test at all (tracker #2669)
 REPO = Path(__file__).resolve().parents[1]
 HOST = "ragon.local"
 MODEL_PORT = 8000
@@ -61,6 +78,21 @@ os.dup2(int(sys.argv[1]), 3)
 os.environ.update(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
 door = ClusterDoor(int(sys.argv[2]), Path(sys.argv[3]))
 asyncio.run(door.serve(door.inherited(), publish=False))
+"""
+# The whole of what the unit runs, signals included; only what looks beyond this machine is left out.
+SERVICE = """
+import asyncio, os, sys
+from pathlib import Path
+from dreamference.node import cluster_door
+from dreamference.node.cluster_name_publisher import ClusterNamePublisher
+from dreamference.node.node_advertiser import NodeAdvertiser
+from dreamference.node.node_pairing import NodePairing
+os.dup2(int(sys.argv[1]), 3)
+os.environ.update(LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
+NodeAdvertiser.model_port = staticmethod(lambda: int(sys.argv[2]))
+NodePairing.check_older_pairings = ClusterNamePublisher.run = lambda *_: None
+cluster_door.GATE_DIR = Path(sys.argv[3])
+asyncio.run(cluster_door.ClusterDoor.run())
 """
 
 
@@ -173,6 +205,12 @@ class Behind:
         await asyncio.to_thread(self.release.wait, WAIT_S)
         writer.write(b"data: two\n\n")
 
+    async def endless(self, _reader, writer, _seen):
+        writer.write(b"HTTP/1.1 200 OK\r\n\r\n")
+        while True:
+            writer.write(b"x" * (1 << 16))
+            await writer.drain()
+
     async def held(self, reader, writer, _seen):
         writer.write(b"HTTP/1.1 200 OK\r\n\r\nheld")
         await writer.drain()
@@ -197,6 +235,7 @@ class Behind:
         "/ws": echo,
         "/slow": slow,
         "/held": held,
+        "/endless": endless,
         "/upload": upload,
         "/refused": refuse,
         "/large": large,
@@ -212,18 +251,25 @@ class Door:
         self.listener = socket.create_server(("0.0.0.0", 0))
         self.port = self.listener.getsockname()[1]
         self.log = (folder / "door.log").open("w+")
-        self.process = subprocess.Popen(
-            [sys.executable, "-c", DOOR, str(self.listener.fileno()), "8000", str(folder / "g")],
-            pass_fds=[self.listener.fileno()],
-            env={**os.environ, "HOME": str(home), "PYTHONPATH": str(REPO)},
-            stderr=self.log,
-        )
+        self.folder, self.home = folder, home
+        self.process = self.start(DOOR)
         self.relays = {}
 
-    def connect(self, address=None):
-        context = ssl.create_default_context(cafile=str(ClusterTls.directory() / "trust.pem"))
+    def start(self, script):
+        """Starts a door on the listening socket, which outlives every door as systemd's does."""
+        listener = str(self.listener.fileno())
+        return subprocess.Popen(
+            [sys.executable, "-c", script, listener, "8000", str(self.folder / "g")],
+            pass_fds=[self.listener.fileno()],
+            env={**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO)},
+            stderr=self.log,
+        )
+
+    def connect(self, address=None, name=HOST, trust=None):
+        trust = trust or ClusterTls.directory() / "trust.pem"
+        context = ssl.create_default_context(cafile=str(trust))
         raw = socket.create_connection(("127.0.0.1", self.relay(address or self.address)), WAIT_S)
-        return context.wrap_socket(raw, server_hostname=HOST)
+        return context.wrap_socket(raw, server_hostname=name)
 
     def relay(self, address):
         """The loopback port from which a process of its own connects to the door at `address`."""
@@ -344,6 +390,123 @@ def test_the_gate_at_the_door_shows_the_clusters_authority(door):
     assert door.gate.node_info()["ca_fingerprint_sha256"] is None
 
 
+@pytest.mark.parametrize("address", ["127.0.0.1", "localhost"])
+def test_a_machine_asks_to_pair_at_the_door(door, address, monkeypatch):
+    """#2049, on the wire: the model port refuses, and the door is sent no server name.
+
+    It keeps one name, `localhost`, for the model port's own certificate (#2047), and a relay on this
+    machine is reached by it.
+    """
+    ModelGateTls.ensure(names=["spark-1.local", "localhost"])
+    own = NodeIdentity.read()
+    info = {"node_id": own, "name": "box", "primary_id": own}
+    (door.behind_folder / "node.json").write_text(json.dumps(info))
+    switch = ConfigPathResolver.user_path()
+    switch.parent.mkdir(parents=True, exist_ok=True)
+    switch.write_text("[features]\nnode_pairing_v2 = true\n")
+    public = Ed25519PrivateKey.generate().public_key()
+    key = public.public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+    monkeypatch.setattr(NodePairing, "ensure_key", lambda: key)
+    monkeypatch.setattr(SecondaryPairing, "_host_key", lambda: key)
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        refusing = closed.getsockname()[1]
+    monkeypatch.setattr(secondary_pairing, "DOOR_PORT", door.relay(door.address), raising=False)
+    monkeypatch.setattr(secondary_pairing, "DEFAULT_MODEL_PORT", refusing)
+    store = accounts_store.AccountsStore(
+        accounts_store.AccountsStore.default_path(), primary_name="box"
+    )
+    accounts = AccountsService.server(AccountsService.build(store), port=0)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    door.gate.accounts = accounts.server_address[:2]
+    try:
+        opened = SecondaryPairing._open("11111111-2222-4333-8444-555555555555", False, address)
+        assert not isinstance(opened, int)
+        link, _, identity, _ = opened
+        assert link.node == own
+        assert link.ca_fingerprint == ModelGateTls.fingerprint(ClusterTls.authority_pem().encode())
+        receipt = {"receipt": "a" * 64}
+        status, answer = link.call("POST", PAIRING_REQUESTS_PATH, {**receipt, **identity})
+        assert status == 201 and answer["status"] == "pending", answer
+        status, seen = link.call("POST", PAIRING_STATUS_PATH, receipt)
+        assert status == 200 and seen["code"] == answer["code"], "one code on both sides"
+        assert link.call("DELETE", PAIRING_REQUESTS_PATH, receipt)[0] == 200
+    finally:
+        accounts.shutdown()
+        accounts.server_close()
+        store.db.close()
+
+
+def test_a_client_that_knows_only_the_model_ports_authority_gets_its_proof_at_the_door(door):
+    """Tracker #2047: with the model port closed, the door is all that a client from before can reach."""
+    own = ModelGateTls.ensure(names=["spark-1.local", "localhost"])
+
+    def ask(path):
+        with door.connect(name="localhost", trust=own / "ca.pem") as link:
+            link.sendall(f"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".encode())
+            return door.read(link)
+
+    status, body = ask("/ragon/v1/info")
+    assert status == 200 and json.loads(body)["tls"] is True
+    assert ask("/ragon/v1/ca.pem") == (200, ClusterTls.authority_pem().encode())
+    # For that one name alone: every name of the cluster keeps the cluster's certificate.
+    assert door.ask("/ragon/v1/info")[0] == 200
+    with pytest.raises(ssl.SSLCertVerificationError):
+        door.connect(name="spark-1.local", trust=own / "ca.pem")
+    # One that is not there yet costs nobody the door.
+    (own / "server.key").unlink()
+    with pytest.raises(ssl.SSLCertVerificationError):
+        door.connect(name="localhost", trust=own / "ca.pem")
+    assert door.ask("/ragon/v1/info")[0] == 200
+
+
+def test_the_door_proves_this_machine_at_its_own_name_on_the_vpn(door):
+    """Tracker #2186: over the VPN a client holds the machine against the model port's authority."""
+    node = NodeIdentity.read()
+    vpn, other = (
+        f"ragon-{one}.netbird.selfhosted" for one in (node, "99999999-2222-4333-8444-555555555555")
+    )
+    (door.behind_folder / "node.json").write_text(json.dumps({"node_id": node}))
+    # The certificate that `ragon-admin remote setup` issues; `other` would be a wrong one.
+    own = ModelGateTls.ensure(names=["spark-1.local", "localhost", vpn, other])
+
+    def ask(name, path="/ragon/v1/info"):
+        with door.connect(name=name, trust=own / "ca.pem") as link:
+            link.sendall(f"GET {path} HTTP/1.1\r\nHost: {name}\r\n\r\n".encode())
+            return door.read(link)
+
+    with pytest.raises(ssl.SSLCertVerificationError):
+        ask(vpn)  # not enrolled there
+    RemoteSettings.write({"dns_name": vpn, "node_peer": True, "overlay_name": vpn})
+    status, body = ask(vpn)
+    assert status == 200 and json.loads(body)["node_id"] == node
+    assert ask(vpn, "/v1/models")[0] == 200
+    # That name alone: another machine's, and every name of the cluster, get the cluster's.
+    for name in (other, "spark-1.local"):
+        with pytest.raises(ssl.SSLCertVerificationError):
+            ask(name)
+    assert door.ask("/ragon/v1/info")[0] == 200
+    # A name that the VPN's management did not confirm is not this machine's.
+    RemoteSettings.write({"dns_name": vpn, "node_peer": True, "overlay_name": other})
+    with pytest.raises(ssl.SSLCertVerificationError):
+        ask(other)
+
+
+def test_a_client_that_first_met_the_primary_at_the_door_is_given_the_machines_own_authority(door):
+    """Tracker #2321: at the model port and over the VPN another authority signed than here."""
+    path = "/ragon/v1/machine-ca.pem"
+    assert door.ask(path)[0] == 404
+    node = NodeIdentity.read()
+    vpn = f"ragon-{node}.netbird.selfhosted"
+    own = ModelGateTls.ensure(names=["spark-1.local", "localhost", vpn]) / "ca.pem"
+    RemoteSettings.write({"dns_name": vpn, "node_peer": True, "overlay_name": vpn})
+    status, given = door.ask(path)
+    assert status == 200 and given == own.read_bytes() != door.ask("/ragon/v1/ca.pem")[1]
+    assert door.ask(path, method="HEAD") == (200, b"")
+    # What it was given is what the machine shows at its name on the VPN, and never a key.
+    assert b"PRIVATE" not in given
+    door.connect(name=vpn, trust=own).close()
+
+
 def test_only_the_user_reaches_the_gates_side_of_the_door(door):
     own = ModelGateDoor.socket_path(door.behind_folder, MODEL_PORT)
     assert stat.S_IMODE(own.stat().st_mode) == 0o600
@@ -433,6 +596,110 @@ def test_a_client_that_leaves_ends_the_answer(door):
     assert door.behind.ended.wait(WAIT_S)
 
 
+# -- a restart ----------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def service(door, monkeypatch):
+    """The door as its unit runs it, and `restart` pointed at its process."""
+    door.process.terminate()
+    door.process.wait(WAIT_S)
+    door.process = door.start(SERVICE)
+    assert door.ask("/")[0] == 200  # It runs, so it listens for the signal too.
+
+    def systemctl(*words):
+        assert words[0] == "show"
+        return SimpleNamespace(stdout=f"{door.process.pid}\n")
+
+    monkeypatch.setattr(ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+    return door
+
+
+def restart(service):
+    """Restarts the door as `ragon-admin node door` does; returns its exit code and the seconds."""
+    # Its parent reaps it, as systemd does; until then its number stays in /proc.
+    threading.Thread(target=service.process.wait, daemon=True).start()
+    began = time.monotonic()
+    ClusterDoorSetup.restart()
+    took = time.monotonic() - began
+    code = service.process.poll()
+    if code is None:
+        service.process.kill()
+    return code, took
+
+
+def opened(service, path, more=""):
+    """A connection on which the answer of `path` has begun."""
+    link = service.connect()
+    link.sendall(f"GET {path} HTTP/1.1\r\nHost: {HOST}\r\n{more}\r\n".encode())
+    assert link.recv(1 << 16).startswith(b"HTTP/1.1 ")
+    return link
+
+
+@pytest.mark.parametrize("path", ["/slow", "/ws", "/endless"])
+def test_a_restart_does_not_wait_for_a_connection_that_stays_open(service, path):
+    """A streaming answer, a web socket, and a client that has stopped reading (tracker #2423)."""
+    with opened(service, path, "Upgrade: websocket\r\n" if path == "/ws" else ""):
+        code, took = restart(service)
+        assert code == 0, f"the door still ran after {took:.1f} s"
+        assert took < cluster_door.STOP_S + 3
+        service.process = service.start(SERVICE)
+        assert service.ask("/v1/models")[0] == 200
+
+
+def test_a_restart_does_not_wait_for_a_client_that_says_nothing(service):
+    with socket.create_connection(("127.0.0.1", service.port), WAIT_S):
+        time.sleep(0.5)  # The door has taken the connection and waits for its handshake.
+        code, took = restart(service)
+    assert code == 0 and took < cluster_door.STOP_S
+
+
+def test_an_idle_door_restarts_at_once(service):
+    code, took = restart(service)
+    assert code == 0 and took < cluster_door.STOP_S
+
+
+def test_an_answer_that_ends_in_time_is_whole_and_a_second_signal_changes_nothing(service):
+    with opened(service, "/slow") as link:
+        service.process.terminate()
+        time.sleep(0.5)
+        # The door takes no more: who comes now waits for the next one.
+        waiting = socket.create_connection(("127.0.0.1", service.port), WAIT_S)
+        service.process.terminate()
+        time.sleep(0.5)
+        assert service.process.poll() is None
+        service.behind.release.set()
+        rest = b""
+        while chunk := link.recv(1 << 16):
+            rest += chunk
+        assert rest.endswith(b"data: two\n\n")
+    assert service.process.wait(WAIT_S) == 0
+    service.process = service.start(SERVICE)
+    context = ssl.create_default_context(cafile=str(ClusterTls.directory() / "trust.pem"))
+    with context.wrap_socket(waiting, server_hostname=HOST) as link:
+        link.sendall(f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
+        assert service.read(link)[0] == 200
+
+
+def test_a_door_held_by_its_certificate_is_killed(service, monkeypatch):
+    """The process waits for a call to the root helper, which may take a minute."""
+    service.process.terminate()
+    service.process.wait(WAIT_S)
+    held = "import time\nfrom dreamference.node.node_certificate import NodeCertificate\n"
+    held += "NodeCertificate.ensure_primary = lambda *_: time.sleep(60)\n"
+    service.process = service.start(held + SERVICE)
+    assert service.ask("/")[0] == 200
+    monkeypatch.setattr(cluster_door_setup, "ANSWER_S", 2.0)
+    code, _ = restart(service)
+    assert code == -signal.SIGKILL
+
+
+def test_the_door_ends_before_anyone_loses_patience():
+    unit = ClusterDoorSetup.units("someone")[SERVICE_UNIT]
+    limit = float(re.search(r"^TimeoutStopSec=(\d+)$", unit, re.MULTILINE).group(1))
+    assert cluster_door.STOP_S < cluster_door_setup.ANSWER_S < limit
+
+
 # -- when something is missing ------------------------------------------------------------------------
 
 
@@ -462,6 +729,37 @@ def test_a_machine_that_follows_another_primary_has_no_door(door):
     with door.connect() as link:
         link.sendall(f"GET / HTTP/1.1\r\nHost: {HOST}\r\n\r\n".encode())
         assert link.recv(1 << 16) == b""
+
+
+@pytest.mark.parametrize("here", [True, False], ids=["primary", "follows another"])
+def test_the_doors_start_has_older_pairings_checked_without_waiting_for_them(monkeypatch, here):
+    began, release, served = threading.Event(), threading.Event(), []
+
+    def check() -> None:
+        began.set()
+        release.wait(10)  # a node that says nothing
+
+    async def serve(self, listeners, **_):
+        served.append(not release.is_set())
+
+    monkeypatch.setattr(NodePairing, "check_older_pairings", check)
+    monkeypatch.setattr(ClusterDoor, "serve", serve)
+    monkeypatch.setattr(ClusterDoor, "inherited", staticmethod(list))
+    monkeypatch.setattr(ClusterDoor, "open_here", staticmethod(lambda: here))
+    monkeypatch.setattr(NodeAdvertiser, "model_port", classmethod(lambda cls: 8000))
+    try:
+        asyncio.run(ClusterDoor.run())
+        assert served == [True] and began.wait(2 if here else 0.2) is here
+    finally:
+        release.set()
+
+
+def test_the_page_and_the_gate_get_the_path_the_door_judged(door):
+    status, body = door.ask(f"http://{HOST}/%61gain?u=http://x/v1/models")
+    assert (status, json.loads(body)["path"]) == (200, "/again?u=http://x/v1/models")
+    status, body = door.ask("/v1/%6dodels")
+    assert (status, json.loads(body)["path"]) == (200, "/v1/models")
+    assert door.ask("ftp://x/again")[0] == 400
 
 
 def test_what_is_no_request_is_refused(door):
@@ -580,6 +878,122 @@ def test_this_machines_containers_still_reach_the_closed_port(tmp_path, monkeypa
     assert caller.closed
 
 
+class Accounts(BaseHTTPRequestHandler):
+    """The primary's accounts service: it answers what the forge asks of the sign-in."""
+
+    def answer(self):
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        body = json.dumps({"asked": self.path}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.answer()
+
+    def do_POST(self):
+        self.answer()
+
+    def log_message(self, *_):
+        """Says nothing."""
+
+
+FORGE_AT, OTHER_AT = "127.0.0.2", "127.0.0.3"
+ISSUER_NAME = "primary.local"
+
+
+@pytest.fixture
+def closed_gate(tmp_path, monkeypatch):
+    """A closed gate with the node's certificate; two loopback networks stand in for bridges.
+
+    No caller counts as loopback, as none of a container does.
+    """
+    found = {at: f"{at}/255.255.255.0" for at in (FORGE_AT, OTHER_AT)}
+    monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(lambda: found))
+    monkeypatch.setattr(ModelGateService, "is_loopback", classmethod(lambda cls, peer: False))
+    folder, state = ModelGateTls.ensure(tmp_path / "tls", [ISSUER_NAME]), tmp_path / "gate"
+    state.mkdir()
+    assert ModelGateTls.stage(folder, state)
+    accounts = ThreadingHTTPServer(("127.0.0.1", 0), Accounts)
+    threading.Thread(target=accounts.serve_forever, daemon=True).start()
+    loop = Loop()
+    try:
+        gate = ModelGateService(
+            ("127.0.0.1", 0),
+            ("127.0.0.1", 9),
+            str(state),
+            accounts=("127.0.0.1", accounts.server_address[1]),
+            tls_dir=str(state / "tls"),
+        )
+        gate.local_only = True
+        port = loop.run(gate.start())
+        until = time.monotonic() + WAIT_S
+        while not all(reach(at, port) for at in found) and time.monotonic() < until:
+            time.sleep(0.05)
+
+        def call(at, path, method="GET", tls=True, source="127.0.0.9"):
+            """One request of a container: the issuer's name, its certificate checked."""
+            with socket.create_connection((at, port), 5, source_address=(source, 0)) as plain:
+                trust = ssl.create_default_context(cafile=str(folder / "ca.pem"))
+                line = trust.wrap_socket(plain, server_hostname=ISSUER_NAME) if tls else plain
+                head = f"{method} {path} HTTP/1.1\r\nHost: {ISSUER_NAME}:{port}\r\n"
+                line.sendall(f"{head}Content-Length: 0\r\nConnection: close\r\n\r\n".encode())
+                answer = b""
+                while chunk := line.recv(65536):
+                    answer += chunk
+                line.close()
+            return int(answer.split(b" ")[1]) if answer else None, answer
+
+        yield SimpleNamespace(call=call, state=state)
+    finally:
+        loop.stop()
+        accounts.shutdown()
+        accounts.server_close()
+
+
+def forge_is_at(state, gateway):
+    """What the forge's start leaves for the gate (`ModelGate.write_forge`)."""
+    (state / "forge.json").write_text(json.dumps({"gateway": gateway}))
+
+
+def test_the_forge_reaches_the_https_issuer_through_the_closed_port(closed_gate):
+    """Tracker #2463, #2813: the bridge spoke plain HTTP only, and the issuer is an https URL."""
+    forge_is_at(closed_gate.state, FORGE_AT)
+    for method, path in (
+        ("GET", "/.well-known/openid-configuration"),
+        ("GET", "/.well-known/jwks.json"),
+        ("POST", "/oauth/token"),
+        ("GET", "/oauth/userinfo"),
+    ):
+        status, answer = closed_gate.call(FORGE_AT, path, method)
+        assert status == 200 and path.encode() in answer
+
+
+def test_plain_http_at_a_bridge_is_served_as_before(closed_gate):
+    forge_is_at(closed_gate.state, FORGE_AT)
+    for at in (FORGE_AT, OTHER_AT):
+        assert closed_gate.call(at, "/ragon-gate", tls=False)[0] == 200
+        # A credential's way still needs HTTPS.
+        assert closed_gate.call(at, "/oauth/token", "POST", tls=False)[0] == 403
+
+
+def test_only_the_forges_own_bridge_answers_https(closed_gate):
+    """Not another network's bridge, not before a forge is named, nor for a caller from outside."""
+    refused = (ssl.SSLError, ConnectionError)
+    with pytest.raises(refused):
+        closed_gate.call(FORGE_AT, "/ragon-gate")
+    forge_is_at(closed_gate.state, FORGE_AT)
+    assert closed_gate.call(FORGE_AT, "/ragon-gate")[0] == 200
+    with pytest.raises(refused):
+        closed_gate.call(OTHER_AT, "/ragon-gate")
+    with pytest.raises(refused):
+        closed_gate.call(FORGE_AT, "/ragon-gate", source="127.0.1.9")
+    with contextlib.suppress(ConnectionError):
+        assert closed_gate.call(FORGE_AT, "/ragon-gate", tls=False, source="127.0.1.9")[0] is None
+
+
 class Docker:
     """Docker with one gate: a container answers on the port while it runs and is not broken."""
 
@@ -674,6 +1088,18 @@ def test_the_model_port_is_closed_only_while_the_door_answers(docker, monkeypatc
     assert ClusterDoorSetup.close_model_port() == 1
 
 
+def test_closing_the_model_port_restarts_the_forge_that_asked_it(docker, monkeypatch):
+    """Tracker #2463: the forge of this machine asks the issuer at an address fixed at its start."""
+    from dreamference.forge.forge_service import ForgeService
+
+    seen = []
+    monkeypatch.setattr(
+        ForgeService, "rebind", classmethod(lambda cls: seen.append(ModelGate.local_only()) or True)
+    )
+    assert ClusterDoorSetup.close_model_port() == 0
+    assert seen == [True]
+
+
 @pytest.mark.parametrize("fault", ["the new gate", "the door behind it"])
 def test_a_gate_that_does_not_start_closed_gives_way_to_the_one_before(
     docker, monkeypatch, capsys, fault
@@ -696,6 +1122,18 @@ def test_a_gate_that_does_not_start_closed_gives_way_to_the_one_before(
     assert "answers on port" in capsys.readouterr().out
 
 
+def test_a_config_that_cannot_be_read_leaves_the_gate_from_before(docker):
+    """It may ask for a credential on every request, so no new gate starts (ragon-tracker#2215)."""
+    config = Path.home() / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_bytes(b"# caf\xe9\n[node]\nauth_enforce = true\n")
+    with pytest.raises(SystemExit, match="cannot be read"):
+        ClusterDoorSetup.close_model_port()
+    assert docker.answers()
+    assert docker.gates == {GATE: {"image": "image-of-before", "args": ["--old"], "up": True}}
+    assert not ModelGate.local_only()
+
+
 def test_a_port_that_stays_dead_is_not_called_open(docker, capsys):
     docker.broken = {"closed", "image-of-before"}
     assert ClusterDoorSetup.close_model_port() == 1
@@ -711,12 +1149,20 @@ def test_the_units_run_the_door_as_the_user_and_only_the_socket_is_roots():
     texts = ClusterDoorSetup.units("ann")
     assert "ListenStream=443\n" in texts[SOCKET_UNIT]
     service = texts[SERVICE_UNIT]
-    assert "\nUser=ann\n" in service and "root" not in service.lower()
+    # The interpreter's path may hold the word, from the folder it is installed in (tracker #4270).
+    assert "\nUser=ann\n" in service
+    assert "root" not in service.replace(sys.executable, "<python>").lower()
     assert f'ExecStart="{sys.executable}" -P -m dreamference.node.cluster_door\n' in service
     # The authority signs through sudo's one rule for the helper, which this would take away.
     assert "NoNewPrivileges" not in service
     with pytest.raises(ValueError, match="unit file"):
         ClusterDoorSetup.units("ann\nUser=root")
+
+
+def test_the_unit_check_passes_from_a_folder_named_for_root(monkeypatch):
+    monkeypatch.setattr(sys, "executable", "/srv/bugs-rootstep-1/bin/python")
+
+    test_the_units_run_the_door_as_the_user_and_only_the_socket_is_roots()
 
 
 def test_the_step_writes_and_starts_both_units_once(tmp_path, monkeypatch, capsys):
@@ -743,9 +1189,10 @@ def test_the_step_writes_and_starts_both_units_once(tmp_path, monkeypatch, capsy
     monkeypatch.setattr(
         pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
     )
+    monkeypatch.setattr(ClusterDoorSetup, "helper_outdated", staticmethod(lambda: False))
     assert ClusterDoorSetup.missing(user)
     assert ClusterDoorSetup.install_as_root() == 0
-    assert calls[0] == ("daemon-reload",)
+    assert calls[:2] == [("is-active", SOCKET_UNIT), ("daemon-reload",)]
     # Enabled only once it runs: see the next test.
     assert calls[-1] == ("enable", SOCKET_UNIT, SERVICE_UNIT)
     assert ClusterDoorSetup.installed(user) and not ClusterDoorSetup.missing(user)
@@ -1015,8 +1462,140 @@ def test_a_join_and_a_leave_between_two_looks_leave_the_door_its_own_authority(
         loop.stop()
 
 
+@pytest.mark.parametrize("stale", [True, False])
+def test_an_update_of_a_primary_whose_door_runs_refreshes_an_old_root_helper(
+    tmp_path, monkeypatch, stale
+):
+    """#2336: the door units run, so only the services restart, and the helper stays old."""
+    helper = tmp_path / "sbin" / "ragon-node-root"
+    sudoers_d = tmp_path / "sudoers.d"
+    for folder in (helper.parent, sudoers_d):
+        folder.mkdir(mode=0o755)
+        folder.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "helper_path", str(helper))
+    monkeypatch.setattr(HostRootHelper, "sudoers_path", str(sudoers_d / "ragon-agents"))
+    monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
+    monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
+    monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
+    monkeypatch.setattr(HostRootHelper, "probe", classmethod(lambda cls: True))
+    helper.write_text("#!/bin/sh\n# an earlier build's\n" if stale else HostRootHelper.render())
+    helper.chmod(0o755)
+    (sudoers_d / "ragon-agents").write_text("")
+    asked = []
+
+    def run_privileged(_cls, command, _purpose, yes=False):
+        asked.append(command)
+        return True
+
+    monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
+    monkeypatch.setattr(ClusterDoorSetup, "opened", classmethod(lambda cls: 0))
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: True))
+    monkeypatch.setattr(NodeAdvertiser, "run_privileged", classmethod(run_privileged))
+    assert ClusterDoorSetup.install(yes=True) == 0
+    assert asked == ([ClusterDoorSetup.command()] if stale else [])
+
+
+@pytest.mark.parametrize("fault", ["absent", "no sudoers", "stale", None])
+def test_every_way_to_set_up_a_primary_installs_a_helper_it_cannot_use(
+    tmp_path, monkeypatch, fault
+):
+    """#2629: running door units say nothing about a helper that is gone, old or not allowed."""
+    from dreamference.node.cluster_role import ClusterRole
+
+    helper = tmp_path / "sbin" / "ragon-node-root"
+    sudoers = tmp_path / "sudoers.d" / "ragon-agents"
+    for folder in (helper.parent, sudoers.parent):
+        folder.mkdir(mode=0o755)
+        folder.chmod(0o755)
+    monkeypatch.setattr(HostRootHelper, "helper_path", str(helper))
+    monkeypatch.setattr(HostRootHelper, "sudoers_path", str(sudoers))
+    monkeypatch.setattr(HostRootHelper, "root_uid", os.getuid())
+    monkeypatch.setattr(HostRootHelper, "root_gid", os.getgid())
+    monkeypatch.setattr(HostRootHelper, "trust_root", str(tmp_path))
+    monkeypatch.setattr(
+        HostRootHelper, "probe", classmethod(lambda cls: helper.exists() and sudoers.exists())
+    )
+    if fault != "absent":
+        helper.write_text("#!/bin/sh\n" if fault == "stale" else HostRootHelper.render())
+        helper.chmod(0o755)
+    if fault != "no sudoers":
+        sudoers.write_text("")
+    # The machine that runs this test may follow a primary itself; its settings must not count.
+    entry = pwd.getpwuid(os.getuid())
+    home = str(tmp_path / "home")
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
+    )
+    installs = []
+
+    def install(cls, *, yes=False, name=None):
+        installs.append(name)
+        return 0
+
+    monkeypatch.setattr(ClusterDoor, "open_here", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
+    monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))
+    monkeypatch.setattr(ClusterDoorSetup, "opened", classmethod(lambda cls: 0))
+    monkeypatch.setattr(NodeAdvertiser, "avahi_installed", classmethod(lambda cls: True))
+    asked = []
+    monkeypatch.setattr(
+        NodeAdvertiser,
+        "run_privileged",
+        classmethod(lambda cls, command, purpose, yes=False: asked.append(command) or True),
+    )
+    expected = [] if fault is None else [ClusterDoorSetup.command()]
+    # `node door --install`
+    assert ClusterDoorSetup.install(yes=True) == 0
+    assert asked == expected
+    # `node prepare`
+    assert ClusterDoorSetup.missing(pwd.getpwuid(os.getuid()).pw_name) is (fault is not None)
+    # `node primary`
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(ClusterDoorSetup, "install", classmethod(install))
+    assert ClusterRole._open_door(None, yes=True) == 0
+    assert installs == ([] if fault is None else [None])
+
+
+@pytest.mark.parametrize("failing", ["daemon-reload", "restart", "enable", "write"])
+def test_a_refresh_that_fails_leaves_the_running_door_in_place(
+    tmp_path, monkeypatch, capsys, failing
+):
+    """#2630: the step that renews the helper of a running primary must not remove its door."""
+    from dreamference.cli.host_root_helper_cmds import HostRootHelperCommand
+
+    removed = []
+    broken = []
+    entry = pwd.getpwuid(os.getuid())
+    home = os.environ["HOME"]
+
+    def systemctl(*words):
+        if words[0] == "disable":
+            removed.append(words)
+        failed = bool(broken) and words[0] == failing
+        return subprocess.CompletedProcess(words, int(failed), "active\n", "boom")
+
+    monkeypatch.setattr(ClusterDoorSetup, "unit_dir", tmp_path)
+    monkeypatch.setattr(ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+    monkeypatch.setattr(HostRootHelperCommand, "install", classmethod(lambda cls: 0))
+    monkeypatch.setenv("SUDO_USER", entry.pw_name)
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        pwd, "getpwnam", lambda name: pwd.struct_passwd((*entry[:5], home, entry[6]))
+    )
+    assert ClusterDoorSetup.install_as_root() == 0
+    broken.append(True)
+    if failing == "write":
+        (tmp_path / f".{SOCKET_UNIT}.tmp").mkdir()
+    assert ClusterDoorSetup.install_as_root() == 1
+    assert removed == []
+    assert {SOCKET_UNIT, SERVICE_UNIT} <= {path.name for path in tmp_path.iterdir()}
+
+
 def test_install_and_the_closing_step_need_the_name_on_the_network(network, monkeypatch, capsys):
     """The door of this machine answers in every case; where the name leads is what differs."""
+    monkeypatch.setattr(ClusterDoorSetup, "helper_outdated", staticmethod(lambda: False))
     monkeypatch.setattr(ClusterDoorSetup, "problem", classmethod(lambda cls, path="": None))
     monkeypatch.setattr(ClusterDoorSetup, "installed", classmethod(lambda cls, user: True))
     monkeypatch.setattr(ClusterDoorSetup, "restart", classmethod(lambda cls: None))

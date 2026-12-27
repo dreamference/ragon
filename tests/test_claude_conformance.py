@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 sys.path[:0] = [str(Path(__file__).parent / name) for name in ("fixtures", "claude_api")]
+import public_table  # noqa: E402
 from picture_web import PictureWeb, level_off  # noqa: E402
 from test_model_gate_claude import Gate  # noqa: E402
 
@@ -178,6 +179,72 @@ def test_a_gap_taken_from_the_list_is_red(suite, plan):
         assert seen in (rule.today, *rule.expect)
         if seen == rule.today:
             assert replace(rule, today="", why="").problem(row, seen)
+
+
+# -- every row of a GIF ----------------------------------------------------------------------------
+
+GIF = "image/gif"
+
+
+def gif_problems(suite, rows, rules):
+    """Every GIF row whose word, public word, question or answer is not that of the others."""
+    public = public_table.statuses(rows, rules)
+    found = [f"{key}: {word}" for key, word in public.items() if word != public_table.UNSUPPORTED]
+    for row, rule in plan_for(rows, rules):
+        at = f"{row.scope} | {row.case}"
+        if rule is None:
+            found.append(f"{at}: no rule")
+            continue
+        if row.place != "route" and row.kind == "body" and GIF not in rule.send + rule.block:
+            found.append(f"{at}: its rule sends no GIF")
+        if row.target != "not supported" or rule.today:
+            found.append(f"{at}: {row.target}, today {rule.today or 'the same'}")
+        found.append(rule.problem(row, suite.verdict(rule, row)))
+    return sorted(set(filter(None, found)))
+
+
+def gif_rows():
+    return [row for row in conformance.load_rows() if row.case.endswith(GIF)]
+
+
+def test_every_gif_row_says_what_the_gate_does(suite):
+    """Each place is asked with a GIF in it, and each is "Not supported" for the public."""
+    rows = gif_rows()
+    places = {row.plain for row in rows if row.place == "messages" and row.kind == "body"}
+    assert {"<UserMessageParam>", "<AssistantMessageParam>"} == {
+        place.split(".")[1] for place in places if "<WebFetchToolResultBlockParam>" in place
+    }
+    problems = gif_problems(suite, rows, conformance.load_rules())
+    assert not problems, "\n".join(problems)
+
+
+def test_a_gif_row_that_disagrees_is_red(suite):
+    """Each row with another word, and a row for a place that no GIF rule knows."""
+    rules = conformance.load_rules()
+    rows = [row for row in gif_rows() if row.place == "messages" and row.kind == "body"]
+    for row in rows:
+        assert gif_problems(suite, [replace(row, target="partly")], rules), row
+    case = f"messages.<UserMessageParam>.content.<WebSearchToolResultBlockParam>.media_type.={GIF}"
+    assert gif_problems(suite, [replace(rows[0], case=case)], rules)
+
+
+# -- every row of a picture in a fetched page ----------------------------------------------------
+
+PAGE_PICTURE = (
+    "<WebFetchToolResultBlockParam>.content.<WebFetchBlockParam>.content.source"
+    ".<ContentBlockSource>.content.<ImageBlockParam>"
+)
+
+
+def test_a_picture_in_a_fetched_page_sent_back_is_not_supported(suite):
+    """The node leaves every picture there out: the public word, and the answer to a real one."""
+    rows = [row for row in conformance.load_rows() if PAGE_PICTURE in row.plain]
+    rules = conformance.load_rules()
+    public = public_table.statuses(rows, rules)
+    assert set(public.values()) == {public_table.UNSUPPORTED}
+    for row, rule in plan_for(rows, rules):
+        assert '"type": "image"' in rule.send + rule.block, row
+        assert not rule.problem(row, suite.verdict(rule, row)), row
 
 
 # -- the switch ------------------------------------------------------------------------------------

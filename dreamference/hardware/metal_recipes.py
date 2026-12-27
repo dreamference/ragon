@@ -31,6 +31,10 @@ SMALL_MEMORY_WARNING: Final[str] = (
     "conversation at a time and refused requests while other apps use memory."
 )
 
+# Conversations at once that a Mac node starts with as installed (the rows above give the engine no
+# count; it plans these from the free memory). The published pages state these figures (#3706).
+METAL_PLANNED_CONVERSATIONS: Final[dict[int, int]] = {64: 2, 128: 4}
+
 _ROWS: Final[tuple[dict[str, Any], ...]] = (
     {
         "memory_gb": 36,

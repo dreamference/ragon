@@ -84,8 +84,8 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `node.fetch` | read | yes | `job`: `pick:node.jobs` |
 | `node.sync-model` | change | yes | `name`: `pick:node.list`; `model`: `pick:model.list` |
 | `node.power-cycle` | risky | no (can resolve to danger) | `name`: `pick:node.list`; `offSeconds`: `int:5..300`; `waitMinutes`: `int:1..60`; `force`: `bool` |
-| `node.power-config.plug` | change | yes | `plug`: `name`; `host`: `pick:power.plugs`; `kind`: `shelly`; `channel`: `int:0..7`; `generation`: `int:1..3` |
-| `node.power-config.node` | change | yes | `name`: `pick:node.list`; `plug`: `pick:power.plugs`; `via`: `pick:node.list?` |
+| `node.power-config.plug` | change | yes | `plug`: `name`; `host`: `hostname`; `kind`: `shelly`; `channel`: `int:0..7`; `generation`: `int:1..3` |
+| `node.power-config.node` | change | yes | `name`: `pick:node.list`; `plug`: `id`; `via`: `pick:node.list?` |
 | `node.power-config.show` | read | yes | none |
 | `node.provision` | read | yes | `nodes`: `list:pick:node.list?`; `all`: `bool`; `model`: `model?`; `role`: `one:night|engine?`; `modelSource`: `one:copy|hf?`; `restart`: `bool`; `osUpdate`: `bool`; `noStart`: `bool`; `noForge`: `bool`; `web`: `bool`; `mesh`: `bool`; `dryRun`: `bool` |
 | `node.prepare` | read | yes | none |
@@ -197,6 +197,9 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `monitor.status` | read | yes | none |
 | `monitor.history` | read | yes | `window`: `duration`; `item`: `pick:monitor.items?` |
 | `audit.egress` | read | yes | `surface`: `tui|app|web|compat|docs|sync`; `prompt`: `text?` |
+| `telemetry.export.status` | read | yes | none |
+| `telemetry.export.set` | danger | no | `collector`: `text`; `token`: `secret`; `authority`: `upload:pem:65536?`; `ownCollector`: `bool` |
+| `telemetry.export.off` | change | no (`noKey`) | none |
 | `airgap.status` | read | yes | none |
 | `airgap.set` | change | no (`noKey`) | `level`: `off|on` |
 | `searxng.start` | change | yes | none |
@@ -303,6 +306,7 @@ whether the call needs one; a no is open to an unsigned caller.
 | `GET /nodes/{nodeId}/fleet-limits` | `fleetLimits` | yes | the per-node limits of the fleet |
 | `GET /nodes/{nodeId}/traces` | `localTraces` | yes | the traces, measurements and errors of the last `days` (1 to 14) on the primary; 404 while telemetry is off |
 | `GET /nodes/{nodeId}/traces/{id}` | `localTrace` | yes | one trace with its missing steps; 404 while telemetry is off |
+| `GET /nodes/{nodeId}/message-log` | `messageLog` | yes | one page of the 30-day message log of the messenger bridges on the primary, from byte offset `after`; for a signed-in admin, not an admin key; 404 while `[features] message_log` is off |
 | `GET /nodes/{nodeId}/backups` | `listBackups` | yes | the backups a restore can pick from |
 | `GET /nodes/{nodeId}/regular-keys` | `regularKeys` | yes | the model keys of the node, without their secrets |
 | `GET /nodes/{nodeId}/forge/admin-link` | `forgeAdminLink` | yes | a one-time link into the forge admin |

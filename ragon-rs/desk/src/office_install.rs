@@ -119,7 +119,7 @@ impl Platform {
         Some(Platform {
             os,
             arch,
-            home: var("HOME").or_else(|| var("USERPROFILE"))?,
+            home: crate::home_dir()?,
             local_app_data: var("LOCALAPPDATA").filter(|base| base.is_absolute()),
         })
     }

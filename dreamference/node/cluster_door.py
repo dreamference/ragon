@@ -26,6 +26,7 @@ import re
 import signal
 import socket
 import sys
+import threading
 from pathlib import Path
 from typing import Final
 
@@ -50,7 +51,7 @@ from dreamference.vllm_server.model_gate_service import (
     WEBSOCKET_TOKEN,
     ModelGateService,
 )
-from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
 
 # What the gate answers; every other path is the web page's. `test_cluster_door.py` compares the
 # table with the routes both of them have.
@@ -62,6 +63,9 @@ GATE_PREFIXES: Final[tuple[str, ...]] = (
     "/backend-api",
     "/cloud",
 )
+# The authority of the machine itself, which its model port shows and this door for the machine's name
+# on the VPN. A client that first met the primary here knows the cluster's only (tracker #2321).
+MACHINE_CA_PATH: Final[str] = "/ragon/v1/machine-ca.pem"
 GATE_PATHS: Final[tuple[str, ...]] = (*READ_ONLY_PATHS, *HEALTH_PATHS)
 # Below a gate's prefix, but the web page's own.
 WEB_PATHS: Final[tuple[str, ...]] = ("/oauth/authorize",)
@@ -75,6 +79,10 @@ CONNECT_TIMEOUT_S: Final[float] = 10.0
 # How long a client may still send after its answer: closing at once would lose the answer of an
 # upload that was refused halfway.
 LINGER_S: Final[float] = 2.0
+# How long open answers may go on once the door is told to stop. It takes nothing new meanwhile, so
+# this is short, and below what `ClusterDoorSetup.restart` and the unit (TimeoutStopSec) wait.
+STOP_S: Final[float] = 5.0
+STOP_LOOK_S: Final[float] = 0.05
 RETRY_S: Final[float] = 60.0
 # Below the certificate's 60 days of renewal by far; a changed name is seen every minute.
 RENEW_LOOK_S: Final[float] = 12 * 3600.0
@@ -96,11 +104,14 @@ class ClusterDoor:
         self.gate_socket = ModelGateDoor.socket_path(gate_dir or GATE_DIR, model_port)
         self.web_socket = Path(WEB_SOCKET).expanduser()
         self.said = ""
+        self.clients: set[asyncio.StreamWriter] = set()
 
     @staticmethod
     def open_here() -> bool:
         """Tells whether this machine has a door: every one that follows no other primary (R3)."""
-        return NodeSettings.pinned_primary() is None
+        from dreamference.node.node_primary_only import NodePrimaryOnly
+
+        return NodeSettings.pinned_primary() is None and not NodePrimaryOnly.on()
 
     @classmethod
     def for_gate(cls, method: str, path: str, headers: list[tuple[bytes, bytes]]) -> bool:
@@ -137,6 +148,7 @@ class ClusterDoor:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Serves one connection: one request, passed on whole."""
+        self.clients.add(writer)
         try:
             if self.open_here():
                 await self.serve_one(reader, writer)
@@ -146,6 +158,7 @@ class ClusterDoor:
             writer.close()
             with contextlib.suppress(OSError, TimeoutError):
                 await asyncio.wait_for(writer.wait_closed(), CONNECT_TIMEOUT_S)
+            self.clients.discard(writer)
 
     async def serve_one(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         """Reads the request's head and answers it, or carries it to the gate or the web page.
@@ -164,6 +177,7 @@ class ClusterDoor:
             await self.answer(writer, 400, "Bad Request", "bad_request")
             return
         method, path, headers = request
+        head = ModelGateService.judged_head(head)
         pem = ClusterTls.authority_pem()
         if path == CA_PATH and method in READ_METHODS:
             await ModelGateService.respond_raw(
@@ -174,6 +188,9 @@ class ClusterDoor:
                 extra=[("X-Ragon-Lan-Web", f"https://{ClusterName.host()}")],
                 head_only=method != METHOD_GET,
             )
+            return
+        if path == MACHINE_CA_PATH and method in READ_METHODS:
+            await self.answer_machine_authority(writer, head_only=method != METHOD_GET)
             return
         gate = self.for_gate(method, path, headers)
         line = ModelGateDoor.greeting(
@@ -198,6 +215,17 @@ class ClusterDoor:
                     server, line + (head if gate else self.head_for_web(head, headers))
                 )
             await self.carry((reader, writer), server, self.body_length(headers))
+
+    async def answer_machine_authority(
+        self, writer: asyncio.StreamWriter, *, head_only: bool
+    ) -> None:
+        """Answers with the authority of the model port's certificate, which is public there too."""
+        try:
+            pem = (ModelGateTls.directory() / CA_CERT).read_bytes()
+        except OSError:
+            await self.answer(writer, 404, "Not Found", "no_certificate")
+            return
+        await ModelGateService.respond_raw(writer, (200, "OK", PEM_TYPE), pem, head_only=head_only)
 
     @staticmethod
     def body_length(headers: list[tuple[bytes, bytes]]) -> int | None:
@@ -278,6 +306,7 @@ class ClusterDoor:
     MESSAGES: Final = {
         "too_large": "The request's headers are too large.",
         "bad_request": "This is not an HTTP request.",
+        "no_certificate": "This machine's model port has no certificate.",
         "model_down": "The model server on the primary is not running or is still starting.",
         "web_down": "The web page on the primary is not running or is still starting.",
     }
@@ -351,7 +380,7 @@ class ClusterDoor:
             waited += RETRY_S
 
     async def serve(self, listeners: list[socket.socket], *, publish: bool = True) -> None:
-        """Serves until cancelled.
+        """Serves until cancelled; then takes nothing new and gives open answers `STOP_S` to end.
 
         Args:
             listeners: Bound, listening sockets.
@@ -360,7 +389,9 @@ class ClusterDoor:
         Raises:
             asyncio.CancelledError: When the process is asked to end.
         """
-        context = ClusterTls.door_server_context()
+        context = ClusterTls.door_server_context(
+            gate=ModelGateTls.directory(), vpn_name=ModelGateTls.vpn_name
+        )
         servers = [
             await asyncio.start_server(
                 self.handle,
@@ -376,19 +407,44 @@ class ClusterDoor:
         if publish:
             tasks.append(asyncio.create_task(asyncio.to_thread(publisher.run)))
         try:
-            await asyncio.gather(*(server.serve_forever() for server in servers), *tasks)
+            # The servers accept already. A cancelled `serve_forever` treats open connections
+            # differently in each Python: 3.12 waits for all of them, 3.13 closes them at once.
+            await asyncio.gather(*tasks)
         finally:
+            for server in servers:
+                server.close()
             publisher.stop()
             for task in tasks:
                 task.cancel()
+            await self.end_clients()
+
+    async def end_clients(self) -> None:
+        """Waits for the open answers, at most `STOP_S`, and cuts those that go on."""
+        loop = asyncio.get_running_loop()
+        until = loop.time() + STOP_S
+        while self.clients and loop.time() < until:
+            await asyncio.sleep(STOP_LOOK_S)
+        for writer in self.clients:
+            # Not `close`: that waits for a client that may have stopped reading.
+            writer.transport.abort()
 
     @classmethod
     async def run(cls) -> None:
         """The door's process: serves on systemd's sockets until it is told to stop."""
         from dreamference.node.node_advertiser import NodeAdvertiser
+        from dreamference.node.node_pairing import NodePairing
 
+        if cls.open_here():  # beside the door: no request and no start waits for a node
+            threading.Thread(target=NodePairing.check_older_pairings, daemon=True).start()
         door = asyncio.ensure_future(cls(NodeAdvertiser.model_port()).serve(cls.inherited()))
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, door.cancel)
+        loop = asyncio.get_running_loop()
+
+        def stop() -> None:
+            # A second signal must not cut short what the first one allows the open answers.
+            loop.add_signal_handler(signal.SIGTERM, lambda: None)
+            door.cancel()
+
+        loop.add_signal_handler(signal.SIGTERM, stop)
         with contextlib.suppress(asyncio.CancelledError):
             await door
 

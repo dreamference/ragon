@@ -13,13 +13,13 @@
 //! that is not the documented shape is an error, and what the node says is printed with control
 //! characters removed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::redirect::Policy;
 use serde_json::{Value, json};
 
-use crate::remote_attach::{Host, load_pin};
+use crate::remote_attach::{Host, load_pin_at};
 
 const CLAIM_PATH: &str = "/ragon/v1/relay/claim";
 const HOSTS_PATH: &str = "/ragon/v1/relay/hosts";
@@ -132,8 +132,8 @@ fn gate_url(base: &str) -> Result<reqwest::Url, String> {
 
 /// The client for `account`'s primary at `base`, and the origin to call. An address on the overlay
 /// is proven first and must be that primary ([`crate::relay_forward::overlay_primary`]); it is then
-/// called at its overlay name. HTTPS trusts the account's own CA and nothing else.
-async fn relay_client(
+/// called at its overlay name. HTTPS trusts that primary by the account's own CA and nothing else.
+pub(crate) async fn relay_client(
     base: reqwest::Url,
     account: &Account,
     resolver: crate::auth::Resolver<'_>,
@@ -148,10 +148,8 @@ async fn relay_client(
     let (base, builder) = if base.scheme() == "https" {
         // Read here and not with the account: a call on this machine over plain HTTP needs no CA.
         let pin = Host::current()
-            .and_then(|host| load_pin(host, &account.home, &account.primary))
+            .and_then(|host| load_pin_at(host, &account.home, &account.primary, base.as_str()))
             .map_err(|refusal| refusal.to_string())?;
-        let ca = reqwest::Certificate::from_pem(pin.pem.as_bytes())
-            .map_err(|_| "Cannot load the primary CA.")?;
         let bound = crate::relay_forward::overlay_primary(
             resolver,
             &account.home,
@@ -176,10 +174,9 @@ async fn relay_client(
                 .map_err(|_| "The primary has no usable VPN name.")?;
             (at_name, bound.apply(builder))
         } else {
-            let builder = direct()?
-                .apply(builder)
-                .tls_built_in_root_certs(false)
-                .add_root_certificate(ca);
+            let trust =
+                crate::auth::pin::trust(pin.pem.as_bytes(), &account.primary, base.as_str());
+            let builder = crate::proxy::trusting(direct()?.apply(builder), &trust);
             (base, builder)
         }
     } else if base.host_str() == Some("localhost") {
@@ -338,10 +335,11 @@ async fn execute(
 /// only when it names itself as that primary: it may as well be a secondary or the least loaded
 /// node. Else the primary is `find`'s (the remembered node or one on the network with the
 /// primary's id), at the name its certificate covers. Never another node: when it is not found
-/// the refusal names it.
-async fn primary_base(
+/// the refusal names it. `home` holds the primary's pin, under which its door proves itself.
+pub(crate) async fn primary_base(
     primary: &str,
     gate: Option<String>,
+    home: &Path,
     find: impl FnOnce(&str) -> Option<ragon_node_locator::Node> + Send + 'static,
 ) -> Result<String, String> {
     // A plain address on another machine is never sent the sign-in, so it is not asked either.
@@ -365,7 +363,13 @@ async fn primary_base(
         .await
         .ok()
         .flatten();
-    match found.and_then(|node| crate::remote_default::node_address(&node)) {
+    let address = match found {
+        Some(node) => crate::remote_default::reached_address(home, &node)
+            .await
+            .map_err(|error| error.to_string())?,
+        None => None,
+    };
+    match address {
         Some(address) => address_base(&address),
         None => Err(format!(
             "Remote control is the primary's, and this machine cannot find your primary {}. Give its address: --address wss://<primary>:<port>/",
@@ -384,10 +388,10 @@ fn address_base(address: &str) -> Result<String, String> {
 /// Who asks: the active account of `auth.json` as one read found it. Its bearer and the id of the
 /// primary it signed in to stay together for the whole request, and the CA is the one pinned for that
 /// id, so an account switch meanwhile cannot send one account's bearer to another's primary.
-struct Account {
-    home: PathBuf,
-    bearer: String,
-    primary: String,
+pub(crate) struct Account {
+    pub(crate) home: PathBuf,
+    pub(crate) bearer: String,
+    pub(crate) primary: String,
 }
 
 impl Account {
@@ -417,7 +421,7 @@ async fn run<G: Future<Output = Option<String>>>(
 ) -> Result<Vec<String>, String> {
     let base = match address {
         Some(address) => address_base(address)?,
-        None => primary_base(&account.primary, gate().await, find).await?,
+        None => primary_base(&account.primary, gate().await, &account.home, find).await?,
     };
     execute(request, &base, account, resolver).await
 }
@@ -857,7 +861,7 @@ mod tests {
             );
             for answer in [with_length(&body), chunked] {
                 let gate = raw_gate(answer);
-                let base = primary_base("P", Some(gate.clone()), |_| None).await;
+                let base = primary_base("P", Some(gate.clone()), Path::new("/nowhere"), |_| None).await;
                 assert_eq!(base.ok(), taken.then_some(gate), "{size}");
             }
         }
@@ -891,15 +895,15 @@ mod tests {
         };
         let found = Ok("https://spark-1.local:8000/".to_string());
         let (base, _) = stand_in("200 OK", SECONDARY_INFO);
-        assert_eq!(primary_base("P", Some(base), primary).await, found);
+        assert_eq!(primary_base("P", Some(base), Path::new("/nowhere"), primary).await, found);
         // A client whose model comes from another node (remembered, or the least loaded one).
         let other = Some("http://10.1.2.4:8000".to_string());
-        assert_eq!(primary_base("P", other, primary).await, found);
+        assert_eq!(primary_base("P", other, Path::new("/nowhere"), primary).await, found);
         // No node in use at all.
-        assert_eq!(primary_base("P", None, primary).await, found);
+        assert_eq!(primary_base("P", None, Path::new("/nowhere"), primary).await, found);
         // Whatever the search returns, only the primary counts.
         let wrong = |_: &str| Some(node("S", "spark-2", "10.1.2.4"));
-        assert!(primary_base("P", None, wrong).await.is_err());
+        assert!(primary_base("P", None, Path::new("/nowhere"), wrong).await.is_err());
     }
 
     #[test]

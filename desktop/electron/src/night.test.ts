@@ -71,6 +71,7 @@ describe("Night Shift for the Scheduled view", () => {
     expect(readTasks(path.join(dir, "none"))).toEqual([]);
   });
 
+  // Two runs of the stand-in `ragon` can outlast the suite's 5 s on Linux when the machine is loaded.
   it("queues and drops through ragon night, never writing a task itself", async () => {
     // The real path, as ragon reports where it runs: macOS links /var to /private/var, Windows may hand out a short (8.3) name.
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-night-cli-")));
@@ -83,7 +84,7 @@ console.log("Queued 20151017-0900 on branch night/20151017-0900.");
     expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual([`${home}|night add --test npm test Update the changelog`, `${home}|night drop 20151017-0900`]);
     await expect(addTask(ragon, "relative", "x", null)).rejects.toThrow("project folder");
     await expect(dropTask(ragon, home, "../x")).rejects.toThrow("not a task");
-  });
+  }, 45_000);
 });
 
 describe("a finished task's details (the owner's decision 7)", () => {

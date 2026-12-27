@@ -128,8 +128,7 @@ pub struct KeyStore {
 impl KeyStore {
     /// `~/.local/state/dreamference/admin-keys.json`; None when there is no home.
     pub fn default_path() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME").filter(|home| !home.is_empty())?;
-        Some(PathBuf::from(home).join(".local").join("state").join("dreamference").join("admin-keys.json"))
+        Some(ragon_node_locator::home_dir()?.join(".local").join("state").join("dreamference").join("admin-keys.json"))
     }
 
     /// A store that keeps its records in `path` (read now), or only in memory.

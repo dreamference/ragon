@@ -56,6 +56,8 @@ struct Callbacks {
     used: Mutex<HashSet<String>>,
     /// Paths that answer 500.
     broken: Mutex<HashSet<String>>,
+    /// Paths whose answer takes a while.
+    slow: Mutex<HashSet<String>>,
     trap: AtomicUsize,
 }
 
@@ -75,6 +77,10 @@ async fn callback(State(stand): State<Arc<Callbacks>>, AxumPath(n): AxumPath<Str
     let path = format!("/cb/{n}");
     assert!(headers.get(header::CONTENT_TYPE).is_some_and(|v| v.to_str().unwrap().starts_with("application/json")));
     stand.posts.lock().unwrap().push((path.clone(), body));
+    let slow = stand.slow.lock().unwrap().contains(&path);
+    if slow {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+    }
     if stand.broken.lock().unwrap().contains(&path) {
         return StatusCode::INTERNAL_SERVER_ERROR;
     }
@@ -504,7 +510,7 @@ async fn an_approval_is_a_callback_with_two_quick_replies_and_the_tap_carries_th
     let body = w.callbacks.body(&path).unwrap();
     assert_eq!(body["template"]["outputs"][0]["simpleText"]["text"], "Ragon wants to run a command:\nls");
     let quick = body["template"]["quickReplies"].as_array().unwrap();
-    assert_eq!((quick[0]["label"].as_str(), quick[0]["messageText"].as_str()), (Some("Approve"), Some("/approve n1-abc")));
+    assert_eq!((quick[0]["label"].as_str(), quick[0]["messageText"].as_str()), (Some("Approve once"), Some("/approve n1-abc")));
     assert_eq!((quick[1]["label"].as_str(), quick[1]["messageText"].as_str()), (Some("Decline"), Some("/decline n1-abc")));
 
     // The tap is a new skill request with a new callback URL.
@@ -610,7 +616,7 @@ async fn an_approval_nobody_has_read_is_shown_first_and_a_stray_yes_cannot_answe
 
     let shown = w.say("alice", "yes", None).await;
     assert_eq!(shown.texts(), ["Ragon wants to run a command:\nls"]);
-    assert_eq!(shown.quick(), [("Approve".to_string(), "/approve n4".to_string()), ("Decline".to_string(), "/decline n4".to_string())]);
+    assert_eq!(shown.quick(), [("Approve once".to_string(), "/approve n4".to_string()), ("Decline".to_string(), "/decline n4".to_string())]);
     assert_eq!(w.forwarded(), None, "the yes that found the approval waiting is not its answer");
 
     // Now it has been read: a typed yes goes to the hub, which answers it (as for Signal).
@@ -634,11 +640,11 @@ async fn the_answer_reply_shows_a_waiting_approval_first() {
 }
 
 #[tokio::test]
-async fn the_approval_text_is_cut_and_a_multi_option_request_gets_a_pick_per_option() {
+async fn a_multi_option_request_gets_a_pick_per_option() {
     let mut w = world().await;
     w.say("alice", "q", None).await;
     let _ = w.forwarded();
-    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(3000), options: vec!["Approve for this answer".into(), "A second choice".into(), "Decline".into()] });
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n6".into(), text: "x".repeat(900), options: vec!["Approve all".into(), "A second one".into(), "Decline".into()] });
     w.settle().await;
     let shown = w.say("alice", "/answer", None).await;
     assert_eq!(shown.texts()[0].chars().count(), 900);
@@ -646,6 +652,21 @@ async fn the_approval_text_is_cut_and_a_multi_option_request_gets_a_pick_per_opt
     assert_eq!(quick, ["/approve n6", "/pick n6 1", "/decline n6"]);
     w.say("alice", "/pick n6 1", None).await;
     assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "n6".into(), choice: 1 }));
+}
+
+#[tokio::test]
+async fn bug_2962_an_approval_longer_than_kakao_shows_is_not_offered() {
+    let mut w = world().await;
+    w.say("alice", "q", None).await;
+    let _ = w.forwarded();
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "n7".into(), text: "x".repeat(901), options: vec!["Approve once".into(), "Decline".into()] });
+    w.settle().await;
+    // The hub declines it and says so; the chat is offered nothing.
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "n7".into() }));
+    let shown = w.say("alice", "/answer", None).await;
+    assert!(shown.quick().iter().all(|(_, press)| !press.contains("n7")) && !shown.texts().concat().contains("xxx"), "{:?}", shown.quick());
+    w.say("alice", "/approve n7", None).await;
+    assert!(!matches!(w.forwarded(), Some(Inbound::Answer { .. })));
 }
 
 // -- who may speak ------------------------------------------------------------------------------
@@ -730,7 +751,7 @@ async fn stand_in_primary(w: &World, slow: Duration) -> Arc<Mutex<Vec<Value>>> {
                 if fresh {
                     (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-kakao" })))
                 } else {
-                    (StatusCode::BAD_REQUEST, Json(json!({ "error": "invalid_code" })))
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
                 }
             }
         }),
@@ -810,12 +831,71 @@ async fn wrong_account_codes_are_limited_and_a_bad_key_or_bot_never_binds() {
     assert_eq!(seen.lock().unwrap().len(), 3);
 }
 
+/// A key unpaired on the Account page pairs again inside the adapter's own limits: wrong codes
+/// count, and once pairing is locked no code reaches the primary, whoever sends it (#3860).
+#[tokio::test]
+async fn a_revoked_key_pairs_again_inside_the_pairing_limits() {
+    for locked in [false, true] {
+        let mut w = world_with(|options, _| options.accounts = true).await;
+        let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+        let log = seen.clone();
+        let app = Router::new().route("/ragon/v1/bindings", axum::routing::get(|| async { StatusCode::UNAUTHORIZED })).route(
+            "/ragon/v1/bindings/redeem",
+            post(move |Json(body): Json<Value>| async move {
+                let fresh = body["code"] == "ABC234";
+                log.lock().unwrap().push(body);
+                if fresh {
+                    (StatusCode::OK, Json(json!({ "id": "b1", "username": "ada", "key": "sk-ragon-new" })))
+                } else {
+                    (StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
+                }
+            }),
+        );
+        serve_primary(&w, app).await;
+        let mut bindings = ragon_chat::bindings::Bindings::default();
+        bindings.bind("kakao", "bob", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: "kakao:bob".into() });
+        bindings.save(&w.dir).unwrap();
+        let key = || ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "bob").map(|b| b.key.clone());
+        // Two of the three tries; the third is bob's own spent code.
+        for n in 0..2 {
+            w.say("mallory", &format!("/pair ZZZ99{}", n + 2), None).await;
+        }
+        if locked {
+            assert_eq!(w.say("bob", "/pair XYZ999", None).await.texts(), ["That pairing code is not valid."]);
+            assert_eq!(key(), None);
+            assert_eq!(w.say("bob", "/pair ABC234", None).await.status, 404, "locked: even the right code gets nothing");
+            assert_eq!(seen.lock().unwrap().len(), 3);
+            assert_eq!(key(), None);
+        } else {
+            assert_eq!(w.say("bob", "/pair ABC234", None).await.texts(), ["Paired. Send a message to start."]);
+            assert_eq!(key().as_deref(), Some("sk-ragon-new"));
+        }
+        assert_eq!(w.forwarded(), None, "no code reaches the hub");
+    }
+}
+
+/// Pairing locked by others: a revoked key's code goes nowhere either.
+#[tokio::test]
+async fn a_revoked_keys_code_is_not_redeemed_while_pairing_is_locked() {
+    let mut w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::ZERO).await;
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("kakao", "bob", ragon_chat::bindings::Binding { username: "ada".into(), key: "sk-ragon-old".into(), chat: "kakao:bob".into() });
+    bindings.save(&w.dir).unwrap();
+    for n in 0..3 {
+        w.say("mallory", &format!("/pair ZZZ99{}", n + 2), None).await;
+    }
+    w.say("bob", "/pair ABC234", None).await;
+    assert_eq!(seen.lock().unwrap().len(), 3, "the code did not reach the primary");
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:bob".into(), text: "/pair ABC234".into() }), "the hub answers, and redeems nothing");
+}
+
 #[tokio::test]
 async fn an_unreachable_or_slow_primary_binds_nothing_and_the_reply_stays_inside_the_deadline() {
     // No primary known to this bridge at all.
     let w = world_with(|options, _| options.accounts = true).await;
     let none = w.say("carol", "/pair ABC234", None).await;
-    assert_eq!(none.texts(), ["Something went wrong; please try again."]);
+    assert_eq!(none.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
     assert!(ragon_chat::bindings::Bindings::load(&w.dir).is_empty());
     // A primary slower than the reply may wait.
     let w = world_with(|options, _| {
@@ -1119,7 +1199,7 @@ async fn pending_redemption_after(change: &str) {
         release.notify_one();
     };
     let (answer, ()) = tokio::join!(w.say("pending-user", "/pair ABC234", None), change_setup);
-    assert_eq!(answer.texts(), ["Something went wrong; please try again."]);
+    assert_eq!(answer.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
     assert!(ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "pending-user").is_none());
 }
 
@@ -1139,7 +1219,7 @@ async fn oversized_primary_reply_never_creates_a_binding() {
             }
         }));
         serve_primary(&w, app).await;
-        assert_eq!(w.say("pending-user", "/pair ABC234", None).await.texts(), ["Something went wrong; please try again."]);
+        assert_eq!(w.say("pending-user", "/pair ABC234", None).await.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
         assert!(!w.dir.join("bindings.json").exists(), "no partial binding for overflow");
     }
 }
@@ -1255,4 +1335,205 @@ fn latency_the_default_windows_leave_the_notice_before_the_callback_url_dies() {
     assert!(options.still_working_after < options.callback_window, "the notice must come first");
     assert!(options.callback_window < Duration::from_secs(300), "the callback is spent before Kakao's five minutes");
     assert!(options.still_working_after >= Duration::from_secs(60), "not a nag: the notice is for long turns");
+}
+
+/// Wrong account codes sent at once hold their place in the limit before the primary is asked, so a burst
+/// cannot outrun it (`pairing_attempts` is 3 in the rig).
+#[tokio::test]
+async fn parallel_wrong_account_codes_cannot_outrun_the_attempt_limit() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    let seen = stand_in_primary(&w, Duration::from_millis(400)).await;
+    let users: Vec<String> = (0..24).map(|n| format!("k{n}")).collect();
+    futures::future::join_all(users.iter().map(|user| w.say(user, "/pair ZZZ992", None))).await;
+    assert_eq!(seen.lock().unwrap().len(), 3, "exactly the allowed tries reach the primary");
+}
+
+/// An outage of the primary says nothing about a code: tries while it is down never lock out the right
+/// code once it is back.
+#[tokio::test]
+async fn an_unreachable_primary_does_not_count_as_wrong_codes() {
+    let w = world_with(|options, _| options.accounts = true).await;
+    for n in 0..4 {
+        let down = w.say(&format!("k{n}"), "/pair ABC234", None).await;
+        assert_eq!(down.texts(), [ragon_chat::bindings::CODE_NOT_CHECKED]);
+    }
+    stand_in_primary(&w, Duration::ZERO).await;
+    let back = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(back.texts(), ["Paired. Send a message to start."], "not locked out after the outage");
+}
+
+/// A redeem that succeeds after the reply gave up is settled by its own task: the binding is saved and
+/// no wrong code is charged for it.
+#[tokio::test]
+async fn a_slow_successful_redeem_is_settled_in_its_task_and_charges_no_wrong_code() {
+    let w = world_with(|options, _| {
+        options.accounts = true;
+        options.pair_wait = Duration::from_millis(100);
+    })
+    .await;
+    let seen = stand_in_primary(&w, Duration::from_millis(400)).await;
+    let slow = w.say("carol", "/pair ABC234", None).await;
+    assert_eq!(slow.texts(), ["Something went wrong; please try again."]);
+    until("the late binding", || ragon_chat::bindings::Bindings::load(&w.dir).get("kakao", "carol").is_some()).await;
+    // The binding is on disk a moment before the task settles its try.
+    w.settle().await;
+    for n in 0..4 {
+        w.say(&format!("m{n}"), "/pair ZZZ992", None).await;
+    }
+    until("the wrong codes", || seen.lock().unwrap().len() >= 4).await;
+    w.settle().await;
+    assert_eq!(seen.lock().unwrap().len(), 4, "one success, then all three allowed wrong codes and no fourth");
+}
+
+/// A tap is exactly `/approve n`, `/decline n` or `/pick n i`: trailing words are not one.
+#[tokio::test]
+async fn an_approval_tap_with_trailing_words_is_not_a_tap() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.say("alice", "run ls", Some(&url)).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n7"));
+    until("the approval", || w.callbacks.count(&path) == 1).await;
+    for text in ["/approve n7 extra words", "/approve n7 /approve n7", "/approve n7\n/decline n7", "/decline n7 now", "/pick n7 0 1"] {
+        assert_eq!(w.say("alice", text, None).await.texts(), ["Nothing is waiting for your answer."], "{text:?}");
+        assert_eq!(w.forwarded(), None, "acted on {text:?}");
+    }
+    w.say("alice", "/approve n7", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "n7".into(), choice: 0 }), "the plain tap still answers");
+}
+
+// -- KW7 review findings ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_wrong_code_lock_lapses_a_window_after_the_last_wrong_try() {
+    let mut w = world_with(|options, _| options.pairing_window = Duration::from_millis(700)).await;
+    let code = kakao::issue_pairing_code(&w.dir).unwrap();
+    for n in 0..3 {
+        assert_eq!(w.say("mallory", &format!("/pair 1111111{n}"), None).await.status, 200);
+    }
+    assert_eq!(w.say("mallory", &format!("/pair {code}"), None).await.status, 404, "locked: even the right code gets nothing");
+    assert_eq!(w.say("mallory", "/pair 33333333", None).await.status, 404, "a locked try does not extend the lock");
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    let done = w.say("carol", &format!("/pair {code}"), None).await;
+    assert_eq!(done.texts(), ["Paired. Send a message to start."], "the lock lapsed on its own");
+    assert!(KakaoConfig::load(&w.dir).unwrap().users.contains("carol"));
+    assert_eq!(w.forwarded(), None);
+}
+
+#[tokio::test]
+async fn an_approval_pushed_out_of_the_outbox_cannot_be_answered_any_more() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.callbacks.broken.lock().unwrap().insert(path.clone());
+    assert!(w.say("alice", "run ls", Some(&url)).await.uses_callback());
+    let _ = w.forwarded();
+    w.hub_says(approval("old1"));
+    until("the failed approval post", || w.callbacks.count(&path) == 1).await;
+    w.settle().await;
+    for n in 0..250 {
+        w.hub_says(message(&format!("line {n}")));
+    }
+    w.settle().await;
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "old1".into() }));
+    let tap = w.say("alice", "/approve old1", None).await;
+    assert_eq!(tap.texts(), ["Nothing is waiting for your answer."]);
+    assert_eq!(w.forwarded(), None, "the evicted request's nonce answers nothing");
+}
+
+#[tokio::test]
+async fn registered_approvals_are_bounded_and_the_overflow_is_never_answerable() {
+    let mut w = world().await;
+    w.say("alice", "run ls", None).await;
+    let _ = w.forwarded();
+    for n in 0..33 {
+        w.hub_says(approval(&format!("b{n:02}")));
+    }
+    w.settle().await;
+    assert_eq!(w.forwarded(), Some(Inbound::NotShown { chat: "kakao:alice".into(), approval: "b32".into() }), "the 33rd is declined");
+    for n in 0..32 {
+        let shown = w.say("alice", "/answer", None).await;
+        assert_eq!(shown.quick()[0].1, format!("/approve b{n:02}"));
+    }
+    assert_eq!(w.say("alice", "/answer", None).await.texts(), ["Still working. Tap Answer in a while."], "the 33rd was not queued");
+    assert_eq!(w.say("alice", "/approve b32", None).await.texts(), ["Nothing is waiting for your answer."], "the 33rd is not registered");
+    assert!(w.forwarded().is_none());
+    w.say("alice", "/approve b00", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Answer { chat: "kakao:alice".into(), approval: "b00".into(), choice: 0 }));
+
+    // Shown nonces no longer in the outbox make room for new approvals once 32 are registered.
+    w.hub_says(approval("b33"));
+    w.hub_says(approval("b34"));
+    w.settle().await;
+    assert_eq!(w.say("alice", "/answer", None).await.quick()[0].1, "/approve b33");
+    assert_eq!(w.say("alice", "/answer", None).await.quick()[0].1, "/approve b34");
+    assert_eq!(w.say("alice", "/approve b01", None).await.texts(), ["Nothing is waiting for your answer."], "oldest shown nonce made room");
+}
+
+#[tokio::test]
+async fn an_approval_stays_waiting_when_the_hub_was_gone_for_the_tap() {
+    let mut w = world().await;
+    w.say("alice", "run ls", None).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n9"));
+    w.settle().await;
+    let shown = w.say("alice", "/answer", None).await;
+    assert_eq!(shown.quick()[0].1, "/approve n9");
+    w.inbound.close();
+    let tap = w.say("alice", "/approve n9", None).await;
+    assert_eq!(tap.texts(), ["Something went wrong; please try again."]);
+    let again = w.say("alice", "/approve n9", None).await;
+    assert_eq!(again.texts(), ["Something went wrong; please try again."], "the nonce was not spent while the hub was gone");
+}
+
+/// The choices of a request, and what stands for them: more text, and the labels of the buttons.
+type Case<'a> = (&'a [&'a str], &'a str, &'a [&'a str]);
+
+#[tokio::test]
+async fn bug_3729_every_choice_is_named_on_its_button_or_in_the_text() {
+    let long = ["Keep the settings as they are", "Keep the settings and restart", "Decline"];
+    let cases: [Case; 5] = [
+        (&["Approve", "Decline"], "", &["Approve", "Decline"]),
+        (&["Approve once", "Decline"], "", &["Approve once", "Decline"]),
+        (&["Queue it", "Cancel"], "", &["Queue it", "Cancel"]),
+        (&["Delete it", "Keep it", "Decline"], "", &["Delete it", "Keep it", "Decline"]),
+        (&long, "\n\n1. Keep the settings as they are\n2. Keep the settings and restart\n3. Decline", &["1", "2", "3. Decline"]),
+    ];
+    let mut w = world().await;
+    w.say("alice", "q", None).await;
+    let _ = w.forwarded();
+    for (n, (options, listed, labels)) in cases.into_iter().enumerate() {
+        w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: format!("c{n}"), text: "Which?".into(), options: options.iter().map(|o| o.to_string()).collect() });
+        w.settle().await;
+        let shown = w.say("alice", "/answer", None).await;
+        let presses = (0..options.len()).map(|choice| match choice {
+            _ if choice + 1 == options.len() => format!("/decline c{n}"),
+            0 => format!("/approve c{n}"),
+            _ => format!("/pick c{n} {choice}"),
+        });
+        assert_eq!(shown.quick(), labels.iter().map(|label| label.to_string()).zip(presses).collect::<Vec<_>>(), "{options:?}");
+        assert_eq!(shown.texts(), [format!("Which?{listed}")], "{options:?}");
+    }
+    // KakaoTalk holds ten buttons: with more, the refusal would be lost.
+    let many: Vec<String> = (0..10).map(|n| format!("n{n}")).chain(["Decline".to_string()]).collect();
+    w.hub_says(Outbound::Approval { chat: "kakao:alice".into(), id: "many".into(), text: "Which?".into(), options: many });
+    w.settle().await;
+    assert!(w.say("alice", "/answer", None).await.quick().iter().all(|(_, press)| !press.contains("many")), "offered without a refusal");
+}
+
+#[tokio::test]
+async fn bug_3730_a_yes_written_while_the_question_is_on_its_way_is_not_its_answer() {
+    let mut w = world().await;
+    let (url, path) = w.callback_url();
+    w.callbacks.slow.lock().unwrap().insert(path.clone());
+    w.say("alice", "run ls", Some(&url)).await;
+    let _ = w.forwarded();
+    w.hub_says(approval("n9"));
+    until("the callback", || w.callbacks.count(&path) == 1).await;
+    // Kakao has not taken the question yet, so nobody has read it.
+    w.say("alice", "yes", None).await;
+    assert_eq!(w.forwarded(), None, "the yes was written before the question could be read");
+    // Once it is on the phone a yes is its answer.
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    w.say("alice", "yes", None).await;
+    assert_eq!(w.forwarded(), Some(Inbound::Text { chat: "kakao:alice".into(), text: "yes".into() }));
 }

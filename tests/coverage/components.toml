@@ -94,7 +94,7 @@ paths = ["dreamference/vllm_server/"]
 [python."py:host-safety"]
 class = "S"
 teams = ["models"]
-paths = ["dreamference/vllm_server/host_safety_setup.py", "dreamference/vllm_server/psi_watchdog.py", "dreamference/vllm_server/vllm_server_manager.py"]
+paths = ["dreamference/vllm_server/container_record.py", "dreamference/vllm_server/host_safety_setup.py", "dreamference/vllm_server/open_once_gate.py", "dreamference/vllm_server/psi_watchdog.py", "dreamference/vllm_server/unwaited_thread.py", "dreamference/vllm_server/vllm_server_manager.py"]
 
 [python."py:release-signature"]
 class = "S"
@@ -286,6 +286,12 @@ teams = ["agent"]
 package = "ragon-safegit"
 paths = ["ragon-rs/safegit/src/"]
 
+[rust."rust:ragon-same-file"]
+class = "S"
+teams = ["agent"]
+package = "ragon-same-file"
+paths = ["ragon-rs/same-file/src/"]
+
 [rust."rust:ragon-search-service"]
 class = "P"
 teams = ["web"]
@@ -316,6 +322,12 @@ teams = ["agent"]
 package = "ragon-sync"
 paths = ["ragon-rs/sync/src/"]
 
+[rust."rust:ragon-telemetry-export"]
+class = "S"
+teams = ["nodes"]
+package = "ragon-telemetry-export"
+paths = ["ragon-rs/telemetry-export/src/"]
+
 [rust."rust:ragon-test-home-macros"]
 class = "T"
 teams = ["agent"]
@@ -340,6 +352,12 @@ class = "S"
 teams = ["web"]
 package = "ragon-web-server"
 paths = ["ragon-rs/web/src/"]
+
+[rust."rust:ragon-whole-write"]
+class = "S"
+teams = ["agent"]
+package = "ragon-whole-write"
+paths = ["ragon-rs/whole-write/src/"]
 
 # Split paths are in the form emitted by their parent coverage reader.
 [rust."rust:ragon-launcher:update"]

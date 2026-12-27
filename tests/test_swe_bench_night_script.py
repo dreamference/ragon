@@ -830,6 +830,9 @@ def remote(tmp_path):
         pytest.skip(
             "scripts/swe_bench_ab.sh and scripts/engine_ab_remote.sh are Linux bash/systemd night runners"
         )
+    for tool in ("flock", "sha256sum"):
+        if shutil.which(tool) is None:
+            pytest.skip(f"the engine night runner needs {tool}")
     bindir, state, ab_dir = tmp_path / "bin", tmp_path / "state", tmp_path / "ab-n12"
     for folder in (bindir, state, ab_dir):
         folder.mkdir()
@@ -1263,6 +1266,7 @@ def test_an_unpinned_ref_neither_builds_nor_records(tmp_path):
     )
 
 
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="pinned nights use sha256sum")
 def test_each_round_of_a_pinned_night_checks_the_build(tmp_path):
     import hashlib
 

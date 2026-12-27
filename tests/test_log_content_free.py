@@ -10,12 +10,14 @@ import base64
 import gzip
 import io
 import json
+import os
 import re
 import sqlite3
 import subprocess
 import sys
 import tarfile
 import urllib.parse
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -224,9 +226,8 @@ def test_a_line_past_the_formatter_is_replaced_by_its_size(tmp_path):
     assert all(LogContentGuard.allows(line) for line in lines)
 
 
-@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
-def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
-    """Off, the default: today's lines, byte for byte the ones of the shared vectors."""
+def _gate_lines(tmp_path, monkeypatch, on):
+    """The gate log of the process-wide writer, as a test run alone would find it."""
     monkeypatch.setenv("HOME", str(tmp_path))
     env = {"CODEX_HOME": str(tmp_path / ".ragon"), "XDG_STATE_HOME": str(tmp_path / "state")}
     (tmp_path / ".ragon").mkdir()
@@ -234,6 +235,9 @@ def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
         (tmp_path / ".ragon" / "config.toml").write_text("[features]\ntelemetry = true\n")
     logs = state_logs_dir(env)
     before = (ragon_log.component, ragon_log.sink, ragon_log.limit, ragon_log.redactor)
+    ragon_log.flush()  # a straggler of an earlier test would count its drop after the reset
+    for counter in ("queue_drops", "io_drops", "retry_at"):  # the writer is shared: start clean
+        monkeypatch.setattr(ragon_log, counter, 0)
     try:
         setup_logging("gate", spec="info", sink=LogFileSink(logs, "gate"), environ=env)
         ragon_log.error("request failed", LogField.error(ValueError("bad maple")))
@@ -242,7 +246,13 @@ def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
         ragon_log.sink.close()
     finally:
         ragon_log.component, ragon_log.sink, ragon_log.limit, ragon_log.redactor = before
-    lines = [line.split(" ", 1)[1] for line in (logs / "gate.log").read_text().splitlines()]
+    return [line.split(" ", 1)[1] for line in (logs / "gate.log").read_text().splitlines()]
+
+
+@pytest.mark.parametrize("on", [True, False], ids=["on", "off"])
+def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
+    """Off, the default: today's lines, byte for byte the ones of the shared vectors."""
+    lines = _gate_lines(tmp_path, monkeypatch, on)
     assert lines[0].startswith("gate INFO start version=")
     assert lines[1:] == (
         [
@@ -255,6 +265,14 @@ def test_the_switch_chooses_the_lines(tmp_path, monkeypatch, on):
             "gate ERROR model loaded path=/srv/maple",
         ]
     )
+
+
+def test_a_drop_an_earlier_test_left_does_not_head_the_gate_log(tmp_path, monkeypatch):
+    """The writer is process-wide: its drop counts belong to the test that caused them."""
+    monkeypatch.setattr(ragon_log, "io_drops", 2)  # a late write to an earlier test's sink
+    lines = _gate_lines(tmp_path, monkeypatch, on=False)
+    assert lines[0].startswith("gate INFO start version=")
+    assert not any("log lines dropped" in line for line in lines)
 
 
 def test_the_note_about_suppressed_lines_keeps_its_form():
@@ -387,15 +405,12 @@ def test_a_long_debug_record_keeps_its_end(tmp_path):
         "HOME/elsewhere",
         "1798000000000-00000009",
         "",
-        pytest.param(
-            "1798000000002-00000003",
-            marks=pytest.mark.xfail(
-                sys.platform == "win32", strict=True, reason="bug #1569: the link is followed"
-            ),
-        ),
+        "1798000000002-00000003",
     ],
 )
-def test_a_record_that_is_none_writes_no_bundle(tmp_path, name):
+def test_a_record_that_is_none_writes_no_bundle(tmp_path, monkeypatch, name):
+    # Windows has no O_NOFOLLOW, so the open cannot be what refuses a linked record (#1569).
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
     _node(tmp_path, on=True)
     _debug_records(tmp_path)
     secret = tmp_path / "elsewhere.jsonl"
@@ -404,6 +419,73 @@ def test_a_record_that_is_none_writes_no_bundle(tmp_path, name):
     with pytest.raises(SupportBundleError):
         _bundle(tmp_path, records=(RECORDS[0], name.replace("HOME", str(tmp_path))))
     assert not list((tmp_path / "out").iterdir())
+
+
+def _symlink(source: Path, link: Path) -> None:
+    link.symlink_to(source, target_is_directory=True)
+
+
+def _junction(source: Path, link: Path) -> None:
+    import _winapi
+
+    _winapi.CreateJunction(str(source), str(link))
+
+
+@pytest.fixture(
+    params=[
+        _symlink,
+        pytest.param(
+            _junction, marks=pytest.mark.skipif(sys.platform != "win32", reason="Windows only")
+        ),
+    ]
+)
+def link_folder(request) -> Callable[[Path, Path], None]:
+    """Links a folder: by a symbolic link, and on Windows also by a junction."""
+    return request.param
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+def test_a_linked_content_debug_folder_writes_no_bundle(tmp_path, link_folder):
+    """Tracker #2157: `Path.is_symlink` is false for a junction, so its record was packed."""
+    _node(tmp_path, on=True)
+    _debug_records(tmp_path)
+    outside = tmp_path / "outside"
+    (tmp_path / ".ragon" / "content-debug").rename(outside)
+    link_folder(outside, tmp_path / ".ragon" / "content-debug")
+    with pytest.raises(SupportBundleError):
+        _bundle(tmp_path, records=RECORDS[:1])
+    assert not list((tmp_path / "out").iterdir())
+
+
+@pytest.mark.usefixtures("_quiet_probes")
+def test_a_bundle_has_no_log_from_behind_a_linked_folder(tmp_path, link_folder):
+    """Tracker #2157: the log folders are walked, and a link in one of them led outside."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "gate.log").write_text("the marigold plan\n")
+    _node(tmp_path, on=False)
+    state = tmp_path / ".local" / "state" / "dreamference"
+    (state / "own").mkdir()
+    (state / "own" / "gate.log").write_text("a line of the node\n")
+    link_folder(outside, state / "elsewhere")
+    cache = tmp_path / ".cache" / "dreamference" / "logs"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    link_folder(outside, cache)
+    names = _members(_bundle(tmp_path))
+    assert "logs/state/own/gate.log" in names
+    assert not [name for name in names if "elsewhere" in name or name.startswith("logs/cache/")]
+
+
+@pytest.mark.usefixtures("_quiet_probes", "followed_junction")
+def test_a_home_behind_a_link_still_gives_its_records_and_logs(tmp_path, link_folder):
+    home = tmp_path / "home"
+    home.mkdir()
+    _node(home, on=False)
+    _debug_records(home)
+    link_folder(home, tmp_path / "by-link")
+    names = _members(_bundle(tmp_path / "by-link", records=RECORDS[:1]))
+    assert f"debug-records/{RECORDS[0]}.jsonl" in names
+    assert "logs/state/logs/gate.log" in names
 
 
 @pytest.mark.usefixtures("_quiet_probes")

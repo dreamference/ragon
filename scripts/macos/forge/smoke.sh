@@ -55,10 +55,11 @@ MODE = file
 ROOT_PATH = $data/log
 EOF
 
-# The API's version field, up to a "+" build suffix, must equal the pin exactly (15.0.110 is not 15.0.11).
+# The API's version field must be exactly the version every node reports, "+" suffix included.
 forge_version_matches() {
-    python3 -c 'import json,sys; v=str(json.loads(sys.argv[1]).get("version","")); sys.exit(0 if v.split("+",1)[0]==sys.argv[2] else 1)' "$1" "$2" 2>/dev/null
+    python3 -c 'import json,sys; sys.exit(0 if str(json.loads(sys.argv[1]).get("version",""))==sys.argv[2] else 1)' "$1" "$2" 2>/dev/null
 }
+expected="${FORGE_TAG#v}+gitea-${FORGE_GITEA_VERSION:?not pinned in forge.pin}"
 
 export FORGEJO_WORK_DIR="$data" GITEA_WORK_DIR="$data"
 "$bin" migrate --config "$data/custom/conf/app.ini" >/dev/null
@@ -81,8 +82,8 @@ curl -fsS --noproxy '*' "$url/api/healthz" | grep -q '"status": *"pass"' \
 
 auth=(-H "Authorization: token $token")
 version="$(curl -fsS --noproxy '*' "$url/api/v1/version")"
-forge_version_matches "$version" "${FORGE_TAG#v}" \
-    || { echo "::error::the API reports $version, not the pinned $FORGE_TAG"; exit 1; }
+forge_version_matches "$version" "$expected" \
+    || { echo "::error::the API reports $version, not $expected"; exit 1; }
 curl -fsS --noproxy '*' "${auth[@]}" "$url/api/v1/user" | grep -q '"login": *"smoke-admin"'
 curl -fsS --noproxy '*' "${auth[@]}" -H 'Content-Type: application/json' \
     -d '{"name":"smoke","private":true,"auto_init":true,"default_branch":"main"}' \
@@ -94,4 +95,4 @@ fi
 git -c credential.helper= -c "http.extraHeader=Authorization: token $token" clone -q \
     "$url/smoke-admin/smoke.git" "$work/clone"
 [[ -f "$work/clone/README.md" ]] || { echo "::error::the clone has no README.md"; exit 1; }
-echo "forgejo $FORGE_TAG smoke: ok on port $port"
+echo "forgejo $FORGE_TAG smoke: ok on port $port, the API reports $version"

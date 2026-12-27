@@ -28,7 +28,7 @@ def pair_node(home: Path, node: str, name: str, pin: bool = True) -> None:
     import json
 
     (home / "nodes" / f"{node}.json").write_text(
-        json.dumps({"node": node, "name": name, "user": "adv", "ssh_port": 22})
+        json.dumps({"node": node, "name": name, "user": "adv", "ssh_port": 22, "old_way": False})
     )
     if pin:
         with (home / "nodes" / "known_hosts").open("a") as handle:

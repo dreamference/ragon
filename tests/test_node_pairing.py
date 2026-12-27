@@ -4,10 +4,13 @@ The refusals, the failures half way through a pairing, and what a machine on the
 (its id, its answers).
 """
 
+import contextlib
+import inspect
 import json
 import os
 import re
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -21,16 +24,29 @@ from unittest.mock import MagicMock, patch
 import pytest
 from conftest import A_RAGON_ADMIN
 
+from dreamference.advisor.windows_service_manager import WindowsServiceManager
+from dreamference.cli.monitor_command import MonitorCommand
 from dreamference.node import node_pairing
 from dreamference.node.key_accounts import KeyAccounts
 from dreamference.node.node_browser import NodeBrowser
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_lanes import NodeLanes
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_serve import NodeServe
 
 REAL_BROWSE = NodeBrowser.browse
+REAL_SUBPROCESS_RUN = subprocess.run
 
 NODE = "11111111-2222-4333-8444-555555555555"
+
+
+@pytest.fixture(autouse=True)
+def no_advisor_service(monkeypatch):
+    """No Advisor service on this machine: the `subprocess.run` fakes here answer their own commands.
+
+    On Windows, pairing and removal first ask `sc.exe` whether an Advisor stage is registered.
+    """
+    monkeypatch.setattr(WindowsServiceManager, "exists", lambda self: False)
 
 
 def answer(code=0, out="", err=""):
@@ -283,14 +299,25 @@ class PushRecording:
         self.needs_sudo = False
         self.failure = None
 
+    @staticmethod
+    def _ssh_keygen(argv):
+        path = Path(argv[-1])
+        if "-R" in argv:
+            alias = argv[argv.index("-R") + 1]
+            kept = [line for line in path.read_text().splitlines() if line.split()[:1] != [alias]]
+            path.write_text("".join(f"{line}\n" for line in kept))
+            return answer()
+        lines = path.read_text().splitlines()
+        return answer(out="\n".join(line for line in lines if line.split()[0] == argv[2]))
+
     def transport(self, argv, **kwargs):
         self.events.append((argv, kwargs))
         if argv[0] == "ssh-keygen":
-            lines = Path(argv[-1]).read_text().splitlines()
-            return answer(out="\n".join(line for line in lines if line.split()[0] == argv[2]))
-        if argv[0] == "systemctl":  # the primary's daily renewal of the certificates
-            assert argv[1] == "--user"
-            return answer()
+            return self._ssh_keygen(argv)
+        if argv[0] == "systemctl" or Path(argv[0]).name.lower() == "sc.exe":
+            if argv[0] == "systemctl":  # the primary's daily renewal of the certificates
+                assert argv[1] == "--user"
+            return answer(0 if argv[0] == "systemctl" else 1060)
         assert argv[0] == "ssh"
         if "-G" in argv:
             return answer(out="fixture config\n")
@@ -311,7 +338,15 @@ class PushRecording:
         from dreamference.node.fleet_session import REMOTE_ADMIN
         from dreamference.node.node_push_session import INSTALL
 
-        if command not in {"info", "true", "certificate-read"}:
+        locked_commands = {
+            "info",
+            "true",
+            "certificate-read",
+            "certificate-install",
+            "cluster-leave",
+            "unpair",
+        }
+        if command not in locked_commands:
             assert "ProxyCommand=false" in argv and "BatchMode=yes" in argv
         setup = {
             "uname -s": answer(out="Linux\n"),
@@ -354,19 +389,36 @@ class PushRecording:
             with patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)):
                 revoked = NodeServe.revoke_push(command.rsplit(" ", 1)[-1])
             return answer(0 if revoked else 1)
-        return self.locked(command, argv)
+        return self.locked(command, argv, kwargs)
 
-    def locked(self, command, argv):
-        assert command in {"info", "true", "certificate-read"}, command
+    def locked(self, command, argv, kwargs=None):
+        locked_commands = {
+            "info",
+            "true",
+            "certificate-read",
+            "certificate-install",
+            "cluster-leave",
+            "unpair",
+        }
+        assert command in locked_commands, command
         assert "ProxyCommand=false" not in argv
         assert "ControlPath=none" in argv
         known_hosts_argument = next(arg for arg in argv if arg.startswith("UserKnownHostsFile="))
         known_hosts = Path(known_hosts_argument.split("=", 1)[1].strip('"'))
-        if (NodePairing.stored(NODE) or {"unconfirmed": True}).get("unconfirmed") is not True:
+        unconfirmed = (NodePairing.stored(NODE) or {"unconfirmed": True}).get("unconfirmed") is True
+        if (
+            command in {"certificate-read", "certificate-install", "cluster-leave", "unpair"}
+            or not unconfirmed
+        ):
             assert known_hosts == NodePairing.known_hosts() or known_hosts.name == "pins"
         else:
             assert known_hosts.name == "verify_known_hosts"
-        assert known_hosts.read_text() == f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
+        expected_pin = f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
+        if known_hosts == NodePairing.known_hosts() and (
+            not known_hosts.is_file() or known_hosts.read_text() != expected_pin
+        ):
+            return answer(255, err="Host key verification failed.\n")
+        assert known_hosts.read_text() == expected_pin
         assert argv[argv.index("-i") + 1] == str(NodePairing.key_path())
         if self.failure == "interrupt":
             raise KeyboardInterrupt
@@ -385,9 +437,11 @@ class PushRecording:
             return answer(255)
         if PUSH_PUBLIC_KEY.split()[1] not in self.authorized.read_text():
             return answer(255, err=f"{self.target}: Permission denied (publickey).\n")
+        stdin = StringIO((kwargs or {}).get("input") or "")
         output, error = StringIO(), StringIO()
         with (
             patch.dict(os.environ, HOME=str(self.home), USERPROFILE=str(self.home)),
+            patch.object(sys, "stdin", stdin),
             redirect_stdout(output),
             redirect_stderr(error),
         ):
@@ -595,7 +649,9 @@ def test_a_push_whose_key_goes_before_the_node_follows_saves_nothing(push_record
     assert "node push" not in next(line for line in said.splitlines() if "secondary says" in line)
     assert _named_push(said) == (PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert not NodePairing.record_path(NODE).exists() and not NodePairing.known_hosts().exists()
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         assert NodeSettings.role() == "single" and not NodeSettings.pairing()
         assert not NodeAdminHop.primary_key_path().exists()
         assert not AccountsSecondary.ca_path(PUSH_PRIMARY).exists()
@@ -663,10 +719,12 @@ def test_node_push_only_requests_installer_elevation_on_a_terminal(
     assert len(installer) == int(terminal)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the pushed installer runs on Linux (flock)")
+@pytest.mark.skipif(sys.platform != "linux", reason="the pushed installer runs on Linux (flock)")
 def test_node_push_installer_retries_failure_and_skips_a_completed_install(tmp_path):
     from dreamference.node.node_push_session import INSTALL
 
+    if shutil.which("flock") is None:
+        pytest.skip("the pushed installer needs flock")
     commands = tmp_path / "bin"
     commands.mkdir()
     scripts = {
@@ -692,7 +750,11 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         path.write_text(script)
         path.chmod(0o700)
 
-    env = {"HOME": str(tmp_path), "TMPDIR": str(tmp_path), "PATH": f"{commands}:/usr/bin:/bin"}
+    env = {
+        "HOME": str(tmp_path),
+        "TMPDIR": str(tmp_path),
+        "PATH": os.pathsep.join((str(commands), os.environ.get("PATH", os.defpath))),
+    }
     marker = tmp_path / ".local" / "state" / "dreamference" / "node-push-installed"
     interrupted = subprocess.run(
         ["/bin/sh", "-s"],
@@ -718,6 +780,47 @@ printf 'fixture-id\n' > "$HOME/.config/dreamference/node-id"
         assert result.returncode == 0, result.stderr
         assert marker.is_file()
     assert (tmp_path / "calls").read_text().splitlines() == ["installer called", "installer called"]
+
+
+def test_node_push_installer_test_skips_on_macos(tmp_path):
+    basetemp = str(tmp_path / "bt")
+    code = (
+        "import sys, urllib.request\n"
+        "sys.platform = 'darwin'\n"
+        "import pytest\n"
+        "raise SystemExit(\n"
+        "    pytest.main(\n"
+        "        [\n"
+        "            '-q',\n"
+        "            '-rs',\n"
+        "            '-p',\n"
+        "            'no:cacheprovider',\n"
+        "            '-o',\n"
+        "            'addopts=',\n"
+        f"            '--basetemp=' + {basetemp!r},\n"
+        "            'tests/test_node_pairing.py'\n"
+        "            '::test_node_push_installer_retries_failure_and_skips_a_completed_install',\n"
+        "        ]\n"
+        "    )\n"
+        ")\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code],
+        cwd=Path(__file__).resolve().parents[1],
+        env={
+            **os.environ,
+            "HOME": str(tmp_path),
+            "TMPDIR": str(tmp_path),
+            "PYTHONIOENCODING": "utf-8",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "1 skipped" in result.stdout, result.stdout
+    assert "the pushed installer runs on Linux (flock)" in result.stdout
 
 
 # -- pairing through a browse ------------------------------------------------------------------------
@@ -1321,6 +1424,29 @@ def test_a_pushed_primary_removes_the_key_of_the_former_one(push_recording, fail
     assert text.endswith(f" AAAAfixture primary={PUSH_PRIMARY} ragon-node\n")
 
 
+@pytest.mark.parametrize("failure", ["follow", "record"])
+def test_a_failed_push_keeps_the_host_pin_that_was_there(push_recording, failure, monkeypatch):
+    """#2531: only a pin that the attempt added is taken back, as `keep_pin` does for node add."""
+    pins = NodePairing.known_hosts()
+    pins.parent.mkdir(parents=True, exist_ok=True)
+    pins.write_text(f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n")
+
+    def refuse(record, *, confirmed=True):
+        if confirmed:
+            raise OSError("No space left on device")
+        publish(record, confirmed=False)
+
+    publish = NodePairing.publish
+    if failure == "follow":
+        monkeypatch.setattr(push_recording, "failure", failure)
+    else:
+        monkeypatch.setattr(NodePairing, "publish", refuse)
+
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert not NodePairing.record_path(NODE).exists()
+    assert pins.read_text() == f"{NodePairing.host_alias(NODE)} ssh-ed25519 AAAAhost\n"
+
+
 def test_a_push_cut_off_after_its_record_is_finished_by_the_next(push_recording, monkeypatch):
     """#1559: the former key's removal is the last step, so a repeat has to do it."""
     push_recording.authorized.parent.mkdir(parents=True)
@@ -1395,7 +1521,9 @@ def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
 
     push_recording.authorized.parent.mkdir(parents=True)
     push_recording.authorized.write_text(_former_line() + "\n")
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         NodeSettings.set_pinned_primary(FORMER)
     by_hand = f"ragon-admin node authorize --revoke-push {FORMER_TAG}"
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
@@ -1403,7 +1531,9 @@ def test_a_push_says_which_key_an_earlier_version_left(push_recording, capsys):
     assert said.count(f"This node follows {FORMER}.") == 1 and by_hand in said
     assert f"ragon-admin node primary {PUSH_PRIMARY}" in said
 
-    with patch.dict(os.environ, HOME=str(push_recording.home)):
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
         AccountsMigrate.choose_primary(PUSH_PRIMARY)
     assert by_hand in capsys.readouterr().out
     assert NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
@@ -1568,7 +1698,7 @@ def test_model_probe_uses_overlay_peer_map_and_advertised_numeric_lan(monkeypatc
     overlay = socket.inet_ntoa(bytes((100, 72, 0, 12)))
     external = socket.inet_ntoa(bytes((203, 0, 113, 12)))
     name = f"peer.{NodePairing.overlay_domain()}"
-    record = {"node": NODE, "name": "paired", "overlay_name": name}
+    record = {"node": NODE, "name": "paired", "overlay_name": name, "old_way": False}
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record), encoding="utf-8")
@@ -1615,7 +1745,10 @@ def test_monitor_ssh_routes_pin_the_node_and_browse_only_on_a_lookup(monkeypatch
     address = socket.inet_ntoa(bytes((192, 168, 50, 2)))
     path = NodePairing.record_path(NODE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": NODE, "name": "paired", "user": "peer"}), encoding="utf-8")
+    path.write_text(
+        json.dumps({"node": NODE, "name": "paired", "user": "peer", "old_way": False}),
+        encoding="utf-8",
+    )
     browses = []
 
     def browse(*, merge, local_only):
@@ -1645,7 +1778,7 @@ def test_model_probe_refuses_public_overlay_results_and_fixed_dns(monkeypatch):
     for record in (first, second):
         path = NodePairing.record_path(record["node"])
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(record), encoding="utf-8")
+        path.write_text(json.dumps({**record, "old_way": False}), encoding="utf-8")
 
     def no_dns(*args, **kwargs):
         pytest.fail("the monitor should never use system DNS")
@@ -1783,6 +1916,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "fixed-lan",
                 "name": "fixed-lan",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
                 "address_fixed": True,
                 "address": lan_fixed,
@@ -1795,6 +1929,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "fixed-overlay",
                 "name": "fixed-overlay",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
                 "address_fixed": True,
                 "address": fixed_overlay_name,
@@ -1807,6 +1942,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "overlay-only",
                 "name": "overlay-only",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
                 "overlay_name": overlay_only_name,
             },
@@ -1818,6 +1954,7 @@ def test_model_probe_carries_validated_enrolled_port_across_topologies(monkeypat
                 "node": "multicast-lan",
                 "name": "multicast-lan",
                 "user": "peer",
+                "old_way": False,
                 "ssh_port": 22,
             },
             9005,
@@ -2474,29 +2611,55 @@ def _wait_for_ssh_banner(port: int, container: str, timeout_s: float = 12.0) -> 
     pytest.fail(f"sshd container {container} never answered on 127.0.0.1:{port}: {logs.stderr}")
 
 
-def _cleanup_sshd_container(tag: str, image: str) -> list[str]:
+def _docker_inspect_confirms_absent(kind: str, completed: subprocess.CompletedProcess[str]) -> bool:
+    if completed.returncode == 0:
+        return False
+    combined = f"{completed.stderr}\n{completed.stdout}".lower()
+    return "no such object" in combined or f"no such {kind}" in combined
+
+
+def _run_sshd_cleanup_cmd(cmd: list[str], errors: list[str]) -> None:
+    try:
+        subprocess.run(cmd, capture_output=True, text=True, timeout=DOCKER_TIMEOUT_S, check=False)
+    except (OSError, subprocess.SubprocessError, AssertionError, RuntimeError, ValueError) as exc:
+        errors.append(f"{' '.join(cmd)} failed: {exc}")
+
+
+def _verify_sshd_resource_removed(kind: str, target: str, errors: list[str]) -> None:
+    try:
+        inspected = subprocess.run(
+            ["docker", kind, "inspect", target],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, AssertionError, RuntimeError, ValueError) as exc:
+        errors.append(f"docker {kind} inspect {target} failed: {exc}")
+        return
+    if inspected.returncode == 0:
+        errors.append(f"disposable {kind} {target} still exists after cleanup")
+    elif not _docker_inspect_confirms_absent(kind, inspected):
+        detail = (inspected.stderr or inspected.stdout).strip() or f"rc={inspected.returncode}"
+        errors.append(f"docker {kind} inspect {target} could not confirm removal: {detail}")
+
+
+def _cleanup_sshd_container(
+    tag: str,
+    image: str,
+    *,
+    remove_container: bool = True,
+    remove_image: bool = True,
+) -> list[str]:
     errors: list[str] = []
-    for cmd in (["docker", "rm", "-f", tag], ["docker", "rmi", "-f", image]):
-        try:
-            subprocess.run(
-                cmd, capture_output=True, text=True, timeout=DOCKER_TIMEOUT_S, check=False
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            errors.append(f"{' '.join(cmd)} failed: {exc}")
-    for kind, target in (("container", tag), ("image", image)):
-        try:
-            inspect = subprocess.run(
-                ["docker", kind, "inspect", target],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            errors.append(f"docker {kind} inspect {target} failed: {exc}")
-            continue
-        if inspect.returncode == 0:
-            errors.append(f"disposable {kind} {target} still exists after cleanup")
+    if remove_container:
+        _run_sshd_cleanup_cmd(["docker", "rm", "-f", tag], errors)
+    if remove_image:
+        _run_sshd_cleanup_cmd(["docker", "rmi", "-f", image], errors)
+    if remove_container:
+        _verify_sshd_resource_removed("container", tag, errors)
+    if remove_image:
+        _verify_sshd_resource_removed("image", image, errors)
     return errors
 
 
@@ -2557,17 +2720,27 @@ def _make_password_setter(tmp_path, monkeypatch):
     return set_password, lambda: prompt_counter[0], cleanup
 
 
-@pytest.fixture
-def real_sshd_container(tmp_path, monkeypatch):
-    import os
+def _configure_local_sshd_docker_env(owned_root: Path, monkeypatch) -> None:
+    import conftest
+
+    docker_host = os.environ.get("DOCKER_HOST", "").strip()
+    if docker_host and (
+        not docker_host.startswith("unix:///")
+        or Path(docker_host.removeprefix("unix://")).resolve()
+        not in conftest._local_unix_docker_sockets()
+    ):
+        pytest.fail(f"DOCKER_HOST must target the local unix dockerd socket, got {docker_host!r}")
+    docker_cfg = owned_root / ".docker"
+    docker_cfg.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("DOCKER_CONFIG", str(docker_cfg))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+    monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
+
+
+def _prepare_sshd_rootfs_and_keys(owned_root: Path, password: str) -> bytes:
     import secrets
 
-    _enforce_sshd_container_gate()
-    NodePairing.forget_resolved()
-    ssh_config = _isolate_ssh_client(tmp_path, monkeypatch)
-    tag = f"ragon-sshd-test-{os.getpid()}-{secrets.token_hex(4)}"
-    image = f"{tag}:latest"
-    password = f"ragon-synth-{secrets.token_hex(12)}"
     hashed = subprocess.run(
         ["openssl", "passwd", "-6", "-salt", secrets.token_hex(6), "-stdin"],
         input=password + "\n",
@@ -2576,85 +2749,141 @@ def real_sshd_container(tmp_path, monkeypatch):
         timeout=15,
         check=True,
     ).stdout.strip()
-    key_dir = tmp_path / "sshd-host"
+    key_dir = owned_root / "sshd-host"
     key_dir.mkdir()
     subprocess.run(
         ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key_dir / "host_key")],
         timeout=15,
         check=True,
     )
-    rootfs = _build_sshd_rootfs(key_dir, hashed)
-    set_password, askpass_count, cleanup_password = _make_password_setter(tmp_path, monkeypatch)
-    relay: _LoopbackSshdRelay | None = None
+    return _build_sshd_rootfs(key_dir, hashed)
+
+
+def _start_leased_sshd_container(
+    lease,
+    rootfs: bytes,
+    ro_args: list[str],
+    attempted: dict[str, bool],
+) -> None:
+    attempted["image"] = True
+    subprocess.run(
+        ["docker", "import", "--change", f"LABEL {lease.owner_label}", "-", lease.image],
+        input=rootfs,
+        capture_output=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=True,
+    )
+    attempted["container"] = True
+    subprocess.run(
+        [
+            "docker",
+            "run",
+            "-d",
+            "--pull",
+            "never",
+            "--network",
+            "none",
+            "--label",
+            lease.owner_label,
+            "--name",
+            lease.container,
+            "--hostname",
+            CONTAINER_HOST,
+            "--security-opt",
+            "no-new-privileges",
+            "--pids-limit",
+            "64",
+            "--memory",
+            "256m",
+            "--memory-swap",
+            "256m",
+            *ro_args,
+            lease.image,
+            "/usr/sbin/sshd",
+            "-D",
+            "-e",
+            "-f",
+            "/etc/ssh/sshd_config",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=DOCKER_TIMEOUT_S,
+        check=True,
+    )
+
+
+def _report_sshd_cleanup_errors(
+    cleanup_errors: list[str], active_error: BaseException | None
+) -> None:
+    if not cleanup_errors:
+        return
+    summary = "; ".join(cleanup_errors)
+    if active_error is not None:
+        active_error.add_note(f"sshd container cleanup failed: {summary}")
+    else:
+        pytest.fail(summary)
+
+
+@pytest.fixture
+def real_sshd_container(request, tmp_path, monkeypatch):
+    import secrets
+
+    import conftest
+
+    _enforce_sshd_container_gate()
+    NodePairing.forget_resolved()
+    owned_root = tmp_path.resolve()
+    _configure_local_sshd_docker_env(owned_root, monkeypatch)
+    ssh_config = _isolate_ssh_client(owned_root, monkeypatch)
+    ssh_wrapper = (ssh_config.parent / "bin" / "ssh").resolve()
+    tag = f"ragon-sshd-test-{secrets.token_hex(8)}"
+    password = f"ragon-synth-{secrets.token_hex(12)}"
+    rootfs = _prepare_sshd_rootfs_and_keys(owned_root, password)
+    set_password, askpass_count, cleanup_password = _make_password_setter(owned_root, monkeypatch)
+    ro_args = _sshd_ro_mounts()
+    relay = _LoopbackSshdRelay(tag)
+    lease = conftest.SshdFixtureLease.create(
+        run_id=tag,
+        ssh_endpoint=(CONTAINER_USER, relay.port, ssh_config, ssh_wrapper),
+        owned_roots=(owned_root, Path.home().resolve()),
+        allowed_ro_mounts=tuple(ro_args[1::2]),
+        owner_token=secrets.token_hex(16),
+    )
+    attempted = {"image": False, "container": False}
+    cleanup_errors: list[str] = []
     active_error: BaseException | None = None
-    try:
-        subprocess.run(
-            ["docker", "import", "-", image],
-            input=rootfs,
-            capture_output=True,
-            timeout=DOCKER_TIMEOUT_S,
-            check=True,
-        )
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "-d",
-                "--pull",
-                "never",
-                "--network",
-                "none",
-                "--name",
-                tag,
-                "--hostname",
-                CONTAINER_HOST,
-                "--security-opt",
-                "no-new-privileges",
-                "--pids-limit",
-                "64",
-                "--memory",
-                "256m",
-                "--memory-swap",
-                "256m",
-                *_sshd_ro_mounts(),
-                image,
-                "/usr/sbin/sshd",
-                "-D",
-                "-e",
-                "-f",
-                "/etc/ssh/sshd_config",
-            ],
-            capture_output=True,
-            text=True,
-            timeout=DOCKER_TIMEOUT_S,
-            check=True,
-        )
-        relay = _LoopbackSshdRelay(tag)
-        relay.start()
-        _wait_for_ssh_banner(relay.port, tag)
-        yield {
-            "container": tag,
-            "port": relay.port,
-            "password": password,
-            "set_password": set_password,
-            "askpass_count": askpass_count,
-            "ssh_config": ssh_config,
-        }
-    except BaseException as exc:
-        active_error = exc
-        raise
-    finally:
-        if relay is not None:
-            relay.close()
-        cleanup_password()
-        cleanup_errors = _cleanup_sshd_container(tag, image)
-        NodePairing.forget_resolved()
-        if cleanup_errors:
-            summary = "; ".join(cleanup_errors)
-            if active_error is not None:
-                active_error.add_note(f"sshd container cleanup failed: {summary}")
-            else:
-                pytest.fail(summary)
+    with conftest.register_sshd_fixture(request, lease):
+        try:
+            with contextlib.ExitStack() as teardown:
+                teardown.callback(NodePairing.forget_resolved)
+                teardown.callback(
+                    lambda: cleanup_errors.extend(
+                        _cleanup_sshd_container(
+                            lease.container,
+                            lease.image,
+                            remove_container=attempted["container"],
+                            remove_image=attempted["image"],
+                        )
+                    )
+                )
+                teardown.callback(cleanup_password)
+                teardown.callback(relay.close)
+                _start_leased_sshd_container(lease, rootfs, ro_args, attempted)
+                relay.start()
+                _wait_for_ssh_banner(relay.port, lease.container)
+                yield {
+                    "container": lease.container,
+                    "port": relay.port,
+                    "password": password,
+                    "set_password": set_password,
+                    "askpass_count": askpass_count,
+                    "ssh_config": ssh_config,
+                }
+        except BaseException as exc:
+            active_error = exc
+            raise
+        finally:
+            _report_sshd_cleanup_errors(cleanup_errors, active_error)
 
 
 def _run_node_add_cli(*extra: str) -> int:
@@ -2804,19 +3033,22 @@ def test_sshd_container_required_mode_treats_missing_prerequisites_as_failures(m
         _enforce_sshd_container_gate()
 
 
-def test_conftest_loopback_ssh_and_throwaway_sshd_guards_validate_real_targets():
+class _FakeSshdNode:
+    def __init__(self, marks: frozenset[str]) -> None:
+        self._marks = marks
+
+    def get_closest_marker(self, name: str):
+        return True if name in self._marks else None
+
+
+class _FakeSshdRequest:
+    def __init__(self, config, *marks: str) -> None:
+        self.config = config
+        self.node = _FakeSshdNode(frozenset(marks))
+
+
+def test_conftest_loopback_ssh_and_throwaway_sshd_guards_validate_real_targets(request):
     import conftest
-
-    class _FakeNode:
-        def __init__(self, mark: str) -> None:
-            self._mark = mark
-
-        def get_closest_marker(self, name: str):
-            return True if name == self._mark else None
-
-    class _FakeRequest:
-        def __init__(self, mark: str) -> None:
-            self.node = _FakeNode(mark)
 
     assert conftest._is_loopback_ssh(["ssh", "-G", "peer-spark"]) is True
     assert (
@@ -2844,77 +3076,168 @@ def test_conftest_loopback_ssh_and_throwaway_sshd_guards_validate_real_targets()
         is False
     )
 
-    req = _FakeRequest("sshd_container")
-    tag = "ragon-sshd-test-1234-abcd"
-    image = f"{tag}:latest"
-    assert conftest._throwaway_sshd(req, ["docker", "import", "-", image]) is True
-    assert conftest._throwaway_sshd(req, ["docker", "import", "-", "other:latest"]) is False
+    # Without an active registered SshdFixtureLease, marked tests get neither Docker nor live SSH.
+    req = _FakeSshdRequest(request.config, "sshd_container", "loopback_ssh")
+    tag = "ragon-sshd-test-01234567"
+    assert conftest._throwaway_sshd(req, ["docker", "import", "-", f"{tag}:latest"]) is False
+    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag]) is False
+
+
+def _build_sshd_guard_docker_cases(
+    run_id: str,
+    owner_label: str,
+    ro_mount: str,
+) -> tuple[tuple[list[str], ...], tuple[list[str], ...]]:
+    image = f"{run_id}:latest"
+    other = "ragon-sshd-test-89abcdef"
+    wrong_label = "com.dreamference.sshd-test.owner=" + ("f" * 32)
+    valid_run = [
+        "docker",
+        "run",
+        "-d",
+        "--pull",
+        "never",
+        "--network",
+        "none",
+        "--label",
+        owner_label,
+        "--name",
+        run_id,
+        "-v",
+        ro_mount,
+        image,
+        "/usr/sbin/sshd",
+    ]
+    allowed = (
+        ["docker", "import", "--change", f"LABEL {owner_label}", "-", image],
+        valid_run,
+        ["docker", "exec", "-i", run_id, "true"],
+        ["docker", "logs", run_id],
+        ["docker", "rm", "-f", run_id],
+        ["docker", "rmi", "-f", image],
+    )
+    denied = (
+        ["docker", "import", "-", image],
+        ["docker", "import", "--change", f"LABEL {wrong_label}", "-", image],
+        ["docker", "import", "--change", f"LABEL {owner_label}", "-", f"{other}:latest"],
+        [w for w in valid_run if w not in ("--pull", "never")],
+        [wrong_label if w == owner_label else w for w in valid_run],
+        [other if w == run_id else f"{other}:latest" if w == image else w for w in valid_run],
+        ["bridge" if w == "none" else w for w in valid_run],
+        ["/etc:/etc:ro" if w == ro_mount else w for w in valid_run],
+        ["/tmp:/tmp:rw" if w == ro_mount else w for w in valid_run],
+        ["docker", "exec", other, "true"],
+        ["docker", "exec", "other-container", "echo", run_id],
+        ["docker", "rm", "-f", other],
+        ["docker", "rm", "-f", run_id, "other-container"],
+        ["docker", "rmi", "-f", f"{other}:latest"],
+        ["docker", "rmi", "-f", image, "other:latest"],
+    )
+    return allowed, denied
+
+
+@pytest.mark.skipif(os.name != "posix", reason="sshd container lease binds POSIX paths and dockerd")
+def test_sshd_fixture_lease_binds_live_ssh_and_docker_allowances(request, tmp_path, monkeypatch):
+    import conftest
+
+    monkeypatch.setenv(SSHD_CONTAINER_ENV, "1")
+    owned_root = tmp_path.resolve()
+    docker_cfg = owned_root / ".docker"
+    docker_cfg.mkdir()
+    monkeypatch.setenv("DOCKER_CONFIG", str(docker_cfg))
+    monkeypatch.delenv("DOCKER_CONTEXT", raising=False)
+    monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+    monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
+    ssh_config = _isolate_ssh_client(owned_root, monkeypatch)
+    ssh_wrapper = (ssh_config.parent / "bin" / "ssh").resolve()
+
+    lease_cls = getattr(conftest, "SshdFixtureLease", None)
+    register_fn = getattr(conftest, "register_sshd_fixture", None)
+    ssh_guard = getattr(conftest, "_allowed_loopback_ssh", None)
+    check_daemon = getattr(conftest, "_check_sshd_docker_daemon", None)
     assert (
-        conftest._throwaway_sshd(
+        lease_cls is not None
+        and register_fn is not None
+        and ssh_guard is not None
+        and check_daemon is not None
+    )
+
+    run_id = "ragon-sshd-test-01234567"
+    owner_token = "b" * 32
+    ro_mount = "/usr:/usr:ro"
+    port = 42222
+    lease = lease_cls.create(
+        run_id=run_id,
+        ssh_endpoint=(CONTAINER_USER, port, ssh_config, ssh_wrapper),
+        owned_roots=(owned_root, Path.home().resolve()),
+        allowed_ro_mounts=(ro_mount,),
+        owner_token=owner_token,
+    )
+    req = _FakeSshdRequest(request.config, "sshd_container", "loopback_ssh")
+    allowed_docker, denied_docker = _build_sshd_guard_docker_cases(
+        run_id, lease.owner_label, ro_mount
+    )
+
+    # Before lease registration, live SSH on an sshd_container test is denied.
+    assert not ssh_guard(req, ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"])
+
+    ctl_sock = owned_root / "cm-sock"
+    with register_fn(req, lease):
+        for cmd in allowed_docker:
+            assert conftest._throwaway_sshd(req, cmd), f"expected docker allowed: {cmd!r}"
+        for bad_cmd in denied_docker:
+            assert not conftest._throwaway_sshd(req, bad_cmd), (
+                f"expected docker denied: {bad_cmd!r}"
+            )
+        assert ssh_guard(req, ["ssh", "-G", CONTAINER_HOST])
+        assert ssh_guard(req, ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"])
+        assert ssh_guard(
             req,
-            [
-                "docker",
-                "run",
-                "-d",
-                "--network",
-                "none",
-                "--name",
-                tag,
-                "-v",
-                "/usr:/usr:ro",
-                image,
-                "/usr/sbin/sshd",
-            ],
+            ["ssh", "-F", "none", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"],
         )
-        is True
-    )
-    assert (
-        conftest._throwaway_sshd(
+        assert ssh_guard(
             req,
-            ["docker", "run", "-d", "--name", tag, image, "/usr/sbin/sshd"],
+            ["ssh", "-o", f"ControlPath={ctl_sock}", "-O", "exit", f"{CONTAINER_USER}@127.0.0.1"],
         )
-        is False
-    )
-    assert (
-        conftest._throwaway_sshd(
+        # Wrong port (default 22 or another port), wrong user, other -F, bypassed wrapper, agent.
+        for bad_ssh in (
+            ["ssh", f"{CONTAINER_USER}@127.0.0.1", "info"],
+            ["ssh", "-p", "22", f"{CONTAINER_USER}@127.0.0.1", "info"],
+            ["ssh", "-p", str(port + 1), f"{CONTAINER_USER}@127.0.0.1", "info"],
+            ["ssh", "-p", str(port), "root@127.0.0.1", "info"],
+            ["ssh", "-F", "/tmp/other_config", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1"],
+            ["ssh", "-O", "check", f"{CONTAINER_USER}@127.0.0.1"],
+        ):
+            assert not ssh_guard(req, bad_ssh), f"expected ssh denied: {bad_ssh!r}"
+        assert not ssh_guard(
             req,
-            [
-                "docker",
-                "run",
-                "-d",
-                "--network",
-                "none",
-                "--name",
-                tag,
-                "-v",
-                "/tmp:/tmp:rw",
-                image,
-                "/usr/sbin/sshd",
-            ],
+            ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"],
+            {"PATH": "/usr/bin:/bin"},
         )
-        is False
-    )
-    assert conftest._throwaway_sshd(req, ["docker", "exec", "-i", tag, "true"]) is True
-    assert (
-        conftest._throwaway_sshd(req, ["docker", "exec", "other-container", "echo", tag]) is False
-    )
-    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag]) is True
-    assert conftest._throwaway_sshd(req, ["docker", "rm", "-f", tag, "other-container"]) is False
-    assert conftest._throwaway_sshd(req, ["docker", "rmi", "-f", image]) is True
-    assert conftest._throwaway_sshd(req, ["docker", "rmi", "-f", image, "other:latest"]) is False
+        assert not ssh_guard(
+            req,
+            ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"],
+            {**os.environ, "SSH_AUTH_SOCK": "/tmp/agent.sock"},
+        )
+        with pytest.raises(AssertionError, match="local docker daemon"):
+            check_daemon(req, "docker", allowed_docker[4], {"DOCKER_HOST": "tcp://127.0.0.1:2375"})
+
+    assert not ssh_guard(req, ["ssh", "-p", str(port), f"{CONTAINER_USER}@127.0.0.1", "info"])
 
 
 def test_sshd_container_cleanup_verifies_removal_even_after_partial_startup(monkeypatch):
     calls: list[list[str]] = []
 
-    def fake_run(argv, **_kwargs):
+    def fake_absent_run(argv, **_kwargs):
         words = [str(w) for w in argv]
         calls.append(words)
-        rc = 1 if words[1:3] in (["container", "inspect"], ["image", "inspect"]) else 0
-        return subprocess.CompletedProcess(words, rc, "", "")
+        is_inspect = words[1:3] in (["container", "inspect"], ["image", "inspect"])
+        rc = 1 if is_inspect else 0
+        err = "Error response from daemon: No such object" if is_inspect else ""
+        return subprocess.CompletedProcess(words, rc, "", err)
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    tag = "ragon-sshd-test-99-deadbeef"
+    monkeypatch.setattr(subprocess, "run", fake_absent_run)
+    tag = "ragon-sshd-test-01234567"
     image = f"{tag}:latest"
     assert _cleanup_sshd_container(tag, image) == []
     assert calls == [
@@ -2924,13 +3247,106 @@ def test_sshd_container_cleanup_verifies_removal_even_after_partial_startup(monk
         ["docker", "image", "inspect", image],
     ]
 
+    # Object still present -> reported as still existing.
     monkeypatch.setattr(
         subprocess,
         "run",
         lambda argv, **_kw: subprocess.CompletedProcess(argv, 0, "still-here", ""),
     )
+    still_there = _cleanup_sshd_container(tag, image)
+    assert len(still_there) == 2 and "container" in still_there[0] and "image" in still_there[1]
+
+    # Failed docker inspect (daemon unreachable or empty stderr) is treated as unknown, not removed.
+    for bad_stderr in ("Cannot connect to the Docker daemon", ""):
+        monkeypatch.setattr(
+            subprocess,
+            "run",
+            lambda argv, err=bad_stderr, **_kw: subprocess.CompletedProcess(
+                argv,
+                1 if argv[1:3] in (["container", "inspect"], ["image", "inspect"]) else 0,
+                "",
+                err if argv[1:3] in (["container", "inspect"], ["image", "inspect"]) else "",
+            ),
+        )
+        unknown_errors = _cleanup_sshd_container(tag, image)
+        assert len(unknown_errors) == 2, f"expected 2 unknown-removal errors for {bad_stderr!r}"
+
+
+def test_sshd_cleanup_still_removes_image_when_container_remove_raises(monkeypatch):
+    seen: list[list[str]] = []
+
+    def rm_raises_then_continues(argv, **_kwargs):
+        words = [str(w) for w in argv]
+        seen.append(words)
+        if words[:3] == ["docker", "rm", "-f"]:
+            raise RuntimeError("rm exploded")
+        is_inspect = words[1:3] in (["container", "inspect"], ["image", "inspect"])
+        return subprocess.CompletedProcess(
+            words, 1 if is_inspect else 0, "", "No such object" if is_inspect else ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", rm_raises_then_continues)
+    tag = "ragon-sshd-test-01234567"
+    image = f"{tag}:latest"
     errors = _cleanup_sshd_container(tag, image)
-    assert len(errors) == 2 and "container" in errors[0] and "image" in errors[1]
+    assert any("rm exploded" in err for err in errors)
+    assert ["docker", "rmi", "-f", image] in seen
+    assert ["docker", "image", "inspect", image] in seen
+
+
+@pytest.mark.skipif(os.name != "posix", reason="real_sshd_container teardown requires POSIX")
+def test_real_sshd_container_teardown_removes_resources_when_earlier_step_raises(
+    request, tmp_path, monkeypatch
+):
+    fixture_docker_calls: list[list[str]] = []
+
+    def fake_fixture_docker(argv, **_kwargs):
+        words = [str(w) for w in argv]
+        if Path(words[0]).name == "docker":
+            fixture_docker_calls.append(words)
+            if len(words) >= 4 and words[2] == "inspect":
+                return subprocess.CompletedProcess(words, 1, "", "No such object")
+            return subprocess.CompletedProcess(words, 0, "", "")
+        return subprocess.CompletedProcess(words, 0, "$6$salt$hash\n", "")
+
+    class _ExplodingRelay:
+        def __init__(self, _container: str) -> None:
+            self.port = 43333
+
+        def start(self) -> None:
+            return None
+
+        def close(self) -> None:
+            raise RuntimeError("relay close exploded")
+
+    monkeypatch.setenv(SSHD_CONTAINER_ENV, "1")
+    monkeypatch.setattr(sys.modules[__name__], "_enforce_sshd_container_gate", lambda: None)
+    monkeypatch.setattr(sys.modules[__name__], "_build_sshd_rootfs", lambda *_a: b"tar")
+    monkeypatch.setattr(sys.modules[__name__], "_wait_for_ssh_banner", lambda *_a: None)
+    monkeypatch.setattr(sys.modules[__name__], "_LoopbackSshdRelay", _ExplodingRelay)
+    monkeypatch.setattr(
+        sys.modules[__name__],
+        "_make_password_setter",
+        lambda *_a: (
+            lambda _s: None,
+            lambda: 0,
+            lambda: (_ for _ in ()).throw(RuntimeError("askpass cleanup exploded")),
+        ),
+    )
+    monkeypatch.setattr(subprocess, "run", fake_fixture_docker)
+
+    fake_req = _FakeSshdRequest(request.config, "sshd_container", "loopback_ssh")
+    fn = (
+        getattr(real_sshd_container, "__wrapped__", None)
+        or getattr(real_sshd_container, "_get_wrapped_function", lambda: real_sshd_container)()
+    )
+    params = inspect.signature(fn).parameters
+    gen = fn(fake_req, tmp_path, monkeypatch) if "request" in params else fn(tmp_path, monkeypatch)
+    info = next(gen)
+    with pytest.raises(RuntimeError):
+        next(gen)
+    assert ["docker", "rm", "-f", info["container"]] in fixture_docker_calls
+    assert ["docker", "rmi", "-f", f"{info['container']}:latest"] in fixture_docker_calls
 
 
 def test_release_build_workflow_requires_sshd_container_tests():
@@ -3355,7 +3771,7 @@ def test_node_push_with_a_one_time_password_is_interrupted_and_retried_on_a_real
             run.process.send_signal(signal.SIGINT)
         assert run.finish() == 1, run.screen
         screens.append(run.screen)
-        expected = "Node installation failed" if interrupt == "ctrl-c" else "Run it again to resume"
+        expected = "Node installation failed" if interrupt == "ctrl-c" else "To resume it: "
         assert expected in run.screen
         assert NodePairing.paired() == []
         _assert_container_artifact_absent(
@@ -3976,6 +4392,73 @@ def test_a_login_refused_after_an_attempt_that_was_kept_leaves_its_record(monkey
     assert NodePairing.stored(NODE) == kept
 
 
+def _ssh_pins(monkeypatch, said):
+    """`node authorize` by name ends as `said`, and ssh saves the host key it was shown first."""
+
+    def run(argv, *given, **options):
+        if argv[0] != "ssh":
+            return subprocess_run(argv, *given, **options)
+        if not NodePairing._pinned_host_keys(NodePairing.known_hosts(), NODE):
+            assert NodePairing.pin_host_keys(NODE, ["ssh-ed25519 AAAAone"])
+        return said
+
+    subprocess_run = subprocess.run
+    monkeypatch.setattr(NodePairing, "authorize_on_node", AUTHORIZE_ON_NODE)
+    monkeypatch.setattr(node_pairing.subprocess, "run", run)
+
+
+REINSTALLED = ("ssh-ed25519 AAAAtwo",)
+needs_ssh_keygen = pytest.mark.skipif(not shutil.which("ssh-keygen"), reason="needs ssh-keygen")
+
+
+@needs_ssh_keygen
+@pytest.mark.parametrize("attempt", ATTEMPTS)
+@pytest.mark.parametrize("ends", ["key given back", "login refused"])
+def test_a_first_pairing_that_failed_leaves_no_host_pin_that_refuses_the_next(
+    advertised, pairing, monkeypatch, attempt, ends
+):
+    """#1962: the record went and the pin stayed, so the machine set up again was refused."""
+    refused = answer(255, "", "owner@192.0.2.7: Permission denied (publickey,password).")
+    session = Session(answer(0, f"{NODE}\nspark-1\n"), refused if ends == "login refused" else None)
+    _ssh_pins(monkeypatch, session.authorize)
+    pairing["info"] = answer(255, "", "temporarily unavailable")
+    pairing["unpair"] = answer(0, "unpaired\n")
+    by_name = attempt == "by name"
+    assert not (NodePairing.add("spark-1", user="owner") if by_name else session_pairs(session))
+    assert NodePairing.stored(NODE) is None
+    pairing["info"] = answer(0, json.dumps({"node": NODE}))
+    assert session_pairs(Session(answer(0, f"{NODE}\nspark-1\n"), host_keys=REINSTALLED))
+
+
+def session_pairs(session):
+    return NodePairing.pair_over_session(session) is not None
+
+
+@pytest.mark.usefixtures("advertised", "pairing")
+def test_an_attempt_that_a_changed_host_key_refused_keeps_the_pin_from_before(monkeypatch):
+    """#1962: only a person may say that the other host key is right, by `node remove <id>`."""
+    assert NodePairing.pin_host_keys(NODE, ["ssh-ed25519 AAAAone"])
+    _ssh_pins(monkeypatch, answer(255, "", "Host key verification failed."))
+    assert not NodePairing.add("spark-1", user="owner")
+    assert NodePairing.stored(NODE) is None
+    assert not NodePairing.pin_host_keys(NODE, list(REINSTALLED))
+
+
+@pytest.mark.parametrize("ends", ["key given back", "login refused"])
+def test_a_pin_that_cannot_be_removed_keeps_the_record_that_names_it(
+    advertised, pairing, monkeypatch, capsys, ends
+):
+    """#1962: with the record gone, nothing would say which node the pin is of."""
+    refused = answer(255, "", "owner@192.0.2.7: Permission denied (publickey,password).")
+    session = Session(answer(0, f"{NODE}\nspark-1\n"), refused if ends == "login refused" else None)
+    pairing["info"] = answer(255, "", "temporarily unavailable")
+    pairing["unpair"] = answer(0, "unpaired\n")
+    monkeypatch.setattr(node_pairing.subprocess, "run", lambda *_, **__: answer(1))
+    assert not session_pairs(session)
+    assert NodePairing.find_on_record("spark-1")["node"] == NODE and not NodePairing.paired()
+    assert "Could not remove the node's host pin" in capsys.readouterr().out
+
+
 @pytest.mark.usefixtures("advertised", "pairing")
 def test_an_attempt_that_was_not_confirmed_is_no_paired_node(monkeypatch):
     """#1756: `node.jobs` counted it as a member and asked it for its jobs."""
@@ -4228,4 +4711,406 @@ def test_a_push_leaves_the_unconfirmed_record_of_another_account(push_recording,
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
     assert "already has a pairing" in capsys.readouterr().out
     assert NodePairing.stored(NODE)["user"] == "someone-else"
+    assert not push_recording.authorized.exists()
+
+
+# -- a pairing an older release saved (#1871) -----------------------------------------------------
+
+
+class OldPairing:
+    """The record 0.9.10 wrote once the node had taken the key, and what the node is then asked.
+
+    It wrote it before the node had answered through the key, and nothing more once it had, so a
+    pairing that was stopped there and a finished one look the same.
+    """
+
+    def __init__(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(NodePairing, "nodes_dir", classmethod(lambda cls: tmp_path))
+        monkeypatch.setattr(NodePairing, "resolve", classmethod(lambda cls, record: "node.invalid"))
+        self.record = {"node": NODE, "name": "spark-1", "user": "owner", "ssh_port": 22}
+        NodePairing.record_path(NODE).write_text(json.dumps(self.record))
+        self.info = answer(0, json.dumps({"node": NODE}))
+        self.asked = []
+
+        def ssh(argv, **_):
+            self.asked.append(argv[-1])
+            return self.info if argv[-1] == "info" else answer()
+
+        monkeypatch.setattr(node_pairing.subprocess, "run", ssh)
+
+    def ask(self, request="job-list"):
+        return NodePairing.run(self.record, request).returncode
+
+
+def test_a_pairing_of_an_older_release_is_checked_once_before_its_first_request(
+    monkeypatch, tmp_path
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert (old.ask(), old.ask()) == (0, 0)
+    assert old.asked == ["info", "job-list", "job-list"]
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+
+
+@pytest.mark.parametrize(
+    "info", [answer(255, "", "ssh: connect: timed out"), answer(0, "not ragon")]
+)
+def test_an_older_pairing_stays_paired_while_its_node_cannot_be_checked(
+    monkeypatch, tmp_path, info
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = info
+    assert old.ask() == 255
+    assert old.asked == ["info"]
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    old.info = answer(0, json.dumps({"node": NODE}))
+    assert old.ask() == 0
+    assert old.asked == ["info", "info", "job-list"]
+
+
+def test_an_older_pairing_that_another_machine_answers_is_not_confirmed(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"}))
+    assert (old.ask(), old.ask()) == (255, 255)
+    assert old.asked == ["info"]
+    assert NodePairing.paired() == []
+
+
+def test_a_pairing_of_this_release_is_not_checked_again(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, "old_way": False}))
+    assert old.ask() == 0
+    assert old.asked == ["job-list"]
+
+
+@pytest.mark.parametrize(
+    "said", [NODE, "99999999-2222-4333-8444-555555555555"], ids=["own id", "another machine"]
+)
+def test_a_wipe_asks_an_older_pairing_who_the_node_is_before_its_token_goes(
+    monkeypatch, tmp_path, said
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    code = NodePairing.run(old.record, "wipe", input_text="tok\n").returncode
+    assert (code, old.asked) == ((0, ["info", "wipe"]) if said == NODE else (255, ["info"]))
+
+
+@pytest.mark.parametrize(
+    "info", [{"node": "99999999-2222-4333-8444-555555555555"}, {}], ids=["another id", "no id"]
+)
+def test_a_replica_probe_gets_nothing_from_an_older_pairing_whose_node_is_not_it(
+    monkeypatch, tmp_path, info
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps(info))
+    assert NodeLanes.info(old.record) is None
+    if info:  # another machine's answer ends the pairing's confirmation
+        assert NodePairing.paired() == []
+
+
+def test_the_check_at_the_start_leaves_a_half_made_pairing_not_confirmed(monkeypatch, tmp_path):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": "99999999-2222-4333-8444-555555555555"}))
+    NodePairing.check_older_pairings()
+    assert NodePairing.paired() == [] and NodePairing.stored(NODE)["unconfirmed"] is True
+
+
+@pytest.mark.parametrize(
+    "info", [answer(0, json.dumps({"node": NODE})), answer(255, "", "ssh: timed out")]
+)
+def test_a_finished_older_pairing_stays_usable_through_the_check_at_the_start(
+    monkeypatch, tmp_path, info
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.record["address"], old.record["address_fixed"] = "192.168.50.2", True
+    NodePairing.record_path(NODE).write_text(json.dumps(old.record))
+    usable = []
+
+    def look():
+        usable.append(
+            [r["node"] for r in NodePairing.paired()] == [NODE]
+            and list(NodePairing.monitor_ssh_routes([NODE], lookup=False)) == [NODE]
+            and NodePairing.model_probe_addresses([NODE]) == {NODE: ["192.168.50.2:8000"]}
+        )
+
+    def ssh(argv, **_):
+        look()  # while the check is under way
+        old.asked.append(argv[-1])
+        return info
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", ssh)
+    look()
+    NodePairing.check_older_pairings()
+    look()
+    assert usable == [True, True, True] and old.asked == ["info"]
+    NodePairing.check_older_pairings()  # the next start asks only a node that has not answered
+    assert old.asked == ["info"] if info.returncode == 0 else ["info", "info"]
+
+
+@pytest.mark.parametrize(
+    "mark", [{"unconfirmed": True}, {"unpair_confirmed": True}, {"wipe_confirmed": True}]
+)
+def test_a_record_that_offers_no_work_is_no_paired_node(monkeypatch, tmp_path, mark):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
+    assert NodePairing.paired() == [] and NodePairing.find("spark-1", browse=False) is None
+    assert not NodePairing.is_member(NODE)
+    assert [record["node"] for record in NodePairing.on_record()] == [NODE]
+
+
+@pytest.mark.parametrize(
+    "mark", [{"unconfirmed": True}, {"unpair_confirmed": True}, {"wipe_confirmed": True}]
+)
+def test_the_monitor_command_lists_no_node_that_offers_no_work(monkeypatch, tmp_path, mark):
+    old = OldPairing(monkeypatch, tmp_path)
+    assert MonitorCommand.paired_nodes() == sorted([NODE, "spark-1"])
+    NodePairing.record_path(NODE).write_text(json.dumps({**old.record, **mark}))
+    assert MonitorCommand.paired_nodes() == []
+
+
+ANOTHER = "99999999-2222-4333-8444-555555555555"
+
+
+@pytest.mark.parametrize(
+    "said", [True, 7, "", "spark-1", f"{ANOTHER}x", ANOTHER.replace("-", ""), None]
+)
+def test_an_answer_that_names_no_other_machine_leaves_an_older_pairing_as_it_is(
+    monkeypatch, tmp_path, said
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    assert (old.ask(), old.asked) == (255, ["info"])
+    assert NodePairing.stored(NODE) == old.record
+    assert [record["node"] for record in NodePairing.paired()] == [NODE]
+
+
+def test_an_answer_that_is_not_text_does_not_end_the_check_of_the_other_nodes(
+    monkeypatch, tmp_path
+):
+    real = subprocess.run
+    old = OldPairing(monkeypatch, tmp_path)
+    second = {**old.record, "node": ANOTHER, "name": "spark-2", "user": "second"}
+    NodePairing.record_path(ANOTHER).write_text(json.dumps(second))
+    own = json.dumps({"node": ANOTHER})
+    says = f"case \"$*\" in *second@*) echo '{own}';; *) printf '\\377\\n';; esac"
+    monkeypatch.setattr(
+        node_pairing.subprocess,
+        "run",
+        lambda argv, **more: real(["sh", "-c", says, *argv], **more),
+    )
+    NodePairing.check_older_pairings()
+    assert NodePairing.stored(NODE) == old.record
+    assert NodePairing.stored(ANOTHER)["checked_after_upgrade"] is True
+
+
+def while_asked(monkeypatch, old, change):
+    """Has `change` happen while the node is asked for its id."""
+    ssh = node_pairing.subprocess.run
+
+    def run(argv, **more):
+        if argv[-1] == "info":
+            change()
+        return ssh(argv, **more)
+
+    monkeypatch.setattr(node_pairing.subprocess, "run", run)
+
+
+def test_a_repeat_pairing_that_another_machine_answers_leaves_the_earlier_record(
+    monkeypatch, tmp_path
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": ANOTHER}))
+    attempt = {**old.record, "user": "second", "membership": "attempt", "old_way": False}
+    said = NodePairing.run(attempt, "info")
+    assert (said.returncode, json.loads(said.stdout)["node"]) == (0, ANOTHER)
+    assert NodePairing.stored(NODE) == old.record
+
+
+@pytest.mark.parametrize("said", [NODE, ANOTHER], ids=["own id", "another machine"])
+@pytest.mark.parametrize(
+    "change", [{"user": "second"}, {"ssh_port": 2200}, {"overlay_name": "a.invalid"}]
+)
+def test_a_result_counts_only_for_the_account_and_route_that_were_asked(
+    monkeypatch, tmp_path, said, change
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": said}))
+    new = {**old.record, **change}
+    path = NodePairing.record_path(NODE)
+    while_asked(monkeypatch, old, lambda: path.write_text(json.dumps(new)))
+    assert (old.ask(), old.asked, NodePairing.stored(NODE)) == (255, ["info"], new)
+
+
+@pytest.mark.parametrize("info", [NODE, ANOTHER, None], ids=["own id", "another machine", "silent"])
+@pytest.mark.parametrize("then", ["gone", "replaced"])
+def test_a_request_whose_record_goes_while_the_node_is_asked_is_not_sent(
+    monkeypatch, tmp_path, info, then
+):
+    old = OldPairing(monkeypatch, tmp_path)
+    old.info = answer(0, json.dumps({"node": info})) if info else answer(255, "", "timed out")
+    path = NodePairing.record_path(NODE)
+    new = {**old.record, "user": "second", "membership": "new", "old_way": False}
+    while_asked(
+        monkeypatch,
+        old,
+        path.unlink if then == "gone" else lambda: path.write_text(json.dumps(new)),
+    )
+    said = NodePairing.run(old.record, "job-list")
+    assert (said.returncode, old.asked) == (255, ["info"])
+    assert "nothing was sent" in said.stderr
+    assert NodePairing.stored(NODE) == (None if then == "gone" else new)
+
+
+def test_an_older_record_with_a_stored_address_and_an_old_name_is_checked_in_one_go(
+    monkeypatch, tmp_path
+):
+    resolve = NodePairing.resolve
+    old = OldPairing(monkeypatch, tmp_path)
+    monkeypatch.setattr(NodePairing, "resolve", resolve)
+    advert = {"node": NODE, "name": "renamed", "address": "192.0.2.8"}
+    monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda cls, node_id: advert))
+    monkeypatch.setattr(NodePairing, "_resolved", {})
+    old.record["address"] = "192.0.2.7"
+    NodePairing.record_path(NODE).write_text(json.dumps(old.record))
+    assert (old.ask(), old.asked) == (0, ["info", "job-list"])
+    stored = NodePairing.stored(NODE)
+    assert stored["checked_after_upgrade"] is True and stored["name"] == "renamed"
+
+
+_KILLED_PUSH_EXIT = 137
+_KILLED_PUSH_SCRIPT = """
+import os, subprocess, sys
+from pathlib import Path
+from conftest import A_RAGON_ADMIN
+from dreamference.accounts.accounts_service import AccountsService
+from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_serve import NodeServe
+from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
+from tests.test_node_pairing import PUSH_HOST, PUSH_PORT, PUSH_USER, PushRecording
+
+root, stop_after = Path(sys.argv[1]), sys.argv[2]
+recording = PushRecording(root)
+NodeSettings.features = staticmethod(lambda: {NODE_PAIRING_V2: True})
+AccountsService.follow_role = classmethod(lambda cls: None)
+NodeServe.admin_executable = classmethod(lambda cls: A_RAGON_ADMIN)
+NodeServe.info = classmethod(lambda cls: {"node": NodeIdentity.read()})
+
+def transport(argv, **kwargs):
+    result = recording.transport(argv, **kwargs)
+    if argv[0] == "ssh" and argv[-1].endswith(stop_after):
+        os._exit(137)
+    return result
+
+subprocess.run = transport
+NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+"""
+
+
+@pytest.mark.parametrize(
+    ("stop_after", "how"),
+    [
+        ("node authorize", "cli"),
+        ("--follow-primary", "cli"),
+        ("node authorize", "pairing"),
+    ],
+)
+def test_a_killed_push_leaves_a_host_key_that_node_remove_reaches(
+    push_recording, tmp_path, monkeypatch, stop_after, how
+):
+    """#1843: a push killed outright after authorizing the key can be removed at the node."""
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.node.cluster_certificate_timer import ClusterCertificateTimer
+    from dreamference.node.node_admin_hop import NodeAdminHop
+    from dreamference.node.node_certificate import NodeCertificate
+    from dreamference.node.node_pool_timer import NodePoolTimer
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.node.removed_nodes import RemovedNodes
+    from dreamference.vllm_server import model_gate
+
+    repo = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "HOME": str(Path.home()),
+        "USERPROFILE": str(Path.home()),
+        "PYTHONPATH": os.pathsep.join([str(repo / "tests"), str(repo)]),
+    }
+    killed = REAL_SUBPROCESS_RUN(
+        [sys.executable, "-c", _KILLED_PUSH_SCRIPT, str(tmp_path), stop_after],
+        cwd=repo / "tests",
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert killed.returncode == _KILLED_PUSH_EXIT, killed.stderr
+    assert (NodePairing.stored(NODE) or {}).get("unconfirmed") is True
+    assert "AAAAfixture" in push_recording.authorized.read_text()
+
+    monkeypatch.setattr(NodeCertificate, "revoke", classmethod(lambda cls, _node_id: None))
+    monkeypatch.setattr(NodePoolTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(ClusterCertificateTimer, "install", classmethod(lambda cls: True))
+    monkeypatch.setattr(model_gate, "GATE_DIR", tmp_path / "gate-state")
+    if how == "cli":
+        with pytest.raises(SystemExit) as ended:
+            DreamferenceCLIController.run_cli(["node", "remove", "--yes", NODE])
+        assert ended.value.code == 0
+    else:
+        assert NodePairing.remove(NODE)
+
+    assert NodePairing.stored(NODE) is None
+    assert RemovedNodes.all() == []
+    assert not NodePairing.known_hosts().exists() or (
+        NodePairing.host_alias(NODE) not in NodePairing.known_hosts().read_text()
+    )
+    assert "AAAAfixture" not in push_recording.authorized.read_text()
+    with patch.dict(
+        os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
+    ):
+        assert NodeSettings.role() == "single"
+        assert not NodeAdminHop.primary_key_path().exists()
+
+
+def test_a_killed_push_whose_retry_revokes_the_key_leaves_no_host_pin(push_recording, tmp_path):
+    """#1843: a retry that revokes a killed push's key also drops its provisional host pin."""
+    repo = Path(__file__).resolve().parents[1]
+    env = {
+        **os.environ,
+        "HOME": str(Path.home()),
+        "USERPROFILE": str(Path.home()),
+        "PYTHONPATH": os.pathsep.join([str(repo / "tests"), str(repo)]),
+    }
+    killed = REAL_SUBPROCESS_RUN(
+        [sys.executable, "-c", _KILLED_PUSH_SCRIPT, str(tmp_path), "node authorize"],
+        cwd=repo / "tests",
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert killed.returncode == _KILLED_PUSH_EXIT, killed.stderr
+    assert NodePairing.host_alias(NODE) in NodePairing.known_hosts().read_text()
+
+    push_recording.failure = "interrupt"
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert NodePairing.stored(NODE) is None
+    assert not NodePairing.known_hosts().exists()
+    assert not push_recording.authorized.read_text()
+
+
+def test_a_push_whose_provisional_save_fails_leaves_no_host_pin(
+    push_recording, monkeypatch, capsys
+):
+    """#1843: if writing the provisional record fails before authorization, the host pin goes too."""
+
+    def fail_provisional(_cls, _record):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(NodePairing, "_publish_provisional", classmethod(fail_provisional))
+    assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert "could not read or write" in capsys.readouterr().out
+    assert NodePairing.stored(NODE) is None
+    assert not NodePairing.known_hosts().exists()
     assert not push_recording.authorized.exists()

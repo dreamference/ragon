@@ -8,7 +8,7 @@ use std::net::TcpListener;
 use std::sync::atomic::AtomicUsize;
 
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair as _};
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 
 use super::*;
@@ -278,12 +278,12 @@ fn the_list_is_numbered_and_may_not_steer_the_terminal() {
     machine.primaries = vec![primary];
     let choose = |input: &str| part(&machine, input, false, |mut flow| flow.choose(&machine.primaries).map_err(|_| ()));
     let (choice, said) = choose("1\n");
-    assert_eq!(choice, Ok(("192.0.2.7".into(), 8080, Some(PRIMARY.into()))));
+    assert_eq!(choice, Ok(("192.0.2.7".into(), vec![443, 8080], Some(PRIMARY.into()))));
     assert!(said.starts_with("  1. lab[2J (192.0.2.7)\n"), "{said:?}");
     let (choice, said) = choose("0\n2\nhttps://x\n[2001:db8::41]\n");
-    assert_eq!(choice, Ok(("2001:db8::41".into(), 8000, None)));
+    assert_eq!(choice, Ok(("2001:db8::41".into(), vec![443, 8000], None)));
     assert_eq!(said.matches("Choose a listed number or").count(), 3);
-    assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), 8000, None)));
+    assert_eq!(choose("primary.example\n").0, Ok(("primary.example".into(), vec![443, 8000], None)));
     assert_eq!(run(&machine, "\n", false).0, 0, "Enter cancels");
 }
 
@@ -645,15 +645,41 @@ fn authority() -> Authority {
 /// A gate whose certificate `signer` made for another name, and which answers as `node`. It shows
 /// `shown` as its CA; every request it got is kept.
 fn gate(signer: &Authority, shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    certified(signer, &[(None, "some-other-name.local")], shown, node, primary)
+}
+
+/// The TLS of a server whose certificate names this organization and this DNS name.
+fn tls_of(signer: &Authority, organization: Option<&str>, name: &str) -> Arc<rustls::ServerConfig> {
     let key = KeyPair::generate().unwrap();
-    let certificate = CertificateParams::new(vec!["some-other-name.local".to_string()]).unwrap().signed_by(&key, &signer.issuer).unwrap();
+    let mut params = CertificateParams::new(vec!["ragon.local".to_string(), name.to_string()]).unwrap();
+    params.distinguished_name = DistinguishedName::new();
+    params.distinguished_name.push(DnType::CommonName, organization.unwrap_or(name));
+    if let Some(organization) = organization {
+        params.distinguished_name.push(DnType::OrganizationName, organization);
+    }
+    let certificate = params.signed_by(&key, &signer.issuer).unwrap();
     let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(vec![certificate.der().clone()], PrivatePkcs8KeyDer::from(key.serialize_der()).into())
         .unwrap();
-    let (config, listener) = (Arc::new(config), TcpListener::bind("127.0.0.1:0").unwrap());
+    Arc::new(config)
+}
+
+/// Whether a request has come with its whole body.
+fn is_whole(request: &[u8]) -> bool {
+    let Some(end) = request.windows(4).position(|four| four == b"\r\n\r\n") else { return false };
+    let head = String::from_utf8_lossy(&request[..end]);
+    let length = head.lines().find_map(|line| line.strip_prefix("Content-Length: ")).map_or(0, |length| length.parse().unwrap());
+    request.len() >= end + 4 + length
+}
+
+/// [`gate`] with one certificate, of an organization and a DNS name, for each connection; the last
+/// one stays.
+fn certified(signer: &Authority, holders: &[(Option<&str>, &str)], shown: &str, node: &str, primary: &str) -> (u16, Arc<std::sync::Mutex<Vec<String>>>) {
+    let configs: Vec<_> = holders.iter().map(|(organization, name)| tls_of(signer, *organization, name)).collect();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let (seen, ca) = (asked.clone(), shown.to_string());
@@ -661,13 +687,15 @@ fn gate(signer: &Authority, shown: &str, node: &str, primary: &str) -> (u16, Arc
     let print = print.as_bytes().chunks(2).map(|pair| std::str::from_utf8(pair).unwrap()).collect::<Vec<_>>().join(":");
     let info = format!(r#"{{"node_id":"{node}","primary_id":"{primary}","ca_fingerprint_sha256":"{print}"}}"#);
     std::thread::spawn(move || {
-        for socket in listener.incoming() {
+        for (index, socket) in listener.incoming().enumerate() {
             let mut socket = socket.unwrap();
-            let mut link = rustls::ServerConnection::new(config.clone()).unwrap();
+            let mut link = rustls::ServerConnection::new(configs[index.min(configs.len() - 1)].clone()).unwrap();
             let mut stream = rustls::Stream::new(&mut link, &mut socket);
             let mut head = Vec::new();
             let mut part = [0u8; 4096];
-            while !head.windows(4).any(|four| four == b"\r\n\r\n") {
+            // The whole request: a server that closes with a part of it unread resets the connection, and
+            // the client may lose the answer.
+            while !is_whole(&head) {
                 match io::Read::read(&mut stream, &mut part) {
                     Ok(count) if count > 0 => head.extend_from_slice(&part[..count]),
                     _ => break,
@@ -675,8 +703,11 @@ fn gate(signer: &Authority, shown: &str, node: &str, primary: &str) -> (u16, Arc
             }
             let line = String::from_utf8_lossy(&head).lines().next().unwrap_or("refused").to_string();
             let body = if line.contains(wire::CA_PATH) { &ca } else { &info };
+            // First contact alone may name the server: it reads the CA under whatever is shown.
+            let named = stream.conn.server_name().filter(|_| !line.contains(wire::CA_PATH)).map(|name| format!(" as {name}"));
+            // Kept before the answer goes out: with that in hand the test looks at once.
+            seen.lock().unwrap().push(line + &named.unwrap_or_default());
             let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes());
-            seen.lock().unwrap().push(line);
         }
     });
     (port, asked)
@@ -709,6 +740,84 @@ fn only_a_primary_that_answers_under_its_own_ca_gets_a_request() {
     assert_eq!(refused(port, None, None), "primary CA unavailable");
 }
 
+const ROLE: Option<&str> = Some("ragon-primary");
+const READS: [&str; 2] = ["GET /ragon/v1/ca.pem HTTP/1.1", "GET /ragon/v1/info HTTP/1.1"];
+
+fn name_of(node: &str) -> String {
+    crate::cluster_certificate::node_name(node).unwrap()
+}
+
+/// The id of the primary that was chosen, its authority pinned; None at a first contact.
+fn expected(machine: &Machine, known: bool, cluster: &Authority) -> Option<&'static str> {
+    if known {
+        std::fs::write(machine.home.join(format!("{PRIMARY}.pem")), &cluster.pem).unwrap();
+    }
+    known.then_some(PRIMARY)
+}
+
+/// What was asked before the certificate was refused; a broken handshake leaves "refused".
+fn heard(asked: &std::sync::Mutex<Vec<String>>) -> Vec<String> {
+    asked.lock().unwrap().iter().filter(|line| *line != "refused").cloned().collect()
+}
+
+/// #2095: the cluster's authority certifies every member, so its signature alone is no proof.
+#[test]
+fn another_member_of_the_cluster_is_not_taken_for_its_primary() {
+    let (machine, cluster) = (Machine::new(), authority());
+    for known in [false, true] {
+        let expected = expected(&machine, known, &cluster);
+        let (port, asked) = certified(&cluster, &[(Some("ragon-node"), &name_of(NODE))], &cluster.pem, PRIMARY, PRIMARY);
+        let refused = connect(&machine, port, expected, None).err().expect("refused").to_string();
+        assert!(refused.contains("not a primary's"), "{refused}");
+        assert_eq!(heard(&asked), READS[..usize::from(!known)], "nothing is asked of it");
+        let (port, _) = certified(&cluster, &[(ROLE, &name_of(PRIMARY))], &cluster.pem, PRIMARY, PRIMARY);
+        assert!(connect(&machine, port, expected, None).is_ok(), "the door's own certificate");
+    }
+}
+
+/// #2095: a former primary keeps a primary's certificate and can say the present one's id.
+#[test]
+fn a_primary_whose_certificate_is_of_another_id_is_refused() {
+    let (machine, cluster) = (Machine::new(), authority());
+    for known in [false, true] {
+        let expected = expected(&machine, known, &cluster);
+        for name in [name_of(NODE), "box.local".into()] {
+            let (port, asked) = certified(&cluster, &[(ROLE, &name)], &cluster.pem, PRIMARY, PRIMARY);
+            let refused = connect(&machine, port, expected, None).err().expect("refused").to_string();
+            assert!(refused.contains(&format!("does not name node {PRIMARY}")), "{refused}");
+            assert_eq!(heard(&asked), READS[..if known { 0 } else { 2 }], "nothing but the first reads");
+        }
+    }
+}
+
+#[test]
+fn every_request_checks_whose_certificate_its_own_connection_shows() {
+    let (machine, cluster) = (Machine::new(), authority());
+    for known in [false, true] {
+        let expected = expected(&machine, known, &cluster);
+        let (own, other) = (name_of(PRIMARY), name_of(NODE));
+        let reads = &READS[usize::from(known)..];
+        let mut holders = vec![(ROLE, own.as_str()); reads.len()];
+        holders.push((ROLE, &other));
+        let (port, asked) = certified(&cluster, &holders, &cluster.pem, PRIMARY, PRIMARY);
+        let link = connect(&machine, port, expected, None).unwrap_or_else(|fault| panic!("{fault}"));
+        let sent = link.call("POST", wire::REQUESTS_PATH, &object(&[("receipt", "aa")]));
+        assert!(sent.is_err_and(|fault| fault.to_string().contains("does not name node")));
+        assert_eq!(heard(&asked), reads, "the receipt was not sent");
+    }
+}
+
+/// #2047: the door shows whoever asks for `localhost` the model port's own certificate, which is of
+/// another authority, and a relay on this machine is reached by that name.
+#[test]
+fn a_primary_behind_a_relay_on_this_machine_is_asked_under_no_name() {
+    let (machine, cluster) = (Machine::new(), authority());
+    let (port, asked) = certified(&cluster, &[(ROLE, &name_of(PRIMARY))], &cluster.pem, PRIMARY, PRIMARY);
+    let link = PrimaryLink::connect("localhost", port, None, None, &|id| machine.pinned_ca(id), &Arc::new(AtomicBool::new(false)));
+    assert_eq!(link.unwrap_or_else(|fault| panic!("{fault}")).node, PRIMARY);
+    assert_eq!(heard(&asked), READS);
+}
+
 #[test]
 fn a_ca_kept_from_before_is_the_only_one_that_counts() {
     let (machine, own, other) = (Machine::new(), authority(), authority());
@@ -718,7 +827,7 @@ fn a_ca_kept_from_before_is_the_only_one_that_counts() {
     assert_eq!(*asked.lock().unwrap(), ["GET /ragon/v1/info HTTP/1.1"], "the CA is not fetched again");
     let (port, _) = gate(&other, &other.pem, PRIMARY, PRIMARY);
     assert!(connect(&machine, port, Some(PRIMARY), None).is_err());
-    assert_eq!(connect(&machine, port, None, None).err().unwrap().to_string(), "primary CA changed");
+    assert!(connect(&machine, port, None, None).err().unwrap().to_string().contains("not from the authority this machine remembers"));
 }
 
 #[test]
@@ -734,4 +843,84 @@ fn a_silent_primary_can_be_stopped() {
     let answer = PrimaryLink::connect("127.0.0.1", listener.local_addr().unwrap().port(), None, None, &|_| None, &stop);
     assert_eq!(answer.err(), Some(Fault::Stopped));
     assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// Port numbers of a primary's door and of its model port: a closed one refuses the connection.
+fn closed() -> u16 {
+    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// The whole command against a primary at these ports; the gates answer a request with no 201.
+fn asks(machine: &Machine, input: &str, (door, model): (u16, u16)) -> String {
+    part(machine, input, false, |flow| flow.at_ports(door, model).run(false)).1
+}
+
+fn requests(asked: &std::sync::Mutex<Vec<String>>) -> usize {
+    asked.lock().unwrap().iter().filter(|line| line.contains(wire::REQUESTS_PATH)).count()
+}
+
+fn listed(port: u16) -> Vec<Primary> {
+    vec![Primary { title: "lab".into(), address: "127.0.0.1".into(), port, node: PRIMARY.into() }]
+}
+
+/// #2049: `node door --close-model-port` closes the only port that this command knew.
+#[test]
+fn a_primary_is_asked_at_its_door_first_and_without_one_at_its_model_port() {
+    let (own, cluster) = (authority(), authority());
+    for (door_open, model_open) in [(true, false), (true, true), (false, true)] {
+        for by_number in [false, true] {
+            let mut machine = Machine::new();
+            let ((door, at_door), (model, at_model)) = (gate(&cluster, &cluster.pem, PRIMARY, PRIMARY), gate(&own, &own.pem, PRIMARY, PRIMARY));
+            let ports = (if door_open { door } else { closed() }, if model_open { model } else { closed() });
+            machine.primaries = listed(ports.1);
+            let said = asks(&machine, if by_number { "1\n" } else { "127.0.0.1\n" }, ports);
+            assert!(said.ends_with(&format!("{REFUSED}\n")), "the request was sent: {said}");
+            assert_eq!((requests(&at_door), requests(&at_model)), (usize::from(door_open), usize::from(!door_open)));
+        }
+    }
+}
+
+#[test]
+fn an_address_typed_with_a_port_is_asked_there_only() {
+    let (machine, own) = (Machine::new(), authority());
+    let ((door, at_door), (typed, at_typed)) = (gate(&own, &own.pem, PRIMARY, PRIMARY), gate(&own, &own.pem, PRIMARY, PRIMARY));
+    for input in [format!("127.0.0.1:{typed}\n"), format!("[127.0.0.1]:{typed}\n")] {
+        asks(&machine, &input, (door, closed()));
+    }
+    assert_eq!((at_door.lock().unwrap().len(), requests(&at_typed)), (0, 2));
+    let said = asks(&machine, &format!("127.0.0.1:{}\n", closed()), (door, typed));
+    assert!(said.contains("Could not verify the primary at 127.0.0.1.") && at_door.lock().unwrap().is_empty(), "{said}");
+    for bad in ["primary.example:0", "primary.example:65536", "primary.example:", "[2001:db8::41]:x", "a:1:2"] {
+        assert!(asks(&machine, &format!("{bad}\n\n"), (door, typed)).contains("Choose a listed number or"), "{bad}");
+    }
+}
+
+/// The door shows the cluster's authority, the model port the machine's own: one of them is kept.
+#[test]
+fn a_ca_kept_from_before_counts_at_the_door_too() {
+    let (own, cluster) = (authority(), authority());
+    let mut machine = Machine::new();
+    std::fs::write(machine.home.join(format!("{PRIMARY}.pem")), &own.pem).unwrap();
+    let ((door, at_door), (model, at_model)) = (gate(&cluster, &cluster.pem, PRIMARY, PRIMARY), gate(&own, &own.pem, PRIMARY, PRIMARY));
+    machine.primaries = listed(model);
+    for input in ["127.0.0.1\n", "1\n"] {
+        asks(&machine, input, (door, model));
+    }
+    assert_eq!((requests(&at_door), requests(&at_model)), (0, 2));
+    machine.primaries = listed(closed());
+    for input in ["127.0.0.1\n", "1\n"] {
+        let said = asks(&machine, input, (door, closed()));
+        assert!(said.contains(&format!("delete ~/.ragon/nodes/{PRIMARY}/ca.pem")), "{said}");
+    }
+    assert_eq!(requests(&at_door), 0);
+}
+
+#[test]
+fn a_primary_that_answers_nowhere_is_named_with_what_to_do() {
+    let (machine, door, model) = (Machine::new(), closed(), closed());
+    let said = asks(&machine, "127.0.0.1\n", (door, model));
+    assert!(said.contains("Could not verify the primary at 127.0.0.1.\n"), "{said}");
+    assert!(said.contains(&format!("  port {door} (its door): ")) && said.contains(&format!("  port {model}: ")), "{said}");
+    assert!(said.contains("ragon-admin node door") && said.contains(COMMAND), "{said}");
+    assert!(machine.saved().is_none());
 }

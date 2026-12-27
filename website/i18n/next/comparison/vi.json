@@ -3,7 +3,7 @@
   "comparison.row.licence": "Giấy phép",
   "comparison.row.where": "Chạy ở đâu",
   "comparison.row.phone_home": "Kết nối gọi về máy chủ",
-  "comparison.ragon.licence": "theo LICENSE",
+  "comparison.ragon.licence": "AGPL-3.0",
   "comparison.ragon.where": "trên máy của bạn",
   "comparison.ragon.phone_home": "0, đã xác minh bằng audit egress",
   "comparison.ollama.licence": "MIT",

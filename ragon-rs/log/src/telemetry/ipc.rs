@@ -8,7 +8,7 @@
 #[cfg(unix)]
 pub(super) use unix::{Conn, Listener, connect, private_dir};
 #[cfg(windows)]
-pub(super) use windows::{Conn, Listener, connect, private_dir};
+pub(super) use windows::{Conn, Listener, connect, only_this_account, private_dir};
 
 #[cfg(unix)]
 mod unix {
@@ -182,15 +182,16 @@ mod windows {
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{
         CloseHandle, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
-        HANDLE, INVALID_HANDLE_VALUE, LocalFree,
+        HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID,
     };
     use windows_sys::Win32::Security::Authorization::{
         ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-        SDDL_REVISION_1,
+        GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows_sys::Win32::Security::{
-        GetTokenInformation, PSECURITY_DESCRIPTOR, RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY,
-        TOKEN_USER, TokenUser,
+        ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
+        GetTokenInformation, INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        RevertToSelf, SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_INBOUND, ReadFile,
@@ -220,9 +221,7 @@ mod windows {
         // u64 so the buffer has TOKEN_USER's alignment; a SID is at most 68 bytes.
         let mut buffer = [0u64; 16];
         let mut len = 0;
-        let mut text = null_mut();
-        // SAFETY: the buffer is aligned, of the size stated, and outlives the pointer read from it;
-        // the text is NUL-terminated and freed once.
+        // SAFETY: the buffer is aligned, of the size stated, and outlives the pointer read from it.
         unsafe {
             let size = size_of_val(&buffer) as u32;
             if GetTokenInformation(
@@ -236,7 +235,17 @@ mod windows {
                 return Err(io::Error::last_os_error());
             }
             let user = &*buffer.as_ptr().cast::<TOKEN_USER>();
-            if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
+            sid_text(user.User.Sid)
+        }
+    }
+
+    /// # Safety
+    /// `sid` points to a valid SID.
+    unsafe fn sid_text(sid: PSID) -> io::Result<String> {
+        let mut text = null_mut();
+        // SAFETY: a valid SID; the text is NUL-terminated and freed once.
+        unsafe {
+            if ConvertSidToStringSidW(sid, &mut text) == 0 {
                 return Err(io::Error::last_os_error());
             }
             let chars = (0..).take_while(|&i| *text.add(i) != 0).count();
@@ -291,6 +300,84 @@ mod windows {
     /// Below the user's own `%LOCALAPPDATA%`, whose inherited rights are already private.
     pub fn private_dir(dir: &Path) -> io::Result<()> {
         std::fs::create_dir_all(dir)
+    }
+
+    /// The system, the administrators' group and the rights of whoever owns the file: all of them may
+    /// read every file of the account anyway.
+    const ALWAYS: [&str; 3] = ["S-1-5-18", "S-1-5-32-544", "S-1-3-4"];
+    /// Stands for the account that makes a file in the folder.
+    const CREATOR: &str = "S-1-3-0";
+    const ALLOWED: u8 = 0;
+    const DENIED: u8 = 1;
+
+    /// Whether the access list in force on `path`, inherited entries included, lets in this account,
+    /// the system and the administrators and nobody else; an error if not, or if it cannot be read.
+    pub fn only_this_account(path: &Path) -> io::Result<()> {
+        let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let me = own_sid()?;
+        let (mut owner, mut list): (PSID, *mut ACL) = (null_mut(), null_mut());
+        let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
+        // SAFETY: a NUL-terminated name and out-pointers; the owner and the list point into the
+        // descriptor, which is freed after their last use.
+        unsafe {
+            let failed = GetNamedSecurityInfoW(
+                name.as_ptr(),
+                SE_FILE_OBJECT,
+                OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+                &mut owner,
+                null_mut(),
+                &mut list,
+                null_mut(),
+                &mut descriptor,
+            );
+            if failed != 0 {
+                return Err(io::Error::from_raw_os_error(failed as i32));
+            }
+            let private = lets_in_only(&me, owner, list);
+            LocalFree(descriptor.cast());
+            if private? {
+                return Ok(());
+            }
+        }
+        Err(io::Error::other(
+            "other accounts of this machine have access to it",
+        ))
+    }
+
+    /// # Safety
+    /// `owner` and `list` are those of a security descriptor that is still allocated.
+    unsafe fn lets_in_only(me: &str, owner: PSID, list: *const ACL) -> io::Result<bool> {
+        // Without a list everybody has access.
+        if owner.is_null() || list.is_null() {
+            return Ok(false);
+        }
+        let fine = |sid: &str| sid == me || ALWAYS.contains(&sid);
+        // SAFETY: as the caller promises; each entry lies in the list and says its own type.
+        unsafe {
+            if !fine(&sid_text(owner)?) {
+                return Ok(false);
+            }
+            for at in 0..u32::from((*list).AceCount) {
+                let mut entry = null_mut();
+                if GetAce(list, at, &mut entry) == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                let header = &*entry.cast::<ACE_HEADER>();
+                match header.AceType {
+                    DENIED => continue,
+                    ALLOWED => {}
+                    // A kind this does not know may let anybody in.
+                    _ => return Ok(false),
+                }
+                let sid = (&raw mut (*entry.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+                let sid = sid_text(sid)?;
+                let to_children = u32::from(header.AceFlags) & INHERIT_ONLY_ACE != 0;
+                if !(fine(&sid) || to_children && sid == CREATOR) {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
     }
 
     pub struct Listener {

@@ -19,6 +19,8 @@ versions of upstream's `.snap` files, copied over the originals, and `codex-test
 test-only diffs for expectations written in Rust (inline snapshots, `contains` checks). Neither
 reaches the build `ragon` comes from. `--accept-snapshots` regenerates the first after a Codex
 bump and accepts a new snapshot only if it differs from upstream's by the name alone.
+The command popup's macOS and Windows snapshots differ by more (Ragon hides and adds slash
+commands); those were read and copied here by hand.
 """
 
 import contextlib

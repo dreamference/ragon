@@ -12,6 +12,8 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { powerSaveBlocker } from "electron";
 
+import vectors from "../../../ragon-rs/web/vectors/approval-scope.json";
+import remote from "../../../ragon-rs/web/vectors/remote-approval.json";
 import type { ForView } from "./api";
 import { remoteSessionsEnabled } from "./bridge";
 import { linuxOnExternalPower, RemoteAwake } from "./remote-awake";
@@ -246,7 +248,7 @@ interface Rig {
 }
 
 /** A paired device (unless `paired` is false), its app-server past the handshake, a hub, and a host on both. */
-async function rig(tag: string, options: { paired?: boolean; status?: boolean; exclude?: string[]; hostOptions?: HostOptions } = {}): Promise<Rig> {
+async function rig(tag: string, options: { capabilities?: Record<string, unknown> | null; paired?: boolean; status?: boolean; exclude?: string[]; hostOptions?: HostOptions } = {}): Promise<Rig> {
   const dir = scratch(tag);
   const home = path.join(dir, "codex-home");
   fs.mkdirSync(path.join(home, "sync"), { recursive: true });
@@ -264,6 +266,7 @@ async function rig(tag: string, options: { paired?: boolean; status?: boolean; e
     fs.writeFileSync(path.join(dir, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ${JSON.stringify(options.exclude)}\n`);
   }
   process.env.HOME = dir;
+  process.env.USERPROFILE = dir;
   process.env.CODEX_HOME = home;
   process.env.RAGON_BIN = scriptedRagon(dir, path.join(home, "ask"));
   const delivered: ForView[] = [];
@@ -271,7 +274,7 @@ async function rig(tag: string, options: { paired?: boolean; status?: boolean; e
   server.start();
   cleanups.push(() => server.stop());
   // A window's handshake: the host's own requests wait for it.
-  await server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "0" } } });
+  await server.send({ id: 1, method: "initialize", params: { clientInfo: { name: "test", version: "0" }, capabilities: options.capabilities === undefined ? { experimentalApi: true } : options.capabilities } });
   await server.send({ method: "initialized" });
   const told: { text: string; thread: string | null }[] = [];
   const host = new SyncHost(server, {
@@ -299,7 +302,7 @@ describe("what the host reads", () => {
   it("needs a pairing and a hub the agent found, and never runs in the audit's session", () => {
     const dir = scratch("config");
     const home = path.join(dir, "codex-home");
-    const env = { HOME: dir, CODEX_HOME: home };
+    const env = { HOME: dir, USERPROFILE: dir, CODEX_HOME: home };
     expect(readConfig(env)).toBeNull();
     fs.mkdirSync(path.join(home, "sync"), { recursive: true });
     fs.writeFileSync(path.join(home, "sync", "device.toml"), `# a comment\ndevice = "dev-1"\nsecret = "abc"\nport = 3100\nlocal = true\n`);
@@ -312,6 +315,33 @@ describe("what the host reads", () => {
     fs.mkdirSync(path.join(dir, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private", "/home/user/work", "relative"]\n`);
     expect(readConfig(env)?.exclude).toEqual([path.join(dir, "private"), "/home/user/work"]);
+  });
+
+  it("reads the profile folder's config on Windows when HOME names another one", () => {
+    const dir = scratch("config");
+    const home = path.join(dir, "codex-home");
+    fs.mkdirSync(path.join(home, "sync"), { recursive: true });
+    fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://192.168.50.105:3100" }));
+    const profile = path.join(dir, "profile");
+    fs.mkdirSync(path.join(profile, ".config", "dreamference"), { recursive: true });
+    fs.writeFileSync(path.join(profile, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
+    const env = { HOME: path.join(dir, "shell-home"), USERPROFILE: profile, CODEX_HOME: home };
+    expect(readConfig(env, "win32")?.exclude).toEqual([path.join(profile, "private")]);
+  });
+
+  it("keeps a folder excluded that the config in the old home folder excludes", () => {
+    const dir = scratch("old-config");
+    const home = path.join(dir, "codex-home");
+    fs.mkdirSync(path.join(home, "sync"), { recursive: true });
+    fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://hub.example:3100" }));
+    const [profile, shell] = [path.join(dir, "profile"), path.join(dir, "shell-home")];
+    fs.mkdirSync(path.join(shell, ".config", "dreamference"), { recursive: true });
+    fs.writeFileSync(path.join(shell, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
+    const env = { HOME: shell, USERPROFILE: profile, CODEX_HOME: home };
+    expect(readConfig(env, "win32")?.exclude).toEqual([path.join(shell, "private")]);
+    expect(readConfig({ ...env, USERPROFILE: undefined }, "win32")?.exclude).toEqual([path.join(shell, "private")]);
   });
 
   it("takes a hub only on the user's own network, over plain http", () => {
@@ -518,7 +548,8 @@ describe("the sync host", () => {
     r.emit({ id: 8, method: "item/tool/requestUserInput", params: { threadId: "t-1", turnId: "turn-9", itemId: "q" } });
     await until(() => r.hub.events.some((event) => event.message.id === 8));
 
-    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", by: "the phone" });
+    const seen = { method: "item/commandExecution/requestApproval", params: { threadId: "t-1", turnId: "turn-9", itemId: "c" }, item: null };
+    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen, by: "the phone" });
     await until(() => r.hub.ack(1) !== undefined);
     expect(r.hub.ack(1)).toMatchObject({ id: 1, ok: true });
     await until(() => r.received().some((message) => message.id === 7) && r.told.some((told) => told.text === "Approved from the phone"), 30000);
@@ -526,7 +557,7 @@ describe("the sync host", () => {
     await until(() => r.told.some((note) => note.text === "Approved from the phone" && note.thread === "t-1"));
 
     // Answered already: the policy has no request 7 waiting.
-    r.hub.push({ id: 2, kind: "approve", thread: "t-1", request: 7, decision: "accept", by: "the phone" });
+    r.hub.push({ id: 2, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen, by: "the phone" });
     await until(() => r.hub.ack(2) !== undefined);
     expect(r.hub.ack(2)).toMatchObject({ id: 2, ok: false, error: "that approval is not waiting any more" });
     // Never asked at all: refused here, before the policy is asked.
@@ -540,6 +571,134 @@ describe("the sync host", () => {
     expect(r.hub.ack(4)).toMatchObject({ ok: false, error: "item/tool/requestUserInput is answered on this device" });
     expect(r.received().filter((message) => message.id === 8)).toHaveLength(0);
     expect(r.received().filter((message) => message.id === 7 && "result" in message)).toHaveLength(1);
+  });
+
+  const REMOTE = "this request can only be approved on the device itself";
+  const RUN = "item/commandExecution/requestApproval";
+
+  it("takes an approval only from a page that showed the whole request, and only one the request lists", async () => {
+    const r = await rig("approve-known");
+    r.host.start();
+    await until(() => offered(r.hub));
+    const asks = (id: number, params: Json = {}) => r.emit({ id, method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: `c${id}`, ...params } });
+    asks(7);
+    asks(8, { availableDecisions: ["decline", "cancel"] });
+    asks(9, { availableDecisions: ["accept", "cancel"] });
+    await until(() => r.hub.events.some((event) => event.message.id === 9));
+    expect(r.hub.events.filter((event) => event.message.id !== undefined).map((event) => event.whole)).toEqual([true, true, true]);
+    // Release 0.9.11.1's page and hub leave out that the request was shown.
+    const older = { ...remote.recorded.hub_accept.commands[0], thread: "t-1", request: 7 };
+    const push = (id: number, command: Json) => r.hub.push({ ...command, id });
+    push(1, older);
+    const seen = (id: number, params: Json = {}) => ({ method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: `c${id}`, ...params }, item: null });
+    push(2, { ...older, shown: "yes", seen: seen(7) });
+    push(3, { ...older, shown: true, request: 8, seen: seen(8, { availableDecisions: ["decline", "cancel"] }) });
+    push(4, { ...older, shown: true, request: 9, seen: seen(9, { availableDecisions: ["accept", "cancel"] }) });
+    // A page that says it showed the request, not what it showed: one of release 0.9.11's branch.
+    push(6, { ...older, shown: true });
+    push(5, { ...remote.recorded.hub_decline.commands[0], thread: "t-1", request: 7 });
+    await until(() => r.hub.ack(5) !== undefined);
+    expect([1, 2, 3, 6].map((id) => r.hub.ack(id))).toEqual([1, 2, 3, 6].map((id) => expect.objectContaining({ id, ok: false, error: REMOTE })));
+    expect([4, 5].map((id) => r.hub.ack(id)?.ok)).toEqual([true, true]);
+    await until(() => r.received().filter((message) => "result" in message).length === 2);
+    expect(r.received().filter((message) => "result" in message)).toEqual([{ id: 9, result: { decision: "accept" } }, { id: 7, result: { decision: "decline" } }]);
+  });
+
+  it("follows a change's lists, and gives an approval only for what the request and its item still say", async () => {
+    const r = await rig("approve-seen");
+    r.host.start();
+    await until(() => offered(r.hub));
+    const CHANGED = "this request has changed since it was shown";
+    for (const [index, { name, steps, request, seen, current }] of remote.seen.entries()) {
+      // Each case has a thread's messages of its own item; the server's answer to a window is the snapshot.
+      const own = <T,>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll('"t1"', '"t-1"').replaceAll('"f1"', `"f-${index}"`).replaceAll('"c1"', `"c-${index}"`)) as T;
+      const id = 100 + index;
+      for (const step of own(steps) as Json[]) r.emit(step.snapshot ? { id: `read-${index}`, result: { thread: { id: "t-1", turns: [{ id: "u1", items: step.snapshot }] } } } : step);
+      r.emit({ ...own(request), id });
+      await until(() => r.hub.events.some((event) => event.message.id === id));
+      r.hub.push({ id, kind: "approve", thread: "t-1", request: id, decision: "accept", shown: true, seen: own(seen), by: "the phone" });
+      await until(() => r.hub.ack(id) !== undefined);
+      expect(r.hub.ack(id), name).toMatchObject(current ? { ok: true } : { ok: false, error: CHANGED });
+      if (current) continue;
+      // Declining needs nothing shown.
+      r.hub.push({ id: 200 + index, kind: "approve", thread: "t-1", request: id, decision: "decline", by: "the phone" });
+      await until(() => r.hub.ack(200 + index) !== undefined);
+      expect(r.hub.ack(200 + index), name).toMatchObject({ ok: true });
+    }
+    expect(r.hub.events.some((event) => event.message.method === "item/fileChange/patchUpdated")).toBe(true);
+    // The server asks again under the same id: the answer to the first is none to the second.
+    const params = { threadId: "t-1", turnId: "u1", itemId: "c", command: "make" };
+    r.emit({ id: 7, method: RUN, params });
+    r.emit({ id: 7, method: RUN, params: { ...params, command: "make install" } });
+    await until(() => r.hub.events.filter((event) => event.message.id === 7).length === 2);
+    r.hub.push({ id: 7, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { method: RUN, params, item: null }, by: "the phone" });
+    await until(() => r.hub.ack(7) !== undefined);
+    expect(r.hub.ack(7)).toMatchObject({ ok: false, error: CHANGED });
+    expect(r.received().filter((message) => message.id === 7)).toHaveLength(0);
+  });
+
+  // The page elsewhere has not heard the last messages yet; the connection has.
+  it("sends an approval from elsewhere only for what its request asks now", async () => {
+    const r = await rig("approve-orders");
+    r.host.start();
+    await until(() => offered(r.hub));
+    const errors: Json = {};
+    for (const [index, order] of vectors.orders.entries()) {
+      const { name, before, seen, after, passes, waits } = order as typeof order & { waits?: boolean };
+      // Each case has threads, items and request ids of its own.
+      const id = 1000 + index * 2;
+      const own = <T,>(value: T): T => JSON.parse(JSON.stringify(value).replaceAll('"t1"', '"t-1"').replaceAll('"t2"', '"t-2"').replaceAll('"f1"', `"f-${index}"`).replaceAll('"c1"', `"c-${index}"`)
+        .replaceAll('"id":7,', `"id":${id},`).replaceAll('"id":8,', `"id":${id + 1},`).replaceAll('"requestId":7}', `"requestId":${id}}`)) as T;
+      for (const message of own([...before, ...after])) r.emit(message as Json);
+      r.emit({ method: "item/agentMessage/delta", params: { threadId: "t-1", turnId: "u1", itemId: `m-${index}`, delta: "said" } });
+      await until(() => r.hub.events.some((event) => event.message.params?.itemId === `m-${index}`));
+      r.hub.push({ id, kind: "approve", thread: "t-1", request: id, decision: "accept", shown: true, seen: own(seen), by: "the phone" });
+      await until(() => r.hub.ack(id) !== undefined);
+      expect(r.hub.ack(id)!.ok, `${name}: ${r.hub.ack(id)!.error}`).toBe(passes);
+      errors[name] = r.hub.ack(id)!.error;
+      // Who follows the thread is told that the request is over, whatever took its place.
+      const over = r.hub.events.some((event) => event.message.method === "serverRequest/resolved" && event.message.params.requestId === id);
+      if (waits === false) expect(over, name).toBe(true);
+      else if (passes) expect(over, name).toBe(false);
+    }
+    const accepted = vectors.orders.flatMap((order, index) => (order.passes ? [{ id: 1000 + index * 2, result: { decision: "accept" } }] : []));
+    await until(() => r.received().filter((message) => "result" in message).length >= accepted.length);
+    expect(r.received().filter((message) => "result" in message)).toEqual(accepted);
+    expect(errors["a longer list, while the request waits"]).toBe("this request has changed since it was shown");
+  });
+
+  it("names the request and the item of a message too large to pass on, and takes no approval of either", async () => {
+    const r = await rig("approve-huge");
+    r.host.start();
+    await until(() => offered(r.hub));
+    const huge = "x".repeat(EVENT_CAP + 10);
+    const change = { path: "a.ts", kind: { type: "add" }, diff: "" };
+    const about = { threadId: "t-1", turnId: "u1", itemId: "f" };
+    r.emit({ method: "item/started", params: { threadId: "t-1", turnId: "u1", item: { type: "fileChange", id: "f", status: "inProgress", changes: [change] } } });
+    r.emit({ method: "item/fileChange/patchUpdated", params: { ...about, changes: [{ ...change, diff: huge }] } });
+    r.emit({ id: 7, method: RUN, params: { ...about, command: huge } });
+    await until(() => r.hub.events.some((event) => event.message.id === 7));
+    const stub = { threadId: "t-1", turnId: "u1", itemId: "f", truncated: expect.any(Number) };
+    expect(r.hub.events.slice(-2).map((event) => event.message)).toEqual([{ method: "item/fileChange/patchUpdated", params: stub }, { id: 7, method: RUN, params: stub }]);
+    // The page got no more than the stub of the request: the agent does not say that it came whole.
+    expect(r.hub.events.at(-1)!.whole).not.toBe(true);
+  });
+
+  it.each([["no capabilities", null], ["none of them", {}], ["another answer", { experimentalApi: "yes" }]])("marks no request as whole when its window asked for %s, and approves none", async (_name, capabilities) => {
+    const r = await rig("approve-partial", { capabilities });
+    // A second window's handshake changes nothing: the server keeps to the first.
+    await r.server.send({ id: 5, method: "initialize", params: { clientInfo: { name: "test", version: "0" }, capabilities: { experimentalApi: true } } });
+    r.host.start();
+    await until(() => offered(r.hub));
+    r.emit({ id: 7, method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: "c", command: "make" } });
+    await until(() => r.hub.events.some((event) => event.message.id === 7));
+    // The post is as release 0.9.11.1 makes it.
+    expect(Object.keys(r.hub.events.find((event) => event.message.id === 7)!).sort()).toEqual(Object.keys(remote.recorded.desktop_post.events[2]).sort());
+    r.hub.push({ id: 1, kind: "approve", thread: "t-1", request: 7, decision: "accept", shown: true, seen: { method: RUN, params: { threadId: "t-1", turnId: "turn-9", itemId: "c", command: "make" }, item: null }, by: "the phone" });
+    r.hub.push({ id: 2, kind: "approve", thread: "t-1", request: 7, decision: "decline", by: "the phone" });
+    await until(() => r.hub.ack(2) !== undefined);
+    expect(r.hub.ack(1)).toMatchObject({ ok: false, error: REMOTE });
+    expect(r.hub.ack(2)).toMatchObject({ ok: true });
   });
 
   it("resumes a thread it does not hold, starts a turn, steers a running one and stops it", async () => {

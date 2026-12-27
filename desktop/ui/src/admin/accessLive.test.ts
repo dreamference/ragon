@@ -2,7 +2,7 @@
 // the HTML and scripts it serves loaded into a DOM, and a stand-in for the node's accounts
 // service behind it (a test machine has no node). No hand-written DOM objects or fetch
 // callbacks: a changed element id, form field or route in the server breaks these.
-// Needs a `ragon` binary: RAGON_BIN, else `ragon` on PATH. A release-gate run
+// Needs a `ragon` binary: RAGON_BIN, else one on PATH built from this checkout (./liveRagon.ts). A release-gate run
 // (RAGON_RELEASE_GATE=1) fails, not skips, when there is none.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
@@ -14,15 +14,7 @@ import path from "node:path";
 import { Window } from "happy-dom";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-function findRagon(): string | null {
-  const configured = process.env.RAGON_BIN;
-  if (configured) return fs.existsSync(configured) ? configured : null;
-  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
-    const candidate = path.join(dir, process.platform === "win32" ? "ragon.exe" : "ragon");
-    if (dir && fs.existsSync(candidate)) return candidate;
-  }
-  return null;
-}
+import { findRagon } from "./liveRagon";
 
 const RAGON = findRagon();
 if (!RAGON && process.env.RAGON_RELEASE_GATE === "1") {

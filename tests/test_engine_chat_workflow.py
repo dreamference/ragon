@@ -4,13 +4,15 @@ import functools
 import hashlib
 import json
 import os
+import py_compile
 import shutil
 import socket
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any, Final
 
 import pytest
 import yaml
@@ -30,9 +32,12 @@ CONTRACTS = (
     "tiny_context_limit",
     "tiny_drafter",
     "tiny_drafter_routes",
+    "tiny_fairness",
     "tiny_http",
+    "tiny_kv_fp8",
     "tiny_kv_pool",
     "tiny_memory_gate",
+    "tiny_prefix_store",
     "tiny_repetition",
     "tiny_request_span",
     "tiny_sessions",
@@ -162,11 +167,88 @@ def test_required_set_must_equal_the_engines_own_list(tmp_path: Path, change: st
 # What `ragon` is built from, and the builder.
 PROGRAM_SOURCE = ("codex-patches", "contracts", "desktop", "dreamference", "ragon-rs")
 PROGRAM = hashlib.sha256(b"program").hexdigest()
+SERVER = hashlib.sha256(b"server").hexdigest()
+# What a build or a package manager leaves under it. The builder's key leaves it out, and so does the copy below.
+BUILD_OUTPUT: Final = ("target", "__pycache__", "node_modules", "dist")
+# How often the copy may be taken: a file that another test takes away can vanish under it.
+COPIES: Final = 3
+
+
+@pytest.fixture(autouse=True)
+def _no_release_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bug #2416: the builder puts RAGON_VERSION into the build key; the workflow's step runs without it.
+
+    A shell that sets it (a release build host) made the program key of a test differ from the one the step computes.
+    """
+    monkeypatch.delenv("RAGON_VERSION", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _one_known_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """List this file's own known failure, whatever the product lists for the engine it pins."""
+    monkeypatch.setattr(hand_run, "KNOWN_FAILURES", {KNOWN: 1314})
+
+
+@pytest.fixture(scope="module")
+def program_source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """This run's own copy of what `ragon` is built from, as one commit that pins `codex` as this checkout does.
+
+    `checkout_key()` reads the checkout its file lies in, every time it is asked: here in the worker's own
+    process, and again in the process of the workflow's step, which reaches the same folders through the links
+    of its checkout. Taken from the repository itself, the two answers drift apart under `pytest -n auto`: a
+    file that another test adds to or takes out of `ragon-rs/` or `desktop/ui/` between two asks makes the step
+    report the checkout's own program as stale, and a run refuse to start. So the repository is read once. Every
+    worker copies it at its first case here, without the output of builds, and every key comes from that copy.
+    It is too large to leave behind with the other temporaries of a run, and goes when the last case here ends;
+    a worker that comes back here after another module takes a new one, and asks the key anew.
+    """
+    program_key.cache_clear()
+    yield from copied_program_source(tmp_path_factory)
+
+
+def copied_program_source(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """The work of `program_source`, apart from it so that a test can run it on another tree."""
+    # Only git can name the pin of codex, which the build key needs.
+    if not (ROOT / ".git").exists():
+        pytest.skip("not a git checkout")
+    folder = tmp_path_factory.mktemp("program-source")
+    for attempt in range(COPIES):
+        try:
+            for name in PROGRAM_SOURCE:
+                shutil.copytree(
+                    ROOT / name,
+                    folder / name,
+                    symlinks=True,
+                    ignore=shutil.ignore_patterns(*BUILD_OUTPUT),
+                )
+        except OSError:  # a file that another test took away vanished under the copy
+            if attempt == COPIES - 1:
+                raise
+            shutil.rmtree(folder, ignore_errors=True)
+            folder.mkdir()
+        else:
+            break
+    git(folder, "init", "-q")
+    pin = git(ROOT, "rev-parse", "HEAD:codex")
+    git(folder, "update-index", "--add", "--cacheinfo", f"160000,{pin},codex")
+    git(folder, "commit", "--allow-empty", "-qm", "what ragon is built from")
+    yield folder
+    shutil.rmtree(folder, ignore_errors=True)
+
+
+@pytest.fixture(autouse=True)
+def _own_checkout(monkeypatch: pytest.MonkeyPatch, program_source: Path) -> None:
+    """The script asks the copy for the key, in this process as in the step's."""
+    monkeypatch.setattr(hand_run, "ROOT", program_source)
 
 
 @functools.cache
 def program_key() -> str:
-    """The build key of the program of this checkout."""
+    """The build key of the program of `program_source`, this run's own copy of the checkout.
+
+    Kept from the first ask: a case writes the record and the stamp with it, and its run and its step must be
+    asked with the same key.
+    """
     return hand_run.checkout_key()
 
 
@@ -213,7 +295,7 @@ def engine_with(folder: Path, contract: str) -> str:
     return git(folder, "rev-parse", "HEAD")
 
 
-# The one case that may fail, for the bug the script lists with it, and what pytest reports of it.
+# The one case that may fail in these tests, for the bug listed with it, and what pytest reports of it.
 KNOWN = "tests/server/tiny_http.py::test_spec_stats_give_each_drafters_verify_time"
 KNOWN_BUG = (
     "import pytest\n\n@pytest.mark.xfail(strict=True, reason='bug #1314: a gap')\n"
@@ -253,17 +335,30 @@ LINE = "next/0.9.12"
 class HandRun:
     """A product line, and on it the change that pins an engine with one recorded hand run."""
 
-    def __init__(self, root: Path, engine: Path) -> None:
+    def __init__(self, root: Path, engine: Path, source: Path) -> None:
+        """Build the line for the program of `source`, a checkout of what `ragon` is built from (`program_source`).
+
+        Its links lead there, not to this repository: the step's own process finds the copy through them, and so
+        computes the key this process does, whatever another test does to the repository meanwhile.
+        """
+        self.source = source
+        self.key = program_key()
         self.root = root
         (root / "scripts").mkdir(parents=True)
-        shutil.copy(SCRIPT, root / "scripts")
+        # The check runs this copy as a process of its own, out of reach of `_one_known_failure`.
+        main = '\nif __name__ == "__main__":\n'
+        script = SCRIPT.read_text()
+        assert script.count(main) == 1
+        listed = f"\nKNOWN_FAILURES = {hand_run.KNOWN_FAILURES!r}\n"
+        (root / "scripts" / SCRIPT.name).write_text(script.replace(main, listed + main))
         shutil.copytree(PLUGIN, root / "scripts" / PLUGIN.name)
         shutil.copytree(engine, root / "ragon-engine")
         self.pin = git(engine, "rev-parse", "HEAD")
         git(root, "init", "-q")
+        git(root, "symbolic-ref", "HEAD", "refs/heads/work")
         for name in PROGRAM_SOURCE:
-            (root / name).symlink_to(ROOT / name)
-        codex = git(ROOT, "rev-parse", "HEAD:codex")
+            (root / name).symlink_to(source / name)
+        codex = git(source, "rev-parse", "HEAD:codex")
         git(root, "update-index", "--add", "--cacheinfo", f"160000,{codex},codex")
         self.move_pin(OTHER)
         self.before = self.commit()
@@ -311,7 +406,11 @@ class HandRun:
     def write(self, results: bytes, runs: object = None, **changes: object) -> None:
         """Record these results, with a true checksum unless a change says otherwise; None leaves a field out."""
         pytests = json.dumps([pytest_run(name) for name in CONTRACTS] if runs is None else runs)
-        program = {"ragon_build_key": program_key(), "ragon_sha256": PROGRAM}
+        program = {
+            "server_sha256": SERVER,
+            "ragon_build_key": self.key,
+            "ragon_sha256": PROGRAM,
+        }
         proven = " ".join(str((program | changes)[name]) for name in program)
         self.sha256 = hashlib.sha256(results + f"{pytests}{proven}\n".encode()).hexdigest()
         record = (
@@ -339,7 +438,7 @@ class HandRun:
         """Give this product one more patch than the program was built with."""
         patches = self.root / "codex-patches"
         patches.unlink()
-        shutil.copytree(ROOT / "codex-patches", patches)
+        shutil.copytree(self.source / "codex-patches", patches)
         (patches / "9999-new.patch").write_text("new")
 
     def gate(
@@ -402,9 +501,9 @@ class HandRun:
 
 
 @pytest.fixture
-def recorded(tmp_path: Path) -> HandRun:
+def recorded(tmp_path: Path, program_source: Path) -> HandRun:
     engine_with(tmp_path / "engine", FOUR_CASES)
-    run = HandRun(tmp_path / "product", tmp_path / "engine")
+    run = HandRun(tmp_path / "product", tmp_path / "engine", program_source)
     run.write(report(PASSES))
     return run
 
@@ -493,6 +592,14 @@ BROKEN: dict[str, tuple[Callable[[HandRun], object], str]] = {
     "exit false": (
         lambda run: run.write(report(PASSES), ctest_exit=False),
         "CTest's exit was False, not 0",
+    ),
+    "no server digest": (
+        lambda run: run.write(report(PASSES), server_sha256=None),
+        "cannot be read: KeyError('server_sha256')",
+    ),
+    "the digest of another server": (
+        lambda run: run.edit(server_sha256="0" * 64),
+        "the record says",
     ),
     "no program digest": (
         lambda run: run.write(report(PASSES), ragon_sha256=None),
@@ -612,6 +719,32 @@ def test_a_new_branch_that_cannot_be_compared_needs_the_key(recorded: HandRun, m
     assert output and "::error::stale: the ragon program" in output
 
 
+@pytest.mark.parametrize(
+    "case",
+    [
+        "the last commit",
+        "an earlier commit",
+        "another new branch",
+        "missing",
+        "without a common commit",
+    ],
+)
+def test_new_branch_cases_pass_when_git_defaults_to_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, program_source: Path
+) -> None:
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text("[init]\n\tdefaultBranch = main\n", encoding="utf-8")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    engine_with(tmp_path / "engine", FOUR_CASES)
+    run = HandRun(tmp_path / "product", tmp_path / "engine", program_source)
+    run.write(report(PASSES))
+    if case in ("missing", "without a common commit"):
+        test_a_new_branch_that_cannot_be_compared_needs_the_key(run, case)
+    else:
+        test_a_new_branch_that_brings_a_pin_needs_the_key(run, case)
+
+
 # The branch that takes the pin over, and the branch it landed on.
 TAKES_OVER = {
     "an area line": (f"{LINE}-web-ui", LINE),
@@ -661,6 +794,45 @@ def test_a_merge_of_a_pin_that_has_not_landed_needs_the_key(
     old = merge_of_the_pin(recorded, elsewhere)
     output = recorded.gate(before=old, line=line)
     assert output and "::error::stale: the ragon program" in output
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        ("takes_over", "push", False),
+        ("takes_over", "pull_request", False),
+        ("takes_over", "push", True),
+        ("takes_over", "pull_request", True),
+        ("not_landed", "push", False),
+    ],
+)
+def test_merge_pin_onto_main_runs_without_bash4_mapfile(
+    recorded: HandRun,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: tuple[str, str, bool],
+) -> None:
+    case, event, moved_on = scenario
+    bash32 = tmp_path / "bash32.sh"
+    bash32.write_text("enable -n mapfile readarray\n", encoding="utf-8")
+    real_run = subprocess.run
+
+    def run_without_mapfile(*args: Any, **kwargs: Any) -> Any:
+        if args and isinstance(args[0], list) and args[0][:1] == ["bash"]:
+            env = dict(kwargs.get("env") or {})
+            env["BASH_ENV"] = str(bash32)
+            kwargs = {**kwargs, "env": env}
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_without_mapfile)
+    if case == "takes_over":
+        test_a_merge_that_takes_over_a_landed_pin_does_not_need_the_key(
+            recorded, "main", moved_on, event
+        )
+    else:
+        test_a_merge_of_a_pin_that_has_not_landed_needs_the_key(
+            recorded, "main, an area line has it"
+        )
 
 
 def test_an_area_line_with_another_record_of_the_landed_pin_needs_the_key(
@@ -977,6 +1149,30 @@ def test_an_output_that_ctest_cut_is_refused(recorded: HandRun) -> None:
     assert output and "tiny_chat: truncated CTest output" in output
 
 
+def test_python_bytecode_under_ragon_rs_does_not_change_the_build_key(
+    recorded: HandRun, tmp_path: Path
+) -> None:
+    ragon_rs = tmp_path / "ragon-rs"
+    # A copy of its own: the test writes into it, and the key's walk does not follow linked folders.
+    shutil.copytree(
+        recorded.source / "ragon-rs",
+        ragon_rs,
+        symlinks=True,
+        ignore=shutil.ignore_patterns("__pycache__", "target"),
+    )
+    (recorded.root / "ragon-rs").unlink()
+    (recorded.root / "ragon-rs").symlink_to(ragon_rs)
+    assert recorded.gate() is None, "the copy must have the run's key before the bytecode"
+    bytecode = ragon_rs / "desk-env/bin/__pycache__/desk_limits.cpython-312.pyc"
+    py_compile.compile(
+        str(ragon_rs / "desk-env/bin/desk_limits.py"),
+        cfile=str(bytecode),
+        doraise=True,
+    )
+    assert bytecode.is_file()
+    assert recorded.gate() is None
+
+
 class Build:
     """A finished engine_server_build.sh whose contracts need no GPU; CTest and pytest are the real ones."""
 
@@ -997,7 +1193,8 @@ class Build:
 
     def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
         python = Path(sys.executable).as_posix()
-        cmake = Path(shutil.which("cmake")).as_posix()
+        # The name it is called by when the machine has none: such a case stops before CTest (needs_ctest).
+        cmake = Path(shutil.which("cmake") or "cmake").as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
             "\n".join(
                 # The engine registers its contracts through CMake's env, which starts Python as a child.
@@ -1016,7 +1213,7 @@ class Build:
 
     def gate(self) -> str | None:
         """The workflow's own check of what the last run left, whatever that run itself decided about it."""
-        product = HandRun(self.build.parent / "product", self.engine)
+        product = HandRun(self.build.parent / "product", self.engine, hand_run.ROOT)
         shutil.copytree(self.build / "attempt" / self.commit, product.folder, dirs_exist_ok=True)
         return product.gate()
 
@@ -1028,12 +1225,14 @@ CONTRACT = (
     "def test_reply(text):\n    pass\n\n"
     "def test_contract():\n    print('x' * 2048, Path.home(), socket.gethostname())\n"
 )
-needs_ctest = pytest.mark.skipif(shutil.which("ctest") is None, reason="CTest is not installed")
+# A hand run is CTest's, and each of its contracts starts through `cmake -E env` (Build.register).
+LACKING: Final = [tool for tool in ("ctest", "cmake") if shutil.which(tool) is None]
+needs_ctest = pytest.mark.skipif(LACKING, reason="not installed: " + ", ".join(LACKING))
 
 
 @needs_ctest
 def test_a_complete_hand_run_becomes_the_record(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     built = Build(tmp_path, CONTRACT)
     monkeypatch.setenv("PYTEST_ADDOPTS", "-k reply")  # must not narrow the run
@@ -1043,6 +1242,7 @@ def test_a_complete_hand_run_becomes_the_record(
     record = json.loads((folder / "record.json").read_text())
     assert record["ctest_exit"] == 0
     assert (record["ragon_build_key"], record["ragon_sha256"]) == (program_key(), PROGRAM)
+    assert record["server_sha256"] == SERVER
     results = (folder / "results.xml").read_text()
     runs = json.loads((folder / "pytest.json").read_text())
     names = ['test_reply[<a> "b" & c]', "test_reply[short test summary info]", "test_contract"]
@@ -1052,6 +1252,23 @@ def test_a_complete_hand_run_becomes_the_record(
     assert "x" * 2048 in results
     assert str(Path.home()) not in results and socket.gethostname() not in results
     assert built.gate() is None
+    command = [
+        "check",
+        str(built.records),
+        built.commit,
+        str(built.engine),
+        "--build",
+        str(built.build),
+    ]
+    assert hand_run.main(command) == 0
+    server = built.build / "server/ragon-serve"
+    server.write_text("another")
+    another = hashlib.sha256(b"another").hexdigest()
+    assert hand_run.main(command) == 1
+    assert f"has SHA-256 {another}, not {SERVER}" in capsys.readouterr().out
+    server.unlink()
+    assert hand_run.main(command) == 1
+    assert "the server of the run cannot be compared" in capsys.readouterr().out
     # A proven record is never replaced by another run.
     assert "exists already" in built.run()[0]
     assert (folder / "results.xml").read_text() == results
@@ -1439,3 +1656,15 @@ def test_listing_the_engines_cases_stops_at_the_checkout(tmp_path: Path) -> None
 
     assert sorted(cases["tiny_chat"]) == [f"tests/server/tiny_chat.py::{case}" for case in CASES]
     assert not read_above.exists(), "pytest went above the engine checkout"
+
+
+def test_the_cases_are_skipped_in_a_tree_that_is_no_git_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    """Bug #3456: in a `git archive` export every case ended with git's exit 128."""
+    for name in PROGRAM_SOURCE:
+        (tmp_path / name).mkdir()
+    monkeypatch.setitem(globals(), "ROOT", tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(pytest.skip.Exception, match="not a git checkout"):
+        next(copied_program_source(tmp_path_factory))

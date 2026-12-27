@@ -74,13 +74,13 @@ IDs refer to the 71 captured screen sets. Screens 01–13 cover access and node 
 | 15,16,54,57,65 | Dashboard | P | metrics.history | R(metrics.history; node, period, kinds) · per-node cards/history and problems composed in browser | A |
 | 15,16,54,57,65 | Dashboard | P | alerts.list | R(alerts.list; ∅) · per-node cards/history and problems composed in browser | A |
 | 15,16,57,65 | Dashboard | N | Cards/table, phone menu, search, state/tag filters, selection, select all, tile/problem drilldown | Filters, view and selection in controller. Time-range changes fetch metrics.history. | UI / local prerequisite |
-| 15,16 | Dashboard | N | Tag add/remove, fleet submit, suggested repair | Catalogue-gated: dashboard controller stages fleet.tag.set/remove, fleet.run or a fixed storage.clean/server.stop/backup.now/update.run repair only when presented. Production registers backup.now among these; other missing entries have no submission. | UI / local prerequisite |
+| 15,16 | Dashboard | N | Tag add/remove, fleet submit, suggested repair | Catalogue-gated: dashboard controller stages fleet.tag.set/remove, fleet.run or a fixed storage.clean/server.stop/backup.now/update.run repair only when presented. Production registers fleet.tag.set/remove, fleet.run, storage.clean, server.stop and backup.now among these; other missing entries have no submission; fleet actions are presented only when the node names which node is the primary. | UI / local prerequisite |
 | 15,16 | Dashboard | H | backup.now | R(backup.now; nodes) · only when registered and the alert offers this repair | A |
 | 17–19,58,66 | Jobs | N | List or open drawer, see state/log and close | Production reads session Map populated by run responses, with empty initial log. The server already offers jobs, job and log tickets. Opening the normal drawer does not call them. | UI / local prerequisite |
 | 19 | Jobs | H | Cancel running job | POST /api/admin/cancel {job,nonce} | A, job ownership/lock |
 | 20,59,67 | Server | H | status | R(status; ∅) | A |
 | 20,59,67 | Server | H | server.logs | R(server.logs; port, lines) | A |
-| 20,59,67 | Server | N | Start, stop, restart, copy/show command | Capability/port-gated forms. Production lacks server.start and server.stop entries; disabled controls send nothing. | UI / local prerequisite |
+| 20,59,67 | Server | N | Start, stop, restart, copy/show command | Capability/port-gated forms: production registers server.start and server.stop. The retry of a failed start needs no status port; disabled controls send nothing. | UI / local prerequisite |
 | 21 | Models | N | Open area / unavailable | No mounted production actions on capture baseline. Shell navigation and shared source probe only. See contract register for policy functions. | UI / local prerequisite |
 | 22 | Nodes | N | Open area / unavailable | No mounted production actions on capture baseline. Shell navigation and shared source probe only. See contract register for policy functions. | UI / local prerequisite |
 | 27 | Remote access | N | Open area / unavailable | No mounted production actions on capture baseline. Shell navigation and shared source probe only. See contract register for policy functions. | UI / local prerequisite |
@@ -128,7 +128,7 @@ IDs refer to the 71 captured screen sets. Screens 01–13 cover access and node 
 | 39,40 | Backups | H | backup.set | R(backup.set; every, at) | A |
 | 39,40 | Backups | H | backup.now | R(backup.now; nodes) | A |
 | 39,40 | Backups | H | backup.restore | R(backup.restore; backup, passphrase) | A |
-| 39,40 | Backups | N | Choose backup, verify passphrase, this node/all nodes, dismiss restore dialog | Client validation, chosen node list passed to backup.now; no arbitrary filename. | UI / local prerequisite |
+| 39,40 | Backups | N | Choose backup, verify passphrase, this node/all nodes, dismiss restore dialog | Client validation, chosen node list passed to backup.now; no arbitrary filename. All nodes is offered only when the node names which node is the primary. | UI / local prerequisite |
 | 41,42,61,69 | Sidecars | P | airgap.status | R(airgap.status; ∅) · aggregate card states and most recent egress audit | A |
 | 41,42,61,69 | Sidecars | H | searxng.status | R(searxng.status; ∅) | A |
 | 41,42,61,69 | Sidecars | H | airgap.set | R(airgap.set; level) | A |
@@ -297,8 +297,8 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `node.fetch` | `POST membership:fetch` | job pick:node.jobs | Operation |
 | `node.sync-model` | `POST models:sync` | name pick:node.list, model pick:model.list | Operation |
 | `node.power-cycle` | `POST membership:power-cycle` | name pick:node.list, offSeconds int:5..300, waitMinutes int:1..60, force bool | Operation |
-| `node.power-config.plug` | `POST power-config:plug` | plug name, host pick:power.plugs, kind shelly, channel int:0..7, generation int:1..3 | Outcome |
-| `node.power-config.node` | `POST power-config:node` | name pick:node.list, plug pick:power.plugs, via pick:node.list? | Outcome |
+| `node.power-config.plug` | `POST power-config:plug` | plug name, host hostname, kind shelly, channel int:0..7, generation int:1..3 | Outcome |
+| `node.power-config.node` | `POST power-config:node` | name pick:node.list, plug id, via pick:node.list? | Outcome |
 | `node.power-config.show` | `GET power-config/show` | — | Report |
 | `node.provision` | `POST membership:provision` | nodes list:pick:node.list?, all bool, model model?, role one:night&#124;engine?, modelSource one:copy&#124;hf?, restart bool, osUpdate bool, noStart bool, noForge bool, web bool, mesh bool, dryRun bool | Report |
 | `node.prepare` | `POST membership:prepare` | — | Report |
@@ -416,6 +416,9 @@ Paths below are relative to `/api/admin/v1/nodes/{nodeId}/`. Each ID is also the
 | `monitor.status` | `GET monitor/status` | — | Report |
 | `monitor.history` | `GET monitor/history` | window duration, item pick:monitor.items? | Report |
 | `audit.egress` | `POST audit:egress` | surface tui/app/web/compat/docs/sync, prompt text? | Operation |
+| `telemetry.export.status` | `GET telemetry-export` | — | Report |
+| `telemetry.export.set` | `POST telemetry-export:set` | collector, token, authority?, ownCollector | Outcome |
+| `telemetry.export.off` | `POST telemetry-export:off` | — | Outcome |
 | `airgap.status` | `GET air-gap` | — | AirGap |
 | `airgap.set` | `POST air-gap:set` | level off/on | Outcome |
 | `searxng.start` | `POST sidecars/searxng:start` | — | Operation |

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import assert from "node:assert/strict";
 
 const source = fs.readFileSync(process.argv[2], "utf8");
+const html = fs.readFileSync(process.argv[2].replace(/phone\.js$/, "phone.html"), "utf8");
 class El {
   constructor() { this.children = []; this.textContent = ""; this.hidden = false; this.disabled = false; this.className = ""; this.value = ""; }
   append(...c) { for (const x of c) { x.parent = this; this.children.push(x); } }
@@ -20,15 +21,15 @@ const flush = async () => {
   for (let quiet = 0; quiet < 2; quiet = pending ? 0 : quiet + 1) await new Promise((r) => setTimeout(r, 2));
 };
 
-async function page({ reject, holdDecision, holdTurn, taskResponse }) {
-  const els = {};
+async function page({ reject, holdDecision, holdTurn, taskResponse, browser, hash, csrf, release = { notifications: true } }) {
+  const els = Object.fromEntries(["notify", "back"].map((id) => [id, Object.assign(new El(), { hidden: html.includes(`<button id="${id}" hidden>`) })]));
   const document = {
     getElementById: (id) => (els[id] ||= new El()),
     createElement: () => new El(),
   };
   let socket;
   class WebSocket {
-    constructor() { socket = this; this.sent = []; later(() => this.onopen()); }
+    constructor(...asked) { this.asked = asked; socket = this; this.sent = []; later(() => this.onopen()); }
     send(text) {
       const f = JSON.parse(text); this.sent.push(f);
       const m = f.message || {};
@@ -52,11 +53,39 @@ async function page({ reject, holdDecision, holdTurn, taskResponse }) {
     emit(payload) { this.onmessage({ data: JSON.stringify({ event: { channel: "work://message", payload } }) }); }
     close() { this.onclose(); }
   }
-  const fetch = async (url) => url.endsWith("cloud-task") && taskResponse ? taskResponse : new Response(JSON.stringify({ route: "lan" }));
-  const ctx = { document, WebSocket, fetch, TextDecoder, location: { protocol: "http:", host: "h" }, JSON, Map, Promise, Error, setTimeout };
+  // The node: `linked` names the hosts it would open now, `push` keeps what the page asked of it.
+  const node = { linked: new Set(), push: [], refuse: false, ...browser?.node };
+  const sent = [];
+  const fetch = async (url, options = {}) => {
+    if (options.method) sent.push([options.method, url, options.headers?.["x-ragon-csrf"]]);
+    if (url === "/auth/csrf") return csrf ? new Response(JSON.stringify({ csrf })) : new Response("not found", { status: 404 });
+    if (url.endsWith("cloud-task") && taskResponse) return taskResponse;
+    if (node.refuse) return new Response("{}", { status: 401 });
+    if (url.startsWith("/api/phone/push")) {
+      if (options.method) { node.push.push([options.method, options.body && JSON.parse(options.body)]); return new Response("{}"); }
+      const on = new URL(url, "http://h").searchParams.get("host");
+      return new Response(JSON.stringify({ allowed: on === null || node.linked.has(on), key: "AQID" }));
+    }
+    return new Response(JSON.stringify({ route: "lan", ...release }));
+  };
+  const location = { protocol: "http:", host: "h", reloads: 0, reload() { this.reloads += 1; } };
+  const ctx = { document, WebSocket, fetch, TextDecoder, location, JSON, Map, Promise, Error, setTimeout, atob };
+  // A browser with notifications: what was shown, the stored preference and the worker's messages.
+  if (browser) {
+    Object.assign(document, { hidden: false });
+    ctx.Notification = { permission: browser.permission, requestPermission: async () => (ctx.Notification.permission = browser.answer) };
+    ctx.localStorage = { getItem: (k) => browser.stored.get(k) ?? null, setItem: (k, v) => browser.stored.set(k, v), removeItem: (k) => browser.stored.delete(k) };
+    const registration = { pushManager: browser.pushManager, showNotification: async (title, options) => { browser.shown.push({ title, ...options }); } };
+    ctx.navigator = { serviceWorker: {
+      register: async (url, options) => { browser.registered = [url, options.scope]; return registration; },
+      ready: Promise.resolve(registration),
+      addEventListener: (_, handler) => { browser.message = handler; },
+    } };
+  }
+  ctx.location.hash = hash || "";
   vm.runInNewContext(source, ctx);
   await flush(); await flush(); await flush();
-  return { els, get socket() { return socket; } };
+  return { els, document, node, sent, context: ctx, browserMessage: (data) => browser.message({ data }), get socket() { return socket; } };
 }
 const approval = (id, thread) => ({ id, method: "item/commandExecution/requestApproval", params: { threadId: thread, command: "cmd-" + id } });
 const click = async (el) => { el.onclick(); await flush(); await flush(); };
@@ -211,6 +240,24 @@ for (const method of ["item/permissions/requestApproval", "item/tool/requestUser
   assert.equal(p.els.approvals.children.length, 0);
 }
 
+// On the public front the CSRF value goes with the socket, as its subprotocol, and with every change;
+// a route without one (this node's own address, a front with no sign-in of its own) sends none.
+{
+  const release = { notifications: true, route: "internet", risk: "The internet route." };
+  const mine = { options: { applicationServerKey: Uint8Array.from([1, 2, 3]).buffer }, unsubscribe: async () => true, toJSON: () => ({ endpoint: "https://push/1" }) };
+  for (const [csrf, on, asked] of [["c5rf", release, ["ws://h/ws", ["ragon-csrf.c5rf"]]], [undefined, release, ["ws://h/ws"]], ["c5rf", undefined, ["ws://h/ws"]]]) {
+    const browser = { permission: "granted", stored: new Map(), shown: [], pushManager: { getSubscription: async () => mine } };
+    const p = await page({ csrf, release: on, browser });
+    assert.deepEqual(JSON.parse(JSON.stringify(p.socket.asked)), asked);
+    assert.equal(p.els.sessions.children.length, 2, "the sessions are listed");
+    await click(p.els.notify);
+    await click(p.els.notify);
+    await p.els.task.onclick();
+    const value = asked.length > 1 ? csrf : undefined;
+    assert.deepEqual(p.sent, [["POST", "/api/phone/push", value], ["DELETE", "/api/phone/push", value], ["POST", "/api/phone/cloud-task", value]]);
+  }
+}
+
 // An upload reply can arrive in chunks with no declared length.
 {
   const p = await page({ taskResponse: new Response(new ReadableStream({
@@ -218,5 +265,438 @@ for (const method of ["item/permissions/requestApproval", "item/tool/requestUser
   })) });
   await p.els.task.onclick();
   assert.match(p.els.taskout.textContent, /too large/i);
+}
+// Notifications from a background page, and the tap back to the exact thread.
+const phone = (over) => ({ permission: "default", answer: "granted", stored: new Map(), shown: [], ...over });
+const completed = (thread, status = "completed") => ({ method: "turn/completed", params: { threadId: thread, turn: { status } } });
+const resumed = (p) => p.socket.sent.filter((f) => f.message.message?.method === "thread/resume").map((f) => f.message.message.params.threadId);
+{
+  const browser = phone();
+  const p = await page({ browser });
+  await click(p.els.sessions.children[0]);
+  await click(p.els.sessions.children[1]);
+  p.document.hidden = true;
+  // Off until switched on: nothing is shown and nothing is asked.
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 0);
+  assert.equal(p.context.Notification.permission, "default");
+  await click(p.els.notify);
+  assert.deepEqual(browser.registered, ["/phone-sw.js", "/phone"]);
+  // In front: no notification.
+  p.document.hidden = false;
+  p.socket.emit(completed("t1"));
+  await flush();
+  assert.equal(browser.shown.length, 0);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("n1", "t2"));
+  p.socket.emit(approval("n1", "t2"));
+  p.socket.emit(completed("t1", "interrupted"));
+  p.socket.emit(completed("bad id"));
+  await flush();
+  assert.deepEqual(browser.shown.map((n) => [n.body, n.data.thread]), [["A turn finished.", "t1"], ["An approval is waiting.", "t2"]]);
+  assert.ok(!JSON.stringify(browser.shown).includes("cmd-n1"), "no session content on the lock screen");
+  // The tap opens the thread it names, not the one on screen.
+  browser.message({ data: { type: "ragon-open", thread: "t1" } });
+  await flush(); await flush();
+  assert.equal(p.els.title.textContent, "one");
+  assert.equal(resumed(p).at(-1), "t1");
+  browser.message({ data: { type: "ragon-open", thread: "t2" } });
+  await flush(); await flush();
+  assert.equal(p.els.title.textContent, "two");
+  assert.equal(resumed(p).at(-1), "t2");
+  // Switched off again: silent.
+  await click(p.els.notify);
+  p.socket.emit(completed("t2"));
+  assert.equal(browser.shown.length, 2);
+  assert.equal(browser.stored.size, 0);
+}
+// The preference is kept across loads, and a permission the browser took back silences it.
+{
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser });
+  await click(p.els.sessions.children[0]);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  await flush();
+  assert.equal(browser.shown.length, 1);
+  p.context.Notification.permission = "denied";
+  p.socket.emit(completed("t1"));
+  assert.equal(browser.shown.length, 1);
+}
+// A previous preference or tap cannot override a missing or disabled release switch.
+for (const release of [{}, { notifications: false }, { notifications: "true" }]) {
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser, release, hash: "#thread=t2" });
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("off", "t2"));
+  await flush();
+  assert.equal(p.els.notify.hidden, true, "release switch off hides the notification control");
+  assert.equal(browser.registered, undefined, "release switch off does not register a worker");
+  assert.equal(browser.shown.length, 0);
+  assert.deepEqual(resumed(p), [], "release switch off ignores a stale tap");
+  await click(p.els.sessions.children[0]);
+  assert.deepEqual(resumed(p), ["t1"], "manual attach works with notifications off");
+}
+// A running page and its installed worker cannot use the old switch value.
+{
+  const release = { notifications: true };
+  const browser = phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]) });
+  const p = await page({ browser, release });
+  assert.ok(browser.registered);
+  release.notifications = false;
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  p.socket.emit(approval("disabled", "t2"));
+  browser.message({ data: { type: "ragon-open", thread: "t2" } });
+  await flush(); await flush();
+  assert.equal(browser.shown.length, 0, "running page checks the release switch before showing");
+  assert.deepEqual(resumed(p), [], "running page checks the release switch before reopening");
+}
+// A refused permission says so and stores nothing.
+{
+  const browser = phone({ answer: "denied" });
+  const p = await page({ browser });
+  await click(p.els.notify);
+  assert.match(p.els.notifyout.textContent, /blocked/);
+  assert.equal(browser.stored.size, 0);
+}
+const on = (over) => phone({ permission: "granted", stored: new Map([["ragon-phone-notify", "on"]]), ...over });
+// The socket of a page in the background is gone: a tap loads the page again at the thread it names.
+{
+  const p = await page({ browser: on() });
+  p.socket.close();
+  const before = resumed(p).length;
+  p.browserMessage({ type: "ragon-open", host: null, thread: "t1" });
+  await flush(); await flush();
+  assert.equal(p.context.location.hash, "#thread=t1");
+  assert.equal(p.context.location.reloads, 1);
+  assert.equal(resumed(p).length, before, "nothing is sent on the closed socket");
+}
+// A revoked device, or one that switched the notifications off: a tap opens nothing.
+for (const [name, change] of [["revoked", (p) => { p.node.refuse = true; }], ["opted out", (p) => p.context.localStorage.removeItem("ragon-phone-notify")]]) {
+  const p = await page({ browser: on() });
+  change(p);
+  p.socket.close();
+  p.browserMessage({ type: "ragon-open", host: null, thread: "t1" });
+  await flush(); await flush();
+  assert.equal(p.context.location.reloads, 0, name);
+  assert.deepEqual(resumed(p), [], name);
+}
+// The page a tap opened anew attaches to the thread in its address, on this node.
+{
+  const p = await page({ browser: on(), hash: "#thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(resumed(p), ["t2"]);
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start" });
+}
+{
+  const p = await page({ browser: phone({ permission: "granted" }), hash: "#thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(resumed(p), [], "never switched on in this browser");
+}
+// A tap for a linked computer opens that computer and that thread.
+{
+  const p = await page({ browser: on({ node: { linked: new Set(["h1"]) } }), hash: "#host=h1&thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start", host: "h1" });
+  assert.deepEqual(resumed(p), ["t2"]);
+  assert.equal(p.els.back.hidden, false);
+  // The host unlinked: its connection ends and the page says so.
+  p.socket.onmessage({ data: JSON.stringify({ event: { channel: "work://exit", payload: null } }) });
+  assert.match(p.els.route.textContent, /not connected any more/);
+  await click(p.els.back);
+  assert.deepEqual([p.context.location.hash, p.context.location.reloads], ["", 1]);
+  // Loaded again at the address Back left, in the same browser: this node's list, no thread open, no Back.
+  const list = await page({ browser: on({ node: { linked: new Set(["h1"]) } }), hash: p.context.location.hash });
+  assert.deepEqual(list.socket.sent[0].message, { type: "work/start" });
+  assert.deepEqual(list.els.sessions.children.map((row) => row.textContent), ["one", "two"]);
+  assert.deepEqual(resumed(list), []);
+  assert.equal(list.els.back.hidden, true);
+  await click(list.els.sessions.children[1]);
+  assert.deepEqual(resumed(list), ["t2"]);
+}
+// A linked computer that is not this account's now, or is no longer: its thread opens nowhere, and
+// never on this node under the same id.
+{
+  const p = await page({ browser: on(), hash: "#host=h2&thread=t2" });
+  await flush(); await flush();
+  assert.deepEqual(p.socket.sent[0].message, { type: "work/start" });
+  assert.deepEqual(resumed(p), []);
+}
+// An open page and a tap for another computer: it loads again there, and only if the node allows it.
+{
+  const p = await page({ browser: on({ node: { linked: new Set(["h1"]) } }) });
+  p.browserMessage({ type: "ragon-open", host: "h2", thread: "t1" });
+  await flush(); await flush();
+  assert.equal(p.context.location.reloads, 0);
+  p.browserMessage({ type: "ragon-open", host: "h1", thread: "t1" });
+  await flush(); await flush();
+  assert.deepEqual([p.context.location.hash, p.context.location.reloads], ["#host=h1&thread=t1", 1]);
+  assert.deepEqual(resumed(p), [], "never on this node");
+}
+// With push: the subscription goes to the node, the page raises none of its own, and off is off.
+{
+  let mine = null, asked;
+  const pushManager = {
+    getSubscription: async () => mine,
+    subscribe: async (options) => {
+      asked = options;
+      return (mine = { options, unsubscribe: async () => { mine = null; return true; }, toJSON: () => ({ endpoint: "https://push/1" }) });
+    },
+  };
+  const browser = phone({ pushManager });
+  const p = await page({ browser });
+  assert.equal(mine, null, "nothing before the button");
+  assert.deepEqual(p.node.push, []);
+  await click(p.els.notify);
+  assert.deepEqual([asked.userVisibleOnly, [...asked.applicationServerKey]], [true, [1, 2, 3]]);
+  assert.deepEqual(p.node.push, [["POST", { endpoint: "https://push/1" }]]);
+  p.document.hidden = true;
+  p.socket.emit(completed("t1"));
+  await flush();
+  assert.equal(browser.shown.length, 0, "the node pushes it");
+  await click(p.els.notify);
+  assert.deepEqual(p.node.push.at(-1), ["DELETE", undefined]);
+  assert.equal(mine, null);
+  assert.equal(browser.stored.size, 0);
+  // A subscription made for another node's key is replaced.
+  browser.permission = "granted";
+  browser.stored.set("ragon-phone-notify", "on");
+  let ended = false;
+  mine = { options: { applicationServerKey: Uint8Array.from([9]).buffer }, unsubscribe: async () => { ended = true; mine = null; return true; } };
+  await page({ browser });
+  assert.ok(ended && mine);
+}
+// The worker: a tap goes to the open phone page, else opens one; a bad id does neither.
+{
+  const worker = fs.readFileSync(process.argv[2].replace(/phone\.js$/, "phone-sw.js"), "utf8");
+  // `node` answers the worker's question: a status and a body, or null when it cannot be reached.
+  const run = async (kind, event, windows = [], node = [200, { allowed: true }]) => {
+    const done = [], handlers = {};
+    let waited;
+    vm.runInNewContext(worker, { URL, encodeURIComponent,
+      fetch: async (url) => {
+        done.push(["ask", url]);
+        if (!node) throw new Error("offline");
+        return new Response(JSON.stringify(node[1]), { status: node[0] });
+      },
+      self: { addEventListener: (name, h) => { handlers[name] = h; }, registration: { showNotification: async (title, o) => done.push(["show", title, o]) }, clients: {
+        matchAll: async () => windows.map(([url, visibilityState]) => ({ url, visibilityState, postMessage: (m) => done.push(["post", url, m.host, m.thread]), focus: async () => done.push(["focus", url]) })),
+        openWindow: async (url) => done.push(["open", url]),
+      } } });
+    handlers[kind]({ ...event, waitUntil: (p) => { waited = p; } });
+    await waited;
+    return done;
+  };
+  const tap = (windows, thread, host) => run("notificationclick", { notification: { data: { thread, host }, close() {} } }, windows.map((url) => [url, "hidden"]));
+  assert.deepEqual(await tap(["https://h/", "https://h/phone"], "t2"), [["post", "https://h/phone", null, "t2"], ["focus", "https://h/phone"]]);
+  assert.deepEqual(await tap(["https://h/phone"], "t2", "h1"), [["post", "https://h/phone", "h1", "t2"], ["focus", "https://h/phone"]]);
+  assert.deepEqual(await tap(["https://h/"], "t2"), [["open", "/phone#thread=t2"]]);
+  assert.deepEqual(await tap([], "t2", "h1"), [["open", "/phone#host=h1&thread=t2"]]);
+  assert.deepEqual(await tap(["https://h/phone"], "../x y"), []);
+  assert.deepEqual(await tap(["https://h/phone"], "t2", "h1&x"), []);
+  // A push with no page open: shown with ids and a fixed text, and only while the node allows it.
+  const push = (message, windows, node) => run("push", { data: { json: () => message } }, windows, node);
+  const event = { v: 1, host: "h1", thread: "t2", kind: "approval" };
+  const shown = (done) => done.filter(([what]) => what === "show").map(([, title, o]) => [title, o.body, o.data]);
+  const notice = [["Ragon", "An approval is waiting.", { host: "h1", thread: "t2" }]];
+  assert.deepEqual(JSON.parse(JSON.stringify(shown(await push(event)))), notice);
+  assert.deepEqual((await push(event))[0], ["ask", "/api/phone/push?host=h1"]);
+  assert.equal(shown(await push({ ...event, host: null, kind: "turn" }))[0][1], "A turn finished.");
+  assert.equal(shown(await push(event, [["https://h/phone", "hidden"]])).length, 1);
+  assert.equal(shown(await push(event, [["https://h/phone", "visible"]])).length, 0, "someone is looking at the page");
+  for (const node of [[401, {}], [403, {}], [404, {}], [200, { allowed: false }], [200, {}]]) {
+    assert.equal(shown(await push(event, [], node)).length, 0, "refused: " + JSON.stringify(node));
+  }
+  assert.equal(shown(await push(event, [], null)).length, 1, "a phone off the LAN still learns that something waits");
+  for (const bad of [{ ...event, thread: "../x" }, { ...event, host: "a&b" }, { ...event, kind: "text" }, { ...event, v: 2 }, null]) {
+    assert.deepEqual(await push(bad), []);
+  }
+}
+// An approval shows all it asks for: each case of the list the app's cards are held to as well.
+const text = (node) => [node.textContent, ...node.children.map(text)].filter(Boolean).join("\n");
+const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/approval-scope.json", import.meta.url), "utf8"));
+for (const { name, method, params, ran, changes, approve, shown } of vectors.cases) {
+  const p = await page({});
+  assert.deepEqual(p.socket.sent.find((f) => f.message.message?.method === "initialize").message.message.params.capabilities, { experimentalApi: true });
+  await click(p.els.sessions.children[0]);
+  const item = changes ? { type: "fileChange", id: "i1", status: "inProgress", changes } : { type: "commandExecution", id: "i1", status: "inProgress", command: ran ?? "" };
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { ...item, id: "i0", command: "another", changes: [] } } });
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item } });
+  p.socket.emit({ id: "s1", method, params });
+  const card = p.els.approvals.children[0], read = text(card);
+  for (const [label, value] of shown.lines) assert.ok(read.includes(`${label}: ${value}`), `${name}: ${label}\n${read}`);
+  for (const word of [shown.command, shown.reason, ...shown.files]) assert.ok(read.includes(word), `${name}: ${word}\n${read}`);
+  const buttons = card.children.filter((child) => child.onclick);
+  assert.deepEqual(buttons.map((b) => b.textContent), approve ? ["Approve", "Decline"] : ["Decline"], name);
+  assert.equal(read.includes(`cannot show (${shown.unshown.join(", ")})`), shown.unshown.length > 0, name);
+  assert.equal(read.includes("Answer it in the Ragon app or the terminal."), !approve, name);
+  await click(buttons[0]);
+  const { seen: _seen, ...answer } = p.socket.sent.at(-1).message.message;
+  assert.deepEqual(answer, { id: "s1", result: { decision: approve ? "accept" : "decline" } }, name);
+  assert.equal(p.els.approvals.children.length, 0, name);
+}
+// The files of a change that began before the page opened the session come with the session. What is
+// heard of a change after its request does not say what the request was about.
+{
+  const p = await page({});
+  const send = p.socket.send;
+  p.socket.send = function (raw) {
+    const inner = JSON.parse(raw).message?.message;
+    if (inner?.method !== "thread/resume") return send.call(this, raw);
+    this.onmessage({ data: JSON.stringify({ answer: JSON.parse(raw).call, result: {} }) });
+    this.emit({ id: inner.id, result: { thread: { id: "t1", turns: [{ id: "u1", items: [{ type: "fileChange", id: "i1", status: "inProgress", changes: [{ path: "old.ts", kind: { type: "delete" }, diff: "" }] }] }] } } });
+  };
+  await click(p.els.sessions.children[0]);
+  p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "i1" } });
+  assert.match(text(p.els.approvals), /Delete old\.ts[^]*Approve/);
+  p.socket.emit({ id: "s2", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "i3" } });
+  assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
+  const told = (id, ...changes) => p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id, status: "inProgress", changes } } });
+  const added = { path: "new.ts", kind: { type: "add" }, diff: "" };
+  told("i3", added);
+  assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
+  p.socket.emit({ method: "serverRequest/resolved", params: { threadId: "t1", requestId: "s2" } });
+  told("i2", added);
+  p.socket.emit({ id: "s3", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "i2" } });
+  assert.match(text(p.els.approvals.children[1]), /Create new\.ts[^]*Approve/);
+  // The change is told again with a part that cannot be read: not even a button from before approves it.
+  const stale = p.els.approvals.children[1].children.find((child) => child.textContent === "Approve");
+  told("i2", added, { path: "b.ts", kind: { type: "chmod" }, diff: "" });
+  assert.doesNotMatch(text(p.els.approvals.children[1]), /Approve/);
+  const before = p.socket.sent.length;
+  await click(stale);
+  assert.equal(p.socket.sent.length, before);
+}
+// What a card shows and what its answer sends are what the item said when the request came: the cases
+// the app's cards are held to as well.
+const answers = (p) => p.socket.sent.map((f) => f.message.message).filter((m) => m?.result);
+/** The page with its session open, and how a message of a case reaches it. */
+async function session() {
+  const p = await page({});
+  let snapshot = [];
+  const send = p.socket.send;
+  p.socket.send = function (raw) {
+    const inner = JSON.parse(raw).message?.message;
+    if (inner?.method !== "thread/resume") return send.call(this, raw);
+    this.onmessage({ data: JSON.stringify({ answer: JSON.parse(raw).call, result: {} }) });
+    this.emit({ id: inner.id, result: { thread: { id: "t1", turns: [{ id: "u1", items: snapshot }] } } });
+  };
+  const open = () => click(p.els.sessions.children[0]);
+  await open();
+  // A snapshot comes with the session, each time it is opened.
+  const step = async (message) => {
+    if (!message.snapshot) return p.socket.emit(message);
+    snapshot = message.snapshot;
+    await open();
+  };
+  const buttons = () => (p.els.approvals.children[0]?.children ?? []).filter((child) => child.onclick);
+  return { p, step, buttons, shown: () => text(p.els.approvals) };
+}
+const APPROVE = ["Approve", "Decline"], REFUSE = ["Decline"];
+const named = (buttons) => buttons.map((b) => b.textContent);
+for (const { name, steps, request, files, command, approve, waiting, state } of vectors.newest) {
+  const now = await session();
+  for (const message of steps) await now.step(message);
+  now.p.socket.emit({ ...request, id: "s1" });
+  for (const word of [...files, command]) assert.ok(now.shown().includes(word), `${name}: ${word}\n${now.shown()}`);
+  for (const other of ["Create a.ts", "Delete b.ts"]) assert.ok(files.includes(other) || !now.shown().includes(other), `${name}: ${other}\n${now.shown()}`);
+  assert.deepEqual(named(now.buttons()), approve ? APPROVE : REFUSE, name);
+  if (!approve) assert.ok(now.shown().includes({ over: "already over", unreadable: "did not say that this step is in progress" }[state] ?? "cannot show"), `${name}\n${now.shown()}`);
+  await click(now.buttons()[0]);
+  assert.deepEqual(answers(now.p).map(({ id, result }) => ({ id, result })), [{ id: "s1", result: { decision: approve ? "accept" : "decline" } }], name);
+  // The request waits while the messages come: later news can only withdraw the approval.
+  if (steps.length < 2) continue;
+  const late = await session();
+  await late.step(steps[0]);
+  late.p.socket.emit({ ...request, id: "s1" });
+  for (const message of steps.slice(1)) await late.step(message);
+  assert.equal(named(late.buttons()).includes("Approve"), waiting, `${name}, while it waits`);
+}
+for (const { name, before, files, approve, seen, after, passes, waits } of vectors.orders) {
+  const open = async () => {
+    const s = await session();
+    for (const message of before) s.p.socket.emit(message);
+    for (const word of files) assert.ok(s.shown().includes(word), `${name}: ${word}\n${s.shown()}`);
+    assert.deepEqual(named(s.buttons()), approve ? APPROVE : REFUSE, name);
+    return s;
+  };
+  const drawn = await open();
+  await click(drawn.buttons()[0]);
+  assert.deepEqual(answers(drawn.p), [approve ? { id: 7, result: { decision: "accept" }, seen } : { ...answers(drawn.p)[0], id: 7, result: { decision: "decline" } }], name);
+  // The button of a card from before the news.
+  const stale = await open(), first = stale.buttons()[0];
+  for (const message of after) stale.p.socket.emit(message);
+  if (approve) await click(first);
+  assert.deepEqual(answers(stale.p).map((m) => m.result), passes ? [{ decision: "accept" }] : [], `${name}, a card from before`);
+  const again = await open();
+  for (const message of after) again.p.socket.emit(message);
+  if (waits === false) for (const word of after.some((m) => m.method && "id" in m && m.id !== 7) ? [] : files) assert.ok(!again.shown().includes(word), `${name}: ${again.shown()}`);
+  else if (passes || !after.some((m) => m.method && "id" in m)) assert.equal(named(again.buttons()).includes("Approve"), passes, `${name}, drawn again`);
+}
+// A button drawn before a newer message answers for nothing, and a request that comes again with
+// anything else under its id takes the place of the one before.
+{
+  const { p, buttons } = await session();
+  const change = (path, type) => ({ path, kind: { type }, diff: "" });
+  const list = (itemId, changes) => ({ method: "item/fileChange/patchUpdated", params: { threadId: "t1", turnId: "u1", itemId, changes } });
+  const button = (name) => buttons().find((child) => child.textContent === name);
+  const params = { threadId: "t1", turnId: "u1", itemId: "g" };
+  p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id: "g", status: "inProgress", changes: [] } } });
+  p.socket.emit(list("g", [change("a.ts", "add")]));
+  p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params });
+  const second = button("Approve");
+  p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { ...params, grantRoot: "/srv" } });
+  assert.equal(p.els.approvals.children.length, 1);
+  assert.match(text(p.els.approvals), /\/srv/);
+  await click(second);
+  assert.deepEqual(answers(p), []);
+  p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { ...params, another: true } });
+  assert.equal(button("Approve"), undefined);
+  assert.match(text(p.els.approvals), /cannot show \(another\)/);
+  await click(button("Decline"));
+  assert.deepEqual(answers(p).map(({ id, result }) => ({ id, result })), [{ id: "s1", result: { decision: "decline" } }]);
+}
+// The card of a request whose turn is over: Decline sends nothing, and the card goes.
+{
+  const { p, buttons } = await session();
+  p.socket.emit({ id: "s1", method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "c", command: "ls" } });
+  p.socket.emit({ method: "turn/completed", params: { threadId: "t1", turn: { id: "u1", items: [], status: "completed" } } });
+  const no = buttons().find((child) => child.textContent === "Decline");
+  if (no) await click(no);
+  assert.equal(p.els.approvals.children.length, 0);
+  assert.deepEqual(answers(p), []);
+}
+// However many items came after it, what is known of the item a request waits for stays.
+{
+  const p = await page({});
+  await click(p.els.sessions.children[0]);
+  const started = (id, path) => p.socket.emit({ method: "item/started", params: { threadId: "t1", turnId: "u1", item: { type: "fileChange", id, status: "inProgress", changes: [{ path, kind: { type: "add" }, diff: "" }] } } });
+  started("f", "a.ts");
+  p.socket.emit({ id: "s1", method: "item/fileChange/requestApproval", params: { threadId: "t1", turnId: "u1", itemId: "f" } });
+  for (let n = 0; n < 1100; n += 1) started(`other-${n}`, "c.ts");
+  assert.match(text(p.els.approvals), /Create a\.ts[^]*Approve/);
+}
+// Nor does a step that is over begin again because many came after it.
+{
+  const { p, buttons, shown } = await session();
+  const told = (method, id, status) => p.socket.emit({ method, params: { threadId: "t1", turnId: "u1", item: { type: "commandExecution", id, status, command: "ls" } } });
+  told("item/started", "long", "inProgress");
+  for (const id of ["ended", ...Array.from({ length: 300 }, (_, n) => `other-${n}`)]) { told("item/started", id, "inProgress"); told("item/completed", id, "completed"); }
+  const ask = (itemId, params) => p.socket.emit({ id: "s1", method: "item/commandExecution/requestApproval", params: { threadId: "t1", turnId: "u1", itemId, ...params } });
+  ask("ended", { command: "ls" });
+  assert.deepEqual(named(buttons()), REFUSE);
+  assert.match(shown(), /already over/);
+  told("item/started", "ended", "inProgress");
+  ask("ended", { command: "ls", reason: "again" });
+  assert.deepEqual(named(buttons()), REFUSE);
+  ask("long", { command: "ls" });
+  assert.deepEqual(named(buttons()), APPROVE);
+  ask("host", { networkApprovalContext: { host: "a.example", protocol: "https" } });
+  assert.deepEqual(named(buttons()), APPROVE);
+  await click(buttons()[1]);
+  assert.deepEqual(answers(p).map((m) => m.result), [{ decision: "decline" }]);
 }
 console.log("ok");

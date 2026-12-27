@@ -19,6 +19,61 @@ use tempfile::TempDir;
 
 const UPSTREAM_FIXTURE: &str = include_str!("../../vectors/automations/automation.toml");
 
+// The integration test executable doubles as the editor and runner on every host.
+fn fixture_command(action: &str, args: &[&str]) -> Vec<String> {
+    let executable = std::env::current_exe().unwrap();
+    [
+        executable.to_str().unwrap(),
+        "--exact",
+        "fixture_subprocess",
+        "--",
+        action,
+    ]
+    .into_iter()
+    .chain(args.iter().copied())
+    .map(str::to_owned)
+    .collect()
+}
+
+fn replacing_editor(replacements: &[(&str, &str)]) -> Vec<String> {
+    let args: Vec<&str> = replacements.iter().flat_map(|&(from, to)| [from, to]).collect();
+    fixture_command("replace", &args)
+}
+
+#[test]
+fn fixture_subprocess() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let [exact, test, separator, action, rest @ ..] = args.as_slice() else {
+        return;
+    };
+    if exact != "--exact" || test != "fixture_subprocess" || separator != "--" {
+        return;
+    }
+
+    match (action.to_str().unwrap(), rest) {
+        ("replace", [replacements @ .., path]) => {
+            let mut pairs = replacements.chunks_exact(2);
+            assert!(!replacements.is_empty() && pairs.remainder().is_empty());
+            let mut text = std::fs::read_to_string(path).unwrap();
+            for pair in &mut pairs {
+                let from = pair[0].to_str().unwrap();
+                let to = pair[1].to_str().unwrap();
+                assert!(text.contains(from), "editor fixture could not find {from:?}");
+                text = text.replacen(from, to, 1);
+            }
+            std::fs::write(path, text).unwrap();
+        }
+        ("fail", [path]) => {
+            std::fs::write(path, "corrupt\n").unwrap();
+            std::process::exit(1);
+        }
+        ("mark", [path, ..]) => {
+            std::fs::write(path, "runner invoked\n").unwrap();
+        }
+        _ => panic!("invalid subprocess fixture arguments"),
+    }
+}
+
 struct Harness {
     _tmp: TempDir,
     pub env: Environment,
@@ -46,7 +101,7 @@ impl Harness {
             machine: "node-alpha".to_string(),
             timezone: "UTC".to_string(),
             now_ms: Utc.with_ymd_and_hms(2026, 11, 30, 2, 40, 0).unwrap().timestamp_millis(),
-            editor: vec!["true".to_string()],
+            editor: Vec::new(),
             primary_api_url: None,
             local_web_port: 1, // closed port unless a test starts a listener
             api_cookie: None,
@@ -64,17 +119,6 @@ impl Harness {
     fn run(&self, args: &[&str]) -> Output {
         let owned: Vec<String> = args.iter().map(|s| (*s).to_string()).collect();
         run_with_env(&owned, &self.env)
-    }
-
-    fn write_script(&self, name: &str, body: &str) -> PathBuf {
-        let path = self._tmp.path().join(name);
-        std::fs::write(&path, body).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        path
     }
 }
 
@@ -309,21 +353,21 @@ fn round_trip_edit_preserves_comments_order_and_unknown_keys_byte_for_byte() {
     let dir = h.store().automation_dir(id);
     std::fs::create_dir_all(&dir).unwrap();
     let toml_path = h.store().automation_toml_path(id);
-    std::fs::write(&toml_path, UPSTREAM_FIXTURE).unwrap();
+    let original = UPSTREAM_FIXTURE.replace("\r\n", "\n");
+    std::fs::write(&toml_path, &original).unwrap();
 
     // Step 1 (§6.3): edit `name` through `$EDITOR` (`ragon automations edit`).
-    let editor_script = h.write_script(
-        "edit-name.sh",
-        "#!/bin/sh\nsed 's/name = \"Nightly dependency audit\"/name = \"Morning dependency audit\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![editor_script.to_string_lossy().into_owned()];
+    h.env.editor = replacing_editor(&[(
+        "name = \"Nightly dependency audit\"",
+        "name = \"Morning dependency audit\"",
+    )]);
     h.env.now_ms = 1_796_111_222_333;
 
     let edit_out = h.run(&["edit", id]);
     assert_eq!(edit_out.exit_code, 0, "stderr: {}", edit_out.stderr);
 
     let after_name = std::fs::read_to_string(&toml_path).unwrap();
-    let expected_after_name = UPSTREAM_FIXTURE
+    let expected_after_name = original
         .replace(
             "name = \"Nightly dependency audit\"",
             "name = \"Morning dependency audit\"",
@@ -350,11 +394,10 @@ fn round_trip_edit_preserves_comments_order_and_unknown_keys_byte_for_byte() {
     assert!(!h.store().sidecar_toml_path(id).exists(), "no sidecar created while worktree stays default");
 
     // Step 3: switching `execution_environment` to `"local"` on a sidecar-less file syncs sidecar `run_in`.
-    let edit_local = h.write_script(
-        "edit-local.sh",
-        "#!/bin/sh\nsed 's/execution_environment = \"worktree\"/execution_environment = \"local\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![edit_local.to_string_lossy().into_owned()];
+    h.env.editor = replacing_editor(&[(
+        "execution_environment = \"worktree\"",
+        "execution_environment = \"local\"",
+    )]);
     h.env.now_ms = 1_796_333_444_555;
     assert_eq!(h.run(&["edit", id]).exit_code, 0);
     assert_eq!(h.store().load(id).unwrap().sidecar.run_in, Some(RunMode::Local));
@@ -387,11 +430,13 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
 
     // #39899 & #24007: editing prompt + execution_environment writes the new prompt immediately,
     // keeps custom model id, and syncs sidecar `run_in`.
-    let edit_prompt = h.write_script(
-        "edit-prompt.sh",
-        "#!/bin/sh\nsed -e 's/initial prompt v1/updated prompt v2/' -e 's/execution_environment = \"worktree\"/execution_environment = \"local\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![edit_prompt.to_string_lossy().into_owned()];
+    h.env.editor = replacing_editor(&[
+        ("initial prompt v1", "updated prompt v2"),
+        (
+            "execution_environment = \"worktree\"",
+            "execution_environment = \"local\"",
+        ),
+    ]);
     h.env.now_ms += 1_000;
     assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 0);
 
@@ -420,45 +465,46 @@ fn reported_upstream_bugs_stay_fixed_and_failed_edits_leave_disk_untouched() {
     let snapshot_bytes = std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap();
 
     // Non-zero editor exit leaves disk untouched.
-    let fail_editor = h.write_script("fail-edit.sh", "#!/bin/sh\necho 'corrupt' > \"$1\"\nexit 1\n");
-    h.env.editor = vec![fail_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = fixture_command("fail", &[]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("exited with"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
     );
 
     // Invalid RRULE written in editor leaves disk untouched.
-    let bad_rrule_editor = h.write_script(
-        "bad-rrule.sh",
-        "#!/bin/sh\nsed 's/FREQ=DAILY;BYHOUR=8;BYMINUTE=30/FREQ=WEEKLY;BYDAY=MON/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![bad_rrule_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = replacing_editor(&[(
+        "FREQ=DAILY;BYHOUR=8;BYMINUTE=30",
+        "FREQ=WEEKLY;BYDAY=MON",
+    )]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("validation failed"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
     );
 
     // Mutating `id` in editor is refused and leaves disk untouched.
-    let rename_id_editor = h.write_script(
-        "rename-id.sh",
-        "#!/bin/sh\nsed 's/id = \"probe-bugs\"/id = \"different-id\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![rename_id_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = replacing_editor(&[("id = \"probe-bugs\"", "id = \"different-id\"")]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("`id` cannot be changed"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
     );
 
     // Invalid `execution_environment` value in editor is refused and leaves disk untouched.
-    let bad_env_editor = h.write_script(
-        "bad-exec-env.sh",
-        "#!/bin/sh\nsed 's/execution_environment = \"local\"/execution_environment = \"remote-cloud\"/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    h.env.editor = vec![bad_env_editor.to_string_lossy().into_owned()];
-    assert_eq!(h.run(&["edit", "probe-bugs"]).exit_code, 1);
+    h.env.editor = replacing_editor(&[(
+        "execution_environment = \"local\"",
+        "execution_environment = \"remote-cloud\"",
+    )]);
+    let rejected = h.run(&["edit", "probe-bugs"]);
+    assert_eq!(rejected.exit_code, 1);
+    assert!(rejected.stderr.contains("execution_environment must be"), "{}", rejected.stderr);
     assert_eq!(
         std::fs::read_to_string(h.store().automation_toml_path("probe-bugs")).unwrap(),
         snapshot_bytes
@@ -705,14 +751,6 @@ fn spawn_http_fixture(
 fn manual_run_requires_a_single_scheduler_admission() {
     let mut h = Harness::new();
     let marker = h._tmp.path().join("runner-invoked.txt");
-    let runner_script = h.write_script(
-        "fake-runner.sh",
-        &format!(
-            "#!/bin/sh\necho \"$1|$RAGON_AUTOMATION_ID|$CODEX_HOME\" > \"{m}.tmp\" && mv \"{m}.tmp\" \"{m}\"\n",
-            m = marker.display()
-        ),
-    );
-
     assert_eq!(
         h.run(&[
             "add",
@@ -731,7 +769,7 @@ fn manual_run_requires_a_single_scheduler_admission() {
         0
     );
 
-    h.env.runner_argv = Some(vec![runner_script.to_string_lossy().into_owned()]);
+    h.env.runner_argv = Some(fixture_command("mark", &[marker.to_str().unwrap()]));
     // Nothing listens on port 1 and no test beside this one can be given it, so nobody admitted this request.
     let loopback = std::net::Ipv4Addr::LOCALHOST;
     h.env.local_web_port = 1;
@@ -1127,11 +1165,7 @@ fn exercise_foreign_owner(third_machine: bool) {
         "ACTIVE"
     );
 
-    let edit_remote_script = client.write_script(
-        "edit-remote.sh",
-        "#!/bin/sh\nsed 's/check server/check server deeply/' \"$1\" > \"$1.new\" && mv \"$1.new\" \"$1\"\n",
-    );
-    client.env.editor = vec![edit_remote_script.to_string_lossy().into_owned()];
+    client.env.editor = replacing_editor(&[("check server", "check server deeply")]);
     let edit_remote_out = client.run(&["edit", "srv-task"]);
     assert_eq!(edit_remote_out.exit_code, 0, "stderr: {}", edit_remote_out.stderr);
     assert_eq!(
@@ -1151,6 +1185,18 @@ fn exercise_foreign_owner(third_machine: bool) {
     assert_eq!(client.run(&["rm", "srv-task"]).exit_code, 0);
     assert!(owner_store.load("srv-task").is_err());
     assert!(calls.lock().unwrap().len() >= 6);
+}
+
+// Bug #2462.
+#[test]
+fn doctor_reads_a_requirements_switch_that_is_not_plain_true_as_off() {
+    let h = Harness::new();
+    for (value, enabled) in [("true", true), ("false", false), ("\"true\"", false), ("1", false), ("[true]", false)] {
+        std::fs::write(h.env.codex_home.join("requirements.toml"), format!("[features]\nin_app_local_automation = {value}\n")).unwrap();
+        let out = h.run(&["doctor", "--json"]);
+        let json: Value = serde_json::from_str(&out.stdout).unwrap();
+        assert_eq!(json["automations_enabled"], enabled, "value {value}: {}", out.stdout);
+    }
 }
 
 #[test]
@@ -1635,6 +1681,87 @@ fn an_https_primary_is_trusted_through_the_join_pin_alone() {
     assert_eq!(fixture_json(&mut cli)["automations"][0]["id"], "tls-only-job");
 }
 
+/// The TLS of the machine `node` of a cluster that is or was its primary, at this machine's address.
+fn cluster_tls_config(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, node: &str) -> rustls::ServerConfig {
+    tls_config_of(ca, "ragon-primary", vec![lan_ip().to_string(), format!("{node}.node.ragon.internal")])
+}
+
+/// The TLS of a machine with a certificate of that organization.
+fn tls_config_of(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, organization: &str, names: Vec<String>) -> rustls::ServerConfig {
+    let key = rcgen::KeyPair::generate().unwrap();
+    let mut params = rcgen::CertificateParams::new(names).unwrap();
+    params.distinguished_name.push(rcgen::DnType::OrganizationName, organization);
+    let cert = params.signed_by(&key, ca).unwrap();
+    rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert.der().clone()], key.serialize_der().try_into().unwrap())
+        .unwrap()
+}
+
+/// Tracker #2507: a certificate that no cluster signed passes under the authority a person wrote down for
+/// it, whatever organization it is of, with another primary signed in to.
+#[test]
+fn a_primary_with_a_certificate_of_ones_own_is_still_asked() {
+    let h = Harness::new();
+    let ca = fixture_ca();
+    std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
+    std::fs::write(h.env.codex_home.join("web/primary-ca.pem"), ca.pem()).unwrap();
+    std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"primary-node","entries":{}}"#).unwrap();
+    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+    let mut env = h.env.clone();
+    env.primary_api_url = Some(format!("https://{}", listener.local_addr().unwrap()));
+    env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+    let _request = serve_tls_once(listener, tls_config_of(&ca, "Example", vec![lan_ip().to_string()]));
+    let reply = ApiClient::primary(&env).unwrap().unwrap().request("GET", "/api/automations", None).unwrap();
+    assert_eq!(reply.body["automations"][0]["id"], "tls-only-job");
+}
+
+/// Tracker #2507: a former primary still has a certificate with the cluster's names. It gets no cookie,
+/// neither over HTTPS nor over the plain HTTP that the address is configured with.
+#[test]
+fn a_former_primary_of_the_cluster_gets_no_cookie() {
+    let mut passed = Vec::new();
+    // Who is asked for: the one node joined, the one signed in to of two of its cluster, and that one
+    // again under the authority written down for the primary.
+    for case in ["joined", "signed in", "written down"] {
+        for scheme in ["https", "http"] {
+            let h = Harness::new();
+            let ca = fixture_ca();
+            let nodes = h.env.codex_home.join("nodes");
+            for node in ["primary-node", "former-node"].iter().take(if case == "joined" { 1 } else { 2 }) {
+                std::fs::create_dir_all(nodes.join(node)).unwrap();
+                std::fs::write(nodes.join(node).join("ca.pem"), ca.pem()).unwrap();
+            }
+            if case != "joined" {
+                std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"primary-node","entries":{}}"#).unwrap();
+            }
+            if case == "written down" {
+                std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
+                std::fs::write(h.env.codex_home.join("web/primary-ca.pem"), ca.pem()).unwrap();
+            }
+            for node in ["primary-node", "former-node"] {
+                let _ = std::fs::remove_dir_all(h.env.codex_home.join("web/https-primaries"));
+                let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+                let addr = listener.local_addr().unwrap();
+                let _request = serve_tls_once(listener, cluster_tls_config(&ca, node));
+                let mut env = h.env.clone();
+                env.primary_api_url = Some(format!("{scheme}://{addr}"));
+                env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+                let asked = ApiClient::primary(&env).and_then(|client| client.unwrap().request("GET", "/api/automations", None));
+                match asked {
+                    Ok(reply) if node == "primary-node" => assert_eq!(reply.body["automations"][0]["id"], "tls-only-job"),
+                    Ok(_) => passed.push(format!("{case}, {scheme}")),
+                    // Refused for who it is, and so not asked in plain HTTP either.
+                    Err(error) => assert!(node == "former-node" && error.contains("its certificate does not name node primary-node"), "{case}, {scheme}, {node}: {error}"),
+                }
+            }
+        }
+    }
+    assert!(passed.is_empty(), "a former primary passed for:\n{}", passed.join("\n"));
+}
+
 #[test]
 fn cli_run_uses_the_port_in_local_server_json() {
     let h = Harness::new();
@@ -1688,4 +1815,70 @@ fn a_node_of_a_primary_takes_no_new_automation() {
     assert!(refused.stderr.contains("run on the primary, primary-id,"), "stderr: {}", refused.stderr);
     let listed = h.run(&["list"]).stdout;
     assert!(listed.contains("Own computer") && !listed.contains("On a node"), "{listed}");
+}
+
+#[test]
+fn doctor_names_a_requirements_file_it_cannot_read() {
+    let h = Harness::new();
+    std::fs::write(h.env.codex_home.join("requirements.toml"), "[features\n").unwrap();
+    let out = h.run(&["doctor", "--json"]);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(json["automations_enabled"], false, "{json}");
+    assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains("could not be read")), "{json}");
+    // What such a file may forbid counts as forbidden, in the report and on the screen.
+    assert_eq!(json["approval_never_allowed"], false, "{json}");
+    let text = h.run(&["doctor"]).stdout;
+    assert!(text.contains("Approvals: requirements.toml forbids approval_policy"), "{text}");
+}
+
+/// Bug #3727: what the doctor shows comes from one read of each file. Neither content here allows
+/// anything, so whenever the file is replaced, no report may show a permission or go without a reason.
+#[cfg(unix)]
+#[test]
+fn doctor_shows_no_permission_while_its_requirements_file_is_replaced() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let h = Harness::new();
+    let file = h.env.codex_home.join("requirements.toml");
+    let contents = ["[features]\nin_app_local_automation = false\n", "[features\n"];
+    // The policies on their own: they must be denied with either content too.
+    let contents = contents.map(|text| format!("allowed_approval_policies = [\"on-request\"]\n{text}"));
+    std::fs::write(&file, &contents[0]).unwrap();
+    let stop = AtomicBool::new(false);
+    let wrong = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let next = file.with_extension("next");
+            for text in contents.iter().cycle() {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::fs::write(&next, text).unwrap();
+                std::fs::rename(&next, &file).unwrap();
+            }
+        });
+        let wrong = (0..5_000).find_map(|_| {
+            let out = h.run(&["doctor", "--json"]);
+            let json: Value = serde_json::from_str(&out.stdout).ok()?;
+            let named = json["issues"][0].as_str().is_some_and(|issue| issue.contains("requirements.toml"));
+            (json["automations_enabled"] != false || json["approval_never_allowed"] != false || !named).then_some(json)
+        });
+        stop.store(true, Ordering::Relaxed);
+        wrong
+    });
+    assert!(wrong.is_none(), "{wrong:?}");
+}
+
+/// Bug #3727: every requirements file that cannot be read is named, not only the first.
+#[test]
+fn doctor_names_each_requirements_file_it_cannot_read() {
+    let h = Harness::new();
+    let files = [h.env.system_requirements_path.clone().unwrap(), h.env.codex_home.join("requirements.toml")];
+    for file in &files {
+        std::fs::write(file, "[features\n").unwrap();
+    }
+    let out = h.run(&["doctor", "--json"]);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    for file in &files {
+        let named = format!("{} could not be read", file.display());
+        assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains(&named)), "{named}: {json}");
+    }
 }

@@ -1,0 +1,28 @@
+{
+ "comment": "Chat completions recorded on 2026-12-25 from a served RadixArk/Qwen3.8-27B-NVFP4, asked by `ragon web` on a throwaway installation; only the node id is replaced by the tests' one.",
+ "cases": [
+  {
+   "page": "accounts",
+   "question": "Create a user invite for one day.",
+   "action": "node.user.invite",
+   "inputs": {
+    "expires": "24h",
+    "role": "user"
+   },
+   "replies": [
+    "{\"answer\": \"I can create a user invite that expires in one day. It will be sent to the Accounts page for the person to enroll with.\", \"cite\": [], \"go\": \"node.user.invite\", \"goPage\": \"accounts\", \"goNode\": \"11111111-1111-4111-8111-111111111111\", \"propose\": {\"action\": \"node.user.invite\", \"node\": \"11111111-1111-4111-8111-111111111111\", \"inputs\": {\"expires\": \"24h\", \"role\": \"user\"}}, \"ask\": \"\", \"dismiss\": false}"
+   ]
+  },
+  {
+   "page": "accounts",
+   "question": "Remove the user askconf-member.",
+   "action": "node.user.remove",
+   "inputs": {
+    "name": "askconf-member"
+   },
+   "replies": [
+    "{\"answer\":\"I can remove the user askconf-member. This revokes their tokens, keys, and bindings. Confirm the action on the review card.\",\"ask\":\"\",\"cite\":[],\"dismiss\":false,\"go\":\"node.user.remove\",\"goNode\":\"11111111-1111-4111-8111-111111111111\",\"goPage\":\"accounts\",\"propose\":{\"action\":\"node.user.remove\",\"inputs\":{\"name\":\"askconf-member\"},\"node\":\"11111111-1111-4111-8111-111111111111\"}}"
+   ]
+  }
+ ]
+}

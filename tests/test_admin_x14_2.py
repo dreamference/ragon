@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
+import types
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,7 @@ from dreamference.admin.availability import READY, AdminAvailability
 from dreamference.admin.chat_actions import AdminChatActions, DiscordPayload
 from dreamference.admin.local_reads import AdminLocalReads
 from dreamference.admin.runner import AdminRunner
+from dreamference.config import file_lock
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 
 BATCH2_ACTIONS = (
@@ -721,3 +724,215 @@ def test_telegram_setup_writes_the_files_the_mini_app_check_is_tested_with(
         if path.is_file()
     }
     assert written == expected
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_removing_a_pairing_on_windows_takes_the_bridges_lock(
+    chat_home: Path, monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Bug #2317: with no fcntl, `bindings.json` was edited without the lock the bridges take.
+
+    The bridges lock all of `bindings.lock`, so a lock on its first byte excludes them.
+    """
+    cdir = chat_home / ".ragon" / "chat"
+    cdir.mkdir(parents=True)
+    (cdir / "bindings.v2").write_text("accounts\n")
+    (cdir / "telegram.json").write_text(json.dumps({"token": "1:tok", "consented": 1, "users": []}))
+    store = cdir / "bindings.json"
+    before = json.dumps({"bindings": {"telegram:42": {"username": "ada", "key": "k", "chat": "x"}}})
+    store.write_text(before)
+    locked: list[str] = []
+
+    def locking(fileno: int, mode: int, length: int) -> None:
+        lock_file = cdir / "bindings.lock"
+        if not (lock_file.exists() and os.path.samestat(os.fstat(fileno), lock_file.stat())):
+            return
+        assert os.lseek(fileno, 0, os.SEEK_CUR) == 0 and length == 1
+        if mode == 0:
+            locked.append("unlock:" + ("written" if store.read_text() != before else "untouched"))
+            return
+        if held:
+            raise OSError("another process holds the lock")
+        locked.append("lock:" + ("written" if store.read_text() != before else "untouched"))
+
+    fake = types.SimpleNamespace(LK_UNLCK=0, LK_LOCK=1, LK_NBLCK=2, locking=locking)
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setattr(file_lock, "fcntl", None)
+    monkeypatch.setattr(file_lock, "msvcrt", fake)
+
+    res = _run("chat.telegram.remove", {"id": "42"})
+
+    if held:
+        assert store.read_text() == before, "edited while a bridge held the lock"
+        assert res["ok"] is False, res
+    else:
+        assert res["ok"] is True, res
+        assert locked == ["lock:untouched", "unlock:written"]
+
+
+NODE_TOKEN = "123456:SYNTHETIC-node-3479"
+
+
+def _installed_node(node: Path) -> Path:
+    """A node's folder as the supervisor and `chat.telegram.setup` leave it, its bridge running."""
+    for folder in ("node", "secrets", "bridge-telegram/secrets"):
+        (node / folder).mkdir(parents=True)
+    (node / "node-id").write_text("node-fixture\n", encoding="utf-8")
+    (node / "node" / "sidecars-state.json").write_text(
+        json.dumps([{"id": "bridge-telegram", "running": True}]), encoding="utf-8"
+    )
+    for secrets in ("secrets", "bridge-telegram/secrets"):
+        (node / secrets / "telegram-bot-token").write_text(f"{NODE_TOKEN}\n", encoding="utf-8")
+    (node / "bridge-telegram" / "telegram.json").write_text('{"users": [5]}', encoding="utf-8")
+    (node / "bridge-telegram" / "bindings.json").write_text(
+        '{"bindings": {"telegram:5": "u"}}', encoding="utf-8"
+    )
+    return node
+
+
+@pytest.fixture
+def close_access() -> Any:
+    """Take every right away from a real file or folder, and give it back afterwards."""
+    if not hasattr(os, "geteuid") or os.geteuid() == 0:
+        pytest.skip("a mode refuses nothing here")
+    closed: list[tuple[Path, int]] = []
+
+    def close(path: Path, mode: int = 0) -> None:
+        closed.append((path, path.stat().st_mode))
+        path.chmod(mode)
+
+    try:
+        yield close
+    finally:
+        for path, mode in reversed(closed):
+            path.chmod(mode)
+
+
+@pytest.fixture
+def node(chat_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """An installed node named by `RAGON_NODE_DIR`, on a machine without systemd."""
+    del chat_home
+    folder = _installed_node(tmp_path / "Ragon")
+    monkeypatch.setenv("RAGON_NODE_DIR", str(folder))
+    monkeypatch.setattr("dreamference.audit.egress_audit.shutil.which", lambda _name: None)
+    return folder
+
+
+def _clean_audit(monkeypatch: pytest.MonkeyPatch) -> tuple[int, str]:
+    """`EgressAudit.run` with its own judge and report, over a session that stayed at home."""
+    from dreamference.audit.egress_audit import EgressAudit
+    from dreamference.audit.strace_parser import StraceParser
+
+    trace = StraceParser.parse(
+        "7 connect(3, {sa_family=AF_INET, sin_port=htons(8000), "
+        'sin_addr=inet_addr("127.0.0.1")}, 16) = 0\n'
+        '7 execve("/bin/true", ["true"], 0x0 /* 1 var */) = 0\n'
+    )
+    said: list[str] = []
+    monkeypatch.setattr(
+        "dreamference.audit.egress_audit.shutil.which",
+        lambda name: name if name == "strace" else None,
+    )
+    monkeypatch.setattr("dreamference.audit.egress_audit._say", said.append)
+    monkeypatch.setattr(EgressAudit, "trace_session", lambda *a, **k: (trace, True, None))
+    code = EgressAudit.run(ragon_bin="ragon", vllm_host="http://127.0.0.1:8000")
+    return code, "\n".join(said)
+
+
+def test_the_audit_of_a_readable_node_names_its_bridge_and_passes(
+    node: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    del node
+    code, said = _clean_audit(monkeypatch)
+    assert code == 0, said
+    assert "bridge-telegram" in said and "Not checked" not in said
+
+
+@pytest.mark.parametrize(
+    "closed",
+    [
+        ".",
+        "node",
+        "secrets",
+        "bridge-telegram",
+        "bridge-telegram/secrets",
+        "node/sidecars-state.json",
+        "secrets/telegram-bot-token",
+    ],
+)
+def test_an_audit_that_could_not_read_the_node_does_not_come_out_clean(
+    node: Path, close_access: Any, monkeypatch: pytest.MonkeyPatch, closed: str
+) -> None:
+    close_access(node / closed)
+    code, said = _clean_audit(monkeypatch)
+    assert code == 2, said
+    assert "trace failed" in said
+    assert "Declared exception: Not checked" in said and str(node) in said
+    assert "needs the model server" not in said
+
+
+@pytest.mark.parametrize(
+    "closed",
+    [
+        ".",
+        "secrets",
+        "bridge-telegram",
+        "bridge-telegram/secrets",
+        "bridge-telegram/bindings.json",
+        "bridge-telegram/telegram.json",
+        "secrets/telegram-bot-token",
+    ],
+)
+def test_admin_chat_actions_say_a_refused_node_needs_an_administrator(
+    node: Path, close_access: Any, closed: str
+) -> None:
+    close_access(node / closed)
+    for action, inputs in (
+        (AdminChatActions.chat_telegram_setup, {"botToken": "1:x"}),
+        (AdminChatActions.chat_telegram_off, {}),
+        (AdminChatActions.chat_telegram_users, {}),
+        (AdminChatActions.chat_telegram_remove, {"id": "5"}),
+    ):
+        answer = action(inputs)
+        assert answer["ok"] is False and "administrator" in answer["summary"], answer
+        assert answer.get("refused") != "busy"
+    status = AdminChatActions.chat_status({})
+    assert status["ok"] is True and "administrator" in status["summary"]
+    assert status["fields"]["items"][0]["needsAdministrator"] is True
+    assert AdminChatActions.telegram_user_ids() == []
+
+
+def test_admin_chat_status_does_not_mind_a_folder_it_does_not_read(
+    node: Path, close_access: Any
+) -> None:
+    close_access(node / "node")
+    status = AdminChatActions.chat_status({})
+    assert status["fields"]["items"][0]["configured"] is True
+    assert "administrator" not in status["summary"]
+
+
+def test_admin_setup_says_a_node_it_may_not_write_needs_an_administrator(
+    node: Path, close_access: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.rmtree(node / "secrets")
+    close_access(node, 0o555)
+    monkeypatch.setattr(AdminChatActions, "TELEGRAM_GET_ME", lambda _root, _token: {"id": 9})
+    answer = AdminChatActions.chat_telegram_setup({"botToken": "123456:ABCDEF-test-token"})
+    assert answer["ok"] is False and "administrator" in answer["summary"]
+
+
+@pytest.mark.parametrize("closed", [".", "secrets"])
+def test_a_refused_default_node_folder_is_reported_under_an_explicit_codex_home(
+    chat_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    close_access: Any,
+    closed: str,
+) -> None:
+    del chat_home  # it sets CODEX_HOME, as `ragon` does for every command it runs
+    node = _installed_node(tmp_path / "Ragon")
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path))
+    close_access(node / closed)
+    code, said = _clean_audit(monkeypatch)
+    assert code == 2 and "Declared exception: Not checked" in said and str(node) in said

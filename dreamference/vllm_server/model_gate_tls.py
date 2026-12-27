@@ -66,16 +66,21 @@ class ModelGateTls:
         Returns:
             list[str]: DNS names, without repeats.
         """
-        from dreamference.node.node_identity import NodeIdentity
-        from dreamference.remote.remote_settings import RemoteSettings
-
         host = socket.gethostname().strip().lower().rstrip(".")
         short = host.split(".", 1)[0]
         wanted = [f"{short}.local", host, LOOPBACK_NAME] if short else [LOOPBACK_NAME]
-        overlay = RemoteSettings.held_overlay_name(NodeIdentity.read(), RemoteSettings.read())
+        overlay = cls.vpn_name()
         if overlay:
             wanted.append(overlay)
         return list(dict.fromkeys(wanted))
+
+    @classmethod
+    def vpn_name(cls) -> str | None:
+        """This machine's own name on the VPN, or None while it is not enrolled there."""
+        from dreamference.node.node_identity import NodeIdentity
+        from dreamference.remote.remote_settings import RemoteSettings
+
+        return RemoteSettings.held_overlay_name(NodeIdentity.read(), RemoteSettings.read())
 
     @classmethod
     def ensure(cls, directory: Path | None = None, names: list[str] | None = None) -> Path:

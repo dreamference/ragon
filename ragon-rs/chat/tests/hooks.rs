@@ -172,6 +172,26 @@ async fn anything_else_gets_the_same_fixed_404_and_no_handler_call() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }
 
+// Red-team D3: RFC 9112 forbids whitespace before the colon of a field and a control byte in a value.
+#[tokio::test]
+async fn a_header_with_space_before_the_colon_or_a_control_byte_is_refused() {
+    let dir = scratch("d3");
+    let (handler, calls, _) = counting();
+    let hooks = serve(&dir.0, handler).await;
+    let cases: Vec<Vec<u8>> = vec![
+        format!("POST {} HTTP/1.1\r\nContent-Length : 2\r\n\r\n{{}}", right()).into_bytes(),
+        format!("POST {} HTTP/1.1\r\nContent-Length: 2\r\nX: a\u{0}b\r\n\r\n{{}}", right()).into_bytes(),
+        format!("POST {} HTTP/1.1\r\nContent-Length: 2\r\n X: folded\r\n\r\n{{}}", right()).into_bytes(),
+    ];
+    for (n, raw) in cases.iter().enumerate() {
+        let (reply, _) = exchange(hooks.address, raw).await;
+        assert_eq!(reply, FIXED_404, "case {n}: {}", String::from_utf8_lossy(&reply));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let (reply, _) = exchange(hooks.address, &post(&right(), b"{}")).await;
+    assert_ne!(reply, FIXED_404, "the plain request must still be served");
+}
+
 #[tokio::test]
 async fn the_body_cap_counts_bytes_not_promises() {
     let dir = scratch("cap");
@@ -386,4 +406,55 @@ fn scratch_folders_are_exclusive_private_and_never_predictable() {
     drop((a, b));
     assert!(planted.join("keep").exists(), "a planted folder is never deleted");
     std::fs::remove_dir_all(&planted).unwrap();
+}
+
+// -- KW6-R4: `ragon chat status` checks the public handshake presents the node's current leaf -------
+
+async fn leaf(address: std::net::SocketAddr, cert: PathBuf) -> hooks::Leaf {
+    tokio::task::spawn_blocking(move || hooks::check_leaf(&address.to_string(), "hooks.test", &cert)).await.unwrap()
+}
+
+#[tokio::test]
+async fn kw6_the_handshake_is_current_other_silent_or_has_nothing_to_compare() {
+    let dir = scratch("leaf");
+    let listener = serve(&dir.0, Arc::new(|_| Box::pin(async { None }))).await;
+    let node_cert = dir.0.join(hooks::CERT_FILE);
+    assert_eq!(leaf(listener.address, node_cert.clone()).await, hooks::Leaf::Current);
+
+    // The node's file says another leaf (a stale or foreign certificate is what the box shows).
+    let other = scratch("leaf-other");
+    write_cert(&other.0);
+    assert_eq!(leaf(listener.address, other.0.join(hooks::CERT_FILE)).await, hooks::Leaf::Other);
+
+    // No certificate on the node: nothing to compare, and that is a failure, not a pass.
+    assert_eq!(leaf(listener.address, dir.0.join("missing.pem")).await, hooks::Leaf::NoCertificate);
+    let empty = dir.0.join("empty.pem");
+    std::fs::write(&empty, "").unwrap();
+    assert_eq!(leaf(listener.address, empty).await, hooks::Leaf::NoCertificate);
+
+    // Nothing listens.
+    listener.stop();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(leaf(listener.address, node_cert).await, hooks::Leaf::NoAnswer);
+}
+
+#[test]
+fn kw6_the_recorded_name_comes_only_from_an_enabled_plain_host_name_and_the_lines_say_which_failure() {
+    let home = scratch("leaf-name");
+    let folder = hooks::folder(&home.0);
+    std::fs::create_dir_all(&folder).unwrap();
+    let write = |text: &str| std::fs::write(folder.join(hooks::SETTINGS_FILE), text).unwrap();
+    assert_eq!(hooks::recorded_name(&home.0), None, "no file");
+    write(r#"{"enabled":true,"name":"hooks.example.org","port":3110}"#);
+    assert_eq!(hooks::recorded_name(&home.0).as_deref(), Some("hooks.example.org"));
+    write(r#"{"enabled":false,"name":"hooks.example.org"}"#);
+    assert_eq!(hooks::recorded_name(&home.0), None);
+    for bad in ["", "localhost", "a b.c", "x.y/z", "evil.example.org:1"] {
+        write(&format!(r#"{{"enabled":true,"name":"{bad}"}}"#));
+        assert_eq!(hooks::recorded_name(&home.0), None, "{bad}");
+    }
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::Current).contains("presents the node's current certificate"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::Other).contains("not the node's current one"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoAnswer).contains("nothing answers"));
+    assert!(hooks::leaf_line("h.example.org", hooks::Leaf::NoCertificate).contains("no certificate"));
 }

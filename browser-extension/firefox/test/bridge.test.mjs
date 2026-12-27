@@ -28,6 +28,17 @@ test("a bad pairing code opens no socket", () => {
   assert.equal(FakeSocket.last, null);
 });
 
+test("a mistyped code preserves a connected link and its window", async () => {
+  const { b, sock, states } = await connected();
+  assert.ok((await cmd(sock, { id: 1, thread: "a", cmd: "open_scope" })).ok);
+  assert.equal(b.connect("rgx1.80.nope"), false);
+  assert.equal(b.state, "connected");
+  assert.equal(states.at(-1), "connected");
+  assert.equal(FakeSocket.last, sock);
+  assert.ok((await cmd(sock, { id: 2, thread: "a", cmd: "tabs" })).ok);
+  assert.equal(sock.closed, false);
+});
+
 test("the secret is never sent; the hello carries only a mac", async () => {
   const { sock } = await connected();
   for (const s of sock.out) assert.equal(s.includes(TOKEN), false);

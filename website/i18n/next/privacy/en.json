@@ -1,6 +1,6 @@
 {
   "privacy.title": "Privacy | Ragon",
-  "privacy.description": "What Ragon sends (nothing) and what the Ragon website sets.",
+  "privacy.description": "What Ragon sends and does not send, and what the Ragon website sets.",
   "privacy.home": "Home",
   "privacy.heading": "Privacy",
   "privacy.intro": "Two different things: the program that runs on your machine, and this website.",
@@ -12,8 +12,8 @@
   "privacy.entity_heading": "Responsible for this website",
   "privacy.entity_label": "Responsible:",
   "privacy.entity": "The Ragon project",
-  "privacy.sent_heading": "What Ragon sends: nothing",
-  "privacy.sent": "Ragon, the program on your machine, sends nothing to us or to anyone else: no telemetry, no analytics, no crash reports. You can check it yourself with the command ragon-admin audit egress.",
+  "privacy.sent_heading": "What Ragon does not send",
+  "privacy.sent": "Ragon, the program on your machine, sends no analytics and no crash reports to us or to anyone else, and by default no telemetry. On a Mac or Windows node, an administrator can turn on an export of records about its operations, such as their names, timings and errors, to a collector they control. What it does send, such as model requests, searches, downloads and updates, is listed under <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when\">what reaches the network, and when</a>. To check an agent session, <code>ragon-admin audit egress</code> on Linux and <code>ragon audit egress</code> on Windows trace it and report what it contacts; the list above covers more than such a session. A Mac node has no such audit.",
   "privacy.set_heading": "What this website sets",
   "privacy.set_intro": "The website is not the program. It is planned to set advertising cookies from two networks, on every website page (front page, documentation and blog), so that visitors can be shown Ragon ads later. Audiences are collected before any ad runs.",
   "privacy.set_reddit": "Reddit advertising: the cookies _rdt_uuid and _rdt_cid, from Reddit's advertising pixel (as listed by the network, about 90 days). Reddit receives the page address and a visitor identifier.",

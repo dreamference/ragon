@@ -1,11 +1,13 @@
 """Exercise the desk commands in a temporary bundle with a fake host PATH."""
 
+import base64
 import contextlib
 
 try:  # POSIX only; the tests that lock a file are skipped on Windows (tests/conftest.py)
     import fcntl
 except ImportError:
     fcntl = None
+import io
 import json
 import os
 import runpy
@@ -19,6 +21,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 import pytest
 
@@ -27,6 +30,7 @@ REFUSAL = (
     "This package is not part of Ragon's desk tools. "
     "Ask the user to run `ragon desk add <package>`."
 )
+WORK_REPORT_PREFIX = "RAGON_DESK_WORK_REPORT:"
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="exercises the POSIX bundle entry points")
 
 
@@ -360,6 +364,27 @@ def test_soffice_discovers_opt_in_layouts(desk, monkeypatch, platform, layout, c
     _executable(program, "")
     expected = program if config == "[features]\ndesk_office = true\n" else None
     assert office_command() == expected
+
+
+@pytest.mark.parametrize(("windows", "expected"), [(True, "profile"), (False, "shell-home")])
+def test_ragon_docs_is_looked_for_in_the_launchers_home(desk, monkeypatch, windows, expected):
+    """On Windows the profile folder counts, whatever HOME a shell set (#2623)."""
+    namespace = runpy.run_path(str(desk.root / "bin" / "desk_tool.py"))
+    monkeypatch.setitem(namespace["docs_command"].__globals__, "WINDOWS", windows)
+    monkeypatch.delenv("RAGON_DOCS_BIN", raising=False)
+    homes = {"HOME": "shell-home", "USERPROFILE": "profile"}
+    for variable, folder in homes.items():
+        home = desk.root.parent / folder
+        program = (
+            home / ".local/share/dreamference/ragon/bin" / f"ragon-docs{'.exe' if windows else ''}"
+        )
+        program.parent.mkdir(parents=True)
+        program.write_text("")
+        program.chmod(0o755)
+        monkeypatch.setenv(variable, str(home))
+    found = namespace["docs_command"]()
+    assert found is not None
+    assert found.is_relative_to(desk.root.parent / expected)
 
 
 def test_soffice_uses_private_profile_and_forwards_status(desk):
@@ -1045,6 +1070,20 @@ def test_desk_check_pdf_caps_text_and_renders_eight_pages_at_80_dpi(desk):
     assert result.stdout.endswith("View each image with `view_image` before answering.\n")
 
 
+def _parse_work_report(output: str) -> dict[str, object]:
+    lines = [
+        line.rstrip("\r").removeprefix(WORK_REPORT_PREFIX)
+        for line in output.split("\n")
+        if line.startswith(WORK_REPORT_PREFIX)
+    ]
+    if len(lines) != 1:
+        raise ValueError(f"Expected one Work report line, got {len(lines)}: {output!r}")
+    report = json.loads(lines[0])
+    if not isinstance(report, dict):
+        raise ValueError(f"Expected a JSON object from Work helper, got {type(report).__name__}")
+    return report
+
+
 @pytest.mark.parametrize("with_ui", [False, True], ids=["checker", "work"])
 def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
     from reportlab.pdfgen import canvas
@@ -1075,13 +1114,15 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
         script = """
         import { readFileSync } from "node:fs";
         import { createServer } from "vite";
+        // Vite logs to this stdout; at "warn" only the report is written there, and warnings go to stderr.
         const vite = await createServer({
           configFile: false,
+          logLevel: "warn",
           server: { middlewareMode: true, hmr: false, watch: null },
         });
         try {
           const { DeskFolderSession } = await vite.ssrLoadModule("/src/desk.ts");
-          const { item, cwd, name, path } = JSON.parse(readFileSync(0, "utf8"));
+          const { item, cwd, name, path, prefix } = JSON.parse(readFileSync(0, "utf8"));
           const client = {
             request: async (method) => method === "fs/readDirectory"
               ? { entries: [{ fileName: name, isFile: true, isDirectory: false }] }
@@ -1093,7 +1134,9 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
             session.selectFile(path);
             session.setTurns([{ id: "turn", status: "completed", items: [item] }]);
             const { steps, checkPages } = session.snapshot();
-            console.log(JSON.stringify({ summary: steps[0].text, checkPages }));
+            process.stdout.write(
+              `\\n${prefix}${JSON.stringify({ summary: steps[0].text, checkPages })}\\n`
+            );
           } finally {
             session.stop();
           }
@@ -1105,14 +1148,20 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
             [os.path.realpath(node), "--input-type=module", "-e", script],
             cwd=ui,
             input=json.dumps(
-                {"item": item, "cwd": str(path.parent), "name": path.name, "path": str(path)}
+                {
+                    "item": item,
+                    "cwd": str(path.parent),
+                    "name": path.name,
+                    "path": str(path),
+                    "prefix": WORK_REPORT_PREFIX,
+                }
             ),
             capture_output=True,
             text=True,
             timeout=30,
             check=True,
         ).stdout
-        report = json.loads(output)
+        report = _parse_work_report(output)
         assert report["summary"] == f"Checked {path.name}: 1 page, no problems"
         images = list((path.parent / "tmp" / "check" / path.name).glob("run-*/page-*.png"))
         assert [image.name for image in images] == ["page-1.png"]
@@ -1121,6 +1170,100 @@ def test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, with_ui):
         header, count, *_ = result.stdout.splitlines()
         assert header == r"Opened report\n99 pages.\rappendix.pdf."
         assert count == "1 page."
+
+
+def _stage_vite_for_real_desk_ts(tmp_path: Path) -> Path:
+    base_uri = (BIN.parents[2] / "desktop" / "ui").as_uri() + "/"
+    fake_repo = tmp_path / "ui-fixture"
+    vite_dir = fake_repo / "desktop" / "ui" / "node_modules" / "vite"
+    vite_dir.mkdir(parents=True)
+    (fake_repo / "desktop" / "ui" / "package.json").write_text(
+        json.dumps({"type": "module"}),
+        encoding="utf-8",
+    )
+    (vite_dir / "package.json").write_text(
+        json.dumps({"name": "vite", "type": "module", "exports": "./index.js"}),
+        encoding="utf-8",
+    )
+    (vite_dir / "loader.mjs").write_text(
+        "export async function resolve(specifier, context, nextResolve) {\n"
+        "  if (specifier.startsWith('highlight.js/')) {\n"
+        "    return {\n"
+        "      shortCircuit: true,\n"
+        "      url: 'data:text/javascript,export default { registerLanguage() {} }',\n"
+        "    };\n"
+        "  }\n"
+        "  if (\n"
+        "    specifier.startsWith('./') &&\n"
+        "    !specifier.endsWith('.ts') &&\n"
+        "    context.parentURL?.endsWith('.ts')\n"
+        "  ) {\n"
+        "    return nextResolve(`${specifier}.ts`, context);\n"
+        "  }\n"
+        "  return nextResolve(specifier, context);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (vite_dir / "index.js").write_text(
+        'import { register } from "node:module";\n'
+        'register("./loader.mjs", import.meta.url);\n'
+        "export async function createServer() {\n"
+        "  return {\n"
+        "    ssrLoadModule: (target) =>\n"
+        f"      import(new URL(target.replace(/^\\//, ''), {json.dumps(base_uri)}).href),\n"
+        "    close: async () => {},\n"
+        "  };\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    return fake_repo / "ragon-rs" / "desk-env" / "bin"
+
+
+@pytest.mark.parametrize(
+    ("before_stdout", "after_stdout"),
+    [
+        ("1:23:45 PM [vite] (ssr) page reload src/desk.ts\n", ""),
+        ("12:34:56 [vite] (ssr) deps optimized\n", "12:34:57 [vite] server closed\n"),
+        ('{"vite":"diagnostic"}\n09:08:07 [vite] partial ', "\n{trailing noise}\n"),
+    ],
+    ids=["single-digit-hour", "two-digit-hour-and-close", "json-and-partial-line"],
+)
+def test_desk_check_pdf_frames_work_reads_only_helper_json(
+    desk, tmp_path, monkeypatch, before_stdout, after_stdout
+):
+    if shutil.which("node") is None:
+        pytest.skip("the Work preview test needs Node")
+    ui = BIN.parents[2] / "desktop" / "ui"
+    options = [os.environ["NODE_OPTIONS"]] if "NODE_OPTIONS" in os.environ else []
+    if not (ui / "node_modules" / "vite").is_dir():
+        monkeypatch.setattr(sys.modules[__name__], "BIN", _stage_vite_for_real_desk_ts(tmp_path))
+        options.append("--no-warnings")
+        # Node 22 strips types only when asked; 23.6 and later do by themselves.
+        probe = [shutil.which("node"), "-p", "Boolean(process.features.typescript)"]
+        if subprocess.check_output(probe, text=True).strip() != "true":
+            options.append("--experimental-strip-types")
+    hook_js = f"process.stdout.write({json.dumps(before_stdout)});"
+    if after_stdout:
+        hook_js += f"process.on('exit', () => process.stdout.write({json.dumps(after_stdout)}));"
+    encoded_hook = base64.b64encode(hook_js.encode("utf-8")).decode("ascii")
+    options.append(f"--import=data:text/javascript;base64,{encoded_hook}")
+    monkeypatch.setenv("NODE_OPTIONS", " ".join(options))
+
+    test_desk_check_pdf_frames_multiline_filename_and_excerpt(desk, True)
+
+
+@pytest.mark.parametrize(
+    "bad_output",
+    [
+        "1:23:45 PM [vite] helper exited before emitting report\n",
+        f"{WORK_REPORT_PREFIX}{{}}\n{WORK_REPORT_PREFIX}{{}}\n",
+        f"{WORK_REPORT_PREFIX}[]\n",
+    ],
+    ids=["missing-report", "duplicate-report", "non-object-report"],
+)
+def test_parse_work_report_refuses_unexpected_helper_output(bad_output):
+    with pytest.raises(ValueError, match="Work"):
+        _parse_work_report(bad_output)
 
 
 def test_desk_check_pdf_blank_form_field_and_missing_text_layer(desk):
@@ -1340,3 +1483,51 @@ def test_a_relative_windows_install_folder_is_never_used(tmp_path, monkeypatch, 
         monkeypatch.delenv(folder, raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local") if absolute else "local")
     assert office_command() == (soffice if found else None)
+
+
+@pytest.mark.parametrize(("console", "expected"), [(True, "soffice.com"), (False, "soffice.exe")])
+def test_windows_office_prefers_the_console_launcher(tmp_path, monkeypatch, console, expected):
+    # soffice.exe shows --version in a dialog that hangs a headless session on Windows;
+    # soffice.com beside it answers on the console, so the shim runs it when it is there.
+    monkeypatch.syspath_prepend(str(BIN))
+    desk_tool = runpy.run_path(str(BIN / "desk_tool.py"))
+    office = tmp_path / "office"
+    _executable(office / "soffice.exe", "")
+    if console:
+        _executable(office / "soffice.com", "")
+    office_command = desk_tool["office_command"]
+    monkeypatch.setitem(office_command.__globals__, "ROOT", tmp_path)
+    monkeypatch.setitem(office_command.__globals__, "WINDOWS", True)
+    monkeypatch.setitem(office_command.__globals__, "native_command", lambda *_: None)
+    monkeypatch.setattr(sys, "platform", "win32")
+    for folder in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"):
+        monkeypatch.delenv(folder, raising=False)
+    assert office_command() == office / expected
+
+
+def test_the_check_report_is_utf8_whatever_the_code_page(monkeypatch):
+    # Windows runs the checker under -I, which ignores PYTHONUTF8, so a pipe gets cp1252
+    # and an en dash in a text excerpt reached the eval as byte 0x96; main("check") pins UTF-8.
+    monkeypatch.syspath_prepend(str(BIN))
+    desk_tool = runpy.run_path(str(BIN / "desk_tool.py"))
+    excerpt = f"Lease Renewal {chr(0x2013)} Suite 4B"
+    fake_check = ModuleType("desk_check")
+
+    def emit_report(_args, **_kwargs):
+        print(excerpt)
+        print(excerpt, file=sys.stderr)
+        return 0
+
+    monkeypatch.setattr(fake_check, "check", emit_report, raising=False)
+    monkeypatch.setitem(sys.modules, "desk_check", fake_check)
+    raw_out = io.BytesIO()
+    raw_err = io.BytesIO()
+    stdout = io.TextIOWrapper(raw_out, encoding="cp1252")
+    stderr = io.TextIOWrapper(raw_err, encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", stdout)
+    monkeypatch.setattr(sys, "stderr", stderr)
+    assert desk_tool["main"]("check", ["report.docx"]) == 0
+    stdout.flush()
+    stderr.flush()
+    assert raw_out.getvalue().decode("utf-8").strip() == excerpt
+    assert raw_err.getvalue().decode("utf-8").strip() == excerpt

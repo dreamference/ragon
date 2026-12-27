@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import errno
+import importlib.util
 import json
 import os
+import subprocess
+import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -86,7 +92,8 @@ def test_save_refuses_a_state_over_the_limit_and_leaves_no_temp_file(
     monkeypatch.setattr(mgc, "STATE_LIMIT", 20)
     with pytest.raises(ValueError):
         tasks.save({"environments": {}, "tasks": {"x": {"p": "y" * 100}}})
-    assert sorted(p.name for p in tmp_path.iterdir()) == [mgc.STATE_FILE]
+    # Windows keeps its lock file there.
+    assert {p.name for p in tmp_path.iterdir()} - {mgc.LOCK_FILE} == {mgc.STATE_FILE}
     monkeypatch.undo()
     assert tasks.load() == {"environments": {}, "tasks": {}}
 
@@ -158,6 +165,7 @@ def test_expire_skips_paused_and_final_tasks_and_discounts_paused_time(tmp_path:
             "done": {"status": mgc.COMPLETED, "created_at": now - 5 * limit},
         },
     }
+    tasks.save(state)
     tasks.expire(state)
     assert state["tasks"]["late"]["status"] == mgc.FAILED
     assert state["tasks"]["late"]["secret"] is None
@@ -326,6 +334,9 @@ def test_one_members_large_results_leave_room_for_the_others(small_store):
     assert create(tasks, env, "bob")[0] == 200
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a Windows primary runs no cloud task, so no result comes"
+)
 def test_a_result_that_cannot_fit_keeps_the_diff_and_reports_its_location(tmp_path, monkeypatch):
     tasks, env = store(tmp_path)
     monkeypatch.setattr(mgc, "USER_LIMIT", 4096, raising=False)
@@ -365,5 +376,206 @@ def test_a_full_store_answers_like_an_unwritable_one(tmp_path, monkeypatch):
     state["tasks"][identifier]["paused_at"] = None
     tasks.expire(state)
     report = {"status": "completed", "diff": "+y" * 500}
+    (tmp_path / mgc.STATE_FILE).unlink()  # it says that the task ended, and that would stand
     state["tasks"][identifier].update(status=mgc.RUNNING)
     assert tasks.accept_report(state, state["tasks"][identifier], report)[0] == 503
+
+
+# -- the store's lock ---------------------------------------------------------------------------
+
+HOLDER = """
+import sys
+from dreamference.vllm_server.model_gate_cloud import CloudTasks
+with CloudTasks(sys.argv[1]).changing():
+    print("held", flush=True)
+    sys.stdin.read()
+"""
+
+
+@pytest.fixture
+def like_windows(monkeypatch):
+    """No `fcntl`, no opening of a folder, and `msvcrt`, whose lock belongs to one open file."""
+    if sys.platform == "win32":
+        return
+    import fcntl
+
+    real_open = os.open
+
+    def open_file(path, flags, mode=0o777, *, dir_fd=None):
+        if dir_fd is None and Path(path).is_dir():
+            raise PermissionError(errno.EACCES, "Permission denied", str(path))
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    def locking(descriptor, mode, _size):
+        try:
+            fcntl.flock(descriptor, mode)
+        except BlockingIOError as error:
+            raise PermissionError(errno.EACCES, "Permission denied") from error
+
+    fake = SimpleNamespace(
+        LK_NBLCK=fcntl.LOCK_EX | fcntl.LOCK_NB, LK_UNLCK=fcntl.LOCK_UN, locking=locking
+    )
+    monkeypatch.setitem(sys.modules, "fcntl", None)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    monkeypatch.setattr(mgc, "fcntl", None, raising=False)
+    monkeypatch.setattr(os, "open", open_file)
+
+
+@pytest.mark.parametrize("folder", ["", mgc.STORE_DIR])
+def test_the_store_can_be_changed_where_a_folder_cannot_be_opened(tmp_path, like_windows, folder):
+    (tmp_path / folder).mkdir(exist_ok=True)
+    tasks = CloudTasks(str(tmp_path))
+    env = tasks.add_environment("acme", REPO)
+    assert env in tasks.load()["environments"]
+    assert tasks.remove_environment(env)
+    assert (tmp_path / folder / mgc.STATE_FILE).is_file()
+
+
+def test_the_lock_file_keeps_a_second_holder_out_and_lets_a_waiter_in(tmp_path, like_windows):
+    first, second = CloudTasks(str(tmp_path)), CloudTasks(str(tmp_path))
+    taken = threading.Event()
+
+    def wait_for_it():
+        with second._starts(wait=float("inf")) as held:
+            if held:
+                taken.set()
+
+    waiter = threading.Thread(target=wait_for_it, daemon=True)
+    with first.changing() as state:
+        first.save(state)  # the thread that has the lock gets it again
+        with pytest.raises(BlockingIOError), second.changing(wait=0):
+            pass
+        waiter.start()
+        assert not taken.wait(0.2)
+    assert taken.wait(10)
+    waiter.join(10)
+
+
+def test_a_wait_without_an_end_stops_at_an_error_that_is_not_a_held_lock(
+    tmp_path, like_windows, monkeypatch
+):
+    def broken(_lock):
+        raise OSError(errno.EINVAL, "Invalid argument")
+
+    monkeypatch.setattr(CloudTasks, "_try_lock", staticmethod(broken))
+    with (
+        pytest.raises(OSError, match="Invalid"),
+        CloudTasks(str(tmp_path))._starts(wait=mgc.math.inf),
+    ):
+        pass
+
+
+def test_a_waiting_job_ends_after_its_day_where_no_worker_runs(tmp_path, like_windows):
+    tasks, env = store(tmp_path)
+    identifier = create(tasks, env, "alice")[1]["id"]
+    state = tasks.load()
+    state["tasks"][identifier].update(status=mgc.RUNNING, error=None)
+    assert tasks._ends_wait(identifier, state["tasks"][identifier])
+
+
+def test_another_process_is_kept_out_until_the_holder_dies(tmp_path):
+    tasks = CloudTasks(str(tmp_path))
+    with subprocess.Popen(
+        [sys.executable, "-c", HOLDER, str(tmp_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=Path(__file__).parents[1],
+    ) as holder:
+        try:
+            assert holder.stdout.readline().strip() == "held"
+            with pytest.raises(BlockingIOError), tasks.changing(wait=0.1):
+                pass
+        finally:
+            holder.kill()
+    assert tasks.add_environment("acme", REPO) in tasks.load()["environments"]
+
+
+def _windows_host(monkeypatch: pytest.MonkeyPatch):
+    """A second copy of the module that locks as a Windows host does: a byte lock, no folder lock."""
+    fcntl = pytest.importorskip("fcntl")
+
+    def locking(descriptor: int, mode: int, _length: int) -> None:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_UN if mode == 0 else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise OSError(errno.EACCES, "held") from error
+
+    fake = SimpleNamespace(locking=locking, LK_UNLCK=0, LK_NBLCK=2)
+    monkeypatch.setitem(sys.modules, "msvcrt", fake)
+    spec = importlib.util.spec_from_file_location("windows_host_cloud", mgc.__file__)
+    assert spec and spec.loader
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    monkeypatch.setattr(host, "fcntl", None)
+    return host
+
+
+@pytest.mark.parametrize("first", ["host", "container"])
+def test_a_windows_host_and_a_container_gate_exclude_each_other(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """#2581: the two lock different things, so each must also see the other's claim."""
+    sides = {
+        "host": _windows_host(monkeypatch).CloudTasks(str(tmp_path)),
+        "container": CloudTasks(str(tmp_path)),
+    }
+    holder = sides.pop(first)
+    (other,) = sides.values()
+    with _windows_host(monkeypatch).CloudTasks(str(tmp_path)).changing():
+        pass  # the host has used the store once: this machine shares it with Windows
+    with holder.changing(), pytest.raises(BlockingIOError), other.changing(wait=0.05):
+        pass
+    with other.changing(wait=0.05) as state:  # freed: the other side gets it
+        assert state["tasks"] == {}
+
+
+@pytest.mark.parametrize("side", ["host", "container"])
+def test_a_claim_left_by_a_dead_process_does_not_hold_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, side: str
+) -> None:
+    host = _windows_host(monkeypatch)
+    with host.CloudTasks(str(tmp_path)).changing():
+        pass
+    tasks = (host.CloudTasks if side == "host" else CloudTasks)(str(tmp_path))
+    mine, theirs = ("windows", "linux") if side == "host" else ("linux", "windows")
+    claim = tmp_path / ".cloud-store.claim"
+    claim.write_text(mine, encoding="utf-8")  # of this side: the lock just taken proves it dead
+    with tasks.changing(wait=0.05):
+        pass
+    claim.write_text(theirs, encoding="utf-8")  # fresh, of the other side: it may be alive
+    with pytest.raises(BlockingIOError), tasks.changing(wait=0.05):
+        pass
+    os.utime(claim, (time.time() - 3600,) * 2)
+    with tasks.changing(wait=0.05):
+        pass
+    assert not claim.exists()
+
+
+def _files_of_a_change(module, store: Path) -> tuple[list[str], bytes | None, list[str]]:
+    """The files of an unused store while `module` changes it, the claim's text, the files after."""
+    claim = store / ".cloud-store.claim"
+    with module.CloudTasks(str(store)).changing():
+        held = sorted(entry.name for entry in store.iterdir())
+        side = claim.read_bytes() if claim.exists() else None
+    return held, side, sorted(entry.name for entry in store.iterdir())
+
+
+_CLAIMED_BY_WINDOWS = (
+    [".cloud-store.claim", ".cloud-store.lock"],
+    b"windows",
+    [".cloud-store.lock"],
+)
+
+
+def test_a_store_no_windows_host_has_used_gets_no_claim_file(tmp_path: Path) -> None:
+    """On native Windows this process is the host that uses the store: it claims, then releases."""
+    expected = _CLAIMED_BY_WINDOWS if mgc.fcntl is None else ([], None, [])
+    assert _files_of_a_change(mgc, tmp_path) == expected
+
+
+def test_a_windows_host_claims_from_its_first_use_of_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _windows_host(monkeypatch)
+    assert _files_of_a_change(host, tmp_path) == _CLAIMED_BY_WINDOWS

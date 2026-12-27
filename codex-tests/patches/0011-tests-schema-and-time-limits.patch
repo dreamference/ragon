@@ -1,7 +1,7 @@
 diff --git a/codex-rs/.config/nextest.toml b/codex-rs/.config/nextest.toml
 --- a/codex-rs/.config/nextest.toml
 +++ b/codex-rs/.config/nextest.toml
-@@ -20,6 +20,16 @@ slow-timeout = { period = "1m", terminate-after = 3 }
+@@ -20,6 +20,22 @@ slow-timeout = { period = "1m", terminate-after = 3 }
  filter = 'package(codex-cli) & binary(app_server_daemon) & test(packaged_daemon_)'
  slow-timeout = { period = "1m", terminate-after = 2 }
  
@@ -13,6 +13,12 @@ diff --git a/codex-rs/.config/nextest.toml b/codex-rs/.config/nextest.toml
 +[[profile.default.overrides]]
 +# Six host name lookups that each take ten seconds: the slowness is what it tests.
 +filter = 'package(ragon-launcher) & test(=tests::slow_local_lookup_reaches_models_and_by_name_sign_in)'
++slow-timeout = { period = "1m", terminate-after = 3 }
++
++[[profile.default.overrides]]
++# Pairs a node again after each way a pairing can end, 14 of them, with several launcher starts each; a
++# hosted runner needs over a minute for it.
++filter = 'package(ragon-launcher) & test(=node_pairing::ends_tests::pairing_again_works_after_every_ending)'
 +slow-timeout = { period = "1m", terminate-after = 3 }
 +
  [profile.default.junit]

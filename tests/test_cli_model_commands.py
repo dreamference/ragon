@@ -90,7 +90,11 @@ def downloads(monkeypatch):
     calls = []
     for name in ("download_model", "download_model_with_drafter", "download_all_models"):
         monkeypatch.setattr(
-            controller, name, lambda *a, _name=name, **k: calls.append((_name, a, k))
+            controller,
+            name,
+            lambda *a, _name=name, **k: (
+                calls.append((_name, a, k)) or ({} if _name == "download_all_models" else True)
+            ),
         )
     return calls
 
@@ -268,6 +272,38 @@ def test_server_start_uses_the_alias_saved_by_main_model_set(config_path, monkey
     assert launch.call_args.kwargs["model"] == _NEW_MODEL_ALIAS
 
 
+def test_server_start_no_diffusion_skips_the_sidecar(config_path, monkeypatch):
+    """`server start --no-diffusion` never starts the diffusion sidecar, even when it is enabled."""
+    launch = Mock()
+    diffusion_start = Mock()
+    monkeypatch.setattr(VLLMServerManager, "start_server", launch)
+    monkeypatch.setattr(ModelMatrixRegistry, "diffusion_enabled", classmethod(lambda cls: True))
+    monkeypatch.setattr(DiffusionServerManager, "start_server", diffusion_start)
+    monkeypatch.setattr(DiffusionServerManager, "remove_leftover", Mock())
+    monkeypatch.setattr(NodeAdvertiser, "on_server_starting", Mock())
+    monkeypatch.setattr(NodeAdvertiser, "on_server_stopped", Mock())
+    monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", Mock())
+    monkeypatch.setattr(DreamferenceCLIController, "_after_server_ready", Mock())
+    monitor = Mock(server_ready=True)
+    monkeypatch.setattr(controller, "create_model_loading_monitor", Mock(return_value=monitor))
+
+    DreamferenceCLIController.run_cli(
+        [
+            "--config",
+            str(config_path),
+            "server",
+            "start",
+            "--model",
+            DEFAULT_MODEL_ALIAS,
+            "--no-diffusion",
+            "--engine",
+            "sglang",
+        ]
+    )
+    launch.assert_called_once()
+    diffusion_start.assert_not_called()
+
+
 def test_model_download_populates_the_configured_model_and_drafter_cache(
     config_path,
     tmp_path,
@@ -300,3 +336,23 @@ def test_model_download_populates_the_configured_model_and_drafter_cache(
     assert _run(config_path, "model", "download") == 0
     assert ModelDownloader.is_model_downloaded(_NEW_MODEL_ALIAS)
     assert ModelDownloader.is_model_downloaded(drafter["model"], drafter["revision"])
+
+
+@pytest.mark.parametrize("argv", [["--model", _NEW_MODEL_ALIAS], ["--all"]])
+def test_model_download_that_fails_online_exits_nonzero(config_path, tmp_path, monkeypatch, argv):
+    # #2679: the Hub unreachable and no `huggingface-cli`; only those two edges are stood in.
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+
+    def unreachable(**_kwargs):
+        raise OSError("the Hub cannot be reached")
+
+    hub = ModuleType("huggingface_hub")
+    hub.snapshot_download = unreachable
+    monkeypatch.setitem(sys.modules, "huggingface_hub", hub)
+    monkeypatch.setattr("shutil.which", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        "dreamference.hardware.release_asset_downloader.ReleaseAssetDownloader.ensure",
+        Mock(return_value=False),
+    )
+
+    assert _run(config_path, "model", "download", *argv) == 1

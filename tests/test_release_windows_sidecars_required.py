@@ -21,6 +21,7 @@ SIDECARS = f"ragon-sidecars-{VERSION}-windows-x86_64.zip"
 ENGINE = f"ragon-engine-{VERSION}-windows-gfx1151.zip"
 MAC_ENGINE = f"ragon-engine-macos-arm64-{VERSION}.tar.gz"
 RESCUE = "ragon-rescue-x86_64-pc-windows-msvc.gz"
+EXPORTER = "ragon-telemetry-export-x86_64-pc-windows-msvc.gz"
 
 
 def _check_script() -> str:
@@ -77,20 +78,20 @@ def _run_step(
 
 
 def test_a_release_without_a_file_the_windows_node_needs_is_refused(tmp_path):
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS], prerelease="false")
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, EXPORTER], prerelease="false")
     assert done.returncode != 0, done.stdout
     assert f"Missing against v0.9.10: {RESCUE}." in done.stdout
 
 
 def test_a_release_without_the_sidecar_archive_is_refused(tmp_path):
     """Bug #1467: such a release gave Windows nodes no web search, voice, image search or forge."""
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, RESCUE], prerelease="false")
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, RESCUE, EXPORTER], prerelease="false")
     assert done.returncode != 0, done.stdout
     assert f"Missing against v0.9.10: {SIDECARS}." in done.stdout
 
 
 def test_a_release_carrying_the_archive_passes_the_check(tmp_path):
-    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, RESCUE], prerelease="false")
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, RESCUE, EXPORTER], prerelease="false")
     assert done.returncode == 0, done.stdout + done.stderr
     assert "::warning::" not in done.stdout
 
@@ -98,3 +99,10 @@ def test_a_release_carrying_the_archive_passes_the_check(tmp_path):
 def test_a_build_without_windows_does_not_expect_it(tmp_path):
     done = _run_step(tmp_path, [MAC_ENGINE], prerelease="true", windows="false")
     assert SIDECARS not in done.stdout
+
+
+def test_a_release_without_the_telemetry_exporter_is_refused(tmp_path):
+    """Bug #2528: the Windows exporter is a file the asset check demands from 0.9.12 on."""
+    done = _run_step(tmp_path, [ENGINE, MAC_ENGINE, SIDECARS, RESCUE], prerelease="false")
+    assert done.returncode != 0, done.stdout
+    assert f"Missing against v0.9.10: {EXPORTER}." in done.stdout

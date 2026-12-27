@@ -21,9 +21,12 @@ from dreamference.vllm_server.vllm_server_manager import (
     MIN_LOAD_TRANSIENT_GB,
 )
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 FLASH_NEXT = "qwen3.8-flash-next-nvfp4-mtp"
 REPO = "local-inference-lab/Qwen3.8-Flash-Next-NVFP4"
-REVISION = "6c01ac378d22f6652c9f392c87700496eca8e5dc"
+REVISION = "c7905098299b9db92f4fa6814759be6e609632f7"
 IMAGE = "vllm/vllm-openai@sha256:1ff6716fe240a922d0d518b8884261e25b0c02eda8e2ce90888e364978249cad"
 # MemTotal of a GB10 in GiB, and the snapshot's size (106.4 GB).
 GB10_TOTAL = 121.6
@@ -194,7 +197,9 @@ def start(monkeypatch):
         return subprocess.CompletedProcess(a, 0, stdout="", stderr="")
 
     monkeypatch.setattr(vllm_server_manager.subprocess, "run", fake_run)
-    monkeypatch.setattr(vllm_server_manager, "MemoryPressureWatchdog", FakeWatchdog)
+    monkeypatch.setattr(
+        "dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog", FakeWatchdog
+    )
     FakeWatchdog.started = []
 
     def go(available: float, **launch) -> dict:

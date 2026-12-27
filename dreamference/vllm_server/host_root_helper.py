@@ -617,10 +617,19 @@ case "$verb" in
                 ;;
             sign-primary)
                 [ $# -ge 2 ] && [ $# -le 17 ] || usage
+                left=$#
                 for name in "$@"; do
+                    left=$((left - 1))
                     case "$name" in
                         "" | [!a-z0-9]* | *[!a-z0-9] | *[!a-z0-9.-]* | *..* | *.-* | *-.*) usage ;;
-                        *@NODE_SUFFIX@) usage ;;
+                        *@NODE_SUFFIX@)
+                            # The primary's own node name, last and never alone. Its id is not held
+                            # against the pinned one, which a restored backup leaves behind.
+                            [ $# -ge 3 ] && [ "$left" -eq 0 ] || usage
+                            label=${name%@NODE_SUFFIX@}
+                            case "$label" in *.*) usage ;; esac
+                            [ ${#label} -le 63 ] || usage
+                            ;;
                     esac
                     [ ${#name} -le 253 ] || usage
                 done

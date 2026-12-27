@@ -1,9 +1,11 @@
 //! A stand-in for the model server, for the supervisor's tests and drills: it answers
 //! `GET /v1/models` with a one-model list, `POST /v1/responses` with a streamed `get_weather` call
-//! (what the tool-call canary asks for) and 404 to anything else, and can be killed on demand
+//! (what the tool-call canary asks for), `GET /ragon/v1/version` with the release it was started with, as
+//! ragon-serve does, and 404 to anything else, and can be killed on demand
 //! (by pid, or `GET /exit` makes it exit with `--exit-code`).
 //!
-//! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--refuse] [--print TEXT] [--read FILE]`
+//! `ragon-standin-engine --port P [--host H] [--pid-file F] [--exit-code N] [--exit-after-ms MS] [--fail-once F] [--refuse] [--print TEXT] [--read FILE]`
+//! `--fail-once` removes the file F and exits 1 at once, and starts as usual when there is none;
 //! `--refuse` exits 3 at once (the "do not retry" code); `--exit-after-ms` exits on its own;
 //! `--print` writes a line of text to stdout and to stderr; `--read` says whether its account may read FILE.
 
@@ -13,6 +15,11 @@ use std::time::Duration;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.starts_with(&["--mode".into(), "drive".into()]) {
+        unread_stage(&args);
+        return;
+    }
     let mut port = 0u16;
     let mut host = "127.0.0.1".to_string();
     let mut pid_file = None;
@@ -27,6 +34,12 @@ fn main() {
             "--host" => host = value,
             "--pid-file" => pid_file = Some(value),
             "--hold-file" => hold_file = Some(value),
+            "--fail-once" => {
+                if std::fs::remove_file(&value).is_ok() {
+                    eprintln!("standin: failed once, as asked");
+                    std::process::exit(1);
+                }
+            }
             "--exit-code" => exit_code = value.parse().expect("--exit-code needs a number"),
             "--exit-after-ms" => exit_after_ms = Some(value.parse::<u64>().expect("--exit-after-ms needs a number")),
             "--print" => {
@@ -112,12 +125,17 @@ fn handle(mut stream: TcpStream) -> bool {
         let _ = stream.flush();
         return false;
     }
+    let version = match std::env::var("RAGON_RELEASE") {
+        Ok(release) if !release.is_empty() => format!(r#"{{"version":"{release}"}}"#),
+        _ => r#"{"version":null}"#.to_string(),
+    };
     let (status, body, exit) = match path {
         "/v1/models" => (
             "200 OK",
             r#"{"object":"list","data":[{"id":"standin","object":"model","owned_by":"ragon"}]}"#,
             false,
         ),
+        "/ragon/v1/version" => ("200 OK", version.as_str(), false),
         "/exit" => ("200 OK", r#"{"exiting":true}"#, true),
         _ => ("404 Not Found", r#"{"error":"not found"}"#, false),
     };
@@ -128,4 +146,22 @@ fn handle(mut stream: TcpStream) -> bool {
     );
     let _ = stream.flush();
     exit
+}
+
+/// An Advisor engine that announces readiness but never consumes the question.
+#[cfg(windows)]
+fn unread_stage(args: &[String]) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let folder = args.windows(2).find(|pair| pair[0] == "--ckpt").expect("stage model directory");
+    println!(r#"{{"state":"up"}}"#);
+    let stdin = std::io::stdin();
+    let mut available = 0;
+    while available == 0 {
+        let ok = unsafe { PeekNamedPipe(stdin.as_raw_handle() as _, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut()) };
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(std::path::Path::new(&folder[1]).join("unread.pid"), std::process::id().to_string()).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
 }

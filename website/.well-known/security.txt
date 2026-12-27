@@ -1,0 +1,6 @@
+Contact: https://github.com/dreamference/ragon/security/advisories/new
+Contact: mailto:security@dreamference.ai
+Expires: 2027-12-23T00:00:00Z
+Policy: https://github.com/dreamference/ragon/blob/main/SECURITY.md
+Preferred-Languages: en
+Canonical: https://ragon.dreamference.ai/.well-known/security.txt

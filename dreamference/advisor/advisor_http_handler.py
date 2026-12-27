@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from contextlib import closing, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 
@@ -10,7 +11,6 @@ from dreamference.advisor.http_constants import (
     CHAT_PATH,
     DEFAULT_MAX_NEW,
     MAX_BODY,
-    MODEL_ID,
     MODELS_PATH,
 )
 
@@ -30,22 +30,55 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
-        """`/v1/models`: the model, ready while the pair can answer a question."""
+        """`/v1/models`: the model, ready while every stage can answer a question."""
         if self.path != MODELS_PATH:
             self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         state = "ready" if self.server.ready() else "loading"  # type: ignore[attr-defined]
-        self._send(HTTPStatus.OK, {"data": [{"id": MODEL_ID, "object": "model", "state": state}]})
+        model = self.server.model  # type: ignore[attr-defined]
+        answer: dict = {"data": [{"id": model, "object": "model", "state": state}]}
+        if peer := getattr(self.server, "peer", ""):  # at the port of the cluster's primary
+            answer["peer"] = peer
+        self._send(HTTPStatus.OK, answer)
 
-    def _request(self) -> tuple[list[dict], int] | None:
+    def _request(self) -> tuple[list[dict], int, bool] | None:
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= MAX_BODY:
                 return None
             request = json.loads(self.rfile.read(length))
-            return list(request["messages"]), int(request.get("max_tokens") or DEFAULT_MAX_NEW)
+            return (
+                list(request["messages"]),
+                int(request.get("max_tokens") or DEFAULT_MAX_NEW),
+                request.get("stream") is True,
+            )
         except (ValueError, KeyError, TypeError):
             return None
+
+    def _stream(self, messages: list[dict], max_tokens: int) -> None:
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        generator = self.server.generator  # type: ignore[attr-defined]
+        try:
+            with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
+                for text in chunks:
+                    event = {"choices": [{"index": 0, "delta": {"content": text}}]}
+                    self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                    self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+        except GenerationError as error:
+            if error.reason is not None:
+                # The stream already has headers. End with the error instead of [DONE].
+                with suppress(OSError):
+                    self.wfile.write(f"data: {json.dumps(error.body())}\n\n".encode())
+        except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
+            # EOF without [DONE] signals failure; the HTTP headers were already sent.
+            return
 
     def do_POST(self) -> None:
         """`/v1/chat/completions`: one completion through the stage program; one at a time."""
@@ -61,13 +94,17 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "busy"})
             return
         try:
-            text = self.server.generator.complete(*parsed)  # type: ignore[attr-defined]
+            messages, max_tokens, streaming = parsed
+            if streaming:
+                self._stream(messages, max_tokens)
+                return
+            text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
         except (GenerationError, OSError, subprocess.SubprocessError) as error:
-            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
+            body = error.body() if isinstance(error, GenerationError) else {"error": str(error)}
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, body)
             return
         finally:
             busy.release()
         message = {"role": "assistant", "content": text}
-        self._send(
-            HTTPStatus.OK, {"model": MODEL_ID, "choices": [{"index": 0, "message": message}]}
-        )
+        model = self.server.model  # type: ignore[attr-defined]
+        self._send(HTTPStatus.OK, {"model": model, "choices": [{"index": 0, "message": message}]})

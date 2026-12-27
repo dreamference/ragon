@@ -173,6 +173,7 @@ class ModelGateReport:
                 head = await reader.readuntil(b"\r\n\r\n")
             request = self.gate.parse_head(head)
             if request is not None and request[0] == POST and request[1] in MODEL_PATHS:
+                head = self.gate.judged_head(head)
                 await self.run_model(reader, writer, head, self.gate.framing(request[2]))
                 return
             async with asyncio.timeout(REQUEST_S):

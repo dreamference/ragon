@@ -2124,6 +2124,15 @@ class WsLink:
         self.writer = writer
         self.server_side = server_side
         self.closed = False
+        self.last_read = time.monotonic()
+
+    async def ping(self) -> None:
+        """Sends a ping frame; the peer's pong (or any frame) shows in `last_read`."""
+        if self.closed:
+            msg = "link closed"
+            raise ConnectionError(msg)
+        self.writer.write(self.frame(0x9, b""))
+        await self.writer.drain()
 
     async def send(self, message: dict[str, Any]) -> None:
         """Sends one text frame; a message over the limit is refused."""
@@ -2153,6 +2162,7 @@ class WsLink:
     async def read_frame(self, limit: int = MAX_MESSAGE) -> tuple[bool, int, bytes]:
         """One frame: (final, opcode, payload). Raises ValueError for a break of the rules."""
         first, second = await self.reader.readexactly(2)
+        self.last_read = time.monotonic()
         if first & 0x70:
             msg = "reserved bits"
             raise ValueError(msg)

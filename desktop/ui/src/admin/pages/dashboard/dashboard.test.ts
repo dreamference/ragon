@@ -5,12 +5,13 @@ import { AdminLayout, AdminPage, AdminShell } from "../../AdminShell";
 import { connectAdmin } from "../../production";
 import type { Session } from "../../transport";
 import { dashboardFor, matchesHistoryPeriod } from "./dashboardController";
-import { DashboardView } from "./DashboardPage";
+import { DashboardPage, DashboardView } from "./DashboardPage";
 import {
   defaultViewMode, fleetChartPoints, parseAlertsAnswer, parseHistoryAnswer, parseSummaryAnswer, TABLE_THRESHOLD,
   type MetricSample,
 } from "./dashboardModel";
 import { mockFleet } from "./mockFleet";
+import { Window } from "happy-dom";
 
 const admin: Session = {
   reachable: true, accounts: true, local: false,
@@ -126,12 +127,12 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     const withFleetDialog = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(withFleetDialog).toContain("Run status across canary as one job with one line per node.");
     await controller.confirmPending();
-    expect(calls.at(-1)).toEqual({ node: "primary", action: "fleet.run", inputs: { action: "status", inputs: {}, tag: "canary" } });
+    expect(calls.at(-1)).toEqual({ primary: "primary", node: "primary", action: "fleet.run", inputs: { action: "status", inputs: {}, tag: "canary" } });
     expect(transport.jobs("primary")[0].log).toEqual(["Node 19: status ok", "Node 42: status ok"]);
     controller.setFleetAction("host.check");
     expect(controller.requestFleetRun({ nodes: ["node-19", "node-42"] })).toBe(true);
     await controller.confirmPending();
-    expect(calls.at(-1)).toEqual({ node: "primary", action: "fleet.run",
+    expect(calls.at(-1)).toEqual({ primary: "primary", node: "primary", action: "fleet.run",
       inputs: { action: "host.check", inputs: {}, nodes: ["node-19", "node-42"] } });
     expect(transport.jobs("primary").at(-1)?.log).toEqual(["Node 19: host.check ok", "Node 42: host.check ok"]);
   });
@@ -169,7 +170,7 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     const confirmClean = render(h(AdminShell, { session: admin, transport, modes: null }));
     expect(confirmClean).toContain("Clean caches on Node 02. User data is untouched.");
     await controller.confirmPending();
-    expect(calls[0]).toEqual({ node: "node-02", action: "storage.clean", inputs: { node: "node-02", kind: "caches" } });
+    expect(calls[0]).toEqual({ primary: "primary", node: "node-02", action: "storage.clean", inputs: { node: "node-02", kind: "caches" } });
     expect(render(h(AdminShell, { session: admin, transport, modes: null }))).not.toContain('data-problem-kind="disk-full"');
 
     // Risky fix (`update.run`) over the overlay receives `stepUp: required`, asks for password, then runs.
@@ -180,10 +181,10 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     expect(stepUpHtml).toContain("This action needs your password again.");
     expect(stepUpHtml).toContain('type="password"');
     await controller.confirmPending("admin-secret");
-    expect(calls[1]).toEqual({ node: "node-02", action: "update.run", inputs: {} });
+    expect(calls[1]).toEqual({ primary: "primary", node: "node-02", action: "update.run", inputs: {} });
     expect(controller.requestFix("backup-failed:node-02")).toBe(true);
     await controller.confirmPending();
-    expect(calls[2]).toEqual({ node: "node-02", action: "backup.now", inputs: { nodes: ["node-02"] } });
+    expect(calls[2]).toEqual({ primary: "primary", node: "node-02", action: "backup.now", inputs: { nodes: ["node-02"] } });
     expect(render(h(AdminShell, { session: admin, transport, modes: null }))).not.toContain('data-problem-kind="update-failed"');
   });
 
@@ -199,12 +200,12 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     expect(calls).toHaveLength(0);
     expect(render(h(AdminShell, { session: admin, transport, modes: null }))).toContain("Add tag night-pool to Node 01.");
     await controller.confirmPending();
-    expect(calls[0]).toEqual({ node: "primary", action: "fleet.tag.set", inputs: { node: "node-01", tag: "night-pool" } });
+    expect(calls[0]).toEqual({ primary: "primary", node: "primary", action: "fleet.tag.set", inputs: { node: "node-01", tag: "night-pool" } });
     expect(controller.snapshot().tags).toContain("night-pool");
 
     expect(controller.requestTagRemove("node-01", "night-pool")).toBe(true);
     await controller.confirmPending();
-    expect(calls[1]).toEqual({ node: "primary", action: "fleet.tag.remove", inputs: { node: "node-01", tag: "night-pool" } });
+    expect(calls[1]).toEqual({ primary: "primary", node: "primary", action: "fleet.tag.remove", inputs: { node: "node-01", tag: "night-pool" } });
     expect(controller.snapshot().tags).not.toContain("night-pool");
   });
 
@@ -976,5 +977,68 @@ describe("T15 dashboard and fleet table (row A26)", () => {
     }));
     expect(noBulkHtml).not.toContain('type="checkbox"');
     expect(calls).toHaveLength(0);
+  });
+
+  it("clicking Retry check on an offline node card asks that node for a fresh summary and shows its readings", async () => {
+    const { transport, readCalls } = mockFleet(3, { overrides: { 2: { state: "offline", up: false, sessions: 7 } } });
+    // Set up an isolated DOM so React can mount without disturbing the node-environment tests above.
+    const win = new Window({ url: "http://localhost/" });
+    const globals = globalThis as Record<string, unknown>;
+    const prev: Record<string, unknown> = {};
+    for (const key of ["document", "window", "HTMLElement", "Element", "Node", "MouseEvent", "Event"]) {
+      prev[key] = globals[key];
+    }
+    globals.document = win.document;
+    globals.window = win;
+    globals.HTMLElement = win.HTMLElement;
+    globals.Element = win.Element;
+    globals.Node = win.Node;
+    globals.MouseEvent = win.MouseEvent;
+    globals.Event = win.Event;
+    globals.IS_REACT_ACT_ENVIRONMENT = true;
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const host = win.document.createElement("div");
+    win.document.body.appendChild(host);
+    const root = createRoot(host as unknown as Parameters<typeof createRoot>[0]);
+    await act(async () => {
+      root.render(h(DashboardPage, {
+        node: transport.nodes.find(item => item.id === "node-02")!,
+        session: admin,
+        transport,
+        openJob: () => {},
+        openArea: () => {},
+      }));
+    });
+    // The offline card renders the retry control with its "Down" state and unavailable readings.
+    const card = host.querySelector('article[data-node="node-02"]');
+    expect(card?.getAttribute("data-status")).toBe("offline");
+    const retry = card?.querySelector('button[data-admin-control="dashboard.retry-node.node-02"]');
+    expect(retry?.textContent).toBe("Retry check");
+    expect(host.innerHTML).toContain("Member · Down");
+    expect(host.innerHTML).toContain("Unavailable");
+    // The placeholder card shows "Unavailable" for its readings before the fresh summary arrives.
+    expect(card?.innerHTML).toContain(">Unavailable<");
+
+    const readBefore = readCalls.length;
+    // Click the control; the page-level handler calls the real controller's retryNode for that node only.
+    await act(async () => { retry?.dispatchEvent(new win.MouseEvent("click", { bubbles: true })); });
+    expect(readCalls.slice(readBefore)).toEqual([{ node: "node-02", action: "dashboard.summary", args: {} }]);
+
+    // The card refreshes from the fresh summary: now showing its real readings instead of "Unavailable".
+    const refreshed = host.querySelector('article[data-node="node-02"]');
+    expect(refreshed?.getAttribute("data-status")).toBe("offline");
+    expect(refreshed?.innerHTML).toContain("Member · Down");
+    expect(refreshed?.innerHTML).toContain("0.9.10");
+    expect(refreshed?.innerHTML).toContain("qwen3.8-27b-nvfp4-dflash2");
+    expect(refreshed?.innerHTML).toContain("74 / 128 GB");
+    expect(refreshed?.innerHTML).toContain("NVIDIA GB10 · in use");
+    expect(refreshed?.innerHTML).toContain("51 °C");
+    expect(refreshed?.innerHTML).toContain("ok (2026-12-04)");
+    await act(async () => { root.unmount(); });
+    for (const key of ["document", "window", "HTMLElement", "Element", "Node", "MouseEvent", "Event"]) {
+      globals[key] = prev[key];
+    }
+    globals.IS_REACT_ACT_ENVIRONMENT = false;
   });
 });

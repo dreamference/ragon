@@ -79,6 +79,12 @@ Windows.
   taken by something Ragon did not install in this form is reported and never touched.
 - **Hangs.** Only the web server's can be told: it takes connections and answers none for 60
   seconds. A closed port proves nothing. Chat, Signal and the node monitor are repaired once dead.
+- **Short lives.** A service whose manager starts it again and again is dead too, once that has gone on
+  for 60 seconds (tracker #2068). It counts also when it runs at every look, each time as another process:
+  from the second change on that comes within 30 seconds of the one before. One change alone is a restart
+  by the user. Such a service stays dead until one of its processes has lived for 30 seconds, and gets the
+  same bounded repair as any other. On Linux it is asked for as that of a service that hangs, because
+  systemd has not given up on it.
 - **Not yet.** The model is watched and alerted on, but not started: the manual start has no
   way to ask for its safety check alone. A rollback (#198) and a reboot are refused.
 - **Shared tries.** On Linux the account's services are looked at and restarted by
@@ -89,9 +95,13 @@ Windows.
 - **On a Mac.** All five names are launchd's system services, so the watchdog reads and restarts them
   itself, once per incident; the shared tries need the node monitor, which no Mac has yet. Ragon's own is
   a service whose definition is `/Library/LaunchDaemons/<label>.plist`, whose program is in
-  `/usr/local/lib/ragon`, and both of which only root can change. Nothing installs the five in this form
-  yet: `ragon web start` writes an agent of the account's login session, which is reported and left
-  alone. launchd never says that it gave up, so a service that has not stayed up for 60 seconds is dead.
+  `/usr/local/lib/ragon`, and both of which only root can change. That holds for every folder above them,
+  and also for the access list that macOS keeps beside the mode (tracker #2069): an entry that lets anyone
+  but root change a file or folder opens it, and so does a list that cannot be read, a volume that ignores
+  owners, or a link. `install` and the watchdog's own folder use the same check. Nothing
+  installs the five in this form yet: `ragon web start` writes an agent of the account's login session,
+  which is reported and left alone. launchd never says that it gave up, so a service that has not stayed
+  up for 60 seconds is dead.
   A service that ended without an error, or was stopped, switched off or unloaded, is off. A restart waits
   until the service's own `ThrottleInterval` has passed. Locked memory and protection when memory runs
   out do not exist for a macOS process and are shown as unavailable. An update is seen by asking the
@@ -103,7 +113,10 @@ Windows.
   Nothing installs the five in this form yet. Windows does not say that it gave up either, so the
   60 seconds of the Mac hold here. A service that ended without an error, or was stopped, or does not
   start with the computer, is off. A restart asks the service to stop, and ends its program after 30
-  seconds if it does not. The watchdog keeps 15 of its 16 MiB in memory by a hard working-set minimum.
+  seconds if it does not. After that wait the switch and the role are read again, before the program is
+  ended and once more before the start (tracker #2073): switched off, or no longer the primary, the
+  service is left as it is then, also stopped, and its restart is not spent. The
+  watchdog keeps 15 of its 16 MiB in memory by a hard working-set minimum.
   Protection when memory runs out does not exist for one Windows process and is shown as unavailable.
   Memory pressure is low while a tenth of the memory, or 8 GiB, is free. An update is seen because
   Windows refuses to read its locked file; no lock is taken.
@@ -134,14 +147,19 @@ the current incident and the alerts, without an account name.
   install` copies the program to `/usr/local/lib/ragon`, where only root can change it, and starts the
   service. With the switch off, or away from the primary, it refuses and changes nothing. An update of
   Ragon does not renew that copy: run `install` again. `uninstall` removes the service and the copy, and
-  with `--purge` the key, the recipients and the ledger too. `ragon uninstall --node` calls
+  with `--purge` the key, the recipients and the ledger too. The copy goes last, only when the rest went, so
+  that it can be run again. `ragon uninstall --node` calls
   it first; without `--node` the watchdog stays and is named, since it may be another account's.
   On an Intel Mac where Homebrew's account owns `/usr/local/lib`, `install` refuses and names the folder:
   that account could change a program that root runs.
 - **Install, on Windows.** The same commands, in a terminal that was started as administrator, with
   `ragon-primary-watchdog.exe` from the client's folder. The copy goes to
   `C:\Program Files\Ragon-Primary-Watchdog`, outside of the folders that an update changes. A copy that
-  removes itself is only renamed, and goes when the computer starts again.
+  removes itself is only renamed, and goes when the computer starts again. `install.ps1 -Role node
+  -Uninstall` calls it first, before the services that it watches, and deletes the renamed copy too; the key
+  and the records go with `-RemoveData`. What cannot be removed is named with the reason and the commands,
+  and the node's uninstall goes on (tracker #2072). A service of the watchdog's name that runs any other
+  program, also one whose path only begins with the copy's, stays and is named (tracker #2248).
 - **Setup.** `ragon-primary-watchdog setup --home DIR` takes `{"sender": …, "recipients": …}` on
   standard input, each part in the form of its file below. It refuses what the sender would refuse,
   never repeats its input, and creates the folder (0700), both files (0600) and the ledger. Later,

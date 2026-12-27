@@ -70,12 +70,14 @@ const MAX_FETCHES: usize = 4;
 const PIECE: usize = 975;
 /// Outputs in one reply (Kakao allows three).
 const OUTPUTS: usize = 3;
-/// An approval's text is cut to this (§5.5).
-const APPROVAL_TEXT: usize = 900;
+/// An approval with a longer text is not offered (§5.5).
+pub(crate) const APPROVAL_TEXT: usize = 900;
 /// At most this many pieces from one message; the last says where it was cut.
 const MAX_PIECES: usize = 120;
 /// Stored items per chat.
 const MAX_OUTBOX: usize = 240;
+/// The most approvals one chat has registered at once.
+const MAX_APPROVALS: usize = 32;
 /// Unpaired keys remembered for the once-a-day line; past this, strangers get nothing.
 const MAX_STRANGERS: usize = 1024;
 /// Request replies kept for duplicates (§5.2).
@@ -333,6 +335,8 @@ pub struct Options {
     pub tick: Duration,
     /// Wrong pairing codes tolerated before `/pair` stops answering.
     pub pairing_attempts: u32,
+    /// How long after the last wrong code the attempt count is forgotten.
+    pub pairing_window: Duration,
     /// How long a reply waits for the primary to redeem an account pairing code (the listener's deadline is 4 s).
     pub pair_wait: Duration,
     pub callback_ok: CallbackPolicy,
@@ -357,6 +361,7 @@ impl Options {
             duplicate_window: Duration::from_secs(10),
             tick: Duration::from_secs(1),
             pairing_attempts: 10,
+            pairing_window: Duration::from_secs(60 * 60),
             pair_wait: Duration::from_secs(3),
             callback_ok: callback_policy(&config.callback_hosts),
             client: None,
@@ -417,6 +422,13 @@ impl Chat {
             }
         }
     }
+
+    /// Drops one approval nonce that is no longer queued (its text was shown); false when every
+    /// registered nonce is still waiting in the outbox.
+    fn make_room_for_an_approval(&mut self) -> bool {
+        let shown = self.approvals.keys().find(|nonce| !self.outbox.iter().any(|item| matches!(item, Item::Approval { id, .. } if id == *nonce))).cloned();
+        shown.is_some_and(|nonce| self.approvals.remove(&nonce).is_some())
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -439,8 +451,34 @@ struct State {
     strangers: HashMap<String, Instant>,
     seen: VecDeque<Seen>,
     wrong_codes: u32,
+    /// When the last wrong code was tried; the count lapses a pairing window after it.
+    wrong_at: Option<Instant>,
     pending_redemptions: u32,
     media: Live,
+}
+
+impl State {
+    /// Whether `/pair` has stopped answering: `max` wrong codes inside the window. The lock lapses
+    /// `window` after the last wrong try, so a stranger who holds the path secret and the bot id can
+    /// hold pairing shut for an hour at a time, but not until the node restarts, and ten tries an hour
+    /// is all a guesser gets.
+    fn pairing_locked(&mut self, max: u32, window: Duration) -> bool {
+        if self.wrong_at.is_some_and(|at| at.elapsed() >= window) {
+            self.wrong_codes = 0;
+            self.wrong_at = None;
+        }
+        self.wrong_codes.saturating_add(self.pending_redemptions) >= max
+    }
+
+    fn wrong_code(&mut self) {
+        self.wrong_codes = self.wrong_codes.saturating_add(1);
+        self.wrong_at = Some(Instant::now());
+    }
+
+    fn right_code(&mut self) {
+        self.wrong_codes = 0;
+        self.wrong_at = None;
+    }
 }
 
 /// The images that have a live URL: token to image, each with its expiry.
@@ -639,21 +677,37 @@ impl Kakao {
         let Some(user) = chat_key.strip_prefix("kakao:").filter(|user| valid_user_key(user)) else { return };
         if !self.shared.authorized(user) { return; }
         let user = user.to_string();
+        let mut unseen = Vec::new();
         {
             let mut state = self.shared.lock();
             // Only a chat that has written: nothing is queued for a key this node never heard from.
-            let Some(chat) = state.chats.get_mut(&user) else { return };
+            let Some(chat) = state.chats.get_mut(&user) else {
+                drop(state);
+                if let Outbound::Approval { id, .. } = out {
+                    self.shared.not_shown(&user, vec![id]);
+                }
+                return;
+            };
             match out {
-                Outbound::Message { markdown, .. } => push_text(chat, &flatten(&markdown)),
-                Outbound::Notice { text, .. } => push_text(chat, &flatten(&text)),
-                Outbound::RepoTypedRefusal { .. } => push_text(chat, "Repo work happens in the app."),
+                Outbound::Message { markdown, .. } => unseen.extend(push_text(chat, &flatten(&markdown))),
+                Outbound::Notice { text, .. } => unseen.extend(push_text(chat, &flatten(&text))),
+                Outbound::RepoTypedRefusal { .. } => unseen.extend(push_text(chat, "Repo work happens in the app.")),
                 Outbound::Approval { id, text, options, .. } => {
-                    if !valid_nonce(&id) || options.is_empty() || chat.approvals.len() >= MAX_OUTBOX {
+                    if !valid_nonce(&id) || options.is_empty() {
                         return;
                     }
-                    chat.approvals.insert(id.clone(), Approval { choices: options.len(), shown: false });
-                    chat.outbox.push_back(Item::Approval { id, text: cut(&flatten(&text), APPROVAL_TEXT), options });
-                    cap(chat);
+                    // Bounded: a nonce already shown (no longer in the outbox) makes room first; with none to
+                    // spare the approval is declined, so that nobody answers what they did not see.
+                    let (text, labels) = crate::offer::on_buttons("kakao", &text, &options);
+                    let text = flatten(&text);
+                    let room = chat.approvals.len() < MAX_APPROVALS || chat.make_room_for_an_approval();
+                    if !room || text.chars().count() > APPROVAL_TEXT || !crate::offer::can_be_offered("kakao", &options) {
+                        unseen.push(id);
+                    } else {
+                        chat.approvals.insert(id.clone(), Approval { choices: options.len(), shown: false });
+                        chat.outbox.push_back(Item::Approval { id, text, options: labels });
+                        unseen.extend(cap(chat));
+                    }
                 }
                 Outbound::ApprovalClosed { id, .. } => {
                     chat.approvals.remove(&id);
@@ -672,9 +726,9 @@ impl Kakao {
                         && let Ok(slot) = self.shared.image_slots.clone().try_acquire_owned()
                     {
                         chat.outbox.push_back(Item::Image(Arc::new(QueuedImage { bytes: Arc::new(bytes), mime, _slot: slot })));
-                        cap(chat);
+                        unseen.extend(cap(chat));
                     } else {
-                        push_text(chat, &lines::render(&Line::ImageNotSent, lang));
+                        unseen.extend(push_text(chat, &lines::render(&Line::ImageNotSent, lang)));
                     }
                 }
                 // Kakao has no edit operation. Its callback sends one waiting page or the answer.
@@ -683,6 +737,7 @@ impl Kakao {
                 Outbound::NodePairApproval { .. } => return,
             }
         }
+        self.shared.not_shown(&user, unseen);
         self.deliver(&user).await;
     }
 
@@ -707,6 +762,43 @@ impl Kakao {
         };
         let body = reply_outputs(&page.outputs, &page.quick);
         self.spawn_post(user.to_string(), url, body, page.taken, page.minted);
+    }
+}
+
+/// One try held against the pairing limit while the primary is asked about its code. Dropped before it
+/// was settled (the redeem's task died), it gives its place back and charges no wrong code.
+struct Reservation {
+    shared: Arc<Shared>,
+    held: bool,
+}
+
+impl Reservation {
+    fn new(shared: &Arc<Shared>, state: &mut State) -> Reservation {
+        state.pending_redemptions += 1;
+        Reservation { shared: shared.clone(), held: true }
+    }
+
+    /// Asks the primary through `redeem` and settles the try with its answer: only a refused code counts.
+    async fn redeem<T>(mut self, redeem: impl Future<Output = Result<T, crate::bindings::Refused>>) -> Result<T, crate::bindings::Refused> {
+        let result = redeem.await;
+        self.held = false;
+        let mut state = self.shared.lock();
+        state.pending_redemptions -= 1;
+        match &result {
+            Ok(_) => state.right_code(),
+            Err(crate::bindings::Refused::Invalid) => state.wrong_code(),
+            Err(_) => {}
+        }
+        drop(state);
+        result
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        if self.held {
+            self.shared.lock().pending_redemptions -= 1;
+        }
     }
 }
 
@@ -751,7 +843,26 @@ impl Shared {
                 }
                 chat.outbox.push_front(item);
             }
-            chat.outbox.truncate(MAX_OUTBOX);
+            let mut unseen = Vec::new();
+            while chat.outbox.len() > MAX_OUTBOX {
+                if let Some(Item::Approval { id, .. }) = chat.outbox.pop_back() {
+                    chat.approvals.remove(&id);
+                    unseen.push(id);
+                }
+            }
+            self.not_shown(user, unseen);
+        }
+    }
+
+    /// Tells the hub which approvals the user will not see here: a typed yes must not answer them.
+    fn not_shown(&self, user: &str, approvals: Vec<String>) {
+        for approval in approvals {
+            eprintln!("ragon chat: KakaoTalk: a request could not be shown; it is declined");
+            let message = Inbound::NotShown { chat: chat_key(user), approval };
+            if let Err(mpsc::error::TrySendError::Full(message)) = self.hub.try_send(message) {
+                let hub = self.hub.clone();
+                tokio::spawn(async move { hub.send(message).await });
+            }
         }
     }
 
@@ -772,8 +883,12 @@ impl Shared {
         let paired = |user: &str| self.authorized(user);
         let value = match hooks::gate(body, Some(&self.bot_id), &paired) {
             Gate::Refuse => return self.stranger(body),
-            Gate::Pair if self.options.accounts => self.pair_account(body, setup).await,
+            Gate::Pair if self.options.accounts => self.pair_account(body, setup, self.options.pair_wait).await,
             Gate::Pair => self.pair(body),
+            Gate::Pass if self.options.accounts => match self.revoked(body).await {
+                Some(left) => self.pair_account(body, setup, left).await,
+                None => self.pass(body),
+            },
             Gate::Pass => self.pass(body),
         }?;
         serde_json::to_vec(&value).ok()
@@ -819,15 +934,15 @@ impl Shared {
             // Not a pairing attempt: a stranger like any other, once a day.
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
-        if state.wrong_codes >= self.options.pairing_attempts {
+        if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
             return None;
         }
         let code = code.trim();
         if code.is_empty() || !take_pairing_code(&self.dir, code) {
-            state.wrong_codes += 1;
+            state.wrong_code();
             return say(Line::WrongCode);
         }
-        state.wrong_codes = 0;
+        state.right_code();
         config.users.insert(request.user.clone());
         if config.save(&self.dir).is_err() {
             return say(Line::Failed);
@@ -836,11 +951,31 @@ impl Shared {
     }
 
 
+    /// How much of the reply's time is left once a paired key that sends `/pair` was found revoked and
+    /// its binding dropped; `None` when it stands, the primary did not say in time, or pairing is
+    /// locked: the hub answers those.
+    async fn revoked(&self, body: &[u8]) -> Option<Duration> {
+        let request = Request::parse(body)?;
+        let code = request.utterance.trim_start().strip_prefix("/pair")?;
+        if !(code.is_empty() || code.starts_with(char::is_whitespace)) || self.lock().pairing_locked(self.options.pairing_attempts, self.options.pairing_window) {
+            return None;
+        }
+        let asked = Instant::now();
+        let home = crate::bindings::home_of(&self.dir);
+        let dropped = tokio::time::timeout(self.options.pair_wait, crate::bindings::forget_revoked(&self.dir, &home, ADAPTER, &request.user)).await;
+        if dropped != Ok(true) {
+            return None;
+        }
+        // Clears what was kept for the revoked key.
+        self.authorized(&request.user);
+        Some(self.options.pair_wait.saturating_sub(asked.elapsed()))
+    }
+
     /// `/pair <code>` on a node with accounts: the code is redeemed at the primary, which binds this
     /// `botUserKey` to the code's user; the binding (and its key) is saved in `bindings.json`. The
     /// redeem runs as its own task, so a slow primary costs this reply (a "try again" line) but never
     /// strands a code that was redeemed. Wrong codes count like the local ones.
-    async fn pair_account(self: &Arc<Self>, body: &[u8], setup: KakaoConfig) -> Option<Value> {
+    async fn pair_account(self: &Arc<Self>, body: &[u8], setup: KakaoConfig, wait: Duration) -> Option<Value> {
         let request = Request::parse(body)?;
         let lang = lines::pick(&request.utterance, None);
         let say = |line: Line<'_>| Some(reply(&[lines::render(&line, lang)], &[]));
@@ -850,33 +985,26 @@ impl Shared {
             return self.stranger_line(&mut state, &request).and_then(|bytes| serde_json::from_slice(&bytes).ok());
         }
         let code = code.trim().to_ascii_uppercase();
-        {
+        let reservation = {
             let mut state = self.lock();
-            if state.wrong_codes.saturating_add(state.pending_redemptions) >= self.options.pairing_attempts
+            if state.pairing_locked(self.options.pairing_attempts, self.options.pairing_window)
                 || state.pending_redemptions >= 16 { return None; }
             if !crate::bindings::looks_like_code(&code) || !valid_user_key(&request.user) {
-                state.wrong_codes = state.wrong_codes.saturating_add(1);
+                state.wrong_code();
                 return say(Line::WrongCode);
             }
-            state.pending_redemptions += 1;
-        }
-        let shared = self.clone();
+            Reservation::new(self, &mut state)
+        };
+        let dir = self.dir.clone();
         let user = request.user;
-        let task = tokio::spawn(async move {
-            let home = crate::bindings::home_of(&shared.dir);
-            let result = crate::bindings::pair_kakao(&shared.dir, &home, &code, &user, &setup).await;
-            let mut state = shared.lock();
-            state.pending_redemptions -= 1;
-            match &result {
-                Ok(_) => state.wrong_codes = 0,
-                Err(crate::bindings::Refused::Invalid) => state.wrong_codes = state.wrong_codes.saturating_add(1),
-                _ => {}
-            }
-            result
-        });
-        match tokio::time::timeout(self.options.pair_wait, task).await {
+        let task = tokio::spawn(reservation.redeem(async move {
+            let home = crate::bindings::home_of(&dir);
+            crate::bindings::pair_kakao(&dir, &home, &code, &user, &setup).await
+        }));
+        match tokio::time::timeout(wait, task).await {
             Ok(Ok(Ok(_))) => say(Line::Paired),
             Ok(Ok(Err(crate::bindings::Refused::Invalid))) => say(Line::WrongCode),
+            Ok(Ok(Err(crate::bindings::Refused::Unreachable))) => say(Line::CodeNotChecked),
             _ => say(Line::Failed),
         }
     }
@@ -957,6 +1085,8 @@ impl Shared {
                     ("/decline", Some(count)) => Some(count - 1),
                     (_, Some(count)) => words.next().and_then(|n| ragon_web_server::ascii_uint::<usize>(n)).filter(|n| *n < count),
                 };
+                // A tap is exactly the text of its quick reply: with more words behind it, it is not one.
+                let choice = choice.filter(|_| words.next().is_none());
                 let Some(choice) = choice else { return reply(&[lines::render(&Line::NothingPending, lang)], &[]) };
                 if self.hub.try_send(Inbound::Answer { chat: chat_key(&user), approval: nonce.to_string(), choice }).is_err() {
                     return reply(&[lines::render(&Line::Failed, lang)], &[]);
@@ -974,6 +1104,10 @@ impl Shared {
                 // A slash word is a command for the hub (`/stop`, `/new`): it cannot answer an approval.
                 if !chat.outbox.is_empty() && !text.starts_with('/') {
                     return fetch(chat, lang, &mut minter);
+                }
+                // An approval is on its way to the phone: this was written before it could be read.
+                if chat.approvals.values().any(|approval| !approval.shown) && !text.starts_with('/') {
+                    return reply(&[lines::render(&Line::StillWorking, lang)], &[quick(Line::LabelAnswer, "/answer", lang)]);
                 }
                 if text.chars().count() > MAX_UTTERANCE { return reply(&[lines::render(&Line::Failed, lang)], &[]); }
                 let text = text.to_string();
@@ -1005,6 +1139,7 @@ impl Shared {
                 return;
             }
             let mut failed = None;
+            let mut unseen = Vec::new();
             {
                 let mut state = shared.lock();
                 let Some(chat) = state.chats.get_mut(&user) else { return };
@@ -1022,9 +1157,10 @@ impl Shared {
                 }
                 if let Some(line) = &failed {
                     chat.working = false;
-                    push_text(chat, &lines::render(line, lang));
+                    unseen = push_text(chat, &lines::render(line, lang));
                 }
             }
+            shared.not_shown(&user, unseen);
             if failed.is_some() {
                 Kakao { shared }.deliver(&user).await;
             }
@@ -1147,14 +1283,21 @@ fn take_page(chat: &mut Chat, lang: Lang, minter: &mut Minter<'_>) -> Page {
                 if let Some(item) = chat.outbox.pop_front() {
                     let Item::Approval { id, text, options } = item.clone() else { break };
                     let last = options.len() - 1;
-                    quick_replies.push(Quick { label: lines::render(&Line::LabelApprove, lang), text: format!("/approve {id}") });
-                    for (n, option) in options.iter().enumerate().take(last).skip(1) {
-                        quick_replies.push(Quick { label: option.chars().take(14).collect(), text: format!("/pick {id} {n}") });
-                    }
-                    quick_replies.push(Quick { label: lines::render(&Line::LabelDecline, lang), text: format!("/decline {id}") });
-                    // One option is only a decline.
-                    if options.len() == 1 {
-                        quick_replies.remove(0);
+                    for (n, option) in options.iter().enumerate() {
+                        // The bridge's own words in the user's language; every other choice as it is.
+                        let label = match option.as_str() {
+                            "Approve" => lines::render(&Line::LabelApprove, lang),
+                            "Approve once" => lines::render(&Line::LabelApproveOnce, lang),
+                            "Decline" if n == last => lines::render(&Line::LabelDecline, lang),
+                            own => own.to_string(),
+                        };
+                        // The last is the refusal, also when it is the only one.
+                        let text = match n {
+                            _ if n == last => format!("/decline {id}"),
+                            0 => format!("/approve {id}"),
+                            _ => format!("/pick {id} {n}"),
+                        };
+                        quick_replies.push(Quick { label, text });
                     }
                     taken.push(item);
                     return Page { outputs: vec![text_output(&text)], quick: quick_replies, taken, minted };
@@ -1226,7 +1369,8 @@ fn reply_outputs(outputs: &[Value], quick: &[Quick]) -> Value {
     json!({ "version": "2.0", "template": template })
 }
 
-fn push_text(chat: &mut Chat, text: &str) {
+/// Queues `text`; returns the approvals that lost their place.
+fn push_text(chat: &mut Chat, text: &str) -> Vec<String> {
     let mut pieces = crate::render::split(text, PIECE);
     if pieces.len() > MAX_PIECES {
         pieces.truncate(MAX_PIECES);
@@ -1235,19 +1379,19 @@ fn push_text(chat: &mut Chat, text: &str) {
         }
     }
     chat.outbox.extend(pieces.into_iter().filter(|piece| !piece.trim().is_empty()).map(Item::Text));
-    cap(chat);
+    cap(chat)
 }
 
-fn cap(chat: &mut Chat) {
+/// Keeps the outbox bounded; returns the approvals that went with its oldest part.
+fn cap(chat: &mut Chat) -> Vec<String> {
+    let mut unseen = Vec::new();
     while chat.outbox.len() > MAX_OUTBOX {
         if let Some(Item::Approval { id, .. }) = chat.outbox.pop_front() {
             chat.approvals.remove(&id);
+            unseen.push(id);
         }
     }
-}
-
-fn cut(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit { text.to_string() } else { format!("{}…", text.chars().take(limit - 1).collect::<String>()) }
+    unseen
 }
 
 // -- the request ------------------------------------------------------------------------------
@@ -1375,7 +1519,14 @@ fn inline(line: &str) -> String {
     let mut i = 0;
     while i < chars.len() {
         match chars[i] {
-            '`' => i += 1,
+            // What stands between two of them is code, as it is.
+            '`' => match chars[i + 1..].iter().position(|c| *c == '`') {
+                Some(end) => {
+                    out.extend(&chars[i + 1..i + 1 + end]);
+                    i += end + 2;
+                }
+                None => i += 1,
+            },
             '*' if chars.get(i + 1) == Some(&'*') => i += 2,
             '!' if chars.get(i + 1) == Some(&'[') => i += 1,
             '[' => {
@@ -1422,6 +1573,40 @@ mod tests {
         config.users.insert("paired".into());
         config.save(dir).unwrap();
         config
+    }
+
+    /// A redeem task that dies (a panic, an abort) gives its place in the limit back, so it can never
+    /// lock pairing for good, and charges no wrong code. A refused code is charged as before.
+    #[tokio::test]
+    async fn a_redeem_task_that_dies_frees_its_reservation() {
+        use crate::bindings::Refused;
+        let dir = tempfile::tempdir().unwrap();
+        let config = paired_config(dir.path());
+        let (hub, _inbound) = mpsc::channel(1);
+        let shared = Kakao::new(dir.path().into(), &config, hub, Options::new(&config)).shared;
+        let counts = || {
+            let state = shared.lock();
+            (state.pending_redemptions, state.wrong_codes)
+        };
+        let reserve = || Reservation::new(&shared, &mut shared.lock());
+
+        let panicking = tokio::spawn(reserve().redeem::<()>(async { panic!("the redeem died") }));
+        assert!(panicking.await.unwrap_err().is_panic());
+        assert_eq!(counts(), (0, 0), "after a panic");
+
+        let hanging = tokio::spawn(reserve().redeem::<()>(std::future::pending()));
+        tokio::task::yield_now().await;
+        assert_eq!(counts(), (1, 0), "held while the primary is asked");
+        hanging.abort();
+        assert!(hanging.await.unwrap_err().is_cancelled());
+        assert_eq!(counts(), (0, 0), "after an abort");
+
+        assert!(reserve().redeem::<()>(async { Err(Refused::Unreachable) }).await.is_err());
+        assert_eq!(counts(), (0, 0), "an outage is no wrong code");
+        assert!(reserve().redeem::<()>(async { Err(Refused::Invalid) }).await.is_err());
+        assert_eq!(counts(), (0, 1), "a refused code is");
+        assert!(reserve().redeem(async { Ok(()) }).await.is_ok());
+        assert_eq!(counts(), (0, 0), "a right code clears the count");
     }
 
     fn request(text: &str, params: Value) -> Vec<u8> {
@@ -1923,15 +2108,6 @@ mod tests {
         for bad in ["", "a b", "a.b", "a/b", "é", "a\n"] {
             assert!(!valid_nonce(bad), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn a_text_is_cut_on_a_character_count_with_one_ellipsis() {
-        assert_eq!(cut("abc", 3), "abc");
-        assert_eq!(cut("abcd", 3), "ab…");
-        assert_eq!(cut("가나다라", 3), "가나…");
-        assert_eq!(cut("", 1), "");
-        assert_eq!(cut("ab", 1), "…");
     }
 
     #[test]

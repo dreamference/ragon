@@ -301,6 +301,7 @@ def test_the_mac_script_fails_unless_the_host_readings_ran_and_passed(
 
 NIGHTLY_CARGO = """#!/bin/sh
 [ "$PROOF" = broken ] && echo "error: could not compile the launcher" && exit 101
+echo "${RAGON_TEST_PYTHON:-unset} ${RAGON_SOURCE_CHECKOUT:-unset}" >> "$HOME/cargo-env"
 case "$*" in
   *--exact*) [ "$PROOF" = ok ] && echo "test host_safety_macos::tests::real_host_readings ... ok" && n=1 ;;
   *) n=5 ;;
@@ -324,7 +325,9 @@ echo "/prefix/$name"
 """
 # Ninja's list of what it can build: a program, one outside the default build, an object file.
 NIGHTLY_NINJA = """#!/bin/sh
-printf 'ragon-link-tests: LINK\\nbench-fixture: LINK\\nlink_tests.o: CXX\\n'
+[ "$ENGINE" = ninja-broken ] && exit 1
+printf 'ragon-link-tests: LINK\\nall: phony\\nlink_tests.o: CXX\\n'
+case "$ENGINE" in unlisted|unconfigured) ;; *) printf 'bench-fixture: LINK\\n' ;; esac
 """
 # CMake as the engine uses it: without OpenSSL it drops the link's targets, unless OpenSSL is required.
 # `slow` is a compiler that runs on when its parent ends and does not answer a polite stop. Its shell
@@ -351,6 +354,24 @@ case "$*" in *-DRAGON_BACKEND=metal*/prefix/openssl@3*) ;; *) exit 9 ;; esac
 mkdir -p "$4"
 printf 'add_test(a "%s/ragon-link-tests" "%s/data")\\n' "$4" "$4" > "$4/CTestTestfile.cmake"
 printf 'add_test(b "/usr/bin/python3" "%s/bench-fixture")\\n' "$4" >> "$4/CTestTestfile.cmake"
+if [ "$ENGINE" = unknown-command ]; then
+  printf 'add_test(c "%s/missing-tests")\\n' "$4" >> "$4/CTestTestfile.cmake"
+fi
+if [ -f "$4/.cmake/api/v1/query/codemodel-v2" ] && [ "$ENGINE" != no-inventory ]; then
+  reply="$4/.cmake/api/v1/reply"
+  mkdir -p "$reply"
+  target() {
+    printf '{"name":"%s","type":"%s","artifacts":[{"path":"%s"}]}\\n' "$1" "$2" "$3" > "$reply/$4"
+  }
+  target ragon-link-tests EXECUTABLE ragon-link-tests t-link.json
+  target ragon_link STATIC_LIBRARY libragon_link.a t-lib.json
+  list='{"jsonFile":"t-link.json"},{"jsonFile":"t-lib.json"}'
+  if [ "$ENGINE" != unconfigured ]; then
+    target bench-fixture EXECUTABLE bench-fixture t-fix.json
+    list="$list,{\\"jsonFile\\":\\"t-fix.json\\"}"
+  fi
+  printf '{"configurations":[{"targets":[%s]}]}\\n' "$list" > "$reply/codemodel-v2-stub.json"
+fi
 [ "$ENGINE" = dropped ] && echo > "$4/no-link"
 [ "$ENGINE" = no-openssl ] || exit 0
 case "$*" in *REQUIRE_FIND_PACKAGE_OpenSSL=ON*) echo "  Could NOT find OpenSSL (missing: SSL)"; exit 1 ;; esac
@@ -420,10 +441,10 @@ def _lives(pid: int) -> bool:
     return True
 
 
-def _nightly(
+def _nightly_command(
     tmp_path: Path, proof: str = "ok", old_script: bool = False, *args: str, **engine: str
-) -> subprocess.CompletedProcess[str]:
-    """Run the nightly script, with stand-ins for git, the builder's Python, cargo, brew and cmake."""
+) -> tuple[list[str], dict[str, str]]:
+    """A nightly run's command and environment, with stand-ins for git, cargo, brew and cmake."""
     state, tree, bin_dir = tmp_path / "state", tmp_path / "tree", tmp_path / "bin"
     qa, home = state / "clone" / "scripts" / "qa", tmp_path / "home"
     for folder in (state / "clone" / ".git", qa, state / "venv" / "bin", tree, bin_dir, home):
@@ -440,10 +461,13 @@ def _nightly(
         (bin_dir / "cmake", NIGHTLY_CMAKE),
         (bin_dir / "ninja", NIGHTLY_NINJA),
         (bin_dir / "date", NIGHTLY_DATE),
+        (bin_dir / "uv", '#!/bin/sh\necho "$*" >> "$HOME/uv-calls"\nexit "${UV_RC:-0}"\n'),
         (bin_dir / "pkg-config", "#!/bin/sh\n"),
         (
             state / "venv" / "bin" / "python",
-            f"#!/bin/sh\ncat > /dev/null\necho 'export RAGON_EXPORT={tree}' > \"$2\"\n",
+            # A uv venv has no pip: a `-m` call fails.
+            '#!/bin/sh\n[ "$1" != -m ] || exit 1\ncat > /dev/null\n'
+            f"echo 'export RAGON_EXPORT={tree}' > \"$2\"\n",
         ),
     ):
         path.write_text(text)
@@ -452,9 +476,91 @@ def _nightly(
     env |= {"MAC_NIGHTLY_DIR": str(state), "MAC_HOLD_BIN": str(tmp_path / "none"), "PROOF": proof}
     env["MAC_NIGHTLY_ENGINE_REPO"] = "https://example.invalid/engine.git"
     script = ROOT / "scripts" / "qa" / "mac_nightly_launcher.sh"
-    return subprocess.run(
-        ["bash", str(script), *args], env=env | engine, capture_output=True, text=True, timeout=60
-    )
+    return ["bash", str(script), *args], env | engine
+
+
+def _nightly(
+    tmp_path: Path, proof: str = "ok", old_script: bool = False, *args: str, **engine: str
+) -> subprocess.CompletedProcess[str]:
+    """Run the nightly script, with stand-ins for git, the builder's Python, cargo, brew and cmake."""
+    command, env = _nightly_command(tmp_path, proof, old_script, *args, **engine)
+    return subprocess.run(command, env=env, capture_output=True, text=True, timeout=60)
+
+
+def _nightly_started(tmp_path: Path, *args: str, **engine: str) -> subprocess.Popen[bytes]:
+    """A nightly run as `_nightly` starts it, not waited for; its output is in `nightly.out/.err`.
+
+    It stays in the test's own process group, so that a signal sent to that group still reaches it.
+    """
+    command, env = _nightly_command(tmp_path, *args, **engine)
+    with (tmp_path / "nightly.out").open("wb") as out, (tmp_path / "nightly.err").open("wb") as err:
+        return subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+
+
+def _started(pid: int) -> str | None:
+    """When a process started, as text that differs for a later process with the same pid; none if gone."""
+    with contextlib.suppress(OSError, IndexError):
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[19]
+    listed = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True, check=False
+    ).stdout
+    return listed.strip() or None
+
+
+def _build_leaders(launcher: int) -> dict[int, str | None]:
+    """The children of the launcher `launcher` that lead a session (its build does), with their start."""
+    listed = subprocess.run(
+        ["ps", "-axo", "pid=,ppid="], capture_output=True, text=True, check=False
+    ).stdout
+    rows = [tuple(map(int, line.split())) for line in listed.splitlines() if line.strip()]
+    leaders = {}
+    for pid in (pid for pid, parent in rows if parent == launcher):
+        with contextlib.suppress(OSError):
+            if os.getsid(pid) == pid:
+                leaders[pid] = _started(pid)
+    return leaders
+
+
+def _kill_group_of(leader: int, started: str | None) -> None:
+    """Kill the process group `leader` leads, if that process is alive and started as `started`."""
+    if started is not None and _started(leader) == started:
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(leader, signal.SIGKILL)
+
+
+def _end(runs: list[subprocess.Popen[bytes]], env: dict[str, str], label: str) -> None:
+    """End the launchers this test started, and what a launcher that had to be killed left behind.
+
+    A TERM lets a launcher stop its build and give its hold back by its own trap; one that did that
+    within 30 seconds is left alone. For one that did not: the launcher is killed (a pid `Popen`
+    returned), then the process group of its build's leader is killed, but only while that leader is
+    alive with the start time seen before (never a group whose leader ended: its number may be
+    another process's now). That is the leader's group, not every process of its session; a
+    compiler in a group of its own stays. Only then are the holds of `label` released, which also
+    ends the shared keeper; when every launcher stopped by itself nothing is released here, so a
+    check made before this call is not undone by it.
+    """
+    leaders = {run: _build_leaders(run.pid) for run in runs if run.poll() is None}
+    for run in leaders:
+        run.terminate()
+    until = time.monotonic() + 30  # one patience for all of them
+    killed = False
+    for run, found in leaders.items():
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            run.wait(timeout=max(0.0, until - time.monotonic()))
+        if run.poll() is not None:
+            continue
+        killed = True
+        found |= _build_leaders(run.pid)
+        run.kill()
+        run.wait()
+        for pid, started in found.items():
+            _kill_group_of(pid, started)
+    if killed:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                [env["MAC_HOLD_BIN"], "release", label], env=env, capture_output=True, timeout=15
+            )
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
@@ -511,6 +617,36 @@ def test_the_nightly_mac_run_is_red_when_an_engine_target_is_not_built(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+@pytest.mark.parametrize(
+    "engine, said",
+    [
+        ({"ENGINE": "unlisted"}, "ninja has no target for bench-fixture"),
+        ({"ENGINE": "unconfigured"}, "cmake has no executable target for bench-fixture"),
+        ({"ENGINE": "unknown-command"}, "cmake has no executable target for missing-tests"),
+        ({"ENGINE": "no-inventory"}, "cmake wrote no target inventory"),
+        ({"ENGINE": "ninja-broken"}, "ninja could not list the build targets"),
+    ],
+    ids=[
+        "omitted from ninja",
+        "omitted from cmake and ninja",
+        "unknown test command",
+        "missing codemodel reply",
+        "ninja target list failed",
+    ],
+)
+@pytest.mark.parametrize("proof", ["ok", "missing"])
+def test_the_nightly_mac_run_is_red_when_a_ctest_program_is_not_a_build_target(
+    tmp_path, engine, said, proof
+):
+    """A CTest program missing from the discovered build targets makes the engine phase fail."""
+    done = _nightly(tmp_path, proof, **engine)
+    last = done.stdout.strip().splitlines()[-1]
+    assert done.returncode == 1 and "status=fail" in last, done.stdout + done.stderr
+    assert "engine failed: next/0.9.12 12345678: " in last and said in last, last
+    assert ("box proof" in last) == (proof == "missing")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
 @pytest.mark.parametrize("inherited", [{}, {"MAC_NIGHTLY_STAMP": "x"}], ids=["", "same stamp"])
 def test_a_nightly_mac_run_does_not_read_the_result_of_one_in_the_same_minute(tmp_path, inherited):
     """The second run's launcher does not compile; the first one's green lines are not its own."""
@@ -537,6 +673,11 @@ def test_the_engine_by_hand_leaves_a_running_nights_checkout_alone(tmp_path):
 
 def _mac_hold(tmp_path: Path, bin_dir: Path) -> dict[str, str]:
     """The environment for the real mac-hold with a state folder and a legacy lock of the test's own."""
+    if sys.platform == "darwin":
+        if shutil.which("lockf") is None:
+            pytest.skip("mac-hold needs lockf on macOS")
+    elif shutil.which("flock") is None:
+        pytest.skip("the mac-hold test shim needs flock")
     (tmp_path / "gpu.lock").touch()
     bin_dir.mkdir(parents=True, exist_ok=True)
     if sys.platform != "darwin":
@@ -626,7 +767,8 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
     The second folder also has the lock and the hold of a run that was killed: that hold is given back.
     """
     folders, holds = [tmp_path / "one", tmp_path / "two"], tmp_path / "mac-hold" / "holds"
-    runs: list[threading.Thread] = []
+    label = "mac-nightly-launcher"
+    runs: dict[int, subprocess.Popen[bytes]] = {}  # every launcher the test started, ended at exit
     done: dict[int, subprocess.CompletedProcess[str]] = {}
     env = _mac_hold(tmp_path, folders[0] / "bin")
     _mac_hold(tmp_path, folders[1] / "bin")
@@ -639,8 +781,7 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
         """Start run `n` and return its hold's name once its compiler runs."""
         compilers, before = folders[n] / "home" / "compilers", names()
         args = {"ENGINE": "slow", "COMPILERS": "2"} | env
-        runs.append(threading.Thread(target=lambda: done.update({n: _nightly(folders[n], **args)})))
-        runs[n].start()
+        runs[n] = _nightly_started(folders[n], **args)
         until = time.monotonic() + 30
         while not (compilers.exists() and compilers.read_text()) and time.monotonic() < until:
             time.sleep(0.05)
@@ -650,7 +791,12 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
     def finish(n: int) -> None:
         with (folders[n] / "home" / "compilers").open("a") as file:
             file.write("the time limit\n")
-        runs[n].join()
+        code = runs[n].wait(timeout=60)
+        out, err = (
+            (folders[n] / "nightly.out").read_text(),
+            (folders[n] / "nightly.err").read_text(),
+        )
+        done[n] = subprocess.CompletedProcess(runs[n].args, code, out, err)
 
     def legacy_lock() -> int:
         call = ["lockf", "-k", "-t", "0", env["MAC_HOLD_LEGACY"], "true"]
@@ -659,7 +805,7 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
     try:
         held = [start(0)]
         killed = subprocess.run(
-            [env["MAC_HOLD_BIN"], "hold", "shared", "mac-nightly-launcher", "10"],
+            [env["MAC_HOLD_BIN"], "hold", "shared", label, "10"],
             env=env | path,
             capture_output=True,
             text=True,
@@ -675,12 +821,56 @@ def test_a_nightly_mac_run_gives_back_no_other_runs_hold(tmp_path, ends):
         assert names() == {held[1 - ends]}
         assert legacy_lock() != 0, "the lock is free while the other run still builds"
         finish(1 - ends)
+        assert all("time limit of 180 minutes reached" in run.stdout for run in done.values())
+        assert not names() and legacy_lock() == 0
+    finally:  # after the checks: it gives back no hold of a run that did not
+        _end(list(runs.values()), env | path, label)
+
+
+def _alive(pids: list[int]) -> list[int]:
+    return [pid for pid in pids if _started(pid) is not None]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")
+def test_the_clean_up_ends_a_launcher_still_at_work(tmp_path):
+    """`_end` on a launcher whose compiler runs: launcher, build, compilers and keeper are gone."""
+    env = _mac_hold(tmp_path, tmp_path / "bin")
+    path = {"PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+    compilers = tmp_path / "home" / "compilers"
+    run = _nightly_started(tmp_path, ENGINE="slow", COMPILERS="2", **env)
+
+    ps = ["ps", "-axww", "-o", "pid=,ppid=,command="]
+
+    known: list[int] = []  # the compilers' pids, once they are listed
+
+    def mine() -> list[str]:
+        """Processes of this test: by its folder in the command, the launcher's children, compilers."""
+        listed = subprocess.run(ps, capture_output=True, text=True).stdout.splitlines()
+        return [
+            line.strip()
+            for line in listed
+            if str(tmp_path) in line
+            or int(line.split()[0]) in known
+            or int(line.split()[1]) == run.pid
+        ]
+
+    try:
+        until = time.monotonic() + 30
+        while not (compilers.exists() and compilers.read_text()) and time.monotonic() < until:
+            time.sleep(0.05)
+        known.extend(map(int, compilers.read_text().split()))
+        pids = [run.pid, *known]
+        keepers = [int(line.split()[0]) for line in mine() if "mac-hold _keep" in line]
+        before = mine()
+        print("process list before the clean-up:", *before, sep="\n  ")
+        assert run.poll() is None and keepers and len(_alive(pids)) == len(pids), before
     finally:
-        for n, run in enumerate(runs):
-            if run.is_alive():
-                finish(n)
-    assert all("time limit of 180 minutes reached" in run.stdout for run in done.values())
-    assert not names() and legacy_lock() == 0
+        _end([run], env | path, "mac-nightly-launcher")
+    after = mine()
+    print("process list after the clean-up:", *after, sep="\n  ")
+    assert run.poll() is not None
+    assert not _alive(pids + keepers), after
+    assert not list((tmp_path / "mac-hold" / "holds").glob("*.hold"))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a bash script for a Mac")

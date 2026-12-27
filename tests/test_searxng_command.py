@@ -1,6 +1,8 @@
 """`ragon-admin searxng {start,status}`: its exit codes, and the node told only of a running SearXNG."""
 
+import re
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -43,3 +45,18 @@ def test_anything_else_prints_the_usage_and_starts_nothing(monkeypatch, subcomma
         SearxngSidecar, "start", classmethod(lambda cls, say=None: pytest.fail("nothing starts"))
     )
     assert SearxngCommand.run(subcommand) == 2
+
+
+def test_each_docker_smoke_control_finds_its_one_mutation_target():
+    """The controls change a copy of the sources; a target that moved leaves a control with nothing to break."""
+    root = Path(__file__).resolve().parents[1]
+    script = (root / "tests/integration/searxng-docker-controls.sh").read_text(encoding="utf-8")
+    files = dict(re.findall(r"^(\w+)=(dreamference/\S+\.py)$", script, re.MULTILINE))
+    controls = re.findall(
+        r"""^replace_once "\$scratch/\$(\w+)" (\$?)'([^']*)' """, script, re.MULTILINE
+    )
+    assert len(controls) == len(re.findall(r'^replace_once "', script, re.MULTILINE)) > 0
+    for name, ansi, target in controls:
+        text = (root / files[name]).read_text(encoding="utf-8")
+        before = target.replace("\\n", "\n") if ansi else target
+        assert text.count(before) == 1, f"{files[name]}: {before!r}"

@@ -1,0 +1,13 @@
+diff --git a/codex-rs/exec-server/src/local_file_system.rs b/codex-rs/exec-server/src/local_file_system.rs
+--- a/codex-rs/exec-server/src/local_file_system.rs
++++ b/codex-rs/exec-server/src/local_file_system.rs
+@@ -968,3 +968,3 @@ impl DirectFileSystem {
+             if file_type.is_file() {
+-                std::fs::copy(source_path.as_path(), destination_path.as_path())?;
++                ragon_whole_write::copy(source_path.as_path(), destination_path.as_path())?;
+                 return Ok(());
+@@ -1218,3 +1218,3 @@ fn copy_dir_recursive(source: &Path, target: &Path) -> io::Result<()> {
+         } else if file_type.is_file() {
+-            std::fs::copy(&source_path, &target_path)?;
++            ragon_whole_write::copy(&source_path, &target_path)?;
+         } else if file_type.is_symlink() {

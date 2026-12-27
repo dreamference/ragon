@@ -370,6 +370,7 @@ def test_all_launcher_test_binaries_use_the_private_home_harness():
     own_home = {
         integration / "no_codex_signin.rs": '.env("HOME", &home)',
         integration / "airgapped_sandbox_network.rs": '.env("HOME", &home)',
+        integration / "code_index_session.rs": '.env("HOME", &home)',
         integration / "sandbox_workspace_write.rs": '.env("HOME", user_home)',
     }
     for proof, sets_home in own_home.items():
@@ -472,6 +473,21 @@ def test_the_codex_submodule_is_committed_as_a_submodule():
     if listed.returncode != 0 or not listed.stdout:
         pytest.skip("not a git checkout")
     assert listed.stdout.split()[0] == "160000", listed.stdout
+
+
+def test_the_crates_that_embed_the_app_server_raise_the_layout_depth():
+    # The app server's request futures nest one level past rustc's default of 128, so a release build
+    # of codex-app-server-client's tests and of the codex-exec program stopped with "queries overflow
+    # the depth limit" (dreamference/ragon-tracker#2770). The attribute counts per crate root.
+    patch_file = Path(builder_module.CODEX_PATCH_DIR) / "0073-app-server-layout-depth.patch"
+    text = patch_file.read_text(encoding="utf-8")
+    for part, root in zip(
+        text.split("diff --git ")[1:],
+        ("app-server-client/src/lib.rs", "exec/src/main.rs"),
+        strict=True,
+    ):
+        assert f"+++ b/codex-rs/{root}" in part.splitlines()
+        assert '+#![recursion_limit = "256"]' in part.splitlines()
 
 
 def test_the_patches_stay_small():
@@ -593,6 +609,10 @@ def test_the_patches_stay_small():
     # Tracker #310 adds another 579 bytes to 0042 for the optional replacement password.
     # Keep the allowance specific to 0042 so it gives the rest of the series no extra room.
     sizes = {Path(p).name: Path(p).stat().st_size for p in CodexBrandedBuilder.patches()}
+    # The terminal reads the active advisor hook status while its final JSON is pending.
+    assert sizes.pop("0062-advisor-stream.patch") <= 1020
+    # The app-server sends the hook's preview to the thread's subscribed windows.
+    assert sizes.pop("0064-advisor-ui-progress.patch") <= 4600
     sign_in_growth = max(0, sizes["0042-ragon-account-signin-rpc.patch"] - 33_677)
     assert sign_in_growth <= 1_417
     # #878: 0049 also keeps both cloud task loggers' file under CODEX_HOME, out of the user's checkout.
@@ -610,8 +630,9 @@ def test_the_patches_stay_small():
     assert sizes.pop("0055-ragon-shared-realtime.patch") <= 5_699
     # #885 alone (owner, 2026-12-22): the shared local daemon goes past the cap by its size.
     assert sizes.pop("0053-ragon-implicit-daemon.patch") <= 5_216
-    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends (1,337 bytes).
-    assert sizes.pop("0056-turn-trace.patch") <= 1_337
+    # 0056 tells ragon-rs/src/turn_trace.rs when a traced turn starts and ends, and
+    # (#185) in which folder its thread works, so that a turn under the air gap never leaves (1,451).
+    assert sizes.pop("0056-turn-trace.patch") <= 1_451
     # 0054 keeps a cloud attempt's number when an earlier attempt has no patch.
     assert sizes.pop("0054-cloud-attempt-numbers.patch") <= 2_290
     # 0057 (a continued chat keeps its place in the list, 4,074 bytes; owner, 2026-12-22)
@@ -633,12 +654,83 @@ def test_the_patches_stay_small():
     # Tracker #1260: 0063 prints ragon-rs/src/node_silence.rs's two lines in the terminal app's
     # conversation (one hook), where Codex only counts warnings. Its allowance is its own size.
     assert sizes.pop("0063-node-silence-in-transcript.patch") <= 397
-    assert sum(sizes.values()) - sign_in_growth - log_growth < 132_500
+    # Tracker #1972: 0065 reads a file again after a write that failed, so that a refused first
+    # attempt which changed nothing does not cost the turn its diff. Its allowance is its own size.
+    assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
+    # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
+    # `apply_patch` replaces or deletes it. Its allowance is its own size.
+    assert sizes.pop("0066-move-to-the-same-file.patch") <= 7_813
+    # Tracker #1371: 0067 gives the terminal app the key that skips an advisor's wait (two hooks
+    # into ragon-rs/src/advise.rs). Its allowance is its own size.
+    assert sizes.pop("0067-advisor-skip-key.patch") <= 1_218
+    # Tracker #2009: 0068 keeps the settings of ragon-rs/home_settings.rs out of Codex's warning about
+    # ignored settings. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0068-ragon-home-settings.patch") <= 360
+    # Tracker #2770: 0073 raises rustc's layout depth in two crate roots that upstream left at the
+    # default. Its allowance is its own size.
+    assert sizes.pop("0073-app-server-layout-depth.patch") <= 933
+    # Tracker #2147: 0069 lets a damaged value of an opt-in switch in [features] count as off.
+    # Its allowance is its own size (1,674 bytes) and gives the rest no extra room.
+    assert sizes.pop("0069-feature-switch-values.patch") <= 1_674
+    # Tracker #2771: 0072 has `cargo test -p codex-cli` run its tests and the `codex` they start without
+    # the launcher (three lines in the crate's build script) and without a browser for `mcp login`.
+    # Its allowance is its own size.
+    assert sizes.pop("0072-cli-tests-without-the-launcher.patch") <= 1037
+    # Tracker #2060: 0070 writes files for the agent through ragon-rs/whole-write, which puts the old
+    # text back when a write fails. Its allowance is its own size.
+    assert sizes.pop("0070-failed-write-keeps-the-file.patch") <= 5_614
+    # Tracker #2645: 0076 gives the hook after a tool the command of a patch that the shell tool applied.
+    # Its allowance is its own size.
+    assert sizes.pop("0076-hook-after-a-shell-patch.patch") <= 472
+    # Tracker #2635: 0077 copies files through ragon-rs/whole-write, which keeps the file at the
+    # destination when the copy fails. Its allowance is its own size.
+    assert sizes.pop("0077-failed-copy-keeps-the-file.patch") <= 806
+    # Tracker #2789: 0071 closes the Windows sandbox account's loopback with the filters of
+    # ragon-rs/windows_loopback.rs. Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0071-sandbox-loopback.patch") <= 8_505
+    # Trackers #2963, #2968: 0074 keeps `exec-server --remote` to the launcher's rules at the server it
+    # names (its pin, no proxy) and asks the launcher before the saved sign-in is renewed or sent.
+    # Its allowance is its own size and gives the rest no extra room.
+    assert sizes.pop("0074-exec-server-sign-in.patch") <= 7_840
+    # Tracker #3632: 0075 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
+    # bwrap AppArmor profile clears. Its allowance is its own size.
+    assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
+    # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
+    # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
+    # #2809: `/app` runs `ragon app`; most of the patch removes the vendor app's launch script.
+    # It says too when the session's folder is on another machine. Its allowance is its own size.
+    # The command itself is in ragon-rs, its test in codex-tests/.
+    assert sizes.pop("0079-app-opens-ragon.patch") <= 4_925
+    # #4073: a request is logged with its size, not its body. Its allowance is its own size.
+    assert sizes.pop("0081-http-log-without-body.patch") <= 862
+    assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
 
 
-# A Rust source naming a file by include_str!, include_bytes! or CARGO_MANIFEST_DIR plus a path.
+def test_an_airgapped_windows_command_cannot_start_with_loopback_open():
+    # Tracker #2789. What the filters stop is tested beside them (ragon-rs/windows_loopback.rs) and on
+    # a real Windows by scripts/qa/windows_airgapped_loopback.py; this holds the hooks around them.
+    patch = Path(
+        next(p for p in CodexBrandedBuilder.patches() if Path(p).name.startswith("0071-"))
+    ).read_text(encoding="utf-8")
+    added = "\n".join(line[1:].strip() for line in patch.splitlines() if line.startswith("+"))
+    assert '#[path = "../../ragon/windows_loopback.rs"]\nmod loopback;' in added
+    # A setup that could not set the filters fails, whatever the state of the accounts.
+    assert "wfp_result.map_err(|err| {" in added
+    assert "\n-        wfp_result?;\n" in patch
+    # The filters follow the setup's own proxy ports, and are removed with the others.
+    assert "&payload.proxy_ports,\npayload.allow_local_binding," in added
+    assert added.count("delete_loopback_filters(engine.handle)?;") == 2
+    # An air-gapped command never keeps the ports an earlier setup left open.
+    sealed = (
+        "let proxy_settings_mode = if sealed {\ncrate::WindowsSandboxProxySettingsMode::Reconcile"
+    )
+    assert sealed in added
+
+
+# A Rust source naming a file by include_str!, include_bytes!, a module's path or CARGO_MANIFEST_DIR plus a path.
 NAMED_FILE = re.compile(
     r'include_(?:str|bytes)!\s*\(\s*"(?P<beside>[^"]+)"'
+    r'|(?m:^)\s*#\[path\s*=\s*"(?P<module>[^"]+)"\s*\]'
     r'|CARGO_MANIFEST_DIR"\s*\)[^;"]{0,60}"/?(?P<crate>\.\./[^"]*)"'
 )
 # These two look for a file of the checkout and pass without it.
@@ -654,11 +746,13 @@ def _files_missing_from_the_export(repo: Path) -> list[str]:
             continue
         crate = next(folder for folder in source.parents if (folder / "Cargo.toml").is_file())
         for match in NAMED_FILE.finditer(source.read_text(encoding="utf-8")):
-            base = source.parent if match["beside"] else crate
-            path = (base / (match["beside"] or match["crate"])).resolve()
-            # A name that is no file here is one of Codex's own sources, beside the crates there.
-            if path.is_file() and not any(path.is_relative_to(root) for root in exported):
-                missing.append(f"{name}: {match['beside'] or match['crate']}")
+            named = match["beside"] or match["module"] or match["crate"]
+            path = ((crate if match["crate"] else source.parent) / named).resolve()
+            # A name that is no file here is one of Codex's own sources, beside the crates there. A
+            # module is always ours: without its file the crate does not compile (tracker #2245).
+            is_exported = any(path.is_relative_to(root) for root in exported)
+            if (path.is_file() and not is_exported) or (match["module"] and not path.is_file()):
+                missing.append(f"{name}: {named}")
     return missing
 
 
@@ -678,10 +772,15 @@ def test_no_crate_reads_a_file_that_the_export_leaves_out(tmp_path):
         'let b = Path::new(env!("CARGO_MANIFEST_DIR")).join("../vectors/b.json");\n'
         'let c = include_str!("../../../docs/c.md");\n'
         'let d = include_str!("../../../tui/src/lib.rs");\n'
+        '#[path = "../../vectors/b.json"]\nmod b;\n'
+        '#[path = "../../../docs/c.md"]\nmod c;\n'
+        '#[path = "../../two/src/gone.rs"]\nmod gone;\n'
     )
     assert _files_missing_from_the_export(tmp_path) == [
         "ragon-rs/one/tests/a.rs: ../../tests/data/a.json",
         "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+        "ragon-rs/one/tests/a.rs: ../../../docs/c.md",
+        "ragon-rs/one/tests/a.rs: ../../two/src/gone.rs",
     ]
 
 
@@ -995,6 +1094,8 @@ def test_on_linux_a_build_without_the_delegate_binary_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
+    monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1020,6 +1121,8 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
+    monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1034,9 +1137,10 @@ def test_on_linux_a_build_without_the_monitor_binary_is_not_current(tmp_path, mo
     assert CodexBrandedBuilder.is_current() is True
 
 
-def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch):
+@pytest.mark.parametrize("suffix", ["", ".exe"])
+def test_a_build_without_the_automations_runner_is_not_current(tmp_path, monkeypatch, suffix):
     monkeypatch.setattr(builder_module, "INSTALL_DIR", str(tmp_path))
-    monkeypatch.setattr(builder_module, "EXE_SUFFIX", "")
+    monkeypatch.setattr(builder_module, "EXE_SUFFIX", suffix)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_SIGNAL", False)
     monkeypatch.setattr(builder_module, "BUILDS_DELEGATE", False)
@@ -1045,15 +1149,17 @@ def test_on_linux_a_build_without_the_automations_runner_is_not_current(tmp_path
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
+    monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
-        path = tmp_path / "bin" / name
+        path = tmp_path / "bin" / (name + suffix)
         path.parent.mkdir(exist_ok=True)
         path.write_text("#!/bin/sh\n", encoding="utf-8")
         path.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is False
-    runner = tmp_path / "bin" / "ragon-automation-run-one"
+    runner = tmp_path / "bin" / ("ragon-automation-run-one" + suffix)
     runner.write_text("#!/bin/sh\n", encoding="utf-8")
     runner.chmod(0o755)
     assert CodexBrandedBuilder.is_current() is True
@@ -1070,6 +1176,8 @@ def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, m
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", True)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
+    monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -1102,6 +1210,8 @@ def test_on_linux_a_build_without_the_signal_bridge_is_not_current(tmp_path, mon
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
+    monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: "k"))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2069,6 +2179,8 @@ def _installed_ragon(tmp_path, monkeypatch, key="k"):
     monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_CLI", False)
     monkeypatch.setattr(builder_module, "BUILDS_RESCUE", False)
     monkeypatch.setattr(builder_module, "BUILDS_WATCHDOG", False)
+    monkeypatch.setattr(builder_module, "BUILDS_EXPORT", False)
+    monkeypatch.setattr(builder_module, "BUILDS_NAME", False)
     monkeypatch.setattr(CodexBrandedBuilder, "build_key", classmethod(lambda cls: key))
     (tmp_path / "build-key").write_text("k\n", encoding="utf-8")
     for name in ("ragon", "codex-code-mode-host"):
@@ -2642,6 +2754,7 @@ def test_a_windows_build_adds_the_sandbox_helpers_and_the_sqlite_flag_on_x86_64(
     calls, _ = _codex_build(tmp_path, monkeypatch)
     monkeypatch.setattr(builder_module, "IS_WINDOWS", True)
     monkeypatch.setattr(CodexBrandedBuilder, "host_target", classmethod(lambda cls: target))
+    monkeypatch.setattr(builder_module, "BUILDS_AUTOMATIONS_RUNNER", False)
     assert CodexBrandedBuilder._build_locked() is True
     ((command, env),) = calls
     assert command[command.index(builder_module.WINDOWS_SANDBOX_PACKAGE) - 1] == "-p"
@@ -2736,3 +2849,186 @@ def test_a_standalone_rustc_works_without_a_rustup_home(tmp_path, monkeypatch):
     monkeypatch.setenv("RUSTUP_HOME", str(tmp_path / "no-such-home"))
     assert _rustc_works()
     assert not (tmp_path / "no-such-home").exists()
+
+
+@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_ragon(
+    tmp_path, monkeypatch
+):
+    # Tracker #1359: without bubblewrap on Linux, Codex's startup check claimed a bundled
+    # bubblewrap was used while Ragon's own session note truthfully said Ragon ships no copy and
+    # named `sudo apt install bubblewrap`; the approval prompt also named Codex instead of Ragon.
+    from dreamference.runner.codex_test_runner import CodexTestRunner
+
+    if Path(RUSTUP_HOME).is_dir():
+        monkeypatch.setenv("RUSTUP_HOME", RUSTUP_HOME)
+    export = tmp_path / "src"
+    assert CodexBrandedBuilder.prepare_source(str(export))
+
+    if sys.platform == "linux" and RUSTC_WORKS:
+        bwrap_src = (export / "codex-rs" / "sandboxing" / "src" / "bwrap.rs").read_text(
+            encoding="utf-8"
+        )
+        userns_src = (export / "codex-rs" / "ragon" / "src" / "userns.rs").read_text(
+            encoding="utf-8"
+        )
+        bwrap_prod = bwrap_src[: bwrap_src.index("\n#[cfg(test)]")].replace(
+            "use codex_protocol::", "use crate::codex_protocol::"
+        )
+        userns_prod = userns_src[: userns_src.index("\n#[cfg(test)]")]
+        (tmp_path / "bwrap_real.rs").write_text(
+            "use crate::{libc, which};\n" + bwrap_prod, encoding="utf-8"
+        )
+        (tmp_path / "userns_real.rs").write_text(userns_prod, encoding="utf-8")
+        harness = tmp_path / "sandbox_notice_probe.rs"
+        harness.write_text(
+            """
+pub mod codex_protocol {
+    pub mod models {
+        pub struct PermissionProfile;
+        impl PermissionProfile {
+            pub fn to_runtime_permissions(&self) -> ((), ()) {
+                ((), ())
+            }
+        }
+    }
+}
+pub mod policy_transforms {
+    pub fn should_require_platform_sandbox(_fs: &(), _net: (), _managed: bool) -> bool {
+        true
+    }
+}
+pub mod libc {
+    pub const F_GETFL: i32 = 3;
+    pub const F_SETFL: i32 = 4;
+    pub const O_NONBLOCK: i32 = 0o4000;
+    unsafe extern "C" {
+        pub fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+}
+pub mod which {
+    use std::ffi::OsString;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    pub fn which_in_all(
+        name: &str,
+        paths: Option<OsString>,
+        _cwd: &Path,
+    ) -> Result<std::vec::IntoIter<PathBuf>, ()> {
+        let found: Vec<PathBuf> = paths
+            .map(|joined| {
+                std::env::split_paths(&joined)
+                    .map(|dir| dir.join(name))
+                    .filter(|cand| {
+                        cand.is_file()
+                            && cand
+                                .metadata()
+                                .is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(found.into_iter())
+    }
+}
+pub mod airgapped {
+    pub const ENV_VAR: &str = "DREAMFERENCE_AIRGAPPED";
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Level {
+        Off,
+        On,
+    }
+}
+#[allow(dead_code)]
+#[path = "bwrap_real.rs"]
+mod bwrap;
+#[allow(dead_code)]
+#[path = "userns_real.rs"]
+mod userns;
+
+fn main() {
+    let profile = codex_protocol::models::PermissionProfile;
+    let upstream_warning = bwrap::system_bwrap_warning(&profile);
+    let ragon_lines = userns::startup_lines_now(false);
+    println!("UPSTREAM={upstream_warning:?}");
+    for line in &ragon_lines {
+        println!("RAGON={line}");
+    }
+}
+""",
+            encoding="utf-8",
+        )
+        binary = tmp_path / "sandbox_notice_probe"
+        build = subprocess.run(
+            ["rustc", "--edition", "2024", str(harness), "-o", str(binary)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert build.returncode == 0, build.stderr[-2000:]
+
+        empty_bin = tmp_path / "empty-bin"
+        empty_bin.mkdir()
+        clean_env = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in ("CODEX_THREAD_ID", "CODEX_SANDBOX", "RAGON_UPSTREAM_TESTS")
+        }
+        clean_env["PATH"] = str(empty_bin)
+        run = subprocess.run(
+            [str(binary)],
+            cwd=str(tmp_path),
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert run.returncode == 0, run.stderr[-2000:]
+        assert "UPSTREAM=None" in run.stdout, run.stdout
+        assert "bundled bubblewrap" not in run.stdout
+        assert (
+            "ragon's sandbox cannot start on this machine: bubblewrap is not installed."
+            in run.stdout
+        )
+        assert "Ragon ships no copy" in run.stdout
+        assert "sudo apt install bubblewrap" in run.stdout
+
+        # Upstream Codex test runs (`RAGON_UPSTREAM_TESTS=1`) keep the probe helper active so
+        # `exec-server` skips its bubblewrap tests on hosts without bubblewrap.
+        upstream_test_env = {**clean_env, "RAGON_UPSTREAM_TESTS": "1"}
+        upstream_run = subprocess.run(
+            [str(binary)],
+            cwd=str(tmp_path),
+            env=upstream_test_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        assert upstream_run.returncode == 0, upstream_run.stderr[-2000:]
+        assert "UPSTREAM=Some(" in upstream_run.stdout
+
+    approval = (
+        export / "codex-rs" / "tui" / "src" / "bottom_pane" / "approval_overlay.rs"
+    ).read_text(encoding="utf-8")
+    for fn_name in ("fn exec_options(", "fn patch_options("):
+        body = approval[approval.index(fn_name) :]
+        body = body[: body.index("\n}\n")]
+        assert '"No, and tell Ragon what to do differently"' in body, fn_name
+        assert '"No, and tell Codex what to do differently"' not in body, fn_name
+
+    assert CodexTestRunner.apply_test_overlay(str(export))
+    offending_snaps = [
+        str(snap.relative_to(export / "codex-rs"))
+        for snap in (export / "codex-rs" / "tui").rglob("*.snap")
+        if "tell Codex what to do" in snap.read_text(encoding="utf-8")
+    ]
+    assert offending_snaps == []
+
+
+def test_the_docs_name_the_copy_a_move_keeps_as_the_crate_makes_it():
+    root = Path(__file__).resolve().parents[1]
+    crate = (root / "ragon-rs/same-file/src/lib.rs").read_text(encoding="utf-8")
+    assert 'format!(".ragon-{}-{count}", std::process::id())' in crate
+    text = (root / "docs/dev/codex-build.md").read_text(encoding="utf-8")
+    move = next(line for line in text.splitlines() if "`0066-move-to-the-same-file`" in line)
+    assert "keep a copy beside the file (`.ragon-<pid>-<count>`)" in move

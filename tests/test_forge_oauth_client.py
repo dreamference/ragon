@@ -2,8 +2,11 @@
 
 import inspect
 import json
+import socket
 import subprocess
+import threading
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +16,7 @@ from dreamference.forge import forge_oauth_client as module
 from dreamference.forge.forge_app_ini import ForgeAppIni
 from dreamference.forge.forge_oauth_client import ForgeOauthClient
 from dreamference.forge.forge_settings import ForgeSettings
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 ISSUER = "https://primary.local:8443"
 
@@ -159,7 +163,41 @@ def primary(monkeypatch, kept):
     from dreamference.node.service_key import ServiceKey
 
     monkeypatch.setattr(ServiceKey, "read", classmethod(lambda c: seen["key"]))
-    return seen
+    page = web_server(Forge)
+    page.broken = False
+    seen["page"] = page
+    monkeypatch.setattr(module.ForgeContainer, "http_port", page.server_port)
+    yield seen
+    page.shutdown()
+    page.server_close()
+
+
+class Quiet(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class Forge(Quiet):
+    """The forge's Ragon page: 500 without the source, else the way to the primary."""
+
+    def do_GET(self):
+        assert self.path == "/user/oauth2/ragon"
+        self.send_response(500 if self.server.broken else 307)
+        # Never to be followed: it would fail this test's name look-up.
+        self.send_header("Location", ISSUER + "/oauth/authorize")
+        self.end_headers()
+
+
+class Discovery(Quiet):
+    def do_GET(self):
+        self.send_response(200 if self.path == module.DISCOVERY_PATH else 404)
+        self.end_headers()
+
+
+def web_server(handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def test_the_primary_trusts_the_issuer_first_then_adds_the_source_once(primary, kept):
@@ -272,10 +310,10 @@ def test_the_container_reaches_the_issuer_by_its_address_and_trusts_its_ca(
         ],
     )
     ca = tmp_path / "ca.pem"
-    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c: None))
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: None))
     assert ForgeOauthClient.container_arguments() == ([("primary.local", "192.168.1.5")], [], {})
     ca.write_text("pem", encoding="utf-8")
-    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c: ca))
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: ca))
     _hosts, mounts, env = ForgeOauthClient.container_arguments()
     assert mounts == [(str(ca), "/etc/ragon-ca/ca.pem")]
     assert env == {"SSL_CERT_DIR": "/etc/ssl/certs:/etc/ragon-ca"}
@@ -297,4 +335,160 @@ def test_the_ca_is_the_pinned_one_on_a_secondary(monkeypatch, tmp_path):
     pinned.write_text("pem", encoding="utf-8")
     monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: "p-1"))
     monkeypatch.setattr(AccountsSecondary, "ca_path", classmethod(lambda c, node_id: pinned))
-    assert ForgeOauthClient.ca_file() == pinned
+    assert ForgeOauthClient.ca_file("https://primary.local:8000") == pinned
+
+
+@pytest.mark.parametrize(
+    ("issuer", "shown"),
+    [
+        ("https://primary.local:8000", "machine-ca.pem"),
+        ("https://primary.local", "door-ca.pem"),
+        ("https://ragon-0123abcd.netbird.selfhosted", "machine-ca.pem"),
+    ],
+)
+def test_the_container_trusts_the_authority_that_the_issuers_port_shows(monkeypatch, issuer, shown):
+    """Tracker #2476: the pin of a node first met at the door is its cluster's authority."""
+    from dreamference.accounts.accounts_secondary import AccountsSecondary
+    from dreamference.node.node_settings import NodeSettings
+
+    folder = AccountsSecondary.ca_path("p-1").parent
+    folder.mkdir(parents=True)
+    for name in ("ca.pem", "machine-ca.pem", "door-ca.pem"):
+        (folder / name).write_text(name, encoding="utf-8")
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: "p-1"))
+    monkeypatch.setattr(module.socket, "getaddrinfo", lambda *a, **k: [])
+    ForgeSettings.update_state(**{module.STATE_TRUST: issuer})
+    _hosts, mounts, _env = ForgeOauthClient.container_arguments()
+    assert mounts == [(str(folder / shown), "/etc/ragon-ca/ca.pem")]
+
+
+FORGE_GATEWAY = "172.30.0.1"
+
+
+def forge_network(cls, argv, timeout=120, input_text=None):
+    """`docker network inspect` of the forge's own bridge: its gateway."""
+    assert argv[:2] == ["network", "inspect"] and argv[2] == cls.network
+    return subprocess.CompletedProcess(argv, 0, stdout=f"fd00:30::1\n{FORGE_GATEWAY}\n", stderr="")
+
+
+@pytest.mark.parametrize(
+    ("closed", "pinned", "address"),
+    [
+        (False, None, "192.168.1.5"),
+        (True, None, FORGE_GATEWAY),
+        # A leftover of 0.9.8 on a following node names another machine: never this one's bridge.
+        (True, "p-1", "192.168.1.5"),
+    ],
+)
+def test_with_the_model_port_closed_the_container_asks_the_issuer_at_its_own_gateway(
+    kept, monkeypatch, closed, pinned, address
+):
+    """Tracker #2463: the closed gate listens on loopback and Docker's gateways, not on the LAN."""
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.vllm_server.model_gate import ModelGate
+
+    monkeypatch.setattr(ModelGate, "local_only", classmethod(lambda c: closed))
+    monkeypatch.setattr(NodeSettings, "pinned_primary", classmethod(lambda c: pinned))
+    monkeypatch.setattr(module.ForgeContainer, "docker", classmethod(forge_network))
+    monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: "192.168.1.5"))
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: None))
+    kept.state[module.STATE_TRUST] = ISSUER
+    assert ForgeOauthClient.container_arguments() == ([("primary.local", address)], [], {})
+
+
+def test_a_closed_port_and_no_word_from_docker_adds_no_address_and_says_so(
+    kept, monkeypatch, capsys
+):
+    """Tracker #2463: the LAN address would be refused, so none is given."""
+    monkeypatch.setattr(ForgeOauthClient, "port_closed", classmethod(lambda c: True))
+    monkeypatch.setattr(
+        module.ForgeContainer,
+        "docker",
+        classmethod(lambda c, argv, *a, **k: subprocess.CompletedProcess(argv, 1, "", "no daemon")),
+    )
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, issuer: None))
+    kept.state[module.STATE_TRUST] = ISSUER
+    assert ForgeOauthClient.container_arguments() == ([], [], {})
+    assert "cannot ask primary.local" in capsys.readouterr().out
+
+
+@pytest.fixture
+def loaded(primary, kept, monkeypatch, tmp_path):
+    """A forge whose source was loaded once, and the primary's gate with a certificate of its own CA."""
+    folder = ModelGateTls.ensure(tmp_path / "tls", ["primary.local"])
+    gate = ThreadingHTTPServer(("127.0.0.1", 0), Discovery)
+    gate.socket = ModelGateTls.server_context(folder).wrap_socket(gate.socket, server_side=True)
+    threading.Thread(target=gate.serve_forever, daemon=True).start()
+    issuer = f"https://primary.local:{gate.server_port}"
+    monkeypatch.setattr(ForgeOauthClient, "issuer", classmethod(lambda c: issuer))
+    monkeypatch.setattr(ForgeOauthClient, "port_closed", classmethod(lambda c: False))
+    monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: "127.0.0.1"))
+    primary["ca"] = folder / "ca.pem"
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, i: primary["ca"]))
+    kept.state.update({module.STATE_TRUST: issuer, module.STATE_ISSUER: issuer})
+    kept.state[module.STATE_CLIENT] = "forgejo-n1"
+    primary["listing"] = "ID  Name   Type\n1   ragon  OAuth2\n"
+    monkeypatch.setattr(
+        module.ForgeContainer,
+        "forgejo",
+        classmethod(lambda c, a, timeout=300: fake_forgejo([], primary["listing"])(a)),
+    )
+    yield primary
+    gate.shutdown()
+    gate.server_close()
+
+
+def ticks():
+    return ForgeOauthClient.ensure("n1", "http://box.local:3100/forge/")
+
+
+def test_a_forge_that_started_without_the_node_is_restarted_once_the_node_answers(loaded, kept):
+    """Tracker #2898: the container keeps the address and the CA it was started with."""
+    assert ticks() == ([], False)
+    loaded["page"].broken = True
+    lines, changed = ticks()
+    assert changed and "restarting" in lines[0].lower()
+    assert loaded["sources"] == []  # Forgejo has the source; only its start missed the node.
+    # A restart that did not help is not repeated at every tick, and is said.
+    lines, changed = ticks()
+    assert not changed and lines[0].startswith("⚠️")
+    kept.state[module.STATE_RELOAD] -= module.RELOAD_PAUSE_S
+    assert ticks()[1]
+    loaded["page"].broken = False
+    assert ticks() == ([], False)
+
+
+def test_a_forge_that_lost_its_source_gets_it_again(loaded, kept):
+    """A restart alone would never bring it back."""
+    loaded["page"].broken, loaded["listing"] = True, "ID  Name   Type\n"
+    lines, changed = ticks()
+    assert changed and "offers sign-in" in lines[0]
+    assert loaded["sources"] == [kept.state[module.STATE_ISSUER]]
+    assert module.STATE_RELOAD not in kept.state
+
+
+@pytest.mark.parametrize("fault", ["down", "another CA", "no address"])
+def test_a_forge_is_not_restarted_while_a_new_start_would_miss_the_node_too(
+    loaded, kept, monkeypatch, tmp_path, fault
+):
+    loaded["page"].broken = True
+    if fault == "down":
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        issuer = f"https://primary.local:{port}"
+        monkeypatch.setattr(ForgeOauthClient, "issuer", classmethod(lambda c: issuer))
+        kept.state.update({module.STATE_TRUST: issuer, module.STATE_ISSUER: issuer})
+    elif fault == "another CA":
+        loaded["ca"] = ModelGateTls.ensure(tmp_path / "other", ["primary.local"]) / "ca.pem"
+    else:
+        monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: None))
+    lines, changed = ticks()
+    assert not changed and lines[0].startswith("⚠️") and "ten minutes" in lines[0]
+    assert module.STATE_RELOAD not in kept.state
+
+
+def test_a_forge_that_does_not_answer_is_not_restarted_for_its_sign_in(loaded, monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    monkeypatch.setattr(module.ForgeContainer, "http_port", port)
+    assert ticks() == ([], False)

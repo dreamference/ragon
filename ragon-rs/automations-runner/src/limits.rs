@@ -1,7 +1,9 @@
 //! Process limits of a run (§4.4 step 3, §4.9).
 //!
 //! Linux: the app-server starts inside `systemd-run --user --scope` with Night Shift's memory and
-//! CPU values plus node jobs' task limit. Mac and Windows take the node specs' limits once built.
+//! CPU values plus node jobs' task limit. A Mac holds the same memory, task and time values through
+//! `contain` (there is no CPU quota there; the run gets a lower priority), Windows all of them through
+//! a Job Object.
 
 use std::ffi::OsString;
 use std::time::Duration;
@@ -10,6 +12,19 @@ use ragon_automations::{DEFAULT_MAX_MINUTES, MAX_MAX_MINUTES, MIN_MAX_MINUTES};
 
 /// `MemoryMax` when `[automations] task_memory` is not set.
 pub const DEFAULT_TASK_MEMORY: &str = "8G";
+/// What a run may use.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    pub memory_bytes: u64,
+    pub processes: usize,
+    /// How long the processes may exist, whatever the runner does (`RuntimeMaxSec` on Linux).
+    pub lifetime: Duration,
+}
+
+/// `CPUQuota`: percent of one processor.
+pub const CPU_PERCENT: u32 = 400;
+/// `TasksMax`: how many processes a run may have.
+pub const MAX_PROCESSES: usize = 4096;
 /// Seconds the scope outlives the runner's own deadline, so the runner records `timed_out` first.
 pub const SCOPE_GRACE_SECS: u64 = 120;
 /// How long a run may wait for the model beyond its minutes: the longest stay of a background
@@ -50,10 +65,33 @@ impl Limits {
         Duration::from_secs(u64::from(self.max_minutes) * 60)
     }
 
+    /// How long a run's processes may exist, whatever its runner does.
+    pub fn lifetime(&self) -> Duration {
+        self.deadline() + SEAT_WAIT + Duration::from_secs(SCOPE_GRACE_SECS)
+    }
+
+    /// `memory_max` in bytes, as systemd reads it.
+    pub fn memory_bytes(&self) -> u64 {
+        let digits = self.memory_max.trim_end_matches(['K', 'M', 'G', 'T']);
+        let shift = match self.memory_max.as_bytes().last() {
+            Some(b'K') => 10,
+            Some(b'M') => 20,
+            Some(b'G') => 30,
+            Some(b'T') => 40,
+            _ => 0,
+        };
+        digits.parse::<u64>().unwrap_or(u64::MAX).saturating_mul(1 << shift)
+    }
+
+    /// The same limits for `contain`.
+    pub fn caps(&self) -> Caps {
+        Caps { memory_bytes: self.memory_bytes(), processes: MAX_PROCESSES, lifetime: self.lifetime() }
+    }
+
     /// `systemd-run` arguments up to and including the `--` before the command; the scope is
     /// named `unit` so the runner can stop everything the run started.
     pub fn scope_prefix(&self, unit: &str) -> Vec<String> {
-        let runtime = (self.deadline() + SEAT_WAIT).as_secs() + SCOPE_GRACE_SECS;
+        let runtime = self.lifetime().as_secs();
         let mut argv: Vec<String> = ["systemd-run", "--user", "--scope", "--quiet", "--collect"]
             .iter()
             .map(|s| (*s).to_owned())
@@ -62,8 +100,8 @@ impl Limits {
         for prop in [
             format!("MemoryMax={}", self.memory_max),
             "MemorySwapMax=0".to_owned(),
-            "CPUQuota=400%".to_owned(),
-            "TasksMax=4096".to_owned(),
+            format!("CPUQuota={CPU_PERCENT}%"),
+            format!("TasksMax={MAX_PROCESSES}"),
             format!("RuntimeMaxSec={runtime}"),
         ] {
             argv.push("-p".to_owned());

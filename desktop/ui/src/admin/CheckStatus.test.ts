@@ -1,13 +1,21 @@
+// @vitest-environment happy-dom
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { describe, expect, it } from "vitest";
+import { vi } from "vitest";
 import { CheckStatus, updateCheck, type CheckedValue } from "./CheckStatus";
 import { checkText } from "./english";
 import { serverControlPort } from "./pages/server/ServerPage";
+import { AdminPage } from "./AdminShell";
+import { mockPrimary, type AdminTransport, type NodeInfo, type Session } from "./transport";
 
 const checkMarkup = (check: CheckedValue<unknown>) => renderToStaticMarkup(
   h(CheckStatus, { check, id: "server-summary", retry: () => {}, stale: true }),
 );
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe("Admin check status", () => {
   it("reports an initial attempt, and stamps only a successful read", () => {
@@ -51,5 +59,46 @@ describe("Admin check status", () => {
     expect(retry.lastSuccess).toBe(1000);
     expect(serverControlPort(retry)).toBeUndefined();
     expect(serverControlPort(updateCheck(retry, { kind: "accepted", value: { port: 3200 }, at: 2000 }))).toBe(3200);
+  });
+
+  it("re-checks the server after the administrator clicks retry on a failed check", async () => {
+    const admin: Session = { reachable: true, accounts: true, local: false, signedIn: true, user: "admin1", role: "admin", apiKey: false };
+    const node: NodeInfo = { id: "primary", name: "Primary", state: "online" };
+    let statusFails = true;
+    const read = vi.fn(async (_node: string, action: string, args: Record<string, string | number | boolean>) => {
+      if (action === "server.logs") return { events: ["start"] };
+      if (action === "status") {
+        if (statusFails) throw new Error("down");
+        return { port: 8000, health: "ok", sessions: 0, holders: [],
+          tokens_per_sec: 0, mem_available_bytes: 24 * 2 ** 30, kv_pages_free: 256, kv_pages_total: 1024, queue: 0 };
+      }
+      return mockPrimary().read(node.id, action, args);
+    });
+    const transport: AdminTransport = { ...mockPrimary(), nodes: [node], primary: "primary", read };
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root: Root = createRoot(host);
+    try {
+      const page = h(AdminPage, {
+        area: "server", node, session: admin, transport, openJob: () => {},
+      });
+      await act(async () => { root.render(page); });
+      const check = () => host.querySelector('[data-admin-check="server-summary"]')!;
+      const retryButton = () => host.querySelector<HTMLButtonElement>('[data-admin-control="retry-server-summary"]')!;
+      await act(async () => { await Promise.resolve(); });
+      expect(check().getAttribute("data-admin-state")).toBe("failed");
+      expect(check().querySelector('p[role="alert"]')!.textContent).toBe(checkText.failed);
+      const initial = read.mock.calls.length;
+      statusFails = false;
+      await act(async () => { retryButton().click(); await Promise.resolve(); });
+      expect(read.mock.calls.length).toBeGreaterThan(initial);
+      const retried = read.mock.calls.slice(initial);
+      expect(retried.every(([target, action]) => target === "primary" && action === "status")).toBe(true);
+      expect(check().getAttribute("data-admin-state")).toBe("complete");
+      expect(check().querySelector('p[role="status"]')!.textContent).toBe(checkText.complete);
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 });

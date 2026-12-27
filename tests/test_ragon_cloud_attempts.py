@@ -1,7 +1,7 @@
 """The built `ragon cloud` picks one attempt of a cloud task and leaves the checkout alone.
 
 The client submits, shows and applies for real, against the two loopback gates of the cloud route
-tests; the test plays the node and reports each attempt by its own signed call. No account, no
+tests; the test plays the primary's runner and leaves each attempt's report beside the store. No account, no
 model, no network beyond loopback.
 """
 
@@ -12,6 +12,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -25,9 +26,9 @@ from test_cloud_gate_routes import (
     spooled,
     turn_on,
 )
-from test_model_gate_placement import ALICE, KEY, cluster, node_call, run
-from test_model_gate_session_ws import status
+from test_model_gate_placement import ALICE, cluster, run
 
+from dreamference.remote.cloud_job_consumer import default_report_sender
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 from dreamference.vllm_server import model_gate_cloud as mgc
 from dreamference.vllm_server.model_gate_cloud import CloudTasks
@@ -102,13 +103,17 @@ def sign_in(codex_home: Path) -> None:
 
 
 @contextlib.asynccontextmanager
-async def submitted(tmp_path, checkout, patches, *, switched_on=True):
-    """Submit with two attempts, report `patches` for them in order; yield the client's `cloud`."""
+async def submitted(tmp_path, checkout, patches, *, switched_on=True, before_report=None):
+    """Submit with two attempts, report `patches` for them in order; yield the client's `cloud`.
+
+    `before_report` is awaited with the same `cloud` while no attempt has been reported.
+    """
     codex_home = tmp_path / "cli" / "codex"
     sign_in(codex_home)
     async with cluster(tmp_path) as c:
         turn_on(c, "P", "S")
         state = c.nodes["P"]["state"]
+        (state / mgc.STORE_DIR).mkdir(mode=0o700, exist_ok=True)
         if switched_on:
             set_remote_sessions(state, True)
         gate = f"http://127.0.0.1:{c.nodes['P']['port']}"
@@ -134,14 +139,21 @@ async def submitted(tmp_path, checkout, patches, *, switched_on=True):
         await asyncio.gather(*c.nodes["P"]["gate"].cloud_jobs)
         tasks = CloudTasks(str(state)).load()["tasks"]
         jobs = sorted(
-            spooled(c), key=lambda job: tasks[job["task_id"]].get(mgc.ATTEMPT_PLACEMENT, 0)
+            spooled(c, "P"), key=lambda job: tasks[job["task_id"]].get(mgc.ATTEMPT_PLACEMENT, 0)
         )
         assert len(jobs) == (2 if switched_on else 1)
+        task_id = jobs[0]["task_id"]
+
+        def client(command, *args):
+            return cloud(command, task_id, *args)
+
+        if before_report:
+            await before_report(client)
         for job, patch in zip(jobs, patches, strict=False):
             report = report_doc(job, {**GOOD, "diff": patch})
-            done = await node_call(c, "P", "POST", mgc.REPORT_PATH, report, caller="S", key=KEY)
-            assert status(done) == 200
-        yield lambda command, *args: cloud(command, jobs[0]["task_id"], *args)
+            left = {**report, "created_at": time.time()}
+            assert await asyncio.to_thread(default_report_sender, state, left) == 200
+        yield client
         assert not (checkout.folder / "error.log").exists()
 
 
@@ -260,5 +272,25 @@ def test_cloud_apply_leaves_a_conflicting_checkout_as_it_was(tmp_path, switched_
             assert checkout.git("status", "--porcelain") == f" M {FILES[0]}\n"
             assert checkout.git("diff", "HEAD") == before
             assert (checkout.folder / FILES[0]).read_text(encoding="utf-8") == "my own edit\n"
+
+    run(go())
+
+
+@pytest.mark.xfail(
+    strict=True, raises=AssertionError, reason="bug #3830: the gate's task details lack the task"
+)
+def test_cloud_status_prints_the_state_the_task_is_in(tmp_path):
+    checkout = Checkout(tmp_path / "checkout")
+
+    async def pending(cloud):
+        code, out, err = await cloud("status")
+        # `status` exits 1 until the task has a result.
+        assert (code, out.splitlines()[:1]) == (1, ["[PENDING] change one file"]), out + err
+
+    async def go():
+        async with submitted(tmp_path, checkout, checkout.patches, before_report=pending) as cloud:
+            code, out, err = await cloud("status")
+            assert (code, out.splitlines()[:1]) == (0, ["[READY] change one file"]), out + err
+            assert checkout.changed() == []
 
     run(go())

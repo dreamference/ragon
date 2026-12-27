@@ -24,13 +24,15 @@ import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import REAL_GATE_PROBE
 
+from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.hardware import get_model_launch_overrides
 from dreamference.vllm_server import model_gate, model_gate_service
-from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.model_gate import ENGINE_BIND_ADDRESS, ModelGate
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_guard import ModelGateGuard as GateGuard
 from dreamference.vllm_server.model_gate_service import (
@@ -40,6 +42,10 @@ from dreamference.vllm_server.model_gate_service import (
     ModelGateService,
 )
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+from tests.test_node_report import end_process
+
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
 
 SERVICE = Path(model_gate.__file__).with_name("model_gate_service.py")
 
@@ -707,6 +713,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
         [
             sys.executable,
             "-I",
+            "-S",  # no installed `dreamference`, as in the container (#3691)
             str(copy),
             "--listen",
             f"127.0.0.1:{port}",
@@ -735,8 +742,7 @@ def test_the_service_runs_on_its_own_as_the_container_runs_it(tmp_path):
             post(port, path="/v1/responses")
         assert refused.value.code == 503
     finally:
-        process.terminate()
-        _, errors = process.communicate(timeout=10)
+        _, errors = end_process(process)
     assert "refused POST /v1/responses" in errors
     for word in ("Uvicorn running", "started server", "ready", "listening on"):
         assert word not in errors, (
@@ -981,7 +987,10 @@ def _quiet_start(monkeypatch, mgr, gate_starts):
         ModelGate, "remove", classmethod(lambda cls, port: events.append(("remove gate", port)))
     )
     monkeypatch.setattr(
-        "subprocess.run", lambda command, **kwargs: events.append(tuple(command[:2]))
+        "subprocess.run",
+        lambda command, **kwargs: (
+            events.append(tuple(command[:2])) or subprocess.CompletedProcess(command, 0, "", "")
+        ),
     )
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
     return built, events
@@ -1004,6 +1013,95 @@ def test_a_gate_that_cannot_start_leaves_the_engine_on_the_public_port(monkeypat
     mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
     assert [kwargs["gate"] for kwargs in built] == [True, False]
     assert ("remove gate", 8000) in events
+
+
+@pytest.mark.parametrize("failure", ["docker refuses it", "it never answers"])
+@pytest.mark.parametrize("config", ["on", "turned on meanwhile", "damaged meanwhile"])
+def test_a_gate_that_cannot_start_ends_the_start_while_sign_in_is_enforced(
+    monkeypatch, capsys, failure, config
+):
+    """ragon-tracker#2277: the engine took the public port, where nothing checks a credential."""
+    path = Path.home() / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    enforced = "[node]\nauth_enforce = true\n"
+    path.write_text(enforced if config == "on" else "", encoding="utf-8")
+    start, remove = ModelGate.__dict__["start"], ModelGate.__dict__["remove"]
+    mgr = VLLMServerManager()
+    built, _ = _quiet_start(monkeypatch, mgr, gate_starts=False)
+    monkeypatch.setattr(ModelGate, "start", start)  # the real ones, on a faked Docker
+    monkeypatch.setattr(ModelGate, "remove", remove)
+    monkeypatch.setattr(ModelGate, "stage_tls", classmethod(lambda cls: None))
+    monkeypatch.setattr(ModelGate, "app_server_launcher", classmethod(lambda cls: None))
+    monkeypatch.setattr(model_gate, "START_WAIT_S", 0.05)
+    monkeypatch.setattr(ModelGate, "sleep", staticmethod(lambda seconds: time.sleep(0.01)))
+    there, ran = set(), []
+
+    def docker(command, **_):
+        code = 0
+        if command[:2] == ["docker", "run"]:
+            name = command[command.index("--name") + 1] if "--name" in command else "engine"
+            ran.append(name)
+            there.add(name)  # Docker keeps a container it could not start.
+            code = 125 if failure == "docker refuses it" else 0
+            if config != "on":
+                path.write_text(enforced if config.startswith("turned") else "[node\n")
+        elif command[:3] == ["docker", "rm", "-f"]:
+            there.discard(command[3])
+        return subprocess.CompletedProcess(command, code, "", "port is held")
+
+    monkeypatch.setattr("subprocess.run", docker)
+    with pytest.raises(SystemExit) as ended:
+        mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
+    assert [kwargs["gate"] for kwargs in built] == [True], "a command for the public port was built"
+    assert ran == ["dreamference-gate-8000"] and there == set()
+    said = str(ended.value)
+    assert "Nothing was started" in said or "engine was not started" in said
+    assert "auth_enforce" in said
+    assert "port is held" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("enforced", [True, False])
+@pytest.mark.parametrize("listing", ["lists it", "fails"])
+def test_an_old_engine_that_cannot_be_removed_ends_the_start(monkeypatch, enforced, listing):
+    """ragon-tracker#2338: the old engine kept the public port, and the start called it protected."""
+    path = Path.home() / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("[node]\nauth_enforce = true\n" if enforced else "", encoding="utf-8")
+    mgr = VLLMServerManager()
+    _, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
+
+    def docker(command, **_):
+        events.append(tuple(command[:2]))
+        if command[:3] == ["docker", "rm", "-f"]:
+            return subprocess.CompletedProcess(command, 1, "", "permission denied")
+        if command[:2] == ["docker", "ps"]:
+            if listing == "fails":
+                return subprocess.CompletedProcess(command, 1, "", "cannot connect")
+            return subprocess.CompletedProcess(command, 0, "0123456789ab\n", "")
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr("subprocess.run", docker)
+    with pytest.raises(SystemExit) as ended:
+        mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
+    assert ("gate", 8000) not in events and ("docker", "run") not in events
+    said = str(ended.value)
+    assert "dreamference-vllm-8000" in said and "permission denied" in said
+    assert ("without a sign-in" in said) is enforced
+
+
+def test_a_refused_removal_of_no_container_does_not_end_the_start(monkeypatch):
+    """Older Docker releases report an error for `rm -f` of a container that does not exist."""
+    mgr = VLLMServerManager()
+    _, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
+
+    def docker(command, **_):
+        events.append(tuple(command[:2]))
+        code = 1 if command[:3] == ["docker", "rm", "-f"] else 0
+        return subprocess.CompletedProcess(command, code, "", "No such container")
+
+    monkeypatch.setattr("subprocess.run", docker)
+    mgr.start_server(model="qwen3.8-27b-nvfp4-dflash2", background=False)
+    assert events.index(("gate", 8000)) < events.index(("docker", "run"))
 
 
 def test_server_start_prepares_the_recipes_runtime_patch_before_the_engine(monkeypatch):
@@ -1279,28 +1377,27 @@ def test_a_device_sign_in_goes_through_the_gate_and_its_neighbours_do_not(accoun
     assert (page.status, page.getheader("Location")) == (302, "https://box.local:3100/device")
     connection.close()
     assert StandIn.seen == [], "the engine saw none of them"
-    # A neighbour is no sign-in route: it goes where every other path goes.
-    with contextlib.suppress(urllib.error.HTTPError):
+    # A neighbour is no sign-in route: the gate serves no such path.
+    with pytest.raises(urllib.error.HTTPError) as unknown:
         post(port, "/api/accounts/deviceauth/approve", b"{}")
-    assert [path for _method, path, *_ in StandIn.seen] == ["/api/accounts/deviceauth/approve"]
+    assert unknown.value.code == 404
+    assert StandIn.seen == []
 
 
 def test_a_secondarys_gate_offers_no_device_sign_in(accounts_live):
-    """The exchange is bound to the primary's issuer: these go where every other path goes."""
+    """The exchange is bound to the primary's issuer: a secondary serves none of these."""
     write(accounts_live["state"], "node.json", {"node_id": "id-2", "secondary": True})
     port = accounts_live["port"]
     for path in (DEVICE_CODE, DEVICE_POLL):
-        with contextlib.suppress(urllib.error.HTTPError):
+        with pytest.raises(urllib.error.HTTPError) as unknown:
             post(port, path, b'{"client_id": "ragon"}')
+        assert unknown.value.code == 404, path
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
     connection.request("GET", "/codex/device")
-    assert connection.getresponse().getheader("Location") is None
+    page = connection.getresponse()
+    assert (page.status, page.getheader("Location")) == (404, None)
     connection.close()
-    assert [path for _method, path, *_ in StandIn.seen] == [
-        DEVICE_CODE,
-        DEVICE_POLL,
-        "/codex/device",
-    ]
+    assert StandIn.seen == []
 
 
 # -- the first account is made on the node itself (specs/DREAMFERENCE_AUTH.md §8.6) ------------
@@ -1505,7 +1602,6 @@ def test_a_gate_that_never_answers_starts_no_accounts_service(monkeypatch):
 
 def test_vllm_server_manager_start_server_hands_the_guard_to_the_psi_unit(monkeypatch):
     """Once the psi guard unit is up, the in-process watchdog stands down for it."""
-    from dreamference.vllm_server import vllm_server_manager
     from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
     mgr = VLLMServerManager()
@@ -1524,7 +1620,7 @@ def test_vllm_server_manager_start_server_hands_the_guard_to_the_psi_unit(monkey
         def stop(self):
             self.stopped += 1
 
-    monkeypatch.setattr(vllm_server_manager, "MemoryPressureWatchdog", _Watchdog)
+    monkeypatch.setattr("dreamference.vllm_server.psi_watchdog.MemoryPressureWatchdog", _Watchdog)
     monkeypatch.setattr(PsiGuardUnit, "start", classmethod(lambda cls, name: True))
     # Read the flag when the finally block stops the unit, before it is reset.
     running_at_stop = []
@@ -1771,3 +1867,93 @@ def test_primary_serves_only_staged_desktop_distribution_assets(live, monkeypatc
     with pytest.raises(urllib.error.HTTPError) as secondary:
         urllib.request.urlopen(f"{base}/{asset}", timeout=5)
     assert secondary.value.code == 404
+
+
+# -- `ragon-admin server start --port` / `--no-gate`, down to the `docker run` line (#3035, #3059) ---
+
+
+class _LoadFailed:
+    """A loading monitor whose server never comes up, which ends the start after the launch."""
+
+    server_ready = False
+    fatal = "model load failed"
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+def _cli_start(monkeypatch, *flags):
+    """`server start` as typed, with docker recorded in place of run.
+
+    Returns the engine's `docker run` command and the gate's calls.
+    """
+    mgr = VLLMServerManager()
+    _built, events = _quiet_start(monkeypatch, mgr, gate_starts=True)
+    # The command line builds its own manager, so what `_quiet_start` set on the one above is set
+    # on the class; `build_launch_command` stays the real one.
+    for name, value in (
+        ("is_docker_available", lambda self: True),
+        ("ensure_docker_image", lambda self, image: True),
+        ("check_host_safety", lambda self: None),
+        ("_evict_model_page_cache", lambda self, model: 0.0),
+        ("_reset_stale_compile_cache", lambda self, *a, **k: None),
+        ("stop_server", lambda self, port=8000: None),
+        ("remove_server", lambda self, port=8000: None),
+    ):
+        monkeypatch.setattr(VLLMServerManager, name, value)
+    monkeypatch.setattr(
+        "dreamference.cli.dreamference_cli_controller.create_model_loading_monitor",
+        lambda *a, **k: _LoadFailed(),
+    )
+    monkeypatch.setattr(
+        "dreamference.vllm_server.diffusion_server_manager.DiffusionServerManager.remove_leftover",
+        classmethod(lambda cls, port=8001: None),
+    )
+    commands = []
+
+    def docker(command, **kwargs):
+        commands.append([str(part) for part in command])
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    # The launch also follows the container's log with `Popen`, which would reach a real docker.
+    def follow(command, **kwargs):
+        commands.append([str(part) for part in command])
+        return SimpleNamespace(stdout=io.StringIO(""), poll=lambda: 0)
+
+    monkeypatch.setattr("subprocess.run", docker)
+    monkeypatch.setattr("subprocess.Popen", follow)
+    with pytest.raises(SystemExit):
+        DreamferenceCLIController.run_cli(["server", "start", "--engine", "sglang", *flags])
+    launches = [
+        command
+        for command in commands
+        if command[:2] == ["docker", "run"]
+        and any(p.startswith("--oom-score-adj") for p in command)
+    ]
+    assert len(launches) == 1, commands
+    assert [c[:3] for c in commands if c[:2] == ["docker", "logs"]] == [["docker", "logs", "-f"]]
+    return launches[0], [event for event in events if event[0] in ("gate", "remove gate")]
+
+
+def _value_after(command, flag):
+    return command[command.index(flag) + 1]
+
+
+def test_server_start_port_reaches_the_container_and_its_gate(monkeypatch):
+    command, gate = _cli_start(monkeypatch, "--port", "8123")
+    assert _value_after(command, "--name") == "dreamference-vllm-8123", command
+    # A gated engine listens on loopback, 10000 above the public port the gate holds.
+    assert _value_after(command, "--port") == "18123", command
+    assert ("gate", 8123) in gate
+
+
+def test_server_start_no_gate_serves_the_port_from_the_engine(monkeypatch):
+    gated, gate = _cli_start(monkeypatch)
+    assert ("gate", 8000) in gate
+    assert ENGINE_BIND_ADDRESS in " ".join(gated)
+    open_port, gate = _cli_start(monkeypatch, "--no-gate")
+    assert ENGINE_BIND_ADDRESS not in " ".join(open_port), open_port
+    assert [name for name, _port in gate] == ["remove gate"], gate

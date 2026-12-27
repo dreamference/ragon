@@ -36,7 +36,17 @@ class WorkspaceFilesTest {
 
     @Test fun cwdInsideARootBasesRelativePaths() {
         assertEquals("/work/p/sub/a", WorkspaceFiles.resolve("a", roots, "/work/p/sub", Fs())?.fsPath)
-        assertEquals("/work/p/a", WorkspaceFiles.resolve("a", roots, "/elsewhere", Fs())?.fsPath)
+        assertEquals("/work/p/a", WorkspaceFiles.resolve("a", roots, "/work/p", Fs())?.fsPath)
+        assertEquals("/work/p/a", WorkspaceFiles.resolve("a", roots, null, Fs())?.fsPath, "no folder was named")
+    }
+
+    /** A folder that was named and cannot be the base has no stand-in: the file would be another one than the server means. */
+    @Test fun aRelativePathHasNoBaseInAFolderThatIsNotTheProjects() {
+        for (cwd in listOf("/elsewhere", "/work", "/work/pp", "/", "sub", "./sub", "", " ", "/work/p/\u0000", "/work/p/../q")) {
+            for (path in listOf("a", "p/a", "../p/a", "work/p/a")) assertNull(WorkspaceFiles.resolve(path, roots, cwd, Fs()), "$path in '$cwd'")
+            assertEquals("/work/p/a", WorkspaceFiles.resolve("/work/p/a", roots, cwd, Fs())?.fsPath, "a whole path needs no folder: '$cwd'")
+        }
+        assertNull(WorkspaceFiles.resolve("a", roots, "/work/p/.git", Fs()))
     }
 
     // Red-team pass 2, D12: names Windows treats as `.git`.

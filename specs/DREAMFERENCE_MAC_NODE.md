@@ -228,7 +228,7 @@ A stand-in engine with the same CLI and `/v1/models` lets §4 and §6 be built a
 
 **Update.** `ragon update` on a node refuses while a job is in flight (or waits with a limit), stops the daemons with `launchctl bootout`, swaps binaries and the engine, starts them with `launchctl bootstrap`, checks health with a canary completion, and rolls back to the kept previous version on failure. A macOS update stays the user's; the supervisor checks the minimum version at start.
 
-**Uninstall.** `ragon uninstall --node` removes the daemons, the role account, the firewall rules, the `pmset` changes and the automatic login it set (§4.2), and keeps weights and the forge's data unless asked twice.
+**Uninstall.** `ragon uninstall --node` removes the daemons, the role account, the firewall rules, the `pmset` changes and the automatic login it set (§4.2), and keeps weights and the forge's data unless asked twice. Built in 0.9.12 behind `[features] node_uninstall` (off): `ragon-rs/src/uninstall_mac.rs`, [node.md](../docs/dev/node.md). It removes only what the installer wrote in its install record, while the disk still agrees with it; everything else stays and is named. `--purge` is the second question, for the weights only; the forge's data and an account the forge still uses always stay. The automatic login and the firewall rules follow when the installer sets them.
 
 ---
 

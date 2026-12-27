@@ -55,12 +55,12 @@ def test_set_writes_and_tells_whether_a_restart_is_needed(tmp_path: Path):
     path = tmp_path / "config.toml"
     night = AdminSettings.set("nightShift", {"bestOf": 2}, path)
     assert night["restart"] is False
-    server = AdminSettings.set("server", {"numSchedulerSteps": 4}, path)
+    server = AdminSettings.set("server", {"numSpeculativeTokens": 4}, path)
     assert server["restart"] is True
     got = AdminSettings.get("nightShift", path)
     assert {f["name"]: f["value"] for f in got["fields"]}["bestOf"] == 2
     assert {f["name"]: f["value"] for f in AdminSettings.get("server", path)["fields"]}[
-        "numSchedulerSteps"
+        "numSpeculativeTokens"
     ] == 4
 
 
@@ -81,12 +81,21 @@ def test_settings_runner_applies_safe_values_and_reads_redacted_file(tmp_path, m
     path = tmp_path / "config.toml"
     monkeypatch.setattr(ConfigPathResolver, "user_path", staticmethod(lambda: path))
     path.write_text('client_secret = "fixture-secret-value"\n', encoding="utf-8")
-    inputs = {"section": "server", "values": {"numSchedulerSteps": 4}}
+    inputs = {"section": "server", "values": {"numSpeculativeTokens": 4}}
     saved = AdminRunner.run({"action": "settings.set", "inputs": inputs}, airgapped=False)
     assert saved["ok"], (saved.get("refused"), saved.get("summary"))
     answer = AdminRunner.run(
         {"action": "settings.get", "inputs": {"section": "server"}}, airgapped=False
     )
     assert answer["ok"]
-    assert "num_scheduler_steps = 4" in answer["fields"]["raw"]
+    assert {f["name"]: f["value"] for f in answer["fields"]["fields"]}["numSpeculativeTokens"] == 4
     assert "fixture-secret-value" not in str(answer)
+
+
+def test_the_scheduler_steps_setting_is_refused_because_no_engine_takes_it(tmp_path: Path):
+    path = tmp_path / "config.toml"
+    answer = AdminSettings.set("server", {"numSchedulerSteps": 4}, path)
+    assert "No engine Ragon starts takes a scheduler-step count" in answer["error"]
+    assert not path.exists()
+    offered = [f["name"] for f in AdminSettings.get("server", path)["fields"]]
+    assert "numSchedulerSteps" not in offered

@@ -29,14 +29,14 @@ Aliases, HF repos and launch recipes are defined in `ModelMatrixRegistry.MATRIX`
 | `qwen3.8-27b-minima-nvfp4-dflash2` | Qwen 3.8 27B Minima (all-NVFP4 + DFlash2, SGLang) | 27B | NVFP4 (compressed-tensors) | 19–70 | — | Candidate for the Minima A/B (§2.2); production's recipe with the checkpoint swapped. Added |
 | `qwen3.8-flash-next-nvfp4-mtp` | Qwen 3.8 Flash-Next (QAD NVFP4 + MTP, vLLM) | 125B (6B active) + 51B n-gram table + 4B MTP | NVFP4 / MXFP8 (QAD) | 100–115 | ✅ | **Trial candidate** (§2.3), status: registry entry ready, not yet booted. Served by **vLLM** nightly. Added |
 | `qwen3.8-27b-dflash2-draft` | Qwen 3.8 27B DFlash2 drafter (NVFP4) | 1B | NVFP4 | 1–2 | — | Drafter named by the main recipe's `speculative_config`; not served on its own. Listed so the memory gates have a size before the snapshot is on disk |
-| `tiny-a2d-coder-0.5b-diffusion` | Tiny-A2D Qwen2.5-Coder 0.5B (bd3lm diffusion) | 0.6B | BF16 | 1.5–3 | — | Default diffusion model (`DEFAULT_DIFFUSION_MODEL_ALIAS`); **not offered while diffusion is switched off** (`DIFFUSION_ENABLED = False`: never started, downloaded or listed). `is_diffusion`: **not** servable by vLLM; runs in the diffusion sidecar |
+| `tiny-a2d-coder-0.5b-diffusion` | Tiny-A2D Qwen2.5-Coder 0.5B (bd3lm diffusion) | 0.6B | BF16 | 1.5–3 | — | Default diffusion model (`DEFAULT_DIFFUSION_MODEL_ALIAS`); **not offered while diffusion is switched off** (the `diffusion_sidecar` lab, off by default: never started, downloaded or listed). `is_diffusion`: **not** servable by vLLM; runs in the diffusion sidecar |
 
 **HF repos:**
 - `RadixArk/Qwen3.8-27B-NVFP4`: the main model, pinned to revision `52d1adc5…`;
 - `dreamference/qwen3.8-27b-dflash2-nvfp4-scalesearch`: its drafter, Dreamference's NVFP4 quantization of `incoai/Qwen3.8-27B-DFlash2` (Apache-2.0) with searched block scales, hosted as assets of the `models` release of `dreamference/ragon` (a pre-release, never the latest) and pinned by SHA-256 in `RELEASE_HOSTED_MODELS`; the download writes it into the hub cache as a Hub download would;
 - `dreamference/qwen3.8-27b-sparse-head`: ragon-engine's sparse drafter head (the target LM head's rank-256 factors and 32K list), from the same release, an engine asset fetched only for a ragon-engine build that reads it (`engine_features: ["sparse-head"]`);
 - `minima-ai/mnma_qwen3.8_27b_nvfp4`: the A/B candidate, pinned to revision `16e768e7…`;
-- `local-inference-lab/Qwen3.8-Flash-Next-NVFP4`: the Flash-Next trial, pinned to revision `6c01ac37…`;
+- `local-inference-lab/Qwen3.8-Flash-Next-NVFP4`: the Flash-Next trial, pinned to revision `c7905098…`;
 - `dllm-collection/Qwen2.5-Coder-0.5B-Instruct-diffusion-bd3lm-v0.1`: the diffusion model.
 
 **The recipe (`qwen3.8-27b-nvfp4-dflash2`)** runs on SGLang from `lmsysorg/sglang` pinned by digest (v0.5.21, after `docs/dev/sglang-probe.md`), with `QWEN38_RAGON_RECIPE` (`engine: ragon`, `ghcr.io/dreamference/ragon-serve@sha256:7bff4e37…`) in `engine_recipes["ragon"]`:
@@ -151,7 +151,7 @@ A start that fails or fails the canary skips arm B and serves production again.
 
 **Status.** The owner approved the trial, together with a per-model memory-headroom override in place of the global start-gate estimate. The entry was added on branch `models/flash-next` and merged into `main`. Its go comes after a day-time smoke boot on a free GB10, planned in `docs/dev/flash-next-smoke-boot.md` and not yet run. Production stays the default. The research, with checkpoints, engines and expected speed, is `docs/dev/flash-next-feasibility.md`.
 
-**The checkpoint.** `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` at `6c01ac378d22f6652c9f392c87700496eca8e5dc` (106.4 GB on disk, about 97.5 GiB loaded). It is quantization-aware distilled: experts and the 51B n-gram table in NVFP4 (the table at 26.8 GiB), attention and shared experts in MXFP8. It is the only export that both fits resident on one GB10 and loads on upstream vLLM. It has a vision tower. The licence is the Qwen Community License 1.0, to be checked before shipping.
+**The checkpoint.** `local-inference-lab/Qwen3.8-Flash-Next-NVFP4` at `c7905098299b9db92f4fa6814759be6e609632f7` (106.4 GB on disk, about 97.5 GiB loaded). It is quantization-aware distilled: experts and the 51B n-gram table in NVFP4 (the table at 26.8 GiB), attention and shared experts in MXFP8. It is the only export that both fits resident on one GB10 and loads on upstream vLLM. It has a vision tower. The licence is the Qwen Community License 1.0, to be checked before shipping.
 
 **The recipe** (`qwen3.8-flash-next-nvfp4-mtp`):
 - **Engine.** vLLM from `vllm/vllm-openai@sha256:1ff6716fe240a922d0d518b8884261e25b0c02eda8e2ce90888e364978249cad`, the earlier nightly and the first image with #56273 (packed NVFP4 n-gram tables). No SGLang release loads this checkpoint (#41624).

@@ -1012,6 +1012,18 @@ pub fn csrf_presented(headers: &HeaderMap, expected: &str, upgrade: bool) -> boo
         .any(|t| same_secret(t, expected))
 }
 
+/// The subprotocol of an upgrade that carries the CSRF value, which the answer has to select.
+pub(crate) fn csrf_subprotocol(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get_all(header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(str::trim)
+        .find(|p| p.starts_with(CSRF_SUBPROTOCOL))
+        .map(str::to_string)
+}
+
 /// What one request holds of its account's uploads on the day it began, also when it goes on past
 /// midnight. It is taken before the bytes go on (all of a declared length at once, else each piece as
 /// it comes) and settled when this is dropped, however the upload ends: what was received stays

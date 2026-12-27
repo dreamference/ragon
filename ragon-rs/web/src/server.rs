@@ -117,8 +117,36 @@ struct BrowserDevice(String);
 #[derive(Clone, Copy)]
 struct AppSession;
 
+/// What the caller is that `guard` admitted. A handler takes the limits of a phone bridge and of a
+/// `watch` device from this, not from the headers again: the session or device they name may have
+/// ended since, and a request that names nothing any more has no limits (bug #3131).
+#[derive(Clone, Copy)]
+pub(crate) struct AdmittedCaller {
+    /// A phone bridge: its session, its device or its binding key.
+    pub(crate) bridge: bool,
+    /// A paired device that may only watch.
+    pub(crate) watch: bool,
+}
+
+impl AdmittedCaller {
+    /// What the headers say now; `guard` asks before and after it checks the credential, so one that
+    /// ends or changes in between leaves its limits here.
+    fn read(server: &Server, headers: &HeaderMap) -> Self {
+        Self { bridge: server.is_bridge_caller(headers), watch: server.watch_device(headers) }
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self { bridge: self.bridge || other.bridge, watch: self.watch || other.watch }
+    }
+
+    /// Whether the request is a phone bridge's; one that `guard` did not mark counts as one.
+    pub(crate) fn is_bridge(caller: Option<axum::Extension<Self>>) -> bool {
+        caller.is_none_or(|axum::Extension(caller)| caller.bridge)
+    }
+}
+
 #[derive(PartialEq, Eq)]
-enum BrowserDeviceStatus {
+pub(crate) enum BrowserDeviceStatus {
     Alive,
     Refused,
     Unavailable,
@@ -221,16 +249,20 @@ pub struct Server {
     /// The folder of the node's CA, set by `serve` when it serves TLS: `/ragon/v1/ca.pem` answers
     /// from it (a Windows node has no gate on port 8000 that would, node_tls.rs).
     node_ca_dir: std::sync::OnceLock<PathBuf>,
+    /// The name other machines open this server by over HTTPS ([`network_name`]).
+    network_name: std::sync::OnceLock<String>,
     /// The primary's door (door.rs), taken by `serve_with`.
     #[cfg(unix)]
     door: std::sync::Mutex<Option<tokio::net::UnixListener>>,
-    /// Set by `serve` under a node's supervisor: its folder (`RAGON_NODE_DIR`), whose state file names
-    /// the sidecars' ports and states at each request (node_sidecars.rs).
-    node_dir: std::sync::OnceLock<PathBuf>,
+    /// Set by `serve` under a node's supervisor: its folders, whose state file names the sidecars'
+    /// ports and states at each request (node_sidecars.rs).
+    supervisor: std::sync::OnceLock<crate::node_sidecars::Supervisor>,
     /// The primary this machine follows, and whether it accepts only that one (primary_only.rs).
     pub primary: Arc<crate::primary_only::Primary>,
     /// Optional override for the primary gate's `cloud-notices.json` outbox.
     cloud_notices_file: std::sync::OnceLock<PathBuf>,
+    /// The browsers that asked for the phone page's notifications (phone_push.rs).
+    pub push: crate::phone_push::Push,
 }
 
 /// Why this node has nothing to sign a call to its own primary with.
@@ -329,26 +361,28 @@ impl Server {
             admin: crate::admin::Admin::new(),
             automations: crate::automations::Routes::default(),
             node_ca_dir: std::sync::OnceLock::new(),
+            network_name: std::sync::OnceLock::new(),
             #[cfg(unix)]
             door: std::sync::Mutex::new(None),
-            node_dir: std::sync::OnceLock::new(),
+            supervisor: std::sync::OnceLock::new(),
             primary: Default::default(),
             cloud_notices_file: std::sync::OnceLock::new(),
+            push: Default::default(),
             config,
         }))
     }
 
-    /// Marks this server as a sidecar of the supervisor whose folder is `node_dir`: the sidecars'
-    /// ports and states are then read from its state file at each request.
-    pub fn set_supervised(&self, node_dir: PathBuf) {
-        let _ = self.node_dir.set(node_dir);
+    /// Marks this server as a sidecar of `supervisor`: the sidecars' ports and states are then read
+    /// from its state file at each request.
+    pub fn set_supervised(&self, supervisor: crate::node_sidecars::Supervisor) {
+        let _ = self.supervisor.set(supervisor);
     }
 
     /// The forge's base URL now: on a supervised node from the supervisor's state file (empty when
     /// the node has none), else the configured one.
     pub fn forge_url(&self) -> Option<String> {
-        match self.node_dir.get() {
-            Some(dir) => Some(crate::node_sidecars::forge_url(dir)),
+        match self.supervisor.get() {
+            Some(supervisor) => Some(supervisor.state_dir.as_deref().map(crate::node_sidecars::forge_url).unwrap_or_default()),
             None => self.config.forge_url.clone(),
         }
     }
@@ -356,8 +390,8 @@ impl Server {
     /// The owner's forge password file now: on a supervised node the native forge's own
     /// (node_sidecars.rs), else the one beside the user's configuration, as before.
     pub fn forge_password_file(&self) -> Option<PathBuf> {
-        match self.node_dir.get() {
-            Some(dir) => Some(crate::node_sidecars::forge_password_file(dir)),
+        match self.supervisor.get() {
+            Some(supervisor) => Some(crate::node_sidecars::forge_password_file(&supervisor.node_dir)),
             None => crate::forge::password_file(self.config.user_config.as_deref()),
         }
     }
@@ -370,8 +404,12 @@ impl Server {
         *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
-    /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves.
+    /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves. The server
+    /// certificate beside it is the one this server was started with, so its name is taken here.
     pub fn set_node_ca_dir(&self, dir: PathBuf) {
+        if let Some(name) = network_name(&crate::node_tls::certified_names(&dir), &self.config.lan_names, &crate::cli::node_label()) {
+            let _ = self.network_name.set(name);
+        }
         let _ = self.node_ca_dir.set(dir);
     }
 
@@ -671,6 +709,14 @@ impl Server {
         peer.is_some_and(|peer| peer.to_canonical().is_loopback()) && !self.through_proxy(headers)
     }
 
+    /// The paired node serves its own user through loopback or the accepted socket's own interface.
+    pub(crate) fn local_to_node(&self, peer: Option<std::net::IpAddr>, interface: Option<crate::admin::Interface>, headers: &HeaderMap) -> bool {
+        peer.is_some_and(|peer| {
+            let peer = peer.to_canonical();
+            peer.is_loopback() || interface.is_some_and(|local| local.0.to_canonical() == peer)
+        }) && !self.through_proxy(headers)
+    }
+
     /// Whether the request carries the desktop app's session: from this machine, and still that of
     /// the sign-in it was given to (app_session.rs). It is no owner session: `guard` asks for it on
     /// [`app_call`]'s routes only.
@@ -687,6 +733,60 @@ impl Server {
     pub fn answers_session(&self, headers: &HeaderMap) -> bool {
         let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         auth::cookies(header_str(headers, header::COOKIE), auth::SESSION_COOKIE).any(|token| answers.contains(&auth::sha256_hex(token)))
+    }
+
+    /// The paired device a request carries, unless the owner's session comes with it; its scope holds
+    /// for a socket whatever else opened it.
+    fn paired_device(&self, headers: &HeaderMap) -> Option<PairedDevice> {
+        if self.owner_session(headers) {
+            return None;
+        }
+        auth::device_cookie(&self.config.state_dir, header_str(headers, header::COOKIE))
+            .map(|(token, device)| PairedDevice { token: token.to_owned(), bridge: device.is_bridge(), watch: device.scope == auth::Scope::Watch })
+    }
+
+    /// Which of the request's cookies opens a socket, with the limits it brings; an answers-only
+    /// session comes before any wider one. None when none does.
+    pub fn socket_credential(&self, headers: &HeaderMap) -> Option<SocketCredential> {
+        let cookies = header_str(headers, header::COOKIE);
+        let device = self.paired_device(headers);
+        let answers = {
+            let answers = self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            auth::cookies(cookies, auth::SESSION_COOKIE).map(auth::sha256_hex).find(|hash| answers.contains(hash))
+        };
+        let by = if let Some(session) = answers {
+            Admitted::Answers { session }
+        } else if let Some(token) = self.session_token(headers) {
+            Admitted::Session { session: auth::sha256_hex(token), bridge: self.bridge_session(headers) }
+        } else if self.signed_in_browser(headers) {
+            Admitted::Browser { cookie: auth::sha256_hex(browser_cookie(headers)?) }
+        } else if device.as_ref().is_some_and(|device| device.bridge) {
+            Admitted::Device
+        } else {
+            return None;
+        };
+        Some(SocketCredential { by, device })
+    }
+
+    /// Whether what opened a socket has ended since. A binding key ends on the accounts service's
+    /// word only, not while the service cannot be asked: its open sockets outlast a restart of it.
+    /// A person's Bearer opens a socket and is not asked about again; a browser's cookie and an
+    /// internet session have their own checks (relay.rs).
+    pub(crate) async fn socket_credential_ended(&self, credential: &SocketCredential) -> bool {
+        if let Some(device) = &credential.device {
+            let hash = auth::sha256_hex(&device.token);
+            if !auth::load_devices(&self.config.state_dir).iter().any(|known| auth::same_secret(&known.token_sha256, &hash)) {
+                return true;
+            }
+        }
+        match &credential.by {
+            Admitted::Answers { session } => !self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(session),
+            Admitted::Bearer { token, binding: true } => match self.login.check(token).await {
+                Ok(identity) => !identity.is_some_and(|identity| identity.is_binding() && self.served_account() == Some(identity.user_id)),
+                Err(_) => false,
+            },
+            Admitted::Session { .. } | Admitted::Browser { .. } | Admitted::Device | Admitted::Bearer { .. } => false,
+        }
     }
 
     /// Whether the caller is a phone bridge: a `bridge=1` session (`ragon chat`) or a Signal bridge device.
@@ -768,12 +868,51 @@ impl Server {
             .map_or_else(unknown, |client| client.to_string())
     }
 
+    /// A proxy on this machine reports the browser's protocol. For a direct request the
+    /// connection itself must be local or encrypted. TLS on the public listener ends at the node.
+    pub(crate) fn private_way(&self, extensions: &axum::http::Extensions, headers: &HeaderMap) -> bool {
+        if extensions.get::<crate::public::FromPublic>().is_some() {
+            return true;
+        }
+        let loopback = extensions.get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().is_some_and(|info| info.0.ip().to_canonical().is_loopback());
+        self.proxied_over_https(headers, loopback).unwrap_or_else(|| loopback || extensions.get::<crate::tls::Encrypted>().is_some_and(|connection| connection.0))
+    }
+
+    /// Whether the proxy in front says that this request came to it over HTTPS (the last
+    /// `X-Forwarded-Proto`); None without a proxy. A protocol that is missing or unreadable is a no: a
+    /// name set for the front says how it is meant to be reached, not how this request came.
+    pub(crate) fn proxied_over_https(&self, headers: &HeaderMap, loopback_peer: bool) -> Option<bool> {
+        let said = headers.get_all("x-forwarded-proto").iter().next_back();
+        if said.is_none() && !self.through_proxy(headers) {
+            return None;
+        }
+        let last = said.and_then(|value| value.to_str().ok()).and_then(|value| value.rsplit(',').next()).map(str::trim);
+        Some(loopback_peer && last.is_some_and(|protocol| protocol.eq_ignore_ascii_case("https")))
+    }
+
+    /// The HTTPS address of this server for other machines, with a name that its certificate covers and
+    /// that it answers to; None when it serves only its own machine, or has no such certificate or name.
+    pub(crate) fn lan_https(&self) -> Option<String> {
+        self.network_name.get().map(|name| format!("https://{name}:{}", self.config.port))
+    }
+
+    /// Why [`Self::lan_https`] has none, as Admin says it.
+    pub(crate) fn no_lan_https(&self) -> &'static str {
+        if self.config.lan_names.is_empty() {
+            crate::admin::text::NO_LINK_ADDRESS
+        } else if self.node_ca_dir.get().is_none() {
+            crate::admin::text::NO_LINK_CERTIFICATE
+        } else {
+            crate::admin::text::NO_LINK_NAME
+        }
+    }
+
     /// Check the opaque cookie against the current account and its live device session.
     pub(crate) async fn browser_device_alive(&self, cookie: &str) -> bool {
         self.browser_device_status(cookie).await == BrowserDeviceStatus::Alive
     }
 
-    async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
+    pub(crate) async fn browser_device_status(&self, cookie: &str) -> BrowserDeviceStatus {
         use BrowserDeviceStatus::{Alive, Refused, Unavailable};
         let Some(account) = self.served_account() else { return Refused };
         if !browser_cookie_shaped(cookie) {
@@ -1006,7 +1145,9 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/forge/{*path}", any(forge_proxy).layer(DefaultBodyLimit::disable()))
         .route("/phone", get(phone_page))
         .route("/phone.js", get(phone_js))
+        .route("/phone-sw.js", get(phone_sw_js))
         .route("/api/phone/route", get(phone_route))
+        .route("/api/phone/push", get(phone_push_state).post(phone_push_add).delete(phone_push_remove))
         .route("/api/phone/cloud-task", post(phone_cloud_task))
         .route("/login", get(login))
         .route("/signin", get(signin_page))
@@ -1015,6 +1156,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/oauth/authorize", get(signin_page))
         .route("/codex/device", get(codex_device))
         .merge(crate::enterprise::routes())
+        .merge(crate::invite::routes())
         .route("/api/auth/login", post(auth_login))
         .route("/api/auth/refresh", post(auth_refresh))
         .route("/api/auth/session", post(auth_session).delete(auth_logout))
@@ -1110,9 +1252,18 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         match server.served_account() {
             Some(served) if served == identity.user_id => {
                 if !bridge_call || identity.is_binding() {
+                    let credential = SocketCredential {
+                        by: Admitted::Bearer { token: token.to_owned(), binding: identity.is_binding() },
+                        device: server.paired_device(headers),
+                    };
                     if bridge_call && let Ok(value) = HeaderValue::from_str(binding_caller_mark()) {
                         request.headers_mut().insert(BINDING_CALLER_HEADER, value);
                     }
+                    request.extensions_mut().insert(AdmittedCaller {
+                        bridge: identity.is_binding(),
+                        watch: credential.device.as_ref().is_some_and(|device| device.watch),
+                    });
+                    request.extensions_mut().insert(credential);
                     return secured(next.run(request).await);
                 }
             }
@@ -1135,6 +1286,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
         path,
         "/login" | "/pair.css" | "/ragon-app-icon.png" | "/signin" | "/signin.js" | "/device" | "/codex/device" | "/oauth/authorize" | "/api/auth/login" | "/api/auth/refresh" | "/api/auth/device" | "/api/auth/authorize" | "/api/auth/session" | "/api/sync/pair" | "/api/telegram/launch-pair" | "/ragon/v1/ca.pem"
     ) || crate::enterprise::PUBLIC_PATHS.contains(&path)
+        || crate::invite::PUBLIC_PATHS.contains(&path)
         || (path == "/bridge.js" && server.front_host_ok(headers));
     // A person's browser gets the UI only with an account sign-in. A bridge's session or a Signal
     // bridge's device cookie is a program's credential: it keeps its routes, never a page.
@@ -1142,6 +1294,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     let app_route = app_call(request.method(), path)
         || (app_run_call(request.method(), path) && crate::app_session::scheduled_view_on(&server.config.codex_home));
     let app = app_route && server.app_session(peer, headers).await;
+    let named = AdmittedCaller::read(&server, headers);
     let refused = !public
         && !app
         && (!server.authenticated(path, headers) || (ui_page(path) && server.machine_credential_only(headers)));
@@ -1195,6 +1348,13 @@ if (state && sessionStorage.getItem('ragon-forge-return') !== state) {
         }
         return secured(response);
     }
+    let caller = named.or(AdmittedCaller::read(&server, headers));
+    if matches!(path, "/ws" | "/ws/answers")
+        && let Some(credential) = server.socket_credential(headers)
+    {
+        request.extensions_mut().insert(credential);
+    }
+    request.extensions_mut().insert(caller);
     if let Some(device) = browser {
         request.extensions_mut().insert(device);
     }
@@ -1412,7 +1572,7 @@ fn html(status: StatusCode, body: &str) -> Response {
 }
 
 /// A page in the reader's language: the answer depends on `Accept-Language` and the language cookie.
-fn html_localized(status: StatusCode, body: &str) -> Response {
+pub(crate) fn html_localized(status: StatusCode, body: &str) -> Response {
     let mut response = html(status, body);
     access_i18n::vary(&mut response);
     response
@@ -1481,9 +1641,90 @@ async fn phone_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_pu
     }
 }
 
+async fn phone_sw_js(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
+    match phone_check(&server, "/phone-sw.js", &headers, from_public.is_some(), false) {
+        Ok(_) if crate::phone::notifications_on(&server.config.codex_home) => {
+            (StatusCode::OK, [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], crate::phone::PHONE_SW_JS).into_response()
+        }
+        Ok(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(refused) => refused,
+    }
+}
+
 async fn phone_route(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>) -> Response {
     match phone_check(&server, "/api/phone/route", &headers, from_public.is_some(), false) {
-        Ok(route) => json_response(StatusCode::OK, json!({ "route": route.name(), "risk": crate::phone::risk_for(route) })),
+        Ok(route) => json_response(StatusCode::OK, json!({
+            "route": route.name(),
+            "risk": crate::phone::risk_for(route),
+            "notifications": crate::phone::notifications_on(&server.config.codex_home),
+        })),
+        Err(refused) => refused,
+    }
+}
+
+/// The checks of `/api/phone/push`, and the browser it is for: a person's account sign-in, never on the
+/// internet route, and nothing at all while `remote_sessions` is off.
+fn phone_push_check(server: &Server, headers: &HeaderMap, from_public: bool, changes: bool, browser: Option<axum::Extension<BrowserDevice>>) -> Result<String, Response> {
+    let route = phone_check(server, "/api/phone/push", headers, from_public, changes)?;
+    if !crate::phone::notifications_on(&server.config.codex_home) {
+        return Err(StatusCode::NOT_FOUND.into_response());
+    }
+    browser.filter(|_| route != crate::phone::Route::Internet).map(|browser| browser.0.0)
+        .ok_or_else(|| json_response(StatusCode::FORBIDDEN, json!({ "error": "Notifications need your own sign-in, on the LAN or your overlay." })))
+}
+
+/// This node's key for the browser, and whether a session on `?host=` (this node without it) may be
+/// opened now: what the page asks before it opens a tapped thread and the worker before it shows one.
+async fn phone_push_state(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, browser: Option<axum::Extension<BrowserDevice>>, axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>) -> Response {
+    if let Err(refused) = phone_push_check(&server, &headers, from_public.is_some(), false, browser) {
+        return refused;
+    }
+    let host = match query.get("host") {
+        None => true,
+        Some(host) => crate::phone_hosts::id_ok(host) && crate::phone_hosts::is_linked(&server, host).await,
+    };
+    // Read after the question to the primary, which takes a moment.
+    let facts = crate::phone_hosts::Facts {
+        switch: crate::phone::notifications_on(&server.config.codex_home),
+        page: crate::phone::page_on(&server.config.state_dir),
+        signed_in: true,
+        host,
+    };
+    match server.push.public_key(&server.config.state_dir) {
+        Ok(key) => json_response(StatusCode::OK, json!({ "allowed": facts.may_open(), "key": key })),
+        Err(why) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": why })),
+    }
+}
+
+/// Switches the notifications of this browser on, with the subscription its push service gave it.
+async fn phone_push_add(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, browser: Option<axum::Extension<BrowserDevice>>, body: axum::body::Body) -> Response {
+    let cookie = match phone_push_check(&server, &headers, from_public.is_some(), true, browser) {
+        Ok(cookie) => cookie,
+        Err(refused) => return refused,
+    };
+    let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
+    if public_airgap_on() {
+        return fail(StatusCode::FORBIDDEN, "/airgapped is on: nothing is sent to a push service.");
+    }
+    let Ok(body) = axum::body::to_bytes(body, crate::phone_push::SUBSCRIPTION_MAX).await else {
+        return fail(StatusCode::PAYLOAD_TOO_LARGE, "Too large.");
+    };
+    let Some(subscription) = serde_json::from_slice(&body).ok().and_then(|body| crate::phone_push::Subscription::read(&body)) else {
+        return fail(StatusCode::BAD_REQUEST, "Not a subscription of a push service Ragon knows.");
+    };
+    if !server.push.add(&cookie, subscription) {
+        return fail(StatusCode::TOO_MANY_REQUESTS, "Too many browsers are notified already.");
+    }
+    json_response(StatusCode::OK, json!({ "ok": true }))
+}
+
+/// Switches them off again.
+async fn phone_push_remove(State(server): State<Arc<Server>>, headers: HeaderMap, from_public: Option<axum::Extension<crate::public::FromPublic>>, browser: Option<axum::Extension<BrowserDevice>>) -> Response {
+    match phone_push_check(&server, &headers, from_public.is_some(), true, browser) {
+        Ok(cookie) => {
+            server.push.remove(&cookie);
+            json_response(StatusCode::OK, json!({ "ok": true }))
+        }
         Err(refused) => refused,
     }
 }
@@ -1787,6 +2028,12 @@ async fn docs_change(
     }
 }
 
+/// Where the voice of `supervisor` listens, started when it was not; None also when its state folder is not known.
+async fn supervised_voice(server: &Server, supervisor: &crate::node_sidecars::Supervisor) -> Option<String> {
+    let state_dir = supervisor.state_dir.as_deref()?;
+    crate::node_sidecars::running_addr(&server.config.launch.ragon, state_dir, "voice", crate::node_sidecars::START_WAIT).await
+}
+
 /// The microphone's recording, turned into text by the speech-to-text service on this machine
 /// (§7). The text goes back to the page, which puts it in the composer; nothing is sent to the model.
 async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Response {
@@ -1814,8 +2061,8 @@ async fn transcribe(State(server): State<Arc<Server>>, request: Request) -> Resp
     }
     // On a supervised node voice is where the supervisor's state says, once it says running; it may
     // start on demand (a 64 GB node). The recording stays here until then.
-    let speech_addr = match server.node_dir.get() {
-        Some(dir) => match crate::node_sidecars::running_addr(&server.config.launch.ragon, dir, "voice", crate::node_sidecars::START_WAIT).await {
+    let speech_addr = match server.supervisor.get() {
+        Some(supervisor) => match supervised_voice(&server, supervisor).await {
             Some(addr) => addr,
             None => {
                 return json_response(
@@ -1875,8 +2122,8 @@ async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respo
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
         Some(pem) => {
             let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
-            let lan = !server.config.lan_names.is_empty();
-            if let Some(value) = lan_origin(&crate::cli::node_label(), lan, server.config.port).and_then(|origin| origin.parse().ok()) {
+            // For the lines Admin shows (OP21): the page's address may be a relay's or a forward's.
+            if let Some(value) = server.lan_https().and_then(|origin| origin.parse().ok()) {
                 response.headers_mut().insert("x-ragon-lan-web", value);
             }
             response
@@ -1885,11 +2132,16 @@ async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Respo
     }
 }
 
-/// The node's own web address on its network, which the certificate `node_ca` serves covers, for the
-/// lines Admin shows (OP21): the page's address may be a relay's or a forward's. None without `--lan`
-/// or a host name.
-fn lan_origin(label: &str, lan: bool, port: u16) -> Option<String> {
-    (lan && label != "ragon-node").then(|| format!("https://{label}.local:{port}"))
+/// The name for the node's own web address: one that its certificate covers and that the server answers
+/// to. First `<own>.local`, then another `.local` name, then a full name such as the overlay's; never one
+/// that means the machine it is read on.
+fn network_name(certified: &[String], served: &[String], own: &str) -> Option<String> {
+    let own = format!("{own}.local");
+    certified
+        .iter()
+        .filter(|name| name.contains('.') && *name != "localhost.local" && served.iter().any(|served| served.eq_ignore_ascii_case(name)))
+        .min_by_key(|name| (**name != own, !name.ends_with(".local")))
+        .cloned()
 }
 
 async fn healthz(State(server): State<Arc<Server>>) -> Response {
@@ -1901,9 +2153,11 @@ async fn healthz(State(server): State<Arc<Server>>) -> Response {
 
 /// A 403 for a `watch` device on a route that changes something (SYNC §5.1, O4).
 fn refuse_watch(server: &Server, headers: &HeaderMap) -> Option<Response> {
-    server.watch_device(headers).then(|| {
-        json_response(StatusCode::FORBIDDEN, json!({ "error": "This device may watch threads only." }))
-    })
+    server.watch_device(headers).then(watch_refusal)
+}
+
+fn watch_refusal() -> Response {
+    json_response(StatusCode::FORBIDDEN, json!({ "error": "This device may watch threads only." }))
 }
 
 /// The largest message a socket takes: 64 MiB, 64 KiB for an answers-only link (short text only),
@@ -1921,13 +2175,61 @@ fn socket_message_max(answers: bool, public: Option<usize>) -> usize {
 async fn answers_websocket(
     state: State<Arc<Server>>,
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
+    credential: Option<axum::Extension<SocketCredential>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    interface: Option<axum::Extension<crate::admin::Interface>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
     if from_public.is_some() {
         return StatusCode::NOT_FOUND.into_response();
     }
-    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), headers, upgrade).await
+    websocket(state, None, None, None, Some(axum::Extension(AnswersOnly)), credential, peer, interface, headers, upgrade).await
+}
+
+/// What `guard` admitted a socket's request with. The upgrade takes the tab's limits from this and
+/// never works them out again from the headers: what they say may have changed since.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SocketCredential {
+    by: Admitted,
+    /// The paired device that came with it, or that it is.
+    pub(crate) device: Option<PairedDevice>,
+}
+
+/// See [`SocketCredential`].
+#[derive(Clone, PartialEq, Eq)]
+enum Admitted {
+    /// An answers-only session, by the hash of its cookie.
+    Answers { session: String },
+    /// Another session of this node, by the hash of its token.
+    Session { session: String, bridge: bool },
+    /// An account sign-in cookie, by its hash.
+    Browser { cookie: String },
+    /// A phone bridge's device cookie.
+    Device,
+    /// A Bearer of the served account; `binding`: a phone bridge's key, not a person's.
+    Bearer { token: String, binding: bool },
+}
+
+/// A paired device's cookie, as it was when `guard` read it.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct PairedDevice {
+    pub(crate) token: String,
+    bridge: bool,
+    watch: bool,
+}
+
+impl SocketCredential {
+    /// Whether it is a program's, held to the phone-bridge limits.
+    fn is_bridge(&self) -> bool {
+        match &self.by {
+            Admitted::Session { bridge, .. } => *bridge,
+            // A signed-in browser is a person's, whatever device cookie it still has.
+            Admitted::Browser { .. } => false,
+            Admitted::Bearer { binding: true, .. } => true,
+            Admitted::Answers { .. } | Admitted::Device | Admitted::Bearer { .. } => self.device.as_ref().is_some_and(|device| device.bridge),
+        }
+    }
 }
 
 /// Marks an upgrade that [`answers_websocket`] narrows.
@@ -1940,6 +2242,9 @@ async fn websocket(
     from_public: Option<axum::Extension<crate::public::FromPublic>>,
     public: Option<axum::Extension<crate::public::PublicSocketSlot>>,
     narrowed: Option<axum::Extension<AnswersOnly>>,
+    credential: Option<axum::Extension<SocketCredential>>,
+    peer: Option<axum::Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    interface: Option<axum::Extension<crate::admin::Interface>>,
     headers: HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Response {
@@ -1953,30 +2258,45 @@ async fn websocket(
         },
         None => None,
     };
-    let device_token = server
-        .paired_device_name(&headers)
-        .and_then(|_| auth::device_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE)).map(|(token, _)| token.to_string()));
-    // A binding key (a phone bridge reaching `ragon web` as its bound user, AUTH §14.1) is held to
-    // the phone-bridge limits as the bridge's device cookie was.
-    let binding = match crate::web_login::bearer(header_str(&headers, header::AUTHORIZATION)) {
-        Some(token) if !server.authenticated("/ws", &headers) => server.verify_served(token).await.is_some_and(|identity| identity.is_binding()),
-        _ => false,
+    // Only what `guard` admitted opens a socket, and only while it is still good.
+    let Some(axum::Extension(credential)) = credential else {
+        return StatusCode::UNAUTHORIZED.into_response();
     };
-    let answers = narrowed.is_some() || server.answers_session(&headers);
+    let live = match &credential.by {
+        Admitted::Bearer { token, binding } => {
+            server.verify_served(token).await.is_some_and(|identity| identity.is_binding() == *binding)
+                && server.paired_device(&headers) == credential.device
+        }
+        _ => server.socket_credential(&headers).as_ref() == Some(&credential),
+    };
+    if !live {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    let answers = narrowed.is_some() || matches!(credential.by, Admitted::Answers { .. });
     if !answers && auth::cookies(header_str(&headers, header::COOKIE), auth::SESSION_COOKIE)
         .any(|token| token.starts_with("answers-"))
     {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let bridge = server.is_bridge_caller(&headers) || binding || answers;
-    if narrowed.is_some() && !server.is_bridge_caller(&headers) && !binding {
+    let bridge = credential.is_bridge() || answers;
+    if narrowed.is_some() && !credential.is_bridge() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let watch = server.watch_device(&headers);
+    let watch = credential.device.as_ref().is_some_and(|device| device.watch);
     let limit = socket_message_max(answers, public.as_ref().map(|hold| hold.message_max));
     let upgrade = upgrade.max_message_size(limit);
     let upgrade = if public.is_some() || answers { upgrade.max_frame_size(limit) } else { upgrade };
-    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, device_token, browser.map(|d| d.0.0), bridge, answers, watch, public))
+    // A page can put its CSRF value (checked at the public door) only in a subprotocol, and a browser
+    // drops a socket whose answer selects none of those it offered.
+    let upgrade = match public.as_ref().and_then(|_| crate::public_signin::csrf_subprotocol(&headers)) {
+        Some(offered) => upgrade.protocols([offered]),
+        None => upgrade,
+    };
+    let overlay = server.public_host(header_str(&headers, header::HOST));
+    let route = crate::phone::route_of(crate::phone::host_of(&headers), overlay, server.through_proxy(&headers) && !overlay);
+    let local_route = route != crate::phone::Route::Internet;
+    let here = public.is_none() && server.local_to_node(peer.map(|info| info.0.0.ip()), interface.map(|local| local.0), &headers);
+    upgrade.on_upgrade(move |socket| crate::relay::run_tab_held(socket, server, Some(credential), browser.map(|d| d.0.0), bridge, answers, watch, public, local_route, here))
 }
 
 /// The air-gap level, for clients that cannot read the user's configuration: the Signal bridge runs
@@ -1994,7 +2314,7 @@ async fn airgapped(State(server): State<Arc<Server>>, Query(query): Query<HashMa
     if !ask::valid_thread_id(thread) {
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "not a thread id" }));
     }
-    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
     let desk = crate::desk_phone::checked_thread(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref());
     if desk.is_err() {
         return json_response(StatusCode::OK, json!({"level":"on", "thread":thread}));
@@ -2055,7 +2375,7 @@ async fn bridge_conversation_put(State(server): State<Arc<Server>>, headers: Hea
 }
 
 async fn chat_settings(State(server): State<Arc<Server>>) -> Response {
-    json_response(StatusCode::OK, crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref()).to_json())
+    json_response(StatusCode::OK, crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref()).to_json())
 }
 
 /// The files an Ask thread's agent changed since a time (`?thread=<id>&since=<ms>`), for a phone
@@ -2078,7 +2398,7 @@ async fn ask_files(State(server): State<Arc<Server>>, Query(query): Query<HashMa
 
 /// The folder of a desk thread from a phone, while it is still the folder the user chose (desk_phone.rs).
 fn desk_thread_folder(server: &Server, thread: &str) -> Option<PathBuf> {
-    let settings = crate::chat_settings::ChatSettings::load_from(server.config.user_config.as_deref());
+    let settings = crate::chat_settings::ChatSettings::load_for(Some(&server.config.codex_home), server.config.user_config.as_deref());
     crate::desk_phone::folder_of(&server.config.codex_home, thread, settings.desk_folder.as_deref().filter(|_| settings.desk_work), server.config.user_config.as_deref())
 }
 
@@ -2172,6 +2492,7 @@ async fn automations_route(
     State(server): State<Arc<Server>>,
     browser: Option<axum::Extension<BrowserDevice>>,
     app: Option<axum::Extension<AppSession>>,
+    admitted: Option<axum::Extension<AdmittedCaller>>,
     headers: HeaderMap,
     method: Method,
     uri: axum::http::Uri,
@@ -2181,7 +2502,8 @@ async fn automations_route(
     // A primary node's hop (auth::DeviceKind::Node): the guard let it in on this route only.
     let node_hop = auth::node_device_for_cookie(&server.config.state_dir, header_str(&headers, header::COOKIE));
     let node_watch = !server.owner_session(&headers) && node_hop.as_ref().is_some_and(|device| device.scope == auth::Scope::Watch);
-    if changes && (server.watch_device(&headers) || node_watch) {
+    let admitted_watch = admitted.is_none_or(|axum::Extension(admitted)| admitted.watch);
+    if changes && (admitted_watch || server.watch_device(&headers) || node_watch) {
         return json_response(StatusCode::FORBIDDEN, json!({ "error": "watch devices cannot modify automations" }));
     }
     if changes && !server.addresses.origin_ok(header_str(&headers, header::ORIGIN)) {
@@ -2221,7 +2543,7 @@ async fn automations_route(
         .unwrap_or_default();
     // `desktop=1` asks for the whole report of a run. A phone bridge gets the summary its automation
     // allows, whatever its request says (AU-2).
-    if caller.is_bridge() || server.is_bridge_caller(&headers) {
+    if caller.is_bridge() || AdmittedCaller::is_bridge(admitted) {
         query.remove("desktop");
     }
     let method_str = method.as_str().to_owned();
@@ -2306,10 +2628,10 @@ fn user_airgap_files() -> Vec<PathBuf> {
     if let Some(path) = std::env::var_os("DREAMFERENCE_CONFIG_PATH").filter(|path| !path.is_empty()) {
         files.push(PathBuf::from(path));
     }
-    if let Some(user) = ragon_airgapped::user_config_file()
-        && !files.contains(&user)
-    {
-        files.push(user);
+    for user in ragon_airgapped::user_config_file().iter().flat_map(|user| ragon_airgapped::with_old_home(user)) {
+        if !files.contains(&user) {
+            files.push(user);
+        }
     }
     files
 }
@@ -2434,7 +2756,7 @@ async fn codex_device() -> Response {
     (StatusCode::SEE_OTHER, [(header::LOCATION, "/device")]).into_response()
 }
 
-fn field<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a str> {
+pub(crate) fn field<'a>(body: &'a serde_json::Value, name: &str) -> Option<&'a str> {
     body.get(name).and_then(serde_json::Value::as_str)
 }
 
@@ -2457,7 +2779,7 @@ async fn auth_login(State(server): State<Arc<Server>>, headers: HeaderMap, exten
 }
 
 /// `forwarded`, keeping the `Retry-After` of a limited answer.
-fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> Response {
+pub(crate) fn limited(answer: Result<(u16, serde_json::Value, Option<String>), String>) -> Response {
     match answer {
         Ok((status, body, wait)) => {
             let mut response = forwarded(Ok((status, body)));
@@ -2794,10 +3116,10 @@ fn project_refusal(refusal: &crate::project_folders::Refusal) -> Response {
 }
 
 /// The project routes are the owner's page's: never a watch device's or a phone bridge's.
-fn refuse_project_caller(server: &Server, headers: &HeaderMap) -> Option<Response> {
-    refuse_watch(server, headers).or_else(|| {
-        server
-            .is_bridge_caller(headers)
+fn refuse_project_caller(server: &Server, caller: Option<axum::Extension<AdmittedCaller>>, headers: &HeaderMap) -> Option<Response> {
+    let watch = caller.is_some_and(|axum::Extension(caller)| caller.watch);
+    refuse_watch(server, headers).or_else(|| watch.then(watch_refusal)).or_else(|| {
+        AdmittedCaller::is_bridge(caller)
             .then(|| json_response(StatusCode::FORBIDDEN, json!({ "error": "bridge", "message": "A phone bridge makes no projects." })))
     })
 }
@@ -2809,8 +3131,8 @@ fn project_account(server: &Server) -> String {
 
 /// A new project's own folder, from its name (`{"name"}`): answers `{"path"}`, the root the page
 /// then sends in `project/create`, or a refusal (a name the account already has: 409 `taken`).
-async fn project_folder(State(server): State<Arc<Server>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
-    if let Some(refused) = refuse_project_caller(&server, &headers) {
+async fn project_folder(State(server): State<Arc<Server>>, caller: Option<axum::Extension<AdmittedCaller>>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, caller, &headers) {
         return refused;
     }
     let name = serde_json::from_slice::<serde_json::Value>(&body)
@@ -2828,8 +3150,13 @@ async fn project_folder(State(server): State<Arc<Server>>, headers: HeaderMap, b
 
 /// Takes back a folder [`project_folder`] made when the project itself could not be made: only one
 /// of this account's project folders, and only while it is empty (`remove_dir` refuses any other).
-async fn project_folder_remove(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
-    if let Some(refused) = refuse_project_caller(&server, &headers) {
+async fn project_folder_remove(
+    State(server): State<Arc<Server>>,
+    caller: Option<axum::Extension<AdmittedCaller>>,
+    headers: HeaderMap,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    if let Some(refused) = refuse_project_caller(&server, caller, &headers) {
         return refused;
     }
     let folder = query.get("folder").map(String::as_str).unwrap_or_default();
@@ -2852,9 +3179,14 @@ async fn project_own(State(server): State<Arc<Server>>, Query(query): Query<Hash
 /// One file into a project's own folder: `?folder=<the project's folder>&path=<relative path>`,
 /// the bytes as the body (at most 25 MB). The folders on the way are made; a name already there
 /// is numbered. Answers the relative path written.
-async fn project_file(State(server): State<Arc<Server>>, Query(query): Query<HashMap<String, String>>, request: Request) -> Response {
+async fn project_file(
+    State(server): State<Arc<Server>>,
+    caller: Option<axum::Extension<AdmittedCaller>>,
+    Query(query): Query<HashMap<String, String>>,
+    request: Request,
+) -> Response {
     use crate::project_folders::Refusal;
-    if let Some(refused) = refuse_project_caller(&server, request.headers()) {
+    if let Some(refused) = refuse_project_caller(&server, caller, request.headers()) {
         return refused;
     }
     let account = project_account(&server);
@@ -2981,6 +3313,15 @@ pub async fn serve_with(
         }
         Ok(())
     }));
+    let mut stopped = stop.subscribe();
+    let push = server.clone();
+    tasks.push(tokio::spawn(async move {
+        tokio::select! {
+            _ = stopped.recv() => {}
+            () = crate::phone_push::listen(push) => {}
+        }
+        Ok(())
+    }));
     shutdown.await;
     let _ = stop.send(());
     server.app_sessions.stop();
@@ -3030,7 +3371,7 @@ mod tests {
         let body = axum::body::to_bytes(open.into_body(), 1024).await.unwrap();
         assert_eq!(
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
-            json!({"route": "internet", "risk": crate::phone::RISK_SENTENCE})
+            json!({"route": "internet", "risk": crate::phone::RISK_SENTENCE, "notifications": false})
         );
     }
 
@@ -3129,6 +3470,160 @@ mod tests {
         assert!(!server.binding_caller(&with(Some(""))));
         assert!(!server.binding_caller(&with(Some(&mark[..mark.len() - 1]))));
         assert!(!server.binding_caller(&with(Some(&format!("{mark}0")))));
+    }
+
+    /// The status `/ws` or `/ws/answers` gives a request whose credential `end` changes after `guard`
+    /// passed it and before the upgrade.
+    async fn upgrade_after(server: &Arc<Server>, path: &str, credentials: &[(&str, String)], end: impl Fn() + Clone + Send + Sync + 'static) -> u16 {
+        use tokio::io::AsyncReadExt;
+        let app = Router::new()
+            .route("/ws", get(websocket))
+            .route("/ws/answers", get(answers_websocket))
+            .layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                end();
+                next.run(request)
+            }))
+            .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+            .with_state(server.clone());
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+        let host = format!("localhost:{}", server.config.port);
+        let mut request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: http://{host}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n"
+        );
+        for (name, value) in credentials {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str("\r\n");
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut head = [0_u8; 12];
+        tokio::time::timeout(Duration::from_secs(10), stream.read_exact(&mut head)).await.unwrap().unwrap();
+        serving.abort();
+        String::from_utf8_lossy(&head[9..]).parse().unwrap()
+    }
+
+    /// An accounts service that knows one phone bridge's binding key of user 7.
+    async fn binding_accounts() -> String {
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let me = axum::Json(json!({ "user_id": "7", "username": "user", "key_name": "bridge-test", "binding_verified": true }));
+        let answer = move |headers: HeaderMap| async move {
+            if header_str(&headers, header::AUTHORIZATION) == Some("Bearer key") { me.into_response() } else { StatusCode::UNAUTHORIZED.into_response() }
+        };
+        let app = Router::new().route("/ragon/v1/users/me", get(answer));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        addr
+    }
+
+    /// Bug #3131: a phone bridge's device or session that ends after `guard` admitted its request is
+    /// a phone bridge's to the handler still, and one that only watches still only watches.
+    #[tokio::test]
+    async fn a_handler_holds_a_bridge_to_its_limits_when_its_credential_ends_after_the_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let server = Server::new(Config::for_test(dir.path(), dir.path().join("home"), 3100)).unwrap();
+        std::fs::create_dir_all(&server.config.state_dir).unwrap();
+        let state = server.config.state_dir.clone();
+        let ask = |method: &'static str, path: &'static str, cookie: String, end: Arc<dyn Fn() + Send + Sync>| {
+            let app = Router::new()
+                .route("/api/projects/folder", post(project_folder).delete(project_folder_remove))
+                .route("/api/projects/file", post(project_file))
+                .layer(axum::middleware::from_fn(move |request: Request, next: Next| {
+                    end();
+                    next.run(request)
+                }))
+                .layer(axum::middleware::from_fn_with_state(server.clone(), guard))
+                .with_state(server.clone());
+            async move {
+                let request = axum::http::Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("host", "localhost:3100")
+                    .header("origin", "http://localhost:3100")
+                    .header("cookie", cookie)
+                    .body(axum::body::Body::from(r#"{"name":"From a phone"}"#))
+                    .unwrap();
+                let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+                let status = response.status().as_u16();
+                let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+                (status, serde_json::from_slice::<serde_json::Value>(&body).unwrap()["error"].clone())
+            }
+        };
+        for (method, path) in [
+            ("POST", "/api/projects/folder"),
+            ("DELETE", "/api/projects/folder?folder=x"),
+            ("POST", "/api/projects/file?folder=x&path=y"),
+        ] {
+            let (id, token) = auth::add_device(&state, "signal-bridge").unwrap();
+            let cookie = format!("{}={token}", auth::DEVICE_COOKIE);
+            assert_eq!(ask(method, path, cookie.clone(), Arc::new(|| ())).await, (403, json!("bridge")), "{method} {path}: a live device");
+            let state = state.clone();
+            let revoke = Arc::new(move || drop(auth::revoke_device(&state, &id)));
+            assert_eq!(ask(method, path, cookie, revoke).await, (403, json!("bridge")), "{method} {path}: a device revoked after the guard");
+        }
+        assert!(!crate::project_folders::projects_root(&server.config.codex_home).exists(), "no folder was made");
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_keeps_the_credential_the_guard_admitted() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = Config { accounts_addr: binding_accounts().await, ..Config::for_test(dir.path(), dir.path().join("home"), 3100) };
+        let state = config.state_dir.clone();
+        std::fs::create_dir_all(&state).unwrap();
+        let serve = |user: &str| std::fs::write(state.join(SERVED_ACCOUNT), json!({ "user_id": user, "username": "user" }).to_string()).unwrap();
+        serve("7");
+        let server = Server::new(config).unwrap();
+        let bearer = |token: &str| ("Authorization", format!("Bearer {token}"));
+        let device = || {
+            let (id, token) = auth::add_device(&state, "signal-bridge").unwrap();
+            (id, ("Cookie", format!("{}={token}", auth::DEVICE_COOKIE)))
+        };
+
+        let mut wrong = Vec::new();
+        let mut expect = |case: String, got: u16, want: u16| if got != want { wrong.push(format!("{case}: {got}, not {want}")) };
+        for path in ["/ws", "/ws/answers"] {
+            let (id, cookie) = device();
+            expect(format!("{path}: a good device"), upgrade_after(&server, path, &[cookie.clone()], || ()).await, 101);
+            let revoke = {
+                let state = state.clone();
+                move || drop(auth::revoke_device(&state, &id))
+            };
+            expect(format!("{path}: a device"), upgrade_after(&server, path, &[cookie], revoke).await, 401);
+
+            let (id, cookie) = device();
+            let revoke = {
+                let state = state.clone();
+                move || drop(auth::revoke_device(&state, &id))
+            };
+            expect(format!("{path}: a device and a Bearer"), upgrade_after(&server, path, &[cookie, bearer("another")], revoke).await, 401);
+
+            let (id, cookie) = device();
+            let narrow = {
+                let state = state.clone();
+                move || drop(auth::set_scope(&state, &id, auth::Scope::Watch))
+            };
+            expect(format!("{path}: a narrowed device"), upgrade_after(&server, path, &[cookie], narrow).await, 401);
+
+            expect(format!("{path}: a good key"), upgrade_after(&server, path, &[bearer("key")], || ()).await, 101);
+            let elsewhere = {
+                let state = state.clone();
+                move || std::fs::write(state.join(SERVED_ACCOUNT), json!({ "user_id": "8", "username": "other" }).to_string()).unwrap()
+            };
+            expect(format!("{path}: a key"), upgrade_after(&server, path, &[bearer("key")], elsewhere).await, 401);
+            serve("7");
+        }
+
+        let session = |answers| format!("{}={}", auth::SESSION_COOKIE, server.new_session_as(false, answers));
+        let evict = {
+            let server = server.clone();
+            move || (0..128).for_each(|_| drop(server.new_session_as(false, true)))
+        };
+        expect("a good session".to_string(), upgrade_after(&server, "/ws", &[("Cookie", session(true))], || ()).await, 101);
+        let both = format!("{}; {}", session(true), session(false));
+        expect(format!("an answers-only session beside an owner's"), upgrade_after(&server, "/ws", &[("Cookie", both), bearer("key")], evict).await, 401);
+        expect("a good session".to_string(), upgrade_after(&server, "/ws", &[("Cookie", session(false))], || ()).await, 101);
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
@@ -3442,8 +3937,21 @@ mod radix_plus_tests {
 
     #[test]
     fn the_certificate_names_the_nodes_own_web_address_or_none() {
-        assert_eq!(super::lan_origin("box", true, 8443).as_deref(), Some("https://box.local:8443"));
-        assert_eq!(super::lan_origin("box", false, 8443), None);
-        assert_eq!(super::lan_origin("ragon-node", true, 8443), None);
+        let names = |list: &[&str]| list.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let served = names(&["192.0.2.4", "box", "box.local", "old", "old.local", "ragon-ab12.example"]);
+        for (certified, served, own, expected) in [
+            (&["box.local", "box", "localhost"][..], &served, "box", Some("box.local")),
+            // The file of the name says another one than the certificate (tracker #4025).
+            (&["box.local", "box", "localhost"], &served, "old", Some("box.local")),
+            (&["box.local", "old.local"], &served, "old", Some("old.local")),
+            (&["localhost", "ragon-ab12.example"], &served, "ragon-node", Some("ragon-ab12.example")),
+            // Covered but not answered to, answered to but not covered, this machine only, no network.
+            (&["elsewhere.local", "localhost"], &served, "elsewhere", None),
+            (&["localhost"], &served, "box", None),
+            (&["localhost.local", "localhost"], &names(&["localhost.local"]), "localhost", None),
+            (&["box.local"], &names(&[]), "box", None),
+        ] {
+            assert_eq!(super::network_name(&names(certified), served, own).as_deref(), expected, "{certified:?} {own}");
+        }
     }
 }

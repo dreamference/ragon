@@ -461,6 +461,15 @@ fn tunnel(dirs: &RemoteDirs, name: &str) -> Result<(), String> {
     }
 }
 
+fn code_announcement(code: &str, pin: &str) -> [String; 3] {
+    let full_code = super::enrol_server::format_pairing_code(code, pin);
+    [
+        format!("Code: {full_code} (valid for ten minutes, for one client on this LAN)."),
+        format!("On the client: ragon node remote join --code {full_code}"),
+        "If the client answers with its usage text, update Ragon there first.".into(),
+    ]
+}
+
 #[cfg(any(windows, test))]
 pub(super) fn enrolment_profiles_allowed(profiles: &[String]) -> bool {
     !profiles.is_empty()
@@ -541,9 +550,9 @@ fn code(
     let code = enrol_server::new_code();
     let (tls, pin) = enrol_server::new_tls()?;
     let deadline = tokio::time::Instant::now() + enrol_server::CODE_LIFETIME;
-    println!("Code: {code}.{pin} (valid for ten minutes, for one client on this LAN).");
-    println!("On the client: ragon node remote join --code {code}.{pin}");
-    println!("If the client answers with its usage text, update Ragon there first.");
+    for line in code_announcement(&code, &pin) {
+        println!("{line}");
+    }
     std::io::Write::flush(&mut std::io::stdout()).map_err(|error| error.to_string())?;
     enrol_server::serve(
         &runtime,
@@ -611,6 +620,15 @@ mod tests {
         .unwrap();
         assert_eq!(record.ssh_to(), Some("box-alias"));
         assert!(record.box_only && record.public_certificate());
+        for n in include_str!("../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"dns_name":"box.example.org","future":{n}}}"#);
+            assert_eq!(
+                serde_json::from_slice::<Record>(text.as_bytes())
+                    .unwrap()
+                    .dns_name,
+                "box.example.org"
+            );
+        }
         for off in [json!(null), json!(false), json!("")] {
             let record: Record =
                 serde_json::from_value(json!({"dns_name": "box.example.org", "ssh": "", "public_certificate": off})).unwrap();
@@ -707,6 +725,19 @@ mod tests {
         assert_eq!(
             peer_command(&mut inventory, Command::Peers, &record, "fixture", "fixture").unwrap_err(),
             "The local remote-access management service did not answer."
+        );
+    }
+
+    #[test]
+    fn code_prints_the_grouped_pairing_code() {
+        let lines = code_announcement("12345678", "aeru-kz4j-vpg6-77w4-xkmh-mvbs-ca");
+        assert_eq!(
+            lines[0],
+            "Code: 1234-5678.aeru-kz4j-vpg6-77w4-xkmh-mvbs-ca (valid for ten minutes, for one client on this LAN)."
+        );
+        assert_eq!(
+            lines[1],
+            "On the client: ragon node remote join --code 1234-5678.aeru-kz4j-vpg6-77w4-xkmh-mvbs-ca"
         );
     }
 

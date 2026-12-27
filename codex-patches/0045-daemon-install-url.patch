@@ -1,8 +1,7 @@
 diff --git a/codex-rs/app-server-daemon/src/update_loop.rs b/codex-rs/app-server-daemon/src/update_loop.rs
-index 8f55126..f9e6f3a 100644
 --- a/codex-rs/app-server-daemon/src/update_loop.rs
 +++ b/codex-rs/app-server-daemon/src/update_loop.rs
-@@ -62,10 +62,39 @@ pub(crate) async fn request_manual_update(
+@@ -62,10 +62,39 @@
  
  const INITIAL_UPDATE_DELAY: Duration = Duration::from_secs(5 * 60);
  const RESTART_RETRY_INTERVAL: Duration = Duration::from_millis(50);
@@ -46,7 +45,7 @@ index 8f55126..f9e6f3a 100644
  
  pub(crate) async fn run(
      http_client_factory: HttpClientFactory,
-@@ -648,7 +677,7 @@ async fn cancel_installer(child: &mut tokio::process::Child, package_root: &Path
+@@ -648,7 +677,7 @@
  }
  
  async fn fetch_installer_script(http: &impl InstallerHttp) -> Result<Vec<u8>> {
@@ -56,10 +55,9 @@ index 8f55126..f9e6f3a 100644
          InstallerResponse::Unsuccessful { status } => {
              anyhow::bail!("standalone Codex updater request failed with status {status}")
 diff --git a/codex-rs/app-server-daemon/src/update_loop_tests.rs b/codex-rs/app-server-daemon/src/update_loop_tests.rs
-index d932742..62bd21f 100644
 --- a/codex-rs/app-server-daemon/src/update_loop_tests.rs
 +++ b/codex-rs/app-server-daemon/src/update_loop_tests.rs
-@@ -9,6 +9,7 @@ use tempfile::TempDir;
+@@ -9,6 +9,7 @@
  use super::INSTALL_URL;
  use super::InstallerHttp;
  use super::InstallerResponse;
@@ -67,7 +65,7 @@ index d932742..62bd21f 100644
  use super::fetch_installer_script;
  #[cfg(unix)]
  use super::manual_update::run as manual_update_once;
-@@ -1034,3 +1035,33 @@ printf '%s' '{release}' > '{marker}'
+@@ -1034,3 +1035,33 @@
          );
      }
  }

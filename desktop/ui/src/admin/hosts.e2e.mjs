@@ -196,7 +196,28 @@ for (const host of ["web", "electron"]) {
       assert.equal(await page.getByText("sample-invite-value").count(), 0);
       await page.setViewportSize({ width: 390, height: 800 });
       await page.getByRole("navigation", { name: "Areas" }).waitFor({ state: "detached" });
+      // The Areas drawer: the search keeps only the matching links (3606); Escape closes it (3609).
       await button("Areas").click();
+      const areasDrawer = page.getByRole("dialog", { name: "Areas" });
+      const areaLinks = () => areasDrawer.getByRole("link").allTextContents();
+      const everyArea = await areaLinks();
+      const search = areasDrawer.getByLabel("Search areas");
+      const noMatch = areasDrawer.getByText("No matching areas.");
+      await search.fill("jobs");
+      assert.deepEqual(await areaLinks(), ["Jobs"]);
+      assert.equal(await noMatch.count(), 0);
+      await search.fill("no such area");
+      assert.deepEqual(await areaLinks(), []);
+      await noMatch.waitFor();
+      await search.fill("");
+      assert.deepEqual(await areaLinks(), everyArea);
+      await search.fill("jobs");
+      await search.press("Escape");
+      await areasDrawer.waitFor({ state: "detached" });
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-admin-control")), "areas-open");
+      // Opened again, the search is empty.
+      await button("Areas").click();
+      assert.deepEqual(await areaLinks(), everyArea);
       await link("Server").click();
       await page.getByLabel("Server port").fill("9000");
       await button("Stop server").locator("xpath=ancestor::section").getByText("Show command").click();
@@ -457,7 +478,7 @@ for (const host of ["web", "electron"]) {
       await page.getByText("member-holder", { exact: true }).waitFor();
       await page.getByText("256 of 1,024 pages free", { exact: true }).waitFor();
       await page.getByText("Server ran out of memory", { exact: true }).waitFor();
-      assert.equal(await page.getByRole("button", { name: "Stop server", exact: true }).isEnabled(), false);
+      assert.equal(await page.getByRole("button", { name: "Stop server", exact: true }).isEnabled(), true);
       // The web server refuses `server.start` (tracker #1164): the page shows what to type on the node instead.
       for (const label of ["Start server", "Restart server"]) {
         assert.equal(await page.getByRole("button", { name: label, exact: true }).count(), 0);
@@ -662,7 +683,7 @@ function syntheticAccountsAdmin() {
           return ok({ ok: true, risk: "danger", result: {
             ok: true, summary: "Invite created (admin). Copy it before closing.",
             once: {
-              link: "https://primary.local/invite?token=once-admin-invite",
+              link: "https://primary.local/invite#token=once-admin-invite",
               code: "WXYZ-6789",
               qr: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#fff"/></svg>',
             },
@@ -674,12 +695,12 @@ function syntheticAccountsAdmin() {
           if (message.inputs.channel) {
             return ok({ ok: true, risk: "danger", result: {
               ok: true, summary: "Reset link sent to signal. It is never shown here.",
-              once: { link: "https://primary.local/invite?token=must-never-show" },
+              once: { link: "https://primary.local/invite#token=must-never-show" },
             } });
           }
           return ok({ ok: true, risk: "danger", result: {
             ok: true, summary: "Give this link to solo only; using it yourself is recorded.",
-            once: { link: "https://primary.local/invite?token=once-handover-reset" },
+            once: { link: "https://primary.local/invite#token=once-handover-reset" },
           } });
         }
         if (message.action === "node.group.set") {
@@ -793,7 +814,7 @@ for (const host of ["web", "electron"]) {
       await password.fill("sample-accounts-proof");
       await dialog.getByRole("button", { name: "Create invite on Member" }).click();
       await dialog.getByAltText("Invite QR code").waitFor();
-      await dialog.getByText("https://primary.local/invite?token=once-admin-invite").waitFor();
+      await dialog.getByText("https://primary.local/invite#token=once-admin-invite").waitFor();
       await dialog.getByText("WXYZ-6789").waitFor();
       await button("Close").click();
       assert.equal(await page.getByText(/once-admin-invite|WXYZ-6789/).count(), 0);
@@ -829,7 +850,7 @@ for (const host of ["web", "electron"]) {
       await button("Issue hand-over link").click();
       await password.fill("sample-accounts-proof");
       await dialog.getByRole("button", { name: "Send reset link on Member" }).click();
-      await dialog.getByText("https://primary.local/invite?token=once-handover-reset").waitFor();
+      await dialog.getByText("https://primary.local/invite#token=once-handover-reset").waitFor();
       await page.getByText("The change succeeded, but refreshing the accounts list failed.").waitFor();
       await button("Close").click();
       assert.equal(await page.getByText(/once-handover-reset/).count(), 0);
@@ -2089,7 +2110,7 @@ function syntheticSidecarsAdmin() {
 
   const netActions = new Set([
     "searxng.start", "searxng.status", "google.start", "google.stop", "google.status",
-    "code.setup", "docs.setup", "desktop.install",
+    "code.setup", "docs.setup", "desktop.install", "images.start", "voice.start",
   ]);
   const longActions = new Set([
     "searxng.start", "images.start", "voice.start", "code.setup", "docs.setup", "desktop.install",
@@ -2344,7 +2365,7 @@ for (const host of ["web", "electron"]) {
       }
       await page.getByText(/engines: 4 ok/).waitFor();
 
-      // Switch air-gap ON (`change` risk): disables Net actions with "This node is air-gapped." while local voice job still runs.
+      // Switch air-gap ON (`change` risk): disables Net actions with "This node is air-gapped.", image search and voice among them.
       await button("Turn on air-gap").click();
       await page.getByText("Air-gap switched on for this node.").waitFor();
       assert.equal(await button("Start SearXNG").isDisabled(), true);
@@ -2356,14 +2377,13 @@ for (const host of ["web", "electron"]) {
       await page.getByText("ragon-admin desktop install", { exact: true }).waitFor();
       await page.getByText("This node is air-gapped.").first().waitFor();
 
-      // Local non-Net sidecar (`voice.start`) still starts a job while air-gapped.
+      // Starting image search or voice pulls an image and goes online (tracker #2332): no job, the button is off.
       // F20: a running service shows Stop up front; Start and Restart sit in its folded "More actions and settings".
       const voiceMore = page.locator("details.admin-sidecar-more", { has: page.locator(":scope > summary", { hasText: "Voice" }) }).first();
       if (!(await voiceMore.evaluate(element => element.open))) await voiceMore.locator(":scope > summary").click();
-      await button("Start voice sidecar").click();
-      await dialog.getByRole("heading", { name: "Start voice sidecar on Primary" }).waitFor();
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
-      assert.equal(fixture.jobs.length, 1);
+      assert.equal(await button("Start voice sidecar").isDisabled(), true);
+      assert.equal(await button("Start image search").isDisabled(), true);
+      assert.equal(fixture.jobs.length, 0);
 
       // Direct forged Net request while air-gapped is refused by backend with zero new jobs.
       const forgedNet = await page.evaluate(async ({ hostName, primaryId }) => {
@@ -2384,7 +2404,7 @@ for (const host of ["web", "electron"]) {
         return { status: reply.status, body: await reply.json() };
       }, { hostName: host, primaryId: PRIMARY });
       assert.equal(forgedNet.body.ok, false);
-      assert.equal(fixture.jobs.length, 1);
+      assert.equal(fixture.jobs.length, 0);
 
       // Turning air-gap OFF is `danger` (owner Q76b): the password and the node's typed name, both.
       const turnOff = async (node, password) => {

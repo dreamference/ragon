@@ -17,7 +17,7 @@ use crate::env::{browser_declaration, run_env};
 use crate::limits::Limits;
 use crate::permissions::SKIP_NO_LIVE_APP_SERVER;
 use crate::limits::scope_unit;
-use crate::run::{Host, RunInput, SystemHost, ragon_program, run};
+use crate::run::{Host, RunInput, SystemHost, ragon_program, run_attempts};
 
 /// Parsed arguments of `run-one`.
 #[derive(Debug, PartialEq, Eq)]
@@ -132,7 +132,7 @@ pub fn resolve_run(
 
 /// Runs `run-one`; returns the exit code.
 pub fn main_with(args: &[String]) -> i32 {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = ragon_airgapped::home_dir();
     let parsed = match parse_args(args, std::env::var("CODEX_HOME").ok(), home.clone()) {
         Ok(a) => a,
         Err(e) => {
@@ -184,7 +184,7 @@ pub fn main_with(args: &[String]) -> i32 {
     let linux = cfg!(target_os = "linux");
     let unit = scope_unit(&input.run_id);
     let spawned_scope = Cell::new(false);
-    let record = run(&input, &host, |cwd, airgapped, unattended_browser| {
+    let record = run_attempts(&input, &host, |cwd, airgapped, unattended_browser| {
         if is_heartbeat {
             // A heartbeat never spawns a private app-server: it could not see another process's
             // live turn on the bound thread and would write into a rollout in use.
@@ -202,6 +202,13 @@ pub fn main_with(args: &[String]) -> i32 {
         if linux && !scope_works() {
             return Err("systemd-run --user --scope is not available; refusing to run without limits".to_owned());
         }
+        if spawned_scope.get() {
+            let _ = std::process::Command::new("systemctl")
+                .args(["--user", "stop", &format!("{unit}.scope")])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
         spawned_scope.set(linux);
         // BR-2: an automation may read pages in the clean browser, read-only, unless the run is
         // `/airgapped on`, which has no browser at all.
@@ -212,7 +219,7 @@ pub fn main_with(args: &[String]) -> i32 {
             Vec::new()
         };
         let argv = app_server_command_with(&program, &flags, &limits, linux.then_some(unit.as_str()));
-        ChildTransport::spawn(&argv, &env, cwd)
+        start_limited(argv, &env, cwd, &limits)
             .map(RuntimeTransport::Child)
             .map(Client::new)
             .map_err(|e| e.to_string())
@@ -227,6 +234,33 @@ pub fn main_with(args: &[String]) -> i32 {
     }
     println!("{} {}", record.run_id, state_name(record.state));
     i32::from(matches!(record.state, RunState::Failed))
+}
+
+/// Starts the app-server on Linux, where `argv` already puts it in its scope.
+#[cfg(target_os = "linux")]
+fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, _: &Limits) -> std::io::Result<ChildTransport> {
+    ChildTransport::spawn(&argv, env, cwd)
+}
+
+/// Starts the app-server on a Mac, held by the runner itself and at a lower priority: no quota of the
+/// processor can be set there. `nice` becomes the app-server, so the pid stays the group's.
+#[cfg(target_os = "macos")]
+fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, limits: &Limits) -> std::io::Result<ChildTransport> {
+    let mut nice: Vec<OsString> = ["/usr/bin/nice", "-n", "10"].map(OsString::from).into();
+    nice.extend(argv);
+    ChildTransport::spawn_contained(&nice, env, cwd, limits.caps())
+}
+
+/// Starts the app-server on Windows in a Job Object with the limits of the Linux scope.
+#[cfg(windows)]
+fn start_limited(argv: Vec<OsString>, env: &[(String, String)], cwd: &Path, limits: &Limits) -> std::io::Result<ChildTransport> {
+    ChildTransport::spawn_contained(&argv, env, cwd, limits.caps())
+}
+
+/// Nothing holds the limits of a run on this system, so none starts.
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+fn start_limited(_: Vec<OsString>, _: &[(String, String)], _: &Path, _: &Limits) -> std::io::Result<ChildTransport> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "the limits of a run cannot be held on this system; refusing to run without them"))
 }
 
 /// Whether a user scope can be created: the version check passes without a user manager.

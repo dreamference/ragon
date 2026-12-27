@@ -5,6 +5,7 @@
 use super::access::Closed;
 use super::api::{self, Known};
 use super::child;
+use super::scm;
 use crate::service::{self, Host, Operation, Platform, WINDOWS_SERVICE};
 use crate::{Role, Settings};
 use std::fs;
@@ -165,25 +166,32 @@ pub fn install(settings: Settings, role: Role) -> io::Result<()> {
 }
 
 /// Remove the service and the program, whatever the switch says; with `folder` the watchdog's own
-/// folder too. All of it is tried, and the first failure is reported.
+/// folder too. The first failure is reported, and the program stays then, to be run again.
 ///
 /// # Errors
 /// Something could not be removed.
 pub fn uninstall(folder: Option<&Path>) -> io::Result<()> {
     require_administrator()?;
     let program = program()?;
-    let service = remove_service(&program.to_string_lossy());
-    let program = remove_program(&program);
-    let folder = folder.map_or(Ok(()), |folder| gone(fs::remove_dir_all(folder)));
-    service.and(program).and(folder)
+    crate::take_back(remove_service(&program.to_string_lossy()), folder, || {
+        remove_program(&program)
+    })
 }
 
+/// A service of the watchdog's name that runs another program is not Ragon's, and stays (tracker #2248).
 fn remove_service(program: &str) -> io::Result<()> {
-    if api::is_there(WINDOWS_SERVICE)? {
-        service::uninstall(Platform::Windows, program, &mut System)
-    } else {
-        Ok(())
+    let Some(shown) = api::show(WINDOWS_SERVICE)
+        .ok_or_else(|| refused("the watchdog's service cannot be read, so it stays"))?
+    else {
+        return Ok(());
+    };
+    if !scm::runs(&shown.command, program) {
+        let command = shown.command;
+        return Err(refused(&format!(
+            "the service {WINDOWS_SERVICE} runs another program and stays: {command}"
+        )));
     }
+    service::uninstall(Platform::Windows, program, &mut System)
 }
 
 /// The folder goes only when nothing else is in it. Windows keeps the program that runs right now, so

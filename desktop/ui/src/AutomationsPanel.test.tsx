@@ -100,6 +100,13 @@ describe("the runs", () => {
     expect(props.onRuns).toHaveBeenLastCalledWith([finding, clean]);
   });
 
+  it("calls what a run opens a chat, never a thread", async () => {
+    await show();
+    const open = [...box.querySelectorAll<HTMLButtonElement>("tr.night-run td:first-child button")];
+    expect(open.map((entry) => entry.title)).toEqual(["Open the run's chat in Work, with what it left"]);
+    expect([box.textContent, ...[...box.querySelectorAll("[title]")].map((entry) => entry.getAttribute("title"))].join(" ")).not.toMatch(/thread/i);
+  });
+
   it("opens a run in Work and marks it read; a refused mark leaves the rest marked", async () => {
     const second = sampleRun({ run_id: "run-3" });
     const props = await show({}, [finding, second]);

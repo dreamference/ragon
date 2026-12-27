@@ -1,13 +1,13 @@
 //! The agent side (specs/DREAMFERENCE_RAGON_SIGNAL.md §6, §8): `ragon web`, reached the way a
 //! paired phone reaches it, with a device cookie on loopback.
 //!
-//! - [`pair`] trades an eight-digit code from `ragon web pair` for the device cookie, once.
 //! - [`Connection`] is one WebSocket on `/ws` with the bridge envelope `ragon web ask` uses
 //!   (`{call, message}` out; `{answer, …}` and `{event: {channel, payload}}` in).
 //! - [`Translator`] turns the app-server's messages into the conversation's [`AgentEvent`]s; it is
 //!   pure, so the protocol mapping is tested without a server.
 //! - [`upload`] and [`airgap_level`] are the two plain HTTP calls.
 
+use ragon_log::shown::FileChange;
 use std::collections::HashMap;
 
 use futures::SinkExt;
@@ -25,8 +25,6 @@ use tokio_tungstenite::tungstenite::http::header;
 use crate::bridge::AgentEvent;
 use crate::bridge::ApprovalKind;
 
-/// `ragon web`'s device cookie name (ragon-rs/web/src/auth.rs).
-pub const DEVICE_COOKIE: &str = "ragon_device";
 /// How a binding key travels in the credential string the bridge passes around: the whole
 /// `Authorization` value. Anything else is the device cookie (`ragon_device=…`).
 pub const BEARER: &str = "Bearer ";
@@ -75,6 +73,8 @@ pub struct Translator {
     pending: HashMap<String, Pending>,
     /// The last error notification per thread, used if its turn ends failed without one.
     errors: HashMap<String, String>,
+    /// The files each running change of a thread is about, by item: its approval names only the item.
+    files: HashMap<String, HashMap<String, Vec<FileChange>>>,
 }
 
 fn thread_of(params: &Value) -> Option<String> {
@@ -82,6 +82,21 @@ fn thread_of(params: &Value) -> Option<String> {
 }
 
 impl Translator {
+    /// Remembers the files `item` is about to change, in place of what it said before: the event for
+    /// the conversation when they are others now. A list that can not be read whole leaves none.
+    fn files_proposed(&mut self, thread: &str, item: &str, changes: &Value) -> Option<Translated> {
+        let known = self.files.entry(thread.to_string()).or_default();
+        let files = FileChange::list(changes);
+        if known.get(item) == files.as_ref() {
+            return None;
+        }
+        match files {
+            Some(files) => known.insert(item.to_string(), files),
+            None => known.remove(item),
+        };
+        Some(Translated::Event(AgentEvent::FilesProposed { thread: thread.to_string(), item: item.to_string() }))
+    }
+
     pub fn expect(&mut self, id: &Value, what: Pending) {
         self.pending.insert(id.to_string(), what);
     }
@@ -133,6 +148,8 @@ impl Translator {
                     }))];
                 }
                 let kind = match method {
+                    // A command that brings permissions of its own asks for wider permissions.
+                    "item/commandExecution/requestApproval" if params.get("additionalPermissions").is_some_and(|asked| !asked.is_null()) => Some(ApprovalKind::WiderCommand),
                     "item/commandExecution/requestApproval" => Some(ApprovalKind::Command),
                     "item/fileChange/requestApproval" => Some(ApprovalKind::FileChange),
                     "item/permissions/requestApproval" => Some(ApprovalKind::Permissions),
@@ -141,11 +158,15 @@ impl Translator {
                 match kind {
                     Some(kind) => vec![Translated::Event(AgentEvent::Approval {
                         id: id.clone(),
+                        item: params.get("itemId").and_then(Value::as_str).unwrap_or_default().to_string(),
+                        files: thread_of(&params).and_then(|thread| self.files.get(&thread)?.get(params["itemId"].as_str()?).cloned()).unwrap_or_default(),
                         thread: thread_of(&params).unwrap_or_default(),
                         turn: params.get("turnId").and_then(Value::as_str).unwrap_or_default().to_string(),
                         kind,
                         command: params.get("command").and_then(Value::as_str).map(str::to_string),
-                        cwd: params.get("cwd").and_then(Value::as_str).map(str::to_string),
+                        // A change of files names the folder it wants to write under instead.
+                        cwd: params.get("cwd").or_else(|| params.get("grantRoot")).and_then(Value::as_str).map(str::to_string),
+                        host: params.pointer("/networkApprovalContext/host").and_then(Value::as_str).map(str::to_string),
                         reason: params.get("reason").and_then(Value::as_str).map(str::to_string),
                     })],
                     None => vec![Translated::Respond(json!({
@@ -182,9 +203,16 @@ impl Translator {
                         {
                             let item = params.pointer("/item/id").and_then(Value::as_str).unwrap_or_default().to_string();
                             let command = (kind == "commandExecution").then(|| params.pointer("/item/command").and_then(Value::as_str).unwrap_or("a command").to_string());
+                            if kind == "fileChange" {
+                                events.extend(self.files_proposed(&thread, &item, &params["item"]["changes"]));
+                            }
                             events.push(Translated::Event(AgentEvent::ToolStarted { thread, item, command }));
                         }
                         events
+                    }
+                    "item/fileChange/patchUpdated" => {
+                        let item = params.get("itemId").and_then(Value::as_str).unwrap_or_default();
+                        self.files_proposed(&thread, item, &params["changes"]).into_iter().collect()
                     }
                     "item/completed" => {
                         let item = params.pointer("/item/id").and_then(Value::as_str).unwrap_or_default().to_string();
@@ -200,6 +228,7 @@ impl Translator {
                     "turn/completed" => {
                         let status = params.pointer("/turn/status").and_then(Value::as_str).unwrap_or("completed");
                         let stashed = self.errors.remove(&thread);
+                        self.files.remove(&thread);
                         let error = match status {
                             "failed" => Some(params.pointer("/turn/error/message").and_then(Value::as_str).map(str::to_string).or(stashed).unwrap_or_else(|| "the turn failed".to_string())),
                             "interrupted" => Some("interrupted".to_string()),
@@ -267,31 +296,6 @@ fn form_escape(text: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
-}
-
-fn header_value(head: &str, name: &str) -> Vec<String> {
-    head.lines()
-        .filter_map(|line| {
-            let (key, value) = line.split_once(':')?;
-            key.trim().eq_ignore_ascii_case(name).then(|| value.trim().to_string())
-        })
-        .collect()
-}
-
-/// Trades a pairing code from `ragon web pair` for a device cookie (`ragon_device=…`).
-/// `device` is the name it is listed and revoked by ([`device_name`]).
-pub async fn pair(port: u16, code: &str, device: &str) -> Result<String, String> {
-    let body = format!("code={}&name={}", form_escape(code.trim()), form_escape(device));
-    let request = format!(
-        "POST /pair HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-        body.len()
-    );
-    let (status, head, _) = http(port, request.as_bytes()).await?;
-    header_value(&head, "set-cookie")
-        .into_iter()
-        .map(|cookie| cookie.split(';').next().unwrap_or_default().trim().to_string())
-        .find(|cookie| cookie.starts_with(&format!("{DEVICE_COOKIE}=")))
-        .ok_or_else(|| format!("ragon web refused the pairing code (HTTP {status}); run `ragon web pair` for a new one"))
 }
 
 /// What `ragon web` answered for one upload.
@@ -970,7 +974,7 @@ mod tests {
         let approval = json!({"id": 7, "method": "item/commandExecution/requestApproval", "params": {"threadId": "a", "turnId": "u", "itemId": "i", "command": "rm -rf build", "cwd": "/x", "reason": "cleanup"}});
         assert_eq!(
             events(&mut t, approval),
-            vec![AgentEvent::Approval { id: json!(7), thread: "a".to_string(), turn: "u".to_string(), kind: ApprovalKind::Command, command: Some("rm -rf build".to_string()), cwd: Some("/x".to_string()), reason: Some("cleanup".to_string()) }]
+            vec![AgentEvent::Approval { id: json!(7), thread: "a".to_string(), turn: "u".to_string(), kind: ApprovalKind::Command, command: Some("rm -rf build".to_string()), cwd: Some("/x".to_string()), host: None, item: "i".to_string(), files: Vec::new(), reason: Some("cleanup".to_string()) }]
         );
         let other = t.read(&json!({"id": "e1", "method": "mcpServer/elicitation/request", "params": {"threadId": "a"}}));
         assert!(matches!(&other[0], Translated::Respond(v) if v["id"] == json!("e1") && v["error"]["code"] == json!(-32601)));

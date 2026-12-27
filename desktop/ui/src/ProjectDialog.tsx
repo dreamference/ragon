@@ -10,6 +10,7 @@
 
 import { useEffect, useRef, useState, type DragEvent } from "react";
 
+import { OTHER_ACCOUNT } from "./account";
 import * as bridge from "./bridge";
 import { Icon } from "./icons";
 import { FILE_LIMIT_MB, MAX_FILES, dropEntries, itemsFromEntries, itemsFromFiles, type ContextItem } from "./projectDrop";
@@ -76,6 +77,8 @@ export function ProjectDialog(props: {
   /** A knowledge file was removed: that is done at once, not with Save, so the page behind the dialog reads its files again. */
   onKnowledgeChange?: () => void;
   notice: (error: unknown) => void;
+  /** Whose window it is (account.ts `windowOwner`), null when that cannot be told: read afresh, and as last read. */
+  account: { read: () => Promise<string | null>; last: () => string | null };
 }) {
   const { client, project, notice } = props;
   const [name, setName] = useState(project?.name ?? "");
@@ -88,9 +91,20 @@ export function ProjectDialog(props: {
   const [ownFolder, setOwnFolder] = useState<string | null>(null);
   const [knowledge, setKnowledge] = useState<KnowledgeFile[]>([]);
   const chooser = useRef<HTMLInputElement>(null);
+  /** Whose words this dialog holds: the account it was opened for (#4288). */
+  const { account } = props;
+  const [writer, setWriter] = useState(() => account.last());
+  useEffect(() => {
+    // Opened while it could not be told: asked at once, before anything is written.
+    if (writer === null) void account.read().then(setWriter);
+  }, []);
+  /** Asked before each request that carries them; when it cannot be told whose window it is, nothing goes out. */
+  const stillTheirs = async () => {
+    if (writer === null || (await account.read()) !== writer) throw new Error(OTHER_ACCOUNT);
+  };
 
   const projectId = project?.id ?? null;
-  const removeFile = (id: string, file: string) => bridge.knowledge.remove(id, file).then((left) => {
+  const removeFile = (id: string, file: string) => stillTheirs().then(() => bridge.knowledge.remove(id, file)).then((left) => {
     setKnowledge(left);
     props.onKnowledgeChange?.();
   }).catch(notice);
@@ -136,8 +150,12 @@ export function ProjectDialog(props: {
   /** Copies the rows into the project's folder; answers how many files were not written. */
   const copyIn = async (folder: string): Promise<number> => {
     let failed = 0;
+    let theirs = true;
     for (const entry of items.flatMap((item) => item.files)) {
       try {
+        // Asked afresh for every file: what the window last read can be older than a sign-in elsewhere.
+        theirs = theirs && (await stillTheirs().then(() => true, () => false));
+        if (!theirs) throw new Error(OTHER_ACCOUNT);
         await bridge.projectFolders.write(folder, entry.path, entry.file);
       } catch {
         failed++;
@@ -154,6 +172,7 @@ export function ProjectDialog(props: {
     setError(null);
     try {
       if (project) {
+        await stillTheirs();
         const answer = await client.request("project/update", { projectId: project.id, name: wanted, metadata: withMetadata(project.metadata, { [INSTRUCTIONS_KEY]: instructions.trim() }) });
         const failed = ownFolder && items.length ? await copyIn(ownFolder) : 0;
         if (failed) notice(t.notAdded(failed));
@@ -161,6 +180,7 @@ export function ProjectDialog(props: {
         return;
       }
       let folder: string;
+      await stillTheirs();
       try {
         folder = await bridge.projectFolders.create(wanted);
       } catch (refused) {
@@ -169,6 +189,7 @@ export function ProjectDialog(props: {
       }
       let created: Project;
       try {
+        await stillTheirs();
         const answer = await client.request("project/create", {
           name: wanted, roots: [{ path: folder }], metadata: withMetadata({}, { [INSTRUCTIONS_KEY]: instructions.trim() }),
           idempotencyKey: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`,

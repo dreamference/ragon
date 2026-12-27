@@ -9,6 +9,7 @@ instead of skipping.
 import asyncio
 import contextlib
 import json
+import mmap
 import os
 import queue
 import re
@@ -101,13 +102,45 @@ class Node(MockModel):
         return await super()._serve(replay, writer)
 
 
+def _ends_silent_turns(program: str) -> bool:
+    """Whether this build has what is tested: an installed `ragon` may be older than this checkout."""
+    with (
+        Path(program).open("rb") as file,
+        mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as code,
+    ):
+        return code.find(b"The turn was stopped: ") >= 0
+
+
 def _binary() -> str:
-    found = os.environ.get("RAGON_BIN") or shutil.which("ragon")
-    if found:
+    given = os.environ.get("RAGON_BIN")
+    if given:
+        return given
+    found = shutil.which("ragon")
+    if found and _ends_silent_turns(found):
         return found
     if os.environ.get("RAGON_RELEASE_GATE") == "1":
         pytest.fail("RAGON_RELEASE_GATE=1 but no ragon binary (RAGON_BIN) was given")
-    pytest.skip("no ragon binary: set RAGON_BIN")
+    pytest.skip("no ragon binary with the limit for a silent node: set RAGON_BIN")
+
+
+def test_an_installed_ragon_without_the_limit_is_not_tested(tmp_path, monkeypatch):
+    # It would go on reconnecting until each test's deadline (#1723).
+    program = tmp_path / "ragon"
+    program.write_bytes(b"#!/bin/sh\nexit 0\n")
+    program.chmod(0o755)
+    monkeypatch.setattr(shutil, "which", lambda name: str(program))
+    monkeypatch.delenv("RAGON_BIN", raising=False)
+    monkeypatch.delenv("RAGON_RELEASE_GATE", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        _binary()
+    monkeypatch.setenv("RAGON_RELEASE_GATE", "1")
+    with pytest.raises(pytest.fail.Exception):
+        _binary()
+    monkeypatch.setenv("RAGON_BIN", str(program))
+    assert _binary() == str(program), "a build that was named is tested as it is"
+    monkeypatch.delenv("RAGON_BIN")
+    program.write_bytes(b"\x7fELF The turn was stopped: ")
+    assert _binary() == str(program)
 
 
 def _set_up(home: Path, node: Node, *, idle: float, network: int) -> tuple[dict, Path]:

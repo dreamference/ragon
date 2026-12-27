@@ -51,6 +51,14 @@ ADAPTER_SEPARATOR: Final[str] = "+"
 QWEN38_SGLANG_IMAGE: Final[str] = (
     "lmsysorg/sglang@sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469"
 )
+# What a pinned image costs a node that does not have it, for the line that says so before a
+# download. By digest, so that a new pin shows no size until its own is measured (linux/arm64: the
+# layers of the registry's manifest, and the image as Docker unpacks it).
+IMAGE_SIZES: Final[dict[str, str]] = {
+    "lmsysorg/sglang@sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469": (
+        "about 15 GB to download, 49 GB on disk"
+    ),
+}
 SGLANG_SERVING_RESPONSES: Final[str] = (
     "/sgl-workspace/sglang/python/sglang/srt/entrypoints/openai/serving_responses.py"
 )
@@ -871,7 +879,7 @@ class ModelMatrixRegistry:
                     "vllm/vllm-openai@sha256:"
                     "1ff6716fe240a922d0d518b8884261e25b0c02eda8e2ce90888e364978249cad"
                 ),
-                "revision": "6c01ac378d22f6652c9f392c87700496eca8e5dc",
+                "revision": "c7905098299b9db92f4fa6814759be6e609632f7",
                 # Covers SWE-bench's 49,152-token tasks and the smoke boot's 120K needle. The KV
                 # pool is whatever the arena leaves, not sized by this; 262,144 (native) once the
                 # smoke boot's log shows a pool that holds it.

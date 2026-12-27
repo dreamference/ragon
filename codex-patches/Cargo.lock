@@ -2479,6 +2479,7 @@ dependencies = [
  "codex-utils-cargo-bin",
  "codex-utils-path-uri",
  "pretty_assertions",
+ "ragon-same-file",
  "similar",
  "tempfile",
  "thiserror 2.0.18",
@@ -3361,6 +3362,7 @@ dependencies = [
  "opentelemetry_sdk",
  "pretty_assertions",
  "prost",
+ "ragon-whole-write",
  "rcgen",
  "rustix 1.1.4",
  "rustls",
@@ -12973,6 +12975,7 @@ version = "0.1.0"
 dependencies = [
  "iana-time-zone",
  "libc",
+ "ragon-airgapped",
  "ragon-automations",
  "ragon-node-locator",
  "ragon-safegit",
@@ -13029,6 +13032,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "toml 0.9.11+spec-1.1.0",
+ "unicode-segmentation",
  "windows-sys 0.52.0",
 ]
 
@@ -13037,11 +13041,15 @@ name = "ragon-delegate"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "libc",
+ "ragon-airgapped",
  "ragon-safegit",
  "regex-lite",
  "serde",
  "serde_json",
  "toml 0.9.11+spec-1.1.0",
+ "unicode-normalization",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -13146,6 +13154,7 @@ dependencies = [
  "ragon-skills",
  "ragon-supervisor",
  "ragon-sync",
+ "ragon-telemetry-export",
  "ragon-test-home-macros",
  "ragon-tools",
  "ragon-update-rollback",
@@ -13298,6 +13307,18 @@ name = "ragon-safegit"
 version = "0.1.0"
 
 [[package]]
+name = "ragon-same-file"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "codex-exec-server",
+ "codex-utils-path-uri",
+ "tempfile",
+ "tokio",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "ragon-search-service"
 version = "0.1.0"
 dependencies = [
@@ -13354,6 +13375,7 @@ dependencies = [
 name = "ragon-supervisor"
 version = "0.1.0"
 dependencies = [
+ "ragon-airgapped",
  "ragon-log",
  "sha1 0.10.6",
  "sha2 0.10.9",
@@ -13376,6 +13398,22 @@ dependencies = [
  "toml 0.9.11+spec-1.1.0",
  "toml_edit 0.24.0+spec-1.1.0",
  "zstd",
+]
+
+[[package]]
+name = "ragon-telemetry-export"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ragon-airgapped",
+ "ragon-log",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "socket2 0.6.3",
+ "tempfile",
+ "toml 0.9.11+spec-1.1.0",
 ]
 
 [[package]]
@@ -13441,6 +13479,13 @@ dependencies = [
  "toml 0.9.11+spec-1.1.0",
  "tower",
  "x509-parser 0.18.1",
+]
+
+[[package]]
+name = "ragon-whole-write"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

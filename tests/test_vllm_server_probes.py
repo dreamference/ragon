@@ -17,6 +17,9 @@ import requests
 from dreamference.hardware import ModelDownloader
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
+# These tests answer `subprocess.run` themselves, the question for the air-gap level included.
+pytestmark = pytest.mark.usefixtures("airgap_off")
+
 
 class _Response:
     def __init__(self, status_code, payload=None):

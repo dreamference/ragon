@@ -46,11 +46,7 @@ pub fn bearer(home: &Path, env_key: Option<&str>) -> Option<String> {
 
 /// The Ragon home of this process: `CODEX_HOME`, else `~/.ragon`.
 pub fn ragon_home() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("CODEX_HOME").filter(|d| !d.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".ragon"))
+    ragon_node_locator::codex_home()
 }
 
 /// The bearer of this process, from the environment and the home it names.

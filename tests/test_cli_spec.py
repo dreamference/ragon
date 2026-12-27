@@ -295,7 +295,8 @@ def recorded_docker(monkeypatch):
 
     def run(argv, *args, **kwargs):
         commands.append(list(argv))
-        return subprocess.CompletedProcess(argv, 1)  # no such container: still a quiet no-op
+        # No such container, which `docker ps` confirms: still a quiet no-op.
+        return subprocess.CompletedProcess(argv, 0 if argv[1:2] == ["ps"] else 1, "", "")
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(

@@ -41,16 +41,14 @@ impl Entries<'_> {
     pub fn guard(&self) -> Result<()> {
         for found in self.unguarded()? {
             let folder = self.folder();
-            fs::create_dir_all(&folder).map_err(|error| at(&folder, error))?;
+            files::make_folder(&folder).map_err(|error| at(&folder, error))?;
             let saved = saved_file(&self.layout.state, &found.name);
             files::atomic_write(&saved, found.command.as_bytes())
                 .map_err(|error| at(&saved, error))?;
             let lock = lock_file(&self.layout.state, &found.name);
-            // A service that runs has its lock open, and nobody else can open it then.
-            if !lock.exists() {
-                files::open_lock(&lock).map_err(|error| at(&lock, error))?;
-            }
-            os::lock_belongs_to(&lock, &found.account).map_err(|error| at(&lock, error))?;
+            files::open_to_give(&lock)
+                .and_then(|file| os::lock_belongs_to(&file, &found.account))
+                .map_err(|error| at(&lock, error))?;
             let guarded = self.with_guard(&found.name, &found.command);
             self.services.set(&found.name, &guarded)?;
         }
@@ -332,4 +330,62 @@ pub(crate) fn old_path<'a>(layout: &'a Layout, word: &str) -> Option<(&'a str, S
         })
     };
     find(word, false).or_else(|| find(path.canonicalize().ok()?.to_str()?, true))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::Running;
+    use std::cell::RefCell;
+
+    /// One service, which nobody starts.
+    struct One(RefCell<Service>);
+
+    impl Services for One {
+        fn all(&self) -> Result<Vec<Service>> {
+            Ok(vec![self.0.borrow().clone()])
+        }
+        fn set(&self, _name: &str, command: &str) -> Result<()> {
+            self.0.borrow_mut().command = command.into();
+            Ok(())
+        }
+        fn running(&self, _name: &str) -> Result<Running> {
+            Ok(Running::No)
+        }
+        fn start(&self, _name: &str) -> Result<()> {
+            Ok(())
+        }
+        fn stop(&self, _name: &str) -> Result<()> {
+            Ok(())
+        }
+        fn home(&self, _account: &str) -> Result<Option<PathBuf>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn a_lock_with_another_name_is_given_to_no_command_line() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+            install_lock: root.path().join("install.lock"),
+            reserve_bytes: 0,
+            old: vec![crate::Old::new(root.path().join("old"), "client")],
+        };
+        let one = One(RefCell::new(Service {
+            name: "x".into(),
+            command: format!("\"{}\"", root.path().join("old\\ragon.exe").display()),
+            account: "LocalSystem".into(),
+            alone: true,
+            disabled: false,
+        }));
+        let entries = Entries {
+            layout: &layout,
+            rescue: &root.path().join("ragon-rescue.exe"),
+            services: &one,
+        };
+        let lock = lock_file(&layout.state, "x");
+        files::only_one_name_is_given(&lock, || entries.guard());
+    }
 }

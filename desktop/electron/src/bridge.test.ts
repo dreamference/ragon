@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { BusyTracker, HeartbeatTurns, busyMarker, classify, clearSlowerMode, findAdminTool, findRagon, servedModel, slowerMode } from "./bridge";
+import { BusyTracker, HeartbeatTurns, busyMarker, classify, clearSlowerMode, codexHome, findAdminTool, findRagon, oldHome, oldHomeNotice, servedModel, slowerMode } from "./bridge";
 import { remoteSessionsEnabled, remoteSessionsRequest } from "./remote-sessions";
 import { vetOutgoing as vet, type PromptSource } from "../../shared/policy";
 
@@ -175,6 +175,43 @@ describe("heartbeat turns", () => {
     const turns = new HeartbeatTurns();
     turns.observe("item/started", { threadId: "t1", turnId: "turn-1", item: { type: "userMessage", clientId: "composer-1", content: [{ type: "text", text: "Can you describe `<heartbeat>` and change my schedule?" }] } });
     expect(turns.withholds(call("t1", { mode: "delete", id: "x" }))).toBe(false);
+  });
+});
+
+describe("codexHome", () => {
+  it("is in the profile folder on Windows when HOME names another one", () => {
+    const env = { HOME: "E:\\shell-home", USERPROFILE: "D:\\profile" };
+    expect(codexHome(env, "win32")).toBe(path.join("D:\\profile", ".ragon"));
+    expect(codexHome({ HOME: "E:\\shell-home" }, "win32")).toBe(path.join("E:\\shell-home", ".ragon"));
+    expect(codexHome({ HOME: "/home/a", USERPROFILE: "D:\\profile" }, "linux")).toBe(path.join("/home/a", ".ragon"));
+  });
+});
+
+describe("oldHomeNotice", () => {
+  it("names the files left in the folder that HOME names, once, and only on Windows", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-old-home-"));
+    const [shell, profile] = [path.join(dir, "shell-home"), path.join(dir, "profile")];
+    const env = { HOME: shell, USERPROFILE: profile };
+    fs.mkdirSync(path.join(profile, ".ragon"), { recursive: true });
+    expect(oldHomeNotice(env, "win32")).toBeNull();
+    fs.mkdirSync(path.join(shell, ".ragon"), { recursive: true });
+    fs.writeFileSync(path.join(shell, ".ragon", "auth.json"), "{}");
+    expect(oldHomeNotice(env, "linux")).toBeNull();
+    expect(oldHomeNotice({ ...env, CODEX_HOME: path.join(dir, "chosen") }, "win32")).toBeNull();
+    const notice = oldHomeNotice(env, "win32");
+    expect(notice?.detail).toContain(`CODEX_HOME environment variable to ${path.join(shell, ".ragon")}`);
+    notice?.told();
+    expect(oldHomeNotice(env, "win32")).toBeNull();
+    expect(fs.existsSync(path.join(shell, ".ragon", "auth.json"))).toBe(true);
+    fs.rmSync(dir, { recursive: true });
+  });
+
+  it("takes one folder spelled in two ways for one", () => {
+    for (const home of ["D:\\profile", "d:/Profile/", "D:\\PROFILE\\"]) {
+      expect(oldHome({ HOME: home, USERPROFILE: "D:\\profile" }, "win32")).toBeNull();
+    }
+    expect(oldHome({ HOME: "E:\\shell-home", USERPROFILE: "D:\\profile" }, "win32")).toBe("E:\\shell-home");
+    expect(oldHome({ USERPROFILE: "D:\\profile" }, "win32")).toBeNull();
   });
 });
 

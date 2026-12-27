@@ -335,6 +335,24 @@ describe("an operation's log over v1", () => {
     expect(drawer(transport.jobs("primary")[0])).toContain("No log is kept for this job.");
   });
 
+  it("says in the drawer what a cancel did not stop", async () => {
+    const said = "The job was cancelled. Its program no longer ran, so nothing was stopped.";
+    let state = "running";
+    const record = () => ({ ...operation(id, "primary", "diag.bundle", state), ...(state === "cancelled" && { result: { summary: said } }) });
+    const transport = await connectAdmin(async message => {
+      if (message.type === "admin/nodes") return { status: 200, body: NODES };
+      if (message.type === "admin/catalogue") return { status: 200, body: CATALOGUE };
+      if (message.type === "admin/v1/operation") return { status: 200, body: record() };
+      if (message.type === "admin/v1/operations") return { status: 200, body: { items: [record()], nextPageToken: null } };
+      if (message.type === "admin/v1/cancel") { state = "cancelled"; return { status: 200, body: { state } }; }
+      return { status: 404, body: {} };
+    }, true);
+    await transport.readJob!(id);
+    await transport.cancelJob!(id);
+    const job = await transport.readJob!(id);
+    expect(render(h(JobDrawer, { transport, job: job!, node: transport.nodes[0], session: admin, close: () => {}, openJob: () => {} }))).toContain(said);
+  });
+
   it("asks the operation's log route", async () => {
     const seen: string[] = [];
     vi.stubGlobal("localStorage", { getItem: () => null });

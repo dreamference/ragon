@@ -7,6 +7,8 @@
 // `~/.local/share/<identifier>`, where `ragon app` and `ragon-admin desktop` expect it. No Electron here, so the
 // tests run the rule for every platform on any machine.
 
+import fs from "node:fs";
+
 /** The environment variables the rule reads. */
 export type Env = Record<string, string | undefined>;
 
@@ -31,4 +33,22 @@ export function dataFolder(platform: string, env: Env, identifier: string): stri
   }
   const home = set(env, "HOME") ?? set(env, "USERPROFILE");
   return home ? joined(home, false, [".local", "share", identifier]) : null;
+}
+
+/**
+ * The home folder where Electron must be told it, else null. Electron asks Windows for the account's own profile;
+ * `ragon`, `os.homedir()` and the data folder above go by `USERPROFILE`, and the app goes with them
+ * when that is the full path of a folder that is there.
+ */
+export function homeFolder(platform: string, env: Env, isFolder = isDirectory): string | null {
+  const profile = platform === "win32" ? set(env, "USERPROFILE") : null;
+  return profile && /^([A-Za-z]:[\\/]|\\\\)/.test(profile) && isFolder(profile) ? profile : null;
+}
+
+function isDirectory(folder: string): boolean {
+  try {
+    return fs.statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
 }

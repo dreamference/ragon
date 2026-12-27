@@ -240,6 +240,10 @@ pub struct Peer {
     pub tls: bool,
 }
 
+/// Whether the request's own connection was TLS, put in its extensions by the listener.
+#[derive(Clone, Copy, Debug)]
+pub struct Encrypted(pub bool);
+
 impl axum::extract::connect_info::Connected<IncomingStream<'_, TcpListener>> for Peer {
     fn connect_info(stream: IncomingStream<'_, TcpListener>) -> Self {
         Self { address: *stream.remote_addr(), interface: stream.io().local_addr().ok(), tls: false }
@@ -303,6 +307,7 @@ pub fn read_listener_certificate(dir: &Path) -> ListenerCertificate {
 pub async fn peer_as_socket_addr(mut request: Request) -> Request {
     if let Some(ConnectInfo(peer)) = request.extensions().get::<ConnectInfo<Peer>>().copied() {
         request.extensions_mut().insert(ConnectInfo(peer.address));
+        request.extensions_mut().insert(Encrypted(peer.tls));
         if let Some(local) = peer.interface {
             request.extensions_mut().insert(crate::admin::Interface(local.ip()));
         }

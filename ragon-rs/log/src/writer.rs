@@ -47,10 +47,15 @@ pub struct Logger {
 
 /// `~/.local/state/dreamference/logs` (`$XDG_STATE_HOME/dreamference/logs`).
 pub fn default_log_dir() -> PathBuf {
+    log_dir_of(std::env::var_os("HOME").map(PathBuf::from))
+}
+
+/// [`default_log_dir`] of the account whose home folder is `home`.
+pub(crate) fn log_dir_of(home: Option<PathBuf>) -> PathBuf {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(|h| Path::new(&h).join(".local/state")))
+        .or_else(|| home.map(|home| home.join(".local/state")))
         .unwrap_or_else(|| PathBuf::from("."));
     base.join("dreamference").join("logs")
 }

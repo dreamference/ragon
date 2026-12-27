@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use base64::Engine;
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::{Value, json};
 
 use super::strings::{self, Key, Lang};
@@ -74,6 +75,55 @@ pub enum Cmd {
     Forward(Vec<String>),
 }
 
+const LOGIN_USAGE: &str = "\
+usage: ragon login [--create] [--username <name> [--password-stdin]]
+       ragon login --device-auth
+       ragon login --with-api-key
+       ragon login status [--all | --json]
+       ragon login sessions [--revoke <id>]
+       ragon login --reset-pin [--certificate <sha256>]
+
+Signs in to your node. Without arguments it asks how.
+
+Options:
+  --create                Create an account instead of signing in
+  --username <name>       The account; its password is asked for
+  --password-stdin        Read the password from standard input (needs --username)
+  --device-auth           Show a one-time code to approve on another device
+  --with-api-key          Read an sk-ragon- key from standard input
+  --reset-pin             Trust the node's certificate after it changed
+  --certificate <sha256>  Trust it only if it has this fingerprint
+
+Commands:
+  status    Who is signed in here; --all lists every node this machine knows, --json is for programs
+  sessions  The machines signed in as you; --revoke signs one of them out";
+
+const LOGOUT_USAGE: &str = "\
+usage: ragon logout [--all]
+
+Signs this machine out of your node.
+
+Options:
+  --all  Sign out every machine that is signed in as you; API keys stay";
+
+const SESSIONS_USAGE: &str = "\
+usage: ragon sessions [--revoke <id>]
+
+Lists the machines signed in as you, with the last use of each.
+
+Options:
+  --revoke <id>  Sign that machine out";
+
+/// The usage text of `login`, `logout` or `sessions` when `args` ask for it. The launcher prints it
+/// before it looks for a node, so it is there without one.
+pub fn help(which: &str, args: &[String]) -> Option<&'static str> {
+    args.iter().any(|arg| arg == "--help" || arg == "-h").then_some(match which {
+        "login" => LOGIN_USAGE,
+        "logout" => LOGOUT_USAGE,
+        _ => SESSIONS_USAGE,
+    })
+}
+
 /// Reads the arguments after `login` (`logout` for `logout_args`).
 ///
 /// # Errors
@@ -86,7 +136,7 @@ pub fn parse_login(args: &[String]) -> Result<Cmd, String> {
         Some("sessions") => return parse_sessions(&args[1..]),
         _ => {}
     }
-    if has("--device-auth") || has("--with-api-key") || has("--help") || has("-h") {
+    if has("--device-auth") || has("--with-api-key") {
         let mut forward = vec!["login".to_string()];
         forward.extend(args.iter().cloned());
         return Ok(Cmd::Forward(forward));
@@ -216,6 +266,55 @@ pub struct Primary {
     ca_pem: Option<Vec<u8>>,
 }
 
+/// This machine's node id, when it is a node.
+fn own_node_id() -> Option<String> {
+    ragon_node_locator::node_id_file()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
+/// The system whose folders are read for the id that every account may read, and where they start.
+fn system() -> (&'static str, PathBuf) {
+    #[cfg(test)]
+    if let Some(given) = TEST_SYSTEM.lock().unwrap().clone() {
+        return given;
+    }
+    (std::env::consts::OS, PathBuf::from("/"))
+}
+
+/// What [`system`] answers in a test.
+#[cfg(test)]
+pub(crate) static TEST_SYSTEM: std::sync::Mutex<Option<(&'static str, PathBuf)>> = std::sync::Mutex::new(None);
+
+/// The id of this machine's node, from where every account may read it: on Linux the file that Avahi
+/// advertises the node from, on a Mac the daemon's own id file. `None` when the node left none there
+/// (a Linux node that is not advertised), and on Windows, where [`own_node_id`] is every account's.
+fn public_node_id() -> Option<String> {
+    let (os, root) = system();
+    let read = |path: &str| std::fs::read_to_string(root.join(path.trim_start_matches('/'))).ok();
+    let id = match os {
+        "linux" => advertised_node_id(&read("/etc/avahi/services/ragon-node.service")?)?.to_string(),
+        "macos" => read(&format!("{}/node-id", ragon_supervisor::macos_launchd::COMMON_DIR))?.trim().to_string(),
+        _ => return None,
+    };
+    ragon_supervisor::followed_primary::is_node_id(&id).then_some(id)
+}
+
+/// The `node` record of the node's own block in an Avahi service file (dreamference/node/node_service_file.py
+/// writes it): the forge's block beside it is not the node's.
+fn advertised_node_id(text: &str) -> Option<&str> {
+    let block = text.split("<service>").skip(1).find(|block| block.contains("<type>_ragon-node._tcp</type>"))?;
+    let block = block.split("</service>").next()?;
+    block.split("<txt-record>node=").nth(1)?.split("</txt-record>").next()
+}
+
+/// Whether the node with the id `gate_id` is this machine's. Only its id says so: a gate on localhost
+/// may be another machine's behind a tunnel, and an installed service need not be the one that answers.
+fn is_this_machine(gate_id: &str) -> bool {
+    [own_node_id, public_node_id].iter().any(|id| id().as_deref() == Some(gate_id))
+}
+
 fn http_error(error: reqwest::Error) -> anyhow::Error {
     anyhow::anyhow!("could not reach the accounts server: {error}")
 }
@@ -248,7 +347,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
         if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
             if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
-                super::meet(codex_home, &gate, &found, &pem)?;
+                super::meet_at(codex_home, &gate, &found, &pem).await?;
                 ca_pem = Some(pem.into_bytes());
             }
             info = Some(found);
@@ -259,7 +358,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
         if ca_pem.is_none() {
             let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
             if let Some(id) = remembered {
-                let path = pin::path(codex_home, &id);
+                let path = pin::path_at(codex_home, &id, &gate);
                 match std::fs::read(&path) {
                     Ok(pem) => {
                         ca_pem = Some(pem);
@@ -275,19 +374,15 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
     let mut builder = base();
     if let Some(bound) = &bound {
         builder = bound.apply(builder);
-    } else if let Some(pem) = &ca_pem
-        && let Ok(cert) = reqwest::Certificate::from_pem(pem)
-    {
-        builder = builder.tls_built_in_root_certs(false).add_root_certificate(cert);
+    } else if let Some(pem) = &ca_pem {
         verified_node_id = verified_node_id.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+        let trust = Trust { pem: pem.clone(), node: verified_node_id.clone(), at_door: pin::shows_door(&gate), system: false, any_name: false };
+        builder = crate::proxy::trusting(builder, &trust);
     }
     if verified_node_id.is_none()
         && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
     {
-        verified_node_id = ragon_node_locator::node_id_file()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .map(|id| id.trim().to_string())
-            .filter(|id| !id.is_empty());
+        verified_node_id = own_node_id();
     }
     let client = builder.build().context("could not build the HTTP client")?;
     if info.is_none() {
@@ -312,8 +407,9 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 ///
 /// `text` is the string table in `lang`, placeholders unfilled, keyed by the [`Key`] names.
 /// `accounts` is the gate's info, `setup` and `local` its `GET /ragon/v1/setup` (`false` when the
-/// gate has none), `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
-/// doctor` does), `apiKey` whether the bearer is a key rather than a session.
+/// gate has none); with accounts off, `local` is whether the gate is this machine's own. `signedIn` whether the stored entry holds a session, `user` and `role` its own claims (read offline, as `ragon
+/// doctor` does), `apiKey` whether the bearer is a key rather than a session,
+/// `apiKeyId` which key ([`key_mark`]) and `primaryId` the primary's own id, `null` while it does not answer.
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
         Ok(primary) => status_doc(&primary, lang).await,
@@ -391,8 +487,16 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "error": null, "replaced": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "primaryId": null, "apiKeyId": null, "error": null, "replaced": null,
     })
+}
+
+/// Which API key it is without telling the key: the start of a SHA-256, so the desktop window can see
+/// that another key is in use than before.
+fn key_mark(key: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::new().chain_update(b"ragon api key\0").chain_update(key.as_bytes()).finalize();
+    digest.iter().take(16).map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// [`status_json`] for a gate already reached.
@@ -403,6 +507,7 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
     if let Some(info) = &primary.info {
         doc["reachable"] = Value::Bool(true);
         doc["accounts"] = Value::Bool(info.accounts);
+        doc["primaryId"] = Value::String(info.primary_id.clone());
     }
     if doc["accounts"] == Value::Bool(true)
         && let Some(setup) = primary.setup().await
@@ -411,6 +516,12 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["local"] = Value::Bool(setup.local);
         doc["company"] = Value::Bool(setup.company);
         doc["passwordLogin"] = Value::Bool(setup.password_login);
+    } else if let Some(info) = &primary.info
+        && !info.accounts
+    {
+        // With accounts off the gate has no setup page: the primary is this machine when it
+        // names this machine's own id and follows no other, whichever account asks.
+        doc["local"] = Value::Bool(info.follows.is_none() && is_this_machine(&info.node_id));
     }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
@@ -419,7 +530,9 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         doc["role"] = Value::String(role);
     }
     doc["signedIn"] = Value::Bool(session);
-    doc["apiKey"] = Value::Bool(!session && primary.bearer().is_some());
+    let key = if session { None } else { primary.bearer() };
+    doc["apiKey"] = Value::Bool(key.is_some());
+    doc["apiKeyId"] = key.map_or(Value::Null, |key| Value::String(key_mark(&key)));
     doc
 }
 
@@ -532,7 +645,7 @@ impl Primary {
             return Some(bound.ca_path);
         }
         self.ca_pem.as_ref()?;
-        let path = pin::path(&self.home, self.verified_node_id.as_deref()?);
+        let path = pin::path_at(&self.home, self.verified_node_id.as_deref()?, &self.gate);
         path.is_file().then_some(path)
     }
 
@@ -999,6 +1112,11 @@ async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> a
         return Ok(1);
     }
     if let Some(id) = revoke {
+        // `..` would fold the URL into the account's own, which DELETE removes.
+        if !super::slash::session_id_ok(id) {
+            writeln!(io.out, "{id} is not a session id.")?;
+            return Ok(1);
+        }
         let response = primary.authed(reqwest::Method::DELETE, &format!("/ragon/v1/users/me/sessions/{id}")).await?;
         if response.status().is_success() {
             writeln!(io.out, "Revoked session {id}.")?;
@@ -1166,7 +1284,7 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     };
     // The private file first: a file that cannot be made private never costs a redeemed key.
     let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
-    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone() };
+    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone(), node_id: primary.verified_node_id.clone() };
     let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
         Ok(bound) => bound,
         Err(refused) => {
@@ -1425,7 +1543,8 @@ pub async fn run_pair_for_platform(
         return Ok(Outcome::done(1));
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
-    ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), primary.ca_pem.as_deref())?;
+    let authority = primary.ca_pem.as_deref().map(|pem| ragon_chat::bindings::Authority { pem, node_id: primary.verified_node_id.as_deref() });
+    ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), authority)?;
     let mut node_service_root = None;
     if kind == "telegram" {
         let node_root = std::env::var_os("RAGON_NODE_DIR")
@@ -1446,7 +1565,7 @@ pub async fn run_pair_for_platform(
                 &root.join(ragon_chat::sidecar::SIDECAR_ID),
                 &primary.gate,
                 &primary.node_name(),
-                primary.ca_pem.as_deref(),
+                authority,
             );
             node_service_root = Some(root);
         }

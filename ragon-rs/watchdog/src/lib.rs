@@ -14,6 +14,8 @@ mod linux;
 mod local;
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(any(target_os = "macos", test))]
+mod mac_acl;
 pub mod manifest;
 mod policy;
 pub mod program;
@@ -142,6 +144,21 @@ fn tick_locked(
         return Ok(Outcome::Requested(action, manager.request(action)));
     }
     Ok(outcome)
+}
+
+/// The last steps of `uninstall`, after its service: the watchdog's own folder when it is asked for, whether or
+/// not the service went, and the program only when both did. It is what the next try runs.
+pub(crate) fn take_back(
+    service: std::io::Result<()>,
+    folder: Option<&std::path::Path>,
+    program: impl FnOnce() -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let folder = folder.map_or(Ok(()), |folder| match std::fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    });
+    service.and(folder)?;
+    program()
 }
 
 #[cfg(test)]

@@ -4,6 +4,8 @@ Your people sign in to Ragon with the company account they already have (any Ope
 
 It takes five steps in **Admin → Accounts → Enterprise sign-in**, below. The primary node keeps the accounts, the provider settings and the links between a Ragon account and a provider identity. This page is for the administrator who sets it up and for the security team that reviews it.
 
+Companies that want help with roll-out and company sign-in can ask for it: see [Ragon for companies](https://ragon.dreamference.ai/#companies).
+
 There is one provider per primary. It is off after an install or an upgrade, and every account, key, pairing and session keeps working on its original path until you change the mode.
 
 ## Set up one provider (Keycloak as the worked example)
@@ -46,7 +48,7 @@ Before you can choose Required, the page shows the **activation preview**: local
 Ragon asks the provider about every linked person once per interval (4 hours by default; 1 to 24 hours). The question is a refresh with the person's stored provider token. There are three answers.
 
 * **Yes.** The refresh works and names the same person. The time is recorded.
-* **No.** The provider says the token is no longer valid (`invalid_grant`), or names another person. Ragon ends the person's sessions and refresh tokens, cancels pending device and pairing approvals, and suspends their keys and chat bindings. The account is marked as suspended by the provider and its data are kept. A successful company sign-in within 30 days lifts the suspension, which is why a password reset at the provider does not destroy anyone's keys.
+* **No.** The provider says the token is no longer valid (`invalid_grant`), or names another person. Ragon ends the person's sessions and refresh tokens, cancels pending device and pairing approvals, and suspends their keys and chat bindings. The account is marked as suspended by the provider and its data are kept. Until the suspension is lifted the person cannot sign in with a local password either, in any mode; only a local administrator can. A successful company sign-in within 30 days lifts the suspension, which is why a password reset at the provider does not destroy anyone's keys.
 * **Unknown.** A network error, a timeout, a server error, a malformed answer, or an error that points at Ragon's own settings (a rotated client secret, a changed endpoint). Nothing is ended. A red line names the failing step and the round is tried again at the next interval.
 
 **What counts as a "no" differs by provider, so always offboard by disabling the person in the directory.** With Keycloak, disabling the person, revoking their consent for the application or a realm-wide logout makes the refresh fail; removing an application role, resetting the password or logging out one person does not, because the offline token survives them. Other providers refuse the refresh after an unassignment or a password reset. Test one disabled test person at your provider before you rely on it; the test sign-in report tells you which action ended access.

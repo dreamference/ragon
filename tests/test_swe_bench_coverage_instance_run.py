@@ -4,8 +4,11 @@ import pytest
 
 from dreamference.swe_bench import SweBenchRunStore
 from dreamference.swe_bench import swe_bench_instance_run as module
+from tests.test_swe_bench import (
+    _bench_clock,  # noqa: F401
+    run,
+)
 from tests.test_swe_bench import bench as swe_bench_machine  # noqa: F401
-from tests.test_swe_bench import run
 
 INSTANCE = "acme__widget-1"
 

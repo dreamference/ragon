@@ -49,6 +49,10 @@ const POLICY_SIGN_IN_PATH = /([{,]\s*)(?:signInPath|"signInPath"|'signInPath')\s
 // Vite can also embed a large JSON import as an escaped string passed to JSON.parse.
 const ESCAPED_POLICY_SIGN_IN_PATH = /([{,]\s*)\\"signInPath\\"\s*:\s*\\"\/api\/auth\/login\\"(?=\s*[,}])/g;
 
+// The source scan reads some 1500 files one after another: well under a second when they are cached,
+// and past Linux's 5 s test limit on a cold disk. It gets the limit the other platforms have.
+const SOURCE_SCAN_TIMEOUT_MS = 45_000;
+
 describe("credentials stay in the main process", () => {
   it("are not in the preload's sources or Work's page", () => {
     const preloadSources = ["preload.ts", "api.ts", "theme.ts"].map((name) => path.join(ROOT, "src", name));
@@ -62,7 +66,7 @@ describe("credentials stay in the main process", () => {
     const imports = [...preload.matchAll(/from "([^"]+)"/g)].map((match) => match[1]);
     expect(imports.sort()).toEqual(["./api", "./theme", "electron"]);
     expect(fs.readFileSync(path.join(ROOT, "src", "theme.ts"), "utf8")).not.toMatch(/^import /m);
-  });
+  }, SOURCE_SCAN_TIMEOUT_MS);
 });
 
 function expectCleanPackagedBundles(archive: string): void {

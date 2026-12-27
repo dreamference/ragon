@@ -1,14 +1,19 @@
 """OpenHands Container Image Detection & Provisioning for Dreamference.
 
 This module provides the OpenHandsInstaller class which verifies Docker availability
-and manages pulling the official OpenHands docker image (`ghcr.io/all-hands-ai/openhands:main`).
+and manages pulling the official OpenHands docker image (`ghcr.io/all-hands-ai/openhands`).
 """
 
 import shutil
 import subprocess
 import sys
 
-OPENHANDS_IMAGE: str = "ghcr.io/all-hands-ai/openhands:main"
+# The tag `main` of 2025-10-23, its last build under this name, pinned by its multi-architecture
+# digest: what switches its usage statistics off (openhands_runner.py) is proven for this image only.
+OPENHANDS_IMAGE: str = (
+    "ghcr.io/all-hands-ai/openhands"
+    "@sha256:0dcd216f296cace3321e911dfb143d3b13d680aead5b542881dc4c419cc1a676"
+)
 
 
 def _say(message: str) -> None:
@@ -46,9 +51,12 @@ class OpenHandsInstaller:
 
         try:
             res = subprocess.run(
-                ["docker", "images", "-q", OPENHANDS_IMAGE], capture_output=True, text=True
+                # Not `docker images -q`: that lists nothing for a digest-pinned name.
+                ["docker", "image", "inspect", "--format", "{{.Id}}", OPENHANDS_IMAGE],
+                capture_output=True,
+                text=True,
             )
-            return res.returncode == 0 and len(res.stdout.strip()) > 0
+            return res.returncode == 0
         except Exception:
             return False
 

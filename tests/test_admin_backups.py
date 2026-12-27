@@ -870,7 +870,15 @@ def _build_paired_backup_fleet(
         serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
     )
     (primary_home / ".config" / "dreamference" / "nodes" / f"{member_id}.json").write_text(
-        json.dumps({"node": member_id, "name": "spark-member", "user": "owner", "ssh_port": 22}),
+        json.dumps(
+            {
+                "node": member_id,
+                "name": "spark-member",
+                "user": "owner",
+                "ssh_port": 22,
+                "old_way": False,
+            }
+        ),
         encoding="utf-8",
     )
 
@@ -1263,7 +1271,15 @@ def test_windows_fresh_interpreter_without_fcntl_runs_local_backup_and_explains_
         '[admin]\nsetting_a = "preserved-on-windows"\n', encoding="utf-8"
     )
     (win_home / ".config" / "dreamference" / "nodes" / "remote-linux.json").write_text(
-        json.dumps({"node": "remote-linux", "name": "spark-linux", "user": "ops", "ssh_port": 22}),
+        json.dumps(
+            {
+                "node": "remote-linux",
+                "name": "spark-linux",
+                "user": "ops",
+                "ssh_port": 22,
+                "old_way": False,
+            }
+        ),
         encoding="utf-8",
     )
     script = """

@@ -26,7 +26,7 @@ vi.mock("./bootstrap", () => ({ bootstrap }));
 vi.mock("./app-protocol", () => ({ registerScheme: () => void calls.push("registerScheme") }));
 vi.mock("./egress", () => ({ applySwitches: () => void calls.push("applySwitches") }));
 vi.mock("./log-redact", () => ({ installLogRedaction: () => void calls.push("installLogRedaction") }));
-vi.mock("./data-folder", () => ({ dataFolder: vi.fn(() => "/tmp/fixture-data") }));
+vi.mock("./data-folder", () => ({ dataFolder: vi.fn(() => "/tmp/fixture-data"), homeFolder: vi.fn(() => null) }));
 vi.mock("../app.json", () => ({ default: { productName: "Fixture", identifier: "example.fixture" } }));
 
 const originalArgv = process.argv;
@@ -79,6 +79,25 @@ describe("early-bootstrap", () => {
     vi.mocked(dataFolder).mockReturnValueOnce(null);
     await load(["main.js"]);
     expect(app.setPath).not.toHaveBeenCalled();
+  });
+
+  it("takes the home folder of the environment, and starts with the account's when Electron refuses it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { homeFolder } = await import("./data-folder");
+    vi.mocked(homeFolder).mockReturnValue("D:\\scratch");
+    await load(["main.js"]);
+    expect(app.setPath).toHaveBeenCalledWith("home", "D:\\scratch");
+    app.setPath.mockImplementation((name: string) => {
+      if (name === "home") throw new Error("no such folder");
+    });
+    bootstrap.mockClear();
+    await load(["main.js"]);
+    vi.mocked(homeFolder).mockReturnValue(null);
+    app.setPath.mockReset();
+    await vi.waitFor(() => expect(bootstrap).toHaveBeenCalledTimes(1));
+    expect(app.exit).not.toHaveBeenCalled();
+    expect(error).toHaveBeenCalledWith("ragon-app: the home folder D:\\scratch cannot be used: no such folder");
+    error.mockRestore();
   });
 
   it("logs and exits 1 when bootstrap fails", async () => {

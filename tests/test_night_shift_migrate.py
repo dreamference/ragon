@@ -1173,3 +1173,134 @@ def test_a_run_log_line_that_is_not_an_object_is_skipped(tmp_path):
         encoding="utf-8",
     )
     assert NightShiftAutomations._thread_id_from_jsonl(log) == "abc"
+
+
+@pytest.mark.parametrize(
+    ("table", "argv", "expected", "attempts"),
+    [
+        ({}, [], "20:00-08:00", BEST_OF_THREE),
+        ({"window": "01:00-07:00"}, [], "01:00-07:00", BEST_OF_THREE),
+        ({"window": WINDOW_CUSTOM, "best_of": 1}, [], WINDOW_CUSTOM, 1),
+        ({"window": WINDOW_CUSTOM}, ["--window", WINDOW_RETIMED], WINDOW_RETIMED, BEST_OF_THREE),
+    ],
+)
+def test_enable_persists_the_effective_automation_window_and_keeps_best_of(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    table: dict[str, Any],
+    argv: list[str],
+    expected: str,
+    attempts: int,
+) -> None:
+    from dreamference.night_shift import NightShiftBestOfN
+
+    def _read_night(_path: Path | None = None, section: str = "night") -> dict[str, Any]:
+        return dict(table) if section == "night" else {}
+
+    home = tmp_path / "store"
+    monkeypatch.setattr(NightShiftAutomations, "codex_home", staticmethod(lambda: home))
+    monkeypatch.setattr(NightShiftSettings, "read_table", staticmethod(_read_night))
+    _mock_systemctl(monkeypatch)
+    monkeypatch.setattr(NightShiftScheduler, "lingering", staticmethod(lambda: True))
+    with pytest.raises(SystemExit) as result:
+        DreamferenceCLIController.run_cli(["night", "enable", *argv])
+    assert result.value.code == 0
+    loaded = NightShiftAutomations.read_automation(home, "night-shift")
+    assert loaded is not None
+    file_doc, sidecar = loaded
+    rrule, end = NightShiftAutomations.window_rrule(expected)
+    assert (file_doc["rrule"], sidecar["window_end"]) == (rrule, end)
+    assert NightShiftBestOfN.attempts_for({}, NightShiftSettings()) == attempts
+    assert NightShiftSettings({}).window == "01:00-07:00"
+
+
+def test_invalid_window_files_are_refused_before_any_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dreamference.night_shift.night_shift_automations import MAX_AUTOMATION_BYTES
+
+    sc = tmp_path / "ragon-automations/night-shift/ragon.toml"
+    sc.parent.mkdir(parents=True)
+    original = b"#" * (MAX_AUTOMATION_BYTES + 1)
+    sc.write_bytes(original)
+    with pytest.raises(ValueError, match="too large"):
+        NightShiftAutomations.write_window(tmp_path, WINDOW_CUSTOM, active=True)
+    assert sc.read_bytes() == original
+    assert not (tmp_path / "automations/night-shift/automation.toml").exists()
+
+    monkeypatch.setattr("secrets.token_hex", lambda _: "fixed")
+    target = tmp_path / "window"
+    temp = tmp_path / f".window.{os.getpid()}.fixed.tmp"
+    temp.write_bytes(b"existing")
+    with pytest.raises(FileExistsError):
+        NightShiftAutomations.atomic_write_bytes(target, b"new")
+    assert temp.read_bytes() == b"existing"
+    assert not target.exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+@pytest.mark.parametrize("which", ["sidecar", "definition"])
+@pytest.mark.parametrize("kind", ["symlink", "fifo"])
+def test_window_definition_files_must_be_regular_and_are_never_followed(
+    tmp_path: Path, which: str, kind: str
+) -> None:
+    sc = tmp_path / "ragon-automations/night-shift/ragon.toml"
+    toml = tmp_path / "automations/night-shift/automation.toml"
+    path = sc if which == "sidecar" else toml
+    path.parent.mkdir(parents=True)
+    victim = tmp_path / "victim.toml"
+    victim.write_bytes(b'name = "keep"\n')
+    if kind == "symlink":
+        path.symlink_to(victim)
+    else:
+        os.mkfifo(path)
+    with pytest.raises((ValueError, OSError)):
+        NightShiftAutomations.write_window(tmp_path, WINDOW_CUSTOM, active=True)
+    assert victim.read_bytes() == b'name = "keep"\n'
+    assert path.is_symlink() == (kind == "symlink")
+    other = toml if which == "sidecar" else sc
+    assert not other.exists()
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+@pytest.mark.parametrize("kind", ["symlink", "fifo", "fifo-with-reader"])
+def test_the_store_lock_must_be_a_regular_file_and_is_never_followed(
+    tmp_path: Path, kind: str
+) -> None:
+    root = tmp_path / "ragon-automations"
+    root.mkdir()
+    lock = root / ".lock"
+    victim = tmp_path / "victim"
+    victim.write_bytes(b"keep")
+    reader = None
+    if kind == "symlink":
+        lock.symlink_to(victim)
+    else:
+        os.mkfifo(lock)
+    if kind == "fifo-with-reader":
+        reader = os.open(lock, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        with pytest.raises((ValueError, OSError)):
+            NightShiftAutomations.write_window(tmp_path, WINDOW_CUSTOM, active=True)
+    finally:
+        if reader is not None:
+            os.close(reader)
+    assert victim.read_bytes() == b"keep"
+    assert not (tmp_path / "automations/night-shift/automation.toml").exists()
+    assert not (tmp_path / "ragon-automations/night-shift/ragon.toml").exists()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs POSIX FIFOs")
+def test_an_oversized_or_non_regular_timer_marker_yields_no_window(tmp_path: Path) -> None:
+    from dreamference.night_shift.night_shift_automations import MAX_AUTOMATION_BYTES
+
+    big = tmp_path / "big.timer"
+    big.write_bytes(b"#" * (MAX_AUTOMATION_BYTES + 1))
+    assert NightShiftAutomations._read_timer_marker(big) is None
+    binary = tmp_path / "binary.timer"
+    binary.write_bytes(b"\xff\xfe\x00")
+    assert NightShiftAutomations._read_timer_marker(binary) is None
+    link = tmp_path / "link.timer"
+    link.symlink_to(binary)
+    assert NightShiftAutomations._read_timer_marker(link) is None

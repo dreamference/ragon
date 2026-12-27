@@ -1,7 +1,7 @@
 //! The folder in which the node's service tells the other accounts whom it follows when they cannot
 //! enter its state folder ([`crate::macos_launchd::COMMON_DIR`]): `.config/dreamference` in the
 //! node's home. `server install` gives it to the service's account, `server uninstall` takes the
-//! file away (#1738). An account that had it may have put a link anywhere below the home, which is
+//! file of a node that is not paired away (#1738). An account that had it may have put a link anywhere below the home, which is
 //! root's, so root takes each level before it looks into it, and follows no link.
 
 use std::fs::{self, Permissions};
@@ -9,6 +9,7 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::followed_primary::{Said, said_in};
 use crate::held_folder::{Folder, nothing_to_enter};
 use crate::macos_launchd::FACT_FILE;
 
@@ -54,11 +55,19 @@ pub fn give(home: &Path, uid: u32, own: impl Fn(&Path, u32) -> io::Result<()>) -
     own(config, uid)
 }
 
-/// Takes away what a service that is uninstalled said in `home`.
+/// Takes away what a service that is uninstalled said in `home`, when its own folder `state` says that
+/// the node is not paired. The pairing of another one stays in `state`, so its word stays too: a service
+/// from before the first that says it may be installed next, and an account that cannot look into
+/// `state` would take that one for one that was never paired (#1744).
 ///
 /// # Errors
 /// The file is there and could not be deleted.
-pub fn forget(home: &Path) -> io::Result<()> {
+pub fn uninstalled(home: &Path, state: &Path) -> io::Result<()> {
+    if said_in(&state.join(FACT_FILE)) == Said::Nobody { forget(home) } else { Ok(()) }
+}
+
+/// Takes away what a service said in `home`.
+fn forget(home: &Path) -> io::Result<()> {
     forget_after(home, || ())
 }
 
@@ -87,6 +96,7 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
 
+    const UNPAIRED: &str = r#"{"primary": null}"#;
     const PAIRED: &str = r#"{"primary":"7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001"}"#;
 
     fn home(name: &str) -> PathBuf {
@@ -114,15 +124,15 @@ mod tests {
         };
         give(&home, former, own).unwrap();
         let fact = folder.join(FACT_FILE);
-        for uninstalled in [true, false] {
+        for forgotten in [true, false] {
             fs::write(&fact, PAIRED).unwrap();
             fs::write(folder.join("node-id"), "the node's id").unwrap();
             if root {
                 [&config, &folder, &fact].iter().for_each(|at| own(at, former).unwrap());
             }
-            if uninstalled {
+            if forgotten {
                 forget(&home).unwrap();
-                assert!(!fact.exists(), "uninstalled: nobody says it any more");
+                assert!(!fact.exists(), "nobody says it any more");
                 forget(&home).unwrap();
             }
             given.borrow_mut().clear();
@@ -147,6 +157,25 @@ mod tests {
         given.borrow_mut().clear();
         give(&home, if root { new } else { me }, own).unwrap();
         assert!(fact.exists() && given.borrow().is_empty(), "installed again with the same account: as it was");
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    /// #1744: the pairing outlives the uninstall, so what the other accounts know of it does too.
+    #[test]
+    fn an_uninstall_leaves_the_word_of_a_paired_node_and_takes_that_of_another_one() {
+        let home = home("uninstalled");
+        let (fact, state) = (levels(&home)[1].join(FACT_FILE), home.join("node"));
+        fs::create_dir_all(fact.parent().unwrap()).unwrap();
+        fs::create_dir_all(&state).unwrap();
+        for (said, stays) in [(Some(PAIRED), true), (Some(UNPAIRED), false), (Some("{"), true), (None, true)] {
+            fs::write(&fact, said.unwrap_or(PAIRED)).unwrap();
+            let _ = fs::remove_file(state.join(FACT_FILE));
+            if let Some(said) = said {
+                fs::write(state.join(FACT_FILE), said).unwrap();
+            }
+            uninstalled(&home, &state).unwrap();
+            assert_eq!(fact.exists(), stays, "{said:?}");
+        }
         fs::remove_dir_all(&home).unwrap();
     }
 

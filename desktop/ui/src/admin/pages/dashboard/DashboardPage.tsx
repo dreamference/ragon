@@ -512,7 +512,8 @@ export function DashboardPage({ node, session, transport, openJob, openArea, pho
   );
   void jobsSnap;
   const primaryCatalogue = transport.catalogue(transport.primary);
-  const dashboardActions = transport.catalogue(node.id).filter(action => action.area === "dashboard");
+  // The run on several nodes has its own controls beside the table.
+  const dashboardActions = transport.catalogue(node.id).filter(action => action.area === "dashboard" && action.id !== "fleet.run");
   const jobsCount = transport.nodes.reduce((sum, item) => sum + transport.jobs(item.id).length, 0);
   const handlers: DashboardHandlers = {
     retryFleet: () => { void controller.load(); },

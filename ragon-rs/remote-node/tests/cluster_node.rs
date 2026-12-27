@@ -18,12 +18,13 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use ragon_remote_node::cluster_certificate::{ClusterNode, INSTALL_OPERATION, READ_OPERATION, directory, node_name, sent_digest};
 use ragon_remote_node::cluster_port::NodePort;
 use ragon_remote_node::link_report::Identity;
+use ragon_remote_node::node_account::NodeFiles;
 #[cfg(unix)]
-use ragon_remote_node::node_account::{NodeFiles, NodeKeeper, SOCKET_NAME, ServiceNode, administers};
+use ragon_remote_node::node_account::{NodeKeeper, SOCKET_NAME, ServiceNode, administers};
 use ragon_remote_node::node_doors::{NodeDoors, Ports};
-use ragon_remote_node::primary_only::{FACT_FILE, Places, publish};
+use ragon_remote_node::primary_only::{FACT_FILE, Places};
 #[cfg(unix)]
-use ragon_remote_node::primary_only::{LOOKUP, certified};
+use ragon_remote_node::primary_only::{LOOKUP, certified, publish};
 use ragon_remote_node::primary_pin;
 use ragon_supervisor::json::{self, Value};
 use rcgen::{
@@ -497,8 +498,39 @@ impl Engine {
     }
 }
 
+/// A port nobody listens on, given out once in this program. It is below the range the system hands out by
+/// itself: a port of that range is free again as soon as it is known, and can go to a server of another test.
 fn free_port() -> u16 {
-    TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port()
+    static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    free_port_in(20_000 + (std::process::id() % 100) as u16 * 100, &NEXT)
+}
+
+/// The next free port from `first` on, one that no other program given the same start has taken: a port is
+/// held by an advisory lock on a file of its name for as long as this program runs (tracker #2361, #2364).
+/// Binding it to look is not enough: two programs both find it free, and the second then talks to the first's server.
+fn free_port_in(first: u16, next: &std::sync::atomic::AtomicU16) -> u16 {
+    static HELD: std::sync::Mutex<Vec<fs::File>> = std::sync::Mutex::new(Vec::new());
+    loop {
+        let port = first + next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        assert!(port < 32_768, "no free port below the system's own range");
+        let claim = fs::OpenOptions::new().create(true).write(true).truncate(false).open(std::env::temp_dir().join(format!("ragon-test-port-{port}.lock")));
+        let Ok(claim) = claim else { continue };
+        if claim.try_lock().is_ok() && TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            HELD.lock().unwrap().push(claim);
+            return port;
+        }
+    }
+}
+
+#[test]
+fn two_programs_that_start_at_the_same_port_are_given_different_ones() {
+    // As two test programs are whose process numbers end in the same two digits.
+    let (one, other) = (std::sync::atomic::AtomicU16::new(0), std::sync::atomic::AtomicU16::new(0));
+    let given: Vec<(u16, u16)> = (0..20).map(|_| (free_port_in(31_000, &one), free_port_in(31_000, &other))).collect();
+    let mut all: Vec<u16> = given.iter().flat_map(|(a, b)| [*a, *b]).collect();
+    all.sort_unstable();
+    all.dedup();
+    assert_eq!(all.len(), 40, "ports given to both programs: {given:?}");
 }
 
 /// The ports of the node below `home` in front of `engine`; every caller is another machine unless
@@ -932,7 +964,7 @@ fn certificate_for(node: &Installed, (primary, id): (&Primary, &str), authority:
 #[cfg(unix)]
 #[test]
 fn a_new_service_with_a_private_state_folder_is_not_taken_for_the_former_one() {
-    use ragon_supervisor::common_folder::{forget, give};
+    use ragon_supervisor::common_folder::{give, uninstalled};
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let home = Folder::new("another-account");
     fs::create_dir_all(&home.0).unwrap();
@@ -949,16 +981,19 @@ fn a_new_service_with_a_private_state_folder_is_not_taken_for_the_former_one() {
         said
     };
     let places = |state: &Path| Places { state: state.into(), common: Some(common.clone()), program: None };
-    for uninstalled in [true, false] {
+    for removed in [true, false] {
         publish(&places(&former), Some(&Ok(PRIMARY.into()))).unwrap();
         assert_eq!(from_outside(&places(&new)), Some(Ok(PRIMARY.into())), "the former service's word");
-        if uninstalled {
-            forget(&home.0).unwrap();
+        if removed {
+            uninstalled(&home.0, &former).unwrap();
+            assert_eq!(from_outside(&places(&new)), Some(Ok(PRIMARY.into())), "its pairing is still there (#1744)");
         }
         give(&home.0, account + 1, |_, _| Ok(())).unwrap();
         assert!(from_outside(&places(&new)).unwrap().unwrap_err().contains("is missing"), "nobody has said it yet");
         publish(&places(&new), None).unwrap();
         assert_eq!(from_outside(&places(&new)), None, "the new node is not paired");
+        uninstalled(&home.0, &new).unwrap();
+        assert!(!common.join(FACT_FILE).exists(), "and leaves no word behind");
     }
 }
 

@@ -3,7 +3,7 @@
 //! other Unix. The unit tests beside `swap` use shell scripts that only log their calls.
 //!
 //! This test executable is copied in as both programs. As `bin/ragon server ...` it starts, asks and
-//! stops the daemon; as `engine-<version>/ragon-serve` it is the daemon, a process of its own that
+//! stops the daemon; as `engine-<version>/bin/ragon-serve` it is the daemon, a process of its own that
 //! answers on a loopback port with the version its folder names. Called any other way it runs the tests.
 
 #[cfg(test)]
@@ -51,13 +51,13 @@ mod unix {
 
     // ---- the fake programs ---------------------------------------------------------------------
 
-    /// The folder two levels above this program: the node's prefix for both of them.
-    fn own_prefix() -> PathBuf {
+    /// The folder that has this program in its `bin`: the node's prefix for `ragon`, its engine for the daemon.
+    fn own_folder() -> PathBuf {
         std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_path_buf()
     }
 
     pub fn fake_ragon(args: &[String]) -> i32 {
-        let prefix = own_prefix();
+        let prefix = own_folder();
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
         match words.as_slice() {
             ["job", "list"] => {
@@ -66,7 +66,7 @@ mod unix {
             }
             ["start", "--wait", seconds] => {
                 let _ = std::fs::remove_file(prefix.join("port"));
-                Command::new(prefix.join("engine/ragon-serve"))
+                Command::new(prefix.join("engine/bin/ragon-serve"))
                     .arg("fake-daemon")
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
@@ -93,7 +93,7 @@ mod unix {
     }
 
     pub fn fake_daemon() {
-        let folder = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        let folder = own_folder();
         if folder.join("crashes").exists() {
             std::process::exit(1);
         }
@@ -101,7 +101,7 @@ mod unix {
         let health = if folder.join("unhealthy").exists() { "the model did not load" } else { "ok" };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port().to_string();
-        let prefix = own_prefix();
+        let prefix = folder.parent().unwrap();
         std::fs::write(prefix.join("port.new"), port).unwrap();
         std::fs::rename(prefix.join("port.new"), prefix.join("port")).unwrap();
         // A test that fails leaves no daemon behind for long.
@@ -154,7 +154,7 @@ mod unix {
     }
 
     fn engine(folder: &Path, version: &str) {
-        program(&folder.join("ragon-serve"));
+        program(&folder.join("bin/ragon-serve"));
         std::fs::write(folder.join("version"), version).unwrap();
     }
 
@@ -214,7 +214,7 @@ mod unix {
         assert_eq!(test.update(30), Outcome::Updated);
         test.assert_runs(NEW, test.new_ragon);
         assert_eq!(std::fs::metadata(test.node.previous_ragon()).unwrap().ino(), test.old_ragon);
-        assert!(test.node.engine_dir(OLD).join("ragon-serve").is_file());
+        assert!(test.node.engine_dir(OLD).join("bin/ragon-serve").is_file());
     }
 
     fn unhealthy_update() {

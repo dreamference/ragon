@@ -142,6 +142,32 @@ impl Bindings {
         } else {
             map.clone_from(&self.map);
         }
+        Self::write(dir, kakao, &map)
+    }
+
+    /// Replaces (`None`: removes) the binding of an identity only while it still holds `key`: a chat
+    /// paired again since `key` was read keeps its new binding. Whether it did.
+    ///
+    /// # Errors
+    /// The file cannot be read or written.
+    pub(crate) fn replace_if(dir: &Path, kind: &str, identity: &str, key: &str, new: Option<Binding>) -> std::io::Result<bool> {
+        let kakao = crate::kakao::KakaoConfig::path(dir).exists();
+        let _guard = crate::kakao::file_lock(dir, "bindings.lock")?;
+        let mut map = Self::read(dir, kakao)?.map;
+        let id = identity_key(kind, identity);
+        if map.get(&id).is_none_or(|now| now.key != key) {
+            return Ok(false);
+        }
+        match new {
+            Some(binding) => map.insert(id, binding),
+            None => map.remove(&id),
+        };
+        Self::write(dir, kakao, &map)?;
+        Ok(true)
+    }
+
+    /// Writes the file; the caller holds `bindings.lock`.
+    fn write(dir: &Path, kakao: bool, map: &BTreeMap<String, Binding>) -> std::io::Result<()> {
         let items: serde_json::Map<String, Value> = map.iter().map(|(id, b)| (
             id.clone(), json!({ "username": b.username, "key": b.key, "chat": b.chat })
         )).collect();
@@ -368,7 +394,19 @@ pub struct Primary {
     pub service_key: String,
     /// The primary's CA, when it has its own.
     pub ca_pem: Option<Vec<u8>>,
+    /// The node's id, which its cluster's certificate has to name; an older pairing wrote none.
+    pub node_id: Option<String>,
 }
+
+/// The authority a primary is trusted by, and the id of that primary.
+#[derive(Clone, Copy, Debug)]
+pub struct Authority<'a> {
+    pub pem: &'a [u8],
+    pub node_id: Option<&'a str>,
+}
+
+/// What a person reads when their code was not judged, so it was not counted.
+pub const CODE_NOT_CHECKED: &str = "I could not check that code: the accounts server did not answer, or it refused this node. It was not counted as a wrong code. Try again in a moment, or ask the node's owner.";
 
 /// Why a code did not bind.
 #[derive(Debug, PartialEq, Eq)]
@@ -390,10 +428,14 @@ pub struct Redeemed {
 ///
 /// # Errors
 /// The folder cannot be written.
-pub fn write_primary(dir: &Path, gate: &str, node: &str, ca_pem: Option<&[u8]>) -> std::io::Result<()> {
+pub fn write_primary(dir: &Path, gate: &str, node: &str, authority: Option<Authority<'_>>) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    write_private(&dir.join("primary.json"), &json!({ "gate": gate, "node": node }).to_string())?;
-    if let Some(pem) = ca_pem {
+    let mut primary = json!({ "gate": gate, "node": node });
+    if let Some(id) = authority.and_then(|authority| authority.node_id) {
+        primary["node_id"] = id.into();
+    }
+    write_private(&dir.join("primary.json"), &primary.to_string())?;
+    if let Some(Authority { pem, .. }) = authority {
         write_private(&dir.join("primary-ca.pem"), &String::from_utf8_lossy(pem))?;
     }
     Ok(())
@@ -457,7 +499,8 @@ impl Primary {
         let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
         let gate = value.get("gate")?.as_str()?.trim_end_matches('/').to_string();
         let node = value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string();
-        Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok() })
+        let node_id = value.get("node_id").and_then(Value::as_str).map(str::to_string);
+        Some(Primary { gate, node, service_key, ca_pem: std::fs::read(dir.join("primary-ca.pem")).ok(), node_id })
     }
 
     /// The Kakao request path bounds every input before constructing a primary client.
@@ -479,6 +522,7 @@ impl Primary {
             node: config.get("node").and_then(Value::as_str).unwrap_or("this node").into(),
             service_key: key.into(),
             ca_pem,
+            node_id: config.get("node_id").and_then(Value::as_str).map(str::to_string),
         })
     }
 
@@ -488,16 +532,13 @@ impl Primary {
         let mut builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
         if kakao {
             builder = builder.redirect(reqwest::redirect::Policy::none());
-            if let Some(pem) = &self.ca_pem {
-                let certificate = reqwest::Certificate::from_pem(pem).map_err(|_| Refused::Unreachable)?;
-                builder = builder.add_root_certificate(certificate);
-            }
-            return builder.build().map_err(|_| Refused::Unreachable);
         }
-        if let Some(pem) = &self.ca_pem
-            && let Ok(cert) = reqwest::Certificate::from_pem(pem)
-        {
-            builder = builder.add_root_certificate(cert);
+        if let Some(pem) = &self.ca_pem {
+            // The service key goes to this one primary: a former one has the cluster's certificate too.
+            let gate = reqwest::Url::parse(&self.gate).map_err(|_| Refused::Unreachable)?;
+            let (host, port) = (gate.host_str().unwrap_or_default(), gate.port_or_known_default().unwrap_or_default());
+            let trust = ragon_web_server::accounts_forward::trust(pem, self.node_id.as_deref(), host, port, true);
+            builder = builder.use_preconfigured_tls(trust.config().map_err(|_| Refused::Unreachable)?);
         }
         builder.build().map_err(|_| Refused::Unreachable)
     }
@@ -541,12 +582,10 @@ impl Primary {
                 _ => Err(Refused::Unreachable),
             };
         }
-        let wrong_code = if kind == "wecom" {
-            status == reqwest::StatusCode::BAD_REQUEST
-                && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code")
-        } else {
-            status.is_client_error()
-        };
+        // Only the gate's `invalid_code` is a wrong code: a refused service key (401, 403) or any
+        // other answer says nothing about the code the person typed (#2415).
+        let wrong_code = status == reqwest::StatusCode::BAD_REQUEST
+            && value.pointer("/error/code").and_then(Value::as_str) == Some("invalid_code");
         if wrong_code { Err(Refused::Invalid) } else { Err(Refused::Unreachable) }
     }
 }
@@ -578,6 +617,9 @@ pub const REFUSED_COMMANDS: [&str; 9] = ["/login", "/logout", "/users", "/passwo
 /// The refusal line.
 pub const REFUSAL: &str = "Account commands are not available in chat: run them at a computer where you are signed in. /whoami and /sessions work here.";
 
+/// How long the bridge waits to hear whether a binding stands: a chat's messages wait behind it.
+const STANDS_TIMEOUT: Duration = Duration::from_secs(3);
+
 impl Primary {
     /// The chat bindings of the user whose binding key is `key`: `(id, kind, identity)`.
     pub async fn sessions(&self, key: &str) -> Result<Vec<(String, String, String)>, Refused> {
@@ -594,11 +636,45 @@ impl Primary {
             .unwrap_or_default())
     }
 
+    /// Whether the binding of `key` still stands: `false` once it was revoked (on the Account page,
+    /// by `/sessions revoke` in another chat, or with its user), `None` when the primary did not say.
+    pub async fn stands(&self, key: &str) -> Option<bool> { self.stands_for(false, key).await }
+
+    async fn stands_for(&self, kakao: bool, key: &str) -> Option<bool> {
+        let asked = self.client_for(kakao).ok()?.get(format!("{}/ragon/v1/bindings", self.gate)).bearer_auth(key).send();
+        match tokio::time::timeout(STANDS_TIMEOUT, asked).await.ok()?.ok()?.status().as_u16() {
+            200 => Some(true),
+            401 | 403 => Some(false),
+            _ => None,
+        }
+    }
+
     /// Revokes one of the user's bindings (and its key).
     pub async fn revoke(&self, key: &str, id: &str) -> Result<(), Refused> {
         let response = self.client()?.delete(format!("{}/ragon/v1/bindings/{id}", self.gate)).bearer_auth(key).send().await.map_err(|_| Refused::Unreachable)?;
         if response.status().is_success() { Ok(()) } else { Err(Refused::Invalid) }
     }
+}
+
+/// Drops the binding of `identity` when the primary says it was revoked (on the Account page, say),
+/// so that `/pair` can pair the account again. `true` when it was dropped: a primary that does not
+/// say drops nothing.
+pub async fn forget_revoked(dir: &Path, home: &Path, kind: &str, identity: &str) -> bool {
+    let Some(binding) = Bindings::load(dir).get(kind, identity).cloned() else { return false };
+    let kakao = kind == crate::kakao::ADAPTER;
+    let Some(primary) = (if kakao { Primary::for_kakao(dir, home) } else { Primary::load(dir, home) }) else { return false };
+    if primary.stands_for(kakao, &binding.key).await != Some(false) {
+        return false;
+    }
+    // Another chat may have paired while the primary was asked: only the revoked key goes.
+    Bindings::replace_if(dir, kind, identity, &binding.key, None).unwrap_or(false)
+}
+
+/// The code of a `/pair <code>` message.
+pub(crate) fn pair_code(text: &str) -> Option<&str> {
+    let rest = text.trim().strip_prefix("/pair")?;
+    let code = rest.trim_start();
+    (code.len() < rest.len() && looks_like_code(code)).then_some(code)
 }
 
 /// Binds `identity` to the user the code belongs to, through the primary, and saves the binding.
@@ -633,6 +709,17 @@ pub async fn pair_supervised(
     redeem_and_store(dir, &primary, kind, code, identity, chat).await
 }
 
+/// The messengers whose pairing is refused rather than saved in a doubtful place.
+fn is_strict(kind: &str) -> bool {
+    matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER)
+}
+
+/// A strict pairing's key is not written through a chat folder that is itself a link. A link further up
+/// (macOS's `/var`, a home on another drive) is an ordinary home.
+fn refuse_linked_folder(dir: &Path) -> Result<(), Refused> {
+    if dir.symlink_metadata().is_ok_and(|data| data.file_type().is_symlink()) { Err(Refused::Unreachable) } else { Ok(()) }
+}
+
 async fn redeem_and_store(
     dir: &Path,
     primary: &Primary,
@@ -641,6 +728,7 @@ async fn redeem_and_store(
     identity: &str,
     chat: &str,
 ) -> Result<(Redeemed, String), Refused> {
+    if is_strict(kind) { refuse_linked_folder(dir)?; }
     let snapshot = match kind {
         "wecom" => Some(PairingSetup::Wecom(crate::store::WecomConfig::load(dir).ok_or(Refused::Unreachable)?)),
         "wechat" => Some(PairingSetup::Wechat(crate::store::WechatConfig::load_unchecked(dir).ok_or(Refused::Unreachable)?)),
@@ -679,6 +767,7 @@ pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, 
         if current.bot_id == setup.bot_id && current.setup_id == setup.setup_id && current.consented == setup.consented
             && current.pairing_revision == setup.pairing_revision { Ok(()) } else { Err(Refused::Unreachable) }
     };
+    refuse_linked_folder(dir)?;
     current_setup()?;
     let primary = Primary::for_kakao(dir, home).ok_or(Refused::Unreachable)?;
     let redeemed = primary.redeem(code, crate::kakao::ADAPTER, user).await?;
@@ -688,7 +777,8 @@ pub(crate) async fn pair_kakao(dir: &Path, home: &Path, code: &str, user: &str, 
 }
 
 fn persist(dir: &Path, primary: &Primary, kind: &str, identity: &str, chat: &str, redeemed: Redeemed) -> Result<(Redeemed, String), Refused> {
-    let strict = matches!(kind, "wecom" | "wechat" | crate::kakao::ADAPTER);
+    let strict = is_strict(kind);
+    if strict { refuse_linked_folder(dir)?; }
     let mut bindings = if strict {
         Bindings::try_load(dir).map_err(|_| Refused::Unreachable)?
     } else {
@@ -982,6 +1072,45 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A chat paired again between the primary's answer and the removal keeps the new pairing (#3860).
+    #[test]
+    fn a_late_removal_leaves_the_pairing_that_replaced_the_revoked_one() {
+        use std::io::{Read, Write};
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join(".ragon/chat");
+        std::fs::create_dir_all(&dir).unwrap();
+        let bound = |key: &str| Binding { username: "ada".into(), key: key.into(), chat: "telegram:7".into() };
+        let mut bindings = Bindings::default();
+        bindings.bind("telegram", "7", bound("old"));
+        bindings.save(&dir).unwrap();
+        let primary = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        write_primary(&dir, &format!("http://{}", primary.local_addr().unwrap()), "node-one", None).unwrap();
+        // The file is held by another writer when the primary says the key was revoked.
+        let held = crate::kakao::file_lock(&dir, "bindings.lock").unwrap();
+        let (folder, at) = (dir.clone(), home.path().to_path_buf());
+        let removal = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(forget_revoked(&folder, &at, "telegram", "7"))
+        });
+        let (mut asked, _) = primary.accept().unwrap();
+        let _ = asked.read(&mut [0u8; 4096]).unwrap();
+        asked.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n").unwrap();
+        // Time for a removal that compares before it waits for the file.
+        std::thread::sleep(Duration::from_millis(500));
+        let fresh = json!({ "bindings": { "telegram:7": { "username": "ada", "key": "new", "chat": "telegram:7" } } });
+        std::fs::write(path(&dir), fresh.to_string()).unwrap();
+        drop(held);
+        assert!(!removal.join().unwrap(), "the old pairing was no longer there to drop");
+        assert_eq!(Bindings::load(&dir).get("telegram", "7"), Some(&bound("new")));
+    }
+
+    #[test]
+    fn a_pair_message_carries_a_code() {
+        assert_eq!(pair_code(" /pair  ABC234 "), Some("ABC234"));
+        for text in ["/pair", "/pairABC234", "/pair abc", "ABC234", "/pair ABC234 now"] {
+            assert_eq!(pair_code(text), None, "{text}");
+        }
+    }
+
     #[test]
     fn a_pairing_code_is_six_characters_of_the_unambiguous_alphabet() {
         assert!(looks_like_code("ABC234"));
@@ -1106,5 +1235,53 @@ mod tests {
         assert!(big.save_checked(&dir, true).is_err());
         assert_eq!(std::fs::read(path(&dir)).unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    fn matrix_and_wechat() -> Bindings {
+        let mut bindings = Bindings::default();
+        for (kind, id) in [("matrix", "m"), ("wechat", "w")] {
+            bindings.bind(kind, id, bound(&format!("{kind}:{id}")));
+        }
+        bindings
+    }
+
+    /// A home reached through a link (macOS's `/var`, a home on another drive) is an ordinary home.
+    #[cfg(unix)]
+    #[test]
+    fn bindings_load_and_save_through_a_linked_ancestor() {
+        let root = dir();
+        let (chat, alias) = (root.join("real/.ragon/chat"), root.join("linked/.ragon/chat"));
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("linked")).unwrap();
+        // The first save makes the missing folders beneath the link.
+        matrix_and_wechat().save_checked(&alias, true).unwrap();
+        assert_eq!(Bindings::try_load(&chat).unwrap(), matrix_and_wechat());
+        let mut loaded = Bindings::try_load(&alias).unwrap();
+        assert_eq!(loaded.remove_kind("matrix"), 1);
+        loaded.save_checked(&alias, true).unwrap();
+        assert_eq!(Bindings::try_load(&chat).unwrap().identities("wechat"), ["w"]);
+        assert!(Bindings::try_load(&chat).unwrap().identities("matrix").is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The chat folder itself must not be a link for a strict pairing (KakaoTalk, WeChat, WeCom): the
+    /// key would be written wherever the link points.
+    #[cfg(unix)]
+    #[test]
+    fn a_strict_pairing_refuses_a_linked_chat_folder_and_leaves_its_target_alone() {
+        let root = dir();
+        let (real, linked) = (root.join("real"), root.join("linked"));
+        matrix_and_wechat().save(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+        let before = std::fs::read(path(&real)).unwrap();
+        let primary = Primary { gate: "http://gate.test".into(), node: "node".into(), service_key: "key".into(), ca_pem: None, node_id: None };
+        let redeemed = || Redeemed { username: "ada".into(), key: "key-2".into() };
+        for kind in ["kakao", "wechat", "wecom"] {
+            assert!(persist(&linked, &primary, kind, "w", "chat", redeemed()).is_err(), "{kind}");
+        }
+        assert_eq!(std::fs::read(path(&real)).unwrap(), before);
+        assert!(persist(&real, &primary, "wechat", "w", "chat", redeemed()).is_ok(), "the folder itself still pairs");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

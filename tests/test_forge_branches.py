@@ -182,6 +182,7 @@ def forge_setup(monkeypatch):
         ForgeContainer, "wait_until_answering", classmethod(lambda cls, _t: state["answering"])
     )
     monkeypatch.setattr(ForgeService, "decide_role", classmethod(lambda cls: "record"))
+    monkeypatch.setattr(ForgeSettings, "role", classmethod(lambda cls: "record"))
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
     monkeypatch.setattr(ForgeService, "systemctl", classmethod(systemctl))
     monkeypatch.setattr(
@@ -630,6 +631,7 @@ def restore_here(monkeypatch):
     monkeypatch.setattr(
         ForgeBackup, "install_data", classmethod(lambda cls, folder: (state["manifest"], None))
     )
+    monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeMove, "freeze", classmethod(lambda cls, on: seen["freeze"].append(on)))
     monkeypatch.setattr(
         ForgeContainer, "wait_until_answering", classmethod(lambda cls, _t: state["answering"])

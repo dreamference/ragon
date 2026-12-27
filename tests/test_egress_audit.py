@@ -32,6 +32,12 @@ FIXTURES = os.fspath(Path(__file__).resolve().parent / "fixtures" / "egress")
 ALLOWED = EgressAudit.allowed_ports("http://localhost:8000")
 
 
+@pytest.fixture(autouse=True)
+def _no_node_of_this_machine(monkeypatch, tmp_path):
+    """A node installed here is not the test's: Windows looks for one in `%ProgramData%` (#3479)."""
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "ProgramData"))
+
+
 def _write_python_standin(directory: Path, name: str, body: str) -> Path:
     """Writes a runnable cross-platform Python executable stand-in in `directory`."""
     lines = body.splitlines(keepends=True)
@@ -2759,7 +2765,10 @@ class TestNightlyEgressAuditWiring:
         assert "apt-get update" in run_script
         assert "bubblewrap" in run_script
         assert "strace" in run_script
-        assert "kernel.apparmor_restrict_unprivileged_userns=0" in run_script
+        # Read, never set: the name stands in the read and in its error message, nowhere else.
+        assert "sysctl -n kernel.apparmor_restrict_unprivileged_userns" in run_script
+        assert run_script.count("apparmor_restrict_unprivileged_userns") == 2
+        assert "profile ragon-bwrap /usr/bin/bwrap" in run_script
         assert "pexpect" in run_script and "pyte" in run_script
         assert "scripts/ci_egress_audit.sh" in run_script
 

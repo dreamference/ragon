@@ -126,9 +126,107 @@ try {
             [IO.File]::WriteAllText($Joining, "join`n")
             Remove-Item -LiteralPath $Consent
             Assert-Refused (Invoke-Install "-Role node -NoPath") $Installed (Get-Installed)
+
+            # -- a node release with a bad engine or sidecar archive (#691) ------------------------
+
+            # Every release here lists plugins-mirror.tar.zst in its signed sums and does not carry it.
+            # install.ps1 looks at that after the node's archives and before it places anything, so a
+            # check that lets a bad archive through ends there, and no node is made on this machine.
+            Remove-Installed
+            Remove-Item -LiteralPath $Joining
+            $Mirror = Join-Path $Release "plugins-mirror.tar.zst"
+            $Engine = Join-Path $Release "ragon-engine-9.9.9-windows-gfx1151.zip"
+            $Sidecars = Join-Path $Release "ragon-sidecars-9.9.9-windows-x86_64.zip"
+            $EngineName = Split-Path -Leaf $Engine
+            $SidecarsName = Split-Path -Leaf $Sidecars
+            $PastTheArchives = "ERROR: SHA256SUMS lists plugins-mirror.tar.zst, but release $Tag does not carry it; nothing was installed."
+
+            function Set-Zip([string]$Path, [string]$Entry, [string]$Text) {
+                Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+                Remove-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+                $Zip = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
+                try {
+                    $Writer = New-Object IO.StreamWriter($Zip.CreateEntry($Entry).Open())
+                    try { $Writer.Write($Text) } finally { $Writer.Dispose() }
+                } finally { $Zip.Dispose() }
+            }
+
+            # The good release, after $Change was made to it; signed after the change.
+            function Reset-NodeRelease([scriptblock]$Change = {}) {
+                Set-Zip $Engine "ragon-serve.exe" "engine"
+                Set-Zip $Sidecars "sidecars.txt" "sidecars"
+                [IO.File]::WriteAllText($Mirror, "mirror")
+                & $Change
+                Reset-Release
+                Remove-Item -LiteralPath $Mirror
+            }
+
+            function Assert-NodeRefused([string]$Message, [string]$Arguments = "") {
+                $Code = Invoke-Install "-Role node -NoPath -NoApp $Arguments"
+                # install.ps1 leaves the archives it had already checked in TEMP (tracker #2263).
+                Get-ChildItem -LiteralPath $ChildTemp -Force | Where-Object { $_.Name -match "^ragon-(engine|sidecars)-[0-9a-f]{32}\.zip$" } | Remove-Item -Force
+                Assert-Refused $Code $Message
+                foreach ($Name in @("RAGON_NODE_PROGRAM_DATA", "RAGON_NODE_LINK_ROOT")) {
+                    Assert-True (-not (Test-Path -LiteralPath $NodeEnv[$Name])) "$Name was not made"
+                }
+            }
+
+            Write-Host "A node release with good archives gets past their checks"
+            Reset-NodeRelease
+            Assert-NodeRefused $PastTheArchives
+
+            Write-Host "The node's engine, swapped after the release was signed"
+            Reset-NodeRelease
+            Set-Zip $Engine "ragon-serve.exe" "another engine"
+            Assert-NodeRefused "ERROR: $EngineName does not match its checksum in SHA256SUMS; nothing was installed."
+
+            Write-Host "The node's sidecars, swapped after the release was signed"
+            Reset-NodeRelease
+            Set-Zip $Sidecars "sidecars.txt" "other sidecars"
+            Assert-NodeRefused "ERROR: $SidecarsName does not match its checksum in SHA256SUMS; nothing was installed."
+
+            Write-Host "No engine in the release"
+            Reset-NodeRelease { Remove-Item -LiteralPath $Engine }
+            Assert-NodeRefused "ERROR: release $Tag carries no $EngineName; nothing was installed."
+
+            Write-Host "An engine and sidecars the signed sums do not name"
+            Reset-NodeRelease { Remove-Item -LiteralPath $Engine }
+            Set-Zip $Engine "ragon-serve.exe" "engine"
+            Assert-NodeRefused "ERROR: SHA256SUMS has no checksum for $EngineName; nothing was installed."
+            Reset-NodeRelease { Remove-Item -LiteralPath $Sidecars }
+            Set-Zip $Sidecars "sidecars.txt" "sidecars"
+            Assert-NodeRefused "ERROR: SHA256SUMS has no checksum for $SidecarsName; nothing was installed."
+
+            Write-Host "Sidecars the signed sums name and the release does not carry"
+            Reset-NodeRelease
+            Remove-Item -LiteralPath $Sidecars
+            Assert-NodeRefused "ERROR: SHA256SUMS lists $SidecarsName, but release $Tag does not carry it; nothing was installed."
+
+            Write-Host "A signed engine zip that leaves its folder, or holds no engine"
+            Reset-NodeRelease { Set-Zip $Engine "../ragon-serve.exe" "engine" }
+            Assert-NodeRefused "ERROR: $EngineName has an entry outside its folder; nothing was installed."
+            Reset-NodeRelease { Set-Zip $Engine "readme.txt" "no engine" }
+            Assert-NodeRefused "ERROR: $EngineName has no ragon-serve.exe; nothing was installed."
+
+            Write-Host "A release from before signing: its client may be installed, a node may not"
+            Reset-NodeRelease
+            Remove-Item -LiteralPath $Signature
+            $NewTag = $Tag
+            Stop-ReleaseServer
+            try {
+                $Tag = "v0.8.9"
+                Start-ReleaseServer
+                Assert-NodeRefused "ERROR: cannot install a Ragon node without a usable fit check (release $Tag has no signed fit.ps1)." "-Version $Tag"
+            } finally {
+                Stop-ReleaseServer
+                $Tag = $NewTag
+            }
+            Start-ReleaseServer
         } finally {
             foreach ($Name in @($NodeSaved.Keys)) { [Environment]::SetEnvironmentVariable($Name, $NodeSaved[$Name]) }
-            Remove-Item -LiteralPath (Join-Path $Release "fit.ps1") -Force -ErrorAction SilentlyContinue
+            foreach ($Name in @("fit.ps1", "plugins-mirror.tar.zst", "ragon-engine-*.zip", "ragon-sidecars-*.zip")) {
+                Remove-Item -Path (Join-Path $Release $Name) -Force -ErrorAction SilentlyContinue
+            }
             Remove-Installed
         }
     }
@@ -139,6 +237,7 @@ try {
     $Offline = "-Source `"$Release`" -Version $Tag -NoPath"
 
     Write-Host "-Source with a damaged archive"
+    Reset-Release
     $Archive = Join-Path $Release "ragon-$Target.gz"
     [IO.File]::WriteAllBytes($Archive, [IO.File]::ReadAllBytes($Archive) + [byte[]](0x21))
     Assert-Refused (Invoke-Install $Offline) "ERROR: ragon-$Target.gz does not match its checksum; nothing was installed."

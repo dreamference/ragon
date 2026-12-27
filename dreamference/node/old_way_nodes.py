@@ -18,8 +18,8 @@ import sys
 from typing import Any, Final
 
 from dreamference.node.cluster_tls import ClusterTls
+from dreamference.node.key_accounts import OLD_WAY
 
-OLD_WAY: Final[str] = "old_way"
 # In the record of a node whose pairing does not name this primary; a new pairing drops it.
 NAMES_NO_PRIMARY: Final[str] = "names_no_primary"
 SSH_PORT: Final[int] = 22

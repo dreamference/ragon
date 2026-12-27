@@ -27,6 +27,8 @@ export interface ManagedWorktree {
 }
 
 const OWNER_FILE = "codex-thread.json";
+/** Beside a permanent worktree's owner record: the clean-up leaves the checkout alone, whatever the preferences hold (tracker #4000). */
+const PERMANENT_FILE = "ragon-permanent.json";
 const SNAPSHOTS = "refs/ragon/snapshots";
 
 /** The default worktree root, `$CODEX_HOME/worktrees` (the crate's `WorktreeSettings` default). */
@@ -139,6 +141,8 @@ export interface CreateOptions {
   /** Apply the source's uncommitted changes (only with the current HEAD as the base). */
   withChanges: boolean;
   worktreeRoot: string;
+  /** Kept until the user removes it themselves: marked as such on disk before anyone hears of it. */
+  permanent?: boolean;
 }
 
 export interface Created extends ManagedWorktree {
@@ -173,6 +177,7 @@ export async function create(options: CreateOptions): Promise<Created> {
       if (changes) await applySnapshot(root, changes);
     }
     included = await copyInto(sourceRoot, root, await includedIgnoredFiles(sourceRoot));
+    if (options.permanent) await userFs.writeText(await permanentFile(root), JSON.stringify({ version: 1 }));
   } catch (error) {
     await removeChecked(sourceRoot, root, null).catch(() => {});
     throw new GitError(`cannot populate managed worktree: ${(error as Error).message}`);
@@ -183,6 +188,17 @@ export async function create(options: CreateOptions): Promise<Created> {
     throw new GitError(`the base does not contain the working directory ${relative}`);
   }
   return { root, cwd, sourceRoot, sourceCwd, headSha, branch: null, included };
+}
+
+const permanentFile = async (checkout: string) => path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", PERMANENT_FILE])).replace(/\r?\n$/, ""));
+
+/** Whether a checkout was made to stay; "unknown" when its mark cannot be looked up, and then it is not removed on a guess (tracker #4357). */
+async function isPermanent(checkout: string): Promise<boolean | "unknown"> {
+  try {
+    return await userFs.present(await permanentFile(checkout));
+  } catch {
+    return "unknown";
+  }
 }
 
 /** The thread a worktree belongs to, from `codex-thread.json` (the crate's `owner`). */
@@ -223,6 +239,8 @@ export interface Listed extends ManagedWorktree {
   owner: string | null;
   /** When the checkout last changed, for the cleanup's "keep the most recent". */
   modified: number;
+  /** Made to stay ("New permanent worktree"), or not known not to be: never removed. */
+  permanent: boolean;
 }
 
 /**
@@ -257,6 +275,7 @@ export async function list(sourceCwd: string, worktreeRoot: string): Promise<Lis
     found.push({
       root: checkout, cwd: checkout, sourceRoot, sourceCwd: sourceRoot, headSha: head, branch,
       owner: await owner(checkout).catch(() => null), modified: (await userFs.statOrNull(checkout))?.mtimeMs ?? 0,
+      permanent: (await isPermanent(checkout)) !== false,
     });
   }
   return found.sort((a, b) => a.root.localeCompare(b.root));
@@ -275,10 +294,13 @@ export async function checkManaged(sourceCwd: string, checkout: unknown, worktre
 
 /**
  * Removes a managed worktree of `sourceCwd` after a snapshot of its work (null when it had none);
- * `name` names the snapshot. Anything that is not one of the source's managed worktrees is refused.
+ * `name` names the snapshot. Anything that is not one of the source's managed worktrees is refused, and so is a permanent one.
  */
 export async function remove(sourceCwd: string, checkout: string, worktreeRoot: string, name: string | null): Promise<string | null> {
   const sourceRoot = await checkManaged(sourceCwd, checkout, worktreeRoot);
+  const permanent = await isPermanent(checkout);
+  if (permanent === "unknown") throw new GitError(`cannot tell whether ${checkout} is a permanent worktree: it is not removed`);
+  if (permanent) throw new GitError(`${checkout} is a permanent worktree: it is not removed`);
   return removeChecked(sourceRoot, checkout, name);
 }
 

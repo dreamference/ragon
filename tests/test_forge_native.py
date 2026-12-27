@@ -214,6 +214,7 @@ def test_pe_normalize_makes_the_stamps_depend_on_the_code_alone():
     sys.platform == "win32" or shutil.which("unzip") is None,
     reason="forge/native/stage.sh requires POSIX bash and unzip",
 )
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="Forge staging uses sha256sum")
 def test_stage_lays_out_the_forge_with_busybox_as_sh_and_awk(tmp_path):
     import zipfile
 
@@ -330,6 +331,7 @@ def test_pe_normalize_main_rewrites_the_file_in_place_and_refuses_wrong_argument
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="forge/windows stage.sh is a POSIX bash script")
+@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="Forge staging uses sha256sum")
 def test_stage_refuses_an_unknown_target_a_missing_forgejo_and_a_wrong_zip_sum(tmp_path):
     forgejo = tmp_path / "forgejo.exe"
     forgejo.write_text("forgejo", encoding="utf-8")

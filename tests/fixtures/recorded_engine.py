@@ -5,13 +5,18 @@ It answers `GET /v1/models` with one model, `POST /tokenize` with a count of the
 and SGLang send. Every request it got is kept in `seen` as (path, headers, body).
 """
 
+import base64
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 MODEL = "served-model"
 WINDOW = 4096
 REPLY = "pong"
+# The first bytes of the pictures ragon-serve reads, and its answer to a GIF, word for word.
+READ_PICTURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"RIFF")
+GIF_REFUSED = "GIF images are not accepted (PNG, JPEG and WebP are)"
 
 
 def with_accounts(folder, port):
@@ -110,6 +115,10 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
         ):
             self.answer_response(body)
             return
+        if self.server.reads_pictures and not self.pictures_are_read(body):
+            error = {"message": GIF_REFUSED, "type": "invalid_request_error"}
+            self.reply(400, {"error": {**error, "code": "unsupported_image_format"}})
+            return
         if self.path == "/tokenize":
             if self.server.tokenize != 200:
                 self.reply(self.server.tokenize, {"error": {"message": "no route"}})
@@ -136,6 +145,12 @@ class RecordedEngineHandler(BaseHTTPRequestHandler):
             self.stream(answer if isinstance(answer, list) else chunks({"content": REPLY}))
             return
         self.reply(status, answer)
+
+    @staticmethod
+    def pictures_are_read(body):
+        """Whether each picture's first bytes, whatever it is called, are a kind the engine reads."""
+        data = re.findall(r'"data:image/[^"]*;base64,([^"]*)"', json.dumps(body))
+        return all(base64.b64decode(one).startswith(READ_PICTURES) for one in data)
 
     def answer_response(self, body):
         """A Responses answer: `server.responses(body)` gives its output items."""
@@ -215,6 +230,7 @@ class RecordedEngine:
         self.server.vision = (
             True  # False: a model without images; None: an engine that does not say
         )
+        self.server.reads_pictures = False  # True: it refuses a GIF, as the real one does
         self.server.owner = "ragon-engine"
         self.server.tokenize = 200  # 404: a build of the engine without the route
         self.server.responses = None  # (body) -> output items, for a test of /v1/responses

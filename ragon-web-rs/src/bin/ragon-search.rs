@@ -55,7 +55,9 @@ fn main() -> ExitCode {
     ragon_update_rollback::hand_over_at_start("ragon-search");
     let args = Args::parse();
     // Before anything asks whom this machine follows (tracker #1821).
-    ragon_web::node_locator::set_service_primary(ragon_supervisor::followed_primary::service_primary);
+    ragon_web::node_locator::set_service_primary(
+        ragon_supervisor::followed_primary::service_primary,
+    );
     let level = ragon_web::level();
     if let Some(message) = ragon_web::refusal_now() {
         // Nothing is sent, and no hint: nothing is broken. `--json` says the level, so a script

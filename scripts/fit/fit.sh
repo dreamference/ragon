@@ -28,8 +28,8 @@ FIT_TABLE='
 ],
 "rows": [
 {"family": "nvidia-gb10", "memory_gb": 128, "os": "linux", "tier": "full", "read_tps": {"value": 2190, "kind": "M"}, "conversations": {"value": 10, "kind": "M"}, "compare": {"date": "2026-11-30"}},
-{"family": "apple-m5", "memory_gb": 128, "os": "macos", "tier": "full", "read_tps": {"value": 934, "kind": "M"}, "write_tps": {"value": 80.6, "kind": "M"}, "first_token_2k_s": {"value": 2.42, "kind": "M"}, "conversations": {"value": 14, "kind": "E"}, "compare": {"date": "2026-11-30"}},
-{"family": "apple-m5", "memory_gb": 64, "os": "macos", "tier": "entry", "read_tps": {"value": 434, "kind": "M"}, "write_tps": {"value": 45.6, "kind": "M"}, "conversations": {"value": 4, "kind": "E"}, "compare": {"date": "2026-11"}},
+{"family": "apple-m5", "memory_gb": 128, "os": "macos", "tier": "full", "read_tps": {"value": 934, "kind": "M"}, "write_tps": {"value": 80.6, "kind": "M"}, "first_token_2k_s": {"value": 2.42, "kind": "M"}, "conversations": {"value": 4, "kind": "E"}, "compare": {"date": "2026-11-30"}},
+{"family": "apple-m5", "memory_gb": 64, "os": "macos", "tier": "entry", "read_tps": {"value": 434, "kind": "M"}, "write_tps": {"value": 45.6, "kind": "M"}, "conversations": {"value": 2, "kind": "E"}, "compare": {"date": "2026-11"}},
 {"family": "amd-gfx1151", "memory_gb": 128, "os": "linux", "tier": "full", "read_tps": {"value": 460, "kind": "M"}, "write_tps": {"value": 38.1, "kind": "M"}, "first_token_2k_s": {"value": 3.93, "kind": "M"}, "conversations": {"value": 3, "kind": "E"}},
 {"family": "amd-gfx1151", "memory_gb": 64, "os": "linux", "tier": "entry"}
 ]}
@@ -400,6 +400,11 @@ print_text() {
         *)     printf '  Tier: client only\n' ;;
     esac
     printf '  %s\n\n' "$(sentence)"
+    # An M5 or later (no memory floor) of 32 GB and more (below that the model does not fit):
+    # install.sh --role node takes it with a note (MAC_CLIENT_NOTE), so the two give one answer.
+    if [ "$OS" = macos ] && [ "$REASON" = fc.client_memory ] && [ -z "$MEM_FLOOR" ] && [ "$MEM_GB" -ge 32 ]; then
+        printf '  This Mac can still be installed as a node by hand (install.sh --role node), for one short conversation at a time.\n\n'
+    fi
     if [ "$TIER" != client ] && [ "$SPEED" = slower ]; then
         printf '  Supported, slower: M5 runs at full speed; M3 and M4 with enough memory are supported, slower (expected, not proven).\n\n'
     fi

@@ -30,12 +30,16 @@ fn all(code: &str) -> Vec<Line<'_>> {
         Line::More,
         Line::Paired,
         Line::WrongCode,
+        Line::CodeNotChecked,
         Line::LabelMore,
         Line::LabelAnswer,
         Line::LabelApprove,
         Line::LabelDecline,
         Line::GroupUnknown,
         Line::NotNamed,
+        Line::GroupsUnsupported,
+        Line::VendorReadsKakao,
+        Line::VendorReadsWeChat,
     ]
 }
 

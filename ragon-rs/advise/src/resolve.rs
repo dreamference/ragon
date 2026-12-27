@@ -26,6 +26,7 @@ pub enum Source {
     Remembered,
     Paired,
     Setup,
+    Cluster,
 }
 
 impl Source {
@@ -35,6 +36,7 @@ impl Source {
             Source::Remembered => "remembered from the last session",
             Source::Paired => "a paired node that advertises advisor=1",
             Source::Setup => "set up by ragon-admin advisor setup",
+            Source::Cluster => "asked through the cluster's primary",
         }
     }
 }
@@ -208,6 +210,11 @@ pub fn status_not_asked(resolved: Option<&Resolved>, level: Level, suggestion: O
 /// The one-line status message of a consult (section 3.1).
 pub fn status_message(node: &str, limit_minutes: u64) -> String {
     format!("Advisor on {node} is reviewing (up to {limit_minutes} min)")
+}
+
+/// Whether a running hook's message is [`status_message`]'s.
+pub fn is_consult(message: &str) -> bool {
+    message.contains("Advisor on ") && message.contains(" is reviewing (up to ")
 }
 
 /// One word of a command line, quoted for the shell Codex runs hook commands through (a path with a

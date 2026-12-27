@@ -21,6 +21,8 @@ pub const SYSTEMD_UNIT: &str = "ragon-primary-watchdog.service";
 /// every parent grants, and system.slice grants nothing.
 pub const SYSTEMD_SLICE: &str = "ragonwatchdog.slice";
 pub const LAUNCHD_LABEL: &str = "ai.dreamference.ragon-primary-watchdog";
+/// The watchdog's own folder on a Mac: its key, the recipients and the record of its repairs.
+pub const MAC_FOLDER: &str = "/Library/Application Support/ragon-primary-watchdog";
 pub const WINDOWS_SERVICE: &str = "ragon-primary-watchdog";
 
 /// Administrators keep full control; everyone else, service accounts included, may only query.

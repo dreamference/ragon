@@ -28,20 +28,131 @@ def _stand_in(tmp_path, monkeypatch, body: str) -> None:
     monkeypatch.setattr(EgressAudit, "declared_exceptions", classmethod(lambda cls: []))
 
 
-def _gone(pid: int) -> bool:
+_PROC_ROOT = Path("/proc")
+_GONE_TIMEOUT_S = 5.0
+
+
+def _posix_pid_gone(pid: int) -> bool:
+    """True once `pid` has exited or reached zombie state without `/proc`."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    ps_bin = shutil.which("ps") or "/bin/ps"
+    probe = subprocess.run(
+        [ps_bin, "-o", "state=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode == 0 and probe.stdout.strip().startswith("Z"):
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        pass
+    return False
+
+
+def _gone(pid: int, timeout: float | None = None) -> bool:
     """True once `pid` has exited (a zombie waiting for its new parent counts as gone)."""
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
+    limit = _GONE_TIMEOUT_S if timeout is None else timeout
+    deadline = time.monotonic() + limit
+    while True:
+        proc_exists = _PROC_ROOT.is_dir()
         try:
             state = (
-                Path(f"/proc/{pid}/stat").read_text(encoding="utf-8").rsplit(")", 1)[1].split()[0]
+                (_PROC_ROOT / str(pid) / "stat")
+                .read_text(encoding="utf-8")
+                .rsplit(")", 1)[1]
+                .split()[0]
             )
+        except ProcessLookupError:
+            return True
         except FileNotFoundError:
-            return True
-        if state == "Z":
-            return True
-        time.sleep(0.05)
-    return False
+            if proc_exists:
+                return True
+            if os.name == "posix" and _posix_pid_gone(pid):
+                return True
+        else:
+            if state == "Z":
+                return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.05, remaining))
+
+
+def test_gone_returns_true_when_proc_stat_vanishes_mid_read(monkeypatch):
+    real_read_text = Path.read_text
+
+    def read_vanishing_stat(self, *args, **kwargs):
+        if self.as_posix() == "/proc/99999/stat":
+            raise ProcessLookupError(3, "No such process")
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_vanishing_stat)
+    assert _gone(99999) is True
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX process probes use os.kill and ps",
+)
+def test_gone_returns_false_for_live_child_when_proc_is_absent(tmp_path, monkeypatch):
+    proc_root = getattr(sys.modules[__name__], "_PROC_ROOT", Path("/proc"))
+    if proc_root.is_dir():
+        monkeypatch.setattr(
+            sys.modules[__name__], "_PROC_ROOT", tmp_path / "no-proc", raising=False
+        )
+    monkeypatch.setattr(sys.modules[__name__], "_GONE_TIMEOUT_S", 0.2, raising=False)
+    child = POPEN([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        assert _gone(child.pid) is False
+        assert _gone(child.pid, timeout=0.1) is False
+    finally:
+        child.terminate()
+        child.wait(timeout=5)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX process probes use os.kill and ps",
+)
+def test_gone_returns_true_for_zombie_child_when_proc_is_absent(tmp_path, monkeypatch):
+    proc_root = getattr(sys.modules[__name__], "_PROC_ROOT", Path("/proc"))
+    if proc_root.is_dir():
+        monkeypatch.setattr(
+            sys.modules[__name__], "_PROC_ROOT", tmp_path / "no-proc", raising=False
+        )
+    zombie = POPEN(["/bin/sh", "-c", "exit 0"])
+    try:
+        assert _gone(zombie.pid, timeout=2.0) is True
+        # Until wait() reaps it, the zombie PID remains addressable via kill(pid, 0).
+        os.kill(zombie.pid, 0)
+    finally:
+        zombie.wait(timeout=5)
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="POSIX process probes use os.kill and ps",
+)
+def test_gone_returns_true_for_exited_child_when_proc_is_absent(tmp_path, monkeypatch):
+    proc_root = getattr(sys.modules[__name__], "_PROC_ROOT", Path("/proc"))
+    if proc_root.is_dir():
+        monkeypatch.setattr(
+            sys.modules[__name__], "_PROC_ROOT", tmp_path / "no-proc", raising=False
+        )
+    exited = POPEN(["/bin/sh", "-c", "exit 0"])
+    exited.wait(timeout=5)
+    with pytest.raises(ProcessLookupError):
+        os.kill(exited.pid, 0)
+    assert _gone(exited.pid, timeout=0.2) is True
 
 
 @pytest.mark.skipif(
@@ -109,6 +220,7 @@ def test_a_session_that_ignores_the_stop_is_killed(tmp_path, monkeypatch):
         tmp_path,
         monkeypatch,
         f"""#!/bin/sh
+sleep 1.5
 trap '' TERM
 echo $$ > {leader_pid}
 sleep 300
@@ -116,8 +228,21 @@ sleep 300
     )
     monkeypatch.setattr("dreamference.audit.egress_audit.SESSION_TIMEOUT_S", 1)
     # The audit waits ten seconds for a stopped session before it kills it: one is enough here.
+    # A loaded machine can start the shell after the time limit has passed (the sleep above plays
+    # that part), and a stop that arrives before the trap ends the shell in place of testing the
+    # kill. The limit is therefore counted from the moment the session has started.
     wait = POPEN.wait
-    monkeypatch.setattr(POPEN, "wait", lambda self, timeout=None: wait(self, min(timeout or 1, 1)))
+
+    def started_then_wait(self, timeout=None):
+        if timeout is None:  # the git commands of the session's set-up
+            return wait(self)
+        deadline = time.monotonic() + 30
+        while not (leader_pid.exists() and leader_pid.read_text(encoding="utf-8").strip()):
+            assert time.monotonic() < deadline, "the session never started"
+            time.sleep(0.02)
+        return wait(self, min(timeout or 1, 1))
+
+    monkeypatch.setattr(POPEN, "wait", started_then_wait)
     work_dir = tmp_path / "work"
     work_dir.mkdir()
     _, replied, _ = EgressAudit.trace_session("/opt/ragon", HOST, "hi", str(work_dir), "exec")

@@ -18,7 +18,7 @@ import re
 import secrets
 import subprocess
 from collections.abc import Callable
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Final
 
@@ -190,20 +190,37 @@ class NightShiftRecurring:
         """An ISO timestamp strictly after any existing template's ``created`` stamp."""
         now = datetime.now().astimezone()
         for entry in cls.templates(night_dir):
-            raw = entry.get("created")
-            if not isinstance(raw, str) or not raw:
+            previous = cls._moment(entry.get("created"))
+            if previous is None:
                 continue
-            try:
-                previous = datetime.fromisoformat(raw)
-            except ValueError:
-                continue
-            if previous.tzinfo is None:
-                previous = previous.replace(tzinfo=now.tzinfo)
-            else:
-                previous = previous.astimezone(now.tzinfo)
             if now <= previous:
-                now = previous + timedelta(microseconds=1)
+                now = previous.astimezone(now.tzinfo) + timedelta(microseconds=1)
         return now.isoformat(timespec="microseconds")
+
+    @classmethod
+    def _moment(cls, raw: object) -> datetime | None:
+        """The moment a stamp names, or ``None`` when it is not one; no offset means local time."""
+        if not isinstance(raw, str):
+            return None
+        try:
+            moment = datetime.fromisoformat(raw)
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            return moment.replace(tzinfo=datetime.now().astimezone().tzinfo)
+        return moment
+
+    @classmethod
+    def created_order(cls, template: dict[str, Any]) -> datetime:
+        """The sort key for oldest first: the moment of ``created``, not the text of the stamp.
+
+        Args:
+            template: A template; a missing or unreadable stamp sorts first.
+
+        Returns:
+            An aware datetime. Equal keys keep the order they were given in (``sorted`` is stable).
+        """
+        return cls._moment(template.get("created")) or datetime.min.replace(tzinfo=UTC)
 
     @classmethod
     def templates(cls, night_dir: Path) -> list[dict[str, Any]]:
@@ -226,7 +243,7 @@ class NightShiftRecurring:
                 continue
             if isinstance(value, dict) and TEMPLATE_ID.match(str(value.get("id", ""))):
                 found.append(value)
-        return sorted(found, key=lambda entry: str(entry.get("created") or ""))
+        return sorted(found, key=cls.created_order)
 
     @classmethod
     def drop(cls, night_dir: Path, template_id: str) -> bool:

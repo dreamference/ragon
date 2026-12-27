@@ -661,6 +661,21 @@ def test_the_node_file_is_owner_only_and_replaced_atomically(_secret_file):
     )
 
 
+def test_the_route_credential_has_one_plain_newline_on_windows(monkeypatch, _secret_file):
+    # Windows text files: a new line is written as two bytes unless the writer says otherwise.
+    fdopen = os.fdopen
+
+    def windows_fdopen(descriptor, mode="r", *args, **options):
+        if "b" not in mode and options.get("newline") is None:
+            options["newline"] = "\r\n"
+        return fdopen(descriptor, mode, *args, **options)
+
+    monkeypatch.setattr(os, "supports_dir_fd", set())
+    monkeypatch.setattr(os, "fdopen", windows_fdopen)
+    assert RemotePublicRoute.write_route_secret(SECRET)
+    assert _secret_file.read_bytes() == SECRET.encode() + b"\n"
+
+
 @pytest.mark.parametrize("closed", ["both", "folder only", "neither"])
 def test_no_byte_of_the_secret_is_written_before_its_file_is_private(
     monkeypatch, _secret_file, closed

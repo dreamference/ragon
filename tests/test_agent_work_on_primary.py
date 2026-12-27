@@ -231,6 +231,22 @@ def test_a_night_shift_task_runs_on_the_primary_also_when_queued_for_the_node(tw
     assert WHY in notes[0] and "spark-2" in notes[0]
 
 
+@pytest.mark.parametrize("role", ["primary", None])
+def test_a_night_shift_task_for_a_name_of_two_nodes_waits_and_both_are_named(two_nodes, role):  # noqa: F811
+    """#1964: the first of the two was asked, or got the task."""
+    if role:
+        set_role(role)
+    [first] = NodePairing.paired()
+    twin = "99999999-2222-4333-8444-555555555555"
+    NodePairing._save({**first, "node": twin})
+    task, notes = on_node(two_nodes, "20151001-0100-f07"), []
+    before = NightShiftQueue.read(two_nodes["night"], task["id"])
+    assert NightShiftRemote.hand_off(two_nodes["night"], [task], notes) == []
+    assert NightShiftQueue.read(two_nodes["night"], task["id"]) == before
+    assert two_nodes["requests"] == []
+    assert len(notes) == 1 and first["node"] in notes[0] and twin in notes[0]
+
+
 def test_a_task_the_node_took_while_its_answer_was_lost_is_fetched_and_not_run_twice(
     two_nodes,  # noqa: F811
     monkeypatch,

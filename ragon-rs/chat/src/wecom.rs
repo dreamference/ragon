@@ -298,18 +298,25 @@ struct Callback {
     chat: String,
     accounts: bool,
     shared: SharedRef,
+    /// [`Shared::revocations`] of the chat when the callback came.
+    revocations: u32,
     revoked: std::sync::atomic::AtomicBool,
 }
 
 impl Callback {
     fn new(chat: &str, request: WecomRequest, accounts: bool, shared: &SharedRef) -> Arc<Self> {
-        Arc::new(Self { request, chat: chat.into(), accounts, shared: shared.clone(), revoked: false.into() })
+        let revocations = Self::revocations(shared, chat);
+        Arc::new(Self { request, chat: chat.into(), accounts, shared: shared.clone(), revocations, revoked: false.into() })
+    }
+
+    fn revocations(shared: &SharedRef, chat: &str) -> u32 {
+        lock(shared).revocations.get(chat).copied().unwrap_or_default()
     }
 
     fn allowed(&self, dir: &Path, config: Option<&WecomConfig>) -> bool {
         use std::sync::atomic::Ordering;
         if self.revoked.load(Ordering::Acquire) { return false; }
-        if config.is_some_and(|cfg| allowed(dir, cfg, self.accounts, &self.chat, &self.request.member)) { return true; }
+        if self.revocations == Self::revocations(&self.shared, &self.chat) && config.is_some_and(|cfg| allowed(dir, cfg, self.accounts, &self.chat, &self.request.member)) { return true; }
         self.revoked.store(true, Ordering::Release);
         lock(&self.shared).approvals.remove(&self.chat);
         false
@@ -684,6 +691,8 @@ pub fn health_line(dir: &Path) -> Option<String> {
 #[derive(Default)]
 pub struct Shared {
     approvals: HashMap<String, Vec<Open>>,
+    /// How often a chat's pairing was found revoked by the handler.
+    revocations: HashMap<String, u32>,
     in_flight: usize,
 }
 
@@ -805,7 +814,7 @@ impl Handler {
                 (chat, text.chars().take(8_000).collect())
             }
             None => {
-                if !paired(&self.dir, &config, self.accounts, &message.from) {
+                if !paired(&self.dir, &config, self.accounts, &message.from) || self.revoked(&message).await {
                     self.unpaired(&message).await;
                     return;
                 }
@@ -859,6 +868,21 @@ impl Handler {
         }
     }
 
+    /// Whether a paired member sends a new code because the pairing was revoked: it is dropped then,
+    /// with what was open in the chat, and the code is redeemed as a first one is.
+    async fn revoked(&self, message: &Incoming) -> bool {
+        let chat = chat_key(&message.from);
+        let revoked = self.accounts
+            && crate::bindings::pair_code(&message.text).is_some()
+            && crate::bindings::forget_revoked(&self.dir, &crate::bindings::home_of(&self.dir), "wecom", &message.from).await;
+        if revoked {
+            let mut shared = lock(&self.shared);
+            shared.approvals.remove(&chat);
+            *shared.revocations.entry(chat).or_default() += 1;
+        }
+        revoked
+    }
+
     /// A one-to-one message from a member who is not paired: on a node with accounts a pairing code
     /// binds them; otherwise one line a day, and nothing reaches the hub.
     async fn unpaired(&mut self, message: &Incoming) {
@@ -877,11 +901,14 @@ impl Handler {
                 Err(refused) => {
                     // Only a code the primary refused is a wrong guess: an accounts service that is
                     // down must not lock a member out, or the whole bridge, until restart.
-                    if matches!(refused, crate::bindings::Refused::Invalid) {
+                    let line = if matches!(refused, crate::bindings::Refused::Invalid) {
                         self.wrong_codes.insert(message.from.clone(), tried + 1);
                         self.wrong_total += 1;
-                    }
-                    self.replier.say_if_free(&chat, &message.req_id, &render(&Line::NotPaired, self.lang(text)));
+                        Line::NotPaired
+                    } else {
+                        Line::CodeNotChecked
+                    };
+                    self.replier.say_if_free(&chat, &message.req_id, &render(&line, self.lang(text)));
                 }
             }
         } else if crate::bindings::hint_due(&self.dir, &chat, store::now_secs()) {
@@ -937,17 +964,24 @@ pub struct Renderer {
     airgapped: AirGap,
     /// Chats that got the line about the air gap since it came on.
     gap_told: HashSet<String>,
+    unshown: crate::hub::Unshown,
 }
 
 impl Renderer {
     pub fn new(dir: PathBuf, shared: SharedRef, replier: Replier, timing: &Timing) -> Renderer {
-        Renderer { accounts: false, dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new(), requests: HashMap::new(), airgapped: Arc::new(|| false), gap_told: HashSet::new() }
+        Renderer { accounts: false, dir, shared, replier, language: None, draft_every: timing.draft_every, end_grace: timing.end_grace, turns: HashMap::new(), requests: HashMap::new(), airgapped: Arc::new(|| false), gap_told: HashSet::new(), unshown: crate::hub::Unshown::default() }
     }
 
     /// Reads the user's air gap level: with it on, no part of a conversation is sent.
     #[must_use]
     pub fn with_airgapped(mut self, airgapped: AirGap) -> Renderer {
         self.airgapped = airgapped;
+        self
+    }
+
+    #[must_use]
+    pub fn with_hub(mut self, hub: &mpsc::UnboundedSender<Inbound>) -> Renderer {
+        self.unshown = crate::hub::Unshown::to(hub);
         self
     }
 
@@ -1056,8 +1090,10 @@ impl Renderer {
             Outbound::Notice { text, .. } if text == withheld && !self.gap_told.insert(chat.clone()) => {}
             Outbound::Notice { text, .. } if text.starts_with(AIRGAP_LINE) => self.say(&chat, &text).await,
             Outbound::WecomCallback { request, .. } => {
-                let mut shared = lock(&self.shared);
-                shared.in_flight = shared.in_flight.saturating_sub(1);
+                {
+                    let mut shared = lock(&self.shared);
+                    shared.in_flight = shared.in_flight.saturating_sub(1);
+                }
                 let request = Callback::new(&chat, request, self.accounts, &self.shared);
                 if let Some(route) = self.requests.get_mut(&chat) {
                     route.latest = Some(request);
@@ -1079,21 +1115,17 @@ impl Renderer {
             // The hub offers node pairing only to NODE_PAIR_KINDS.
             Outbound::NodePairApproval { .. } => {}
             Outbound::Approval { id, text, options, .. } => {
-                if self.request(&chat, ReplyTo::Turn).is_none() { return; }
-                let Some(code) = self.new_code(&chat) else { return };
+                if self.request(&chat, ReplyTo::Turn).is_none() { return self.unshown.tell(&chat, &id); }
+                let Some(code) = self.new_code(&chat) else { return self.unshown.tell(&chat, &id) };
                 lock(&self.shared).approvals.entry(chat.clone()).or_default().push(Open { nonce: id.clone(), code: code.clone(), options: options.len() });
                 let lang = self.lang(&text);
-                let body = if options.len() == 2 {
-                    render(&Line::Approval { request: &text, code: &code }, lang)
-                } else {
-                    let listing: Vec<String> = options.iter().enumerate().map(|(i, option)| format!("{}. {option}", i + 1)).collect();
-                    render(&Line::PickNumber { request: &format!("{text}\n{}", listing.join("\n")), code: &code }, lang)
-                };
+                let body = crate::wechat_ilink::approval_body(&text, &options, &code, lang);
                 // A request the chat did not see whole cannot be answered from it.
-                if !self.send(&chat, &body, ReplyTo::Turn, &withheld).await
-                    && let Some(list) = lock(&self.shared).approvals.get_mut(&chat)
-                {
-                    list.retain(|open| open.nonce != id);
+                if !self.send(&chat, &body, ReplyTo::Turn, &withheld).await {
+                    if let Some(list) = lock(&self.shared).approvals.get_mut(&chat) {
+                        list.retain(|open| open.nonce != id);
+                    }
+                    self.unshown.tell(&chat, &id);
                 }
             }
             Outbound::ApprovalClosed { id, outcome, .. } => {
@@ -1201,7 +1233,7 @@ pub fn start_with(
     let (events_tx, events_rx) = mpsc::channel(QUEUE_LIMIT);
     let replier = Replier::new(frames_tx, &timing);
     let shared: SharedRef = Arc::default();
-    let mut renderer = Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).with_airgapped(airgapped.clone());
+    let mut renderer = Renderer::new(dir.clone(), shared.clone(), replier.clone(), &timing).with_language(language).with_airgapped(airgapped.clone()).with_hub(&hub);
     renderer.accounts = accounts;
     tokio::spawn(renderer.run(outbound));
     let mut handler = Handler::new(dir.clone(), hub, shared, replier, accounts).with_refusal_every(timing.refusal_every);

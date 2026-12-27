@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 // Automations in Scheduled as the whole window shows them, with `[features] scheduled_view` on and off.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -36,6 +37,7 @@ function fakeBridge(on: boolean, target: Record<string, unknown> | null = null, 
   };
   window.electronBridge = {
     sendMessageFromView: async (message: { type: string; message?: unknown; method?: string; path?: string }) => {
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return target;
       if (message.type === "prefs/read") return { welcomed: true };

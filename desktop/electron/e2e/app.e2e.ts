@@ -332,6 +332,16 @@ test("New thread with a folder named starts nothing until the first message, whi
   }
 });
 
+/** The command lines of the processes started for `home` that still run (Linux; elsewhere none are looked for). */
+function running(home: string): string[] {
+  if (process.platform !== "linux") return [];
+  return fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+    const read = (file: string) => { try { return fs.readFileSync(`/proc/${pid}/${file}`, "utf8"); } catch { return ""; } };
+    const command = read("cmdline");
+    return command && (command.includes(home) || read("environ").includes(home)) ? [`${pid} ${command.replaceAll("\0", " ").slice(0, 200)}`] : [];
+  });
+}
+
 // A read the file system never answers (a macOS folder-access prompt left open, here a FIFO nobody
 // writes) holds a libuv worker, and Node's teardown waits for it: a Mac kept the main process alive,
 // windowless, after SIGTERM. Started without Playwright, as the SIGTERM test above.
@@ -356,6 +366,55 @@ test("SIGTERM quits the app while a read of the user's folders hangs", async () 
     expect(await ended).toBe(true);
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    // Chromium's helpers end a little after the main process and still write into the home (tracker #2473).
+    await expect.poll(() => running(home), { message: "processes the app left behind", timeout: 15_000 }).toEqual([]);
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+/** The app window on Ask, up and past its agent's start, with the message box holding the keys. */
+async function windowForKeys(prefix: string) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const app = await launch({
+    args: [main],
+    env: { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), RAGON_BIN: standIn(home) },
+  });
+  const page = await app.firstWindow();
+  await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 30_000 });
+  await expect.poll(() => runs(home).some((args) => args.includes("app-server")), { timeout: 30_000 }).toBe(true);
+  await page.getByPlaceholder("Ask anything…").click();
+  return { home, app, page };
+}
+
+test("F11 makes the real window full screen, and the next press leaves it (#3073)", async () => {
+  const { home, app, page } = await windowForKeys("ragon-app-e2e-f11-");
+  const fullScreen = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isFullScreen());
+  try {
+    expect(await fullScreen()).toBe(false);
+    await page.keyboard.press("F11");
+    await expect.poll(fullScreen).toBe(true);
+    await page.keyboard.press("F11");
+    await expect.poll(fullScreen).toBe(false);
+  } finally {
+    await closeApp(app);
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test("the quit key ends the app's process (#3077)", async () => {
+  const { home, app, page } = await windowForKeys("ragon-app-e2e-quit-");
+  const child = app.process();
+  try {
+    // A quit within a second of the agent's start never ends under Playwright (see apps.ts).
+    await page.waitForTimeout(3_000);
+    expect(child.exitCode).toBeNull();
+    // The app can be gone before Playwright hears the key go up.
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+q" : "Control+q").catch((error: Error) => {
+      if (!/has been closed/.test(error.message)) throw error;
+    });
+    await expect.poll(() => child.exitCode !== null || child.signalCode !== null, { timeout: 15_000 }).toBe(true);
+  } finally {
+    await closeApp(app);
     fs.rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

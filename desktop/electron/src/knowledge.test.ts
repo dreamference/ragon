@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { addKnowledge, knowledgeCollection, knowledgeFolder, listKnowledge, removeKnowledge } from "./knowledge";
+import { skipWithoutLinks } from "./symlink-support";
 
 const scratch: string[] = [];
 const folder = () => {
@@ -33,10 +34,11 @@ describe("a project's knowledge files", () => {
     expect((await removeKnowledge(home, "p-1", "style.md")).map((file) => file.name)).toEqual(["style (2).md"]);
   });
 
-  it("refuse a folder, a link, a name with a folder in it and a project id that is not one", async () => {
+  it("refuse a folder, a link, a name with a folder in it and a project id that is not one", async (context) => {
     const home = folder();
     const source = folder();
     fs.writeFileSync(path.join(source, "real.txt"), "x");
+    skipWithoutLinks(context);
     fs.symlinkSync(path.join(source, "real.txt"), path.join(source, "link.txt"));
     await expect(addKnowledge(home, "p", [source])).rejects.toThrow(/not a file/);
     await expect(addKnowledge(home, "p", [path.join(source, "link.txt")])).rejects.toThrow(/not a file/);

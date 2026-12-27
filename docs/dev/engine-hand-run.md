@@ -13,7 +13,7 @@ The second job reads `.github/engine-hand-runs/<engine commit>/`:
 | --- | --- | --- |
 | `results.xml` | CTest | one row for each contract, with its output |
 | `pytest.json` | pytest itself | for each pytest process its contract, its exit, and every case with its file and the outcome of setup, call and teardown |
-| `record.json` | the script | engine commit, test list, CTest's exit, the SHA-256 of the server, the build key and the SHA-256 of the `ragon` program, and `results_sha256`, the SHA-256 of `results.xml`, `pytest.json` and the line `<build key> <SHA-256 of the program>` |
+| `record.json` | the script | engine commit, test list, CTest's exit, the SHA-256 of the server, the build key and the SHA-256 of the `ragon` program, and `results_sha256`, the SHA-256 of `results.xml`, `pytest.json` and the line `<SHA-256 of the server> <build key> <SHA-256 of the program>` |
 
 `run` loads `scripts/engine_hand_run_plugin/hand_run_cases.py` into every pytest that CTest starts, through `PYTEST_ADDOPTS`. The plugin writes one file per process. CTest tells a test neither its name nor its row, so `run` finds the contract by the command that CTest has registered for it. What a test prints decides nothing.
 
@@ -68,7 +68,7 @@ If it differs, put the pin on the new line, build the program again there, remov
 ### What the key does not show
 
 - The key does not cover the compiler or the build machine, and nothing ties it to the bytes of the program: a program copied by hand over the built one, beside the old `build-key`, is not noticed. The recorded SHA-256 lets a reviewer compare the two.
-- A changed digest is noticed because `results_sha256` covers it. Someone who writes a whole false record, with a new `results_sha256`, is not found by this check.
+- A changed digest of the server or the program is noticed because `results_sha256` covers both. `run` also compares the recorded server with the file it ran; where that build still exists, `check --build <build directory>` does so again. GitHub's runner builds its own server, whose bytes may differ, so it compares only the record. Someone who writes a whole false record, with a new `results_sha256`, is not found by this check.
 
 ## Make the run
 

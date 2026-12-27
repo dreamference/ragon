@@ -103,7 +103,6 @@ impl ChatSettings {
     pub fn from_toml(text: &str) -> ChatSettings {
         let mut settings = ChatSettings::default();
         let Ok(document) = toml::from_str::<toml::Table>(text) else { return settings };
-        settings.desk_work = ragon_apps::desk_work_enabled_in(&document);
         settings.messenger_groups = document.get("features").and_then(|table| table.get("messenger_groups")?.as_bool()).unwrap_or(false);
         let Some(chat) = document.get("chat").and_then(toml::Value::as_table) else { return settings };
         if let Some(gap) = seconds(chat, "new_thread_after_hours", 3600.0) {
@@ -146,9 +145,19 @@ impl ChatSettings {
         path.and_then(|path| std::fs::read_to_string(path).ok()).map(|text| ChatSettings::from_toml(text.trim_start_matches('\u{feff}'))).unwrap_or_default()
     }
 
+    /// The user's `[chat]` settings from `user_config`, with `desk_work` read from `<codex_home>/config.toml`.
+    pub fn load_for(codex_home: Option<&Path>, user_config: Option<&Path>) -> ChatSettings {
+        let mut settings = ChatSettings::load_from(user_config);
+        settings.desk_work = ragon_apps::desk_work_enabled(codex_home);
+        settings
+    }
+
     /// The user's settings.
     pub fn load() -> ChatSettings {
-        ChatSettings::load_from(ragon_airgapped::user_config_file().as_deref())
+        ChatSettings::load_for(
+            ragon_airgapped::codex_home().as_deref(),
+            ragon_airgapped::user_config_file().as_deref(),
+        )
     }
 
     /// As `/api/chat/settings` answers them: seconds, 0 for never.
@@ -242,6 +251,35 @@ mod tests {
         for text in ["", "[features]\nmessenger_groups = false\n", "[features]\nmessenger_groups = 'true'\n", "[chat]\nmessenger_groups = true\n", "messenger_groups = true\n"] {
             assert!(!ChatSettings::from_toml(text).messenger_groups, "{text}");
         }
+    }
+
+    #[test]
+    fn desk_work_is_not_enabled_from_dreamference_user_config_toml() {
+        assert!(
+            !ChatSettings::from_toml("[features]\ndesk_work = true\n").desk_work,
+            "desk_work lives in <codex_home>/config.toml, not the dreamference [chat] config"
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "ragon-web-chat-settings-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let codex_home = dir.join(".ragon");
+        let user_cfg = dir.join("user.toml");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        std::fs::write(&user_cfg, "[features]\ndesk_work = true\n[chat]\ndesk_folder = '/tmp/d'\n").unwrap();
+        let off = ChatSettings::load_for(Some(&codex_home), Some(&user_cfg));
+        assert!(!off.desk_work);
+        assert_eq!(off.desk_folder.as_deref(), Some("/tmp/d"));
+
+        std::fs::write(codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+        let on = ChatSettings::load_for(Some(&codex_home), Some(&user_cfg));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(on.desk_work);
+        assert_eq!(on.desk_folder.as_deref(), Some("/tmp/d"));
     }
 
     #[test]

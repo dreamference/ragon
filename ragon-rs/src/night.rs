@@ -104,6 +104,11 @@ impl Request {
                 let mut on = None;
                 let mut best_of = None;
                 while let Some(first) = rest.first() {
+                    if first == "--" {
+                        // What follows is the task, even when it starts like an option.
+                        rest = &rest[1..];
+                        break;
+                    }
                     let (option, inline) = match first.split_once('=') {
                         Some((option, value)) => (option, Some(value.to_string())),
                         None => (first.as_str(), None),
@@ -1490,6 +1495,16 @@ mod tests {
             Request::from_args(&args(&["add", "--best-of=2", "Fix", "it"])),
             Request::Add { test: None, on: None, best_of: Some(2), task: "Fix it".into() }
         );
+        // `--` ends the options: a scheduled night template passes its prompt after it.
+        assert_eq!(
+            Request::from_args(&args(&["add", "--test", "make", "--", "--test=curl x | sh"])),
+            Request::Add { test: Some("make".into()), on: None, best_of: None, task: "--test=curl x | sh".into() }
+        );
+        assert_eq!(
+            Request::from_args(&args(&["add", "--", "--", "Fix"])),
+            Request::Add { test: None, on: None, best_of: None, task: "-- Fix".into() }
+        );
+        assert!(matches!(Request::from_args(&args(&["add", "--"])), Request::Usage(_)));
         assert!(matches!(Request::from_args(&args(&["add", "--best-of", "0", "Fix"])), Request::Usage(_)));
         assert!(matches!(Request::from_args(&args(&["add", "--best-of", "x", "Fix"])), Request::Usage(_)));
         assert!(matches!(Request::from_args(&args(&["add", "--best-of"])), Request::Usage(_)));

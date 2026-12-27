@@ -105,6 +105,21 @@ describe("the row over the window", () => {
     expect(sent.find((message) => message.type === "app/menu")).toEqual({ type: "app/menu", name: "View", x: 0, y: 0 });
   });
 
+  it("asks the main process to maximize the window when the row itself is double-clicked, and not when a button in it is (tracker #3435)", async () => {
+    const sent = desktop();
+    await open();
+    const start = sent.length;
+    // What the double-clicks made the page ask the main process to do to the window; its other window messages (which
+    // windows are open) are not theirs.
+    const controls = () => sent.slice(start).filter((message) => /^window\/(minimize|maximize|close)$/.test(message.type));
+    const doubleClick = (target: Element) => act(async () => { target.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
+    await doubleClick(host.querySelector(".title-row")!);
+    expect(controls()).toEqual([{ type: "window/maximize" }]);
+    // A double-click on a menu's name is that button's (it opens the menu); the row behind it stays out of it.
+    await doubleClick(host.querySelector('.title-row [role="menuitem"]')!);
+    expect(controls()).toEqual([{ type: "window/maximize" }]);
+  });
+
   it("leaves the menus to the system's menu bar on a Mac", async () => {
     await show(<TitleRow mac onMenu={vi.fn()} onMaximize={vi.fn()}><i /></TitleRow>);
     expect(host.querySelector('[role="menubar"]')).toBeNull();

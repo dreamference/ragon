@@ -17,6 +17,7 @@
 //! readable by a command the agent runs; §6 says what that means for each.
 
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 
@@ -199,6 +200,7 @@ impl TelegramConfig {
 
 /// One lock for `wechat-state.json` in this process (see `WechatState::update`).
 static WECHAT_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static MATRIX_STATE_FILE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// `wechat.json` (specs/DREAMFERENCE_RAGON_MESSENGERS_KAKAO_WECHAT.md §6.1), 0600: what iLink's
 /// binding returned, and the consent. `"enabled": true` is what the egress audit's declared
@@ -436,6 +438,10 @@ pub struct MatrixState {
     pub next_batch: Option<String>,
     /// The direct room the bridge opened for each allowed user.
     pub rooms: BTreeMap<String, String>,
+    /// Rooms that had other readers: never a direct chat again, also with groups turned off.
+    pub groups: BTreeSet<String>,
+    /// Who first wrote privately in a room: private answers there go to that person only.
+    pub peers: BTreeMap<String, String>,
 }
 
 impl MatrixState {
@@ -445,18 +451,31 @@ impl MatrixState {
 
     pub fn load(dir: &Path) -> MatrixState {
         let value = read_json(&Self::path(dir));
+        let names = |key: &str| -> BTreeMap<String, String> {
+            let map = value.get(key).and_then(Value::as_object);
+            map.map(|map| map.iter().filter_map(|(name, of)| Some((name.clone(), of.as_str()?.to_string()))).collect()).unwrap_or_default()
+        };
         MatrixState {
             next_batch: value.get("next_batch").and_then(Value::as_str).map(str::to_string),
-            rooms: value
-                .get("rooms")
-                .and_then(Value::as_object)
-                .map(|rooms| rooms.iter().filter_map(|(user, room)| Some((user.clone(), room.as_str()?.to_string()))).collect())
-                .unwrap_or_default(),
+            rooms: names("rooms"),
+            groups: value.get("groups").and_then(Value::as_array).map(|rooms| rooms.iter().filter_map(|room| Some(room.as_str()?.to_string())).collect()).unwrap_or_default(),
+            peers: names("peers"),
         }
     }
 
+    /// Changes the file under this process's lock, on what it holds now, when `change` says it did
+    /// something: the syncer and the renderer both write it.
+    pub fn update(dir: &Path, change: impl FnOnce(&mut MatrixState) -> bool) -> std::io::Result<()> {
+        let _guard = MATRIX_STATE_FILE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = Self::load(dir);
+        if change(&mut state) {
+            state.save(dir)?;
+        }
+        Ok(())
+    }
+
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
-        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms }).to_string())
+        write_private(&Self::path(dir), &json!({ "next_batch": self.next_batch, "rooms": self.rooms, "groups": self.groups, "peers": self.peers }).to_string())
     }
 }
 
@@ -999,7 +1018,8 @@ mod tests {
         assert_eq!(config.allowed, vec!["@owner:x".to_string()]);
         write_private(&MatrixConfig::path(&dir), r#"{"homeserver":"http://127.0.0.1:6167"}"#).unwrap();
         assert_eq!(MatrixConfig::load(&dir), None);
-        let mut state = MatrixState { next_batch: Some("s1".to_string()), ..Default::default() };
+        let mut state = MatrixState { next_batch: Some("s1".to_string()), groups: ["!team:x".to_string()].into(), ..Default::default() };
+        state.peers.insert("!made:x".into(), "@owner:x".into());
         state.rooms.insert("@owner:x".to_string(), "!r:x".to_string());
         state.save(&dir).unwrap();
         assert_eq!(MatrixState::load(&dir), state);

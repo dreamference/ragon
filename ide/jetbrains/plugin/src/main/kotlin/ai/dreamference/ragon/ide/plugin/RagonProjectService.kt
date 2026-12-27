@@ -8,7 +8,6 @@ import ai.dreamference.ragon.ide.AnswerResult
 import ai.dreamference.ragon.ide.ApprovalCoordinator
 import ai.dreamference.ragon.ide.ApprovalEvent
 import ai.dreamference.ragon.ide.ApprovalHost
-import ai.dreamference.ragon.ide.ApprovalIdentity
 import ai.dreamference.ragon.ide.ApprovalKind
 import ai.dreamference.ragon.ide.PendingApproval
 import ai.dreamference.ragon.ide.UndoResult
@@ -127,9 +126,7 @@ class RagonProjectService(private val project: Project) : Disposable {
         if (coordinator !== approvals) return M.text("staleSession")
         val result = when (approval.kind) {
             ApprovalKind.FILE_CHANGE -> coordinator.answerFileChange(approval, decision)
-            ApprovalKind.COMMAND -> coordinator.answerCommand(
-                ApprovalIdentity(approval.requestId, approval.threadId, approval.turnId, approval.itemId), decision,
-            )
+            ApprovalKind.COMMAND -> coordinator.answerCommand(approval, decision)
         }
         return when (result) {
             is AnswerResult.Won -> null
@@ -137,9 +134,9 @@ class RagonProjectService(private val project: Project) : Disposable {
         }
     }
 
-    fun openDiff(coordinator: ApprovalCoordinator, threadId: String, itemId: String): Boolean {
+    fun openDiff(coordinator: ApprovalCoordinator, threadId: String, turnId: String, itemId: String): Boolean {
         if (coordinator !== approvals) return false
-        return DiffOpener.open(project, coordinator, threadId, itemId, isCurrent = { coordinator === approvals }) { decision, preview ->
+        return DiffOpener.open(project, coordinator, threadId, turnId, itemId, isCurrent = { coordinator === approvals }) { decision, preview ->
             if (coordinator === approvals) {
                 val result = coordinator.answerFromDiff(preview, decision)
                 if (result is AnswerResult.Lost) log(ApprovalText.refusal(result))

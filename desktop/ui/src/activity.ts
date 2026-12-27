@@ -8,6 +8,7 @@ import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import type { Turn } from "./protocol/v2/Turn";
 
 import { insideFolder } from "./ask";
+import { changeOperation } from "./diff";
 
 export type ActivityKind = "command" | "files" | "tool" | "web" | "agents";
 
@@ -45,7 +46,8 @@ export function describeItem(item: ThreadItem): { kind: ActivityKind; summary: s
       return { kind: "command", summary: `Ran ${oneLine(item.command)}${item.exitCode !== null && item.exitCode !== 0 ? ` (exit ${item.exitCode})` : ""}`, failed: item.exitCode !== null && item.exitCode !== 0 };
     case "fileChange": {
       const names = item.changes.map((change) => change.path.split(/[\\/]/).pop() ?? change.path);
-      const verb = item.changes.every((change) => change.kind.type === "add") ? "Added" : item.changes.every((change) => change.kind.type === "delete") ? "Deleted" : "Edited";
+      const operations = item.changes.map(changeOperation);
+      const verb = operations.every((operation) => operation === "add") ? "Added" : operations.every((operation) => operation === "delete") ? "Deleted" : operations.includes("unknown") ? "Changed" : "Edited";
       const shown = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
       return { kind: "files", summary: `${verb} ${shown}`, failed: item.status === "failed" || item.status === "declined" };
     }
@@ -85,12 +87,12 @@ export function merged(lists: ActivityEntry[][], kinds: ReadonlySet<ActivityKind
 }
 
 /** "Today", "Yesterday", or the date, for the timeline's day headings. */
-export function dayLabel(at: number, now = Date.now()): string {
+export function dayLabel(at: number, now = Date.now(), locale?: string | null): string {
   const day = new Date(at * 1000);
   const today = new Date(now);
   const start = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
   const days = Math.round((start(today) - start(day)) / 86_400_000);
   if (days === 0) return "Today";
   if (days === 1) return "Yesterday";
-  return day.toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  return day.toLocaleDateString(locale ?? undefined, { weekday: "short", day: "numeric", month: "short" });
 }

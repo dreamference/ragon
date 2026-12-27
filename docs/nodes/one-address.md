@@ -85,6 +85,7 @@ ragon-admin node door --close-model-port
 
 An admin adds a machine from the primary, or the new machine asks to join; see
 [Pairing a node](connect.md#pairing-by-request). A machine that already has accounts joins with
-[`ragon-admin node join`](clusters.md#make-this-machine-a-node-of-another-cluster).
+[`ragon-admin node join`](clusters.md#make-this-machine-a-node-of-another-cluster). Both work with the old
+port closed too: the new machine asks at the new address first.
 
 The admin's page is [Manage a cluster](manage-cluster.md): the state of each node, drain and limits.

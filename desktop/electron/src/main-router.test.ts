@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +12,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
+import { closeLocalWebSession } from "./automations";
 import { SPEECH_URL } from "./voice";
 import { INCOGNITO_MARK } from "./ask";
 import { hardenedArgs } from "./git";
@@ -20,6 +22,7 @@ import { CompanyLogin } from "./company-login";
 import { writeEnvironment } from "./environments";
 import { createMessageHandler } from "./main";
 import { McpSignin } from "./mcp-signin";
+import { MONITOR_PATH } from "./monitor";
 import { Nodes } from "./nodes";
 import { PetStatus } from "./pet";
 import { Prefs } from "./prefs";
@@ -199,6 +202,7 @@ function fixture() {
   const mcpSignin = new McpSignin(() => agent, () => findRagon(null), { request }, async () => {}, desktop.openExternal);
   const remoteAwake = { available: true, setPreference: vi.fn() };
   const remoteSessions = { closeAll: vi.fn(), handle: vi.fn(async (): Promise<unknown> => ({ on: false })) };
+  const renewSignIn = vi.fn(async () => {});
   const sshProjects = new Map<number, SshProject>();
   const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
   const handle = createMessageHandler({
@@ -208,13 +212,13 @@ function fixture() {
     session: new WindowSession(path.join(home, "windows.json")),
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
-    syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn: vi.fn(async () => {}),
+    syncRecall: vi.fn(), quickStatus: () => quick, saveWindowState: false, renewSignIn,
     startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
     home, agent, ask, file, server, nodes, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
-    taskEvent, adminTransport, request, remoteAwake, remoteSessions, sshProjects, closeSshProject,
+    taskEvent, adminTransport, request, remoteAwake, remoteSessions, renewSignIn, sshProjects, closeSshProject,
   };
 }
 
@@ -269,11 +273,103 @@ const ofChat = (cwd: string) => ({ cwd, env: expect.objectContaining({ CODEX_THR
 
 const cloudTask = { environmentId: "env-fixture", environmentLabel: "Fixture", branch: "topic", prompt: "Fix it" };
 let cloudNode: http.Server | null = null;
+let localWeb: https.Server | null = null;
+let renewalClock = 0;
 
-afterEach(() => {
+function der(tag: number, ...parts: Buffer[]): Buffer {
+  const body = Buffer.concat(parts);
+  const length = body.length < 128 ? [body.length]
+    : body.length < 256 ? [0x81, body.length]
+    : [0x82, body.length >> 8, body.length & 0xff];
+  return Buffer.concat([Buffer.from([tag, ...length]), body]);
+}
+
+/** A self-signed certificate for `ragon-desktop.localhost`, built in memory without spawning `openssl`. */
+const localWebTls = (() => {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const spki = publicKey.export({ type: "spki", format: "der" });
+  const alg = der(0x30, Buffer.from([0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02]));
+  const host = Buffer.from("ragon-desktop.localhost", "ascii");
+  const name = der(0x30, der(0x31, der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), der(0x0c, host))));
+  const validity = der(0x30, der(0x17, Buffer.from("250101000000Z")), der(0x17, Buffer.from("491231235959Z")));
+  const san = der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), der(0x04, der(0x30, der(0x82, host))));
+  const tbs = der(0x30,
+    der(0xa0, Buffer.from([0x02, 0x01, 0x02])),
+    Buffer.from([0x02, 0x01, 0x01]),
+    alg, name, validity, name, spki,
+    der(0xa3, der(0x30, san)),
+  );
+  const signature = sign("sha256", tbs, privateKey);
+  const certDer = der(0x30, tbs, alg, der(0x03, Buffer.from([0x00]), signature));
+  const lines = certDer.toString("base64").match(/.{1,64}/g) ?? [];
+  return {
+    key: privateKey.export({ type: "pkcs8", format: "pem" }),
+    cert: `-----BEGIN CERTIFICATE-----\n${lines.join("\n")}\n-----END CERTIFICATE-----\n`,
+  };
+})();
+
+afterEach(async () => {
   cloudNode?.close();
   cloudNode = null;
+  closeLocalWebSession();
+  if (localWeb) {
+    const closing = localWeb;
+    localWeb = null;
+    closing.closeAllConnections();
+    await new Promise<void>((resolve) => { closing.close(() => resolve()); });
+  }
 });
+
+/**
+ * A stand-in local `ragon web` that answers 401 on the first `routePath` call, refuses a fresh
+ * `/login` with 403 until `renewSignIn` runs, and answers 200 on the renewed session.
+ */
+async function stubLocalWeb(f: Fixture, routePath: string, answer: unknown) {
+  renewalClock += 61_000;
+  vi.spyOn(performance, "now").mockReturnValue(renewalClock);
+  const webDir = path.join(f.agent, "web");
+  fs.mkdirSync(webDir, { recursive: true, mode: 0o700 });
+  fs.chmodSync(webDir, 0o700);
+  fs.writeFileSync(path.join(webDir, "token"), "fixture\n", { mode: 0o600 });
+  const cookies: (string | undefined)[] = [];
+  let signIns = 0;
+  let stale = false;
+  let renewed = false;
+  f.renewSignIn.mockImplementation(async () => {
+    renewed = true;
+  });
+  const server = https.createServer(localWebTls, (req, res) => {
+    if (req.url === routePath) {
+      cookies.push(req.headers.cookie);
+      if (!renewed || req.headers.cookie === "ragon_app_session=s1") {
+        stale = true;
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(answer));
+      return;
+    }
+    signIns += 1;
+    if (stale && !renewed) {
+      res.writeHead(403, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: "wrong_account", error_description: "Sign in to the app." }));
+      return;
+    }
+    res.writeHead(200, { "Set-Cookie": `ragon_app_session=s${signIns}; HttpOnly` });
+    res.write("{}\n");
+  });
+  localWeb = server;
+  await new Promise<void>((resolve) => { server.listen(0, "127.0.0.1", resolve); });
+  const { port } = server.address() as AddressInfo;
+  fs.writeFileSync(
+    path.join(webDir, "server.json"),
+    JSON.stringify({ port, desktop_certificate: localWebTls.cert }),
+    { mode: 0o600 },
+  );
+  return cookies;
+}
 
 /** A primary node on the loopback address that gives one answer to every request, and what it was asked. */
 async function stubCloud(agent: string, answer: unknown) {
@@ -320,9 +416,15 @@ function sshHost({ agent, home }: Fixture) {
   switchOn(agent, "remote_sessions");
   fs.mkdirSync(path.join(home, ".ssh"));
   fs.writeFileSync(path.join(home, ".ssh", "config"), "Host fixture-host\n  HostName ssh.example.invalid\n");
-  desktop.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
+  desktop.spawn.mockImplementation((file: string, args: string[], options: { stdio?: unknown }) => {
     expect([file, args[0], args.at(-1)]).toEqual(["ssh", "-G", "fixture-host"]);
-    callback(null, { stdout: "hostname ssh.example.invalid\nuser fixture\nport 22\n" });
+    expect(options.stdio).toEqual(["ignore", "pipe", "pipe"]);
+    const { child } = fakeChild();
+    queueMicrotask(() => {
+      child.stdout.write("hostname ssh.example.invalid\nuser fixture\nport 22\n");
+      child.emit("close", 0);
+    });
+    return child;
   });
   return { alias: "fixture-host", endpoint: { hostname: "ssh.example.invalid", user: "fixture", port: "22" } };
 }
@@ -399,6 +501,7 @@ function worktreeFixture(f: Fixture, ...replies: GitReply[]) {
   const commands = stubGit(f, [
     [["worktree", "list", "--porcelain", "-z"], `worktree ${checkout}\0HEAD ${sha}\0detached\0\0`],
     [["rev-parse", "--git-path", "codex-thread.json"], "codex-thread.json"],
+    [["rev-parse", "--git-path", "ragon-permanent.json"], "ragon-permanent.json"],
     ...replies,
   ]);
   return { root, checkout, base: { sourceCwd: f.home, root }, ...commands };
@@ -475,7 +578,7 @@ function spawnFixture() {
 
 const cases = {
   "account/state": ({ home }) => {
-    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"signedIn":true,"user":"fixture"}']);
+    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"accounts":true,"setup":false,"signedIn":true,"apiKey":false,"primaryId":"node-1","user":"fixture"}']);
     return [{}, value(expect.objectContaining({ reachable: true, signedIn: true, user: "fixture" }))];
   },
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
@@ -536,6 +639,7 @@ const cases = {
       expect(desktop.execFile).toHaveBeenCalledWith(executable, ["advise", "--status"], expect.objectContaining(ofChat(home)), expect.any(Function));
     })];
   },
+  "work/browser-status": () => [{}, value({ switchable: null, firstRun: null, chats: [] })],
   "work/advise": ({ home }) => {
     const executable = stubRagon(home, [["advise", "fixture"], "fixture answer\n"]);
     return [{ question: "fixture", cwd: home, thread }, value({ ok: true, text: "fixture answer" }, () => {
@@ -668,7 +772,13 @@ const cases = {
       expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(admin, ["night", "run"], { detached: true, stdio: "ignore" });
     })];
   },
-  "automations/request": () => [{ method: "GET", path: "/api/automations" }, value(expect.objectContaining({ automations: [] }))],
+  "automations/request": async (f) => {
+    const cookies = await stubLocalWeb(f, "/api/automations", { automations: [{ id: relative }] });
+    return [{ method: "GET", path: "/api/automations" }, value({ automations: [{ id: relative }] }, () => {
+      expect(f.renewSignIn).toHaveBeenCalledOnce();
+      expect(cookies).toEqual(["ragon_app_session=s1", "ragon_app_session=s3"]);
+    })];
+  },
   "notify/test": () => [{}, value(null, () => expect(desktop.notify).toHaveBeenCalledOnce())],
   "insights": () => [{}, value(expect.objectContaining({ sessions: 0 }))],
   "personal/read": ({ agent }) => [{}, value({ path: path.join(agent, "AGENTS.md"), text: "" })],
@@ -689,7 +799,13 @@ const cases = {
     })];
   },
   "recall/prune": () => [{ keep: [thread] }, value(0)],
-  "monitor/status": () => [{}, value({ state: "unknown", lines: [] })],
+  "monitor/status": async (f) => {
+    const cookies = await stubLocalWeb(f, MONITOR_PATH, { node: { state: "ok" }, items: [] });
+    return [{}, value({ state: "ok", lines: [] }, () => {
+      expect(f.renewSignIn).toHaveBeenCalledOnce();
+      expect(cookies).toEqual(["ragon_app_session=s1", "ragon_app_session=s3"]);
+    })];
+  },
   "voice/transcribe": () => [{ mime: "audio/webm", data }, value({ text: "fixture transcript" })],
   "app/language": () => [{ locale: null }, value(null)],
   "app/menu": ({ own }) => [{ name: "File", x: 1, y: 2 }, value(null, () => {
@@ -701,6 +817,10 @@ const cases = {
   "git/repos": (f) => {
     stubGit(f);
     return [{ cwd: f.home }, value([f.home])];
+  },
+  "git/enclosing": (f) => {
+    stubGit(f);
+    return [{ cwd: f.home }, value({ root: f.home, inside: "" })];
   },
   "git/missing": () => [{}, value(null)],
   "git/status": (f) => {
@@ -853,6 +973,23 @@ const cases = {
     switchOn(agent, "remote_sessions");
     return [{}, value(true)];
   },
+  "handoff/interrupted": ({ agent }) => {
+    // Told also with the switch off meanwhile; a folder without the line is not a handoff's to tell.
+    for (const name of ["handoff-a", "handoff-b"]) fs.mkdirSync(path.join(agent, name));
+    fs.writeFileSync(path.join(agent, "handoff-a", "interrupted.txt"), "A handoff was cut off.");
+    return [{}, value([{ id: "handoff-a", text: "A handoff was cut off." }], () => {
+      expect(fs.readdirSync(agent).filter((name) => name.startsWith("handoff-")).sort()).toEqual(["handoff-a", "handoff-b"]);
+    })];
+  },
+  "handoff/dismiss": ({ agent }) => {
+    for (const name of ["handoff-a", "handoff-b"]) {
+      fs.mkdirSync(path.join(agent, name));
+      fs.writeFileSync(path.join(agent, name, "interrupted.txt"), "A handoff was cut off.");
+    }
+    return [{ id: "handoff-a" }, value(undefined, () => {
+      expect(fs.readdirSync(agent).filter((name) => name.startsWith("handoff-"))).toEqual(["handoff-b"]);
+    })];
+  },
   "handoff/send": ({ agent, home }) => {
     switchOn(agent, "remote_sessions");
     return [{ thread, cwd: home }, value(null, () => {
@@ -966,6 +1103,7 @@ const cases = {
     return [{}, value([expect.objectContaining({ name: bundleName })])];
   },
   "folder/check": ({ home }) => [{ dir: home }, value(true)],
+  "folder/same": ({ home }) => [{ dir: home, others: [home, path.dirname(home)] }, value([home])],
   "preview/open": ({ window }) => [{ id: relative, url: site, thread, cwd: null }, value(null, () => {
     expect(window.contentView.addChildView).toHaveBeenCalledOnce();
     expect(desktop.loadUrl).toHaveBeenCalledWith(site);
@@ -1112,6 +1250,28 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   }
 });
 
+it("automations/request asks the installed ragon for the machine's requirements file where no `ragon web` answers", async () => {
+  const f = fixture();
+  const fault = "/srv/policy/machine.toml could not be read, so what it can restrict is off: fixture";
+  const ragon = stubRagon(f.home, [["automations", "doctor", "--json"], JSON.stringify({ ok: false, automations_enabled: false, issues: [fault] })]);
+  await expect(f.handle({ type: "automations/request", method: "GET", path: "/api/automations" }, f.own))
+    .resolves.toMatchObject({ automations: [], not_run_here: fault });
+  expect(desktop.execFile).toHaveBeenCalledExactlyOnceWith(ragon, ["automations", "doctor", "--json"],
+    expect.objectContaining({ env: expect.objectContaining({ CODEX_HOME: f.agent }) }), expect.any(Function));
+});
+
+it("open/editor starts the editor the message names, not the first one found", async () => {
+  const f = fixture();
+  // A second editor on the fixture's PATH, behind `code` where the app lists them.
+  fs.writeFileSync(path.join(f.home, binName("zed")), "", { mode: 0o700 });
+  const found = (await f.handle({ type: "editors/list" }, f.own)) as { id: string; command: string }[];
+  expect(found.map((editor) => editor.id)).toContain("zed");
+  expect(found[0]?.id).not.toBe("zed");
+  spawnFixture();
+  await expect(f.handle({ type: "open/editor", dir: f.home, editor: "zed" }, f.own)).resolves.toBeNull();
+  expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith(path.join(f.home, binName("zed")), [f.home], expect.objectContaining({ cwd: f.home }));
+});
+
 it("forwards a vetted Admin action through the injected transport", async () => {
   const { handle, own, adminTransport } = fixture();
   const action = {
@@ -1178,6 +1338,42 @@ it("keeps remote sessions, server sign-in and file editing off by default", asyn
   for (const call of [request, desktop.execFile, desktop.spawn, desktop.messageBox]) expect(call).not.toHaveBeenCalled();
 });
 
+it("tells of a cut-off handoff in every window that is opened, until it is dismissed", async () => {
+  const { agent, handle, own } = fixture();
+  const lines = { "handoff-a": "The changes are in the Git stash.", "handoff-b": "The changes are in the file." };
+  for (const [name, line] of Object.entries(lines)) {
+    fs.mkdirSync(path.join(agent, name));
+    fs.writeFileSync(path.join(agent, name, "interrupted.txt"), line);
+  }
+  const told = async () => Object.fromEntries((await handle({ type: "handoff/interrupted" }, own) as { id: string; text: string }[]).map(({ id, text }) => [id, text]));
+  expect(await told()).toEqual(lines);
+  expect(await told()).toEqual(lines);
+  await handle({ type: "handoff/dismiss", id: "handoff-a" }, own);
+  expect(await told()).toEqual({ "handoff-b": lines["handoff-b"] });
+  await expect(handle({ type: "handoff/dismiss", id: "../sessions" }, own)).rejects.toThrow("not a handoff notice");
+  await handle({ type: "handoff/dismiss", id: "handoff-b" }, own);
+  expect(await told()).toEqual({});
+});
+
+it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {
+  const { agent, handle, home, own } = fixture();
+  switchOn(agent, "remote_sessions");
+  fs.mkdirSync(path.join(agent, "handoff-a"));
+  fs.writeFileSync(path.join(agent, "handoff-a", "interrupted.txt"), "A handoff was cut off.");
+  let answer = (_: { response: number }) => {};
+  desktop.messageBox.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const running = handle({ type: "handoff/send", thread, cwd: home }, own);
+  await vi.waitFor(() => expect(desktop.messageBox).toHaveBeenCalledOnce());
+  const told = handle({ type: "handoff/interrupted" }, own);
+  let early = false;
+  void told.then(() => { early = true; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(early).toBe(false);
+  answer({ response: 1 });
+  await expect(running).resolves.toBeNull();
+  await expect(told).resolves.toEqual([{ id: "handoff-a", text: "A handoff was cut off." }]);
+});
+
 it("tells the computer's wake lock when its preference is written", async () => {
   const { handle, own, remoteAwake } = fixture();
   await handle({ type: "prefs/write", values: { theme: "dark" } }, own);
@@ -1234,13 +1430,18 @@ it("writes a vetted approval reply and updates the pet", async () => {
   const f = fixture();
   const { input, child } = startChild(f);
   await f.handle({ type: "work/start" }, f.own);
-  const request = { id: 42, method: "item/fileChange/requestApproval", params: { threadId: thread } };
+  const about = { threadId: thread, turnId: "turn-1", itemId: "f1" };
+  const change = { path: "a.ts", kind: { type: "add" } };
+  const request = { id: 42, method: "item/fileChange/requestApproval", params: about };
+  child.stdout.write(JSON.stringify({ method: "item/started", params: { threadId: thread, turnId: "turn-1", item: { type: "fileChange", id: "f1", status: "inProgress", changes: [{ ...change, diff: "" }] } } }) + "\n");
   child.stdout.write(JSON.stringify(request) + "\n");
   expect(f.deliver).toHaveBeenCalledWith({ channel: "work://message", payload: request });
   f.hub.incoming(request);
   expect(f.petStatus.observe(request)).toBe(true);
   const message = { id: 42, result: { decision: "accept" } };
-  await expect(f.handle({ type: "work/send", message }, f.own)).resolves.toBeNull();
+  // It says what its card showed, which the server is not told.
+  await expect(f.handle({ type: "work/send", message }, f.own)).rejects.toThrow("has changed since it was shown");
+  await expect(f.handle({ type: "work/send", message: { ...message, seen: { method: request.method, params: about, item: { changes: [change] } } } }, f.own)).resolves.toBeNull();
   expect(input).toHaveBeenCalledExactlyOnceWith(JSON.stringify(message) + "\n");
   expect(f.sendPet).toHaveBeenCalledOnce();
   expect(f.petStatus.answered(42)).toBe(false);

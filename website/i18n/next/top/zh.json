@@ -1,5 +1,5 @@
 {
-  "top.tagline": "没有任何东西离开这台机器。",
+  "top.tagline": "默认情况下，没有任何遥测数据离开这台机器。",
   "top.nav_label": "顶部",
   "top.features": "功能",
   "top.menu_features": "功能",
@@ -18,7 +18,7 @@
   "top.benchmarks": "基准测试",
   "top.community": "社区",
   "top.d_terminal": "请求对你的仓库作出更改，并审阅 diff。",
-  "top.d_web": "在浏览器中使用 Ask 和 Work，仅限这台机器。",
+  "top.d_web": "在浏览器中使用 Ask 和 Work：仅限这台机器；在共享它的节点上，也可用此网页界面所服务的 Ragon 账户从您的网络访问。",
   "top.d_phone": "提出问题，并从机器获取一行状态信息。",
   "top.d_node": "在 DGX Spark、AMD Ryzen AI Max（Linux 或 Windows 11）或 Apple silicon Mac 上运行模型。",
   "top.d_linux": "从任意 Linux 电脑连接，或运行 Linux AMD Ryzen AI Max 节点。",
@@ -38,5 +38,7 @@
   "top.d_proof": "各项数字及其出处。",
   "top.discussions": "讨论",
   "top.d_issues": "报告问题或请求新功能。",
-  "top.d_discussions": "提出问题，或分享你如何使用 Ragon。"
+  "top.d_discussions": "提出问题，或分享你如何使用 Ragon。",
+  "top.whitepaper": "白皮书（PDF）",
+  "top.d_whitepaper": "技术白皮书"
 }

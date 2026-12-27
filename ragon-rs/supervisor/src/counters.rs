@@ -22,7 +22,7 @@ pub const PERFORMANCE_MONITOR_USERS: &str = "S-1-5-32-558";
 const MEMBER_IN_ALIAS: i32 = -2147023518;
 const MEMBER_NOT_IN_ALIAS: i32 = -2147023519;
 
-fn ps(text: &str) -> String {
+pub(crate) fn ps(text: &str) -> String {
     // PowerShell ends a single-quoted string at any of its four single-quote characters, the
     // typographic ones included (a path under a user named O’Brien), and a doubled one is the
     // escape for itself.

@@ -5,6 +5,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 
+import { useDesktopText } from "./i18n/desktop";
 import { KIND_LABELS, activityOf, dayLabel, merged, type ActivityEntry, type ActivityKind } from "./activity";
 import { STATE_LABELS, filtered, type AttentionEntry, type AttentionFilter } from "./attention";
 import { Icon, type IconName } from "./icons";
@@ -94,6 +95,7 @@ function NeedsYouTab(props: { needs: NeedsYou; onOpen: (threadId: string) => voi
 
 function Timeline(props: { client: RpcClient; threads: Thread[]; projects: string[]; onOpen: (threadId: string) => void; onClose: () => void }) {
   const { client } = props;
+  const { locale } = useDesktopText();
   const [lists, setLists] = useState<ActivityEntry[][] | null>(null);
   const [kinds, setKinds] = useState<Set<ActivityKind>>(new Set(Object.keys(KIND_LABELS) as ActivityKind[]));
   const [project, setProject] = useState<string | null>(null);
@@ -137,13 +139,13 @@ function Timeline(props: { client: RpcClient; threads: Thread[]; projects: strin
           {lists === null ? <p className="empty small">Reading the chats…</p> : null}
           {lists !== null && shown.length === 0 ? <p className="empty small">Nothing to show for these filters.</p> : null}
           {shown.slice(0, 400).map((entry) => {
-            const day = dayLabel(entry.at);
+            const day = dayLabel(entry.at, Date.now(), locale);
             const heading = day !== lastDay ? <h3 key={`day-${day}`} className="activity-day">{day}</h3> : null;
             lastDay = day;
             return [
               heading,
               <button key={entry.key} role="listitem" className={`activity-row${entry.failed ? " failed" : ""}`} onClick={() => { props.onClose(); props.onOpen(entry.threadId); }} title={`${entry.thread} — ${entry.cwd}`}>
-                <span className="activity-time">{new Date(entry.at * 1000).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}</span>
+                <span className="activity-time">{new Date(entry.at * 1000).toLocaleTimeString(locale ?? undefined, { hour: "2-digit", minute: "2-digit" })}</span>
                 <Icon name={ICONS[entry.kind]} size={14} />
                 <span className="activity-summary">{entry.summary}</span>
                 <span className="activity-thread">{entry.thread}</span>

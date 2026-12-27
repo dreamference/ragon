@@ -736,6 +736,15 @@ mod tests {
         assert_eq!(browser.mode() & 0o077, 0, "the folder of the saved site rules");
     }
 
+    /// Creates a socket file at `path` without calling `listen`, so even if a concurrent `fork`
+    /// on macOS inherits the descriptor before `FD_CLOEXEC` is set, nobody listens on it.
+    fn bind_dead_socket(path: &Path) -> std::os::fd::OwnedFd {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketType, bind, socket};
+        let sock = socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+        bind(&sock, &SocketAddrUnix::new(path).unwrap()).unwrap();
+        sock
+    }
+
     #[test]
     fn a_second_pairing_is_refused_while_the_first_answers_and_a_dead_socket_is_replaced() {
         let home = tempfile::tempdir().unwrap();
@@ -745,7 +754,23 @@ mod tests {
         drop(first);
         // a socket file with no listener: what a killed pairing process leaves behind
         let path = socket_path(home.path());
-        drop(UnixListener::bind(&path).unwrap());
+        drop(bind_dead_socket(&path));
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(matches!(
+            BrokerClient::connect(home.path()),
+            Err(Reach::Stale)
+        ));
+        Broker::bind(home.path()).expect("a stale socket of this user is replaced");
+    }
+
+    #[test]
+    fn a_dead_socket_inherited_across_a_fork_is_still_stale_and_replaced() {
+        let home = tempfile::tempdir().unwrap();
+        drop(Broker::bind(home.path()).unwrap());
+        let path = socket_path(home.path());
+        let sock = bind_dead_socket(&path);
+        let _inherited_by_concurrent_fork = sock.try_clone().unwrap();
+        drop(sock);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(matches!(
             BrokerClient::connect(home.path()),

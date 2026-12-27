@@ -3,7 +3,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { webSession, webWindowOwner } from "./admin/transport";
 import { ProjectDialog, giveFolder } from "./ProjectDialog";
+import type { DropEntry } from "./projectDrop";
 import type { Project } from "./protocol/v2/Project";
 import { RpcError, type RpcClient } from "./rpc";
 
@@ -54,7 +56,7 @@ afterEach(() => {
 function renderDialog(overrides: Partial<DialogProps> = {}): DialogProps {
   const props: DialogProps = {
     client: { request } as unknown as RpcClient, project: null, names: ["Alpha"],
-    onSaved: vi.fn(), onClose: vi.fn(), notice: vi.fn(), ...overrides,
+    onSaved: vi.fn(), onClose: vi.fn(), notice: vi.fn(), account: { read: async () => "ann", last: () => "ann" }, ...overrides,
   };
   act(() => root.render(<ProjectDialog {...props} />));
   return props;
@@ -132,6 +134,105 @@ describe("ProjectDialog", () => {
     expect(folders.write.mock.calls[0].slice(0, 2)).toEqual(["/srv/ragon-projects/ann/delta", "notes.md"]);
   });
 
+  it("copies no more files once the window is another account's (#4288)", async () => {
+    let last = "ann";
+    folders.write.mockImplementationOnce(async (_folder, path) => { last = "bob"; return path; });
+    const props = renderDialog({ account: { read: async () => last, last: () => last } });
+    type("Name", "Delta");
+    choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf")]);
+    await act(async () => button("Create project").click());
+    expect(folders.write.mock.calls.map((call) => call[1])).toEqual(["notes.md"]);
+    expect(props.notice).toHaveBeenCalledWith("The project was made, but 1 file was not added.");
+  });
+
+  it("copies no more files once another account signed in and the window has not noticed (#4288)", async () => {
+    let now = "ann";
+    folders.write.mockImplementationOnce(async (_folder, path) => { now = "bob"; return path; });
+    const props = renderDialog({ account: { read: async () => now, last: () => "ann" } });
+    type("Name", "Delta");
+    choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf"), new File(["c"], "last.txt")]);
+    await act(async () => button("Create project").click());
+    expect(folders.write.mock.calls.map((call) => call[1])).toEqual(["notes.md"]);
+    expect(props.notice).toHaveBeenCalledWith("The project was made, but 2 files were not added.");
+  });
+
+  it("removes no knowledge file for a window that is another account's by now (#4288)", async () => {
+    knowledge.list.mockResolvedValueOnce([{ name: "guide.md", path: "/k/guide.md", size: 3 }]);
+    let now = "ann";
+    renderDialog({ project: SAMPLE, account: { read: async () => now, last: () => "ann" } });
+    await act(async () => {});
+    now = "bob";
+    await act(async () => button("Remove guide.md").click());
+    expect(knowledge.remove).not.toHaveBeenCalled();
+  });
+
+  describe("in a browser (#4288)", () => {
+    const browser = { read: () => webSession().then(webWindowOwner), last: () => null };
+    const node = { status: 200, me: { username: "ann", role: "user" } as object, setup: { accounts: true, local: true } as object };
+    let token: string | null;
+    beforeEach(() => {
+      token = "session-token";
+      Object.assign(node, { status: 200, me: { username: "ann", role: "user" }, setup: { accounts: true, local: true } });
+      vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "ragon.account.token" ? token : null) });
+      vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/ragon/v1/setup" ? Response.json(node.setup) : Response.json(node.me, { status: node.status }))));
+    });
+    afterEach(() => vi.unstubAllGlobals());
+    /** Opens the dialog, writes the project and presses Create. */
+    async function save(): Promise<DialogProps> {
+      const props = renderDialog({ account: browser });
+      await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+      type("Name", "Delta");
+      type("What do you want to work on?", "A private plan");
+      await act(async () => { button("Create project").click(); await new Promise((done) => setTimeout(done, 0)); });
+      return props;
+    }
+
+    it("saves for an account the node confirms, and for a node without accounts", async () => {
+      await save();
+      expect(request).toHaveBeenCalledTimes(1);
+      act(() => root.unmount());
+      root = createRoot(host);
+      token = null;
+      node.setup = { accounts: false, local: true };
+      await save();
+      expect(request).toHaveBeenCalledTimes(2);
+    });
+
+    it.each<[string, () => void]>([
+      ["a sign-in the node refuses", () => { node.status = 401; node.me = { error: { code: "invalid_token" } }; }],
+      ["a sign-in the node cannot confirm", () => { node.status = 503; node.me = {}; }],
+      ["no sign-in on a node with accounts", () => { token = null; }],
+    ])("makes nothing for %s, and keeps the text", async (_what, now) => {
+      now();
+      const props = await save();
+      expect(folders.create).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+      expect(props.onSaved).not.toHaveBeenCalled();
+      expect((field("What do you want to work on?") as HTMLTextAreaElement).value).toBe("A private plan");
+    });
+
+    it("does not send the text when the sign-in is refused, or another key is kept, while the folder is made", async () => {
+      folders.create.mockImplementationOnce(async () => { node.status = 401; node.me = {}; return "/srv/ragon-projects/ann/delta"; });
+      await save();
+      expect(request).not.toHaveBeenCalled();
+      act(() => root.unmount());
+      root = createRoot(host);
+      token = "sk-ragon-1";
+      folders.create.mockImplementationOnce(async () => { token = "sk-ragon-2"; return "/srv/ragon-projects/ann/delta"; });
+      await save();
+      expect(request).not.toHaveBeenCalled();
+    });
+  });
+
+  it("changes no project for a window that is another account's by now (#4288)", async () => {
+    let now = "ann";
+    const props = renderDialog({ project: SAMPLE, account: { read: async () => now, last: () => now } });
+    now = "bob";
+    await act(async () => button("Save").click());
+    expect(request).not.toHaveBeenCalled();
+    expect(props.onSaved).not.toHaveBeenCalled();
+  });
+
   it("leaves out a file over the limit and says so", () => {
     renderDialog();
     const big = new File(["x"], "huge.iso");
@@ -139,6 +240,104 @@ describe("ProjectDialog", () => {
     choose([big]);
     expect(host.querySelectorAll(".project-context-items li")).toHaveLength(0);
     expect(host.querySelector('[role="alert"]')?.textContent).toBe("huge.iso is larger than 25 MB and was left out.");
+  });
+
+  describe("the drop target (#3535)", () => {
+    it.each([".project-drop", ".project-context-head button"])("opens the file chooser from %s, and what is picked there joins the list", async (opener) => {
+      renderDialog();
+      const chooser = host.querySelector<HTMLInputElement>('.project-context input[type="file"]')!;
+      // More than one file may be picked at a time.
+      expect(chooser.multiple).toBe(true);
+      const opened = vi.fn();
+      chooser.addEventListener("click", opened);
+      expect(opened).not.toHaveBeenCalled();
+      await act(async () => host.querySelector<HTMLButtonElement>(opener)!.click());
+      expect(opened).toHaveBeenCalledTimes(1);
+      choose([new File(["a"], "notes.md"), new File(["b"], "plan.pdf")]);
+      expect(rows()).toEqual(["notes.md", "plan.pdf"]);
+    });
+
+    const target = () => host.querySelector<HTMLElement>(".project-context")!;
+    const rows = () => Array.from(host.querySelectorAll(".project-context-items li"), (each) => each.textContent);
+    const drag = (type: "dragover" | "dragleave") => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      act(() => { target().dispatchEvent(event); });
+      return event;
+    };
+    /** Lets go of `files` over the target, the way a browser without entries gives them, or of `entries`. */
+    const drop = async (given: { files?: File[]; entries?: DropEntry[] }) => {
+      const event = new Event("drop", { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "dataTransfer", {
+        value: { files: given.files ?? [], items: (given.entries ?? []).map((entry) => ({ webkitGetAsEntry: () => entry })) },
+      });
+      await act(async () => { target().dispatchEvent(event); });
+      return event;
+    };
+    const file = (name: string, text: string): DropEntry => ({ name, isFile: true, isDirectory: false, file: (done) => done(new File([text], name)) });
+    const folder = (name: string, entries: DropEntry[]): DropEntry => ({
+      name, isFile: false, isDirectory: true,
+      createReader: () => {
+        const batches = [entries, []];
+        return { readEntries: (done) => done(batches.shift()!) };
+      },
+    });
+    const written = () => Promise.all(folders.write.mock.calls.map(async ([into, path, blob]) => [into, path, await blob.text()]));
+
+    it("lights up while files are held over it, and takes the drop instead of the browser", async () => {
+      renderDialog();
+      expect(target().classList.contains("dragging")).toBe(false);
+      // Cancelled, or the browser refuses the drop and opens the file in the window instead.
+      expect(drag("dragover").defaultPrevented).toBe(true);
+      expect(target().classList.contains("dragging")).toBe(true);
+      drag("dragleave");
+      expect(target().classList.contains("dragging")).toBe(false);
+      drag("dragover");
+      expect((await drop({ files: [new File(["a"], "notes.md")] })).defaultPrevented).toBe(true);
+      expect(target().classList.contains("dragging")).toBe(false);
+    });
+
+    it("lists the dropped files and copies them into the new project's folder", async () => {
+      renderDialog();
+      type("Name", "Delta");
+      await drop({ files: [new File(["first"], "notes.md"), new File(["second"], "plan.pdf")] });
+      expect(rows()).toEqual(["notes.md", "plan.pdf"]);
+      await act(async () => button("Create project").click());
+      expect(await written()).toEqual([
+        ["/srv/ragon-projects/ann/delta", "notes.md", "first"],
+        ["/srv/ragon-projects/ann/delta", "plan.pdf", "second"],
+      ]);
+    });
+
+    it("takes a dropped folder with its layout, without its .git, beside the files already there", async () => {
+      renderDialog();
+      type("Name", "Delta");
+      await drop({ files: [new File(["first"], "notes.md")] });
+      await drop({ entries: [folder("site", [file("index.html", "page"), folder("css", [file("main.css", "style")]), folder(".git", [file("HEAD", "ref")])])] });
+      expect(rows()).toEqual(["notes.md", "site2 files"]);
+      await act(async () => button("Create project").click());
+      expect(await written()).toEqual([
+        ["/srv/ragon-projects/ann/delta", "notes.md", "first"],
+        ["/srv/ragon-projects/ann/delta", "site/index.html", "page"],
+        ["/srv/ragon-projects/ann/delta", "site/css/main.css", "style"],
+      ]);
+    });
+
+    it("leaves a dropped file over the limit out, says so, and keeps the others", async () => {
+      renderDialog();
+      const big = new File(["x"], "huge.iso");
+      Object.defineProperty(big, "size", { value: 26 * 1024 * 1024 });
+      await drop({ files: [big, new File(["a"], "notes.md")] });
+      expect(rows()).toEqual(["notes.md"]);
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe("huge.iso is larger than 25 MB and was left out.");
+    });
+
+    it("says why when a dropped file cannot be read", async () => {
+      const props = renderDialog();
+      const gone = new Error("the file moved");
+      await drop({ entries: [{ name: "gone.txt", isFile: true, isDirectory: false, file: (_done, failed) => failed!(gone) }] });
+      expect(props.notice).toHaveBeenCalledWith(gone);
+      expect(rows()).toEqual([]);
+    });
   });
 
   it("refuses a blank name and a name the account already has, before anything is made", async () => {

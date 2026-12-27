@@ -4,6 +4,8 @@
 // the turn last produced with its rendered check pages, and the task's steps in plain words. Pure
 // helpers plus an RpcClient session so scripted-server tests run in Node without a browser.
 
+import { plainPath } from "./ask";
+import { changeOperation } from "./diff";
 import { joinPath, parentOf, resolvedPath, treeEntries } from "./files";
 import type { CommandExecResponse } from "./protocol/v2/CommandExecResponse";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
@@ -15,12 +17,74 @@ import type { Listen } from "./turns";
 
 export type FolderViewMode = "code" | "files";
 
-/** Normalises a folder path for the per-folder view preference. */
-export function folderViewKey(cwd: string): string {
+const isWindowsPath = (path: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(path);
+
+/** Normalises a folder path for the per-folder view preference; a Windows path is spelled with backslashes and without the verbatim prefix, as git spells it. */
+export function folderViewKey(named: string): string {
+  const cwd = plainPath(named);
   const trimmed = cwd.trim();
   if (/^[\\/]+$/.test(trimmed)) return "/";
-  if (/^[A-Za-z]:[\\/]+$/.test(trimmed)) return `${trimmed.slice(0, 2)}\\`;
-  return trimmed.replace(/[\\/]+$/, "");
+  const spelled = isWindowsPath(trimmed) ? trimmed.replaceAll("/", "\\") : trimmed;
+  if (/^[A-Za-z]:\\+$/.test(spelled)) return `${spelled.slice(0, 2)}\\`;
+  return spelled.replace(/[\\/]+$/, "");
+}
+
+/** Whether a Windows folder name is an 8.3 short name (`DOCUME~1`, `PROGRA~1.TXT`): up to six characters, `~`, digits, an optional short extension. */
+const shortSegment = (segment: string) => /^[^~\\/]{1,6}~\d+(\.[^.\\/]{0,3})?$/.test(segment);
+
+/**
+ * Whether two Windows names, split at `\`, can be one folder when a segment is an 8.3 short name: same drive, or same server and
+ * share, and every directory segment equal (ignoring case) or short on either side. The disk is asked about such names
+ * (`sameFolders`), and a name on another drive or on a network share must never be asked, so opening a local folder never makes
+ * the program look at a network path (tracker #2561).
+ */
+function sameShortSpelling(parts: readonly string[], names: readonly string[]): boolean {
+  if (parts.length !== names.length) return false;
+  const unc = parts[0] === "" && parts[1] === "";
+  if (unc !== (names[0] === "" && names[1] === "")) return false;
+  // The root is `\\server\share` or the drive; it needs no short name and must match whole.
+  const root = unc ? 4 : 1;
+  if (parts.length < root) return false;
+  for (let i = 0; i < root; i++) if (parts[i].toLowerCase() !== names[i].toLowerCase()) return false;
+  if (unc && (parts[2] === "" || parts[3] === "")) return false;
+  if (!unc && !/^[A-Za-z]:$/.test(parts[0])) return false;
+  let short = false;
+  for (let i = root; i < parts.length; i++) {
+    if (parts[i] === "" || names[i] === "") return false;
+    if (parts[i].toLowerCase() === names[i].toLowerCase()) continue;
+    if (!shortSegment(parts[i]) && !shortSegment(names[i])) return false;
+    short = true;
+  }
+  return short;
+}
+
+/**
+ * The saved names that may be `cwd` under another spelling, on Windows: those that differ in case only, and, when either name
+ * has an 8.3 short segment, those with the same number of segments. Most folders there do not tell names apart by case, but one
+ * can be set to (tracker #2803), and only the disk knows what a short name stands for (tracker #2561), so only the main process
+ * can say whether such a name is this folder (`sameFolders`).
+ */
+export function otherSpellings(cwd: string, saved: Record<string, unknown>): string[] {
+  const key = folderViewKey(cwd);
+  if (!isWindowsPath(key)) return [];
+  const parts = key.split("\\");
+  return Object.keys(saved).filter((name) => {
+    const other = folderViewKey(name);
+    if (other === key || !isWindowsPath(other)) return false;
+    if (other.toLowerCase() === key.toLowerCase()) return true;
+    const names = other.split("\\");
+    return sameShortSpelling(parts, names);
+  });
+}
+
+/** The saved choice for `cwd`: under its own name, else under another spelling of it or one of `same`, the names known to be this folder. */
+function savedChoice(cwd: string, saved: Record<string, unknown> | undefined, same: readonly string[]): unknown {
+  if (!saved) return undefined;
+  const key = folderViewKey(cwd);
+  if (key in saved) return saved[key];
+  const own = Object.entries(saved).find(([name]) => folderViewKey(name) === key) ?? Object.entries(saved).find(([name]) => same.includes(name));
+  if (own) return own[1];
+  return undefined;
 }
 
 /**
@@ -31,9 +95,10 @@ export function folderViewKey(cwd: string): string {
 export function folderViewMode(
   cwd: string | null | undefined,
   saved: Record<string, unknown> | undefined,
+  same: readonly string[] = [],
 ): FolderViewMode {
   if (!cwd || !cwd.trim()) return "code";
-  const picked = saved?.[folderViewKey(cwd)];
+  const picked = savedChoice(cwd, saved, same);
   if (picked === "code" || picked === "files") return picked;
   return "code";
 }
@@ -43,9 +108,9 @@ export function folderViewMode(
  * (`deskView`, read and removed by the policy), so the desk environment's PATH follows the choice
  * (§6.1). Empty when the user has not chosen: the folder test decides.
  */
-export function deskViewField(cwd: string | null | undefined, saved: Record<string, unknown> | undefined): { deskView?: "code" | "files" } {
+export function deskViewField(cwd: string | null | undefined, saved: Record<string, unknown> | undefined, same: readonly string[] = []): { deskView?: "code" | "files" } {
   if (!cwd || !cwd.trim()) return {};
-  const picked = saved?.[folderViewKey(cwd)];
+  const picked = savedChoice(cwd, saved, same);
   return picked === "code" || picked === "files" ? { deskView: picked } : {};
 }
 
@@ -54,22 +119,26 @@ export function withFolderView(
   saved: Record<string, FolderViewMode>,
   cwd: string,
   mode: FolderViewMode,
+  same: readonly string[] = [],
 ): Record<string, FolderViewMode> {
-  return { ...saved, [folderViewKey(cwd)]: mode };
+  const key = folderViewKey(cwd);
+  const others = Object.entries(saved).filter(([name]) => folderViewKey(name) !== key && !same.includes(name));
+  return { ...Object.fromEntries(others), [key]: mode };
 }
 
 export const DEFAULT_DESK_FOLDER_LABEL = "~/Documents/Ragon/";
 
 /** Create the default after the user picks it. Both commands use fixed arguments relative to home. */
 export async function ensureDeskFolder(client: RpcClient, home: string): Promise<string> {
-  const target = joinPath(home, "Documents/Ragon");
+  const windows = /^[A-Za-z]:[\\/]/.test(home) || home.startsWith("\\\\");
+  // As git spells it on Windows: the folder is looked up among the roots git names.
+  const target = windows ? joinPath(home, "Documents/Ragon").replaceAll("/", "\\") : joinPath(home, "Documents/Ragon");
   try {
     await client.request("fs/readDirectory", { path: target });
     return target;
   } catch {
     // The creation command also reports permission errors.
   }
-  const windows = /^[A-Za-z]:[\\/]/.test(home) || home.startsWith("\\\\");
   const result = (await client.request("command/exec", {
     command: windows ? ["cmd.exe", "/d", "/c", "mkdir", "Documents\\Ragon"] : ["mkdir", "-p", "Documents/Ragon"],
     cwd: home,
@@ -258,8 +327,9 @@ function deskChanges(
         for (const change of item.changes) {
           const path = deskPath(root, change.path);
           if (!visibleDeskFile(root, path)) continue;
-          if (change.kind.type === "delete") marks.set(path, "removed");
-          else if (marks.get(path) === "new" || (change.kind.type === "add" && !baseline.get(parentOf(path))?.has(path))) {
+          const operation = changeOperation(change);
+          if (operation === "delete") marks.set(path, "removed");
+          else if (marks.get(path) === "new" || (operation === "add" && !baseline.get(parentOf(path))?.has(path))) {
             marks.set(path, "new");
           }
           else marks.set(path, "changed");
@@ -316,7 +386,7 @@ export function deskFileList(
 function producedPaths(cwd: string, turn: TurnView): string[] {
   return turn.items.flatMap((item) => {
     if (item.type === "fileChange" && item.status === "completed") {
-      return item.changes.filter((change) => change.kind.type !== "delete").map((change) => deskPath(cwd, change.path));
+      return item.changes.filter((change) => changeOperation(change) !== "delete").map((change) => deskPath(cwd, change.path));
     }
     if (item.type === "commandExecution" && item.source !== "userShell" && item.status === "completed" && item.exitCode === 0) {
       return writtenDeskFiles(item.command, item.cwd);
@@ -408,7 +478,7 @@ export function describeDeskCommand(
   const running = item.status === "inProgress";
   const failed = item.status === "failed" || item.status === "declined" || (item.exitCode !== null && item.exitCode !== undefined && item.exitCode !== 0);
   const status: DeskStep["status"] = running ? "inProgress" : failed ? "failed" : "completed";
-  const command = item.command.trim();
+  const command = String(item.command ?? "").trim();
 
   const checked = checkedDeskFile(command, cwd);
   if (checked) {
@@ -518,7 +588,8 @@ export function turnDeskSteps(turns: readonly TurnView[], cwd: string | null): D
       for (const change of item.changes) {
         const full = deskPath(cwd, change.path);
         const name = baseName(full);
-        const verb = change.kind.type === "delete" ? "Removed" : "Wrote";
+        const operation = changeOperation(change);
+        const verb = operation === "delete" ? "Removed" : operation === "unknown" ? "Changed" : "Wrote";
         const status: DeskStep["status"] = item.status === "inProgress" ? "inProgress" : item.status === "failed" ? "failed" : "completed";
         steps.push({
           id: `${item.id}:${change.path}`,
@@ -566,8 +637,13 @@ export class DeskFolderSession {
   private stopListen: (() => void) | null = null;
   private readonly subscribers = new Set<() => void>();
   readonly root: string;
+  private readonly client: RpcClient;
+  private readonly listen: Listen;
 
-  constructor(root: string, private readonly client: RpcClient, private readonly listen: Listen) {
+  // No parameter properties: the tests load this file with a Node that only strips types (#2329).
+  constructor(root: string, client: RpcClient, listen: Listen) {
+    this.client = client;
+    this.listen = listen;
     this.root = deskPath(null, root);
   }
 

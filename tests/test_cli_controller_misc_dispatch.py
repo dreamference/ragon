@@ -89,6 +89,42 @@ def test_clear_caches(monkeypatch, tmp_path):
     assert _go(tmp_path, "clear-tensorize-cache") == 1
 
 
+def test_clear_model_cache_and_tensorize_cache_remove_only_their_own_directories(
+    monkeypatch, tmp_path
+):
+    # The CLI dispatch must reach the real cache removal (not a stand-in): with a temporary
+    # cache directory, each command deletes the intended files and keeps the others.
+    from dreamference.hardware import model_downloader
+
+    hf = tmp_path / "huggingface"
+    dream = tmp_path / "dreamference"
+    for path in [hf / "hub" / "weights", dream / "tensorizer" / "tensors", dream / "vllm" / "f"]:
+        path.mkdir(parents=True)
+        (path / "f").write_text("x", encoding="utf-8")
+    (hf / "token").write_text("hf_secret", encoding="utf-8")
+    monkeypatch.setenv("HF_HOME", str(hf))
+    monkeypatch.setattr(
+        model_downloader.ModelDownloader, "TENSORIZER_CACHE_HOME", dream / "tensorizer"
+    )
+
+    # `clear tensorize-cache` removes the tensorizer cache only.
+    assert _go(tmp_path, "clear", "tensorize-cache") == 0
+    assert not (dream / "tensorizer").exists()
+    assert (hf / "hub" / "weights" / "f").exists()
+    assert (hf / "token").read_text(encoding="utf-8") == "hf_secret"
+    assert (dream / "vllm" / "f").exists()
+
+    # `clear model-cache` removes the hub and the tensorizer cache, but keeps the HF token
+    # and the build caches that sit beside them.
+    (dream / "tensorizer" / "tensors").mkdir(parents=True)
+    (dream / "tensorizer" / "tensors" / "f").write_text("x", encoding="utf-8")
+    assert _go(tmp_path, "clear", "model-cache") == 0
+    assert not (hf / "hub").exists()
+    assert not (dream / "tensorizer").exists()
+    assert (hf / "token").read_text(encoding="utf-8") == "hf_secret"
+    assert (dream / "vllm" / "f").exists()
+
+
 def test_status_command(monkeypatch, tmp_path):
     called = []
     monkeypatch.setattr(
@@ -144,3 +180,69 @@ def test_other_commands_stay_silent_on_a_wheel_only_install(monkeypatch, tmp_pat
     monkeypatch.setattr(SandboxPrerequisite, "gate", classmethod(lambda cls, *a: False))
     assert _go(tmp_path, "clear", "model-cache") == 1
     assert "not installed" not in capsys.readouterr().err
+
+
+def _status_stubs(monkeypatch, tmp_path, *, healthy: bool, models: list[str]):
+    """The machine, the model server and the agent installs as stand-ins, so `status` runs offline."""
+    from rich.console import Console
+
+    from dreamference.context_engine import ContextEngine
+    from dreamference.runner import (
+        ClineInstaller,
+        ContinueInstaller,
+        OpenHandsInstaller,
+    )
+    from dreamference.vllm_server import SandboxPrerequisite, VLLMServerManager
+
+    monkeypatch.setattr(ctl, "rich_console", lambda: Console(width=200))
+    monkeypatch.setattr(
+        ctl,
+        "detect_gb10_hardware",
+        lambda: {
+            "is_gb10": True,
+            "gpu_name": "NVIDIA GB10",
+            "driver_version": "580.95.05",
+            "total_unified_memory_gb": 128,
+            "used_memory_gb": 9,
+            "available_memory_gb": 119,
+            "arch": "aarch64",
+        },
+    )
+    status = {
+        "host": "http://localhost:8000",
+        "healthy": healthy,
+        "models": models,
+        "pid": None,
+        "loading_status": None,
+    }
+    monkeypatch.setattr(VLLMServerManager, "get_server_status", lambda self: status, raising=False)
+    monkeypatch.setattr(ctl.VLLMServerManager, "get_server_status", lambda self: status)
+    monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
+    for installer, probe in (
+        (ClineInstaller, "is_cline_extension_installed"),
+        (ContinueInstaller, "is_continue_extension_installed"),
+        (OpenHandsInstaller, "is_image_downloaded"),
+        (CodexInstaller, "is_installed"),
+    ):
+        monkeypatch.setattr(installer, probe, classmethod(lambda cls: True))
+    monkeypatch.setattr(SandboxPrerequisite, "gate", classmethod(lambda cls, *a: True))
+    (tmp_path / "d.toml").write_text('vllm_host = "http://localhost:8000"\n', encoding="utf-8")
+
+
+def test_status_shows_the_server_online_with_its_models_or_offline_without_them(
+    monkeypatch, tmp_path, capsys
+):
+    """The real `status`, against a stopped and a running model server."""
+    monkeypatch.delenv("DREAMFERENCE_VLLM_HOST", raising=False)
+    _status_stubs(monkeypatch, tmp_path, healthy=False, models=[])
+    ctl.DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "status"])
+    stopped = capsys.readouterr().out
+    assert "Offline (http://localhost:8000)" in stopped
+    assert "None (vLLM idle)" in stopped
+    assert "Online" not in stopped
+
+    _status_stubs(monkeypatch, tmp_path, healthy=True, models=["qwen3.8-27b-nvfp4-dflash2"])
+    ctl.DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "status"])
+    running = capsys.readouterr().out
+    assert "Online (http://localhost:8000)" in running
+    assert "qwen3.8-27b-nvfp4-dflash2" in running

@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -166,9 +166,81 @@ fn safe(session: &str) -> String {
     if cleaned.is_empty() { "session".into() } else { cleaned }
 }
 
+// Every process opens the same registry lock before opening a per-session lease.
+// Prune can then retire the lease without a reader or writer holding its old inode.
+const PREVIEW_REGISTRY: &str = "preview-registry.lock";
+
+fn open_preview_file(path: &Path, write: bool, create: bool) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(write).create(create);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected a regular preview file"));
+    }
+    Ok(file)
+}
+
+fn expired_or_missing(path: &Path, age: Duration) -> bool {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => meta.modified().ok().and_then(|time| time.elapsed().ok()).is_some_and(|elapsed| elapsed > age),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
+
 impl Store {
     pub fn new(root: &Path) -> Store {
         Store { root: root.to_path_buf() }
+    }
+
+    /// Opens the session's preview, or `None` while another process holds one of its locks. It never
+    /// waits: a question's skip and time limit do not depend on who reads the previews.
+    pub fn preview(&self, session: &str) -> Option<Preview> {
+        private_dir(&self.root);
+        let path = self.root.join(format!("{}.preview", safe(session)));
+        let registry = open_preview_file(&self.root.join(PREVIEW_REGISTRY), true, true).ok()?;
+        registry.try_lock().ok()?;
+        let lease = open_preview_file(&path.with_extension("preview-lock"), true, true).ok()?;
+        lease.try_lock().ok()?;
+        let file = open_preview_file(&path, true, true).ok()?;
+        // Truncate in place so a Windows reader can keep its existing handle.
+        file.set_len(0).ok()?;
+        Some(Preview { file, _lease: lease })
+    }
+
+    pub fn current_preview(&self, session: &str) -> Option<String> {
+        let path = self.root.join(format!("{}.preview", safe(session)));
+        let registry = open_preview_file(&self.root.join(PREVIEW_REGISTRY), true, false).ok()?;
+        registry.try_lock().ok()?;
+        let lease = open_preview_file(&path.with_extension("preview-lock"), true, false).ok()?;
+        match lease.try_lock() {
+            Ok(()) => {
+                // Clear content left by an interrupted hook without deleting an open file.
+                if let Ok(file) = open_preview_file(&path, true, false)
+                    && file.metadata().is_ok_and(|meta| meta.len() != 0)
+                {
+                    let _ = file.set_len(0);
+                }
+                None
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                let mut text = String::new();
+                let limit = (crate::schema::MAX_ANSWER_CHARS * 4) as u64;
+                open_preview_file(&path, false, false).ok()?.take(limit).read_to_string(&mut text).ok()?;
+                (!text.is_empty()).then_some(text)
+            }
+            Err(_) => None,
+        }
     }
 
     /// The saved state, or why there is none: `NotFound` without a file, `InvalidData` for a file that can be
@@ -260,19 +332,47 @@ impl Store {
         written.and_then(|()| fs::rename(&staging, &path)).inspect_err(|_| drop(fs::remove_file(&staging)))
     }
 
-    /// Removes session records not touched for `age` (never `calls.jsonl`).
+    /// Removes expired session state, logs and inactive previews (never `calls.jsonl`).
     pub fn prune(&self, age: Duration) {
         let Ok(entries) = fs::read_dir(&self.root) else { return };
         for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !(name.ends_with(".state.json") || name.ends_with(LOCK) || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) {
-                continue;
-            }
-            let old = entry.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|e| e > age);
-            if old {
-                let _ = fs::remove_file(entry.path());
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let path = entry.path();
+            if name.ends_with(".preview") || name.ends_with(".preview-lock") {
+                if expired_or_missing(&path, age) {
+                    let _ = self.prune_preview(&path.with_extension("preview"), age);
+                }
+            } else if (name.ends_with(".state.json") || name.ends_with(LOCK) || name.ends_with(".log") || name.ends_with(TRANSCRIPT_LIMIT_MARKER)) && expired_or_missing(&path, age) {
+                let _ = fs::remove_file(path);
             }
         }
+    }
+
+    fn prune_preview(&self, path: &Path, age: Duration) -> Option<()> {
+        let registry = open_preview_file(&self.root.join(PREVIEW_REGISTRY), true, true).ok()?;
+        registry.try_lock().ok()?;
+        let lock_path = path.with_extension("preview-lock");
+        let lease = match open_preview_file(&lock_path, true, false) {
+            Ok(lease) => {
+                lease.try_lock().ok()?;
+                Some(lease)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(_) => return None,
+        };
+        if !expired_or_missing(path, age) || !expired_or_missing(&lock_path, age) {
+            return None;
+        }
+        // The registry lock still excludes all openers after the lease handle closes.
+        drop(lease);
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+        let _ = fs::remove_file(lock_path);
+        Some(())
     }
 
     /// One write for the whole line with its end: the system appends each write as one piece, so records
@@ -384,5 +484,115 @@ mod tests {
     fn the_time_is_written_in_utc() {
         assert_eq!(iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso(1_766_145_600), "2025-12-19T12:00:00Z");
+    }
+    #[test]
+    fn preview_turnover_keeps_the_lease_and_reuses_an_open_file() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let path = home.path().join("turn.preview");
+        let mut first = store.preview("turn").unwrap();
+        first.append("old advice").unwrap();
+        let mut old_reader = fs::File::open(&path).unwrap();
+        let old_lease = open_preview_file(&path.with_extension("preview-lock"), true, false).unwrap();
+        drop(first);
+
+        let mut next = store.preview("turn").unwrap();
+        assert!(matches!(old_lease.try_lock(), Err(fs::TryLockError::WouldBlock)));
+        assert_eq!(old_reader.metadata().unwrap().len(), 0);
+        next.append("new advice").unwrap();
+        let mut contents = String::new();
+        old_reader.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "new advice");
+        assert_eq!(store.current_preview("turn").as_deref(), Some("new advice"));
+    }
+
+    #[test]
+    fn prune_removes_expired_orphans_and_leaves_active_or_recent_previews() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mut active = store.preview("active").unwrap();
+        active.append("in progress").unwrap();
+        let old = SystemTime::now() - RETENTION * 2;
+        for session in ["active", "orphan", "lease-only", "preview-only", "recent"] {
+            for suffix in ["preview", "preview-lock"] {
+                if (session == "lease-only" && suffix == "preview")
+                    || (session == "preview-only" && suffix == "preview-lock")
+                {
+                    continue;
+                }
+                let path = home.path().join(format!("{session}.{suffix}"));
+                let file = if session == "active" {
+                    open_preview_file(&path, true, false).unwrap()
+                } else {
+                    fs::File::create(path).unwrap()
+                };
+                if session != "recent" || suffix == "preview-lock" {
+                    file.set_modified(old).unwrap();
+                }
+            }
+        }
+
+        store.prune(RETENTION);
+        for session in ["orphan", "lease-only", "preview-only"] {
+            for suffix in ["preview", "preview-lock"] {
+                assert!(!home.path().join(format!("{session}.{suffix}")).exists());
+            }
+        }
+        assert_eq!(store.current_preview("active").as_deref(), Some("in progress"));
+        assert!(home.path().join("active.preview-lock").exists());
+        assert!(home.path().join("recent.preview").is_file());
+        assert!(home.path().join("recent.preview-lock").is_file());
+        assert!(store.preview("orphan").is_some());
+    }
+
+    #[test]
+    fn a_preview_that_starts_again_shows_only_the_new_words() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mut preview = store.preview("s").unwrap();
+        preview.append("a long first answer").unwrap();
+        preview.append("\nnew").unwrap();
+        preview.append(" words").unwrap();
+        assert_eq!(store.current_preview("s").as_deref(), Some("new words"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preview_refuses_symlinks_before_truncating() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let target = home.path().join("keep");
+        fs::write(&target, "keep me").unwrap();
+        std::os::unix::fs::symlink(&target, home.path().join("turn.preview")).unwrap();
+        assert!(store.preview("turn").is_none());
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep me");
+    }
+
+}
+
+/// A transient status line for this hook, distinct from its final JSON on stdout.
+pub struct Preview {
+    file: fs::File,
+    _lease: fs::File,
+}
+
+impl Preview {
+    /// Adds words. After a line break the answer starts again, and only the new one is kept.
+    pub fn append(&mut self, text: &str) -> std::io::Result<()> {
+        let text = match text.rsplit_once('\n') {
+            Some((_, again)) => {
+                self.file.set_len(0)?;
+                self.file.rewind()?;
+                again
+            }
+            None => text,
+        };
+        self.file.write_all(text.as_bytes())
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        let _ = self.file.set_len(0);
     }
 }

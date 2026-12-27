@@ -1,11 +1,12 @@
 //! Whose SearXNG `ragon-search` asks on a machine whose node's service keeps the pin (tracker #1821). The
 //! test sets this process's environment, so it has a program of its own.
 
+use std::io::{Read, Write};
 use std::path::Path;
 
 use ragon_supervisor::followed_primary::{FACT_FILE, Places, service_primary_in};
-use ragon_web::node_locator::set_service_primary;
-use ragon_web::search::{DEFAULT_SEARXNG_URL, search, searxng_url};
+use ragon_web::node_locator::{Node, follows, its_primary, set_service_primary};
+use ragon_web::search::{DEFAULT_SEARXNG_URL, search, searxng_url, searxng_url_from};
 
 /// Names the state folder of the installed service; without it none is installed.
 const SERVICE_FOLDER: &str = "TEST_NODE_SERVICE";
@@ -23,6 +24,23 @@ fn set(name: &str, value: impl AsRef<std::ffi::OsStr>) {
 fn unset(name: &str) {
     // SAFETY: as in `set`.
     unsafe { std::env::remove_var(name) };
+}
+
+/// A node that says `info` of itself, once.
+fn says_of_itself(info: &'static str) -> Node {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let model_port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = stream.read(&mut [0; 1024]);
+        let _ = write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{info}");
+    });
+    Node {
+        address: "127.0.0.1".to_string(),
+        model_port,
+        search_port: Some(8888),
+        ..Node::default()
+    }
 }
 
 #[test]
@@ -97,5 +115,28 @@ fn a_search_learns_the_primary_from_the_nodes_service() {
     );
     set("DREAMFERENCE_SEARXNG_URL", "http://192.0.2.7:1234");
     assert_eq!(searxng_url(), "http://192.0.2.7:1234", "typed");
+    unset("DREAMFERENCE_SEARXNG_URL");
+    unset(SERVICE_FOLDER);
+    // Tracker #1873: a named node older than `follows` says its primary in `primary_id` alone.
+    let primary = Node {
+        node: "primary-id".to_string(),
+        address: "192.0.2.10".to_string(),
+        search_port: Some(8888),
+        ..Node::default()
+    };
+    let asked = |info| {
+        let node = its_primary(says_of_itself(info), Some(primary.clone()), follows);
+        searxng_url_from(None, Some(&node))
+    };
+    assert_eq!(
+        asked(r#"{"node_id": "secondary-id", "primary_id": "primary-id"}"#),
+        "http://192.0.2.10:8888",
+        "an older node"
+    );
+    assert_eq!(
+        asked(r#"{"node_id": "secondary-id", "primary_id": "primary-id", "follows": null}"#),
+        "http://127.0.0.1:8888",
+        "it follows nobody"
+    );
     let _ = std::fs::remove_dir_all(&home);
 }

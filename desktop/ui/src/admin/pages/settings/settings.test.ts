@@ -3,6 +3,9 @@ import { renderToStaticMarkup as render } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { SettingsForm } from "./SettingsPage";
 import { changes, needsRestart, refusal, save, type SettingField, type SettingsApi } from "./model";
+// Loaded here, before any test's time is counted, not inside the one test that needs them.
+import { AdminPage } from "../../AdminShell";
+import { connectAdmin } from "../../production";
 
 const steps: SettingField = { name: "numSchedulerSteps", kind: "int:1..64", value: 8, default: 8, help: "Steps per round.", restart: true };
 const best: SettingField = { name: "bestOf", kind: "int:1..9", value: 3, default: 3, help: "Attempts.", restart: false };
@@ -43,8 +46,6 @@ describe("T15 settings cases", () => {
 });
 
 it("mounts the structured editor beside Developer settings and preserves typed values on the wire", async () => {
-  const { connectAdmin } = await import("../../production");
-  const { AdminPage } = await import("../../AdminShell");
   const transport = await connectAdmin(async msg => {
     if (msg.type === "admin/nodes") return { status: 200, body: { primary: "n", nodes: [{ id: "n", name: "Primary", hasSource: true }] } };
     if (msg.type === "admin/catalogue") return { status: 200, body: { actions: { "settings.get": { risk: "read" }, "settings.set": { risk: "change" } } } };

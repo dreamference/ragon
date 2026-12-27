@@ -57,6 +57,8 @@ _LF: Final[str] = "\n"
 _CRLF: Final[str] = "\r\n"
 # The result envelope's field that is shown once and never stored (§4.3).
 ONCE_FIELD: Final[str] = "once"
+# In a cancelled job's result: what to answer while its program may still run. Not shown.
+REFUSAL_FIELD: Final[str] = "refusal"
 # A submitted command answers its retry with the same job for a day (Admin REST API contract).
 RECEIPT_LIFE: Final = timedelta(hours=24)
 INTENT_KEY_BYTES: Final = 32
@@ -155,6 +157,14 @@ TEXT: Final[dict[str, str]] = {
     "its time limit or its memory cap",
     "no_cancel": "{action} must not stop half-way and has no cancel",
     "already_ended": "the job already ended ({state})",
+    # What a cancel did not do: the job's result, in the words of the native runner.
+    "cancel_gone": "The job was cancelled. Its program no longer ran, so nothing was stopped.",
+    "cancel_failed": "The job was cancelled, but its program could not be stopped (exit code "
+    "{code}); it goes on until it has finished.",
+    "cancel_unknown": "The job was cancelled, but whether its program has ended could not be read.",
+    # The answer to that cancel while the program may still run.
+    "still_runs": "The job still runs, because its program could not be stopped (exit code {code}).",
+    "still_unknown": "The job may still run: whether its program has ended could not be read.",
     "no_such_job": "no such job on this node",
 }
 
@@ -2174,7 +2184,7 @@ class AdminJobs:
             cleaned_result = {
                 key: val
                 for key, val in result.items()
-                if key != ONCE_FIELD and key not in HIDDEN_BUNDLE_FIELDS
+                if key not in (ONCE_FIELD, REFUSAL_FIELD) and key not in HIDDEN_BUNDLE_FIELDS
             }
             fields = cleaned_result.get("fields")
             if isinstance(fields, Mapping):
@@ -2355,7 +2365,11 @@ class AdminJobs:
 
     @classmethod
     def cancel(cls, job_id: str, by: Mapping[str, str]) -> dict[str, Any]:
-        """Marks an open job cancelled and logs any failed stop request.
+        """Marks an open job cancelled and stops its unit; the result says what that did not do.
+
+        The unit is the job's boundary: its control group has whatever the job started, and it is
+        ended only when the manager says so (`present` shows the job as running until then). A job
+        whose stop failed can be cancelled again while its unit is not known to have ended.
 
         Args:
             job_id: The job's id.
@@ -2373,9 +2387,10 @@ class AdminJobs:
             if not record.get("cancellable", False) or record.get("action") in NO_CANCEL_ACTIONS:
                 refused.append(TEXT["no_cancel"].format(action=record.get("action")))
                 return False
-            if record.get("state") not in OPEN_STATES:
+            if record.get("state") not in OPEN_STATES and not cls._stop_owed(record):
                 refused.append(TEXT["already_ended"].format(state=record.get("state")))
                 return False
+            record.pop("result", None)
             record.update(
                 state=STATE_CANCELLED,
                 ended=cls.stamp(),
@@ -2389,10 +2404,63 @@ class AdminJobs:
         if refused:
             raise ValueError(refused[0])
         cls.forget_secrets(job_id)
-        stopped = cls.systemctl(["stop", "--no-block", cls.unit_name(job_id)])
-        if stopped.returncode != 0:
-            cls._append_log(job_id, [TEXT["stop_failed"].format(code=stopped.returncode)])
-        return record
+        said = cls._stop_unit(job_id)
+        if said is None:
+            return record
+
+        def tell(record: dict[str, Any]) -> bool:
+            record["result"] = said
+            return True
+
+        return cls.update(job_id, tell) or record
+
+    @classmethod
+    def _stop_unit(cls, job_id: str) -> dict[str, Any] | None:
+        """Asks for the stop of a cancelled job's unit.
+
+        Returns:
+            Optional[Dict[str, Any]]: The job's result: what the cancel did not do, and under
+            `REFUSAL_FIELD` what to answer while the program may still run. None when the stop is under way.
+        """
+        before = cls.unit_state(job_id)
+        try:
+            code = cls.systemctl(["stop", "--no-block", cls.unit_name(job_id)]).returncode
+        except (OSError, subprocess.SubprocessError):
+            code = -1
+        if code != 0:
+            cls._append_log(job_id, [TEXT["stop_failed"].format(code=code)])
+        after = cls.unit_state(job_id)
+        if after == UNIT_UNKNOWN:
+            return {"summary": TEXT["cancel_unknown"], REFUSAL_FIELD: TEXT["still_unknown"]}
+        if after in ENDED_UNIT_STATES and (code != 0 or before == after):
+            if not cls.worker_running(job_id):
+                return {"summary": TEXT["cancel_gone"]}
+        elif code == 0:
+            return None
+        # The unit still runs, or the job runs outside it.
+        return {
+            "summary": TEXT["cancel_failed"].format(code=code),
+            REFUSAL_FIELD: TEXT["still_runs"].format(code=code),
+        }
+
+    @classmethod
+    def _stop_owed(cls, record: Mapping[str, Any]) -> bool:
+        """Whether a cancel did not stop the job's program, which may still run."""
+        result = record.get("result")
+        failed = isinstance(result, Mapping) and REFUSAL_FIELD in result
+        return record.get("state") == STATE_CANCELLED and failed and cls.holds_node(record)
+
+    @classmethod
+    def cancel_answer(cls, record: Mapping[str, Any]) -> dict[str, Any]:
+        """Args: record: What `cancel` returned.
+
+        Returns:
+            Dict[str, Any]: The answer to the admin: the record, or a refusal while its program may
+            still run because the stop failed.
+        """
+        if cls._stop_owed(record):
+            return {"ok": False, "refused": "cancel", "summary": record["result"][REFUSAL_FIELD]}
+        return {"ok": True, "record": cls.present(record)}
 
     @staticmethod
     def expired(records: Sequence[Mapping[str, Any]], now: datetime) -> list[Mapping[str, Any]]:

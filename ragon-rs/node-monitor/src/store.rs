@@ -314,6 +314,16 @@ impl Store {
         self.load_checkpoint("fleet_model_reach", max_bytes)
     }
 
+    /// The busy timeout the connection holds now, as the last write set it.
+    #[cfg(test)]
+    pub(crate) fn busy_timeout(&self) -> Duration {
+        let millis: i64 = self
+            .conn
+            .pragma_query_value(None, "busy_timeout", |row| row.get(0))
+            .unwrap();
+        Duration::from_millis(millis as u64)
+    }
+
     /// The fleet runner owns this connection and supplies the time left for every write.
     pub(crate) fn save_fleet_reach(
         &mut self,

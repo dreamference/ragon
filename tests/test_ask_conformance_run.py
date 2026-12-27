@@ -1066,6 +1066,24 @@ def test_a_row_on_the_second_node_reads_that_nodes_forge(tmp_path, monkeypatch):
         run.close()
 
 
+def test_a_failed_read_names_its_address_without_query_or_credentials(tmp_path, monkeypatch):
+    run = make_run(tmp_path, monkeypatch)[0]
+
+    def state():
+        url = "http://someone:hidden@node.invalid/gone/forge?token=hidden#hidden"
+        raise urllib.error.HTTPError(url, 404, "Not Found", None, None)
+
+    monkeypatch.setattr(run, "require_mode", lambda: None)
+    monkeypatch.setattr(run, "state", state)
+    try:
+        out = run.row(run.cases[0], "plain")
+    finally:
+        run.close()
+    assert out["driver_error"] == (
+        "HTTPError: HTTP Error 404: Not Found (http://node.invalid/gone/forge)"
+    )
+
+
 def test_the_run_is_in_advisor_mode_unless_told_acting_and_sets_the_nodes_switch_to_match(
     tmp_path, monkeypatch
 ):

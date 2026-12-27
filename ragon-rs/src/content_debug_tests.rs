@@ -147,12 +147,14 @@ fn a_turn_is_recorded_only_while_the_user_has_it_on_and_is_not_changed_by_it() {
 }
 
 #[test]
-fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_or_their_viewer() {
+fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_their_viewer_or_the_export() {
     let home = tempfile::tempdir().unwrap();
     let place = home.path().join("t");
     let config = home.path().join("config.toml");
     std::fs::write(&config, "[features]\ntelemetry = true\n").unwrap();
-    let writer = ragon_log::telemetry::Writer::start(true, &place).unwrap();
+    let writer = ragon_log::telemetry::Writer::start(true, &place).unwrap().unwrap();
+    // What the exporter gets; ragon-rs/telemetry-export decodes what it sends of such lines.
+    let exported = writer.follow();
     let tracer: &'static Tracer = Box::leak(Box::new(Tracer::new(Some((config, place.clone())))));
     let store = Store::new(home.path());
     store.switch(true).unwrap();
@@ -190,6 +192,9 @@ fn a_turn_with_the_debug_store_on_leaves_no_text_in_the_traces_or_their_viewer()
     .concat();
     assert!(shown.contains("app-server.turn"));
     assert!(WORDS.iter().all(|word| !shown.contains(word)), "{shown}");
+    let exported = exported.iter().collect::<Vec<_>>().join("\n");
+    assert!(exported.contains("app-server.turn"), "{exported}");
+    assert!(WORDS.iter().all(|word| !exported.contains(word)), "{exported}");
 }
 
 #[test]

@@ -8,13 +8,17 @@ are read as text: nothing here runs makensis unless one is named in `RAGON_TEST_
 a bundle such as electron-builder's).
 """
 
+import gzip
+import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WINDOWS_YML = ROOT / ".github" / "workflows" / "windows.yml"
@@ -58,7 +62,8 @@ def test_the_release_notes_name_the_installers_the_desktop_job_builds(version):
 def test_the_installers_are_the_desktop_artifacts_the_release_collects():
     windows = WINDOWS_YML.read_text(encoding="utf-8")
     assert "name: desktop-windows-${{ matrix.arch }}" in windows
-    assert "path: dist-desktop/Ragon-Setup-*.exe" in windows
+    assert "            dist-desktop/Ragon-Setup-*.exe\n" in windows
+    assert "            dist-desktop/ragon-desktop-*.files\n" in windows
     # The release downloads every artifact of the run, the called Windows workflow's included,
     # and checksums every file it carries in the signed SHA256SUMS.
     release = RELEASE_YML.read_text(encoding="utf-8")
@@ -142,9 +147,9 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     # The installer runs after the client's files are in place and before the download folder goes.
     placed = text.index("Move-Item -Force -Path (Join-Path $Work")
     cleaned = text.index(
-        "} finally {\n    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work"
+        "    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work"
     )
-    assert placed < run < cleaned
+    assert placed < text.index("} finally {\n    $Held | ") < cleaned and run < cleaned
     assert "[switch]$NoApp" in text and "if (-not $NoApp)" in text
     # The same switch, run silently, as windows.yml's own install checks it.
     assert (
@@ -282,3 +287,49 @@ def test_install_ps1_names_the_user_by_their_account_not_the_workgroup():
     text = INSTALL_PS1.read_text(encoding="utf-8")
     assert "[Security.Principal.WindowsIdentity]::GetCurrent().Name" in text
     assert "$env:USERDOMAIN\\$env:USERNAME" not in text
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or not (shutil.which("bash") and shutil.which("sha256sum")),
+    reason="the step is run by bash and checks its downloads with sha256sum",
+)
+def test_the_desktop_app_is_given_the_sandbox_helpers_and_stops_without_one(tmp_path):
+    """Tracker #2788: the job that packages the app stages both helpers from the Windows client build."""
+    steps = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]["desktop"]["steps"]
+    script = next(step["run"] for step in steps if step.get("name") == "Bundled binaries")
+    target = "x86_64-pc-windows-msvc"
+    script = script.replace("${{ matrix.target }}", target)
+    # The step starts the Windows program it unpacked; there is none to start here.
+    start = "desktop/electron/resources/ragon.exe --version\n"
+    assert start in script
+    script = script.replace(start, "")
+    names = ("ragon", "codex-code-mode-host", "codex-windows-sandbox-setup", "codex-command-runner")
+
+    def run(shipped):
+        work = tmp_path / str(len(list(tmp_path.iterdir())))
+        clients = work / "clients"
+        clients.mkdir(parents=True)
+        sums = ""
+        for name in shipped:
+            data = gzip.compress(name.encode())
+            (clients / f"{name}-{target}.gz").write_bytes(data)
+            sums += f"{hashlib.sha256(data).hexdigest()}  {name}-{target}.gz\n"
+        (clients / f"ragon-{target}.sha256sums").write_text(sums, newline="\n")
+        done = subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", script],
+            cwd=work,
+            env={**os.environ, "INPUT_VERSION": "1.2.3", "GITHUB_ENV": (work / "env").as_posix()},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=60,
+        )
+        return done, work / "desktop" / "electron" / "resources"
+
+    done, resources = run(names)
+    assert done.returncode == 0, done.stderr
+    for name in names:
+        assert (resources / f"{name}.exe").is_file(), name
+    for missing in names[2:]:
+        done, _ = run([name for name in names if name != missing])
+        assert done.returncode != 0, f"the step passed without {missing}"

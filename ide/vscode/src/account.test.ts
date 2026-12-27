@@ -15,7 +15,7 @@ import { accountView, isGate } from "../../../desktop/ui/src/account";
 import { startPrimary, type Primary } from "../../../desktop/electron/e2e/replaced-primary";
 import { NAME_TAKEN, UNREACHABLE, WRONG_CREDENTIALS, type Requester } from "../../../desktop/shared/login";
 import { ChildProcess } from "../../../desktop/shared/server";
-import { AUTH_FILE, AccountGate, isAccountMessage, type AccountHost, type Watch } from "./account";
+import { AUTH_FILE, AccountGate, isAccountMessage, watchFolder, type AccountHost, type Watch } from "./account";
 import { APP_SERVER_ARGS, AppServer, childEnvironment } from "./node";
 import { EditorPrompts, FAILED, PolicyFilter, isRefusal } from "./policy";
 
@@ -362,8 +362,21 @@ describe("a sign-out in another window (one child per window, §3.1)", () => {
     expect(await a.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: true, user: "ada" });
     expect(await b.gate.handle({ type: "account/state" })).toMatchObject({ signedIn: true, user: "ada" });
     // The default folder is $CODEX_HOME from the host's environment, watched for real.
-    const watches = [a.gate.watchAuth(undefined, undefined, 20), b.gate.watchAuth(undefined, undefined, 20)];
+    // macOS delivers events only some time after `fs.watch` has returned (FSEvents starts on its own),
+    // so a write made at once can go unseen (ragon-tracker#2674): each watch is first seen to report one.
+    const live = [false, false];
+    const seen = (window: number): Watch => (folder, listener) =>
+      watchFolder(folder, (name) => {
+        live[window] = true;
+        listener(name);
+      });
+    const watches = [a.gate.watchAuth(undefined, seen(0), 20), b.gate.watchAuth(undefined, seen(1), 20)];
     try {
+      for (let i = 0; i < 200 && !(live[0] && live[1]); i++) {
+        writeAuth(home, "ada"); // the same content: no window has anything to do
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(live).toEqual([true, true]);
       expect(await a.gate.handle({ type: "account/signOut" })).toEqual({ ok: true, message: null });
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([bLoggedOut, new Promise((_, reject) => (timer = setTimeout(() => reject(new Error("window B's child was never told")), 5000)))]);

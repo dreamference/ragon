@@ -5,12 +5,71 @@
 //! `ragon advise --hook <PostToolUse|Stop>` is a hook command: JSON on stdin, JSON on stdout, exit 0
 //! always, so a failing advisor never shows up in a session. `ragon advise "<question>"` asks once.
 
-use std::io::Read;
+use std::cell::RefCell;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::node::Advert;
+use door::Door;
 use ragon_advise::resolve::{self, Peer, Source};
 use ragon_advise::search::Search;
+
+mod door;
+
+pub use door::{meet, meet_known};
+
+/// The key that ends an advisor's wait in the terminal app, with Alt (ruling 76).
+const SKIP_KEY: char = 's';
+
+/// Codex's line when several hooks with different messages run at once.
+const SEVERAL_HOOKS: &str = "Running hooks";
+
+/// Whether the session runs on another machine: its hooks wait for a file there, not here.
+static REMOTE: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static SKIP_FILE: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+/// Called once at the start with the command line's words: whether one of them is a `--remote`.
+pub fn note_remote(words: &[String]) {
+    REMOTE.store(has_remote(words), Ordering::Relaxed);
+}
+
+fn has_remote(words: &[String]) -> bool {
+    words.iter().any(|word| word == "--remote" || word.starts_with("--remote="))
+}
+
+/// Makes this thread's skip key write `file`: for tests of the key inside Codex's own test suite
+/// (codex-tests/patches), which run on one thread each.
+pub fn skip_file_on_this_thread(file: PathBuf) {
+    SKIP_FILE.with(|slot| *slot.borrow_mut() = Some(file));
+}
+
+/// The line the terminal app shows for a running hook (patch 0067): the advisor's names the skip
+/// key, in front, because a narrow window cuts the end. Every other hook's stays as it is.
+pub fn waiting_text(message: &str) -> String {
+    waiting_line(message, REMOTE.load(Ordering::Relaxed))
+}
+
+fn waiting_line(message: &str, remote: bool) -> String {
+    if remote || !resolve::is_consult(message) { message.to_string() } else { format!("Alt+S to skip: {message}") }
+}
+
+/// Alt and `key` pressed while the terminal app shows `shown` for its running hooks (patch 0067).
+/// True when it was the skip key and the skip is written. Beside another hook the advisor's own
+/// line is not shown; a skip that nobody waits for is ignored by the next consult.
+pub fn skip_key(key: char, shown: &str) -> bool {
+    let file = SKIP_FILE.with(|slot| slot.borrow().clone());
+    let file = file.unwrap_or_else(|| ragon_advise::skip_file(&|name| std::env::var(name).ok()));
+    skip_key_to(key, shown, REMOTE.load(Ordering::Relaxed), &file)
+}
+
+fn skip_key_to(key: char, shown: &str, remote: bool, file: &Path) -> bool {
+    let waits = resolve::is_consult(shown) || shown == SEVERAL_HOOKS;
+    key.eq_ignore_ascii_case(&SKIP_KEY) && waits && !remote && ragon_advise::press_skip(file).is_ok()
+}
 
 const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
@@ -19,7 +78,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     let started = std::time::Instant::now();
     let first = args.first().map(String::as_str);
     let hook = first == Some("--hook");
-    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     // A hook compares the setup with what its session was handed at start, so a setup changed since
     // then is not consulted. A by-hand question and `--status` have no session: they take the
     // current setup.
@@ -41,6 +100,12 @@ pub fn run_cli(args: &[String]) -> i32 {
     env.set_time_limit(&settings, started);
     env.set_short_context(&settings);
     env.set_effort_rule(&settings);
+    env.stream = stream_enabled_in(&settings);
+    if recorded_advisor(&env, &recorded).is_none()
+        && let Some(door) = Door::handed()
+    {
+        door.bind(&mut env, ragon_airgapped::codex_home().as_deref(), crate::auth::local::current_bearer());
+    }
     match first {
         Some("--hook") => {
             let Some(event) = args.get(1).and_then(|name| ragon_advise::Event::parse(name)) else {
@@ -63,13 +128,15 @@ pub fn run_cli(args: &[String]) -> i32 {
         Some(question) if !question.starts_with("--") => {
             bind_record(&mut env, &recorded, config.as_deref(), discover);
             let cwd = std::env::current_dir().unwrap_or_else(|_| ".".into());
-            match ragon_advise::ask(&env, &args.join(" "), &cwd) {
-                Ok(advice) => {
-                    println!("{advice}");
-                    0
-                }
+            let answered = ragon_advise::terminal::stdout()
+                .map_err(|error| error.to_string())
+                .and_then(|out| manual(&env, &args.join(" "), &cwd, out));
+            match answered {
+                Ok(()) => 0,
                 Err(reason) => {
-                    eprintln!("ragon advise: no advice: {reason}");
+                    // A stderr that nobody reads must not hold up the end of the command.
+                    ragon_advise::terminal::Terminal::new(&env, std::io::stderr())
+                        .last(&format!("ragon advise: no advice: {reason}\n"));
                     1
                 }
             }
@@ -79,6 +146,15 @@ pub fn run_cli(args: &[String]) -> i32 {
             2
         }
     }
+}
+
+/// The setup recorded on this box. A chain of Macs counts only while `[features] advisor_mac_chain` is
+/// on: without it nothing is registered, handed to a session or asked. The settings are read only
+/// when a chain is recorded.
+fn recorded_setup(settings: impl FnOnce() -> toml::Table) -> ragon_advise::setup::Setup {
+    let recorded = ragon_advise::setup::state_dir().map(|dir| ragon_advise::setup::read(&dir)).unwrap_or_default();
+    let on = |settings: toml::Table| settings.get("features").and_then(|f| f.get("advisor_mac_chain")).and_then(toml::Value::as_bool) == Some(true);
+    if recorded.chain && !on(settings()) { Default::default() } else { recorded }
 }
 
 /// The Dreamference settings, with the user's own `[advisor]` keys where the file chosen for this
@@ -144,11 +220,124 @@ fn answer_hook(
         return None;
     }
     let ledger = |rollout: &str, cwd: &Path| {
-        let status = crate::ledger::git_status(cwd);
+        let status = crate::ledger::git_status_by(cwd, env.collect_by());
         crate::ledger::Ledger::from_rollout(rollout, cwd, status.as_deref()).render()
     };
     let find = |env: &mut ragon_advise::Env| bind_record(env, setup, config, discover);
     ragon_advise::run_hook_finding(event, input, env, &find, &ledger)
+}
+
+fn manual(env: &ragon_advise::Env, question: &str, cwd: &Path, out: impl Write + Send + 'static) -> Result<(), String> {
+    let terminal = ragon_advise::terminal::Terminal::new(env, out);
+    let mut failed = None;
+    let answer = ragon_advise::hook::ask_answer(env, question, cwd, |text| {
+        terminal.put(text).inspect_err(|error| failed = Some(error.to_string()))
+    });
+    let shown = terminal.line_is_open();
+    let mut answer = match failed.map_or(answer, Err) {
+        Ok(answer) => answer,
+        Err(reason) => {
+            // The line end never lands on half a text.
+            if shown { terminal.last("\n"); }
+            return Err(reason);
+        }
+    };
+    if shown { answer.next_step.clear(); }
+    let remaining = answer.render();
+    let end = match (shown, remaining.is_empty()) {
+        (true, true) => "\n".to_string(),
+        (true, false) => format!("\n{remaining}\n"),
+        (false, _) => format!("{remaining}\n"),
+    };
+    terminal.put(&end).map_err(|error| error.to_string())
+}
+
+pub fn session_stream_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(stream_enabled)
+}
+
+fn stream_enabled() -> bool {
+    stream_enabled_in(&crate::compaction::dreamference_settings())
+}
+
+/// The switch as a command started in `cwd` reads it.
+fn stream_enabled_at(cwd: &Path) -> bool {
+    crate::config_file_at(cwd)
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| text.parse::<toml::Table>().ok())
+        .is_some_and(|settings| stream_enabled_in(&settings))
+}
+
+fn stream_enabled_in(settings: &toml::Table) -> bool {
+    settings.get("features")
+        .and_then(|features| features.get("advisor_stream")).and_then(toml::Value::as_bool) == Some(true)
+}
+
+/// The hook protocol reserves stdout for its final JSON. While the hook runs, the
+/// terminal reads the in-progress advice belonging to its own session.
+pub fn hook_preview<T: std::fmt::Display>(thread: Option<T>) -> Option<String> {
+    let session = thread?.to_string();
+    advisor_store().current_preview(&session)
+}
+
+fn advisor_store() -> ragon_advise::store::Store {
+    let home = ragon_advise::hook::advisor_home(&|key| std::env::var(key).ok().filter(|v| !v.is_empty()));
+    ragon_advise::store::Store::new(&home)
+}
+
+/// The app-server listener owns one preview for its subscribed thread. A terminal
+/// turn event clears it even when the interrupted hook never sends a completion.
+pub struct HookPreview {
+    turn: String,
+    run: String,
+    previous: String,
+}
+
+impl HookPreview {
+    pub fn next(&mut self, thread: impl std::fmt::Display) -> Option<(String, String, String)> {
+        self.next_from(&advisor_store(), &thread.to_string())
+    }
+
+    fn next_from(
+        &mut self,
+        store: &ragon_advise::store::Store,
+        thread: &str,
+    ) -> Option<(String, String, String)> {
+        let text = store.current_preview(thread)?;
+        if text.trim().is_empty() || self.previous == text {
+            return None;
+        }
+        self.previous.clone_from(&text);
+        Some((self.turn.clone(), self.run.clone(), text))
+    }
+}
+
+pub fn track_hook_preview(
+    preview: &mut Option<HookPreview>,
+    event: &codex_protocol::protocol::EventMsg,
+    cwd: &Path,
+) {
+    use codex_protocol::protocol::EventMsg;
+
+    match event {
+        EventMsg::HookStarted(event)
+            if event.run.status_message.as_deref().is_some_and(|text| text.starts_with("Advisor on ")) =>
+        {
+            *preview = event.turn_id.as_ref()
+                .filter(|_| stream_enabled_at(cwd))
+                .map(|turn| HookPreview {
+                    turn: turn.clone(),
+                    run: event.run.id.clone(),
+                    previous: String::new(),
+                });
+        }
+        EventMsg::HookCompleted(event) if preview.as_ref().is_some_and(|active| active.run == event.run.id) => {
+            *preview = None;
+        }
+        EventMsg::TurnComplete(_) | EventMsg::TurnAborted(_) => *preview = None,
+        _ => {}
+    }
 }
 
 /// Whether air-gap is on for this process, from the canonical reader of a command's level.
@@ -173,7 +362,8 @@ fn discover() -> Discovery {
     let codex_home = ragon_airgapped::codex_home();
     let pin_of = |id: &str| {
         let home = codex_home.as_deref()?;
-        Some(crate::auth::pin::path(home, id)).filter(|path| !id.trim().is_empty() && path.is_file())
+        // The advert is at the model port: the machine's own authority where the pin is the cluster's.
+        Some(crate::auth::pin::of_machine(home, id)).filter(|path| !id.trim().is_empty() && path.is_file())
     };
     let (mut paired, mut unpaired) = (Vec::new(), Vec::new());
     for advert in crate::node::MdnsBrowser.browse(None) {
@@ -209,8 +399,12 @@ fn on_this_box(setup: &ragon_advise::setup::Setup) -> bool {
 /// nothing to browse for. Any other setup must also be the paired node that resolves now, with the
 /// same address and the pin of its own identity; otherwise no address is left to call.
 pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) {
+    if env.door {
+        return; // `Door::bind` took them from the pin of the cluster's primary
+    }
     env.paired = false;
     env.ca_file = None;
+    env.node = None;
     env.url = None;
     env.set_up = env.set_up && setup.installed && setup.pair.is_some();
     if !env.set_up {
@@ -225,6 +419,7 @@ pub fn bind_record(env: &mut ragon_advise::Env, setup: &ragon_advise::setup::Set
     let Some(selected) = bound_peer(&found, setup, &env.home, config) else { return };
     env.url = Some(setup.url.clone());
     env.ca_file = Some(selected.pin.clone());
+    env.node = Some(selected.advert.node.node.clone());
     env.paired = true;
 }
 
@@ -260,6 +455,9 @@ fn recorded_advisor(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup)
 /// It says that a session asks a node only when [`session_advisor`] registers the hooks and, after a
 /// look at the network, that node is the recorded one: any other gets no question from the hooks.
 pub fn status(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup, config: Option<&str>, discover: impl FnOnce() -> Discovery) -> String {
+    if env.door {
+        return resolve::status(Some(&door::advisor(env)), env.level);
+    }
     let recorded = recorded_advisor(env, setup);
     if recorded.is_some() && on_this_box(setup) {
         return resolve::status(recorded.as_ref(), env.level);
@@ -315,20 +513,24 @@ fn session_advisor(env: &ragon_advise::Env, setup: &ragon_advise::setup::Setup) 
     if env.level == ragon_advise::Level::Off {
         return None;
     }
-    recorded_advisor(env, setup)
+    recorded_advisor(env, setup).or_else(|| env.door.then(|| door::advisor(env)))
 }
 
 /// Registers the advisor hooks for the session about to start (spec section 2: "the main session's
-/// launcher registers the hooks") when the setup recorded on this box has an advisor to ask. A consult
-/// takes the address, the pin and the paired flag from one record ([`bind_record`]). With no setup
-/// recorded, or `advisor.level` off, nothing is registered and the entries of an earlier session are
+/// launcher registers the hooks") when the setup recorded on this box has an advisor to ask, or when the
+/// cluster has one ([`meet`]). A consult
+/// takes the address, the pin and the paired flag from one record ([`bind_record`]). With neither,
+/// or `advisor.level` off, nothing is registered and the entries of an earlier session are
 /// removed (ADV-N2).
 pub fn register(codex_home: &Path, interactive: bool) {
-    let recorded = ragon_advise::setup::state_dir().map(|dir| ragon_advise::setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     let mut env = ragon_advise::Env::from_vars(Some(recorded.clone()), &|name| std::env::var(name).ok());
     let settings = settings_now();
     apply_config(&mut env, &settings, |name| std::env::var(name).ok());
     env.set_time_limit(&settings, std::time::Instant::now());
+    if let Some(door) = Door::handed() {
+        door.bind(&mut env, Some(codex_home), None);
+    }
     let resolved = session_advisor(&env, &recorded);
     let hooks = resolve::hook_registration(resolved.as_ref(), env.level, "ragon", env.hook_timeout_secs());
     let config = codex_home.join("config.toml");
@@ -384,7 +586,7 @@ pub fn export_setup_env_for(subcommand: Option<&str>) {
     if subcommand == Some("advise") {
         return;
     }
-    let recorded = setup::state_dir().map(|dir| setup::read(&dir)).unwrap_or_default();
+    let recorded = recorded_setup(settings_now);
     // SAFETY: called once at launcher start, before the session's child processes exist; the
     // variables are read only by `ragon advise` hooks that Codex starts afterwards.
     for name in setup::ALL {
@@ -399,6 +601,7 @@ pub fn export_setup_env_for(subcommand: Option<&str>) {
 mod tests {
     use super::*;
     use crate::node::Node;
+    use std::time::{Duration, Instant};
 
     fn record(home: &Path, id: &str, name: &str, address: &str, advisor: bool) -> PairedAdvisor {
         PairedAdvisor {
@@ -423,6 +626,7 @@ mod tests {
             url: url.into(),
             ca_file: home.join(format!("{id}.pem")).to_string_lossy().into_owned(),
             pair: Some("pair-1".into()),
+            chain: false,
         }
     }
 
@@ -444,6 +648,8 @@ mod tests {
             (env.paired, env.url.as_deref(), env.ca_file.as_deref()),
             (true, Some("https://two.invalid:9443"), Some(home.path().join("device-b.pem").as_path()))
         );
+        // The client holds the certificate to that node's id (tracker #2534).
+        assert_eq!(env.node.as_deref(), Some("device-b"));
     }
 
     #[test]
@@ -517,6 +723,175 @@ mod tests {
 
         assert_eq!(apply_config(&mut env, &toml::Table::new(), |_| None), None);
         assert_eq!(env.level, ragon_advise::Level::Auto);
+    }
+
+    /// An advisor node on 127.0.0.1 that answers the probe and never a completion. Returns its port,
+    /// its certificate and the request lines it read.
+    fn slow_advisor() -> (u16, String, std::sync::mpsc::Receiver<String>) {
+        let signed = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_string()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(signed.signing_key.serialize_der()).unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![signed.cert.der().clone()], key)
+            .unwrap();
+        let config = std::sync::Arc::new(config);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen, requests) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (config, seen) = (config.clone(), seen.clone());
+                std::thread::spawn(move || {
+                    let mut tls = rustls::StreamOwned::new(rustls::ServerConnection::new(config).unwrap(), stream);
+                    let mut raw = Vec::new();
+                    let mut buffer = [0; 4096];
+                    while !raw.windows(4).any(|part| part == b"\r\n\r\n") {
+                        match tls.read(&mut buffer) {
+                            Ok(read) if read > 0 => raw.extend_from_slice(&buffer[..read]),
+                            _ => return,
+                        }
+                    }
+                    let line = String::from_utf8_lossy(&raw).lines().next().unwrap_or_default().to_string();
+                    let probe = line.starts_with("GET /v1/models");
+                    let _ = seen.send(line);
+                    if probe {
+                        let body = r#"{"data":[{"id":"advisor-model","state":"ready"}]}"#;
+                        let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let _ = tls.flush();
+                        tls.conn.send_close_notify();
+                        let _ = tls.flush();
+                    } else {
+                        // Until the hook gives up and closes the connection.
+                        while matches!(tls.read(&mut buffer), Ok(read) if read > 0) {}
+                    }
+                });
+            }
+        });
+        (port, signed.cert.pem(), requests)
+    }
+
+    #[test]
+    fn the_time_spent_finding_the_node_counts_against_the_advisor_time_limit() {
+        const LIMIT: Duration = Duration::from_secs(14);
+        const DISCOVERY: Duration = Duration::from_secs(10);
+        let home = tempfile::tempdir().unwrap();
+        let (port, certificate, requests) = slow_advisor();
+        std::fs::write(home.path().join("device-a.pem"), certificate).unwrap();
+        let setup = paired_setup(home.path(), &format!("https://127.0.0.1:{port}"), "device-a");
+        let mut env = ragon_advise::Env::new(&home.path().join("advisor"));
+        env.set_up = true;
+        env.wait = LIMIT;
+        let discover = || {
+            std::thread::sleep(DISCOVERY);
+            let mut advisor = record(home.path(), "device-a", "advisor-box", "127.0.0.1", true);
+            advisor.advert.node.model_port = port;
+            Discovery { paired: vec![advisor], unpaired: Vec::new() }
+        };
+        let line = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload}).to_string();
+        let lines: Vec<String> = ["c1", "c2", "c3"]
+            .iter()
+            .flat_map(|id| {
+                [
+                    line(serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": "{\"cmd\":\"pytest\"}"})),
+                    line(serde_json::json!({"type": "function_call_output", "call_id": id, "output": "Process exited with code 1\nOutput:\nFAILED"})),
+                ]
+            })
+            .collect();
+        let rollout = home.path().join("rollout.jsonl");
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let input = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": home.path(), "tool_use_id": "c3"}).to_string();
+
+        let started = Instant::now();
+        env.set_time_limit(&"[features]\nadvisor_time_limit = true".parse().unwrap(), started);
+        let answer = answer_hook(ragon_advise::Event::PostToolUse, &input, &env, &setup, None, &discover);
+        let took = started.elapsed();
+
+        // A limit that began again after the search would end at DISCOVERY + LIMIT.
+        assert!(took >= LIMIT && took < LIMIT + DISCOVERY - Duration::from_secs(3), "{took:?}");
+        let answer: serde_json::Value = serde_json::from_str(&answer.expect("one notice")).unwrap();
+        assert_eq!(answer, serde_json::json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
+        // The slow advisor was reached: the probe, then the one question.
+        let asked: Vec<String> = requests.try_iter().collect();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[1].starts_with("POST /v1/chat/completions"), "{asked:?}");
+    }
+
+    /// Tracker #1182: the diff and the ledger are collected before the question, within its limit.
+    #[cfg(target_os = "linux")]
+    fn git_takes_long_over_the_checkout(settings: &str) {
+        const LIMIT: Duration = Duration::from_secs(8);
+        const STUCK: Duration = Duration::from_secs(30);
+        let home = tempfile::tempdir().unwrap();
+        let (port, certificate, _requests) = slow_advisor();
+        std::fs::write(home.path().join("device-a.pem"), certificate).unwrap();
+        let setup = paired_setup(home.path(), &format!("https://127.0.0.1:{port}"), "device-a");
+        let mut env = ragon_advise::Env::new(&home.path().join("advisor"));
+        env.set_up = true;
+        env.wait = LIMIT;
+        let discover = || {
+            let mut advisor = record(home.path(), "device-a", "advisor-box", "127.0.0.1", true);
+            advisor.advert.node.model_port = port;
+            Discovery { paired: vec![advisor], unpaired: Vec::new() }
+        };
+        let line = |payload: serde_json::Value| serde_json::json!({"type": "response_item", "payload": payload}).to_string();
+        let lines: Vec<String> = ["c1", "c2", "c3"]
+            .iter()
+            .flat_map(|id| {
+                [
+                    line(serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": "{\"cmd\":\"pytest\"}"})),
+                    line(serde_json::json!({"type": "function_call_output", "call_id": id, "output": "Process exited with code 1\nOutput:\nFAILED"})),
+                ]
+            })
+            .collect();
+        let rollout = home.path().join("rollout.jsonl");
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let checkout = home.path().join("checkout");
+        std::fs::create_dir(&checkout).unwrap();
+        let run = |program: &str, args: &[&str]| assert!(std::process::Command::new(program).args(args).current_dir(&checkout).status().unwrap().success());
+        run("git", &["init", "--quiet"]);
+        std::fs::write(checkout.join("tracked.txt"), "one\n").unwrap();
+        run("git", &["add", "tracked.txt"]);
+        std::fs::write(checkout.join("tracked.txt"), "two\n").unwrap();
+        // A pipe that nothing writes to: git stops where it opens it, the diff at one and the status at the other.
+        let pipes = ["attributes", "exclude"].map(|name| checkout.join(".git/info").join(name));
+        for pipe in &pipes {
+            let _ = std::fs::remove_file(pipe);
+            run("mkfifo", &[pipe.to_str().unwrap()]);
+        }
+        // Lets a git that nobody ends go on, so that the test fails instead of hanging.
+        for pipe in pipes {
+            std::thread::spawn(move || {
+                std::thread::sleep(STUCK);
+                // git may open it more than once.
+                while pipe.exists() {
+                    let _ = std::fs::OpenOptions::new().write(true).open(&pipe);
+                }
+            });
+        }
+        let input = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": checkout, "tool_use_id": "c3"}).to_string();
+
+        let started = Instant::now();
+        env.set_time_limit(&settings.parse().unwrap(), started);
+        let answer = answer_hook(ragon_advise::Event::PostToolUse, &input, &env, &setup, None, &discover);
+        let took = started.elapsed();
+
+        assert!(took >= LIMIT && took < LIMIT + Duration::from_secs(6), "{took:?}");
+        let answer: serde_json::Value = serde_json::from_str(&answer.expect("one notice")).unwrap();
+        assert_eq!(answer, serde_json::json!({"systemMessage": "The advisor did not answer. Continuing without advice."}));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_checkout_that_git_takes_long_over_counts_against_the_advisor_time_limit() {
+        git_takes_long_over_the_checkout("[features]\nadvisor_time_limit = true");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_checkout_that_git_takes_long_over_ends_the_hook_with_a_notice_without_the_time_limit() {
+        git_takes_long_over_the_checkout("");
     }
 
     #[test]
@@ -593,7 +968,7 @@ mod tests {
     fn a_session_with_the_advisor_of_this_box_asks_it() {
         let home = tempfile::tempdir().unwrap();
         let mut env = ragon_advise::Env::new(home.path());
-        let setup = ragon_advise::setup::Setup { installed: true, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("pair-1".into()) };
+        let setup = ragon_advise::setup::Setup { installed: true, url: "http://127.0.0.1:8730".into(), ca_file: String::new(), pair: Some("pair-1".into()), chain: false };
         for airgap in [false, true] {
             env.airgap = airgap;
             let resolved = session_advisor(&env, &setup).unwrap();
@@ -800,4 +1175,30 @@ mod tests {
         }
         assert_eq!(with_advisor_hooks("model = \"m\"\n", config, Path::new("/bin/ragon"), &[], true, false).unwrap(), "model = \"m\"\n");
     }
+
+    #[test]
+    fn the_skip_key_writes_the_file_only_while_an_advisor_may_be_waiting_here() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("advisor").join("skip");
+        let consult = waiting_line(&resolve::status_message("adv", 3), false);
+        assert_eq!(consult, "Alt+S to skip: Advisor on adv is reviewing (up to 3 min)");
+        assert_eq!(waiting_line("checking command policy", false), "checking command policy");
+        for (key, shown, remote) in [('x', consult.as_str(), false), ('s', "checking command policy", false), ('s', consult.as_str(), true)] {
+            assert!(!skip_key_to(key, shown, remote, &file), "{key} {shown} {remote}");
+            assert!(!file.exists(), "{key} {shown} {remote}");
+        }
+        // On another machine the key does nothing, so the line does not name it.
+        for (line, remote) in [("resume --remote wss://box:1", true), ("--remote=wss://box:1", true), ("--remote-auth-token-env X", false), ("", false)] {
+            let words: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+            assert_eq!(has_remote(&words), remote, "{line}");
+        }
+        assert_eq!(waiting_line(&resolve::status_message("adv", 3), true), "Advisor on adv is reviewing (up to 3 min)");
+        for (key, shown) in [('s', consult.as_str()), ('S', consult.as_str()), ('s', SEVERAL_HOOKS)] {
+            assert!(skip_key_to(key, shown, false, &file), "{key} {shown}");
+            std::fs::remove_file(&file).expect("the skip file is there");
+        }
+    }
 }
+
+#[cfg(test)]
+mod stream_tests;

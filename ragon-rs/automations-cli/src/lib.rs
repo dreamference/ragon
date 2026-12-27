@@ -84,9 +84,7 @@ pub fn running_web_port(codex_home: &Path) -> u16 {
 impl Environment {
     /// Builds [`Environment`] from the current process environment.
     pub fn from_process() -> Result<Self, String> {
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(PathBuf::from)
+        let home = ragon_node_locator::home_dir()
             .ok_or_else(|| "HOME is not set.".to_string())?;
         let codex_home = std::env::var_os("CODEX_HOME")
             .filter(|val| !val.is_empty())
@@ -125,17 +123,8 @@ impl Environment {
             .ok()
             .map(|raw| raw.split_whitespace().map(str::to_string).collect::<Vec<_>>())
             .filter(|parts| !parts.is_empty());
-        let system_requirements_path = match std::env::var("RAGON_REQUIREMENTS_TOML") {
-            Ok(val) if val.trim().is_empty() => None,
-            Ok(val) => Some(PathBuf::from(val)),
-            Err(_) => {
-                #[cfg(windows)]
-                let default_path = PathBuf::from(r"C:\requirements.toml");
-                #[cfg(not(windows))]
-                let default_path = PathBuf::from("/etc/codex/requirements.toml");
-                Some(default_path)
-            }
-        };
+        // The scheduler's own answer: the doctor reports on the file the scheduler obeys.
+        let system_requirements_path = ragon_automations_sched::host::system_requirements_path();
         let airgapped = ragon_airgapped::resolve_in(
             &[],
             std::env::var(ragon_airgapped::ENV_VAR).ok(),

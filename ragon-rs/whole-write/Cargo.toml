@@ -1,0 +1,16 @@
+# Writes a file so that a write that fails leaves the text it had (patch 0070, tracker #2060). Its own
+# crate without dependencies, because Codex's exec-server calls it and ragon-same-file, which holds
+# the other checks of `apply_patch`, depends on exec-server.
+[package]
+name = "ragon-whole-write"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "ragon_whole_write"
+path = "src/lib.rs"
+
+[dev-dependencies]
+tempfile = { workspace = true }

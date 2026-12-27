@@ -167,18 +167,45 @@ jobs:
         # It has no installation to act on here, and says so.
         run: |
           { "$RAGON_BIN/ragon-rescue" --status || true; } | grep "not set up"
-      # Killed, hung, off and foreign services under Ragon's own names, about three minutes. Only on a
+      # Killed, hung, off and foreign services under Ragon's own names, about seven minutes. Only on a
       # disposable Mac: the script refuses one that has anything of Ragon's. Homebrew may own /usr/local/lib
       # on such a Mac, and `install` refuses a folder that anyone but root can change.
       - name: Test the primary's watchdog against launchd
         if: ${{ runner.os == 'macOS' && runner.environment == 'github-hosted' }}
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: |
           if [ -d /usr/local/lib ]; then
             sudo chown root:wheel /usr/local/lib
             sudo chmod go-w /usr/local/lib
           fi
           sudo python3 scripts/ci/primary_watchdog_mac.py "$RAGON_BIN"
+      # The Mac access-list checks that only root can make (a file of root's, opened by an access list
+      # entry): they are #[ignore]d in the ordinary runs, so this is where they run (bug #2402).
+      - name: Root tests of the Mac access lists
+        if: ${{ runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 20
+        # Cargo builds as the runner's user and only the test programs run as root, so the checkout and
+        # ~/.cargo keep their owner. Without the launcher's manifest above it, each crate builds alone;
+        # later steps read that manifest and copy its neighbours, so everything is put back (bug #2603).
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          work="$(mktemp -d "$RUNNER_TEMP/access-list.XXXXXX")"
+          export CARGO_TARGET_DIR="$work/target"
+          put_back() {
+            if [ -e ragon-rs/Cargo.toml.launcher ]; then mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml; fi
+            rm -f ragon-rs/watchdog/Cargo.lock ragon-rs/update-rollback/Cargo.lock
+            sudo rm -rf "$work"
+          }
+          trap put_back EXIT
+          mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
+          for manifest in ragon-rs/watchdog/Cargo.toml ragon-rs/update-rollback/Cargo.toml; do
+            cargo test --release --config "target.'cfg(unix)'.runner = 'sudo'" --manifest-path "$manifest" \
+              -- --ignored access_list 2>&1 | tee "$work/tests.log"
+            # A name that matches nothing passes: a test must have run in each crate (bug #2604).
+            grep -qE '^test result: ok\. [1-9][0-9]* passed;' "$work/tests.log" \
+              || { echo "::error::no access_list test ran in $manifest"; exit 1; }
+          done
       - name: Test the web commands
         working-directory: ragon-web-rs
         # rustup's shims sit in ~/.cargo/bin when the build installed it, elsewhere when the
@@ -193,8 +220,9 @@ jobs:
           "$RAGON_BIN/ragon-search" --help | head -3
           "$RAGON_BIN/ragon-fetch" --help | head -3
           "$RAGON_BIN/ragon-code" --help | head -3
+          test -x "$RAGON_BIN/ragon-automation-run-one"
+          test -x "$RAGON_BIN/ragon-name"
           if [[ "$(uname -s)" == "Linux" ]]; then
-            test -x "$RAGON_BIN/ragon-automation-run-one"
             test -x "$RAGON_BIN/ragon-automations"
             "$RAGON_BIN/ragon-automations" --help | head -3
           fi
@@ -266,7 +294,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           command -v bwrap >/dev/null || sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # Ubuntu 24.04 refuses bwrap a user namespace without a profile: bwrap alone gets it, and the
+          # rule stays on for the rest of the runner (tracker #4269).
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          # The profile and bwrap also work with the rule off: read it, and go on only if it is on.
+          rule="$(sysctl -n kernel.apparmor_restrict_unprivileged_userns)" && [ "$rule" = 1 ] ||
+            { echo "::error::kernel.apparmor_restrict_unprivileged_userns is not 1 on this runner, or cannot be read"; exit 1; }
           export PATH="$HOME/.cargo/bin:$PATH"
           export RAGON_SANDBOX_TEST="$RAGON_BIN/ragon"
           test -x "$RAGON_SANDBOX_TEST"
@@ -274,6 +309,17 @@ jobs:
           . "$RUNNER_TEMP/launcher-sandbox-env"
           cd "$RAGON_EXPORT"
           RAGON_RELEASE_GATE=1 cargo test --release -p ragon-launcher --test sandbox_workspace_write -- --nocapture
+      # The built ragon under Seatbelt against a loopback stand-in model (#2506, #2754): `ragon exec`
+      # and the terminal interface contact no vendor and never open a ChatGPT sign-in left in ~/.codex,
+      # and the controls check that an unlisted port or a read of ~/.codex kills the process.
+      - name: Check the built ragon contacts no vendor
+        if: runner.os == 'macOS'
+        run: |
+          test -x "$RAGON_BIN/ragon"
+          RAGON_REQUIRE_BUILT=1 RAGON_E2E_RAGON="$RAGON_BIN/ragon" \
+            python -m pytest -q -rs \
+            tests/test_ragon_no_vendor_contact.py \
+            tests/test_ragon_no_vendor_contact_mac.py
       # Apple's notary knows each binary from here on, so Gatekeeper accepts one that arrives with a
       # quarantine mark (downloaded by a browser). A bare binary cannot carry a stapled ticket; the
       # check is online. Notarising does not change the files.
@@ -286,7 +332,7 @@ jobs:
         run: |
           staging="$RUNNER_TEMP/ragon-client-${{ matrix.target }}"
           mkdir -p "$staging"
-          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog; do
+          for name in ragon codex-code-mode-host ragon-search ragon-fetch ragon-code ragon-docs ragon-signal ragon-automation-run-one ragon-automations ragon-rescue ragon-primary-watchdog ragon-telemetry-export ragon-name; do
             if [[ -f "$RAGON_BIN/$name" ]]; then cp -p "$RAGON_BIN/$name" "$staging/"; fi
           done
           ditto -c -k --keepParent "$staging" "$staging.zip"
@@ -317,9 +363,9 @@ jobs:
         run: |
           work="/private/tmp/ragon-node-jobs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           rm -rf "$work" && mkdir -p "$work"
-          # The supervisor, the crates it takes by path (../node-package, ../log) and the tables
+          # The supervisor, the crates it takes by path (../node-package, ../airgapped, ../log) and the tables
           # ../log reads at build time (../vectors).
-          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/airgapped ragon-rs/log ragon-rs/vectors "$work/"
           code=0
           (cd "$work/supervisor" && CARGO_TARGET_DIR="$work/target" cargo test --release) || code=$?
           rm -rf "$work"
@@ -331,10 +377,37 @@ jobs:
         run: |
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/log ragon-rs/vectors "$work/"
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/airgapped ragon-rs/log ragon-rs/vectors "$work/"
           cd "$work/supervisor"
           export RAGON_LAUNCHAGENT_TEST_LAUNCHER="$RAGON_BIN/ragon"
           cargo test --release --test drills user_launchagent_starts_and_removes_the_stand_in -- --exact --ignored --nocapture
+      # `server job` through the made ragon (the launcher's Mac dispatch) and `server stop` of an
+      # installed LaunchDaemon (#3284, #3258). Each drill is named, and must report one pass: cargo
+      # also passes when a name matches nothing or the test is left ignored. In /private/tmp, which
+      # the drill's system daemon can reach.
+      - name: Mac node job commands and service stop
+        if: ${{ !cancelled() && runner.os == 'macOS' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 20
+        run: |
+          set -uo pipefail
+          export PATH="$HOME/.cargo/bin:$PATH"
+          test -x "$RAGON_BIN/ragon"
+          work="/private/tmp/ragon-mac-drills-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rm -rf "$work" && mkdir -p "$work"
+          cp -R ragon-rs/supervisor ragon-rs/node-package ragon-rs/airgapped ragon-rs/log ragon-rs/vectors "$work/"
+          cd "$work/supervisor"
+          export CARGO_TARGET_DIR="$work/target"
+          export RAGON_JOB_TEST_LAUNCHER="$RAGON_BIN/ragon" RAGON_RELEASE_GATE=1
+          run_drill() {
+            cargo test --release --test drills "$@" 2>&1 | tee "$work/drill.log" || return 1
+            grep -q '^test result: ok\. 1 passed; 0 failed; 0 ignored;' "$work/drill.log" \
+              || { echo "::error::$1 did not run and pass"; return 1; }
+          }
+          code=0
+          run_drill server_job_submits_runs_reads_and_cancels_on_a_mac -- --exact || code=1
+          run_drill server_stop_unloads_an_installed_launchd_service -- --exact --ignored || code=1
+          rm -rf "$work"
+          exit "$code"
       # The launcher's serve-job glue (src/node_job_macos.rs), in the export, V8 and target
       # directory the build used, so the tests reuse its crates.
       - name: Launcher node job tests
@@ -369,6 +442,23 @@ jobs:
             cargo test --release --manifest-path "$RAGON_EXPORT/ragon/$crate/Cargo.toml" 2>&1 | tee "$RUNNER_TEMP/$crate.log"
           done
           grep -q '^test macos_launchd_registration_records_one_run \.\.\. ok$' "$RUNNER_TEMP/automations-sched.log"
+          # One run of a saved automation through the built ragon and its app-server (#1350).
+          RAGON_BIN="$RAGON_BIN/ragon" cargo test --release --manifest-path "$RAGON_EXPORT/ragon/automations-runner/Cargo.toml" \
+            --test scheduled_app_server -- --ignored --nocapture
+          # The scheduler of `ragon web` starts the packaged runner for a run that came due.
+          # It has a ragon of its own; RAGON_BIN, here a folder, would be taken for that program.
+          cd "$RAGON_EXPORT"
+          env -u RAGON_BIN RAGON_AUTOMATIONS_RUNNER_TEST_BIN="$RAGON_BIN/ragon-automation-run-one" \
+          CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target" \
+            cargo test --release -p ragon-web-server --lib -- --ignored --nocapture \
+            the_packaged_runner_completes_the_retained_occurrence_from_a_native_path
+          # As a user does it: launchd starts the server, and its scheduler ticks.
+          "$RAGON_BIN/ragon" web start
+          tick="$HOME/.ragon/ragon-automations/scheduler.json"
+          for _ in $(seq 90); do [ -s "$tick" ] && break; sleep 1; done
+          cat "$tick" || { cat "$HOME/Library/Logs/ragon-web.log"; exit 1; }
+          launchctl print "gui/$(id -u)/ai.dreamference.ragon-web" | grep -m 1 'state = running'
+          "$RAGON_BIN/ragon" web stop
       - name: Remove the Developer ID
         if: ${{ always() && steps.apple.outputs.sign == 'true' }}
         run: scripts/macos/remove_identity.sh

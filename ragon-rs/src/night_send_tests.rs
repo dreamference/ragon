@@ -24,6 +24,7 @@ fn record() -> Record {
         ssh_port: 22,
         address: None,
         overlay_name: None,
+        address_fixed: false,
     }
 }
 
@@ -82,8 +83,8 @@ impl Fake {
 }
 
 impl Transport for Fake {
-    fn find(&self, name: &str) -> Option<Record> {
-        (self.paired && record().named(&name.to_lowercase())).then(record)
+    fn find(&self, name: &str) -> Result<Option<Record>, String> {
+        Ok((self.paired && record().named(&name.to_lowercase())).then(record))
     }
     fn address(&self, _: &Record) -> Option<String> {
         self.address.clone()
@@ -307,10 +308,43 @@ fn a_task_for_a_node_that_is_not_paired_fails_and_says_how_to_pair() {
     let (dir, _) = queue("unpaired", "queued", "Fix it", json!({}));
     let mut transport = Fake::new(|_, _| ok(json!({})));
     transport.paired = false;
-    hand_off(&dir, &transport, &tasks_of(&dir));
+    let lines = hand_off(&dir, &transport, &tasks_of(&dir));
     assert_eq!(task(&dir)["status"], "failed");
-    assert!(text(&task(&dir)["result"], "last_message").contains("ragon node pair"));
+    let actual = text(&task(&dir)["result"], "last_message");
+    let command = actual.split('`').nth(1).expect("quoted pairing command");
+    let words: Vec<String> = command.split(' ').skip(1).map(String::from).collect();
+    assert_ne!(
+        crate::node::Request::from_args_on(&words[1..], true, false),
+        crate::node::Request::Usage,
+        "command in {actual:?} answers only with Usage on Mac/Windows",
+    );
+    assert_ne!(
+        crate::node::Request::from_args_on(&words[1..], false, true),
+        crate::node::Request::Usage,
+        "command in {actual:?} answers only with Usage on a Linux client",
+    );
+    let expected = "spark is not a paired node: pair once with `ragon node pair <user@host> [port]`, then queue the task again.";
+    assert_eq!(actual, expected);
+    assert_eq!(lines, vec![format!("{ID}: {expected}")]);
     assert!(transport.calls().is_empty());
+}
+
+/// Tracker #1964: the first of the two got the task.
+#[test]
+fn a_task_for_a_name_of_two_nodes_goes_to_neither_and_names_both() {
+    let nodes = crate::node_pairing::nodes_dir(&crate::node_pairing::home().unwrap());
+    std::fs::create_dir_all(&nodes).unwrap();
+    let ids = ["11111111-1111-4111-8111-111111111111", "11111111-2222-4222-8222-222222222222"];
+    for id in ids {
+        let record = json!({"node": id, "name": "spark", "user": "ragon", "address": "spark.invalid"});
+        std::fs::write(nodes.join(format!("{id}.json")), record.to_string()).unwrap();
+    }
+    for (status, name, wanted) in [("queued", "two", "spark"), ("queued", "two-ids", "11111111"), ("sent", "two-sent", "spark")] {
+        let (dir, _) = queue(name, status, "Fix it", json!({"on": wanted}));
+        let lines = send_all(&dir, &Real::new(), None);
+        assert!(lines.len() == 1 && ids.iter().all(|id| lines[0].contains(id)), "{lines:?}");
+        assert_eq!(task(&dir)["status"], status);
+    }
 }
 
 #[test]
@@ -541,4 +575,169 @@ fn the_last_resort_is_the_name_then_its_local_form() {
     assert_eq!(last_resort_host("amd-box", true, |_| false), "amd-box");
     assert_eq!(last_resort_host("amd-box.lan", false, |_| false), "amd-box.lan");
     assert_eq!(last_resort_host("", false, |_| false), "");
+}
+
+/// The addresses of a sender that has found this one already.
+#[cfg(unix)]
+fn found(record: &Record) -> Mutex<HashMap<String, Option<String>>> {
+    Mutex::new(HashMap::from([(Real::way(record), Some("node.invalid".to_string()))]))
+}
+
+/// The record that 0.9.10 left of a pairing (#1871), and an `ssh` that plays its node.
+#[cfg(unix)]
+pub(crate) const NODE: &str = "11111111-1111-4111-8111-111111111111";
+
+#[cfg(unix)]
+pub(crate) struct OldPairing {
+    home: PathBuf,
+}
+
+#[cfg(unix)]
+impl OldPairing {
+    pub(crate) fn new() -> OldPairing {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = crate::node_pairing::home().unwrap();
+        let bin = home.join("bin");
+        for dir in [&bin, &crate::node_pairing::nodes_dir(&home)] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        let ssh = bin.join("ssh");
+        let log = "for cmd; do :; done\necho \"${cmd%% *}\" >> \"$HOME/asked\"\nif [ \"$cmd\" = info ]; then . \"$HOME/says\"; fi\n";
+        std::fs::write(&ssh, format!("#!/bin/sh\n{log}")).unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = std::env::var("PATH").unwrap();
+        if !path.starts_with(&bin.display().to_string()) {
+            // SAFETY: each case is a process of its own, and no other thread runs yet.
+            unsafe { std::env::set_var("PATH", format!("{}:{path}", bin.display())) };
+        }
+        let _ = std::fs::remove_file(home.join("asked"));
+        let old = OldPairing { home };
+        old.save(&json!({"node": NODE, "name": "spark", "user": "anna", "ssh_port": 22}));
+        old.says(&json!({"node": NODE}).to_string(), "");
+        old
+    }
+
+    fn path(&self) -> PathBuf {
+        crate::node_pairing::nodes_dir(&self.home).join(format!("{NODE}.json"))
+    }
+
+    fn save(&self, record: &Value) {
+        std::fs::write(self.path(), record.to_string()).unwrap();
+    }
+
+    /// What the node answers to `info`, after the shell command `first`.
+    pub(crate) fn says(&self, info: &str, first: &str) {
+        std::fs::write(self.home.join("says"), format!("{first}\necho '{info}'\n")).unwrap();
+    }
+
+    pub(crate) fn record(&self) -> Value {
+        std::fs::read_to_string(self.path()).map_or(Value::Null, |text| serde_json::from_str(&text).unwrap())
+    }
+
+    pub(crate) fn asked(&self) -> Vec<String> {
+        std::fs::read_to_string(self.home.join("asked")).unwrap_or_default().lines().map(String::from).collect()
+    }
+
+    /// Sends the node one request; the sender has its address already.
+    fn send(&self) -> Reply {
+        let real = Real { addresses: found(&Record { user: "anna".into(), ..record() }) };
+        real.node(&Record { user: "anna".into(), ..record() }, "night-submit e30=", None)
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_older_pairing_is_asked_who_it_is_before_its_first_request_and_push() {
+    let old = OldPairing::new();
+    assert_eq!((old.send().code, old.send().code), (0, 0));
+    assert_eq!(old.asked(), ["info", "night-submit", "night-submit"]);
+    assert_eq!(old.record()["checked_after_upgrade"], true);
+
+    let old = OldPairing::new();
+    old.says(r#"{"node": "99999999-2222-4333-8444-555555555555"}"#, "");
+    let (root, node) = (scratch("older"), Record { user: "anna".into(), ..record() });
+    let real = Real { addresses: found(&node) };
+    assert!(ragon_safegit::command(&root, &["init", "--quiet"]).status().unwrap().success());
+    let pushed = real.git(&root, &["ls-remote".into(), git_url(&node, "node.invalid", "repo")], Some(&node));
+    assert_ne!(pushed.code, 0);
+    assert_eq!(old.asked(), ["info"], "{}", pushed.stderr);
+    assert_eq!(old.record()["unconfirmed"], true);
+    assert!(Real::new().find("spark").unwrap().is_none());
+}
+
+/// Nothing is sent, and the pairing stays as it is, after an answer that proves nothing.
+#[cfg(unix)]
+#[test]
+fn an_older_pairing_stays_paired_after_an_answer_that_names_no_other_machine() {
+    let other = "99999999-2222-4333-8444-555555555555";
+    for info in [r#"{"node": true}"#, r#"{"node": 7}"#, r#"{"node": "spark"}"#, r#"{"node": ""}"#, "{}", "hello", &format!("{{\"node\": \"{other}x\"}}")] {
+        let old = OldPairing::new();
+        let before = old.record();
+        old.says(info, "");
+        assert_eq!((old.send().code, old.asked()), (SSH_FAILED, vec!["info".to_string()]), "{info}");
+        assert_eq!(old.record(), before, "{info}");
+    }
+}
+
+/// The way to the node changed after the sender chose it: the answer from the old one says nothing.
+#[cfg(unix)]
+#[test]
+fn an_older_pairing_with_another_way_than_the_sender_chose_is_sent_nothing() {
+    let before = json!({"node": NODE, "name": "spark", "user": "anna", "ssh_port": 22, "address": "node.invalid", "address_fixed": true});
+    let chosen = Record { user: "anna".into(), address: Some("node.invalid".into()), address_fixed: true, ..record() };
+    for (key, value) in [("address", json!("other.invalid")), ("address_fixed", json!(false)), ("overlay_name", json!("spark.overlay.invalid"))] {
+        for info in [json!({"node": NODE}), json!({"node": "99999999-2222-4333-8444-555555555555"})] {
+            let old = OldPairing::new();
+            old.says(&info.to_string(), "");
+            let mut now = before.clone();
+            now[key] = value.clone();
+            old.save(&now);
+            let real = Real { addresses: found(&chosen) };
+            let answer = real.node(&chosen, "night-submit e30=", None);
+            assert_eq!((answer.code, old.asked().len(), old.record()), (SSH_FAILED, 0, now), "{key}");
+            old.save(&before);
+            old.says(&json!({"node": NODE}).to_string(), "");
+            assert_eq!(real.node(&chosen, "night-submit e30=", None).code, 0);
+        }
+    }
+}
+
+/// The second task of a night after the way changed: its record is read afresh, and so is the address.
+#[cfg(unix)]
+#[test]
+fn an_address_found_for_an_earlier_way_is_not_asked_for_a_later_one() {
+    let chosen = Record { user: "anna".into(), address: Some("node.invalid".into()), address_fixed: true, ..record() };
+    let real = Real { addresses: found(&chosen) };
+    assert_eq!(real.address(&chosen).as_deref(), Some("node.invalid"));
+    assert_eq!(real.address(&Record { address: Some("node.invalid".into()), name: "renamed".into(), ..chosen.clone() }).as_deref(), Some("node.invalid"));
+    let later = Record { address: Some("other.invalid".into()), ..chosen };
+    assert_eq!(real.address(&later).as_deref(), Some("other.invalid"));
+}
+
+/// A result counts for the record that was asked only.
+#[cfg(unix)]
+#[test]
+fn an_older_pairing_that_goes_or_changes_while_it_is_asked_is_sent_nothing() {
+    let other = r#"{"node": "99999999-2222-4333-8444-555555555555"}"#;
+    let own = json!({"node": NODE}).to_string();
+    let news = [
+        json!({"node": NODE, "name": "spark", "user": "bert", "ssh_port": 22}),
+        json!({"node": NODE, "name": "spark", "user": "anna", "ssh_port": 2200}),
+        json!({"node": NODE, "name": "spark", "user": "anna", "ssh_port": 22, "membership": "new"}),
+    ];
+    for info in [own.as_str(), other] {
+        let old = OldPairing::new();
+        old.says(info, &format!("rm '{}'", old.path().display()));
+        let answer = old.send();
+        assert_eq!((answer.code, old.asked(), old.record()), (SSH_FAILED, vec!["info".to_string()], Value::Null));
+        assert!(answer.stderr.contains("Nothing was sent"), "{}", answer.stderr);
+        for new in &news {
+            let old = OldPairing::new();
+            old.says(info, &format!("echo '{new}' > '{}'", old.path().display()));
+            let answer = old.send();
+            assert_eq!((answer.code, old.asked()), (SSH_FAILED, vec!["info".to_string()]), "{new}");
+            assert!(answer.stderr.contains("Nothing was sent"), "{}", answer.stderr);
+            assert_eq!(&old.record(), new);
+        }
+    }
 }

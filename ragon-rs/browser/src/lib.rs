@@ -63,3 +63,9 @@ pub mod turn;
 
 #[cfg(unix)]
 pub use turn::CHANNEL_ENV;
+
+/// Whether `ragon browser serve` on this machine can drive a browser. False where neither the clean browser nor an
+/// attach is wired up (Windows until #1228): nothing may offer browser use to a person there.
+pub const fn can_drive_browser() -> bool {
+    cfg!(any(target_os = "linux", target_os = "macos"))
+}

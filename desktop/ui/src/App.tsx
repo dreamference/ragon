@@ -21,16 +21,18 @@ import { Composer, PermissionPicker, permissionText, type ComposerAttachment } f
 import { advisorLine } from "./advisor";
 import { PromptHistory, browserMentioned, browserState, collaborationMode, reviewTarget, composeInput, effortChoices, effortFor, hasEffortLevels, isLongPaste, isServed, keyAnswer, mentionPath, modelFallbackLine, parseShell, parseSlash, pasteLabel, rememberModel, servedModels, turnErrorText, turnModel, userTexts, type SlashCommand } from "./composer";
 import { Icon, RagonMark } from "./icons";
-import { changeDiff, revertQuestion, underDirectory } from "./diff";
+import { changeDiff, changeOperation, revertQuestion, underDirectory } from "./diff";
 import { draftKeyOf, withDraft } from "./drafts";
 import { DeskApprovalCard, DeskHeaderSwitch, DeskWorkspace, TaskFolderDialog } from "./DeskView";
-import { deskViewField, folderViewMode, withFolderView } from "./desk";
+import { deskViewField, folderViewMode, otherSpellings, withFolderView } from "./desk";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import { ThreadLoader, readThread } from "./loader";
 import { inGitInternals, resolvedPath } from "./files";
 import { effectiveKeymap, keyAction, keyLabel, matches, setOverrides, macKeys, shortcutLabel } from "./keymap";
 import { renderMarkdown } from "./markdown";
 import { APPEARANCE_TOKENS, DEFAULT_PREFS, appearanceFor, loadPrefs, savePrefs, type Prefs, type WorktreeLink } from "./prefs";
+import { offeredPlugins, pluginMentions, type OfferedPlugin } from "./plugins";
+import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import { theme, useShownTheme } from "./theme";
 import { RpcClient, type ParamsOf } from "./rpc";
 import { AdvisorAnswers } from "./AdvisorAnswers";
@@ -51,6 +53,8 @@ import type { Project } from "./protocol/v2/Project";
 import {
   contextUse, initialState, isWorking, pauseLine, permissionChoices, projects, reduce, rowMark, SERVER_EXITED, subagents, workingCount,
   type PendingRequest, type ThreadView, type TurnView,
+  keepStops,
+  readStops,
 } from "./store";
 import { BottomPanel, EnvironmentEditor, appendOutput, type TaskView } from "./BottomPanel";
 import { CommandMenu } from "./CommandMenu";
@@ -106,10 +110,12 @@ import { answersFor, composerOf, type WindowsState } from "./windows";
 import { NewThreadOptions, WorktreeHeader, type NewThreadChoice } from "./WorktreeControls";
 import { CloudTaskView } from "./CloudTaskView";
 import { ApprovalStrip } from "./ApprovalStrip";
+import { approvalScope, Asked, askedItem, isApproval, mayAnswer, same, type ApprovalAnswer, type AskedItem, type Seen } from "./approval-scope";
 import { ChatMenu } from "./ChatMenu";
 import { chatMenuEntries } from "./chatMenuItems";
 import { blocks, isResult, stepsLabel, workBlocks, workedFor, type Block } from "./steps";
 import { PositionRail } from "./PositionRail";
+import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { deskFeatures, fileChangePaths, plainApproval } from "./desk-approvals";
 import { commandChoices, FILE_CHOICES, phoneChoices } from "./approvals";
 import { OutputView } from "./OutputView";
@@ -134,10 +140,10 @@ import {
 import { PathMenu, pathOf, type PathAction, type PathMenuState } from "./PathMenu";
 import { QuestionCard } from "./QuestionCard";
 import { BrowserFirstRunCard } from "./BrowserFirstRunCard";
-import { decodeFirstRun, firstRunPath, firstRunToShow, parseBrowserComposer, parseFirstRun, switchablePath, withSeen, type BrowserFirstRun } from "./browserFirstRun";
+import { firstRunToShow, parseFirstRun, withSeen, type BrowserFirstRun } from "./browserFirstRun";
 import { InstallQuestionPage } from "./InstallQuestionPage";
 import { showsWelcome, WelcomeDialog, type WelcomeChoice } from "./WelcomeDialog";
-import { accountView, chipText, isGate, nodeName, type AccountState, type AdminState } from "./account";
+import { accountConfirmed, windowOwner, accountView, behindTheGate, chipText, dismissible, gateShut, isGate, nodeName, SIGN_IN_FIRST, ACCOUNT_UNREAD, OTHER_ACCOUNT, type AccountState, type AdminState } from "./account";
 import { AccountGate, ReplacedDialog } from "./AccountGate";
 import { usePromptEstimate } from "./contextRing";
 import { StatusButton, statusLines } from "./StatusButton";
@@ -149,7 +155,7 @@ import { adminLocation, navigateAdmin, principalChanged, readAdminRoute, watchAd
 import { connectAdmin, webAdminMessage } from "./admin/production";
 import { connectAsk } from "./admin/ask/connect";
 import type { AskPorts } from "./admin/ask/port";
-import { canAdmin, mockPrimary, webSession, type AdminTransport, type Session } from "./admin/transport";
+import { adminOnlyInBrowser, canAdmin, mockPrimary, webWindowOwner, webSession, type AdminTransport, type Session } from "./admin/transport";
 import { AskFiles } from "./AskFiles";
 import { BrowserCard } from "./BrowserCard";
 import { type BrowserModeState, isBrowserToolCall, threadBrowserModes, vettedBrowserShotPath } from "./browserCardModel";
@@ -165,7 +171,7 @@ import { ProjectPage } from "./ProjectPage";
 import { contextItem, contextStamp, isContextText, isRemoved, knowledgeCollection, movedBefore, ordered, needsFolder, canComposeHere, startsWithoutFolder, looksLikeFilesTask, primaryFolder, projectContext, secondaryFolders, shownProjects, withMetadata, REMOVED_KEY, type KnowledgeFile } from "./projects";
 import { ElicitationCard } from "./ElicitationCard";
 import { elicitationAnswer, shownElicitation } from "./elicitation";
-import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, repoRoot, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
+import { ACROSS_REPOS_KEY, carry, cleanupPool, cleanupVictims, defaultCheckout, projectFolder, protectedOwners, turnCwd, worktreeSettings, type WorktreeSettings } from "./worktrees";
 import { clicked, deleteQuestion, forgetThreads, NO_CHOICE, present, type Choice } from "./selection";
 import { SelectionBar } from "./SelectionBar";
 import { commitMessage, dropQueued, forkAt, forkThread, interruptTurn, listQueue, movedQueue, reorderQueued, sendMessage, steerQueued, takeBack, updateQueued, type Listen } from "./turns";
@@ -211,7 +217,12 @@ function useAppPage<T>(closed: T, say: { readonly current: (words: string) => vo
 
 /** A pop-out window's thread (`#popout=<id>`, DESKTOP_PARITY §2.1): that thread alone, no sidebar. */
 const POPOUT: string | null = typeof location !== "undefined" && location.hash.startsWith("#popout=") ? decodeURIComponent(location.hash.slice(8)) : null;
+/** The commands that work behind the account gate: they leave the app or change its text size, and reach nothing in it. */
+const GATE_COMMANDS: ReadonlySet<string> = new Set(["quit", "fontBigger", "fontSmaller", "fontReset"]);
 
+
+/** When a reading of the account that failed is made again, in ms, before the ordinary one every 30 s. */
+const ACCOUNT_RETRIES = [2_000, 5_000, 10_000];
 
 /** The thread a server request is about, if it names one. */
 const requestThread = (request: ServerRequest): string | null => {
@@ -246,7 +257,11 @@ const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)$/i;
 const NAME_THE_FOLDER = "Name the project folder for the new chat.";
 
 export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
-  const [state, dispatch] = useReducer(reduce, initialState);
+  const [state, dispatch] = useReducer(reduce, initialState, (initial) => ({ ...initial, stops: readStops() }));
+  // The approvals waiting, up to the last message that came, drawn or not; its version draws the cards again.
+  const [asked] = useState(() => new Asked());
+  const [, drawAsked] = useState(0);
+  useEffect(() => keepStops(state.stops), [state.stops]);
   const client = useMemo(() => new RpcClient(bridge.bridgeTransport), []);
   const [servedModel, setServedModel] = useState<string | null>(null);
   const servedModelRef = useRef(servedModel);
@@ -255,10 +270,34 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [planning, setPlanning] = useState<Set<string>>(new Set());
   /** Threads the server holds, or held, in Plan mode: their turns say which mode they want (composer.ts `collaborationMode`). */
   const planned = useRef(new Set<string>());
+  /** The account as last read, without waiting for a render, and whether its note was put away. */
+  const accountNow = useRef<AccountState | null>(null);
+  const putAwayNow = useRef(false);
+  /** Cleared as soon as the account changes, and set only by a confirmed reading; `owner` is null when that names no ids to compare. */
+  const confirmedNow = useRef<{ owner: string | null } | null>(null);
+  const refusal = useRef(() => {
+    if (gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT))) return SIGN_IN_FIRST;
+    return confirmedNow.current ? null : ACCOUNT_UNREAD;
+  });
+  /** Settles with the first answer about the account, or its failure; null after it. */
+  const firstAccount = useRef<{ waiting: Promise<void> | null; end: () => void }>(null!);
+  if (!firstAccount.current) {
+    let end = () => {};
+    const waiting = new Promise<void>((resolve) => { end = resolve; });
+    firstAccount.current = { waiting, end: () => { firstAccount.current.waiting = null; end(); } };
+  }
   // Threads are read to be viewed and resumed only when a request needs them loaded (loader.ts).
   const loader = useMemo(() => {
     const threads = new ThreadLoader((threadId) => client.request("thread/resume", { threadId, model: servedModelRef.current }));
-    client.beforeRequest = (method, params) => threads.before(method, params);
+    client.beforeRequest = (method, params) => {
+      // What needs an account waits until the account was read once; what then happens is the gate's to say (`mayLeave`).
+      const asked = behindTheGate(method) ? undefined : firstAccount.current.waiting;
+      return asked ? asked.then(() => threads.before(method, params)) : threads.before(method, params);
+    };
+    client.mayLeave = (method) => {
+      const refused = behindTheGate(method) ? null : refusal.current();
+      if (refused) throw new Error(refused);
+    };
     client.afterResponse = (method, result) => {
       threads.after(method, result);
       // A thread that resumes in Plan mode (set before a reload, or in another client) shows it.
@@ -298,30 +337,56 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
    */
   const [account, setAccount] = useState<AccountState | null>(null);
   const [accountPutAway, setAccountPutAway] = useState(false);
+  const putAway = useCallback((away: boolean) => { putAwayNow.current = away; setAccountPutAway(away); }, []);
   const [signingOut, setSigningOut] = useState(false);
   const [webAccount, setWebAccount] = useState<Session | "refused" | null>(null);
   const [accountResolved, setAccountResolved] = useState(false);
   const adminSearch = useSyncExternalStore(watchAdminRoute, adminLocation, () => "");
   const adminOpen = readAdminRoute(adminSearch) !== null;
   const accountRead = useRef(0);
+  /** Whose window it is, for words that go out after a wait (ProjectDialog.tsx, #4288). A failed reading tells nobody. */
+  const whoseWindow = useMemo(() => {
+    const read = () => (bridge.account.available() ? bridge.account.state().then(windowOwner) : webSession().then(webWindowOwner)).catch(() => null);
+    return { read, last: () => confirmedNow.current?.owner ?? null };
+  }, []);
+  const accountRetry = useRef<{ timer: number | undefined; failed: number }>({ timer: undefined, failed: 0 });
   const readAccount = useCallback(async (refresh = false) => {
     const seq = ++accountRead.current;
     try {
       if (bridge.account.available()) {
         const next = await bridge.account.state();
         if (seq !== accountRead.current) return;
+        accountNow.current = next;
+        confirmedNow.current = accountConfirmed(next) ? { owner: windowOwner(next) } : null;
         setAccount(next);
-        if (!refresh) setAccountPutAway(false);
+        // A note put away stays away; the dialog of a node that now asks for a sign-in does not.
+        if (!refresh || !dismissible(accountView(next))) putAway(false);
       } else {
         const next = await webSession();
         if (seq !== accountRead.current) return;
+        const owner = await webWindowOwner(next);
+        if (seq !== accountRead.current) return;
+        confirmedNow.current = owner === null ? null : { owner };
         setWebAccount(next);
       }
+      accountRetry.current.failed = 0;
+      window.clearTimeout(accountRetry.current.timer);
       setAccountResolved(true);
     } catch {
-      if (seq === accountRead.current) { setAccount(null); setWebAccount(null); }
+      if (seq !== accountRead.current) return;
+      confirmedNow.current = null;
+      // A reading that failed signs nobody in: a dialog that was up stays (#4314).
+      if (!isGate(accountView(accountNow.current))) accountNow.current = null;
+      setAccount(accountNow.current);
+      setWebAccount(null);
+      // Read again soon, not only at the next ordinary reading (#4289).
+      const wait = ACCOUNT_RETRIES[accountRetry.current.failed++];
+      window.clearTimeout(accountRetry.current.timer);
+      if (wait !== undefined) accountRetry.current.timer = window.setTimeout(() => void readAccountRef.current(true), wait);
+    } finally {
+      if (seq === accountRead.current) firstAccount.current.end();
     }
-  }, []);
+  }, [putAway]);
   const readAccountRef = useRef(readAccount);
   readAccountRef.current = readAccount;
   useEffect(() => {
@@ -329,11 +394,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const refresh = () => { void readAccount(true); };
     const timer = window.setInterval(refresh, 30_000);
     window.addEventListener("storage", refresh);
-    return () => { ++accountRead.current; window.clearInterval(timer); window.removeEventListener("storage", refresh); };
+    return () => { ++accountRead.current; window.clearInterval(timer); window.clearTimeout(accountRetry.current.timer); window.removeEventListener("storage", refresh); };
   }, [readAccount]);
   const webSignInRequired = HOST === "web" && webAccount === "refused";
   const adminSession = HOST === "web" ? (webAccount === "refused" ? null : webAccount) : account;
   const allowed = !POPOUT && canAdmin(adminSession);
+  // A node without accounts: the app asks the primary nothing and says where Admin is opened (adminOnlyInBrowser).
+  const adminInBrowser = allowed && adminOnlyInBrowser(HOST, adminSession);
   const canOpenAdmin = allowed || webSignInRequired;
   const principal = allowed ? JSON.stringify([adminSession.accounts, adminSession.user]) : null;
   const previewTransport = useMemo(() => adminPreview && principal ? mockPrimary() : null, [adminPreview, principal]);
@@ -355,7 +422,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   }, [accountResolved, adminSearch, allowed, principal, webSignInRequired]);
   useEffect(() => {
-    if (!adminOpen || !principal || adminPreview || !readAdminRoute(adminLocation())) return;
+    if (!adminOpen || !principal || adminPreview || adminInBrowser || !readAdminRoute(adminLocation())) return;
     let active = true;
     setConnectedAdmin(previous => previous?.principal === principal
       ? { ...previous, attempt: connectAttempt, transport: undefined } : undefined);
@@ -372,7 +439,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         }));
       });
     return () => { active = false; };
-  }, [adminOpen, principal, adminAccounts, adminPreview, connectAttempt]);
+  }, [adminOpen, principal, adminAccounts, adminPreview, adminInBrowser, connectAttempt]);
   // The question is about one node, account and session, which the name shown does not tell apart: when
   // another one is active at the next account read, what was typed goes and Admin asks for that one.
   const askedBinding = attempted && connectedAdmin?.transport === null && connectedAdmin.state?.wants ? connectedAdmin.state.binding : null;
@@ -387,6 +454,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [companyEnded, setCompanyEnded] = useState<{ seq: number; success: boolean; loginId: string | null } | null>(null);
   const accountFace = accountView(account);
   const accountGate = account && isGate(accountFace) && !accountPutAway && !POPOUT ? account : null;
+  /** Whether a command may run now: behind the account gate only those that leave the app or change its text size. */
+  const commandAllowed = (id: string) => !accountGate || GATE_COMMANDS.has(id);
   /** A web address clicked in an answer, waiting for the user's yes (LinkDialog.tsx). */
   const [linkAsked, setLinkAsked] = useState<{ url: string; thread: string | null; airgappedOn: boolean } | null>(null);
   /** An Ask question being continued in a project (DESKTOP §16 B33, ContinueDialog.tsx); busy while it is forked. */
@@ -631,9 +700,10 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [cloudTasks, setCloudTasks] = useState<CloudTaskList>(NO_CLOUD_TASKS);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [activeCloudTask, setActiveCloudTask] = useState<bridge.CloudTaskSnapshot | null>(null);
-  const [newBranches, setNewBranches] = useState<{ current: string | null; branches: string[] } | null>(null);
+  // A new chat's branches and environments, with the folder they were read for: another folder's are never offered (tracker #4359).
+  const [branchesRead, setBranchesRead] = useState<{ folder: string; branches: { current: string | null; branches: string[] } } | null>(null);
   const [envs, setEnvs] = useState<{ project: string; found: bridge.LocalEnvironment[]; problems: string[] } | null>(null);
-  const [newEnvs, setNewEnvs] = useState<bridge.LocalEnvironment[]>([]);
+  const [envsRead, setEnvsRead] = useState<{ folder: string; found: bridge.LocalEnvironment[] } | null>(null);
   const [editingEnv, setEditingEnv] = useState(false);
   const [missingWorktree, setMissingWorktree] = useState<string | null>(null);
   // In the app a tab drawn here starts from what it showed so far, which the main process keeps (several windows, §13).
@@ -745,6 +815,21 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [client]);
 
   /** The link the window was opened with is followed once: a server started again leaves the user where they are. */
+  /**
+   * Follows what came from outside the window (a link, Quick Entry, the main process), once the account was read; behind the
+   * gate it is refused and the window stays as it was. `keepDraft`: no dialog is up, but it is not known who is signed in.
+   */
+  const whenSignedIn = useRef((follow: () => void, keepDraft?: () => void): void => {
+    const go = () => {
+      const refused = refusal.current();
+      if (!refused) return follow();
+      if (refused !== SIGN_IN_FIRST) keepDraft?.();
+      notice(refused);
+    };
+    const asked = firstAccount.current.waiting;
+    if (asked) void asked.then(go);
+    else go();
+  });
   const linkFollowed = useRef(false);
   const connect = useCallback(async () => {
     dispatch({ type: "server", status: "starting" });
@@ -828,7 +913,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }
       // Deep links (`?open=repos|repo:<org>/<repo>|thread:<id>&approval=1`, CHAT_REPOS §12.4 G3),
       // read only after the launch check has passed and the page has its session.
-      const deepLink = linkFollowed.current ? null : bridge.openTarget();
+      if (!POPOUT && !linkFollowed.current) await firstAccount.current.waiting;
+      const deepLink = linkFollowed.current || refusal.current() ? null : bridge.openTarget();
       let deepLinkThread: string | null = null;
       bridge.applyOpenTarget(deepLink, {
         openRepos,
@@ -860,6 +946,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const connected = useRef(false);
   useEffect(() => {
     client.onAdvisorProgress = (progress) => dispatch({ type: "advisorProgress", progress });
+    client.onMessage = (message) => {
+      const before = asked.version;
+      // One that a newer request took the place of has no card any more, whatever the newer one is.
+      for (const { id } of asked.take(message)) dispatch({ type: "answered", id: id as PendingRequest["id"] });
+      if (asked.version !== before) drawAsked(asked.version);
+    };
     client.onNotification = (notification) => {
       // A terminal's output goes to its tab, not to the store.
       if (hub.deliver(notification)) return;
@@ -868,7 +960,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (notification.method === "thread/started") loader.markLoaded(notification.params.thread.id);
       if (notification.method === "thread/queue/changed") refreshQueue(notification.params.threadId);
       if (notification.method === "project/changed") void loadProjectsRef.current();
-      if (notification.method === "account/updated") void readAccountRef.current();
+      if (notification.method === "account/updated") {
+        // Until it is read again, who is signed in is not known.
+        confirmedNow.current = null;
+        void readAccountRef.current();
+      }
       if (notification.method === "account/login/completed") setCompanyEnded((last) => ({ seq: (last?.seq ?? 0) + 1, success: notification.params.success === true, loginId: typeof notification.params.loginId === "string" ? notification.params.loginId : null }));
       if (notification.method === "serverRequest/resolved") setApprovalRequested(false);
       // A turn that ends while its thread is not in front leaves the thread unread.
@@ -894,12 +990,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })();
       // An MCP server's question and an automation_update create card show in their thread; only the vendor's identity check is declined unseen.
       if ((ASKED.has(request.method) && (request.method !== "mcpServer/elicitation/request" || shownElicitation(request.params))) || asksCreate) dispatch({ type: "serverRequest", request });
-      // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
-      else if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
+      else {
+        // A question from before under this id does not wait any more.
+        dispatch({ type: "answered", id: request.id });
+        // Every window hears the request; one answers it (windows.ts `answersFor`): the composer's, or the most recent.
+        if (answersFor(windowsRef.current, requestThread(request))) answerUnasked(request).catch(notice);
+      }
     };
     let stop: (() => void) | undefined;
     bridge.listenBridge({
-      view: (next) => showView(next),
+      view: (next) => whenSignedIn.current(() => showView(next)),
       link: (target) => linkRef.current(target),
       windows: (next) => setWindowsState(next),
       terminals: (list) => setTerminals(list),
@@ -921,6 +1021,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       protocolError: (line) => dispatch({ type: "protocolError", line }),
       exit: (code) => {
         setUpdateVersion(null);
+        asked.clear();
         client.fail(`${SERVER_EXITED}${code === null ? "" : ` with code ${code}`}`);
         loader.reset();
         dispatch({ type: "server", status: "exited" });
@@ -1208,24 +1309,23 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const [browserNote, setBrowserNote] = useState<BrowserFirstRun | null>(null);
   const [browserComposer, setBrowserComposer] = useState<boolean | null>(null);
   const [browserChats, setBrowserChats] = useState<ReadonlySet<string>>(new Set());
+  // The app's own word, asked again after each chat that names the browser: what it says is what it really sends.
+  const browserAsked = useRef(0);
+  const readBrowserStatus = useCallback(async () => {
+    const asked = ++browserAsked.current;
+    const status = await bridge.browserStatus().catch(() => null);
+    if (asked !== browserAsked.current) return;
+    setBrowserComposer(status?.switchable ?? null);
+    setBrowserNote(parseFirstRun(status?.firstRun));
+    setBrowserChats(new Set(status?.chats));
+  }, []);
   useEffect(() => {
+    browserAsked.current++;
     setBrowserNote(null);
     setBrowserComposer(null);
     setBrowserChats(new Set());
-    if (HOST !== "electron" || state.server !== "ready" || !askRoot) return;
-    let current = true;
-    const codexHome = askRoot.replace(/[\\/]+ask[\\/]*$/, "");
-    const read = (path: string) => client.request("fs/readFile", { path })
-      .then((answer) => decodeFirstRun(answer.dataBase64), () => null);
-    void Promise.all([read(switchablePath(codexHome)), read(firstRunPath(codexHome))]).then(([status, note]) => {
-      if (!current) return;
-      setBrowserComposer(parseBrowserComposer(status));
-      setBrowserNote(parseFirstRun(note));
-    });
-    return () => {
-      current = false;
-    };
-  }, [state.server, askRoot, client]);
+    if (HOST === "electron" && state.server === "ready") void readBrowserStatus();
+  }, [state.server, readBrowserStatus]);
   const browserCard = browserComposer !== null && browserNote ? firstRunToShow(browserNote, prefs.browserFirstRunSeen) : null;
   const browserSwitchable = browserComposer === true && airgap?.level === "off";
   // The folder the composer's `@` and `$` look in: the shown thread's, or the new thread's.
@@ -1254,6 +1354,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       .catch(() => setSkills((known) => ({ ...known, [composeRoot]: [] })));
   }, [composeRoot, state.server, client, skills]);
   const rootSkills = composeRoot ? skills[composeRoot] ?? [] : [];
+  // The plugins "+" offers, read as the plugins page reads them, and again once that page is closed.
+  const [plugins, setPlugins] = useState<OfferedPlugin[]>([]);
+  useEffect(() => {
+    if (state.server !== "ready" || extensions !== null) return;
+    let current = true;
+    client.request("plugin/list", composeRoot ? { cwds: [composeRoot] } : {})
+      .then((answer) => { if (current) setPlugins(offeredPlugins((answer as { marketplaces?: PluginMarketplaceEntry[] }).marketplaces ?? [])); })
+      .catch(() => { if (current) setPlugins([]); });
+    return () => { current = false; };
+  }, [composeRoot, state.server, client, extensions]);
 
   const searchFiles = useCallback(async (query: string): Promise<FuzzyFileSearchResult[]> => {
     if (!composeRoot) return [];
@@ -1319,9 +1429,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // What shell commands changed is in no diff: the question says so when the turns ran any.
     if (!window.confirm(revertQuestion(selected.turns, selected.turns.findIndex((entry) => entry.id === turn.id)))) return;
     if (diff) {
-      const [root] = bridge.git.available() ? await bridge.git.repos(thread.cwd) : [];
-      if (!root) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
-      const inside = thread.cwd.startsWith(root) ? thread.cwd.slice(root.length).replace(/^[\\/]+/, "") : "";
+      const place = bridge.git.available() ? await bridge.git.enclosing(thread.cwd) : null;
+      if (!place) throw new Error("Undoing a turn's file changes needs its folder in a git repository: nothing was changed.");
+      const { root, inside } = place;
       try {
         await bridge.git.apply(root, diff, { reverse: true });
       } catch (error) {
@@ -1405,8 +1515,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (newChoice.mode === "worktree" && HOST === "electron" && bridge.git.available()) return await startInWorktree(cwd, browserUse);
       const chatRepoFields = HOST === "web" && isChatRepoCwd(cwd) ? { prompt: CHAT_WORK_PROMPT } : {};
       const reviewFields = await commandReviewFields();
-      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
-      if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
+      const started = await client.request("thread/start", { cwd, model: servedModel, permissions: profile, ...chatRepoFields, ...projectFields(true), ...windowToolFields(), ...deskViewField(cwd, prefsRef.current.folderViews, await sameNames(cwd)), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
+      if (browserUse) await readBrowserStatus();
       dispatch({ type: "opened", thread: started.thread });
       setDrawer(false);
       return started.thread;
@@ -1429,12 +1539,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     updatePrefs({ worktreeThreads: next });
   };
 
+  /** The names in other cases a view is saved under that are this same folder on the disk (Windows). None when it cannot be asked. */
+  const sameNames = async (cwd: string): Promise<string[]> => {
+    const names = otherSpellings(cwd, prefsRef.current.folderViews);
+    return names.length ? await bridge.sameFolders(cwd, names).catch(() => []) : [];
+  };
+
   /** A new thread in a new managed worktree (§2.6): created, bound to the thread, its setup run, the oldest cleaned up. */
   const startInWorktree = async (cwd: string, browserUse = false): Promise<Thread> => {
     const reviewFields = await commandReviewFields();
     const created = await bridge.worktrees.create(cwd, newChoice.base, newChoice.withChanges && !newChoice.base, wtSettings.root);
     const started = await client.request("thread/start", { cwd: created.cwd, model: servedModel, permissions: profile, ...projectFields(true), ...windowToolFields(), ...(browserUse ? { browserUse: true } : {}), ...reviewFields } as ParamsOf<"thread/start">);
-    if (browserUse) setBrowserChats((chats) => new Set(chats).add(started.thread.id));
+    if (browserUse) await readBrowserStatus();
     await bridge.worktrees.bind(created.root, started.thread.id).catch(notice);
     setLink(started.thread.id, { checkout: created.root, cwd: created.cwd, source: created.sourceRoot, sourceCwd: cwd, location: "worktree", snapshot: null });
     dispatch({ type: "opened", thread: started.thread });
@@ -1462,7 +1578,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }))));
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
       const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
-      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0 })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
+      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
@@ -1723,13 +1839,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     // A pasted image has no path of its own: the main process writes it under $CODEX_HOME first (B13).
     let images: string[];
     try {
+      const refused = refusal.current();
+      if (refused) throw new Error(refused);
       images = await Promise.all(pending.filter((item) => item.kind === "image").map(async (item) => item.path ?? (await bridge.workAttach(item.file, "image", item.name))));
     } catch (error) {
       notice(error);
       return;
     }
     // Long pastes go into the message itself: Work writes nothing into a project for them.
-    const typed = composeInput(messageForSend(message), rootSkills, images);
+    const sent = messageForSend(message);
+    const typed = [...composeInput(sent, rootSkills, images), ...pluginMentions(sent, plugins)];
     if (typed.length === 0) return;
     const shownActive = selected?.thread.id === target.id ? selected.activeTurnId : null;
     const { input, stamp } = shownActive ? { input: typed, stamp: null } : await withProjectContext(target, typed, starting);
@@ -1773,12 +1892,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const starting = !selected;
       const thread = selected?.thread ?? (await startAsk(incognitoNext && bridge.incognito.available()));
+      const refused = refusal.current();
+      if (refused) throw new Error(refused);
       // Attachments go into the thread's own folder, which exists once the thread does.
       const attached: Attached[] = await Promise.all(
         files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
       );
       const active = selected?.thread.id === thread.id ? selected.activeTurnId : null;
-      const { input, stamp } = active ? { input: turnInput(message, attached), stamp: null } : await withProjectContext(thread, turnInput(message, attached), starting);
+      const typed = [...turnInput(message, attached), ...pluginMentions(message, plugins)];
+      const { input, stamp } = active ? { input: typed, stamp: null } : await withProjectContext(thread, typed, starting);
       await sendMessage(client, { threadId: thread.id, activeTurnId: active, input, followUp: mode === "default" ? prefs.followUp : mode, effort, model: modelFor(thread), collaborationMode: planFor(thread.id) });
       contextSent(thread.id, stamp);
       promptHistory.push(message);
@@ -1838,6 +1960,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const send = async (text: string, mode: "default" | "steer" | "queue") => {
     const message = text.trim();
     if (sending) return;
+    // Before anything is run, written or cleared: the words and files stay in the composer.
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     const slash = parseSlash(message);
     if (slash) {
       setDraft("");
@@ -1937,6 +2062,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   /** A project made with no folder gets one of its own (Add folder), and the next thread starts there. */
   const addProjectFolder = async (project: Project) => {
+    // The main process makes the folder, so the client's own check would come after it. A folder is an account's (#4288).
+    const refused = refusal.current() ?? (whoseWindow.last() === null ? OTHER_ACCOUNT : null);
+    if (refused) return notice(refused);
     try {
       const folder = await giveFolder(client, project);
       await loadProjects();
@@ -2189,7 +2317,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   /** What the shortcuts and the command menu run, by keymap action. */
-  const commands: Record<string, () => void> = {
+  const everyCommand: Record<string, () => void> = {
     commandMenu: () => setMenuOpen((open) => (open ? false : "all")),
     settings: () => { setSettingsPage("general"); setSettingsOpen((open) => !open); },
     shortcuts: () => { setSettingsPage("shortcuts"); setSettingsOpen(true); },
@@ -2276,6 +2404,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     },
     bottomPanel: () => updatePrefs({ bottomPanel: !prefsRef.current.bottomPanel }),
   };
+  /** The same behind the account gate's one rule (#4314), whoever runs them; a pop-out, which draws no dialog, says why. */
+  const commands: Record<string, () => void> = Object.fromEntries(Object.entries(everyCommand).map(([id, run]) =>
+    [id, () => {
+      const refused = refusal.current();
+      return refused && !GATE_COMMANDS.has(id) ? notice(refused) : run();
+    }]));
 
   /** The command menu's entries: the commands above, the threads, the project folders, the settings pages. */
   const menuEntries = (): MenuEntry[] => {
@@ -2301,6 +2435,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const runEntry = (entry: MenuEntry) => {
     if (entry.kind === "command") return commands[entry.id]?.();
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     if (entry.kind === "thread") {
       const thread = state.threads[entry.id]?.thread;
       if (thread) setView(isAskThread(thread, askRoot) ? "ask" : "work");
@@ -2391,6 +2527,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       sideStarting.current = false;
     }
   };
+  /** Whether the words may go; false keeps them in the side chat's own composer. */
+  const maySendSide = () => {
+    const refused = refusal.current();
+    if (refused) notice(refused);
+    return !refused;
+  };
   const sendSide = async (text: string) => {
     const open = sideRef.current;
     if (!open) return;
@@ -2431,6 +2573,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     try {
       const home = await bridge.homeFolder();
       showView("work");
+      setNewProject(null);
       setNewCwd(home);
     } catch (error) {
       notice(error);
@@ -2445,7 +2588,15 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     showView("work");
     if (run.thread_id) void openThread(run.thread_id);
   };
-  linkRef.current = (target) => {
+  linkRef.current = (target) => whenSignedIn.current(() => followLink(target), () => {
+    if (target.page === "ask" && target.prompt) {
+      setView("ask");
+      dispatch({ type: "select", threadId: null });
+      const prompt = target.prompt;
+      setDraftFor(draftKeyOf("ask", null), (draft) => draft || prompt);
+    }
+  });
+  const followLink = (target: bridge.LinkTarget): void => {
     if (target.thread) {
       const known = state.threads[target.thread]?.thread;
       if (known) setView(isAskThread(known, askRoot) ? "ask" : "work");
@@ -2509,7 +2660,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       })();
     }
   };
-  openTargetRef.current = (target) => {
+  openTargetRef.current = (target) => whenSignedIn.current(() => {
     bridge.applyOpenTarget(target, {
       openRepos,
       openWorkThread: (threadId) => {
@@ -2518,7 +2669,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       },
       setApprovalRequested,
     });
-  };
+  });
 
   // The sidebar's order, which Ctrl+Tab and Ctrl+1–9 walk.
   const sidebarThreads = (): Thread[] => {
@@ -2596,10 +2747,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   const selectedChatRepoThread = HOST === "web" && view === "work" ? checkoutThreadForCwd(workFolder) : null;
   const [remoteHandoff, setRemoteHandoff] = useState(false);
   const [handoffBusy, setHandoffBusy] = useState(false);
+  /** What the main process tells of the handoffs a quit cut off: here and there until each is dismissed (tracker #2178). */
+  const [cutOffHandoffs, setCutOffHandoffs] = useState<bridge.CutOffHandoff[]>([]);
   useEffect(() => {
-    if (state.server === "ready" && HOST === "electron") void bridge.chatHandoff.enabled().then(setRemoteHandoff);
-  }, [state.server]);
+    if (state.server !== "ready" || HOST !== "electron") return;
+    void bridge.chatHandoff.enabled().then(setRemoteHandoff);
+    bridge.chatHandoff.interrupted().then((told) => { if (told) setCutOffHandoffs(told); }).catch(notice);
+  }, [state.server, notice]);
   const transferChat = async (direction: "send" | "receive") => {
+    const refused = refusal.current();
+    if (refused) return notice(refused);
     setHandoffBusy(true);
     try {
       if (direction === "send") {
@@ -2638,26 +2795,36 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       current = false;
     };
   }, [envProject, editingEnv, state.server]);
-  const environment = envs?.found[0] ?? null;
+  const shownEnvs = envs?.project === envProject ? envs : null;
+  const environment = shownEnvs?.found[0] ?? null;
 
   // A new thread's options: its repository's branches and environments.
   const newFolder = view === "work" && !selected ? newCwd.trim() : "";
+  const newBranches = branchesRead?.folder === newFolder ? branchesRead.branches : null;
+  const newEnvs = envsRead?.folder === newFolder ? envsRead.found : [];
+  // What was chosen among them goes with the folder: the next one may have a branch or an environment file of the same name.
+  const choiceFolder = useRef("");
+  useEffect(() => {
+    if (!newFolder) return;
+    if (choiceFolder.current && choiceFolder.current !== newFolder) setNewChoice((choice) => ({ ...choice, base: null, environment: null }));
+    choiceFolder.current = newFolder;
+  }, [newFolder]);
   useEffect(() => {
     if (HOST !== "electron" || !newFolder || !bridge.git.available() || state.server !== "ready") {
-      setNewBranches(null);
-      setNewEnvs([]);
+      setBranchesRead(null);
+      setEnvsRead(null);
       return;
     }
     let current = true;
     const timer = setTimeout(() => {
-      bridge.git.repos(newFolder).then(async (repos) => {
+      // Each on its own: a repository that cannot be looked up says nothing about the folder's environments.
+      bridge.git.enclosing(newFolder).then(async (place) => {
         if (!current) return;
-        const inside = repoRoot(newFolder, repos);
-        const branches = inside ? await bridge.worktrees.branches(inside) : null;
-        if (current) setNewBranches(branches);
-        const found = await bridge.localEnvironments(newFolder).catch(() => ({ found: [], problems: [] }));
-        if (current) setNewEnvs(found.found);
-      }).catch(() => current && setNewBranches(null));
+        const branches = place ? await bridge.worktrees.branches(place.root) : null;
+        if (current) setBranchesRead(branches && { folder: newFolder, branches });
+      }).catch(() => current && setBranchesRead(null));
+      bridge.localEnvironments(newFolder).then(({ found }) => current && setEnvsRead({ folder: newFolder, found }))
+        .catch(() => current && setEnvsRead(null));
     }, 300);
     return () => {
       current = false;
@@ -2740,8 +2907,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       return;
     }
     let current = true;
-    bridge.git.repos(workFolder).then(async (repos) => {
-      const root = repoRoot(workFolder, repos);
+    bridge.git.enclosing(workFolder).then(async (place) => {
+      const root = place?.root ?? null;
       const branch = root ? (await bridge.git.status(root)).branch : null;
       if (current) setHeaderGit({ folder: workFolder, root, branch });
     }).catch(() => current && setHeaderGit({ folder: workFolder, root: null, branch: null }));
@@ -2751,7 +2918,18 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   }, [selected?.thread.id, workFolder, view, gitTick, selected?.activeTurnId]);
 
   const deskRoot = view === "work" && selected ? workFolder : null;
-  const deskMode = folderViewMode(deskRoot, prefs.folderViews);
+  // A Windows folder whose view was saved under a name in another case: the disk says whether it is the same folder (#2803).
+  const [deskNames, setDeskNames] = useState<{ folder: string; same: string[] } | null>(null);
+  useEffect(() => {
+    if (!deskRoot) return;
+    let current = true;
+    void sameNames(deskRoot).then((same) => current && setDeskNames((now) => (same.length || now ? { folder: deskRoot, same } : now)));
+    return () => {
+      current = false;
+    };
+  }, [deskRoot, prefs.folderViews]);
+  const deskSame = deskNames && deskNames.folder === deskRoot ? deskNames.same : [];
+  const deskMode = folderViewMode(deskRoot, prefs.folderViews, deskSame);
   const plainWork = deskMode === "files";
   const desk = deskFeatures(userConfig, plainWork, bridge.deskUndo.available() && composerHere);
   const detailsOpen = plainWork && deskDetails === selected?.thread.id;
@@ -2816,7 +2994,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   windowEvents.current = {
     command: (command) => {
       // File › New thread, Open folder…, Settings… (DESKTOP §16 B20): the same as their keys.
-      commands[command]?.();
+      if (commandAllowed(command)) commands[command]?.();
     },
   };
 
@@ -2831,7 +3009,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** A permanent worktree of the project: a project of its own, never cleaned up. */
   const permanentWorktree = async (project: string) => {
     try {
-      const created = await bridge.worktrees.create(project, null, false, wtSettings.root);
+      const created = await bridge.worktrees.create(project, null, false, wtSettings.root, true);
       updatePrefs({ permanentWorktrees: [...prefsRef.current.permanentWorktrees, created.root] });
       setNewCwd(created.cwd);
     } catch (error) {
@@ -2851,11 +3029,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   };
 
   const answer = (request: PendingRequest, result: unknown) => {
+    const refused = refusal.current();
+    if (refused) return notice(refused);
+    // What this render's card shows goes with the answer: the app's own process, or `ragon web`, holds an approval to it.
+    const seen = seenOf(request);
+    // Its turn is over: nothing waits for this answer, and the card goes.
+    if (isApproval(request.method) && !asked.seen(request.id)) return dispatch({ type: "answered", id: request.id });
+    if (isApproval(request.method) && (!mayAnswer(request.method, request.params, askedItem(seen), result as ApprovalAnswer) || asked.refusal({ id: request.id, result, seen }))) return;
     setApprovalRequested(false);
-    client.respond(request.id, result).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
+    client.respond(request.id, result, seen).then(() => dispatch({ type: "answered", id: request.id })).catch(notice);
   };
 
   const threadRequests = state.requests.filter((request) => request.threadId === null || request.threadId === selected?.thread.id);
+
+  // What this render's cards show: news that came since is in `asked` alone.
+  const drawn = new Map(state.requests.map((request) => {
+    const seen = asked.seen(request.id);
+    return [request, seen?.method === request.method && same(seen.params, request.params) ? seen : null] as const;
+  }));
+  const seenOf = (request: PendingRequest): Seen | null => drawn.get(request) ?? null;
+
+  /** The item a request is about: its command or its files. */
+  const askedOf = (request: PendingRequest): AskedItem => askedItem(seenOf(request));
 
   /** Enter or Esc on the first open approval of the shown thread. */
   const answerByKey = (key: "approve" | "decline") => {
@@ -2863,6 +3058,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (!request || !composerHere) return false;
     const result = keyAnswer(request.method, key, request.params as Record<string, unknown>);
     if (!result) return false;
+    // The key gives only an answer the card's buttons could.
+    if (!mayAnswer(request.method, request.params, askedOf(request), result)) return false;
     answer(request, result);
     return true;
   };
@@ -3311,12 +3508,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       if (id === "copyWorkingDirectory" && previewInFront) continue;
       if (matches(event, action)) {
         event.preventDefault();
-        commands[id]();
+        if (commandAllowed(id)) commands[id]();
         return;
       }
     }
+    if (accountGate) return;
     // Go to line (Ctrl+L) when a file tab is in front; the terminal's Ctrl+L (clear) is the terminal's own.
     const frontTab = paneActive;
+    // The keys below run no command of the table; a pop-out has no dialog to stop them.
+    const refused = refusal.current();
+    if (refused) {
+      if (!editableFocus() && threadRequests.length && (matches(event, keyAction("approve")) || matches(event, keyAction("decline")))) {
+        event.preventDefault();
+        notice(refused);
+      }
+      return;
+    }
     if (matches(event, keyAction("goToLine")) && tabsShown && frontTab?.kind === "file" && !(document.activeElement as HTMLElement | null)?.closest(".terminal-host, .xterm")) {
       event.preventDefault();
       setFileSearch(":");
@@ -3462,7 +3669,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   if (adminOpen && allowed) {
     const modes = <ModeSwitch view="admin" admin select={selectMode} />;
     if (!adminTransport) {
-      return <AdminConnecting failed={adminTransport === null} modes={modes}
+      return <AdminConnecting failed={adminTransport === null} modes={modes} browserOnly={adminInBrowser}
         state={adminTransport === null ? connectedAdmin?.state : null} signIn={bridge.account.adminSignIn}
         lastSuccess={connectedAdmin?.principal === principal ? connectedAdmin?.lastSuccess : undefined}
         retry={() => setConnectAttempt(attempt => attempt + 1)} />;
@@ -3472,7 +3679,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
 
   const replacedDialog = accountGate && accountFace.kind === "replaced" ? (
     <ReplacedDialog key={accountFace.certificate} state={accountGate} view={accountFace} trust={bridge.account.trustPrimary}
-      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => setAccountPutAway(true)} />
+      onTrusted={() => { void readAccount(); void connect(); }} onDismiss={() => putAway(true)} />
   ) : null;
   if (state.server !== "ready" && !lost) {
     return <>
@@ -3601,7 +3808,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           <button className="icon" title={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} aria-label={prefs.pinnedThreads.includes(thread.id) ? "Unpin" : "Pin"} onClick={() => pin(thread.id)}><Icon name="pin" size={14} /></button>
           <button className="icon" title="Archive" aria-label="Archive" onClick={() => void archive(thread.id)}><Icon name="archive" size={14} /></button>
         </span>
-        <RowPreview title={label} age={age(thread.updatedAt)} when={new Date(thread.updatedAt * 1000).toLocaleString()} place={chatPlace(thread)} summary={summaryShown(thread)} />
+        <RowPreview title={label} age={age(thread.updatedAt, language.locale)} when={new Date(thread.updatedAt * 1000).toLocaleString(language.locale ?? undefined)} place={chatPlace(thread)} summary={summaryShown(thread)} />
       {rowMenu === thread.id ? (
         <span className="menu" role="menu" aria-label="Chat" onClick={() => setRowMenu(null)}>
           <button role="menuitem" onClick={() => setRenaming({ id: thread.id, name: renameStart(thread) })}>Rename</button>
@@ -3942,7 +4149,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : null}
           {deskRoot ? (
             <DeskHeaderSwitch mode={deskMode} onToggle={() => updatePrefs({
-              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files"),
+              folderViews: withFolderView(prefsRef.current.folderViews, deskRoot, plainWork ? "code" : "files", deskSame),
             })} />
           ) : null}
           {plainWork && showWorkspaceTabs ? (
@@ -4011,7 +4218,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             })}>Copy update command</button>
           </div>
         ) : null}
-        <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })} />
+        <Toasts messages={state.notices} onDismiss={(index) => dispatch({ type: "dismissNotice", index })}
+          kept={cutOffHandoffs} onDismissKept={(id) => {
+            setCutOffHandoffs((known) => known.filter((each) => each.id !== id));
+            bridge.chatHandoff.dismiss(id).catch(notice);
+          }} />
         {state.protocolErrors.length > 0 ? <div className="notice">The agent's server wrote something that is not a protocol message: {state.protocolErrors[state.protocolErrors.length - 1]}</div> : null}
 
         {missingWorktree && missingWorktree === selected?.thread.id ? (
@@ -4139,13 +4350,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           // The plain view words Codex's own command and file approvals; every other request keeps the developer card.
           const phoneRepo = HOST === "web" && isChatRepoCwd(state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null);
           // A phone checkout keeps the developer card: it offers only once-only answers there.
-          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, selected ? fileChangePaths(selected.turns, request.params) : [], airgap?.level === "on", { undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
+          // So does a request the shared list cannot show whole: that card says so and offers no Allow.
+          const item = askedOf(request);
+          const plain = desk.approvals && deskRoot && !phoneRepo ? plainApproval(request.method, request.params, deskRoot, fileChangePaths(seenOf(request)), airgap?.level === "on", { item, undoCovered: false, offerDeny: prefs.shellApprovalDeny }) : null;
           return (
             // Mirrored read-only while another window holds the thread's composer: that window answers.
             <div key={JSON.stringify(request.id)} className={composerHere ? "approval-host" : "approval-host mirrored"} inert={!composerHere}>
               {plain ? <DeskApprovalCard view={plain} onAnswer={(decision) => answer(request, { decision })} /> : (
                 <Approval
                   request={request}
+                  item={item}
                   airgappedOn={airgap?.level === "on"}
                   defaultCwd={state.threads[request.threadId ?? ""]?.thread.cwd ?? selected?.thread.cwd ?? null}
                   userConfig={userConfig}
@@ -4281,7 +4495,13 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             }}
             approvalOpen={threadRequests.length > 0} onApprovalKey={(key) => void answerByKey(key)}
             onSend={(text, mode) => void send(text, mode)} onStop={stop} onEditPrevious={() => void editPrevious()}
-            onCommand={(command) => void runCommand(command)}
+            onCommand={(command) => {
+              const refused = refusal.current();
+              if (!refused) return void runCommand(command);
+              // The composer has let go of the typed command: it comes back.
+              setDraft(draft);
+              notice(refused);
+            }}
             onFiles={onFiles} onPaste={onPaste}
             searchFiles={searchFiles} skills={rootSkills}
             leading={<>
@@ -4308,6 +4528,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             </>}
             incognito={view === "ask" && !selected && bridge.incognito.available() ? { on: incognitoNext, toggle: () => setIncognitoNext((on) => !on) } : null}
             onAttach={() => fileInput.current?.click()}
+            plugins={plugins.map((plugin) => ({ id: plugin.id, label: plugin.label, onPick: () => setDraft((text) => `${text}${text && !/\s$/.test(text) ? " " : ""}@${plugin.token} `) }))}
             onWorkInProject={() => setProjectDialog({ project: null })}
             trailing={<>
             {canDictate ? (
@@ -4324,7 +4545,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           />
         ) : null}
         {prefs.bottomPanel && (!plainWork || detailsOpen) && view === "work" && HOST === "electron" && bridge.git.available() ? (
-          <BottomPanel tasks={tasks} environment={environment} problems={envs?.problems ?? []} project={envProject}
+          <BottomPanel tasks={tasks} environment={environment} problems={shownEnvs?.problems ?? []} project={envProject}
             terminals={terminals.filter((entry) => entry.threadId === (selected?.thread.id ?? null) && !tabbedTerminals(tabs).has(entry.processId))} hub={hub} front={front}
             onNewTerminal={() => openTerminal()} onCloseTerminal={closeTerminal} onSendToThread={sendTerminal}
             onRun={runAction} onStop={(id) => void bridge.stopTask(id).catch(notice)}
@@ -4334,7 +4555,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         ) : null}
         {side ? (
           <SideChat title={side.title} recapped={side.recap.length} messages={sideMessages(state.threads[side.id] ?? null)} running={Boolean(state.threads[side.id]?.activeTurnId)}
-            keepDisabled={side.keeping} onSend={(text) => void sendSide(text)} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
+            keepDisabled={side.keeping} maySend={maySendSide} onSend={(text) => void sendSide(text)} onKeep={() => void keepSide()} onClose={() => void closeSide()} />
         ) : null}
       </main>
       {editingEnv && envProject ? (
@@ -4469,7 +4690,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         <AccountGate key={accountFace.kind} state={accountGate} view={accountFace} submit={bridge.account.signIn}
           company={HOST === "electron" ? { start: bridge.account.companyStart, cancel: bridge.account.companyCancel } : undefined} companyEnded={companyEnded}
           replacePassword={HOST === "electron" ? bridge.account.replacePassword : undefined}
-          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => setAccountPutAway(true)} />
+          onSignedIn={() => void readAccountRef.current()} onRetry={() => void readAccountRef.current()} onDismiss={() => putAway(true)} />
       ) : null}
       {!accountGate && installAsk ? (
         <InstallQuestionPage question={installAsk} list={bridge.nodes.list}
@@ -4485,7 +4706,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} notice={notice} onClose={() => setExporting(null)} /> : null}
       {sshProjectOpen ? <SshProjectDialog onClose={() => setSshProjectOpen(false)} /> : null}
       {projectDialog ? (
-        <ProjectDialog client={client} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
+        <ProjectDialog client={client} account={whoseWindow} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}
           onSaved={(saved) => {
             setProjectDialog(null);
@@ -4627,8 +4848,11 @@ function CopyButton({ text: value }: { text: string }) {
 }
 
 
-/** Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click. */
-function Toasts(props: { messages: string[]; onDismiss: (index: number) => void }) {
+/**
+ * Recoverable errors and short confirmations as toasts (spec R22): they leave on their own, or by a click.
+ * A `kept` one holds a path or a name to copy: it stays, its text can be marked, and its button alone dismisses it.
+ */
+function Toasts(props: { messages: string[]; onDismiss: (index: number) => void; kept: bridge.CutOffHandoff[]; onDismissKept: (id: string) => void }) {
   const latest = useRef(props);
   latest.current = props;
   const seen = useRef(new Set<string>());
@@ -4643,9 +4867,14 @@ function Toasts(props: { messages: string[]; onDismiss: (index: number) => void 
       }, Math.min(15_000, 5_000 + message.length * 40));
     }
   }, [props.messages]);
-  if (props.messages.length === 0) return null;
+  if (props.messages.length === 0 && props.kept.length === 0) return null;
   return (
     <div className="toasts">
+      {props.kept.map(({ id, text }) => (
+        <div key={id} className="toast notice kept" role="status">
+          <span>{text}</span> <button type="button" className="link-button" onClick={() => props.onDismissKept(id)}>Dismiss</button>
+        </div>
+      ))}
       {props.messages.map((message, index) => (
         <div key={`${index}-${message}`} className="toast notice" role="status" onClick={() => props.onDismiss(index)}>{message}</div>
       ))}
@@ -4713,6 +4942,7 @@ function NodePicker() {
 
 /** One turn of a chat: the message, what the agent did, the answer and its buttons. */
 export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; onRevert: () => void; onEdit: (() => void) | null; onFork: ((where: "through" | "before") => void) | null; onOpenOutput?: (itemId: string) => void; commandOutput: Prefs["commandOutput"]; versions?: MessageVersions | null; onVersion?: (threadId: string) => void }) {
+  const { locale } = useDesktopText();
   const { turn } = props;
   const firstMessage = turn.items.find((item) => item.type === "userMessage")?.id;
   /** The reply's words, for the Copy button under it. */
@@ -4754,7 +4984,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
     <section className={`turn turn-${turn.status}`}>
       {shown}
       <AdvisorAnswers entries={turn.advisor} />
-      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting} /> : null}
+      {turn.status === "inProgress" ? <TurnProgress waiting={turn.waiting ?? turn.quiet} /> : null}
       {Object.entries(turn.approvalReviews ?? {}).map(([id, { review, action }]) => (
         <div key={id} className="turn-note" role="status">
           {action.type === "command" ? <><code>{action.command}</code>{" · "}</> : null}Local review {review.status}{review.riskLevel ? ` (${review.riskLevel} risk)` : ""}. {review.rationale}
@@ -4774,7 +5004,7 @@ export function Turn(props: { turn: TurnView; plain?: boolean; last: boolean; on
           {reply ? <CopyButton text={reply} /> : null}
           {props.onFork ? <button className="icon fork-here" onClick={() => props.onFork?.("through")} title="A new chat with this conversation up to here; this one stays as it is"><Icon name="gitFork" /><span className="label">Fork from here</span></button> : null}
           {props.last && props.onEdit ? <button className="icon edit-previous" onClick={props.onEdit} title="Edit this message in a new version; the one sent stays, a click away under it (Esc Esc)"><Icon name="pencil" /><span className="label">Edit</span></button> : null}
-          {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString()}>{new Date(turn.at * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}</time> : null}
+          {turn.at ? <time className="turn-time" dateTime={new Date(turn.at * 1000).toISOString()} title={new Date(turn.at * 1000).toLocaleString(locale ?? undefined)}>{new Date(turn.at * 1000).toLocaleTimeString(locale ?? undefined, { hour: "numeric", minute: "2-digit" })}</time> : null}
           {props.last ? <button className="icon second revert" onClick={props.onRevert} title="Undo this turn and what it changed"><Icon name="undo" /><span className="label">Revert</span></button> : null}
           {props.onFork ? <button className="icon second edit-in-new" onClick={() => props.onFork?.("before")} title="A new chat with the conversation before this message, the message in its composer to change; this one stays as it is"><Icon name="squarePen" /><span className="label">Edit in a new chat</span></button> : null}
         </span>
@@ -4935,15 +5165,15 @@ function Item({ item, folded, progress, onOpenOutput, onUndo }: { item: ThreadIt
     case "fileChange": {
       const at = (path: string) => resolvedPath(files?.cwd, path);
       // In Ask, a file the answer made is a card, as the compared app shows what it made (§4.1); edits stay diffs.
-      const made = files?.ask ? item.changes.filter((change) => change.kind.type === "add") : [];
-      const edited = files?.ask ? item.changes.filter((change) => change.kind.type !== "add") : item.changes;
+      const made = files?.ask ? item.changes.filter((change) => changeOperation(change) === "add") : [];
+      const edited = files?.ask ? item.changes.filter((change) => changeOperation(change) !== "add") : item.changes;
       return (
         <div className={`item files status-${item.status}`}>
           {made.map((change) => <MadeFile key={change.path} path={change.path} diff={changeDiff(change)} onOpen={() => files?.open(at(change.path), null)} />)}
           {edited.map((change) => (
             <details key={change.path}>
-              <summary><Icon name="fileDiff" size={14} />{change.kind.type === "add" ? "Added" : change.kind.type === "delete" ? "Deleted" : "Edited"} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
-                {files && change.kind.type !== "delete" ? (
+              <summary><Icon name="fileDiff" size={14} />{{ add: "Added", delete: "Deleted", update: "Edited", unknown: "Changed" }[changeOperation(change)]} <code data-path={at(change.path)}>{change.path}</code><DiffStat text={changeDiff(change)} />
+                {files && changeOperation(change) !== "delete" ? (
                   <button className="icon open-file" title="Open in a tab" aria-label={`Open ${change.path} in a tab`}
                     onClick={(event) => { event.preventDefault(); files.open(at(change.path), null); }}><Icon name="file" size={14} /></button>
                 ) : null}
@@ -5030,14 +5260,14 @@ function DiffStat({ text: diff }: { text: string }) {
 }
 
 /** How long ago a thread changed, as a sidebar row shows it: now, 5m, 3h, 2d, 4w, then the date. */
-function age(seconds: number): string {
+function age(seconds: number, locale?: string | null): string {
   const elapsed = Math.max(0, Date.now() / 1000 - seconds);
   if (elapsed < 60) return "now";
   if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m`;
   if (elapsed < 86400) return `${Math.floor(elapsed / 3600)}h`;
   if (elapsed < 7 * 86400) return `${Math.floor(elapsed / 86400)}d`;
   if (elapsed < 5 * 7 * 86400) return `${Math.floor(elapsed / (7 * 86400))}w`;
-  return new Date(seconds * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return new Date(seconds * 1000).toLocaleDateString(locale ?? undefined, { month: "short", day: "numeric" });
 }
 
 function Diff({ text: diff }: { text: string }) {
@@ -5054,6 +5284,7 @@ function Diff({ text: diff }: { text: string }) {
 
 function Approval(props: {
   request: PendingRequest;
+  item: AskedItem;
   airgappedOn: boolean;
   defaultCwd?: string | null;
   userConfig?: Record<string, unknown> | null;
@@ -5066,6 +5297,9 @@ function Approval(props: {
 }) {
   const { request, onAnswer } = props;
   const params = request.params as Record<string, unknown>;
+  const scope = approvalScope(request.method, params, props.item);
+  const may = (answer: ApprovalAnswer) => mayAnswer(request.method, params, props.item, answer);
+  const unshown = <ScopeUnshown unshown={scope.unshown} state={props.item.state} where="Decline it here; a newer Ragon may show it." />;
   switch (request.method) {
     case "item/tool/call":
       return (
@@ -5080,15 +5314,22 @@ function Approval(props: {
       );
     case "item/commandExecution/requestApproval":
     case "item/fileChange/requestApproval": {
-      const network = params.networkApprovalContext as { host?: string } | null | undefined;
+      const file = request.method === "item/fileChange/requestApproval";
+      const files = props.item.files ?? [];
+      const permitted = params.additionalPermissions as { network?: { enabled?: boolean } | null } | null | undefined;
+      const network = Boolean(params.networkApprovalContext) || permitted?.network?.enabled === true;
       const baseChoices = request.method === "item/commandExecution/requestApproval" ? commandChoices(params, props.airgappedOn, props.offerDeny) : FILE_CHOICES;
-      const shownChoices = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
+      const offered = props.phoneRepo ? phoneChoices(baseChoices) : baseChoices;
+      const allowed = offered.filter((choice) => may({ decision: choice.decision }));
+      const shownChoices = allowed.length ? allowed : FILE_CHOICES.filter((choice) => choice.decision === "decline");
       return (
         <div className="approval">
-          <strong>{request.method === "item/fileChange/requestApproval" ? "Apply these changes?" : "Run this command?"}</strong>
-          {typeof params.command === "string" ? <pre>{params.command}</pre> : null}
-          {typeof params.reason === "string" ? <p>{params.reason}</p> : null}
-          {network?.host ? <p className="warn">It asks for the network ({network.host}).{props.airgappedOn ? " Airgapped is on: approving lets it reach the network." : ""}</p> : null}
+          <strong>{file ? "Apply these changes?" : "Run this command?"}</strong>
+          {scope.command ? <pre>{scope.command}</pre> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={file && files.length ? [{ label: "Files", value: files.join("\n") }, ...scope.lines] : scope.lines} />
+          {network && props.airgappedOn ? <p className="warn">Airgapped is on: approving lets it reach the network.</p> : null}
+          {unshown}
           <div className="buttons">
             {shownChoices.map((choice) => (
               <button key={choice.label} className={choice.primary ? "primary" : undefined} title={choice.title} onClick={() => onAnswer({ decision: choice.decision })}>{choice.label}</button>
@@ -5101,10 +5342,11 @@ function Approval(props: {
       return (
         <div className="approval">
           <strong>Grant more permissions?</strong>
-          <pre>{JSON.stringify(params.permissions, null, 2)}</pre>
-          {typeof params.reason === "string" ? <p>{params.reason}</p> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={scope.lines} />
+          {unshown}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button>
+            {may({ permissions: grant(params.permissions) }) ? <button className="primary" onClick={() => onAnswer({ permissions: grant(params.permissions), scope: "turn" })}>Grant for this turn</button> : null}
             <button onClick={() => onAnswer({ permissions: {}, scope: "turn" })}>Deny</button>
           </div>
         </div>
@@ -5114,10 +5356,13 @@ function Approval(props: {
       return (
         <div className="approval">
           <strong>{request.method === "execCommandApproval" ? "Run this command?" : "Apply these changes?"}</strong>
-          {Array.isArray(params.command) ? <pre>{(params.command as string[]).join(" ")}</pre> : null}
+          {scope.command ? <pre>{scope.command}</pre> : null}
+          {scope.reason ? <p>{scope.reason}</p> : null}
+          <ScopeLines lines={scope.lines} />
+          {unshown}
           <div className="buttons">
-            <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button>
-            {!props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
+            {may({ decision: "approved" }) ? <button className="primary" onClick={() => onAnswer({ decision: "approved" })}>Allow once</button> : null}
+            {may({ decision: "approved_for_session" }) && !props.phoneRepo ? <button onClick={() => onAnswer({ decision: "approved_for_session" })}>Allow for this session</button> : null}
             <button onClick={() => onAnswer({ decision: "abort" })}>Stop the turn</button>
           </div>
         </div>

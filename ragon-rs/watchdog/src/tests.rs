@@ -350,7 +350,13 @@ fn overlapping_faults_and_competing_writers_share_the_same_allowance() {
 
 #[test]
 fn ladder_waits_and_rollback_deadline_are_enforced() {
-    for end in [ROLLBACK_WINDOW_S, ROLLBACK_WINDOW_S + 1] {
+    // An age that is not known, as after a restart, is never in time.
+    for (end, activated_at) in [
+        (ROLLBACK_WINDOW_S, Some(0)),
+        (ROLLBACK_WINDOW_S + 1, Some(0)),
+        (ROLLBACK_WINDOW_S, None),
+    ] {
+        let in_time = end == ROLLBACK_WINDOW_S && activated_at.is_some();
         let durable = Cell::default();
         let calls = RefCell::default();
         let mut probes = healthy(end - AFTER_SERVICE_S - AFTER_GROUP_S - AFTER_CACHES_S);
@@ -362,7 +368,7 @@ fn ladder_waits_and_rollback_deadline_are_enforced() {
         probes.sample.reboot_allowed = true;
         probes.sample.update_failure = Some(UpdateFailure {
             generation: 7,
-            activated_at: 0,
+            activated_at,
         });
         for (action, wait) in [
             (Action::RestartService(Service::Web), AFTER_SERVICE_S),
@@ -377,7 +383,7 @@ fn ladder_waits_and_rollback_deadline_are_enforced() {
             assert_eq!(run(&durable, &calls, &mut probes, None), Outcome::Waiting);
             probes.sample.now += 1;
         }
-        let expected = if end == ROLLBACK_WINDOW_S {
+        let expected = if in_time {
             Outcome::Requested(
                 Action::Rollback {
                     update_generation: 7,
@@ -388,7 +394,7 @@ fn ladder_waits_and_rollback_deadline_are_enforced() {
             Outcome::AlertOnly
         };
         assert_eq!(run(&durable, &calls, &mut probes, None), expected);
-        if end == ROLLBACK_WINDOW_S {
+        if in_time {
             probes.sample.update_failure = None;
             probes.sample.now += AFTER_ROLLBACK_S - 1;
             assert_eq!(run(&durable, &calls, &mut probes, None), Outcome::Waiting);
@@ -414,7 +420,7 @@ fn the_ruled_limits_waits_reset_and_reserves_hold() {
     probes.sample.rollback_allowed = true;
     probes.sample.update_failure = Some(UpdateFailure {
         generation: 7,
-        activated_at: 1_000,
+        activated_at: Some(1_000),
     });
     // Every fault stays, so a step that had a second try would be asked for again.
     let rollback = Action::Rollback {
@@ -539,7 +545,7 @@ fn unsafe_or_spent_model_start_cannot_authorize_escalation() {
         probes.sample.group_restart_allowed = true;
         probes.sample.rollback_allowed = true;
         probes.sample.update_failure = Some(UpdateFailure {
-            activated_at: 0,
+            activated_at: Some(0),
             generation: 1,
         });
         if safety == ModelSafety::FreshLowAndManualStartAllowed {
@@ -801,7 +807,7 @@ fn the_complete_ladder_fits_the_durable_ledger() {
     probes.sample.services[0] = Readiness::Failed;
     probes.sample.update_failure = Some(UpdateFailure {
         generation: u64::MAX,
-        activated_at: probes.sample.now,
+        activated_at: Some(probes.sample.now),
     });
 
     for (action, wait) in [
@@ -828,4 +834,34 @@ fn the_complete_ladder_fits_the_durable_ledger() {
         Outcome::AlertOnly
     );
     assert_eq!(calls.borrow().len(), 6);
+}
+
+/// Look 4 of tracker #269: the program is what the next try runs, so it goes last, and only when the rest went.
+#[test]
+fn an_uninstall_that_left_something_can_be_run_again() {
+    use std::io::{Error, ErrorKind};
+    let scratch = tempfile::tempdir().unwrap();
+    let program = scratch.path().join("program");
+    let folder = scratch.path().join("folder");
+    std::fs::write(&program, "").unwrap();
+    let remove = || std::fs::remove_file(&program);
+    // A file in its place cannot be removed as a folder, by root neither.
+    std::fs::write(&folder, "").unwrap();
+    let left = crate::take_back(Ok(()), Some(&folder), remove).unwrap_err();
+    assert_eq!(left.kind(), ErrorKind::NotADirectory);
+    assert!(program.exists(), "with the folder still there");
+    std::fs::remove_file(&folder).unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("key"), "").unwrap();
+    let service = Err(Error::other("bootout failed"));
+    assert!(crate::take_back(service, Some(&folder), remove).is_err());
+    assert!(program.exists(), "with the service still there");
+    assert!(!folder.exists(), "all of it is tried");
+    crate::take_back(Ok(()), Some(&folder), remove).unwrap();
+    assert!(!program.exists());
+    // Without --purge the folder stays, and does not keep the program.
+    std::fs::write(&program, "").unwrap();
+    std::fs::create_dir(&folder).unwrap();
+    crate::take_back(Ok(()), None, remove).unwrap();
+    assert!(!program.exists() && folder.exists());
 }

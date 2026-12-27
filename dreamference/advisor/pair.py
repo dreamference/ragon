@@ -58,6 +58,10 @@ class AdvisorPair:
             PairRefusedError: The peer is not trusted, or not on the network.
         """
         trusted = self.trust(peer)
+        try:  # the link does not go through `ssh_command`
+            NodePairing.check_old_pairing(trusted.record)
+        except LookupError as error:
+            raise PairRefusedError(str(error)) from error
         address = self._resolve(trusted.record)
         if address is None:
             raise PairRefusedError(f"{trusted.name} is not on the network")

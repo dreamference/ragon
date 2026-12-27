@@ -51,7 +51,8 @@ pub const STALE_AFTER_S: u64 = 15;
 
 const USAGE: &str = "usage: server <start|stop|status|run|install|uninstall> [--name N] [--state-dir D] \
 [--host H] [--port P] [--wait S] [--start-timeout S] [--account A] [--service] [--jobs-dir D] \
-[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]";
+[--advertise NODE_ID] [--launchd daemon|agent] [--sidecars-dir D] [--windows-four-session-batch] \
+[-- <engine> [args...]]\n       server job <verb> ... (server job --help)\n       server sidecar <start|stop> <id> [--state-dir D]\n       server sidecar <firewall|prepare> [--name N] [--state-dir D] [--sidecars-dir D]";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -73,6 +74,8 @@ pub struct Options {
     pub advertise: Option<String>,
     /// The installed sidecars' descriptors (src/sidecar.rs); `run` starts and watches each one.
     pub sidecars_dir: Option<PathBuf>,
+    /// Opt in to a four-wide native Windows engine batch when four sessions are selected.
+    pub windows_four_session_batch: bool,
     pub engine: Vec<String>,
     /// The words [`parse`] read, so that a command we name repeats them.
     pub typed: Vec<String>,
@@ -117,6 +120,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
         launchd: None,
         advertise: None,
         sidecars_dir: None,
+        windows_four_session_batch: false,
         engine: Vec::new(),
         typed: args.to_vec(),
         typed_env: Vec::new(),
@@ -146,6 +150,7 @@ pub fn parse(args: &[String]) -> Result<Options, String> {
             }
             "--account" => opts.account = Some(value("--account")?),
             "--service" => opts.service = true,
+            "--windows-four-session-batch" => opts.windows_four_session_batch = true,
             "--jobs-dir" => opts.jobs_dir = Some(PathBuf::from(value("--jobs-dir")?)),
             "--launchd" => opts.launchd = Some(value("--launchd")?),
             "--sidecars-dir" => opts.sidecars_dir = Some(PathBuf::from(value("--sidecars-dir")?)),
@@ -208,6 +213,11 @@ pub trait NodeHooks {
     fn airgapped(&self) -> Option<bool> {
         None
     }
+    /// What [`NodeHooks::airgapped`] asks, for the job queue's own thread: true at `on`. `None`: these
+    /// hooks do not read the level, and no job starts.
+    fn airgap_reader(&self) -> Option<AirgapReader> {
+        None
+    }
     /// The node-record entries of the running sidecars (`(key, port)`: `web`, `search`, `forge`,
     /// `forge-ssh`; [`crate::sidecar_run::record_ports`]), on each change; [`NodeHooks::on_state`]
     /// is called right after, so the record follows at once.
@@ -224,16 +234,28 @@ pub trait NodeHooks {
     fn engine_port(&mut self) -> Option<u16> {
         None
     }
+    /// The Ragon release this supervisor belongs to, which the engine answers at `/ragon/v1/version`
+    /// ([`RELEASE_ENV`]); `None`: not known, and the engine says so.
+    fn release(&self) -> Option<&str> {
+        None
+    }
     /// Called after each [`NodeHooks::engine_port`], with the engine at the place it named: `moved`
     /// says that its public port is free, for these hooks to serve.
     fn follow_ports(&mut self, _moved: bool) {}
 }
+
+/// The variable that names the release to the engine. An engine that does not know it ignores it. Set
+/// at each start: the command line of an installed service is the one of its install, before updates.
+pub const RELEASE_ENV: &str = "RAGON_RELEASE";
 
 /// How often the hooks are asked at least where the engine is to listen.
 pub const PORTS_RECHECK: Duration = Duration::from_secs(5);
 
 /// How often the sidecars' air-gap state is asked again.
 pub const AIRGAP_RECHECK: Duration = Duration::from_secs(30);
+
+/// Reads the node's air-gap level anew at each call: true at `on`.
+pub type AirgapReader = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 /// No sidecars, nothing on a state change.
 pub struct NoHooks;
@@ -262,7 +284,7 @@ pub fn run_with_owned(args: &[String], mut hooks: Box<dyn NodeHooks + Send>) -> 
 /// --service` runs without them: use [`run_with_owned`] for hooks the service should have).
 pub fn run_with(args: &[String], hooks: &mut dyn NodeHooks) -> i32 {
     if args.first().map(String::as_str) == Some("job") {
-        return crate::job_cli::run(&args[1..]);
+        return crate::job_cli::run(&args[1..], hooks.airgap_reader());
     }
     if args.first().map(String::as_str) == Some(crate::public_service::COMMAND) {
         return crate::public_service::run_cli(&args[1..]);
@@ -320,6 +342,9 @@ pub fn run_args(opts: &Options, service: bool) -> Vec<String> {
     }
     if let Some(dir) = &opts.sidecars_dir {
         args.extend(["--sidecars-dir".into(), dir.display().to_string()]);
+    }
+    if opts.windows_four_session_batch {
+        args.push("--windows-four-session-batch".into());
     }
     args.push("--".into());
     args.extend(opts.engine.iter().cloned());
@@ -429,6 +454,9 @@ pub fn supervise(opts: &Options, stop: &AtomicBool) -> i32 {
 
 /// [`supervise`] with the processes and the state hook of [`NodeHooks`].
 pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHooks) -> i32 {
+    if advisor_refuses_start() {
+        return 1;
+    }
     let _panic_log = log_panics_to(opts.state_dir.join(SUPERVISOR_LOG));
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     append_log(&opts.state_dir.join(SUPERVISOR_LOG), &start_line(std::process::id(), now, host_boot_unix(now)));
@@ -451,8 +479,9 @@ pub fn supervise_with(opts: &Options, stop: &AtomicBool, hooks: &mut dyn NodeHoo
     }
     // The job runner stops with the supervisor: the service's stop control or the stop file.
     let runner_stop = AtomicBool::new(false);
+    let airgap = hooks.airgap_reader();
     std::thread::scope(|scope| {
-        let runner = spawn_jobs(scope, opts, jobs_dir, &runner_stop);
+        let runner = spawn_jobs(scope, opts, jobs_dir, airgap, &runner_stop);
         // Set on every way out, a panic too: the scope joins the runner before it lets a panic go
         // on, and a runner never told to stop kept a dead loop's process alive (W16, 12-18).
         let threads_stop = StopOnDrop([&runner_stop, &*adopter_stop]);
@@ -476,6 +505,7 @@ fn spawn_jobs<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     opts: &'scope Options,
     jobs_dir: PathBuf,
+    airgap: Option<AirgapReader>,
     stop: &'scope AtomicBool,
 ) -> Option<std::thread::ScopedJoinHandle<'scope, ()>> {
     #[cfg(windows)]
@@ -483,7 +513,7 @@ fn spawn_jobs<'scope>(
         Some(scope.spawn(move || {
             let log = |line: &str| append_log(&opts.state_dir.join(SUPERVISOR_LOG), line);
             if opts.service {
-                crate::job_service::hold(&opts.name, &jobs_dir, stop, &log);
+                crate::job_service::hold(&opts.name, &jobs_dir, airgap.as_ref(), stop, &log);
             } else {
                 crate::job_service::refuse_all(&jobs_dir, &crate::job_service::no_service(&opts.name), stop, &log);
             }
@@ -491,7 +521,7 @@ fn spawn_jobs<'scope>(
     }
     #[cfg(not(windows))]
     {
-        let _ = opts;
+        let _ = (opts, airgap);
         crate::job_cli::spawn_runner_thread(scope, jobs_dir, stop)
     }
 }
@@ -591,11 +621,14 @@ fn on_state_due(changed: bool, recheck: Option<Duration>, since_told: Duration) 
     changed || recheck.is_some_and(|every| since_told >= every)
 }
 
-/// The native Windows engine uses a four-wide batch when the operator selects four sessions.
-fn engine_launch_args(engine: &[String], windows: bool) -> Vec<String> {
-    let mut args = engine[1..].to_vec();
-    let name = engine[0].rsplit(['/', '\\']).next().unwrap_or_default();
-    if !windows || !(name.eq_ignore_ascii_case("ragon-serve.exe") || name.eq_ignore_ascii_case("ragon-serve")) {
+/// For an opted-in Windows node, default the native engine batch to four for four sessions.
+fn engine_launch_args(opts: &Options, windows: bool) -> Vec<String> {
+    let mut args = opts.engine[1..].to_vec();
+    if !windows || !opts.windows_four_session_batch {
+        return args;
+    }
+    let name = opts.engine[0].rsplit(['/', '\\']).next().unwrap_or_default();
+    if !(name.eq_ignore_ascii_case("ragon-serve.exe") || name.eq_ignore_ascii_case("ragon-serve")) {
         return args;
     }
 
@@ -642,11 +675,15 @@ fn supervise_engine(
     let stop_file = opts.state_dir.join(STOP_FILE);
     let _ = std::fs::remove_file(&stop_file);
     let program = PathBuf::from(&opts.engine[0]);
-    let own_args = engine_launch_args(&opts.engine, cfg!(windows));
+    let own_args = engine_launch_args(opts, cfg!(windows));
     let args_at = |port: Option<u16>| port.map_or_else(|| own_args.clone(), |port| loopback_args(own_args.clone(), port));
     let mut engine_port = hooks.engine_port();
     let engine = match ChildEngine::new(program, args_at(engine_port), Some(opts.state_dir.join(ENGINE_LOG))) {
-        Ok(engine) => engine,
+        Ok(mut engine) => {
+            // Without one, empty: a value from the supervisor's own environment is not its release.
+            engine.env = vec![(RELEASE_ENV.to_string(), hooks.release().unwrap_or_default().to_string())];
+            engine
+        }
         Err(e) => {
             eprintln!("server run: {e}");
             return 1;
@@ -1167,7 +1204,61 @@ fn start_service(name: &str, doors: impl FnOnce(&str) -> Result<(), String>, sta
     start(name)
 }
 
+/// The daemon must see the hold even if a setup was interrupted. Never follow
+/// the profile link from a process running as the service account.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn mac_advisor_half(marker: &Path) -> std::io::Result<bool> {
+    match std::fs::symlink_metadata(marker) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// A service start after an update can run as another account. Check the box-wide
+/// registration as well as an in-progress setup in the calling profile.
+fn advisor_half() -> Result<bool, String> {
+    #[cfg(windows)]
+    if crate::windows_service::query(crate::advisor_stage::SERVICE)
+        .map_err(|error| error.to_string())?.is_some()
+    {
+        return Ok(true);
+    }
+    #[cfg(target_os = "macos")]
+    if mac_advisor_half(Path::new("/Library/Application Support/Ragon/advisor-half")).map_err(|error| error.to_string())? {
+        return Ok(true);
+    }
+    let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) else {
+        return Ok(false);
+    };
+    let path = PathBuf::from(home).join(".local/share/dreamference/advisor/state.json");
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let state = crate::json::parse(&text)?;
+            match state.get("half") {
+                None | Some(crate::json::Value::Null) => Ok(false),
+                Some(half) if half.as_u64().is_some() => Ok(true),
+                _ => Err("invalid half in the Advisor setup".into()),
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+fn advisor_refuses_start() -> bool {
+    match advisor_half() {
+        Ok(false) => return false,
+        Ok(true) => eprintln!("This machine holds an Advisor half; run `ragon-admin advisor remove` before starting the model server."),
+        Err(error) => eprintln!("Cannot check this machine's Advisor setup: {error}; the model server stays stopped."),
+    }
+    true
+}
+
 fn start(opts: &Options) -> i32 {
+    if advisor_refuses_start() {
+        return 1;
+    }
     if service_installed(opts) {
         // A node from before the job service gets it here: an update ends with this start, elevated
         // and from the new program. The model is served without it too; no job runs then.
@@ -1419,6 +1510,25 @@ fn install(opts: &Options) -> i32 {
 fn uninstall(opts: &Options) -> i32 {
     #[cfg(windows)]
     {
+        use crate::installed_node::{Registered, registered};
+        use crate::job_service::Removal;
+        use crate::service_profile;
+
+        // Whose service it is, before anything of it is touched (#2846).
+        let read = crate::windows_service::command_line(&opts.name).and_then(|line| Ok((line, crate::windows_service::account(&opts.name)?)));
+        let (line, account) = match read {
+            Ok(read) => read,
+            Err(e) => {
+                eprintln!("server uninstall: {e}; nothing was changed");
+                return 1;
+            }
+        };
+        let own_program = std::env::current_exe().ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())).unwrap_or_default();
+        let found = registered(&opts.name, &own_program, line.as_deref(), account.as_deref());
+        if found == Registered::Foreign {
+            eprintln!("server uninstall: the service {} was not made by `ragon server install`; it and its account's profile are left as they are, nothing was changed", opts.name);
+            return 1;
+        }
         // The rules go whether or not the service is still there (an earlier uninstall that
         // stopped half-way, or a hand-made removal of the service).
         let rules = crate::firewall::remove(&opts.name);
@@ -1432,17 +1542,40 @@ fn uninstall(opts: &Options) -> i32 {
         }
         // The job service second: the node's service starts it again while it runs.
         let program = crate::job_service::program(&opts.name);
-        match crate::windows_service::uninstall(&opts.name).and_then(|()| crate::job_service::remove(&opts.name, &program)) {
-            Ok(left) => {
-                left.iter().for_each(|line| println!("{line}"));
-                println!("removed service {}, its firewall rules and its Performance Monitor Users membership", opts.name);
-                if rules.is_ok() && counters.is_ok() { 0 } else { 1 }
+        if let Err(e) = crate::windows_service::uninstall(&opts.name) {
+            eprintln!("server uninstall: {e}");
+            return 1;
+        }
+        let jobs = crate::job_service::remove(&opts.name, &program);
+        match &jobs {
+            Ok(Removal::Foreign(left)) => println!("{left}"),
+            Ok(_) => {}
+            Err(e) => eprintln!("server uninstall: {e}"),
+        }
+        let what = if found == Registered::Nothing { "is not installed; removed" } else { "removed, with" };
+        println!("service {} {what} its firewall rules and its Performance Monitor Users membership", opts.name);
+        // The profiles of the accounts that were a removed service's own (#2365). Without that service
+        // nothing says whose a profile is, so it stays.
+        let root = service_profile::system_root();
+        let mut own = Vec::new();
+        match found {
+            Registered::Node { own_account: true } => own.push(opts.name.clone()),
+            Registered::Node { own_account: false } => {
+                println!("the service ran as {}; that account's profile is left as it is", account.unwrap_or_default());
             }
-            Err(e) => {
-                eprintln!("server uninstall: {e}");
-                1
+            Registered::Nothing | Registered::Foreign => {
+                if let Some(path) = service_profile::profile_path(&root, &opts.name).filter(|path| std::path::Path::new(path).exists()) {
+                    println!("{path} stays: no service {} is installed that says whose profile it is", opts.name);
+                }
             }
         }
+        if matches!(jobs, Ok(Removal::Removed)) {
+            own.push(crate::job_service::name(&opts.name));
+        }
+        for service in &own {
+            service_profile::message(&root, service, &service_profile::remove(service)).iter().for_each(|line| println!("{line}"));
+        }
+        if rules.is_ok() && counters.is_ok() && jobs.is_ok() { 0 } else { 1 }
     }
     #[cfg(target_os = "macos")]
     {
@@ -1776,7 +1909,7 @@ mod mac {
             Err(e) => println!("power settings not restored: {}: {e}", opts.state_dir.display()),
         }
         // The pairing stays in the state folder; its service says it again when it is installed again.
-        common_folder::forget(Path::new(launchd::NODE_HOME))
+        common_folder::uninstalled(Path::new(launchd::NODE_HOME), &opts.state_dir)
             .map_err(|e| format!("cannot delete {} in {}: {e}", launchd::FACT_FILE, launchd::COMMON_DIR))?;
         println!("removed {}; the state directory {} is kept", launchd::label_for(&opts.name), opts.state_dir.display());
         if restored { Ok(()) } else { Err("done, but for the power settings".into()) }
@@ -1857,6 +1990,17 @@ mod tests {
         words.iter().map(|w| w.to_string()).collect()
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn mac_daemon_keeps_the_hold_until_the_setup_releases_it() {
+        let marker = std::env::temp_dir().join(format!("ragon-advisor-hold-{}", std::process::id()));
+        assert!(!mac_advisor_half(&marker).unwrap());
+        std::os::unix::fs::symlink("a-profile-the-daemon-cannot-read", &marker).unwrap();
+        assert!(mac_advisor_half(&marker).unwrap());
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!mac_advisor_half(&marker).unwrap());
+    }
+
     /// #1432: what every updater runs from the new tree, whatever sidecars that tree describes.
     #[test]
     fn a_start_makes_the_paired_nodes_rules_first_and_a_refused_rule_stops_no_start() {
@@ -1905,15 +2049,41 @@ mod tests {
     }
 
     #[test]
-    fn four_windows_sessions_default_to_batch_four() {
-        let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
-        let selected = args(&[engine, "--max-context", "131072", "--sessions", "4", "--kv-pool-mb", "8192"]);
-        let mut expected = selected[1..].to_vec();
-        expected.extend(args(&["--batch", "4"]));
-        assert_eq!(engine_launch_args(&selected, true), expected);
-        assert_eq!(engine_launch_args(&selected, false), selected[1..]);
+    fn four_windows_sessions_keep_engine_default_without_opt_in() {
+        let opts = parse(&args(&["run", "--", r"C:\Ragon\engine\RAGON-SERVE.EXE", "--sessions", "4"])).unwrap();
+        assert_eq!(engine_launch_args(&opts, true), opts.engine[1..]);
+        for service in [true, false] {
+            let line = run_args(&opts, service);
+            assert!(!line.iter().any(|a| a == "--windows-four-session-batch"));
+            assert!(!parse(&line[1..]).unwrap().windows_four_session_batch);
+        }
+    }
 
-        for words in [
+    #[test]
+    fn windows_batch_opt_in_reaches_direct_detached_and_service_runs() {
+        let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
+        let engine_args = [engine, "--max-context", "131072", "--sessions", "4", "--kv-pool-mb", "8192"];
+        let mut expected = args(&engine_args[1..]);
+        expected.extend(args(&["--batch", "4"]));
+
+        for command in ["run", "start", "install"] {
+            let mut words = args(&[command, "--windows-four-session-batch", "--"]);
+            words.extend(args(&engine_args));
+            let opts = parse(&words).unwrap();
+            let run = if command == "run" {
+                opts
+            } else {
+                parse(&run_args(&opts, command == "install")[1..]).unwrap()
+            };
+            assert_eq!(engine_launch_args(&run, true), expected, "{command}");
+            assert_eq!(engine_launch_args(&run, false), engine_args[1..], "{command}");
+        }
+    }
+
+    #[test]
+    fn windows_batch_opt_in_preserves_explicit_batch_and_other_engine_invocations() {
+        let engine = r"C:\Ragon\engine\RAGON-SERVE.EXE";
+        for engine_args in [
             vec![engine, "--sessions", "4", "--batch", "1"],
             vec![engine, "--batch=2", "--sessions=4"],
             vec![engine, "--sessions", "2"],
@@ -1921,8 +2091,10 @@ mod tests {
             vec![engine],
             vec!["other.exe", "--sessions", "4"],
         ] {
-            let input = args(&words);
-            assert_eq!(engine_launch_args(&input, true), input[1..]);
+            let mut words = args(&["run", "--windows-four-session-batch", "--"]);
+            words.extend(args(&engine_args));
+            let opts = parse(&words).unwrap();
+            assert_eq!(engine_launch_args(&opts, true), opts.engine[1..]);
         }
     }
 

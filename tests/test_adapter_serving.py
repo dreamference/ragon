@@ -6,6 +6,7 @@ comes from a replaced `docker` call, and the engine behind the gate is a stand-i
 
 import asyncio
 import hashlib
+import http.client
 import json
 import os
 import pathlib
@@ -60,9 +61,9 @@ def _docker_is_present(monkeypatch):
     monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
 
 
-def install(name="rust", base_revision=None, files=None):
+def install(name="rust", base_revision=None, files=None, commit=COMMIT):
     """An installed adapter whose files exist in the test's hub cache."""
-    snapshot = f"models--dreamference--ragon-{name}/snapshots/{COMMIT}"
+    snapshot = f"models--dreamference--ragon-{name}/snapshots/{commit}"
     folder = ModelDownloader.get_hf_cache_dir() / snapshot
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "adapter_model.safetensors").write_bytes(b"x" * (3 << 20))
@@ -74,7 +75,7 @@ def install(name="rust", base_revision=None, files=None):
         "description": "d",
         "trust": "dreamference",
         "repo": f"dreamference/ragon-{name}",
-        "commit": COMMIT,
+        "commit": commit,
         "snapshot": snapshot,
         "manifest_sha256": "sha256:" + "0" * 64,
         "base_repo": BASE,
@@ -172,6 +173,21 @@ def test_an_installed_adapter_turns_on_the_recipes_lora_flags_behind_the_gate(
     assert "--enable-lora" not in mgr.build_launch_command(
         model=DEFAULT_MODEL_ALIAS, engine=SGLANG, gate=True, api_key="k"
     )
+
+
+@pytest.mark.parametrize("adapters", [False, True])
+def test_sglangs_idle_check_warns_instead_of_ending_the_server(verified, adapters):
+    # Strict (the image's default), one request that fills the context ended the server at idle:
+    # "pool memory leak detected!" over 8 of 390,167 tokens, then about 10 minutes of loading.
+    if adapters:
+        install()
+    cmd = VLLMServerManager().build_launch_command(
+        model=DEFAULT_MODEL_ALIAS, engine=SGLANG, gate=True
+    )
+    assert ("--enable-lora" in cmd) is adapters
+    image = next(i for i, a in enumerate(cmd) if a.startswith("lmsysorg/sglang@sha256:"))
+    setting = cmd.index("SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false")
+    assert cmd[setting - 1] == "-e" and setting < image
 
 
 def test_minima_never_serves_adapters(verified):
@@ -559,6 +575,9 @@ class Engine(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        # A body left unread resets the connection when it closes, and Windows then drops the
+        # answer on its way (#3911).
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
         Engine.seen.append(("GET", self.path, self.headers.get("Authorization")))
         data = [{"id": BASE, "root": BASE, "max_model_len": 262144}]
         data += [{"id": name, "parent": BASE} for name in Engine.loaded]
@@ -735,6 +754,25 @@ def test_with_adapters_every_body_is_read_and_without_only_a_whole_one_within_th
     assert not ModelGateService.body_is_read(None, ("length", BODY_LIMIT + 1))
 
 
+def test_the_stand_in_engine_reads_a_gets_body():
+    """#3911: left unread, it is taken for the next request, or resets the connection."""
+    engine = ThreadingHTTPServer(("127.0.0.1", 0), Engine)
+    threading.Thread(target=engine.serve_forever, daemon=True).start()
+    connection = http.client.HTTPConnection("127.0.0.1", engine.server_address[1], timeout=10)
+    try:
+        statuses = []
+        for body in (b'{"model": "x"}', None):
+            connection.request("GET", "/v1/models", body=body)
+            response = connection.getresponse()
+            response.read()
+            statuses.append(response.status)
+    finally:
+        connection.close()
+        engine.shutdown()
+        engine.server_close()
+    assert statuses == [200, 200]
+
+
 def test_only_a_posts_body_is_read_for_an_adapter(gate):
     call(gate["port"], "/v1/responses", {"model": f"{BASE}+rust"}, method="GET")
     assert not [entry for entry in Engine.seen if entry[1] == "/load_lora_adapter"]
@@ -809,6 +847,15 @@ def test_the_load_endpoints_are_refused_while_a_run_holds_the_gate(
             call(gate["port"], path, {"lora_name": "evil", "lora_path": "/tmp/evil"})
         assert refused.value.code == status
     assert not [entry for entry in Engine.seen if entry[0] == "POST"]
+
+
+@pytest.mark.parametrize("path", ["/server_info", "/get_server_info", "/server_%69nfo"])
+def test_the_routes_that_print_the_engine_settings_never_go_out_with_the_key(gate, path):
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        call(gate["port"], path, method="GET")
+    assert refused.value.code == 403
+    assert b"engine-secret" not in refused.value.read()
+    assert not [entry for entry in Engine.seen if "server" in entry[1]]
 
 
 def test_a_refused_load_request_with_a_large_body_still_gets_a_clean_403(gate):
@@ -921,7 +968,14 @@ def test_a_snapshot_outside_the_hub_is_not_served_by_ragon_serve(monkeypatch, ca
     assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
 
 
-def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(verified, monkeypatch):
+def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(
+    verified, monkeypatch, tmp_path
+):
+    # The product makes a symbolic link here, which an ordinary Windows user may not (#2872).
+    try:
+        (tmp_path / "may-link").symlink_to(tmp_path, target_is_directory=True)
+    except (OSError, pytest.skip.Exception):
+        pytest.skip("#1706: the product makes a symlink this Windows account may not make")
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "never called")
     )

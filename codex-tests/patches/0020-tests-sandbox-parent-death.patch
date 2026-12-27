@@ -1,0 +1,65 @@
+--- a/codex-rs/linux-sandbox/tests/suite/landlock.rs
++++ b/codex-rs/linux-sandbox/tests/suite/landlock.rs
+@@ -1574,3 +1574,62 @@
+ 
+ #[path = "daemon_sockets_tests.rs"]
+ mod daemon_sockets_tests;
++
++/// Under Ubuntu's `bwrap` AppArmor profile the exec into the inner stage clears the parent-death
++/// signal `--die-with-parent` set, and a terminated command kept running. A plain parent leaves
++/// the signal unset in the same way.
++#[test]
++fn inner_stage_dies_with_its_parent_when_the_signal_was_cleared() {
++    use std::io::BufRead;
++    use std::os::unix::process::CommandExt;
++
++    let permission_profile = serde_json::to_string(&PermissionProfile::read_only())
++        .expect("read-only permission profile should serialize");
++    let mut parent = std::process::Command::new("/bin/sh")
++        .args(["-c", r#""$0" "$@" & echo $!; wait"#])
++        .arg(codex_linux_sandbox_exe())
++        .args(["--sandbox-policy-cwd", "/", "--permission-profile"])
++        .arg(permission_profile)
++        .args(["--apply-seccomp-then-exec", "--"])
++        .args(["/bin/sh", "-c", "echo ready; exec sleep 30"])
++        .stdout(std::process::Stdio::piped())
++        .process_group(0)
++        .spawn()
++        .expect("parent shell should start");
++    let stdout = parent.stdout.take().expect("parent stdout should be piped");
++    let mut lines = std::io::BufReader::new(stdout).lines();
++    let mut stage_pid = None;
++    let mut ready = false;
++    while stage_pid.is_none() || !ready {
++        let line = lines
++            .next()
++            .expect("the inner stage should report before it exits")
++            .expect("parent stdout should be readable");
++        if line == "ready" {
++            ready = true;
++        } else {
++            stage_pid = line.parse::<u32>().ok();
++        }
++    }
++    let stage_stat = format!("/proc/{}/stat", stage_pid.expect("stage pid"));
++
++    parent.kill().expect("parent shell should be killable");
++    parent.wait().expect("parent shell should be reaped");
++    let running = || {
++        std::fs::read_to_string(&stage_stat).is_ok_and(|stat| {
++            stat.rsplit_once(") ")
++                .is_some_and(|(_, rest)| !rest.starts_with('Z'))
++        })
++    };
++    let deadline = std::time::Instant::now() + Duration::from_secs(5);
++    while running() && std::time::Instant::now() < deadline {
++        std::thread::sleep(Duration::from_millis(20));
++    }
++    let outlived_its_parent = running();
++    // The command itself has no PID namespace here; end what is left of the group.
++    // SAFETY: the group is the one this test started.
++    unsafe {
++        libc::kill(-(parent.id() as libc::pid_t), libc::SIGKILL);
++    }
++    assert!(!outlived_its_parent, "the inner stage outlived its parent");
++}

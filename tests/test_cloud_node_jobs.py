@@ -216,9 +216,20 @@ def test_a_node_without_a_ready_sandbox_refuses_the_job_before_anything_runs(tmp
 
 
 def test_the_container_home_is_not_a_home_path(tmp_path):
-    jobs, runner, _ = node(tmp_path)
+    # The host side of a bind mount may sit under a user directory (a TMPDIR inside one, #3449):
+    # only what the container sees is checked, the host paths of its --volume sources are not.
+    jobs, runner, _ = node(tmp_path / "home" / "someone")
     jobs.run(job(), lambda doc: True)
-    assert not any("/home/" in a for c in runner.calls for a in c["argv"])
+    boxed = [c["argv"] for c in runner.calls if c["argv"][0] == "podman"]
+    assert boxed
+    for argv in boxed:
+        envs = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a == "--env"]
+        envs += [a[len("--env=") :] for a in argv if a.startswith("--env=")]
+        targets = [
+            argv[i + 1].rsplit(":", 1)[-1] for i, a in enumerate(argv[:-1]) if a == "--volume"
+        ]
+        assert "HOME=/task" in envs
+        assert not any("/home/" in v for v in envs + targets + [argv[argv.index("--workdir") + 1]])
 
 
 # -- the job ----------------------------------------------------------------------------------
@@ -770,7 +781,9 @@ def test_bounded_cloud_state_preserves_last_good_file(tmp_path, monkeypatch):
     monkeypatch.setattr(model_gate_cloud, "STATE_LIMIT", len(original))
     with pytest.raises(ValueError):
         tasks.add_environment("next", REPO)
-    assert path.read_bytes() == original and list(state.iterdir()) == [path]
+    assert path.read_bytes() == original
+    left = {entry.name for entry in state.iterdir()} - {model_gate_cloud.LOCK_FILE}  # on Windows
+    assert left == {path.name}
     with path.open("ab") as stream:
         stream.write(b" ")
     assert tasks.answer("owner", "GET", "wham/tasks/list", {}, b"")[0] == 503

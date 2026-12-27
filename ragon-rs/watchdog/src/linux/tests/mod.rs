@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 fn text(line: &str) -> String {
     format!("ExecStart={{ path=/h/ragon ; argv[]=/h/ragon {line} ; ignore_errors=no ; pid=1 }}\n")
@@ -108,4 +109,49 @@ fn pressure_is_low_only_below_both_limits() {
     assert_eq!(said("0.00", "5.00"), Some(false));
     assert_eq!(said("x", "0.00"), None);
     assert_eq!(low_pressure(""), None);
+}
+
+#[test]
+fn a_service_that_systemd_starts_again_and_again_is_dead_after_a_minute() {
+    let start = Instant::now();
+    let shown = |state: &str, sub: &str, process: u32| {
+        properties(&format!(
+            "ActiveState={state}\nSubState={sub}\nMainPID={process}\n"
+        ))
+    };
+    let mut failing = Failing::default();
+    let mut look = |unit, state: &str, sub: &str, process, seconds| {
+        let now = start + Duration::from_secs(seconds);
+        steady(unit, &shown(state, sub, process), &mut failing, now)
+    };
+    // Every third look finds none.
+    let units: Vec<_> = (0..15_u32)
+        .map(|index| {
+            let seconds = u64::from(index) * 5;
+            if index % 3 == 2 {
+                look(Unit::Starting, "activating", "auto-restart", 0, seconds)
+            } else {
+                look(Unit::Passing, "active", "running", 100 + index, seconds)
+            }
+        })
+        .collect();
+    assert_eq!(units[..2], [Unit::Passing; 2]);
+    assert_eq!(units[2..14], [Unit::Starting; 12]);
+    assert_eq!(units[14], Unit::Dead);
+    // Its owner stops it.
+    assert_eq!(look(Unit::Off, "inactive", "dead", 0, 75), Unit::Off);
+    assert_eq!(
+        look(Unit::Passing, "active", "running", 7, 78),
+        Unit::Passing
+    );
+    // A start may take its time, and an answer without a number proves nothing.
+    for seconds in (80..200).step_by(5) {
+        let unit = look(Unit::Starting, "activating", "start", 8, seconds);
+        assert_eq!(unit, Unit::Starting);
+    }
+    assert_eq!(
+        look(Unit::Passing, "active", "running", 0, 200),
+        Unit::Passing
+    );
+    assert_eq!(look(Unit::Passing, "", "", 0, 205), Unit::Passing);
 }

@@ -12,6 +12,8 @@
 
 use std::collections::HashSet;
 
+use ragon_remote_node::primary_trust::Trust;
+
 /// The names this machine answers to, always exempt.
 pub const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "::1"];
 
@@ -71,17 +73,26 @@ pub(crate) fn direct_client_builder(timeout: std::time::Duration) -> reqwest::Cl
         // address the launcher resolved, and follows no redirect (REMOTE_ACCESS §16.4.1).
         return bound.apply(builder);
     }
-    if let Some(cert) = NODE_CA.get().and_then(|pem| reqwest::Certificate::from_pem(pem).ok()) {
-        builder = builder.add_root_certificate(cert);
+    if let Some(ca) = NODE_CA.read().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref() {
+        builder = trusting(builder, ca);
     }
     builder
+}
+
+/// `builder` for a client that sends nothing before the other side proved to be the primary of `trust`
+/// (tracker #2475). An authority that cannot be read leaves a client that trusts nobody.
+pub(crate) fn trusting(builder: reqwest::ClientBuilder, trust: &Trust) -> reqwest::ClientBuilder {
+    match trust.config() {
+        Ok(config) => builder.use_preconfigured_tls(config),
+        Err(_) => builder.tls_built_in_root_certs(false),
+    }
 }
 
 /// The host of `url` as the URL standard reads it, the reading `reqwest` connects by: percent
 /// escapes, an ideographic full stop and a backslash cannot make a host look like another. A
 /// scheme-less `host:port` is read as `http://host:port`; what no parser reads falls back to
 /// [`host_name`].
-fn parsed_host(url: &str) -> Option<String> {
+pub(crate) fn parsed_host(url: &str) -> Option<String> {
     let text = url.trim();
     let parsed = reqwest::Url::parse(text).ok().filter(|url| url.host_str().is_some()).or_else(|| reqwest::Url::parse(&format!("http://{text}")).ok());
     parsed.and_then(|url| url.host_str().map(str::to_ascii_lowercase)).or_else(|| host_name(text))
@@ -113,14 +124,23 @@ pub struct OverlayBinding {
 impl OverlayBinding {
     /// `builder` for a client that may only reach the bound name: the pin is its only root
     /// (built-in roots off), the name goes to the bound addresses without asking the system
-    /// resolver, and redirects are not followed.
+    /// resolver, and redirects are not followed. The node shows its own certificate there at any port;
+    /// one of a cluster has to name it.
     #[must_use]
     pub fn apply(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
-        let builder = builder.tls_built_in_root_certs(false).resolve_to_addrs(&self.name, &self.addresses).redirect(reqwest::redirect::Policy::none());
-        match reqwest::Certificate::from_pem(&self.ca_pem) {
-            Ok(cert) => builder.add_root_certificate(cert),
-            Err(_) => builder,
-        }
+        self.apply_named(builder, false)
+    }
+
+    /// [`OverlayBinding::apply`]; with `any_name` for a client that finds out whether only the name is
+    /// missing in the node's certificate.
+    pub(crate) fn apply_named(&self, builder: reqwest::ClientBuilder, any_name: bool) -> reqwest::ClientBuilder {
+        let builder = builder.resolve_to_addrs(&self.name, &self.addresses).redirect(reqwest::redirect::Policy::none());
+        trusting(builder, &Trust { any_name, ..self.trust() })
+    }
+
+    /// What a client of the bound name trusts: the pin, for that one node.
+    pub(crate) fn trust(&self) -> Trust {
+        Trust { pem: self.ca_pem.clone(), node: Some(self.node_id.clone()), at_door: false, system: false, any_name: false }
     }
 
     /// Whether `url` is at the bound name.
@@ -172,13 +192,41 @@ pub fn bound_for(url: &str, builder: reqwest::ClientBuilder) -> reqwest::ClientB
     }
 }
 
-/// The session node's CA (PEM), set once by `auth::secure_gate` when the session moves to the
-/// node's HTTPS gate.
-static NODE_CA: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+/// The session node's CA, set by `auth::secure_gate` when the session moves to the node's HTTPS gate,
+/// and again when it moves on: the model port and the door of one primary show two authorities.
+static NODE_CA: std::sync::RwLock<Option<Trust>> = std::sync::RwLock::new(None);
 
-/// Makes every later [`direct_client`] of this process trust `pem`, the session node's pinned CA.
-pub fn trust_node_ca(pem: &[u8]) {
-    let _ = NODE_CA.set(pem.to_vec());
+/// What this process trusts at each gate it met, by the gate's origin: a session at a primary beside
+/// the node of the account commands meets both (tracker #2475).
+static MET: std::sync::RwLock<std::collections::BTreeMap<String, Trust>> = std::sync::RwLock::new(std::collections::BTreeMap::new());
+
+fn origin(gate: &str) -> Option<String> {
+    reqwest::Url::parse(&crate::reachable_gate(gate.trim())).ok().map(|url| url.origin().ascii_serialization())
+}
+
+fn set_node_ca(trust: Trust, gate: &str) {
+    if let Some(origin) = origin(gate) {
+        MET.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(origin, trust.clone());
+    }
+    *NODE_CA.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(trust);
+}
+
+/// What this process trusts of the machine at `gate`, whomever it met since; `None` when it met none there.
+pub(crate) fn trust_at(gate: &str) -> Option<Trust> {
+    MET.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&origin(gate)?).cloned()
+}
+
+/// Makes every later [`direct_client`] of this process trust `pem`, the pinned CA of the session node
+/// `node_id` at `gate`, and a certificate of its cluster only when it names that node.
+pub fn trust_node_ca(pem: &[u8], node_id: Option<&str>, gate: &str) {
+    let node = node_id.filter(|id| !id.is_empty()).map(str::to_string);
+    set_node_ca(Trust { pem: pem.to_vec(), node, at_door: crate::auth::pin::shows_door(gate), system: true, any_name: false }, gate);
+}
+
+/// [`trust_node_ca`] for a primary proven at `gate`, its door (tracker #2047): `pem`, its cluster's authority, is
+/// the only one these clients trust, so nobody whom the system's store vouches for gets in between.
+pub(crate) fn trust_door_ca(pem: &[u8], node_id: &str, gate: &str) {
+    set_node_ca(Trust { pem: pem.to_vec(), node: Some(node_id.to_string()), at_door: true, system: false, any_name: false }, gate);
 }
 
 /// The `NO_PROXY` value: every entry of `upper` and `lower` in their order without repeats, then

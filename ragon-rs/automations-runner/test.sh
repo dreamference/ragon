@@ -12,6 +12,7 @@ mkdir -p "$work/ragon-rs"
 cp -r "$here" "$work/ragon-rs/automations-runner"
 cp -r "$root/ragon-rs/airgapped" "$work/ragon-rs/airgapped"
 cp -r "$root/ragon-rs/safegit" "$work/ragon-rs/safegit"
+for part in supervisor log node-package vectors; do cp -r "$root/ragon-rs/$part" "$work/ragon-rs/$part"; done
 cp -r "$root/ragon-rs/desk" "$work/ragon-rs/desk"
 cp -r "$root/ragon-rs/airgapped" "$work/ragon-rs/airgapped"
 cp -r "$root/contracts" "$work/contracts"

@@ -1,11 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { gitEnv } from "./git";
-import { enabled, receive, send } from "./handoff";
+import { dismiss, enabled, interrupted, receive, send } from "./handoff";
 
 const cleanup: string[] = [];
 const run = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: gitEnv() }).trim();
@@ -17,7 +18,8 @@ afterEach(() => {
 });
 
 function setup() {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-test-")));
+  // `native`: Windows may give the temporary folder by its short name (RUNNER~1), and the app names the long one.
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-handoff-test-")));
   cleanup.push(root);
   const seed = path.join(root, "origin");
   fs.mkdirSync(seed);
@@ -107,6 +109,94 @@ function appServer(root: string, name: string, cwd: string, active = false) {
   };
 }
 
+describe("a handoff the app was closed in", () => {
+  const never = () => new Promise<never>(() => undefined);
+
+  it("tells the next start, until it is dismissed, where the local and the incoming changes are", async () => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    expect(await interrupted(source.home)).toEqual([]);
+
+    // The app ends while the import waits for its chat to resume: nothing of `receive` runs after that.
+    const asked = vi.fn(never);
+    void receive(destination.home, asked, subB, file);
+    await vi.waitFor(() => expect(asked).toHaveBeenCalledOnce(), 4000);
+    const told = await interrupted(destination.home);
+    expect(told).toHaveLength(1);
+    for (const part of ["Ragon closed in the middle of a chat handoff", b, run(a, "rev-parse", "HEAD").slice(0, 12), "(main)", file]) expect(told[0].text).toContain(part);
+    // The window is closed and opened again before Dismiss, and after it.
+    expect(await interrupted(destination.home)).toEqual(told);
+    await dismiss(destination.home, told[0].id);
+    expect(await interrupted(destination.home)).toEqual([]);
+    expect(fs.existsSync(path.join(destination.home, told[0].id))).toBe(false);
+    expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
+  });
+
+  it("names the stash that holds the pending changes when the file was not saved yet", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    write(subA, "code.txt", "pending\n");
+    const rename = vi.spyOn(fsPromises, "rename").mockImplementation(never);
+    try {
+      void send(source.home, source.request, source.id(), subA, file);
+      await vi.waitFor(() => expect(rename).toHaveBeenCalledOnce(), 4000);
+    } finally {
+      rename.mockRestore();
+    }
+    const [{ text: told }] = await interrupted(source.home);
+    const stash = /Ragon handoff [0-9a-f-]{36}/.exec(told)![0];
+    expect(run(a, "stash", "list")).toContain(stash);
+    expect(run(a, "status", "--porcelain")).toBe("");
+    for (const part of [a, file]) expect(told).toContain(part);
+  });
+
+  it("tells it also when the quit ended the server first, and the import was taken back in time", async () => {
+    const { root, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    vi.resetModules(); // A process of its own: closing is said once, for good.
+    const app = await import("./handoff");
+    destination.refuseResume(() => app.appCloses());
+    await expect(app.receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic resume failure");
+    expect(run(b, "status", "--porcelain")).toBe("");
+    expect(await interrupted(destination.home)).toHaveLength(1);
+  });
+
+  it("has nothing to tell after a handoff that ended, well or not", async () => {
+    const { root, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    await send(source.home, source.request, source.id(), subA, file);
+    destination.refuseResume();
+    await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic resume failure");
+    for (const { home } of [source, destination]) expect(await interrupted(home)).toEqual([]);
+  });
+
+  it("dismisses one notice at a time, any of them twice, and takes away nothing else", async () => {
+    const { root } = setup();
+    const home = path.join(root, "home");
+    for (const name of ["handoff-a", "handoff-b", "handoff-c", "sessions", "other/handoff-d"]) fs.mkdirSync(path.join(home, name), { recursive: true });
+    for (const name of ["handoff-a", "handoff-b", "sessions", "other/handoff-d"]) write(home, name + "/interrupted.txt", name);
+    const told = [{ id: "handoff-a", text: "handoff-a" }, { id: "handoff-b", text: "handoff-b" }];
+    const sorted = async () => (await interrupted(home)).sort((x, y) => x.id.localeCompare(y.id));
+    expect(await sorted()).toEqual(told);
+    await dismiss(home, "handoff-a");
+    await dismiss(home, "handoff-a");
+    expect(await sorted()).toEqual([told[1]]);
+    for (const id of ["sessions", "", ".", "..", "other/handoff-d", "handoff-c/../sessions", "handoff-c\\..\\sessions", "handoff-", undefined]) {
+      await expect(dismiss(home, id as string)).rejects.toThrow("not a handoff notice");
+    }
+    // A folder without a notice is not one's to dismiss.
+    await dismiss(home, "handoff-c");
+    expect(fs.readdirSync(home).sort()).toEqual(["handoff-b", "handoff-c", "other", "sessions"]);
+  });
+});
+
 describe("cross-computer chat handoff", () => {
   it("round trips a running chat, its local branch, staged and unstaged diff, and binary changes", async () => {
     const { root, a, b, subA, subB, file } = setup();
@@ -148,6 +238,32 @@ describe("cross-computer chat handoff", () => {
     expect(fs.readFileSync(path.join(subA, "image.bin"))).toEqual(binary);
   }, 20_000);
 
+  it.each(["merge", "rebase", "cherry-pick", "revert"])("refuses a resolved but uncommitted %s and keeps its state", async (operation) => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const change = (content: string, message: string) => {
+      write(subA, "code.txt", content);
+      run(a, "commit", "-qam", message);
+    };
+    run(a, "switch", "-qc", "other");
+    change("theirs\n", "Theirs");
+    run(a, "switch", "-q", "main");
+    change("ours\n", "Ours");
+    if (operation === "revert") change("later\n", "Later");
+    const args = operation === "revert" ? ["HEAD~1"] : ["other"];
+    expect(() => run(a, operation, ...args)).toThrow();
+    write(subA, "code.txt", "resolved\n");
+    run(a, "add", "app/code.txt");
+    const marker = { merge: "MERGE_HEAD", rebase: "rebase-merge", "cherry-pick": "CHERRY_PICK_HEAD", revert: "REVERT_HEAD" }[operation]!;
+
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow(`Finish or abort the ${operation}`);
+
+    expect(fs.existsSync(path.resolve(a, run(a, "rev-parse", "--git-path", marker)))).toBe(true);
+    expect(run(a, "status", "--porcelain")).toBe("M  app/code.txt");
+    expect(run(a, "stash", "list")).toBe("");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
   it("excludes the wrong subfolder and a different origin before touching Git or chat history", async () => {
     const { root, a, b, subA, subB, file } = setup();
     const source = appServer(root, "home-a", subA);
@@ -162,6 +278,189 @@ describe("cross-computer chat handoff", () => {
     expect(run(b, "rev-parse", "HEAD")).toBe(head);
     expect(run(b, "status", "--porcelain")).toBe("");
     expect(run(a, "stash", "list")).toContain("Ragon handoff");
+  });
+
+  it("refuses to send in the middle of a bisect, which no handoff file carries", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    run(a, "bisect", "start");
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Finish or abort the bisect in this project");
+    expect(source.archived()).toBe(false);
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it.each<[string, string, (a: string) => void]>([
+    ["an unfinished merge", "Finish or abort the merge", (a) => {
+      run(a, "switch", "-qc", "side");
+      write(a, "app/code.txt", "side\n");
+      run(a, "commit", "-qam", "Side");
+      run(a, "switch", "-q", "main");
+      write(a, "app/code.txt", "main\n");
+      run(a, "commit", "-qam", "Main");
+      expect(() => run(a, "merge", "side")).toThrow();
+    }],
+    ["no commit", "Commit the initial project files", (a) => { run(a, "switch", "-q", "--orphan", "empty"); fs.mkdirSync(path.join(a, "app"), { recursive: true }); }],
+    ["a folder that is not committed", "Commit the project subfolder", (a) => { run(a, "rm", "-rq", "--cached", "app"); run(a, "commit", "-qm", "Without it"); }],
+  ])("does not stop a running turn for a checkout with %s", async (_name, refusal, arrange) => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    arrange(a);
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow(refusal);
+    expect(source.calls).not.toContain("turn/interrupt");
+    expect(source.history()).toEqual(["First prompt"]);
+  });
+
+  it.each<[string, (module: string) => void]>([
+    ["a changed file", (module) => write(module, "code.txt", "changed\n")],
+    ["a new file", (module) => write(module, "new.txt", "new\n")],
+    ["a changed file on top of a commit of its own", (module) => {
+      write(module, "code.txt", "committed\n");
+      run(module, "-c", "user.name=Handoff Test", "-c", "user.email=handoff@example.invalid", "commit", "-qam", "Moved on");
+      write(module, "code.txt", "changed\n");
+    }],
+  ])("does not stop a running turn, nor hand off, while a submodule holds %s", async (_name, change) => {
+    const { root, a, subA, file } = setup();
+    const library = path.join(root, "library");
+    fs.mkdirSync(library);
+    run(library, "init", "-q", "-b", "main");
+    write(library, "code.txt", "library\n");
+    run(library, "add", ".");
+    run(library, "-c", "user.name=Handoff Test", "-c", "user.email=handoff@example.invalid", "commit", "-qm", "Library");
+    run(a, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library, "library");
+    run(a, "commit", "-qm", "Library");
+    change(path.join(a, "library"));
+    const source = appServer(root, "home-a", subA, true);
+    await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Save pending changes in submodules");
+    expect(source.calls).not.toContain("turn/interrupt");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("looks again after the running turn stopped: what it left unfinished is refused too", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    const request = async (method: string, params: unknown) => {
+      if (method === "turn/interrupt") run(a, "bisect", "start");
+      return source.request(method, params);
+    };
+    await expect(send(source.home, request, source.id(), subA, file)).rejects.toThrow("Finish or abort the bisect");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it("refuses to receive into a checkout in the middle of a bisect or a rebase, and leaves it so", async () => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    run(a, "switch", "-qc", "topic");
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    const look = () => [run(b, "rev-parse", "HEAD"), run(b, "status", "--porcelain=v2", "--branch"), run(b, "for-each-ref")];
+    const refused = async (operation: string) => {
+      expect(run(b, "status", "--porcelain")).toBe("");
+      const before = look();
+      await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow(`Finish or abort the ${operation} in the destination checkout`);
+      expect(look()).toEqual(before);
+      expect(destination.calls).toEqual([]);
+      expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
+    };
+    run(b, "bisect", "start");
+    await refused("bisect");
+    run(b, "bisect", "reset");
+    // A rebase that stops at a clean commit, as `edit` and `break` do.
+    run(b, "commit", "-q", "--allow-empty", "-m", "Second");
+    expect(() => run(b, "rebase", "-q", "--force-rebase", "--exec", "exit 1", "HEAD~1")).toThrow();
+    await refused("rebase");
+    run(b, "rebase", "--abort");
+    await receive(destination.home, destination.request, subB, file);
+    expect(fs.readFileSync(path.join(subB, "code.txt"), "utf8")).toBe("incoming\n");
+  });
+
+  /** The file system cannot say whether `marker` is there: a disk error, or a folder it may not look into. */
+  const unreadable = (marker: string) => {
+    const failing = (real: (...args: any[]) => Promise<any>) => async (...args: any[]) => {
+      if (path.basename(String(args[0])) === marker) throw Object.assign(new Error("Synthetic read error"), { code: "EIO" });
+      return real(...args);
+    };
+    for (const method of ["stat", "lstat"] as const) {
+      const real = fsPromises[method] as (...args: any[]) => Promise<any>;
+      vi.spyOn(fsPromises, method).mockImplementation(failing(real) as never);
+    }
+  };
+
+  it.each(["MERGE_HEAD", "BISECT_LOG"])("refuses to send, before it stops a running turn, when it cannot tell whether %s is there", async (marker) => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    write(subA, "code.txt", "pending\n");
+    unreadable(marker);
+    try {
+      await expect(send(source.home, source.request, source.id(), subA, file)).rejects.toThrow("Synthetic read error");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(source.calls).toEqual([]);
+    expect(source.history()).toEqual(["First prompt"]);
+    expect(run(a, "status", "--porcelain")).toBe("M app/code.txt");
+    expect(run(a, "stash", "list")).toBe("");
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it.each(["MERGE_HEAD", "BISECT_LOG"])("refuses to receive, and changes nothing, when it cannot tell whether %s is there", async (marker) => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    run(a, "switch", "-qc", "topic");
+    write(subA, "code.txt", "incoming\n");
+    await send(source.home, source.request, source.id(), subA, file);
+    const look = () => [run(b, "rev-parse", "HEAD"), run(b, "status", "--porcelain=v2", "--branch"), run(b, "for-each-ref")];
+    const before = look();
+    unreadable(marker);
+    try {
+      await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("Synthetic read error");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(look()).toEqual(before);
+    expect(destination.calls).toEqual([]);
+    expect(fs.readdirSync(destination.home).filter((name) => name.startsWith("handoff-"))).toEqual([]);
+  });
+
+  it("takes nothing out after a failed resume when it cannot tell whether a file the handoff removed is there again", async () => {
+    const { root, a, b, subA, subB, file } = setup();
+    const source = appServer(root, "home-a", subA);
+    const destination = appServer(root, "home-b", subB);
+    write(a, "other/gone.txt", "to be removed\n");
+    run(a, "add", ".");
+    run(a, "commit", "-qm", "Shared commit");
+    run(b, "pull", "-q", a, "main");
+    run(a, "rm", "-q", "other/gone.txt");
+    run(a, "commit", "-qm", "Without it");
+    write(subA, "code.txt", "incoming\n");
+    const sent = run(a, "rev-parse", "HEAD");
+    await send(source.home, source.request, source.id(), subA, file);
+    destination.refuseResume(() => unreadable("gone.txt"));
+    try {
+      await expect(receive(destination.home, destination.request, subB, file)).rejects.toThrow("without losing work saved there meanwhile");
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(run(b, "rev-parse", "HEAD")).toBe(sent);
+    expect(fs.existsSync(path.join(b, "other/gone.txt"))).toBe(false);
+  });
+
+  it("refuses a chat that is not saved any more once its running turn stopped, though it names a history file", async () => {
+    const { root, a, subA, file } = setup();
+    const source = appServer(root, "home-a", subA, true);
+    write(subA, "code.txt", "pending\n");
+    let reads = 0;
+    const request = async (method: string, params: unknown) => {
+      const reply = await source.request(method, params);
+      if (method === "thread/read" && ++reads === 2) (reply as { result: { thread: { ephemeral: boolean } } }).result.thread.ephemeral = true;
+      return reply;
+    };
+    await expect(send(source.home, request, source.id(), subA, file)).rejects.toThrow("This chat has no saved history to hand off.");
+    expect(reads).toBe(2);
+    expect(source.archived()).toBe(false);
+    expect(run(a, "stash", "list")).toBe("");
+    expect(fs.existsSync(file)).toBe(false);
   });
 
   it("restores the original branch and checkout if resuming the imported history fails", async () => {

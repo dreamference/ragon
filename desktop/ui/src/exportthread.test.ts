@@ -19,6 +19,13 @@ const source: ExportSource = {
 };
 
 describe("a thread's export", () => {
+  it("holds a changed file whose entry names no operation and no diff (tracker #3967)", () => {
+    const items = [{ type: "fileChange", id: "f1", status: "completed", changes: [{ path: "odd.py" }, { path: "NOTES.md", kind: { type: "add" }, diff: "one\n" }] }];
+    const text = threadMarkdown({ ...source, turns: [{ items } as never] }, DEFAULT_EXPORT);
+    expect(text).toContain("**Changed `odd.py`**");
+    expect(text).toContain("**Added `NOTES.md`**");
+  });
+
   it("holds the messages and the changed files, redacted, without commands, thinking or the project context by default", () => {
     const text = threadMarkdown(source, DEFAULT_EXPORT);
     expect(text).toContain("# Fix the flaky retry test");

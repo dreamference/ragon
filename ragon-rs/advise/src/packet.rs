@@ -187,12 +187,12 @@ fn runtime_context(mut text: &str) -> bool {
 
 /// Keep the last actual task and its last four steps. Reserve the question verbatim and a
 /// useful excerpt of every nonempty field before sharing the remaining bytes.
-pub fn short(items: &[Item], question: &str) -> Result<String, &'static str> {
+pub fn short(system: &str, items: &[Item], question: &str) -> Result<String, &'static str> {
     const TASK: &str = "## Task\n";
     const STEPS: &str = "\n\n## Last steps\n";
     const QUESTION: &str = "## Question\n";
     const MIN_EXCERPT: usize = 64;
-    let available = SHORT_CAP_BYTES - SHORT_SYSTEM_PROMPT.len() - SHORT_RETRY.len() - QUESTION.len() - 1;
+    let available = SHORT_CAP_BYTES - system.len() - SHORT_RETRY.len() - QUESTION.len() - 1;
     let room = available
         .checked_sub(question.len())
         .ok_or("question exceeds short advisor packet budget")?;

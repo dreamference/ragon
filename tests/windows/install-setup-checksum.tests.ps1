@@ -24,6 +24,11 @@ try {
     Copy-Item -Force -LiteralPath $Program -Destination $Setup
     Assert-Installed (Invoke-Install $Arguments)
     Assert-SetupRan
+    # -NoSandbox (Invoke-Install always passes it): said, and no sandbox setup or firewall rule.
+    Assert-True (Test-Said "Skipped the Windows sandbox (-NoSandbox): commands will run without one.") "-NoSandbox says the sandbox is skipped"
+    Assert-True (-not ((Get-Content -Raw -LiteralPath $Ran) -match "sandbox setup")) "-NoSandbox runs no sandbox setup"
+    $Rules = @(Get-NetFirewallApplicationFilter -All | Where-Object { [string]$_.Program -like "$Prefix*" })
+    Assert-True ($Rules.Count -eq 0) "-NoSandbox adds no firewall rule for the installed programs"
     Assert-True (Test-Path -LiteralPath (Join-Path $Prefix "desktop-app")) "the app's record is written"
 
     Write-Host "A damaged Setup exe over that install"

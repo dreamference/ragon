@@ -10,9 +10,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, NightRole, RunRecord, Sidecar, SidecarKind};
-use ragon_automations_sched::engine::Machine;
-use ragon_automations_sched::host::HostMachine;
+use ragon_automations::{AutomationCreate, AutomationFile, AutomationKind, AutomationStatus, AutomationStore, NightRole, RunRecord, Sidecar, SidecarKind};
+use ragon_automations_sched::engine::{Control, Machine, Scheduler, Settings};
+use ragon_automations_sched::host::{HostMachine, ModelHost};
 use ragon_supervisor::followed_primary::{FACT_FILE, Places, service_primary_in};
 
 const OWN: &str = "http://127.0.0.1:8000";
@@ -363,6 +363,11 @@ fn a_saved_address_with_a_path_is_asked_below_it() {
     for saved in [format!("https://{ip}:{tls}/team"), format!("http://{ip}:{tls}/team/"), format!("http://{ip}:{plain}/team")] {
         assert_eq!(calls(&saved), PRIMARY, "{saved}");
     }
+    // Tracker #1873: one that says it follows nobody stays, whosever accounts it names.
+    for info in [r#"{"node_id": "secondary-id", "primary_id": "primary-id", "follows": null}"#, r#"{"node_id": "secondary-id", "primary_id": "primary-id", "follows": ""}"#] {
+        let saved = format!("http://{ip}:{}/team", plain_below_team(ip, info));
+        assert_eq!(calls(&saved), saved, "{info}");
+    }
     let elsewhere = format!("https://{ip}:{tls}/other");
     assert_eq!(calls(&elsewhere), elsewhere, "nothing says who is there");
 }
@@ -390,6 +395,119 @@ fn a_saved_overlay_name_is_asked_nothing_and_is_up_while_the_overlay_is() {
         }
     }
     environment(home, &[("PATH", &path)]);
+}
+
+/// Tracker #1907: the launcher asks nothing at such an address either, as it knows NetBird's network.
+#[test]
+fn a_saved_address_inside_the_vpn_is_asked_nothing_and_is_up_while_the_overlay_is() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let dir = tempfile::TempDir::new().unwrap();
+    let home = dir.path();
+    let (config, ragon) = (home.join(".config/dreamference"), home.join(".ragon"));
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::create_dir_all(&ragon).unwrap();
+    let ip = own_address();
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let path = std::env::var("PATH").unwrap();
+    let with_netbird = format!("{}:{path}", home.display());
+    let netbird = |up: bool, address: &str| {
+        let status = format!(r#"{{"management": {{"connected": {up}}}, "netbirdIp": "{address}", "fqdn": "me.vpn.example"}}"#);
+        common::script(&home.join("netbird"), 0o755, &format!("#!/bin/sh\necho '{status}'\n"));
+    };
+    let node = ragon.join("node.json");
+    let recorded = format!(r#"{{"netbird_network": "{ip}/32", "netbird_domain": "vpn.example"}}"#);
+    // NetBird tells its network, or it tells none and the launcher wrote it down before.
+    for (address, record) in [(format!("{ip}/32"), "{}"), (String::new(), recorded.as_str())] {
+        std::fs::write(&node, record).unwrap();
+        for up in [true, false] {
+            netbird(up, &address);
+            for saved in [format!("http://{ip}:{port}"), format!("https://user:password@{ip}:{port}/team"), "http://box.vpn.example:8000".to_string()] {
+                std::fs::write(config.join("config.toml"), format!("vllm_host = \"{saved}\"\n")).unwrap();
+                for given in [&[("DREAMFERENCE_VLLM_HOST", saved.as_str()), ("RAGON_SAVED_VLLM_HOST", &saved)][..], &[]] {
+                    environment(home, &[given, &[("PATH", &with_netbird)]].concat());
+                    assert_eq!(HostMachine::new(home, &ragon).model_up(), up, "{saved}, {address:?}");
+                    assert!(listener.accept().is_err(), "{saved} was asked for its health, {address:?}");
+                    assert_eq!(the_window_calls(home), saved);
+                    assert!(listener.accept().is_err(), "{saved} was asked who it is, {address:?}");
+                }
+            }
+        }
+    }
+
+    // Beside the VPN the same address is asked as before.
+    std::fs::write(&node, "{}").unwrap();
+    netbird(false, "198.51.100.1/32");
+    let (tls, asked) = behind_tls(ip, "", r#"{"node_id": "primary-id", "follows": null}"#);
+    let saved = format!("https://{ip}:{tls}");
+    environment(home, &[("DREAMFERENCE_VLLM_HOST", &saved), ("RAGON_SAVED_VLLM_HOST", &saved), ("PATH", &with_netbird)]);
+    assert!(HostMachine::new(home, &ragon).model_up());
+    assert_eq!(asked.lock().unwrap().len(), 2, "who it is, and its health");
+    environment(home, &[("PATH", &path)]);
+}
+
+/// Tracker #2471: such a server counts as up, so the runs that are due must not wait for a number nobody may ask for.
+#[test]
+fn a_server_inside_the_vpn_is_not_asked_for_its_sessions_and_the_runs_start_under_max_parallel() {
+    let _held = ENVIRONMENT.lock().unwrap_or_else(PoisonError::into_inner);
+    let ip = own_address();
+    let listener = TcpListener::bind((ip, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{ip}:{}", listener.local_addr().unwrap().port());
+    let path = std::env::var("PATH").unwrap();
+    for (up, max_parallel) in [(true, 1), (true, 2), (false, 2)] {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (home, ragon) = (dir.path(), dir.path().join(".ragon"));
+        std::fs::create_dir_all(&ragon).unwrap();
+        let status = format!(r#"{{"management": {{"connected": {up}}}, "netbirdIp": "{ip}/32", "fqdn": "me.vpn.example"}}"#);
+        common::script(&home.join("netbird"), 0o755, &format!("#!/bin/sh\necho '{status}'\n"));
+        environment(home, &[("PATH", &format!("{}:{path}", home.display()))]);
+
+        let store = AutomationStore::new(&ragon);
+        for id in ["first", "second", "third"] {
+            store.create(&hourly(id), None).unwrap();
+        }
+        let mut settings = Settings::new("box-a", "UTC");
+        settings.max_parallel = max_parallel;
+        let mut scheduler = Scheduler::new(store, settings);
+        let mut machine = HostMachine::new(home, &ragon)
+            .with_model_host(Some(ModelHost { url: url.clone(), saved: false }))
+            .with_session_pool(None)
+            .with_runner(vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()])
+            .with_search_path("");
+        let control = Control::default();
+        scheduler.tick(&mut machine, &control, CREATED + 10 * 60_000).unwrap();
+        let tick = scheduler.tick(&mut machine, &control, CREATED + 3_610_000).unwrap();
+        assert_eq!(tick.started.len(), if up { max_parallel } else { 0 }, "overlay up: {up}, max_parallel = {max_parallel}");
+        assert!(tick.skipped.is_empty(), "{tick:?}");
+        assert!(listener.accept().is_err(), "the server was asked before anybody proved who it is");
+    }
+    environment(Path::new("/nonexistent"), &[("PATH", &path)]);
+}
+
+/// 2026-11-30 00:00 UTC.
+const CREATED: i64 = 1_796_000_000_000 - 1_796_000_000_000 % 86_400_000;
+
+fn hourly(id: &str) -> AutomationFile {
+    AutomationFile::new(
+        AutomationCreate {
+            id: Some(id.to_string()),
+            kind: AutomationKind::Cron,
+            name: id.to_string(),
+            prompt: "Look.".to_string(),
+            status: AutomationStatus::Active,
+            rrule: "RRULE:FREQ=HOURLY;INTERVAL=1".to_string(),
+            cwds: Vec::new(),
+            model: None,
+            reasoning_effort: None,
+            target_thread_id: None,
+            destination: None,
+            extra: Default::default(),
+        },
+        CREATED,
+    )
+    .unwrap()
 }
 
 /// Tracker #1898: a node's own certificate is trusted under its pin, which `ragon` has and the scheduler has not.

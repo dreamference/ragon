@@ -1,8 +1,10 @@
 // The production Ask ports (connect.ts) on the page's own send: what goes out for a question, the
 // reference and a confirmed proposal, and the web page's v1 routes for them.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { en } from "../english";
 import { connectAdmin, webAdminMessage } from "../production";
 import { AskAdvisorError, AskModeUnknownError, connectAsk } from "./connect";
+import { resolveProposal } from "./resolve";
 
 // The acting paths stay covered: these tests run with the app's Ask action switch on (askSwitch.test.ts has it off).
 vi.mock("../askSwitch", () => ({ ASK_ACTIONS_IN_APP: true, ASK_IN_APP: true }));
@@ -24,11 +26,32 @@ async function connect(answer: (message: Message) => Reply) {
     return answer(message);
   };
   const transport = await connectAdmin(send, true);
-  return { seen, ports: connectAsk(transport) };
+  return { seen, transport, ports: connectAsk(transport) };
 }
 
 describe("production Ask ports (connect.ts)", () => {
   afterEach(() => { vi.unstubAllGlobals(); });
+
+  // dreamference/ragon-tracker#3803: an account made after the page read its lists had no review card.
+  it("reads the lists a proposal names again before the reply is shown, and keeps the card back without them", async () => {
+    let accounts: Reply = { status: 200, body: { ok: true, items: ["ana"] } };
+    const { seen, ports, transport } = await connect(message => message.type === "admin/pick" ? accounts
+      : { status: 200, body: { summary: "Remove it.", referenceIds: [], review: { id: "rv-0123456789abcdef", expiresAt: "2026-12-17T04:00:00Z", action: "node.user.remove", node: NODE, inputs: { name: "new-person" } } } });
+    const asked = async () => {
+      const reply = await ports.answer.ask("Remove the user new-person.", context, signal);
+      return reply.kind === "proposal" && resolveProposal(transport, reply.proposal).ok;
+    };
+    await transport.fetchPicks!(NODE, "node.user.list");
+    expect(await asked()).toBe(false);
+    accounts = { status: 503, body: {} };
+    expect(await asked()).toBe(false);
+    accounts = { status: 200, body: { ok: true, items: ["ana", "new-person"] } };
+    expect(await asked()).toBe(true);
+    const reads = () => seen.filter(message => message.type === "admin/pick").length;
+    const read = reads();
+    expect(await asked()).toBe(true);
+    expect(reads()).toBe(read);
+  });
 
   // Review ask-advisor-mode (P1): the page learns the node's mode at connect, again before a card sends, and from
   // any `ask_advisor` refusal; anything but `acting` is an advisor.
@@ -69,19 +92,21 @@ describe("production Ask ports (connect.ts)", () => {
       if (message.type === "admin/v1/askReview") return { status: 200, body: reviewed };
       return { status: 200, body: { ok: true, result: { ok: true, summary: "User removed." } } };
     });
+    // What changes or asks; the page also reads the account list the proposal names (#3803).
+    const sent = () => seen.filter(message => message.type !== "admin/pick");
     const reply = await ports.answer.ask("Remove the user ana.", context, signal);
     // Only the schema's fields: no history, no facts, no page text.
-    expect(seen).toEqual([{ type: "admin/v1/askAdmin", node: NODE, page: "accounts", question: "Remove the user ana." }]);
+    expect(sent()).toEqual([{ type: "admin/v1/askAdmin", node: NODE, page: "accounts", question: "Remove the user ana." }]);
     if (reply.kind !== "proposal") throw new Error(`expected a proposal, got ${reply.kind}`);
     const ticket = await ports.actions!.review(reply.proposal, "Remove the user ana.");
     if ("refused" in ticket) throw new Error("expected a ticket");
-    expect(seen.map(message => message.type)).toEqual(["admin/v1/askAdmin", "admin/v1/askReview"]);
+    expect(sent().map(message => message.type)).toEqual(["admin/v1/askAdmin", "admin/v1/askReview"]);
     // The review the conversation showed is named, so the primary tickets only that card (x2-secrev-1473 round 3).
-    expect(seen[1]).toEqual({ type: "admin/v1/askReview", node: NODE, action: "node.user.remove", inputs: { name: "ana" }, words: "Remove the user ana.", review: "rv-0123456789abcdef" });
+    expect(sent()[1]).toEqual({ type: "admin/v1/askReview", node: NODE, action: "node.user.remove", inputs: { name: "ana" }, words: "Remove the user ana.", review: "rv-0123456789abcdef" });
     expect(await ports.actions!.execute({ node: NODE, action: "node.user.remove", inputs: { name: "ana" } }, ticket, "ana"))
       .toEqual({ summary: "User removed." });
-    expect(seen.map(message => message.type)).toEqual(["admin/v1/askAdmin", "admin/v1/askReview", "admin/run"]);
-    expect(seen[2]).toMatchObject({ type: "admin/run", action: "node.user.remove", node: NODE, ask: TICKET, confirm: "ana" });
+    expect(sent().map(message => message.type)).toEqual(["admin/v1/askAdmin", "admin/v1/askReview", "admin/run"]);
+    expect(sent()[2]).toMatchObject({ type: "admin/run", action: "node.user.remove", node: NODE, ask: TICKET, confirm: "ana" });
   });
 
   // The revocation (finding 6 of the #1943 review): seen at the page's own send, not at the adapter.
@@ -176,7 +201,7 @@ describe("production Ask ports (connect.ts)", () => {
           if (mode === "unreadable") return { status: 500, body: {} };
           return { status: 200, body: { primary: NODE, nodes: [{ id: NODE, name: "studio" }], askMode: mode } };
         }
-        if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" } } } };
+        if (message.type === "admin/catalogue") return { status: 200, body: { actions: { "node.user.remove": { risk: "danger" }, "host.check": { risk: "read" } } } };
         if (message.type === "admin/v1/unlock") { locked = false; mode = after; return { status: 200, body: { ok: true } }; }
         if (locked) return { status: 423, body: { refused: "locked" } };
         if (message.type === "admin/stepUp") return { status: 200, body: { token: "step-up-token" } };
@@ -206,14 +231,18 @@ describe("production Ask ports (connect.ts)", () => {
       const unread = await lockedNode("unreadable");
       const kept = unread.transport.run(ASKED).then(() => "sent", (error: unknown) => error);
       const page = unread.transport.run(REMOVE);
+      const removed = page.then(() => "sent", (error: Error) => error.message);
+      const own = unread.transport.run({ node: NODE, action: "host.check", inputs: {} });
       await new Promise(resolve => setTimeout(resolve, 0));
       await unread.transport.unlock!("password");
       expect(await kept).toBeInstanceOf(AskModeUnknownError);
       expect(unread.sentAsk()).toBe(1);
       expect(unread.transport.askMode!()).toBe("acting");
-      // Only Ask's request is held back: the page's own request kept beside it goes out after unlock.
-      expect(await page).toHaveProperty("summary");
-      expect(unread.seen.filter(message => message.type === "admin/run" && message.ask === undefined)).toHaveLength(2);
+      // The same read did not say which node is the primary: the page's own request for it is held back too, and one
+      // that concerns this node alone goes out after the unlock.
+      expect(await removed).toBe(en.primaryUnknown);
+      expect(await own).toHaveProperty("summary");
+      expect(unread.seen.filter(message => message.type === "admin/run" && message.ask === undefined).at(-1)).toMatchObject({ action: "host.check" });
 
       const acting = await lockedNode("acting");
       const replayed = acting.transport.run(ASKED);
@@ -228,8 +257,13 @@ describe("production Ask ports (connect.ts)", () => {
     for (const proof of [undefined, "password"]) {
       it(`the card's confirm kept by the lock ${proof ? "with" : "without"} a step-up comes back as mode unknown, unsent`, async () => {
         const node = await lockedNode("unreadable");
-        const { actions } = connectAsk(node.transport);
-        const ticket = { ticket: TICKET, target: { id: NODE, name: "studio" }, risk: "danger" as const };
+        // The card was reviewed before the lock (answered in place: the node below knows no reviews).
+        const card = { ticket: TICKET, action: REMOVE.action, node: NODE, target: { id: NODE, name: "studio", scope: "primary" },
+          inputs: REMOVE.inputs, pageInputs: [], risk: "danger", cuts: false, long: false, stepUp: false,
+          confirm: { kind: "object", phrase: "ana" }, undo: null, expiresIn: 300 };
+        const { actions } = connectAsk(Object.create(node.transport, { askReview: { value: async () => card } }) as typeof node.transport);
+        const ticket = await actions!.review(REMOVE, "Remove ana.");
+        if ("refused" in ticket) throw new Error("expected a ticket");
         const kept = actions!.execute(REMOVE, ticket, "ana", proof).then(() => "sent", (error: unknown) => error);
         await vi.waitFor(() => expect(node.sentAsk()).toBe(1));
         await node.transport.unlock!("password");

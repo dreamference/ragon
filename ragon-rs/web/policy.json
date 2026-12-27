@@ -493,6 +493,11 @@
         "node": "nodeId",
         "trace": "name"
       },
+      "admin/v1/messageLog": {
+        "node": "nodeId",
+        "after": "int:0..9007199254740991?",
+        "limit": "int:1..200?"
+      },
       "admin/v1/operationLog": {
         "node": "nodeId",
         "job": "jobId",
@@ -532,7 +537,6 @@
       "node.user.devices": "the signed-in devices of one account",
       "node.user.sessions": "the running sessions of one account",
       "node.user.removed": "the removed accounts whose data is still kept",
-      "power.plugs": "the configured power plugs",
       "signal.instances": "the configured signal bridge instances",
       "signal.untrusted": "the contacts whose safety number changed",
       "swe-bench.files": "the hook, rule and prompt files in the node's SWE-bench folder",
@@ -1013,7 +1017,7 @@
       "node.power-config.plug": {
         "inputs": {
           "plug": "name",
-          "host": "pick:power.plugs",
+          "host": "hostname",
           "kind": [
             "shelly"
           ],
@@ -1030,7 +1034,7 @@
       "node.power-config.node": {
         "inputs": {
           "name": "pick:node.list",
-          "plug": "pick:power.plugs",
+          "plug": "id",
           "via": "pick:node.list?"
         },
         "risk": "change",
@@ -1861,7 +1865,7 @@
         "risk": "change",
         "long": false,
         "root": "helper",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 1
       },
@@ -2648,6 +2652,40 @@
         "cuts": false,
         "wave": 3
       },
+      "telemetry.export.status": {
+        "inputs": {},
+        "risk": "read",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2
+      },
+      "telemetry.export.set": {
+        "inputs": {
+          "collector": "text",
+          "token": "secret",
+          "authority": "upload:pem:65536?",
+          "ownCollector": "bool"
+        },
+        "risk": "danger",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "noKey": true
+      },
+      "telemetry.export.off": {
+        "inputs": {},
+        "risk": "change",
+        "long": false,
+        "root": "none",
+        "network": false,
+        "cuts": false,
+        "wave": 2,
+        "noKey": true
+      },
       "airgap.status": {
         "inputs": {},
         "risk": "read",
@@ -2731,7 +2769,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 2
       },
@@ -2758,7 +2796,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 2
       },
@@ -2821,7 +2859,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3
       },
@@ -2919,7 +2957,7 @@
         "risk": "risky",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3
       },
@@ -2965,7 +3003,7 @@
         "risk": "risky",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3,
         "atMostOne": [
@@ -2985,7 +3023,7 @@
         "risk": "change",
         "long": true,
         "root": "none",
-        "network": false,
+        "network": true,
         "cuts": false,
         "wave": 3
       },

@@ -32,10 +32,24 @@ differences = known_bugs.differences
 
 
 def test_every_bug_mark_is_listed_and_every_line_has_its_mark() -> None:
+    if not (REPO / ".git").exists():  # only git can say which files are Ragon's own
+        pytest.skip("not a git checkout")
     assert (
         differences(known_bugs.repository_sources(), (REPO / LIST).read_text(encoding="utf-8"))
         == []
     )
+
+
+def test_the_scan_of_the_repository_is_skipped_in_a_tree_that_is_no_git_checkout(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Bug #3456."""
+    (tmp_path / "tests").mkdir()
+    (tmp_path / LIST).write_text((REPO / LIST).read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setitem(globals(), "REPO", tmp_path)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(pytest.skip.Exception, match="not a git checkout"):
+        test_every_bug_mark_is_listed_and_every_line_has_its_mark()
 
 
 def test_the_list_is_merged_by_union() -> None:

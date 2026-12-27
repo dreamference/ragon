@@ -13,6 +13,7 @@
 //! setting an environment variable is only sound before any other thread exists.
 
 use std::io;
+use std::io::IsTerminal;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -108,10 +109,69 @@ fn set_codex_home() {
             );
         }
     }
+    if let Some(old) = ragon_airgapped::old_home_dir() {
+        tell_of_old_home(&old, &ragon_home, std::io::stderr().is_terminal(), &mut std::io::stderr());
+    }
     // SAFETY: called first thing in Codex's `main()`, before the async runtime or any other thread
     // exists, so nothing can be reading the environment concurrently.
     unsafe {
         std::env::set_var("CODEX_HOME", &ragon_home);
+    }
+}
+
+/// In `~/.ragon`: the old home folder that the user was told of, here or by the desktop app.
+pub const OLD_HOME_MARKER: &str = ".old-home-told";
+
+/// Says once where Ragon's files are that it kept in the `old` home folder, on Windows the one that
+/// `HOME` names beside the profile folder. They stay there; only the settings that forbid the network
+/// are still read. Without a `terminal` nobody would see it, so it waits for a start that has one.
+fn tell_of_old_home(old: &Path, ragon_home: &Path, terminal: bool, to: &mut dyn io::Write) {
+    let marker = ragon_home.join(OLD_HOME_MARKER);
+    let name = old.to_string_lossy();
+    if !terminal || std::fs::read_to_string(&marker).is_ok_and(|told| told.trim() == name) {
+        return;
+    }
+    let data = old.join(RAGON_HOME_DIR);
+    let config = old.join(".config").join("dreamference").join("config.toml");
+    let has_data = std::fs::read_dir(&data).is_ok_and(|mut entries| entries.next().is_some());
+    let left: Vec<String> = [(has_data, &data), (config.is_file(), &config)]
+        .into_iter()
+        .filter(|(there, _)| *there)
+        .map(|(_, path)| path.display().to_string())
+        .collect();
+    if left.is_empty() {
+        return;
+    }
+    let again = if has_data { format!(" To go on with them, set CODEX_HOME to {}.", data.display()) } else { String::new() };
+    let said = writeln!(
+        to,
+        "ragon: on Windows Ragon now keeps its files in your profile folder ({}), not in the folder that HOME names. \
+         Your earlier files are still in {}: nothing was copied, moved or deleted, so sign-in, sessions and settings start \
+         anew.{again} An air gap or \"no network\" set there still holds.",
+        ragon_home.display(),
+        left.join(" and ")
+    );
+    if said.is_ok() {
+        let _ = std::fs::write(&marker, name.as_bytes());
+    }
+}
+
+/// Whether the `config.toml` of the old home folder takes the network from the workspace-write sandbox.
+/// It holds beside the one in `~/.ragon`; a `CODEX_HOME` elsewhere is the user's own choice.
+pub(crate) fn old_home_refuses_network() -> bool {
+    let default = ragon_airgapped::home_dir().map(|home| home.join(RAGON_HOME_DIR));
+    default.is_some_and(|home| ragon_airgapped::codex_home() == Some(home))
+        && ragon_airgapped::old_home_dir().is_some_and(|old| refuses_network(&old.join(RAGON_HOME_DIR)))
+}
+
+/// `network_access = false` in the `config.toml` of `ragon_home`; one that cannot be read counts as that.
+fn refuses_network(ragon_home: &Path) -> bool {
+    match std::fs::read_to_string(ragon_home.join("config.toml")) {
+        Ok(text) => text.trim_start_matches('\u{feff}').parse::<toml::Table>().map_or(true, |table| {
+            let access = table.get("sandbox_workspace_write").and_then(|sandbox| sandbox.get("network_access"));
+            access.and_then(toml::Value::as_bool) == Some(false)
+        }),
+        Err(err) => err.kind() != io::ErrorKind::NotFound,
     }
 }
 
@@ -232,6 +292,44 @@ mod tests {
         assert_eq!(resolve(Some(std::ffi::OsStr::new("/elsewhere")), home), None);
         assert_eq!(resolve(None, home), Some(PathBuf::from("/home/u/.ragon")));
         assert_eq!(resolve(Some(std::ffi::OsStr::new("")), home), Some(PathBuf::from("/home/u/.ragon")));
+    }
+
+    #[test]
+    fn files_left_in_the_old_home_folder_are_named_once_and_stay() {
+        let (old, home) = (scratch("old-home"), scratch("profile"));
+        let ragon_home = home.join(RAGON_HOME_DIR);
+        std::fs::create_dir_all(&ragon_home).unwrap();
+        let told = |terminal| {
+            let mut said = Vec::new();
+            tell_of_old_home(&old, &ragon_home, terminal, &mut said);
+            String::from_utf8(said).unwrap()
+        };
+        assert_eq!(told(true), "", "nothing was kept there");
+        let data = old.join(RAGON_HOME_DIR);
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(data.join("auth.json"), "{}").unwrap();
+        assert_eq!(told(false), "", "nobody would see it");
+        let said = told(true);
+        assert!(said.contains(&format!("set CODEX_HOME to {}", data.display())), "{said}");
+        assert_eq!(told(true), "", "once is enough");
+        assert!(data.join("auth.json").is_file() && !ragon_home.join("auth.json").exists());
+        let _ = std::fs::remove_dir_all(&old);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_refusal_of_the_network_is_read_from_the_old_folder() {
+        let old = scratch("old-network");
+        let says = |text: &str| {
+            std::fs::write(old.join("config.toml"), text).unwrap();
+            refuses_network(&old)
+        };
+        assert!(!refuses_network(&old), "no file");
+        assert!(says("[sandbox_workspace_write]\nnetwork_access = false\n"));
+        assert!(says("\u{feff}[sandbox_workspace_write]\nnetwork_access = false\n"));
+        assert!(!says("[sandbox_workspace_write]\nnetwork_access = true\n") && !says("model = \"x\"\n"));
+        assert!(says("[sandbox_workspace_write\n"), "a file that does not parse");
+        let _ = std::fs::remove_dir_all(&old);
     }
 
     #[test]

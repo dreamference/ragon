@@ -25,11 +25,9 @@ const WEDGED: Duration = Duration::from_secs(60);
 /// The service manager's own tries come first: systemd refuses a start right after them.
 const WAIT: Duration = Duration::from_secs(15);
 
-#[cfg(any(not(target_os = "linux"), test))]
-/// Longer than six of launchd's own tries, which come ten seconds apart, and than the three of
-/// Windows.
+/// Longer than six of launchd's own tries, which come ten seconds apart, and than the three of Windows.
+/// systemd gives up by itself only on a service that fails faster than Signal's and the chat's may.
 const GIVEN_UP: Duration = Duration::from_secs(60);
-#[cfg(any(not(target_os = "linux"), test))]
 /// A service that failed is well again once one process of it has lived this long.
 const STEADY: Duration = Duration::from_secs(30);
 
@@ -76,10 +74,37 @@ impl Account {
     }
 }
 
-/// Nobody but root can change this file or folder.
+/// Nobody but root can change this file or folder itself; [`is_protected`] looks at the way to it too.
+/// A link is refused: what it leads to is not looked at.
 #[cfg(unix)]
 pub fn is_roots(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|found| found.uid() == 0 && found.mode() & 0o022 == 0)
+    fs::symlink_metadata(path)
+        .is_ok_and(|found| found.uid() == 0 && !found.is_symlink() && found.mode() & 0o022 == 0)
+        && no_list_opens(path, false)
+}
+
+/// Nobody but root can change this file or folder, or put another one in its place.
+#[cfg(target_os = "macos")]
+pub fn is_protected(path: &Path) -> bool {
+    path.is_absolute() && path.ancestors().all(is_roots)
+}
+
+/// Whether the owner alone can open this file or folder.
+#[cfg(unix)]
+pub fn is_private(path: &Path, found: &fs::Metadata) -> bool {
+    found.mode() & 0o077 == 0 && no_list_opens(path, true)
+}
+
+/// Whether no access list lets another account change this, or with `hidden` read it.
+#[cfg(target_os = "macos")]
+fn no_list_opens(path: &Path, hidden: bool) -> bool {
+    crate::mac_acl::keeps_others_out(path, hidden)
+}
+
+/// On Linux the mode tells it: with an access list, its group bits are the most that the list gives.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn no_list_opens(_path: &Path, _hidden: bool) -> bool {
+    true
 }
 
 /// Unix seconds.
@@ -163,39 +188,62 @@ impl Web {
     }
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
-/// How long a service has not stayed up.
+/// How long a service has not stayed up. Its manager starts it again each time and says nothing of it, or
+/// says so between two looks only: then another process runs at every look.
 #[derive(Default)]
 pub struct Failing {
     since: Option<Instant>,
-    /// The process that runs now, and since when.
+    /// The process that was seen last, and when it was seen first.
     up: Option<(u32, Instant)>,
+    /// When that process took the place of another one. One such change is a restart by the user.
+    changed: Option<Instant>,
+    /// It kept changing for too long, and no process of it has stayed since.
+    given_up: bool,
 }
 
-#[cfg(any(not(target_os = "linux"), test))]
 impl Failing {
+    /// `pid` is the process that runs now, or `None` when none does and one should.
     pub fn note(&mut self, pid: Option<u32>, now: Instant) -> Unit {
-        match (pid, self.since) {
-            (Some(_), None) => Unit::Passing,
-            (Some(pid), Some(_)) => {
-                let (_, up) = *self
-                    .up
-                    .insert(self.up.filter(|(old, _)| *old == pid).unwrap_or((pid, now)));
-                if now.duration_since(up) >= STEADY {
-                    *self = Self::default();
-                    return Unit::Passing;
+        let Some(pid) = pid else {
+            self.up = None;
+            return self.judge(true, now);
+        };
+        let up = match self.up {
+            Some((old, up)) if old == pid => up,
+            before => {
+                let is_quick = before.is_some_and(|(_, up)| now.duration_since(up) < STEADY);
+                if is_quick && self.changed.is_some() {
+                    self.since = self.since.or(self.changed);
                 }
-                Unit::Starting
+                self.changed = before.map(|_| now);
+                self.up = Some((pid, now));
+                return self.judge(is_quick, now);
             }
-            (None, _) => {
-                self.up = None;
-                let since = *self.since.get_or_insert(now);
-                if now.duration_since(since) >= GIVEN_UP {
-                    Unit::Dead
-                } else {
-                    Unit::Starting
-                }
-            }
+        };
+        if now.duration_since(up) >= STEADY {
+            *self = Self {
+                up: self.up,
+                ..Self::default()
+            };
+        }
+        self.judge(false, now)
+    }
+
+    /// `fails`: this look has seen that it did not stay up.
+    fn judge(&mut self, fails: bool, now: Instant) -> Unit {
+        if fails && self.up.is_none() {
+            self.since.get_or_insert(now);
+        }
+        let Some(since) = self.since else {
+            return Unit::Passing;
+        };
+        let is_over = fails && now.duration_since(since) >= GIVEN_UP;
+        // With no process at all this is asked anew at each look.
+        self.given_up |= is_over && self.up.is_some();
+        if is_over || self.given_up {
+            Unit::Dead
+        } else {
+            Unit::Starting
         }
     }
 }
@@ -301,6 +349,10 @@ impl rollback::Rescue for Rescue {
     }
 
     fn run(&mut self, arguments: &[&str]) -> Option<(i32, String)> {
+        #[cfg(target_os = "macos")]
+        if !is_protected(Path::new(RESCUE)) {
+            return None;
+        }
         let line: Vec<String> = [RESCUE]
             .iter()
             .chain(arguments)

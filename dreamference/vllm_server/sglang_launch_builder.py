@@ -78,6 +78,11 @@ class SGLangLaunchBuilder:
             # server never reaches the Hub itself -- the same guarantee the vLLM path gives by
             # pre-downloading.
             "HF_HUB_OFFLINE": "1",
+            # SGLang's idle check ends the server when its KV count is off by one token, and v0.5.21
+            # strands a few at page size 1 each time a request fills the context (at most 4 with 12
+            # draft tokens): a warning with the numbers instead of 10 minutes of loading. Goes when
+            # the image sizes that row for the decode reserve.
+            "SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE": "false",
         }
 
     @classmethod

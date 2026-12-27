@@ -24,10 +24,13 @@ pub mod ask_pages;
 mod audit;
 pub mod emergency;
 pub mod hop;
+mod job_process;
 pub mod jobs;
 pub mod key_actions;
 pub mod keys;
+mod job_runner;
 mod lock;
+pub mod messages;
 pub mod openapi;
 mod operations;
 pub mod native_runner;
@@ -40,10 +43,11 @@ mod discovery;
 mod rest;
 pub mod runtime;
 mod seams;
-mod text;
+mod telemetry_export;
+pub(crate) mod text;
 mod traces;
 pub mod warm_worker;
-mod wire_json;
+pub mod wire_json;
 
 use std::collections::BTreeMap;
 use std::net::IpAddr;
@@ -92,6 +96,7 @@ pub use seams::Receipt;
 pub use seams::Fleet;
 pub use seams::Keys;
 pub use seams::NodeInfo;
+pub use seams::ChoicesError;
 pub use seams::RunAnswer;
 pub use seams::RunRequest;
 pub use seams::SoleNode;
@@ -135,8 +140,8 @@ struct LocalNode;
 
 impl Fleet for LocalNode {
     fn nodes(&self) -> Vec<NodeInfo> {
-        let id = std::env::var_os("HOME")
-            .map(|home| Path::new(&home).join(".config").join("dreamference").join("node-id"))
+        let id = ragon_node_locator::home_dir()
+            .map(|home| home.join(".config").join("dreamference").join("node-id"))
             .and_then(|path| std::fs::read_to_string(path).ok())
             .map(|text| text.trim().to_string())
             .filter(|id| !id.is_empty())
@@ -177,6 +182,50 @@ fn authoritative_primary(fleet: &dyn Fleet) -> Option<String> {
 fn picker_choice_ok(value: &str) -> bool {
     (1..=256).contains(&value.chars().count())
         && !value.chars().any(|ch| matches!(ch as u32, 0x00..=0x1f | 0x7f..=0x9f))
+}
+
+/// The node's own lists for the picked values of a request that carry a `/`: the catalogue passes
+/// such a value only when its list holds exactly it. Every other value needs no list here (the
+/// node checks it), and a list that does not come leaves the value refused.
+async fn lists_for_slashes(server: &Server, node: &str, action: &str, inputs_value: &Value, caller: &Caller, headers: &HeaderMap, named_route: bool) -> Result<AdminLists, ()> {
+    let catalogue = &server.policy.admin_actions;
+    let parts = server.admin.parts();
+    let mut lists = AdminLists::new();
+    let (Some(entry), Some(inputs)) = (catalogue.actions().get(action), inputs_value.as_object()) else { return Ok(lists) };
+    if !parts.fleet.nodes().iter().any(|known| known.id == node) {
+        return Ok(lists);
+    }
+    let mut sources = std::collections::BTreeSet::new();
+    for (field, value) in inputs {
+        let slashed = |item: &Value| item.as_str().is_some_and(|text| text.contains('/'));
+        if !slashed(value) && !value.as_array().is_some_and(|items| items.iter().any(slashed)) {
+            continue;
+        }
+        let kind = entry["inputs"][field].as_str().unwrap_or_default().trim_end_matches('?');
+        let Some(list) = kind.strip_prefix("list:").unwrap_or(kind).strip_prefix("pick:") else { continue };
+        // The web server answers these itself, and no value of theirs has a `/`.
+        if matches!(list, "node.list" | "cert.list" | "admin.keys") || is_accounts_pick(list) {
+            continue;
+        }
+        sources.insert(list);
+    }
+    if !sources.is_empty() && caller.key.is_some() {
+        let effective = resolve(server, caller, action, inputs_value);
+        key_confirmation(server, caller, headers, named_route, action, inputs_value, &effective).ok_or(())?;
+        let record = live_key_record(&parts, caller).ok_or(())?;
+        let primary = authoritative_primary(parts.fleet.as_ref());
+        let visible = |op: &registry::Operation| discovery::permitted(server, caller, Some(&record), op, node, primary.as_deref());
+        if !sources.iter().all(|list| discovery::picker_permitted(list, visible)) {
+            return Err(());
+        }
+    }
+    for list in sources {
+        let admin = (caller.user_id.clone(), caller.username.clone());
+        if let Ok(Some(items)) = parts.runner.read_choices(node.to_string(), list.to_string(), admin).await {
+            lists.insert(list.to_string(), items.into_iter().filter(|item| picker_choice_ok(item)).collect());
+        }
+    }
+    Ok(lists)
 }
 
 fn valid_pick_item(value: &str) -> bool {
@@ -275,16 +324,46 @@ fn extract_accounts_pick(list: &str, fields: &Value) -> Option<Vec<String>> {
     Some(out)
 }
 
-fn invite_base_origin(headers: &HeaderMap) -> Option<String> {
-    if let Some(origin) = header_str(headers, header::ORIGIN).map(str::trim)
-        && (origin.starts_with("https://") || origin.starts_with("http://"))
-    {
-        return Some(origin.trim_end_matches('/').to_string());
+/// Whether Admin's answer to this action shows a link: a reset that goes to the person's chat does not.
+fn shows_link(action: &str, inputs: &Value) -> bool {
+    let chat = || inputs.get("channel").and_then(Value::as_str).is_some_and(|channel| !channel.is_empty());
+    action == "node.user.invite" || (action == "node.user.reset" && inputs.get("handOver") == Some(&Value::Bool(true)) && !chat())
+}
+
+/// What an invite or reset link starts with; None when no address here is fit for it. The person has
+/// no account yet, is on another machine and types a password behind the link, so it is an HTTPS address
+/// whose pages open without a sign-in: the one the admin's own page is on, or `lan`, this server's on
+/// its network. The internet page asks for a sign-in first, so it always gives way to `lan`. An admin at
+/// a loopback address without `lan` gets a link that is good on this machine only.
+///
+/// `proxied`: whether a proxy in front says that it was reached over HTTPS, None without one. The page is
+/// refused through a proxy that does not say so (invite.rs), so its address is not given out.
+fn invite_base_origin(headers: &HeaderMap, public: bool, front: bool, proxied: Option<bool>, lan: Option<String>) -> Option<String> {
+    if public {
+        return lan;
     }
-    header_str(headers, header::HOST)
-        .map(str::trim)
-        .filter(|host| !host.is_empty())
-        .map(|host| format!("https://{}", host.trim_end_matches('/')))
+    let origin = header_str(headers, header::ORIGIN).map(|origin| origin.trim().trim_end_matches('/')).unwrap_or_default();
+    if let Some(host) = origin.strip_prefix("https://").filter(|host| proxied != Some(false) && !loopback_host(host)) {
+        return Some(format!("https://{host}"));
+    }
+    if lan.is_some() {
+        return lan;
+    }
+    let page = origin.strip_prefix("https://").map(|host| ("https", host)).or_else(|| origin.strip_prefix("http://").map(|host| ("http", host)));
+    // The desktop app's own origin is no address: what it asks is in `Host`, behind an HTTPS `front` or here.
+    let host = header_str(headers, header::HOST).map(|host| host.trim().trim_end_matches('/')).unwrap_or_default();
+    let (scheme, host) = page.unwrap_or((if front { "https" } else { "http" }, host));
+    (!host.is_empty() && (loopback_host(host) || (page.is_none() && front && proxied == Some(true)))).then(|| format!("{scheme}://{host}"))
+}
+
+/// Whether a `Host` (with or without a port) names the machine it is read on.
+pub(crate) fn loopback_host(host: &str) -> bool {
+    let name = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or(rest),
+        None => host.split(':').next().unwrap_or(host),
+    }
+    .to_ascii_lowercase();
+    name == "localhost" || name.ends_with(".localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|address| address.is_loopback())
 }
 
 /// The audit of a node with no home folder: nothing can be written, and that is said once per line.
@@ -705,6 +784,8 @@ pub(super) struct Caller {
     key_hash: String,
     client: &'static str,
     reach: Reach,
+    /// Whether the socket peer can speak for a proxy on this node.
+    loopback_peer: bool,
     /// Accounts are off: the node's own session, confirmed by the node's name.
     owner: bool,
     /// The screened words when the Ask Ragon box prepared the request (§18.2).
@@ -847,9 +928,17 @@ fn project_v1_operation(
             map.remove("once");
         }
         let summary = clean.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
-        let changed = clean.get("changed").and_then(Value::as_bool).unwrap_or(true);
+        let changed = clean
+            .get("changed")
+            .and_then(Value::as_bool)
+            .or_else(|| clean.pointer("/fields/changed").and_then(Value::as_bool))
+            .unwrap_or(true);
         let mut out = json!({ "summary": summary, "changed": changed });
-        if let Some(rr) = clean.get("restartRequired").and_then(Value::as_bool) {
+        if let Some(rr) = clean
+            .get("restartRequired")
+            .and_then(Value::as_bool)
+            .or_else(|| clean.pointer("/fields/restartRequired").and_then(Value::as_bool))
+        {
             out["restartRequired"] = json!(rr);
         }
         if effective_action == "node.primary"
@@ -868,14 +957,20 @@ fn project_v1_operation(
         let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("").to_owned();
         json!({ "summary": summary, "changed": false, "move": answer })
     } else if mapped_state == "failed"
-        && effective_action == "update.rollback"
+        && matches!(effective_action, "update.rollback" | "update.run" | "update.roll")
         && let Some(raw) = record.get("result")
         && let Some(changed) = raw.pointer("/fields/changed").and_then(Value::as_bool)
     {
-        // A rollback can fail its health check and still leave the other version installed.
+        // An update or rollback can fail its health check and still leave the other version installed.
         let summary = raw.get("summary").and_then(Value::as_str).unwrap_or("");
         let summary = ask_actions::screen(summary).unwrap_or_default();
         json!({ "summary": summary, "changed": changed })
+    } else if mapped_state == "cancelled"
+        && let Some(raw) = record.get("result")
+        && let Some(summary) = raw.get("summary").and_then(Value::as_str).and_then(|said| ask_actions::screen(said).ok())
+    {
+        // What the cancel did not stop. Unless the job said otherwise, it may have changed something.
+        json!({ "summary": summary, "changed": raw.pointer("/fields/changed").and_then(Value::as_bool).unwrap_or(true) })
     } else {
         Value::Null
     };
@@ -1209,7 +1304,7 @@ impl Admin {
 async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &str) -> Result<Caller, Response> {
     let refused = |caller: Option<(&str, &str, Option<&str>)>, why: &str| {
         if let Some((user_id, username, key)) = caller {
-            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, owner: false, ask: None };
+            let who = Caller { user_id: user_id.to_string(), username: username.to_string(), key: key.map(str::to_string), key_hash: String::new(), client: client_kind(headers, key.is_some()), reach, loopback_peer: false, owner: false, ask: None };
             server.admin.write(&who, Record { node: "-", action: path, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         }
         not_found()
@@ -1226,7 +1321,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
         // No users and no roles: only someone at the node itself, with the node's own session.
         // The owner token file is no credential: a sandboxed command can read it.
         if reach == Reach::Node && server.owner_session(headers) {
-            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, owner: true, ask: None });
+            return Ok(Caller { user_id: "owner".to_string(), username: "owner".to_string(), key: None, key_hash: String::new(), client: client_kind(headers, false), reach, loopback_peer: false, owner: true, ask: None });
         }
         return Err(refused(None, "accounts off"));
     }
@@ -1267,7 +1362,7 @@ async fn admit(server: &Arc<Server>, headers: &HeaderMap, reach: Reach, path: &s
     let key = profile.key_name.is_some();
     server.admin.parts().step_up.note_password(&profile.user_id, profile.has_password);
     let key_hash = if key { crate::auth::sha256_hex(token) } else { String::new() };
-    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, owner: false, ask: None })
+    Ok(Caller { user_id: profile.user_id, username: profile.username, key: profile.key_name, key_hash, client: client_kind(headers, key), reach, loopback_peer: false, owner: false, ask: None })
 }
 
 /// The credential a rate-limit bucket belongs to: a key's hash, or the hash of the session's bearer token
@@ -1384,7 +1479,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         return not_found();
     }
     let caller = match admit(&server, &head.headers, reach, audit_action).await {
-        Ok(caller) => caller,
+        Ok(caller) => Caller { loopback_peer: peer.is_some_and(|ip| ip.to_canonical().is_loopback()), ..caller },
         Err(hidden) => return hidden,
     };
     let (method, headers) = (head.method.clone(), head.headers.clone());
@@ -1393,19 +1488,7 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         server.admin.write(&caller, Record { node: "-", action: audit_action, inputs: json!({}), risk: "read", step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, json!({}))
     };
-    let key_record = if v1_path.is_some() {
-        caller.key.as_ref().and_then(|name| {
-            server
-                .admin
-                .parts()
-                .keys
-                .list(&caller.user_id)
-                .into_iter()
-                .find(|r| r.name == *name && crate::auth::same_secret(&r.key_hash, &caller.key_hash))
-        })
-    } else {
-        None
-    };
+    let key_record = v1_path.and_then(|_| live_key_record(&server.admin.parts(), &caller));
     if v1_path.is_some() && caller.key.is_some() && key_record.is_none() {
         return not_found();
     }
@@ -1468,6 +1551,11 @@ async fn dispatch_request(State(server): State<Arc<Server>>, request: Request) -
         && traces::handles(&op.id)
     {
         return traces::serve(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default(), params.id).await;
+    }
+    if let Some((op, params)) = &fixed
+        && op.id == "messageLog"
+    {
+        return message_log_page(&server, &caller, &headers, &head.uri, op, params.node.unwrap_or_default()).await;
     }
     if let Some((op, _)) = &fixed {
         let discovery_read = matches!(op.id.as_str(), "nodes" | "session" | "capabilities" | "choices");
@@ -2163,6 +2251,9 @@ fn nodes(server: &Server) -> Response {
     if server.telemetry.store().is_some() {
         body["telemetry"] = Value::Bool(true);
     }
+    if messages::enabled_for(server) && fleet.serves_primary() {
+        body["messageLog"] = Value::Bool(true);
+    }
     // PW-54: while the internet page is on, every Admin page says so. Read live: `/airgapped on` closes
     // the page without a restart.
     if let Some((name, closed)) = server.public_page.get() {
@@ -2181,6 +2272,91 @@ fn nodes(server: &Server) -> Response {
 fn catalogue(server: &Server) -> Response {
     let catalogue = &server.policy.admin_actions;
     answer(StatusCode::OK, json!({ "actions": catalogue.actions(), "messages": catalogue.messages() }))
+}
+
+/// `GET /nodes/{nodeId}/message-log?after=<offset>&limit=<n>` (KW-6): one page of the primary's 30-day
+/// message log, while `[features] message_log` is on. For a signed-in admin only: an admin key, another
+/// node, a node without the primary role and a switch that is off all answer as a path that does not
+/// exist. Every read or refusal is audited without message text, and any read error other than
+/// `NotFound` answers 503 with no detail.
+async fn message_log_page(
+    server: &Arc<Server>,
+    caller: &Caller,
+    headers: &HeaderMap,
+    uri: &axum::http::Uri,
+    op: &registry::Operation,
+    node: &str,
+) -> Response {
+    let fleet = server.admin.parts().fleet.clone();
+    if caller.key.is_some() || authoritative_primary(fleet.as_ref()).as_deref() != Some(node) {
+        return not_found();
+    }
+    if !messages::enabled_for(server) || !fleet.serves_primary() {
+        return not_found();
+    }
+    if let Some(refused) = rate_limited(server, caller, headers, false, &op.id) {
+        return refused;
+    }
+    let audit = |inputs: Value, result: &str| {
+        server.admin.write(
+            caller,
+            Record {
+                node,
+                action: &op.id,
+                inputs,
+                risk: "read",
+                step_up: false,
+                result: result.to_string(),
+                job: None,
+            },
+        );
+    };
+    if uri.query().is_some_and(|query| query.len() > 128) {
+        audit(json!({}), "refused: query");
+        return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+    }
+    let query = match Query::<Vec<(String, String)>>::try_from_uri(uri) {
+        Ok(Query(pairs)) if pairs.len() <= 2 => pairs,
+        _ => {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    };
+    let mut values = std::collections::HashMap::new();
+    for (key, value) in query {
+        if !matches!(key.as_str(), "after" | "limit") || values.insert(key, value).is_some() {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    }
+    let after = match values.get("after").map(|value| crate::ascii_uint::<u64>(value)) {
+        None => 0,
+        Some(Some(value)) if value <= (1 << 53) - 1 => value,
+        _ => {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    };
+    let limit = match values.get("limit").map(|value| crate::ascii_uint::<usize>(value)) {
+        None => messages::DEFAULT_PAGE,
+        Some(Some(value)) if (1..=messages::MAX_PAGE).contains(&value) => value,
+        _ => {
+            audit(json!({}), "refused: query");
+            return failure(StatusCode::BAD_REQUEST, text::BAD_REQUEST, json!({}));
+        }
+    };
+    let dir = messages::chat_dir(&server.config.codex_home, crate::telegram_app::telegram_node_dir().as_deref());
+    let now = server.admin.clock.now();
+    match tokio::task::spawn_blocking(move || messages::page(&dir, now, after, limit)).await {
+        Ok(Ok(page)) => {
+            audit(json!({ "after": after, "limit": limit }), "ok");
+            answer(StatusCode::OK, page)
+        }
+        _ => {
+            audit(json!({ "after": after, "limit": limit }), "error");
+            failure(StatusCode::SERVICE_UNAVAILABLE, text::NOT_READY, json!({}))
+        }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -2875,13 +3051,15 @@ async fn pick(server: &Server, caller: &Caller, headers: &HeaderMap, Picker { no
     let (collection, key) = match list.as_str() {
         "labs.list" => ("switches", "name"),
         // Every other catalogue picker: the node's own `choices` operation. A source this node
-        // does not hold (a member, or a list it has no values for) is a structured empty list.
+        // has no values for is a structured empty list; one that could not be read is an error.
         _ => {
-            let items: Vec<String> = parts
-                .runner
-                .choices(node, list)
-                .await
-                .unwrap_or_default()
+            let admin = (caller.user_id.clone(), caller.username.clone());
+            let values = match parts.runner.read_choices(node, list, admin).await {
+                Ok(values) => values.unwrap_or_default(),
+                Err(ChoicesError::Busy) => return failure(StatusCode::SERVICE_UNAVAILABLE, text::MEMBER_BUSY, json!({})),
+                Err(ChoicesError::Failed(reason)) => return answer(StatusCode::BAD_GATEWAY, json!({ "error": reason })),
+            };
+            let items: Vec<String> = values
                 .into_iter()
                 .filter(|item| picker_choice_ok(item))
                 .collect();
@@ -2951,10 +3129,8 @@ fn scrub(action: &str, inputs: &Value, result: &Value) -> Value {
             other => other.clone(),
         }
     }
-    let hand_over = inputs.get("handOver") == Some(&Value::Bool(true))
-        && !inputs.get("channel").and_then(Value::as_str).is_some_and(|ch| !ch.is_empty());
     let mut cleaned = clean(result);
-    if hand_over
+    if shows_link(action, inputs)
         && let Some(link) = result.pointer("/once/link").and_then(Value::as_str).filter(|s| !s.is_empty())
         && let Some(map) = cleaned.as_object_mut()
     {
@@ -2963,7 +3139,7 @@ fn scrub(action: &str, inputs: &Value, result: &Value) -> Value {
     cleaned
 }
 
-fn decorate_once(action: &str, headers: &HeaderMap, mut once: Value) -> Value {
+fn decorate_once(action: &str, base: Option<&str>, mut once: Value) -> Value {
     if !matches!(action, "node.user.invite" | "node.user.reset") {
         return once;
     }
@@ -2972,7 +3148,7 @@ fn decorate_once(action: &str, headers: &HeaderMap, mut once: Value) -> Value {
     };
     if let Some(link) = map.get("link").and_then(Value::as_str).map(str::to_string) {
         let full = if link.starts_with('/')
-            && let Some(base) = invite_base_origin(headers)
+            && let Some(base) = base
         {
             format!("{base}{link}")
         } else {
@@ -3070,14 +3246,40 @@ pub(crate) fn needs_step_up(action: &str, risk: &str, reach: Reach) -> bool {
     is_destructive(action, risk) || (risk == "risky" && reach == Reach::Overlay)
 }
 
+fn live_key_record(parts: &Parts, caller: &Caller) -> Option<KeyRecord> {
+    let name = caller.key.as_deref()?;
+    parts.keys.list(&caller.user_id).into_iter()
+        .find(|r| r.name == name && crate::auth::same_secret(&r.key_hash, &caller.key_hash))
+}
+
+/// None refuses the action. An admin-scope key can supply confirmation for a destructive action.
+fn key_confirmation(server: &Server, caller: &Caller, headers: &HeaderMap, named_route: bool, action: &str, inputs: &Value, effective: &crate::policy::AdminEffective) -> Option<bool> {
+    let Some(key) = caller.key.as_deref() else { return Some(false) };
+    let catalogue = &server.policy.admin_actions;
+    let parts = server.admin.parts();
+    let step_up = needs_step_up(action, &effective.risk, caller.reach);
+    if catalogue.refuses_keys(action, inputs) {
+        return None;
+    }
+    if let Some(scope) = named_route.then(|| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, action)).flatten() {
+        let confirmed = scope == registry::Scope::Admin && is_destructive(action, &effective.risk);
+        return (keys::scoped_action(catalogue, action, scope)
+            && (scope != registry::Scope::Read || (effective.risk == "read" && !effective.long && !effective.cuts))
+            && (!step_up || confirmed) && effective.root == "none").then_some(confirmed);
+    }
+    (!step_up && catalogue.key_may_hold(action) && own_origin(server, headers)
+        && parts.keys.allows(key, &caller.user_id, &caller.key_hash, action)).then_some(false)
+}
+
 /// `admin/run` and v1 named catalogue operations.
 async fn run(
     server: &Arc<Server>,
     caller: &Caller,
     headers: &HeaderMap,
     bytes: &[u8],
-    submission: Option<&rest::Submission>,
+    checked_submission: Option<(&rest::Submission, AdminLists)>,
 ) -> Response {
+    let (submission, checked_lists) = checked_submission.unzip();
     let admin = &server.admin;
     let catalogue = &server.policy.admin_actions;
     let parts = admin.parts();
@@ -3128,7 +3330,17 @@ async fn run(
         message.remove("confirm");
     }
     message.insert("type".to_string(), json!("admin/run"));
-    let lists = AdminLists::new();
+    let named = |key: &str| body.get(key).and_then(Value::as_str).unwrap_or_default();
+    let lists = match checked_lists {
+        Some(lists) => lists,
+        None => match lists_for_slashes(server, named("node"), named("action"), body.get("inputs").unwrap_or(&Value::Null), caller, headers, false).await {
+            Ok(lists) => lists,
+            Err(()) => {
+                admin.write(caller, Record { node: "-", action: "admin/run", inputs: json!({}), risk: "read", step_up: false, result: "refused: key".into(), job: None });
+                return failure(StatusCode::FORBIDDEN, text::KEY_REFUSED, json!({}));
+            }
+        },
+    };
     if let Err(why) = catalogue.vet_message(&Value::Object(message), &lists) {
         return bad("admin/run", "invalid_message", &why);
     }
@@ -3248,25 +3460,10 @@ async fn run(
     }
     let destructive = is_destructive(&action, &risk);
     let needs_step_up = needs_step_up(&action, &risk, caller.reach);
-    let mut confirmed_key = false;
-    if let Some(key) = caller.key.as_deref() {
-        let scoped = submission.and_then(|_| parts.keys.scoped_grant(key, &caller.user_id, &caller.key_hash, &action));
-        let permitted = if let Some(scope) = scoped {
-            confirmed_key = scope == registry::Scope::Admin && destructive;
-            keys::scoped_action(catalogue, &action, scope)
-                && (scope != registry::Scope::Read || (risk == "read" && !effective.long && !effective.cuts))
-                && (!needs_step_up || confirmed_key)
-                && effective.root == "none"
-        } else {
-            !needs_step_up
-                && catalogue.key_may_hold(&action)
-                && own_origin(server, headers)
-                && parts.keys.allows(key, &caller.user_id, &caller.key_hash, &action)
-        };
-        if !permitted || catalogue.refuses_keys(&action, &inputs) {
-            return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
-        }
-    }
+    // Recheck the live grant after any asynchronous inventory read.
+    let Some(confirmed_key) = key_confirmation(server, caller, headers, submission.is_some(), &action, &inputs, &effective) else {
+        return refuse_with_selected(selected_owned.as_deref(), StatusCode::FORBIDDEN, text::KEY_REFUSED, "key", json!({}));
+    };
     if submission.is_some() && action == "admin.key.mint" {
         let scope = inputs.get("scope").and_then(|v| serde_json::from_value(v.clone()).ok());
         let actions = inputs["actions"].as_array();
@@ -3449,6 +3646,23 @@ async fn run(
         admin.write_targeted_receipt(caller, selected_audit, receipt_id, Record { node: &target_node, action: &action, inputs: shown.clone(), risk: &risk, step_up: false, result: format!("refused: {why}"), job: None });
         failure(status, key, extra)
     };
+    // Before anything runs: an invite that nobody can be given must not exist. A key's caller is never
+    // shown the link, so there is nothing to refuse for it.
+    let shown_link = shows_link(&action, &inputs) && (submission.is_none() || caller.key.is_none());
+    let front = server.public_host(header_str(headers, header::HOST));
+    let public = caller.reach == Reach::Public;
+    let proxied = server.proxied_over_https(headers, caller.loopback_peer);
+    let link_base = invite_base_origin(headers, public, front, proxied, server.lan_https());
+    if shown_link && link_base.is_none() {
+        let key = if !public && proxied == Some(false) { text::NO_LINK_PROXY } else { server.no_lan_https() };
+        let code = match key {
+            text::NO_LINK_PROXY => "no_link_proxy",
+            text::NO_LINK_CERTIFICATE => "no_link_certificate",
+            text::NO_LINK_NAME => "no_link_name",
+            _ => "no_link_address",
+        };
+        return refuse(StatusCode::CONFLICT, key, "no link address", json!({ "refused": code }));
+    }
     if legacy_checked.is_err() {
         return refuse(StatusCode::BAD_REQUEST, text::BAD_REQUEST, "invalid_confirmation", json!({ "code": "invalid_confirmation" }));
     }
@@ -3657,7 +3871,7 @@ async fn run(
                 return refuse(StatusCode::FORBIDDEN, text::NEEDS_PASSWORD, "no password", json!({ "needsPassword": true, "refused": "no_password" }));
             }
             let Some(token) = given else {
-                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REFUSED, "step-up required", json!({ "stepUp": "required", "risk": asked_risk }));
+                return refuse(StatusCode::PRECONDITION_REQUIRED, text::STEP_UP_REQUIRED, "step-up required", json!({ "stepUp": "required", "risk": asked_risk }));
             };
             let hash_source = if submission.is_some() { &canonical } else { &inputs };
             let hash = crate::auth::sha256_hex(&hash_source.to_string());
@@ -3996,6 +4210,10 @@ async fn run(
             // "Not now" and "no answer yet" are not the request's answer: the retry must reach the
             // node, whose own receipt says whether it ran.
             let unanswered = !ok && matches!(result.get("refused").and_then(Value::as_str), Some("conflict" | "busy" | "busy_now"));
+            // Before anybody gets it: the answer, its replay and Ask's ticket.
+            let mut wire = json!({ "ok": ok, "result": result });
+            crate::sidecars::sanitize_admin_sidecar_response(&action, &mut wire);
+            let result = wire["result"].take();
             let summary_text = result.get("summary").and_then(Value::as_str).unwrap_or_default().to_string();
             if let Some((id, _)) = &ask {
                 let ticket_outcome = if ok {
@@ -4018,9 +4236,6 @@ async fn run(
             if ok && action == "dashboard.summary" {
                 project_developer_capability(&mut first);
             }
-            if ok {
-                crate::sidecars::sanitize_admin_sidecar_response(&action, &mut first);
-            }
             if remember {
                 if unanswered {
                     admin.state().forget(&receipt_actor, &nonce);
@@ -4039,7 +4254,7 @@ async fn run(
                 project_forge_status(server, caller, headers, &node, &mut first);
             }
             if ok && (submission.is_none() || caller.key.is_none()) && let Some(once) = once {
-                first["result"]["once"] = decorate_once(&action, headers, once);
+                first["result"]["once"] = decorate_once(&action, link_base.as_deref(), once);
             }
             answer(StatusCode::OK, first)
         }
@@ -4122,6 +4337,34 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn an_invite_link_names_an_address_that_another_machine_can_open_over_https() {
+        let lan = "https://box.local:3100";
+        let from = |pairs: &[(header::HeaderName, &'static str)]| {
+            pairs.iter().map(|(name, value)| (name.clone(), header::HeaderValue::from_static(value))).collect::<HeaderMap>()
+        };
+        for (origin, host, public, front, with_lan, without) in [
+            ("https://box.example", "box.example", false, true, "https://box.example", Some("https://box.example")),
+            ("https://box.local:3100", "box.local:3100", false, false, lan, Some("https://box.local:3100")),
+            ("http://192.0.2.9:3100", "192.0.2.9:3100", false, false, lan, None),
+            ("http://127.0.0.1.example:3100", "127.0.0.1.example:3100", false, false, lan, None),
+            ("http://127.0.0.1:3100", "127.0.0.1:3100", false, false, lan, Some("http://127.0.0.1:3100")),
+            ("http://localhost:3100", "localhost:3100", false, false, lan, Some("http://localhost:3100")),
+            ("https://localhost:3100", "localhost:3100", false, false, lan, Some("https://localhost:3100")),
+            ("http://[::1]:3100", "[::1]:3100", false, false, lan, Some("http://[::1]:3100")),
+            ("app://-", "box.local:3100", false, false, lan, None),
+            ("app://-", "box.example", false, true, lan, Some("https://box.example")),
+            ("app://-", "127.0.0.1:3100", false, false, lan, Some("http://127.0.0.1:3100")),
+            ("https://node.example.org", "node.example.org", true, true, lan, None),
+        ] {
+            let headers = from(&[(header::ORIGIN, origin), (header::HOST, host)]);
+            let proxied = front.then_some(true);
+            assert_eq!(invite_base_origin(&headers, public, front, proxied, Some(lan.to_string())).as_deref(), Some(with_lan), "{origin} {host}");
+            assert_eq!(invite_base_origin(&headers, public, front, proxied, None).as_deref(), without, "{origin} {host}");
+        }
+        assert_eq!(invite_base_origin(&HeaderMap::new(), false, false, None, None), None);
+    }
 
     #[test]
     fn known_unavailable_failure_code_tracks_hop_formatter_strings() {
@@ -4223,5 +4466,36 @@ mod tests {
         assert!(other["result"].get("move").is_none());
         let partial = move_result(json!({"ok": true, "summary": "x", "primary": "n2"}));
         assert!(partial.get("move").is_none());
+    }
+
+    #[test]
+    fn a_cancelled_operation_says_what_the_cancel_did_not_stop() {
+        let shown = |result: Value| {
+            let record = json!({"id": "j", "node": "n1", "action": "diag.bundle", "state": "cancelled", "started": "2026-01-01T00:00:00Z", "result": result});
+            project_v1_operation("j", "n1", "diag.bundle", 0, Some(&record)).ok().expect("projects")["result"].clone()
+        };
+        assert_eq!(shown(json!({"summary": "Nothing was stopped."})), json!({"summary": "Nothing was stopped.", "changed": true}));
+        assert_eq!(shown(Value::Null), Value::Null);
+    }
+
+    #[test]
+    fn a_succeeded_operation_projects_the_stored_changed_field() {
+        let unchanged = json!({
+            "id": "j",
+            "node": "n1",
+            "action": "index.budget",
+            "state": "done",
+            "started": "2026-01-01T00:00:00Z",
+            "result": {
+                "ok": true,
+                "summary": "Memory budget remains 1024 MB.",
+                "fields": { "memoryMb": 1024, "changed": false },
+            },
+        });
+        let projected = project_v1_operation("j", "n1", "index.budget", 0, Some(&unchanged))
+            .ok()
+            .expect("projects");
+        assert_eq!(projected["result"]["changed"], json!(false));
+        assert_eq!(projected["result"]["summary"], json!("Memory budget remains 1024 MB."));
     }
 }

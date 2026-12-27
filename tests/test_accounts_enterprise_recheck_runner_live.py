@@ -6,7 +6,7 @@ connection to the same database file. Only the provider's transport (the network
 clock the schedule reads are supplied by the test.
 """
 
-import time
+import threading
 
 import pytest
 from test_accounts_enterprise_recheck import HOUR, Rig
@@ -30,22 +30,42 @@ def test_the_running_thread_revokes_a_refused_persons_session(rig, monkeypatch):
     monkeypatch.setattr(
         runner_mod, "EnterpriseProvider", lambda http: EnterpriseProvider(http, rig.clock)
     )
+    rig.provider.refused.add("sub-alice")
+    go = threading.Semaphore(0)  # one permit per tick: the thread works only while the test waits
+    done = threading.Event()
+
+    class OneTickAtATime(AccountsEnterpriseRecheck):
+        def tick(self):
+            go.acquire()
+            try:
+                return super().tick()
+            finally:
+                done.set()
+
     monkeypatch.setattr(
         runner_mod,
         "AccountsEnterpriseRecheck",
-        lambda links, provider: AccountsEnterpriseRecheck(links, provider, rig.clock),
+        lambda links, provider: OneTickAtATime(links, provider, rig.clock),
     )
-    rig.provider.refused.add("sub-alice")
-    runner = runner_mod.AccountsEnterpriseRecheckRunner(rig.store, [].append)
+    logged: list[str] = []
+    runner = runner_mod.AccountsEnterpriseRecheckRunner(rig.store, logged.append)
     observer = AccountsStore(rig.path, "primary")  # another connection: what the service sees
     runner.start()
     try:
-        deadline = time.monotonic() + 20
-        while observer.refresh_token_valid(rig.people["alice"]["refresh"]):
-            assert time.monotonic() < deadline, "the thread never ended the session"
+        # Rollback-journal SQLite lets a reader and a commit exclude each other, so the test reads
+        # only between ticks and moves the clock only then: no read meets a commit, no step of
+        # the schedule's clock lands inside a provider call (tracker #2310).
+        for _ in range(40):
             rig.clock.now += HOUR  # the schedule runs on the test's clock: step over each slot
-            time.sleep(0.02)
+            go.release()
+            assert done.wait(30), f"the thread did not finish a tick: {logged}"
+            done.clear()
+            if not observer.refresh_token_valid(rig.people["alice"]["refresh"]):
+                break
+        else:
+            raise AssertionError(f"the thread never ended the session: {logged}")
         assert observer.refresh_token_valid(rig.people["bob"]["refresh"])  # not everyone
     finally:
         runner.stop.set()
+        go.release()
         runner.thread.join(10)

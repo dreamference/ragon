@@ -104,8 +104,13 @@ def test_protected_pairing_uses_tls_and_issues_the_served_certificate_pin():
     try:
         client.connect()
         assert client.sock.version() == "TLSv1.3"
-        digest = hashlib.sha256(client.sock.getpeercert(binary_form=True)).digest()
-        assert listener.pin == base64.urlsafe_b64encode(digest).decode().rstrip("=")
+        cert_der = client.sock.getpeercert(binary_form=True)
+        digest = hashlib.sha256(cert_der).digest()[: module.PIN_BYTES]
+        raw_b32 = base64.b32encode(digest).decode().lower().rstrip("=")
+        expected_pin = "-".join(
+            raw_b32[i : i + module.PIN_GROUP] for i in range(0, len(raw_b32), module.PIN_GROUP)
+        )
+        assert listener.pin == expected_pin == RemoteEnrolment.certificate_pin(cert_der)
         client.request("POST", "/ragon/enrol", body=body)
         assert client.getresponse().status == 200
     finally:
@@ -351,3 +356,13 @@ def test_remote_certificate_authority_expiry_reads_the_certificate_end_date(monk
             ),
         )
         assert RemoteCertificateAuthority.expiry(Path("cert.crt")) == expected
+
+
+def test_the_remote_access_spec_describes_the_pinned_pairing_code():
+    """#1655: specs/DREAMFERENCE_RAGON_REMOTE_ACCESS.md names the pinned pairing code, not 8 digits."""
+    spec = (
+        Path(__file__).resolve().parents[1] / "specs" / "DREAMFERENCE_RAGON_REMOTE_ACCESS.md"
+    ).read_text(encoding="utf-8")
+    assert "prints an eight-digit code" not in spec
+    assert "--code <8 digits>" not in spec
+    assert "certificate pin" in spec and "TLS 1.3" in spec

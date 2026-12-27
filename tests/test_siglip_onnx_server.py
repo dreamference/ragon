@@ -1,10 +1,15 @@
 """The macOS image-search embedder (SC7): the Infinity-shaped interface, on stand-ins, no network."""
 
 import base64
+import contextlib
+import http.client
 import io
 import json
+import socket
 import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -265,14 +270,50 @@ def test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch):
     from dreamference.chat import siglip_onnx_server
 
     monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
-    for headers, body, expected in [
-        ({}, b'{"input":"x"}', 413),
-        ({"Transfer-Encoding": "chunked"}, b"{}", 400),
+    address = urllib.parse.urlsplit(server_url)
+    for header, value, expected in [
+        ("Content-Length", "13", 413),
+        ("Transfer-Encoding", "chunked", 400),
     ]:
-        request = urllib.request.Request(f"{server_url}/embeddings", data=body, headers=headers)
-        with pytest.raises(urllib.error.HTTPError) as caught:
-            urllib.request.urlopen(request, timeout=3)
-        assert caught.value.code == expected
+        # The headers alone decide the refusal: no body is needed to be told it.
+        connection = http.client.HTTPConnection(address.hostname, address.port, timeout=3)
+        try:
+            connection.putrequest("POST", "/embeddings")
+            connection.putheader(header, value)
+            connection.endheaders()
+            assert connection.getresponse().status == expected
+        finally:
+            connection.close()
+
+
+def test_the_next_request_is_not_told_busy_while_the_last_one_closes(server_url, monkeypatch):
+    from dreamference.chat import sidecar_http_server, siglip_onnx_server
+
+    close = sidecar_http_server.SidecarHTTPServer.shutdown_request
+
+    def slow_to_end(server, request):
+        close(server, request)
+        time.sleep(0.5)  # the handler's thread has no turn, as on a loaded machine
+
+    monkeypatch.setattr(sidecar_http_server.SidecarHTTPServer, "shutdown_request", slow_to_end)
+    monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
+    test_body_limit_and_transfer_encoding_refused(server_url, monkeypatch)
+
+
+def test_a_body_still_being_sent_does_not_lose_its_refusal(server_url, monkeypatch):
+    from dreamference.chat import siglip_onnx_server
+
+    monkeypatch.setattr(siglip_onnx_server, "MAX_BODY_BYTES", 8)
+    address = urllib.parse.urlsplit(server_url)
+    body = b"x" * (32 * 1024 * 1024)
+    for _ in range(3):
+        connection = http.client.HTTPConnection(address.hostname, address.port, timeout=10)
+        try:
+            connection.request("POST", "/embeddings", body)
+            response = connection.getresponse()
+            assert response.status == 413 and response.read()
+        finally:
+            connection.close()
 
 
 def test_idle_connection_expires(monkeypatch):
@@ -425,3 +466,35 @@ def test_selected_server_exits_the_daemon(tmp_path, monkeypatch, selected, raise
     _run_supervised(argv, release, workers, errors)
     assert exits[0] == (selected, 1, False)
     assert errors == ([selected] if raises else [])
+
+
+def test_an_unsupported_method_is_answered_with_its_body_read(server_url, monkeypatch):
+    """A close with the body unread resets the connection, and the client loses the 501 (#3821)."""
+    from dreamference.chat.sidecar_http_server import SidecarHTTPServer
+
+    unread, closed = [], threading.Event()
+    close = SidecarHTTPServer.shutdown_request
+
+    def look(server, request):
+        request.settimeout(0)
+        try:
+            unread.append(len(request.recv(1, socket.MSG_PEEK)))
+        except BlockingIOError:
+            unread.append(0)
+        close(server, request)
+        closed.set()
+
+    monkeypatch.setattr(SidecarHTTPServer, "shutdown_request", look)
+    address = urllib.parse.urlsplit(server_url)
+    body = b"x" * 1_000_000
+    answer = b""
+    with (
+        socket.create_connection((address.hostname, address.port), timeout=10) as client,
+        contextlib.suppress(ConnectionError),
+    ):
+        client.sendall(b"PUT / HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        while chunk := client.recv(4096):
+            answer += chunk
+    assert closed.wait(5)
+    assert unread == [0]
+    assert b" 501 " in answer.split(b"\r\n", 1)[0]

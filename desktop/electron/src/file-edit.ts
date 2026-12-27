@@ -1,9 +1,9 @@
 import { constants, type BigIntStats } from "node:fs";
 import fs, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
-import { parse } from "smol-toml";
 
 import * as userFs from "./userfs";
+import { parseToml } from "./toml";
 
 export const FILE_EDIT_LIMIT = 1024 * 1024;
 const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -11,7 +11,7 @@ const decoder = new TextDecoder("utf-8", { fatal: true });
 /** Only user settings can enable desktop file editing. */
 export async function desktopFileEdit(config: string): Promise<boolean> {
   try {
-    const data = parse(await userFs.readText(config)) as { features?: { desktop_file_edit?: unknown } };
+    const data = parseToml(await userFs.readText(config)) as { features?: { desktop_file_edit?: unknown } };
     return data.features?.desktop_file_edit === true;
   } catch {
     return false;

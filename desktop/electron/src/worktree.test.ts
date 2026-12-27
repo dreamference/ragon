@@ -8,13 +8,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { WRITE_FILE, environments, readEnvironment, writeEnvironment } from "./environments";
 import { gitEnv } from "./git";
 import { samePath } from "./platform";
 import { Tasks, type TaskEvent } from "./tasks";
+import * as userFs from "./userfs";
 import * as worktree from "./worktree";
+import { skipWithoutLinks } from "./symlink-support";
 
 const scratchHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-wt-home-"));
 const saved = { HOME: process.env.HOME, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL, GIT_CONFIG_NOSYSTEM: process.env.GIT_CONFIG_NOSYSTEM };
@@ -114,6 +116,54 @@ describe("managed worktrees", () => {
     await expect(worktree.remove(source, source, root, null)).rejects.toThrow("not a managed worktree");
     await expect(worktree.remove(source, path.join(root, "abcd", "app"), root, null)).rejects.toThrow("is not a worktree of");
   }, 45_000);
+
+  it("made to stay are marked on disk: listed as permanent, and refused by every removal (#4000)", async () => {
+    const { source, root } = repo();
+    const permanent = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root, permanent: true });
+    const managed = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    expect(new Map((await worktree.list(source, root)).map((entry) => [entry.root, entry.permanent]))).toEqual(new Map([[permanent.root, true], [managed.root, false]]));
+    // The mark is git's own data of the checkout, not a change in it.
+    expect(run(permanent.root, "status", "--porcelain")).toBe("");
+    await expect(worktree.remove(source, permanent.root, root, "thread-1")).rejects.toThrow("is a permanent worktree");
+    expect(fs.existsSync(path.join(permanent.root, "src", "main.py"))).toBe(true);
+    await worktree.remove(source, managed.root, root, null);
+    expect(fs.existsSync(managed.root)).toBe(false);
+  }, 45_000);
+
+  describe("whose permanent mark cannot be looked up (#4357)", () => {
+    afterEach(() => userFs.setUserFs(null));
+    const mark = (place: string) => path.basename(place) === "ragon-permanent.json";
+    const failing = (code: string) => () => Promise.reject(Object.assign(new Error(`${code}: the mark`), { code }));
+
+    it.each([
+      ["never answers", () => new Promise<never>(() => {}), 1],
+      ["refuses", failing("EACCES"), 0],
+      ["fails", failing("EIO"), 0],
+    ])("are listed as permanent and not removed when the file system %s", async (_how, answer, pending) => {
+      const { source, root } = repo();
+      const managed = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      const before = userFs.pendingCalls();
+      userFs.setUserFs({ lstat: (place) => (mark(place) ? answer() : fs.promises.lstat(place)) }, 1_000);
+      expect((await worktree.list(source, root)).map((entry) => [entry.root, entry.permanent])).toEqual([[managed.root, true]]);
+      // A look-up nobody answers is counted: main.ts quits hard while any is.
+      expect(userFs.pendingCalls()).toBe(before + pending);
+      await expect(worktree.remove(source, managed.root, root, "thread-1")).rejects.toThrow("cannot tell whether");
+      expect(fs.existsSync(path.join(managed.root, "src", "main.py"))).toBe(true);
+      // Once it answers that there is no mark, the checkout is an ordinary one again.
+      userFs.setUserFs(null);
+      expect((await worktree.list(source, root)).map((entry) => entry.permanent)).toEqual([false]);
+      await worktree.remove(source, managed.root, root, null);
+      expect(fs.existsSync(managed.root)).toBe(false);
+    }, 45_000);
+
+    it("are not left behind, or reported as made, when the mark cannot be written", async () => {
+      const { source, root } = repo();
+      userFs.setUserFs({ writeFile: () => new Promise<never>(() => {}) }, 1_000);
+      await expect(worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root, permanent: true })).rejects.toThrow("did not answer within");
+      expect(userFs.pendingCalls()).toBeGreaterThan(0);
+      expect(run(source, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    }, 45_000);
+  });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("are not left behind when a file .worktreeinclude names cannot be copied", async () => {
     const { source, root } = repo();
@@ -224,11 +274,12 @@ describe("local environments", () => {
   });
 
   // A cloned project chooses what its files are: a link there is not written through to the user's own files.
-  it("write the environment into the project, not through a link it holds", async () => {
+  it("write the environment into the project, not through a link it holds", async (context) => {
     const project = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-env-link-"));
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-env-outside-"));
     fs.writeFileSync(path.join(outside, "bashrc"), "export KEEP=1\n");
     fs.mkdirSync(path.join(project, ".ragon", "environments"), { recursive: true });
+    skipWithoutLinks(context);
     fs.symlinkSync(path.join(outside, "bashrc"), path.join(project, WRITE_FILE));
     await writeEnvironment(project, { name: "Mine", setup: "uv sync", actions: [] });
     expect(fs.readFileSync(path.join(outside, "bashrc"), "utf8")).toBe("export KEEP=1\n");

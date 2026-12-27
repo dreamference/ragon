@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 import pytest
 
@@ -83,10 +84,25 @@ def start_fault(program: str) -> str | None:
     return f"{program} does not start: {said[-1]}: {LIBRARIES}"
 
 
+def _required() -> bool:
+    """A gate that needs the browser: CI, or a run with RAGON_REQUIRE_CHROME=1 (tracker #2701)."""
+    return (
+        os.environ.get("RAGON_REQUIRE_CHROME") == "1" or os.environ.get("GITHUB_ACTIONS") == "true"
+    )
+
+
+def _none_to_drive(message: str) -> NoReturn:
+    """No browser to drive: a skip on a developer machine, a failure where the gate requires one."""
+    if _required():
+        pytest.fail(message, pytrace=False)
+    pytest.skip(message)
+
+
 def site_browser() -> str:
     """The browser's program; the test is skipped in one line when this machine has none to drive.
 
-    In CI, where the browser is installed for these tests, one that does not start is a failure.
+    In CI, or with RAGON_REQUIRE_CHROME=1 (set it for a landing suite), a missing browser, or one
+    that does not start, is a failure: a skipped render test must not let a red main land.
     """
     named = os.environ.get("CHROME")
     if named:
@@ -106,10 +122,8 @@ def site_browser() -> str:
         if fault is None:
             return program
         faults.append(fault)
-    if faults and os.environ.get("GITHUB_ACTIONS") == "true":
-        pytest.fail(faults[0], pytrace=False)
     if faults:
-        pytest.skip(faults[0])
+        _none_to_drive(faults[0])
     if programs:
-        pytest.skip(f"{programs[0]} is a snap, which the tests cannot drive: {HOW}")
-    pytest.skip(f"no Chrome or Chromium: {HOW}")
+        _none_to_drive(f"{programs[0]} is a snap, which the tests cannot drive: {HOW}")
+    _none_to_drive(f"no Chrome or Chromium: {HOW}")

@@ -1,21 +1,21 @@
 diff --git a/codex-rs/tui/Cargo.toml b/codex-rs/tui/Cargo.toml
 --- a/codex-rs/tui/Cargo.toml
 +++ b/codex-rs/tui/Cargo.toml
-@@ -24,2 +24,3 @@ workspace = true
+@@ -24,2 +24,3 @@
  [dependencies]
 +ragon-launcher = { path = "../ragon" }
  codex-build-info = { workspace = true }
 diff --git a/codex-rs/tui/src/bottom_pane/slash_commands.rs b/codex-rs/tui/src/bottom_pane/slash_commands.rs
 --- a/codex-rs/tui/src/bottom_pane/slash_commands.rs
 +++ b/codex-rs/tui/src/bottom_pane/slash_commands.rs
-@@ -77,3 +77,2 @@ pub(crate) fn builtins_for_input(flags: BuiltinCommandFlags) -> Vec<(&'static st
+@@ -77,3 +77,2 @@
          .filter(|(_, cmd)| flags.plugins_command_enabled || *cmd != SlashCommand::Plugins)
 -        .filter(|(_, cmd)| flags.token_activity_command_enabled || *cmd != SlashCommand::Usage)
          .filter(|(_, cmd)| flags.goal_command_enabled || *cmd != SlashCommand::Goal)
 diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 --- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 +++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-@@ -533,5 +533,6 @@ impl ChatWidget {
+@@ -533,5 +533,6 @@
              SlashCommand::Usage => {
 -                if self.ensure_usage_command_available() {
 -                    self.open_usage_menu();
@@ -25,7 +25,7 @@ diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/ch
 +                let report = ragon_launcher::usage::report(info.map(|i| u(&i.total_token_usage)), info.map(|i| u(&i.last_token_usage)), info.and_then(|i| i.model_context_window));
 +                self.add_plain_history_lines(report.into_iter().map(ratatui::text::Line::from).collect());
              }
-@@ -778,14 +779,3 @@ impl ChatWidget {
+@@ -778,14 +779,3 @@
              }
 -            SlashCommand::Usage => {
 -                if self.ensure_usage_command_available() {
@@ -44,7 +44,7 @@ diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/ch
 diff --git a/codex-rs/tui/src/slash_command.rs b/codex-rs/tui/src/slash_command.rs
 --- a/codex-rs/tui/src/slash_command.rs
 +++ b/codex-rs/tui/src/slash_command.rs
-@@ -120,3 +120,3 @@ impl SlashCommand {
+@@ -120,3 +120,3 @@
              SlashCommand::Pwd => "show the current working directory",
 -            SlashCommand::Usage => "view account usage or use a usage limit reset",
 +            SlashCommand::Usage => "show token usage for this session",

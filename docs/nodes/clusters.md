@@ -20,7 +20,9 @@ same machine, and you can export it.
 ragon-admin node join
 ```
 
-Choose the primary from the list, or give its name or address: `ragon-admin node join <address>`. If
+Choose the primary from the list, or give its name, its cluster's name or its address:
+`ragon-admin node join ragon.local`. It is asked at port 443, then at port 8000 if it has no
+[door](one-address.md) yet; with a port, as in `<address>:<port>`, only there. If
 this machine has accounts, the command names them and asks before it goes on; `--yes` skips that
 question. It then shows a code, and an admin of the other cluster approves the request as in
 [By a request from the new node](connect.md#by-a-request-from-the-new-node).

@@ -30,6 +30,16 @@ pytestmark = pytest.mark.installed_binary
 BOT = "@bot:example.test"
 PHONE = "@phone:example.test"
 ROOM = "!direct:example.test"
+# Who can read the direct room: the bridge asks before it reads or sends anything private.
+ROOM_STATE = [
+    {"type": kind, "state_key": key, "sender": BOT, "content": content}
+    for kind, key, content in (
+        ("m.room.member", BOT, {"membership": "join"}),
+        ("m.room.member", PHONE, {"membership": "join"}),
+        ("m.room.join_rules", "", {"join_rule": "invite"}),
+        ("m.room.history_visibility", "", {"history_visibility": "invited"}),
+    )
+]
 PHONE_TEXT = "A phone message for the messenger regression test."
 FINAL_INSTRUCTION = "the last answer was stopped because"
 ANSWER = "Reply from the mock model."
@@ -46,6 +56,8 @@ class MessengerEndpoint(MockEngineHandler):
             self.reply(200, {"accounts": False})
         elif path == "/_matrix/client/v3/account/whoami":
             self.reply(200, {"user_id": BOT})
+        elif unquote(path) == f"/_matrix/client/v3/rooms/{ROOM}/state":
+            self.reply(200, ROOM_STATE)
         elif path == "/_matrix/client/v3/sync":
             try:
                 number, text = self.server.inbox.get(timeout=0.25)

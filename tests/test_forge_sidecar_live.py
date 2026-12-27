@@ -82,6 +82,7 @@ def _run(
     fault: str,
     platform: str = "linux",
     extra_env: dict[str, str] | None = None,
+    options: tuple[str, ...] = (),
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     """The driver's result over a stand-in with this fault, and the stand-in's pid file."""
     stage, pidfile = tmp_path / "stage", tmp_path / "pid"
@@ -100,7 +101,7 @@ def _run(
         env.update(extra_env)
     command = [sys.executable, str(ROOT / "tests/forge_sidecar_live.py")]
     result = subprocess.run(
-        [*command, "--stage", str(stage), "--platform", platform],
+        [*command, "--stage", str(stage), "--platform", platform, *options],
         capture_output=True,
         text=True,
         env=env,
@@ -120,7 +121,18 @@ def test_a_good_forge_passes_every_case_and_is_stopped(tmp_path):
 
 
 @posix_only
-def test_a_good_forge_passes_without_root_system_socket_scan(tmp_path):
+def test_the_forge_is_booted_on_the_ports_the_caller_names(tmp_path):
+    http, ssh = driver.free_ports(2)
+    result, _ = _run(tmp_path, "", options=("--http", str(http), "--ssh", str(ssh)))
+    assert result.returncode == 0, result.stdout[-3000:] + result.stderr[-3000:]
+    assert f"live tests passed on ports {http} and {ssh}" in result.stdout
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "stand_in", [NETSTAT_STAND_IN, "#!/bin/sh\n"], ids=["netstat-lists", "netstat-silent"]
+)
+def test_a_good_forge_passes_without_root_system_socket_scan(tmp_path, stand_in):
     hooks, bins = tmp_path / "hooks", tmp_path / "bin"
     hooks.mkdir()
     bins.mkdir()
@@ -131,7 +143,7 @@ def test_a_good_forge_passes_without_root_system_socket_scan(tmp_path):
         "psutil.net_connections = _needs_root\n"
     )
     netstat = bins / "netstat"
-    netstat.write_text(NETSTAT_STAND_IN.format(python=sys.executable))
+    netstat.write_text(stand_in.format(python=sys.executable))
     netstat.chmod(0o755)
     pythonpath = os.environ.get("PYTHONPATH", "")
     extra_env = {

@@ -35,7 +35,7 @@ Pre-download weights: main model, --draft-model, the recipe's own drafter (DFlas
 Reset a stale vLLM torch.compile cache if the speculative signature changed (vLLM only)
     ↓
 Diffusion sidecar: switched off, so a leftover dreamference-diffusion-8001 is removed
-(with DIFFUSION_ENABLED on: started first, unless --no-diffusion)
+(with the diffusion_sidecar lab on: started first, unless --no-diffusion)
     ↓
 Start the model gate (`ModelGate`, container `dreamference-model-gate-<port>`) on 0.0.0.0:<port>;
 when the gate is up, the engine binds to loopback 127.0.0.1:<port + 10000> behind it
@@ -212,7 +212,7 @@ The main model's recipe sets its own context length and utilisation.
 - `--ipc=host --network host --restart unless-stopped --gpus all`;
 - `--cpus` and a memory limit derived from `gpu_memory_utilization` plus headroom, below total memory minus a 12 GB host reserve (`HOST_MEMORY_RESERVE_GB`);
 - `--memory-swap` equal to the memory limit, and `--oom-score-adj=800`;
-- env `VLLM_NO_USAGE_STATS=1` and `DO_NOT_TRACK=1` for every engine; for vLLM also `VLLM_CACHE_ROOT`, `CUTE_DSL_ARCH=sm_121a`, `VLLM_LOGGING_LEVEL=DEBUG` and API request/response debug logging; for SGLang `HF_HUB_OFFLINE=1` and `TORCHINDUCTOR_CACHE_DIR` (§5.3).
+- env `VLLM_NO_USAGE_STATS=1` and `DO_NOT_TRACK=1` for every engine; for vLLM also `VLLM_CACHE_ROOT`, `CUTE_DSL_ARCH=sm_121a`, `VLLM_LOGGING_LEVEL=DEBUG` and API request/response debug logging; for SGLang `HF_HUB_OFFLINE=1`, `SGLANG_ENABLE_STRICT_MEM_CHECK_DURING_IDLE=false` (its idle memory check warns instead of ending the server) and `TORCHINDUCTOR_CACHE_DIR` (§5.3).
 
 ---
 
@@ -226,7 +226,7 @@ On GB10, host RAM and GPU memory are the same memory. A load that exhausts it ca
   2. a kill request over dockerd's unix socket;
   3. the `docker` CLI.
 
-The diffusion sidecar has no watchdog: its fixed `--memory=8g` limit (swap equal) contains the worst case. It starts before vLLM, so that vLLM's free-memory pre-flight sees it. Now diffusion is switched off (`DIFFUSION_ENABLED = False`), so no sidecar runs and none of this applies until the switch is turned back on.
+The diffusion sidecar has no watchdog: its fixed `--memory=8g` limit (swap equal) contains the worst case. It starts before vLLM, so that vLLM's free-memory pre-flight sees it. The `diffusion_sidecar` lab is off by default; while it is off no sidecar runs and none of this applies.
 
 ---
 

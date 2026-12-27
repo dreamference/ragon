@@ -164,7 +164,19 @@ def test_the_seeded_home_is_a_primary_node_under_this_hosts_name(tmp_path):
     node = (config / "node-id").read_text(encoding="utf-8").strip()
     assert str(uuid.UUID(node)) == node
     advertised = json.loads((config / "node-advertise.json").read_text(encoding="utf-8"))
-    assert advertised == {"name": socket.gethostname(), "auth": "primary"}
+    assert advertised == {"name": socket.gethostname(), "auth": "primary", "advertise": True}
+
+
+def test_the_seeded_node_may_serve_its_web_ui_to_the_network(tmp_path):
+    """The rig serves with `ragon web serve --lan`, which refuses any node not advertised."""
+    home = tmp_path / "home"
+    home.mkdir()
+    seed(home)
+    path = home / ".config" / "dreamference" / "node-advertise.json"
+    advertised = json.loads(path.read_text(encoding="utf-8"))
+    # The rule of `advertised_web` in ragon-rs/web/src/cli.rs.
+    assert advertised.get("advertise") is True
+    assert advertised.get("web") is not False
 
 
 def test_the_proxy_keeps_the_nodes_token_to_itself(tmp_path):

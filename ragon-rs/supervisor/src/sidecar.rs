@@ -309,7 +309,13 @@ pub struct Plan {
     pub log_path: PathBuf,
     /// `ProgramData\Ragon`, passed as `RAGON_NODE_DIR`.
     pub node_dir: PathBuf,
+    /// The supervisor's own state folder ([`Folders::state`]), passed as [`STATE_DIR_VAR`].
+    pub state_dir: PathBuf,
 }
+
+/// The variable that names the supervisor's state folder to its sidecars. `RAGON_NODE_DIR` may hold
+/// the folders of several services, so it does not say which of them started the sidecar.
+pub const STATE_DIR_VAR: &str = "RAGON_NODE_STATE_DIR";
 
 /// The LAN browses a sidecar is handed, by the record key it advertises: the sidecar that
 /// advertises `forge` gets, at each start, what `_ragon-forge._tcp` answers on the LAN as
@@ -543,6 +549,7 @@ impl Descriptor {
             shed_rank: rule.shed_rank,
             log_path: folders.logs().join(format!("{}.log", self.id)),
             node_dir: folders.data_root.clone(),
+            state_dir: folders.state.clone(),
         })
     }
 

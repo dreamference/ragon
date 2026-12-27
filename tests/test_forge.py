@@ -322,8 +322,12 @@ def test_an_empty_secret_reads_as_none_and_an_odd_state_as_none_set_up():
     assert ForgeSettings.read_secret("admin-token") is None
     ForgeSettings.write_secret("state.json", '["record"]')
     assert ForgeSettings.state() == {} and ForgeSettings.role() is None
-    ForgeSettings.update_state(role="writer")
+    ForgeSettings.write_secret("state.json", '{"role": "writer"}')
     assert ForgeSettings.role() is None
+    # Neither is written over: the node may hold the forge of record.
+    with pytest.raises(OSError, match="cannot be read"):
+        ForgeSettings.update_state(role="record")
+    assert ForgeSettings.read_secret("state.json") == '{"role": "writer"}'
 
 
 def test_a_forge_systemd_would_not_stop_is_not_reported_off(monkeypatch, capsys):
@@ -355,17 +359,20 @@ def test_secrets_are_private_and_the_role_is_kept():
     assert "record_node" not in ForgeSettings.state()
 
 
-def test_the_first_node_is_the_record_and_a_found_record_makes_a_mirror(monkeypatch):
-    monkeypatch.setattr(ForgeService, "find_record", classmethod(lambda cls: None))
+def test_the_first_node_is_the_record_and_one_beside_a_record_waits_to_be_told(monkeypatch):
+    def announced(value):
+        monkeypatch.setattr(ForgeService, "record_announced", classmethod(lambda cls: value))
+        monkeypatch.setattr(ForgeService, "asked_record", classmethod(lambda cls: (value, None)))
+
+    announced(False)
     assert ForgeService.decide_role() == "record"
     ForgeSettings.state_path().unlink()
-    monkeypatch.setattr(
-        ForgeService,
-        "find_record",
-        classmethod(lambda cls: {"node": "n-1", "name": "gx10-1a2b", "role": "record"}),
-    )
+    announced(True)
+    assert ForgeService.decide_role() is None and ForgeSettings.role() is None
+    announced(False)
+    assert ForgeService.decide_role() is None, "a browse that misses the record never promotes"
+    ForgeSettings.update_state(told_record={"node": "n-1", "name": "gx10-1a2b"})
     assert ForgeService.decide_role() == "mirror"
-    monkeypatch.setattr(ForgeService, "find_record", classmethod(lambda cls: None))
     assert ForgeService.decide_role() == "mirror", "a browse that misses the record never promotes"
 
 
@@ -1781,7 +1788,12 @@ def test_a_mirror_node_pulls_each_shared_repository_with_the_read_token(monkeypa
     def api(cls, method, path, token, body=None, timeout=30):
         calls.append((method, path, body))
         if method == "GET" and path == "/repos/dreamference/ragon":
-            return 200, {}
+            return 200, {
+                "full_name": "dreamference/ragon",
+                "mirror": True,
+                "original_url": "http://forge-record:3200/dreamference/ragon.git",
+                "mirror_interval": "10m0s",
+            }
         if method == "GET":
             return 404, None
         return 201, {}
@@ -2544,6 +2556,7 @@ def test_rows_41_43_57_forge_on_starts_the_user_unit_and_names_why_when_it_canno
     from dreamference.admin.runner import AdminRunner
 
     calls = []
+    ForgeSettings.update_state(role="record")
 
     def run(command, **kwargs):
         calls.append((tuple(command), kwargs.get("env")))
@@ -2577,3 +2590,48 @@ def test_rows_41_43_57_the_user_bus_is_found_without_a_login_session(monkeypatch
     assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == "/run/user/4242"
     monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path))
     assert ForgeService.user_bus_environment()["XDG_RUNTIME_DIR"] == str(tmp_path)
+
+
+def test_the_forge_restarts_when_the_model_port_is_closed_or_opened_again(monkeypatch):
+    """Tracker #2463: the issuer's address is fixed at the container's start."""
+    from dreamference.node.node_settings import NodeSettings
+    from dreamference.vllm_server import model_gate
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.model_gate_door import FORGE_FILE
+
+    closed = [False]
+    monkeypatch.setattr(ModelGate, "local_only", classmethod(lambda cls: closed[0]))
+    monkeypatch.setattr(NodeSettings, "advertised", classmethod(lambda cls: False))
+    monkeypatch.setattr(ForgeAppIni, "write", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(ForgeAnonymity, "write_patterns", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(
+        ForgeContainer,
+        "docker",
+        classmethod(
+            lambda cls, argv, *a, **k: subprocess.CompletedProcess(argv, 0, "172.30.0.1\n", "")
+        ),
+    )
+    restarts = []
+    monkeypatch.setattr(
+        ForgeService, "restart", classmethod(lambda cls: restarts.append(1) or True)
+    )
+    ForgeSettings.update_state(role="record", oauth_trust_issuer="https://primary.local:8000")
+
+    def asked_at():
+        argv = ForgeService.run_arguments()
+        return [argv[i + 1] for i, word in enumerate(argv[:-1]) if word == "--add-host"]
+
+    asked_at()
+    assert not ForgeService.rebind() and not restarts
+    closed[0] = True
+    assert ForgeService.rebind() and restarts == [1]
+    assert "primary.local:172.30.0.1" in asked_at()
+    # The gate answers HTTPS at the address it is told here, and nowhere else (#2813).
+    told = model_gate.GATE_DIR / FORGE_FILE
+    assert json.loads(told.read_text()) == {"gateway": "172.30.0.1"}
+    assert not ForgeService.rebind() and restarts == [1]
+    closed[0] = False
+    assert ForgeService.rebind() and restarts == [1, 1]
+    asked_at()
+    assert json.loads(told.read_text()) == {"gateway": ""}

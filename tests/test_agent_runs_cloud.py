@@ -369,20 +369,17 @@ def test_a_waiting_task_does_not_run_out_of_time(primary: Primary):
     clock = [1000.0]
     tasks = CloudTasks(str(primary.state), clock=lambda: clock[0])
     task = {"id": "a", "status": mgc.RUNNING, "created_at": 1000.0, "updated_at": 1000.0}
-    state = {"environments": {}, "tasks": {"a": task}}
+    tasks.save({"environments": {}, "tasks": {"a": task}})
     primary.ask("a")
     clock[0] += 5 * mgc.JOB_LIMIT_S
-    tasks.expire(state)
-    assert task["status"] == mgc.RUNNING, "it waits for its place"
+    assert shown(tasks, "a") == mgc.RUNNING, "it waits for its place"
     consumer = CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: clock[0])
     assert consumer.tick()["started"] == 1
     primary.file("a").unlink()  # its worker has it
     clock[0] += mgc.JOB_LIMIT_S - 1
-    tasks.expire(state)
-    assert task["status"] == mgc.RUNNING, "its hour begins with its start"
+    assert shown(tasks, "a") == mgc.RUNNING, "its hour begins with its start"
     clock[0] += 1
-    tasks.expire(state)
-    assert task["status"] == mgc.FAILED and "in time" in task["error"]
+    assert shown(tasks, "a") == mgc.FAILED and "in time" in tasks.load()["tasks"]["a"]["error"]
 
 
 def test_a_task_that_never_finds_room_ends_after_a_day(primary: Primary):
@@ -390,10 +387,9 @@ def test_a_task_that_never_finds_room_ends_after_a_day(primary: Primary):
     task = {"id": "a", "status": mgc.RUNNING, "created_at": 1000.0, "updated_at": 1000.0}
     primary.ask("a")
     clock[0] += mgc.WAIT_LIMIT_S
-    CloudTasks(str(primary.state), clock=lambda: clock[0]).expire(
-        {"environments": {}, "tasks": {"a": task}}
-    )
-    assert task["status"] == mgc.FAILED and task["error"] == mgc.NO_PLACE
+    tasks = CloudTasks(str(primary.state), clock=lambda: clock[0])
+    tasks.save({"environments": {}, "tasks": {"a": task}})
+    assert shown(tasks, "a") == mgc.FAILED and tasks.load()["tasks"]["a"]["error"] == mgc.NO_PLACE
     late = mgc.time.time() + mgc.WAIT_LIMIT_S
     CloudJobConsumer(primary.state, admin_bin="/bin/true", clock=lambda: late).tick()
     assert not primary.file("a").exists() and primary.running() == [], "no task of this machine"
@@ -435,12 +431,11 @@ def test_the_time_a_waiting_tasks_clock_stood_does_not_lengthen_its_hour(primary
     primary.file("a").unlink()  # its worker has it
     # The gate is back 100 seconds after the start, and the primary was down for 300 more later on.
     task.update(paused_s=1200.0 + 1100.0 + 300.0, paused_at=None)
+    tasks.save(state)
     clock[0] = 6000.0 + 400.0 + mgc.JOB_LIMIT_S - 1
-    tasks.expire(state)
-    assert task["status"] == mgc.RUNNING
+    assert shown(tasks, "a") == mgc.RUNNING
     clock[0] += 1
-    tasks.expire(state)
-    assert task["status"] == mgc.FAILED and "in time" in task["error"]
+    assert shown(tasks, "a") == mgc.FAILED and "in time" in tasks.load()["tasks"]["a"]["error"]
 
 
 def test_the_note_of_a_start_outlives_the_hour_of_a_task_whose_clock_stood(primary: Primary):
@@ -671,6 +666,7 @@ def test_a_task_without_a_known_start_is_not_said_to_have_run(
     placed(gate, "a", mgc.LOCAL_NODE, mgc.time.time() - mgc.JOB_LIMIT_S)
     state = gate.load()
     state["tasks"]["a"]["status"] = status
+    gate.save(state)
     gate.expire(state)
     assert state["tasks"]["a"]["status"] == mgc.FAILED
     assert state["tasks"]["a"]["error"] == error

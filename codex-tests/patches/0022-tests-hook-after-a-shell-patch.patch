@@ -1,0 +1,68 @@
+diff --git a/codex-rs/core/tests/suite/hooks.rs b/codex-rs/core/tests/suite/hooks.rs
+--- a/codex-rs/core/tests/suite/hooks.rs
++++ b/codex-rs/core/tests/suite/hooks.rs
+@@ -5482,2 +5482,64 @@ async fn post_tool_use_records_additional_context_for_exec_command() -> Result<(
+ 
++/// Ragon (tracker #2645): a patch that the model applies in its shell tool runs the hook after the
++/// tool too, called directly and from code mode.
++#[test_case::test_case(false ; "direct")]
++#[test_case::test_case(true ; "code_mode")]
++#[tokio::test]
++async fn post_tool_use_runs_after_apply_patch_in_exec_command(code_mode: bool) -> Result<()> {
++    skip_if_no_network!(Ok(()));
++
++    let server = start_mock_server().await;
++    let call_id = "posttooluse-shell-apply-patch";
++    let command = "apply_patch <<'EOF'\n*** Begin Patch\n*** Add File: hooked.txt\n+text\n*** End Patch\nEOF\n";
++    let args = serde_json::json!({ "cmd": command }).to_string();
++    let call = if code_mode {
++        let code = format!("text(await tools.exec_command({args}));");
++        ev_custom_tool_call(call_id, "exec", &code)
++    } else {
++        core_test_support::responses::ev_function_call(call_id, "exec_command", &args)
++    };
++    mount_sse_sequence(
++        &server,
++        vec![
++            sse(vec![
++                ev_response_created("resp-1"),
++                call,
++                ev_completed("resp-1"),
++            ]),
++            sse(vec![
++                ev_response_created("resp-2"),
++                ev_assistant_message("msg-1", "patched"),
++                ev_completed("resp-2"),
++            ]),
++        ],
++    )
++    .await;
++
++    let mut builder = test_codex()
++        .with_model("test-gpt-5.1-codex")
++        .with_pre_build_hook(|home| {
++            write_post_tool_use_hook(home, Some("^Bash$"), "context", "seen")
++                .expect("failed to write post tool use hook test fixture");
++        })
++        .with_config(move |config| {
++            if code_mode {
++                let _ = config.features.enable(Feature::CodeMode);
++            }
++            trust_discovered_hooks(config);
++        });
++    let test = builder.build(&server).await?;
++    test.submit_turn_with_permission_profile("patch a file", PermissionProfile::Disabled)
++        .await?;
++
++    let patched = fs::read_to_string(test.workspace_path("hooked.txt"))?;
++    assert_eq!(patched, "text\n");
++    let hook_inputs = read_post_tool_use_hook_inputs(test.codex_home_path())?;
++    assert_eq!(hook_inputs.len(), 1);
++    assert_eq!(hook_inputs[0]["tool_name"], "Bash");
++    assert_eq!(hook_inputs[0]["tool_input"]["command"], command);
++    let response = hook_inputs[0]["tool_response"].as_str().unwrap_or_default();
++    assert!(response.contains("hooked.txt"), "{response}");
++    Ok(())
++}
++
+ #[tokio::test]

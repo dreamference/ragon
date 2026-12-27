@@ -12,6 +12,8 @@
 //! for a node remembered by address, spec A5), never the bare address, which the certificate
 //! does not name.
 
+use std::path::Path;
+
 use serde_json::Value;
 
 /// The primary's placement route.
@@ -74,10 +76,11 @@ impl Place {
 
 /// The primary's session address from the node this client remembers, when that node is the
 /// primary (`primary` is its id); None otherwise. Dialled by the name its certificate covers
-/// (`<name>.local` for a node remembered by address), never the bare address.
-pub fn remembered_address(primary: &str, remembered: Option<&ragon_node_locator::Node>) -> Option<String> {
-    let node = remembered.filter(|node| node.node == primary && !node.address.is_empty())?;
-    crate::remote_default::node_address(node)
+/// (`<name>.local` for a node remembered by address), never the bare address, and at its door while
+/// its model port is closed (`home` holds the pin it proves itself under there).
+async fn remembered_address(home: &Path, primary: &str, remembered: Option<&ragon_node_locator::Node>) -> Result<Option<String>, String> {
+    let Some(node) = remembered.filter(|node| node.node == primary && !node.address.is_empty()) else { return Ok(None) };
+    crate::remote_default::reached_address(home, node).await.map_err(|error| error.to_string())
 }
 
 /// A placement reason in words.
@@ -145,19 +148,19 @@ pub fn error_line(status: u16, document: &Value) -> String {
 
 /// Asks the placement route at `base` (`https://host:port/`): the answer's document, or the refusal
 /// in one sentence.
-pub async fn send(client: &reqwest::Client, base: &str, bearer: &str) -> Result<Value, String> {
+pub async fn send(client: &reqwest::Client, base: &str, bearer: &str) -> anyhow::Result<Value> {
     let (status, document) = ask(client, base, bearer).await?;
-    if status == 200 { Ok(document) } else { Err(error_line(status, &document)) }
+    if status == 200 { Ok(document) } else { Err(anyhow::Error::msg(error_line(status, &document))) }
 }
 
 /// The placement route's status and document.
-async fn ask(client: &reqwest::Client, base: &str, bearer: &str) -> Result<(u16, Value), String> {
+async fn ask(client: &reqwest::Client, base: &str, bearer: &str) -> anyhow::Result<(u16, Value)> {
     let response = client
         .get(format!("{base}{PATH}"))
         .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", bearer.trim()))
         .send()
         .await
-        .map_err(|error| format!("The primary could not be reached: {}", error.without_url()))?;
+        .map_err(|error| anyhow::Error::from(error.without_url()).context("The primary could not be reached"))?;
     let status = response.status().as_u16();
     let text = response.text().await.unwrap_or_default();
     Ok((status, serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)))
@@ -188,13 +191,13 @@ pub async fn run(place: &Place) -> Result<Vec<String>, String> {
     let bearer = crate::auth::current_bearer();
     let address = match &place.address {
         Some(address) => address.clone(),
-        None => remembered_address(&id, ragon_node_locator::remembered().as_ref()).ok_or_else(|| {
+        None => remembered_address(&home, &id, ragon_node_locator::remembered().as_ref()).await?.ok_or_else(|| {
             format!("This client does not remember the address of the primary {id}: run ragon once to find it, or pass --address wss://<primary>:8000/.")
         })?,
     };
     let plan = prepare(std::env::consts::OS, &home, &id, &address, bearer.as_deref(), None).map_err(|refusal| refusal.to_string())?;
     let client = pinned_client(&plan).map_err(|refusal| refusal.to_string())?;
-    match ask(&client, &plan.target.http_url(), bearer.as_deref().unwrap_or_default()).await? {
+    match ask(&client, &plan.target.http_url(), bearer.as_deref().unwrap_or_default()).await.map_err(|error| format!("{error:#}"))? {
         (200, view) => Ok(render_view(&view)),
         (404, _) => Ok(render_view(&single_box_view(&id))),
         (status, document) => Err(error_line(status, &document)),
@@ -256,15 +259,18 @@ mod tests {
     }
 
     #[test]
-    fn the_address_is_the_remembered_node_only_when_it_is_the_primary() {
+    async fn the_address_is_the_remembered_node_only_when_it_is_the_primary() {
         let node = |id: &str, address: &str| ragon_node_locator::Node { node: id.into(), name: "spark-1".into(), address: address.into(), model_port: 8000, ..Default::default() };
+        // No pin is held here, so no door is asked.
+        let home = Path::new("/nowhere");
+        let address = async |node: Option<&ragon_node_locator::Node>| remembered_address(home, "P", node).await.unwrap();
         // The node's certificate names `<name>.local`, never an address.
-        assert_eq!(remembered_address("P", Some(&node("P", "10.1.2.3"))).as_deref(), Some("wss://spark-1.local:8000/"));
-        assert_eq!(remembered_address("P", Some(&node("P", "fd00::7"))).as_deref(), Some("wss://spark-1.local:8000/"));
-        assert_eq!(remembered_address("P", Some(&node("P", "primary.example"))).as_deref(), Some("wss://primary.example:8000/"));
-        assert_eq!(remembered_address("P", Some(&node("S", "10.1.2.4"))), None);
-        assert_eq!(remembered_address("P", Some(&node("P", ""))), None);
-        assert_eq!(remembered_address("P", None), None);
+        assert_eq!(address(Some(&node("P", "10.1.2.3"))).await.as_deref(), Some("wss://spark-1.local:8000/"));
+        assert_eq!(address(Some(&node("P", "fd00::7"))).await.as_deref(), Some("wss://spark-1.local:8000/"));
+        assert_eq!(address(Some(&node("P", "primary.example"))).await.as_deref(), Some("wss://primary.example:8000/"));
+        assert_eq!(address(Some(&node("S", "10.1.2.4"))).await, None);
+        assert_eq!(address(Some(&node("P", ""))).await, None);
+        assert_eq!(address(None).await, None);
     }
 
     #[test]
@@ -336,6 +342,6 @@ mod tests {
         let request = seen.join().unwrap();
         assert!(request.starts_with("GET /ragon/v1/sessions/placement HTTP/1.1"), "{request}");
         assert!(request.to_ascii_lowercase().contains("authorization: bearer sk-ragon-a\r\n"), "{request}");
-        assert_eq!(refused, "The node you chose (S) cannot take a session now.");
+        assert_eq!(refused.to_string(), "The node you chose (S) cannot take a session now.");
     }
 }

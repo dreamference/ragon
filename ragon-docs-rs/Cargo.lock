@@ -1029,6 +1029,7 @@ dependencies = [
  "image",
  "libc",
  "ragon-airgapped",
+ "ragon-docs",
  "mail-parser",
  "ort",
  "pdfium-render",

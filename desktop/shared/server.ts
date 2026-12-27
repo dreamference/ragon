@@ -4,7 +4,7 @@
 // it again after an unexpected exit. Nothing here knows Electron or an editor, and nothing here
 // decides what may be sent: the policy filter (policy.ts) does that before `write`.
 
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
 
 /** How to start the file: the desktop app wraps a `.cmd` for Windows; the default runs it as it is. */
@@ -58,11 +58,32 @@ export function restartDelay(policy: RestartPolicy, attempt: number): number {
   return Math.min(cap, policy.delayMs * 2 ** Math.max(0, attempt - 1));
 }
 
+/** Windows' own taskkill, by its full path: a bare name is looked up in the working folder before PATH. */
+export function taskkillPath(env: NodeJS.ProcessEnv = process.env): string {
+  return `${env.SystemRoot ?? "C:\\Windows"}\\System32\\taskkill.exe`;
+}
+
+/**
+ * Ends a Windows process and everything it started; false where that could not be done. Windows has
+ * no process groups to signal. Waited for, so the tree is gone when `stop` returns, also as the app
+ * quits.
+ */
+export function taskkillTree(pid: number): boolean {
+  return spawnSync(taskkillPath(), ["/pid", String(pid), "/t", "/f"], { stdio: "ignore", windowsHide: true, timeout: 5000 }).status === 0;
+}
+
+/** Ends `child`; where it was started through a shell on Windows, with everything under that shell. */
+export function endChild(child: { pid?: number; kill: (signal: NodeJS.Signals) => unknown }, shell: boolean, killTree: (pid: number) => boolean = taskkillTree): void {
+  const tree = shell && process.platform === "win32" && child.pid !== undefined;
+  if (!tree || !killTree(child.pid!)) child.kill("SIGKILL");
+}
+
 export class ChildProcess {
   private child: ChildProcessWithoutNullStreams | null = null;
   private generation = 0;
   private stopped = true;
   private attempts = 0;
+  private shell = false;
   private startedAt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -74,6 +95,7 @@ export class ChildProcess {
       launcher?: Launcher;
       now?: () => number;
       spawn?: typeof spawn;
+      killTree?: (pid: number) => boolean;
     } = {},
   ) {}
 
@@ -107,6 +129,7 @@ export class ChildProcess {
       windowsHide: true,
     });
     this.child = child;
+    this.shell = launch.shell;
     this.startedAt = (this.options.now ?? Date.now)();
     // Guard by generation (bumped only on spawn and stop, never on natural exit) so trailing
     // lines flushed between `exit` and stdio `close` still arrive, while stopped or replaced
@@ -165,7 +188,8 @@ export class ChildProcess {
     const child = this.child;
     if (!child) return;
     try {
-      child.kill("SIGKILL");
+      // A `.cmd` runs under cmd.exe: the tree is ended while the shell still holds it together.
+      endChild(child, this.shell, this.options.killTree);
     } catch {
       // Already gone.
     }

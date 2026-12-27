@@ -39,24 +39,24 @@ class NodeAdvisorServe:
 
     @staticmethod
     def _engine(key_tag: str | None) -> "ProcessAdvisorEngine | None":
-        """This box's engine, for the box it is paired with only."""
+        """This box's engine, for the machines of its setup only."""
         from dreamference.advisor.link_authorization import STATE_REL
-        from dreamference.advisor.link_binding import PEERS_NAME
+        from dreamference.advisor.own_stage import OwnStage
         from dreamference.advisor.process_engine import ProcessAdvisorEngine
         from dreamference.node.node_serve import NodeServe
 
         root = Path.home() / STATE_REL
         try:
-            asker_is_peer = NodeServe.key_tag((root / PEERS_NAME).read_text("utf-8")) == key_tag
-        except (OSError, IndexError):
-            asker_is_peer = False
-        return ProcessAdvisorEngine(root, lambda: None) if asker_is_peer else None
+            known = {NodeServe.key_tag(key) for key in OwnStage.peer_keys(root)}
+        except (OSError, UnicodeError):
+            known = set()
+        return ProcessAdvisorEngine(root, lambda: None) if key_tag in known else None
 
     @classmethod
     def status(cls, key_tag: str | None) -> int:
-        """Prints `ready` when half 0 runs here and the asking box's half completes it.
+        """Prints `ready` when half 0 runs here and every other stage completes it.
 
-        Half 1 never asks back, so two boxes set up as the same half cannot ask each other forever.
+        No other stage asks back, so two boxes set up as the same one cannot ask each other forever.
         """
         from dreamference.advisor.state import AdvisorState
 

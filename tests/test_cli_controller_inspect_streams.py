@@ -128,17 +128,108 @@ def test_status_reports_online_with_an_index(monkeypatch, capsys):
         "index_file": "i.json",
         "sqlite_file": "c.db",
     }
+    monkeypatch.setattr(C, "_container_config", classmethod(lambda cls, name: {}))
     out = _status(monkeypatch, capsys, {"healthy": True, "models": []}, summary, True)
     assert "Online" in out and "SQLite Context Store" in out and "Qualified" in out
 
 
 def test_status_reports_starting_and_offline_without_an_index(monkeypatch, capsys):
+    monkeypatch.setattr(C, "_container_config", classmethod(lambda cls, name: {}))
     out = _status(
         monkeypatch, capsys, {"healthy": False, "loading_status": "x", "models": []}, None, False
     )
     assert "Starting" in out and "non-GB10" in out and "Context Engine" not in out
     out = _status(monkeypatch, capsys, {"healthy": False, "models": []}, None, False)
     assert "Offline" in out
+
+
+ENGINE_COMMIT = "7014eb5d68c2" + "a" * 28
+
+
+def _status_engine_row(
+    monkeypatch, capsys, inspected, *, healthy=True, host="http://localhost:8111"
+):
+    """The value of `status`'s Engine row (None without one), and the docker commands it ran."""
+    from rich.console import Console
+
+    commands = []
+
+    def run(argv, **kwargs):
+        commands.append(argv)
+        found = inspected is not None
+        return MagicMock(
+            returncode=0 if found else 1, stdout=json.dumps([inspected]) if found else "[]"
+        )
+
+    monkeypatch.setattr("subprocess.run", run)
+    monkeypatch.setattr(ctl, "rich_console", lambda: Console(width=200))
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", host)
+    out = _status(monkeypatch, capsys, {"healthy": healthy, "models": ["m"]}, None, False)
+    rows = [line.strip("│ ").split(None, 1) for line in out.splitlines()]
+    values = [row[1].strip() for row in rows if len(row) == 2 and row[0] == "Engine"]
+    assert len(values) <= 1
+    return (values[0] if values else None), [c for c in commands if c[0] == "docker"]
+
+
+def _container(cmd, labels=None, running=True):
+    return {
+        "Config": {"Cmd": cmd, "Image": "img:1", "Labels": labels},
+        "State": {"Running": running},
+    }
+
+
+def test_status_names_the_engine_and_its_commit_as_inspect_does(monkeypatch, capsys):
+    from dreamference.vllm_server.ragon_serve_launch_builder import RAGON_ENGINE_COMMIT_LABEL
+
+    labels = {RAGON_ENGINE_COMMIT_LABEL: ENGINE_COMMIT}
+    monkeypatch.setattr(C, "_detect_recipe_drift", classmethod(lambda cls, *a: {}))
+    monkeypatch.setattr(C, "_served_key", classmethod(lambda cls, *a: "m"))
+    row, commands = _status_engine_row(monkeypatch, capsys, _container(["ragon-serve"], labels))
+    assert row == "ragon-serve (ragon-engine 7014eb5d68c2)"
+    assert commands == [["docker", "inspect", "dreamference-vllm-8111"]]
+    assert C._collect_engine_facts(8111, "http://localhost:8111", "m")["Engine"] == row
+
+
+def test_status_says_when_the_commit_is_unknown(monkeypatch, capsys):
+    row, _ = _status_engine_row(monkeypatch, capsys, _container(["ragon-serve"]))
+    assert row == "ragon-serve (ragon-engine unknown)"
+
+
+def test_status_names_the_other_engines(monkeypatch, capsys):
+    sglang = _container(["python3", "-m", "sglang.launch_server", "--port", "8111"])
+    assert _status_engine_row(monkeypatch, capsys, sglang)[0] == "SGLang (img:1)"
+    vllm = _container(["serve", "m"])
+    assert _status_engine_row(monkeypatch, capsys, vllm)[0] == "vLLM (img:1)"
+
+
+def test_status_names_no_engine_without_a_server(monkeypatch, capsys):
+    for inspected in (None, _container(["ragon-serve"], running=False)):
+        assert _status_engine_row(monkeypatch, capsys, inspected, healthy=False)[0] is None
+    away = _status_engine_row(
+        monkeypatch, capsys, None, healthy=False, host="http://192.0.2.1:8111"
+    )
+    assert away == (None, [])
+
+
+def test_status_names_the_engine_of_a_server_too_busy_for_the_health_check(monkeypatch, capsys):
+    busy = _container(["ragon-serve"])
+    row, _ = _status_engine_row(monkeypatch, capsys, busy, healthy=False)
+    assert row == "ragon-serve (ragon-engine unknown)"
+
+
+def test_status_says_when_the_engine_cannot_be_read(monkeypatch, capsys):
+    unread = "unknown (no running container of this server to read)"
+    assert _status_engine_row(monkeypatch, capsys, None)[0] == unread
+    # An exited container of the same name is not the server that answers.
+    stale = _container(["ragon-serve"], running=False)
+    assert _status_engine_row(monkeypatch, capsys, stale)[0] == unread
+
+
+def test_status_reads_no_local_container_for_another_machines_server(monkeypatch, capsys):
+    local = _container(["ragon-serve"])
+    row, commands = _status_engine_row(monkeypatch, capsys, local, host="http://192.0.2.1:8111")
+    assert row == "unknown (the server is on another machine)"
+    assert commands == []
 
 
 def _drift(monkeypatch, expected, running):

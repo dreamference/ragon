@@ -17,6 +17,8 @@ path = "src/lib.rs"
 
 [dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
+# Web Push's encryption and signature (phone_push.rs); the node's CA already builds it.
+aws-lc-rs = "1"
 hmac = "0.12"
 # Port 80 for several names hands a request to the router of its own name (public_names.rs).
 tower = { version = "0.5", default-features = false, features = ["util"] }
@@ -32,6 +34,8 @@ ragon-apps = { path = "../apps" }
 ragon-automations-sched = { path = "../automations-sched" }
 # The log writer's redaction (app_server.rs): the child's stderr is masked before it is kept or relayed.
 ragon-log = { path = "../log" }
+# Which of a pinned node's authorities a port shows (accounts_forward.rs, automations.rs).
+ragon-node-locator = { path = "../node-locator" }
 # The one Windows device-name check (project_folders.rs shares it with the archive manifest).
 ragon-node-package = { path = "../node-package" }
 # Where the remote state lives on each platform (cli.rs `remote_record`): one source for writer and reader.
@@ -74,10 +78,16 @@ ragon-node-monitor = { path = "../node-monitor" }
 [target.'cfg(windows)'.dependencies]
 # Who can open the public page's own files (src/windows_access.rs); the supervisor's version.
 windows-sys = { version = "0.52", features = [
+    "Wdk_System_SystemInformation",
+    "Wdk_System_Threading",
     "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
+    "Win32_System_Console",
+    "Win32_System_Kernel",
     "Win32_System_Threading",
 ] }
 

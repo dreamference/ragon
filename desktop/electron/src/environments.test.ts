@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ICONS, WRITE_FILE, environments, readEnvironment, writeEnvironment } from "./environments";
+import { skipWithoutLinks } from "./symlink-support";
 
 const dirs: string[] = [];
 function project(): string {
@@ -99,9 +100,10 @@ describe("writeEnvironment", () => {
     await expect(writeEnvironment(root, [])).rejects.toThrow("an environment is an object");
   });
 
-  it("refuses a linked .ragon folder", async () => {
+  it("refuses a linked .ragon folder", async (context) => {
     const root = project();
     const elsewhere = project();
+    skipWithoutLinks(context);
     fs.symlinkSync(elsewhere, path.join(root, ".ragon"));
     await expect(writeEnvironment(root, { name: "X" })).rejects.toThrow("is a link");
     expect(fs.readdirSync(elsewhere)).toEqual([]);

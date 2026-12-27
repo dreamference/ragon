@@ -151,6 +151,36 @@ fn a_service_that_launchd_starts_again_and_again_is_dead_after_a_minute() {
 }
 
 #[test]
+fn a_service_that_always_runs_as_another_process_is_restarted_once() {
+    let start = Instant::now();
+    let at = |seconds: u32| start + Duration::from_secs(seconds.into());
+    let mut services = chat("running", RUNNING);
+    let look = |services: &mut Services<Recorded>, seconds: u32| {
+        let rest = format!("\truns = {seconds}\n\tpid = {}\n", 100 + seconds);
+        let text = printed(CHAT, &OWN_CHAT, "running", &rest);
+        services.system.jobs.insert(format!("system/{CHAT}"), text);
+        services.unit(Path::new(HOME), Service::Chat, at(seconds))
+    };
+    let units: Vec<_> = (0..=80)
+        .step_by(5)
+        .map(|at| look(&mut services, at))
+        .collect();
+    assert_eq!(units[..2], [Unit::Passing; 2]);
+    assert_eq!(units[2..13], [Unit::Starting; 11]);
+    assert_eq!(units[13..], [Unit::Dead; 4]);
+    assert_eq!(services.turn(Service::Chat, at(80)), Turn::Free);
+    assert_eq!(services.restart(Service::Chat), RequestResult::Submitted);
+    // It goes on, and gets no second restart.
+    let units: Vec<_> = (85..=600)
+        .step_by(5)
+        .map(|at| look(&mut services, at))
+        .collect();
+    assert_eq!(units.last(), Some(&Unit::Dead));
+    assert_eq!(services.turn(Service::Chat, at(600)), Turn::Spent);
+    assert_eq!(services.system.asked.len(), 1);
+}
+
+#[test]
 fn a_service_that_is_switched_off_or_not_there_is_off() {
     // macOS 12 says `true` and `false` where later ones say `disabled` and `enabled`.
     for (word, unit) in [
