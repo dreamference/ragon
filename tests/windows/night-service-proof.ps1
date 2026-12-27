@@ -232,7 +232,9 @@ function Test-Guarded([string]$Programs) {
     $Server = @("--name", $Name, "--state-dir", $State, "--port", "$Port")
 
     Write-Host "== a node without update rollback"
-    Invoke-Program $Ragon (@("server", "install") + $Server + @("--jobs-dir", $Jobs, "--", $Engine, "--port", "$Port")) | Write-Host
+    # As install.ps1 does it: only the service of an advertising node has the Night Shift member.
+    $Advertise = @("--advertise", [guid]::NewGuid().ToString())
+    Invoke-Program $Ragon (@("server", "install") + $Server + $Advertise + @("--jobs-dir", $Jobs, "--", $Engine, "--port", "$Port")) | Write-Host
     Check "server install" $LASTEXITCODE 0
     $Own = Get-Line $Night
     Check "the night service starts the node's program" $Own.StartsWith("`"$Ragon`" night node --service $Night ", [StringComparison]::OrdinalIgnoreCase) $true
