@@ -1555,6 +1555,99 @@ fn pdf_search_returns_six_passages_unless_asked_and_never_more_than_twelve() {
 /// what is written. The run is held open here (the real worker, whose process then stays until
 /// the test lets it go), so only the setting can bring the answer back.
 #[cfg(unix)]
+/// An Arabic line that detection cuts into words comes out with its last word first.
+#[test]
+fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
+    let (Some(_), Some(_)) = (lib_dir(), std::env::var_os("RAGON_DOCS_OCR_DIR")) else {
+        eprintln!("skipped: RAGON_DOCS_LIB_DIR and RAGON_DOCS_OCR_DIR do not name the OCR runtime");
+        return;
+    };
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ocr/arabic_words_apart.png"),
+        root.join("page.png"),
+    )
+    .unwrap();
+    let mut docs = DocsToml::default();
+    docs.ensure_defaults(&home);
+    docs.save().unwrap();
+    let host = LocalHost {
+        dir: home.join("locks"),
+        started: Mutex::new(Vec::new()),
+    };
+    let mut env = env(&host, &home, exe());
+    env.settings.extract_timeout_s = 120;
+    index::run(&env, &docs, None, false).unwrap();
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM documents", [], |r| r.get(0))
+        .unwrap();
+    let collections: Vec<_> = docs.enabled().cloned().collect();
+    let read =
+        ragon_docs::read::read(&collections, &format!("documents:{id}"), None, 6000).unwrap();
+    // The page's first line: "تفتح المكتبة صباح يوم الاثنين".
+    let at = |word: &str| {
+        read.text
+            .find(word)
+            .unwrap_or_else(|| panic!("no `{word}` in {:?}", read.text))
+    };
+    assert!(
+        at("تفتح") < at("المكتبة") && at("المكتبة") < at("صباح"),
+        "read in the wrong order: {:?}",
+        read.text
+    );
+}
+
+/// Tracker #1090: a lock on another file system with the same inode number is not this file's.
+/// Two new tmpfs mounts number their files alike; `bwrap` gives the copy of this test its own two.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_lock_on_another_file_system_is_not_held() {
+    use std::os::unix::fs::MetadataExt;
+    if std::env::var_os("RAGON_DOCS_LOCK_CHILD").is_some() {
+        let (mine, other) = (Path::new("/var/tmp/runner.lock"), Path::new("/mnt/runner.lock"));
+        let held = std::fs::File::create(mine).unwrap();
+        std::fs::File::create(other).unwrap();
+        let (a, b) = (
+            std::fs::metadata(mine).unwrap(),
+            std::fs::metadata(other).unwrap(),
+        );
+        assert_eq!(a.ino(), b.ino(), "the two file systems number alike");
+        assert_ne!(a.dev(), b.dev());
+        assert!(!index::lock_held(mine) && !index::lock_held(other));
+        held.lock().unwrap();
+        assert!(index::lock_held(mine), "the held lock is not seen");
+        assert!(!index::lock_held(other), "another file system's lock");
+        return;
+    }
+    let out = std::process::Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"])
+        .args(["--tmpfs", "/var/tmp", "--tmpfs", "/mnt"])
+        .args(["--setenv", "RAGON_DOCS_LOCK_CHILD", "1"])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "a_lock_on_another_file_system_is_not_held",
+            "--exact",
+            "--nocapture",
+        ])
+        .output();
+    let Ok(out) = out else {
+        eprintln!("skipped: bwrap is not installed");
+        return;
+    };
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success() && said.contains("1 passed"), "{said}");
+}
+
 #[test]
 fn pdf_search_waits_for_the_embedding_no_longer_than_docs_pdf_wait_s() {
     let Some(_) = lib_dir() else {

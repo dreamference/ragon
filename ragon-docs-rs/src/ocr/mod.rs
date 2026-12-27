@@ -234,13 +234,14 @@ impl Ocr {
         let quads = self.detect(det, &img)?;
         let mut crops: Vec<Image> = quads.iter().map(|q| crop(&img, q)).collect();
         self.classify(&mut crops)?;
-        let mut lines = self.recognise(rec, &crops)?;
-        lines.retain(|l| !l.text.trim().is_empty() && l.score >= TEXT_SCORE);
-        if script == Script::Arabic {
-            for line in &mut lines {
-                line.text = logical_order(&line.text);
-            }
-        }
+        let lines = self.recognise(rec, &crops)?;
+        let mut pieces: Vec<(det::Quad, Line)> = quads.iter().copied().zip(lines).collect();
+        pieces.retain(|(_, l)| !l.text.trim().is_empty() && l.score >= TEXT_SCORE);
+        let lines: Vec<Line> = if script == Script::Arabic {
+            arabic_lines(pieces)
+        } else {
+            pieces.into_iter().map(|(_, l)| l).collect()
+        };
         let weight = |t: &str| {
             t.split_whitespace()
                 .map(|w| {
@@ -431,6 +432,18 @@ fn crop(img: &Image, q: &det::Quad) -> Image {
     }
 }
 
+/// What the Arabic route read: the boxes and their text left to right, as the recogniser gives it,
+/// to lines in logical order.
+fn arabic_lines(pieces: Vec<(det::Quad, Line)>) -> Vec<Line> {
+    pieces
+        .into_iter()
+        .map(|(_, mut line)| {
+            line.text = logical_order(&line.text);
+            line
+        })
+        .collect()
+}
+
 /// A line read left to right put into logical order (python-bidi's `get_display`, base
 /// direction from the first strong character).
 pub fn logical_order(text: &str) -> String {
@@ -564,5 +577,72 @@ mod tests {
             error.contains("not a readable image") || error.contains("more than OCR reads"),
             "{error}"
         );
+    }
+
+    /// A box of 30 by 40 pixels or wider at `x`, `y`, with `word` as the recogniser gives it: the
+    /// characters of an Arabic word left to right on the page.
+    fn piece(word: &str, x: f32, y: f32) -> (det::Quad, Line) {
+        let w = 18.0 * word.chars().count() as f32;
+        let arabic = word.chars().any(|c| ('\u{600}'..='\u{6ff}').contains(&c));
+        let text = if arabic {
+            word.chars().rev().collect()
+        } else {
+            word.to_string()
+        };
+        let quad = [[x, y], [x + w, y], [x + w, y + 40.0], [x, y + 40.0]];
+        (quad, Line { text, score: 0.9 })
+    }
+
+    /// The pieces of one printed line, given left to right with a word space between them.
+    fn row(words: &[&str], y: f32) -> Vec<(det::Quad, Line)> {
+        let mut x = 20.0;
+        words
+            .iter()
+            .enumerate()
+            .map(|(i, word)| {
+                // Tops differ a little, as the boxes of words with and without tall letters do.
+                let (quad, line) = piece(word, x, y + (i % 2) as f32 * 8.0);
+                x = quad[1][0] + 14.0;
+                (quad, line)
+            })
+            .collect()
+    }
+
+    fn texts(pieces: Vec<(det::Quad, Line)>) -> Vec<String> {
+        arabic_lines(pieces).into_iter().map(|l| l.text).collect()
+    }
+
+    /// Tracker #3841: the line of the issue, detected word by word.
+    #[test]
+    fn the_pieces_of_an_arabic_line_are_one_line_read_from_the_right() {
+        let pieces = row(&["الاثنين", "يوم", "صباح", "المكتبة", "تفتح"], 30.0);
+        assert_eq!(texts(pieces), ["تفتح المكتبة صباح يوم الاثنين"]);
+    }
+
+    #[test]
+    fn numbers_and_latin_words_stay_where_an_arabic_line_has_them() {
+        for (on_the_page, read) in [
+            (vec!["مفتوحة", "42", "الغرفة"], "الغرفة 42 مفتوحة"),
+            (vec!["الآن", "Ragon", "Node", "افتح"], "افتح Ragon Node الآن"),
+            // The leftmost piece is Latin: the line is still Arabic.
+            (vec!["Ragon", "البرنامج", "اسم"], "اسم البرنامج Ragon"),
+        ] {
+            assert_eq!(texts(row(&on_the_page, 30.0)), [read]);
+        }
+    }
+
+    #[test]
+    fn only_the_pieces_of_one_arabic_line_are_joined() {
+        // Two printed lines.
+        let mut pieces = row(&["المكتبة", "تفتح"], 30.0);
+        pieces.extend(row(&["الظهر", "قبل"], 104.0));
+        assert_eq!(texts(pieces), ["تفتح المكتبة", "قبل الظهر"]);
+        // Two columns at one height.
+        let columns = vec![piece("تفتح", 20.0, 30.0), piece("المكتبة", 600.0, 30.0)];
+        assert_eq!(texts(columns), ["تفتح", "المكتبة"]);
+        // A line with no Arabic in it is left as it came.
+        assert_eq!(texts(row(&["Opening", "hours"], 30.0)), ["Opening", "hours"]);
+        // A box of its own.
+        assert_eq!(texts(row(&["صباح"], 30.0)), ["صباح"]);
     }
 }
