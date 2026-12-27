@@ -145,7 +145,7 @@ fn parsed(path: &Path) -> Result<Option<Value>, String> {
     };
     json::parse(&text)
         .map(Some)
-        .map_err(|_| format!("{} is not JSON ({})", file_name(path), path.display()))
+        .map_err(|why| format!("{} is not JSON: {why} ({})", file_name(path), path.display()))
 }
 
 /// [`parsed`] for the commands that write the file again: a link is refused too.
@@ -306,6 +306,10 @@ mod tests {
             assert_eq!((text(&path), secret(&path)), (Err(why.clone()), Err(why.clone())));
             assert_eq!(object(&path), Err(why));
         }
+        let record = root.join("remote.json");
+        std::fs::write(&record, r#"{"x": NaN}"#).unwrap();
+        let why = object(&record).unwrap_err();
+        assert!(why.contains("at byte 6") && why.contains(&record.display().to_string()), "{why}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
