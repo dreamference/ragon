@@ -6,6 +6,8 @@ and launches VS Code.
 """
 
 import json
+import os
+import secrets
 import shutil
 import subprocess
 import sys
@@ -87,10 +89,41 @@ class ContinueRunner:
                 # rather than lose it to ours.
                 shutil.copy2(config_path, config_path.with_name("config.json.bak"))
 
-        with Path(config_path).open("w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=2)
-
+        self._replace_json(config_path, config_data)
         return config_path
+
+    @staticmethod
+    def _replace_json(path: Path, data: dict[str, Any]) -> None:
+        """Writes `data` beside `path` and renames it over `path` only once it is complete.
+
+        The file may hold the only copy of the user's settings, so a failed write leaves it as it
+        was. A symlink, the file's mode and a file the user made read-only are respected.
+
+        Args:
+            path (Path): The JSON file to create or replace.
+            data (dict[str, Any]): The whole new content.
+
+        Raises:
+            OSError: The new content could not be written; `path` is unchanged.
+        """
+        target = path.resolve()
+        mode = None
+        if target.exists():
+            # A rename needs no write permission on the file itself: ask for it here.
+            with target.open("r+b"):
+                mode = target.stat().st_mode & 0o7777
+        staging = target.with_name(f".{target.name}.{secrets.token_hex(8)}.tmp")
+        try:
+            with staging.open("w", encoding="utf-8") as f:
+                if mode is not None:
+                    staging.chmod(mode)
+                json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())
+            staging.replace(target)
+        except BaseException:
+            staging.unlink(missing_ok=True)
+            raise
 
     def run_session(self, prompt: str | None = None, debug: bool = False) -> int:
         """Configures Continue, checks vLLM health, installs extension, and opens VS Code.
