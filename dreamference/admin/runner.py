@@ -2737,6 +2737,7 @@ class AdminRunner:
             active problems.
         """
         del inputs
+        from dreamference.accounts.primary_writer import PrimaryWriter
         from dreamference.admin.update_power_actions import AdminUpdatePowerActions
         from dreamference.node.node_identity import NodeIdentity
 
@@ -2807,6 +2808,7 @@ class AdminRunner:
             "temperatureC": temperature_c,
             "watts": watts,
             "disk": {"freeGb": free_gb, "totalGb": round(usage.total / 1e9)},
+            "accountWriterNotice": PrimaryWriter.notice(),
             "lastBackup": last_backup,
             "bridges": cls._read_bridges(),
             "tags": fleet_tags.get(node_id, []) if node_id else [],
