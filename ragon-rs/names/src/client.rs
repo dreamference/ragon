@@ -71,7 +71,9 @@ pub struct Held {
 
 impl Held {
     fn reserve_time(&mut self, path: &Path, now: u64) -> Result<u64, String> {
-        let ts = now.max(self.last_signed.unwrap_or(now).saturating_add(1));
+        // An older client may have saved a reservation made with a badly advanced clock.
+        let last = self.last_signed.filter(|t| t.saturating_sub(now) <= crate::service::SKEW_SECS);
+        let ts = now.max(last.unwrap_or(now).saturating_add(1));
         if ts.saturating_sub(now) > crate::service::SKEW_SECS {
             return Err("name requests are ahead of the clock; retry later".into());
         }
@@ -146,9 +148,18 @@ impl NodeNames<'_> {
         Ok(SigningKey::from_bytes(&seed))
     }
 
-    fn call(&self, path: &str, body: String) -> Result<serde_json::Value, String> {
-        let (status, text) = self.transport.post(path, &body)?;
-        Self::answer(status, &text)
+    fn post_reserved(&self, endpoint: &str, body: &str, path: &Path, previous: Option<&Held>) -> Result<(u16, String), String> {
+        let reply = self.transport.post(endpoint, body)?;
+        // Only a definitive clock refusal proves that this timestamp was never used.
+        // On a lost reply the service may already have accepted it.
+        if let Some(record) = previous {
+            if reply.0 == 400 && reply.1.len() <= 64 * 1024
+                && serde_json::from_str::<serde_json::Value>(&reply.1).is_ok_and(|v| v["error"] == "clock")
+            {
+                write_private(path, &serde_json::to_vec(record).map_err(|e| e.to_string())?)?;
+            }
+        }
+        Ok(reply)
     }
 
     fn answer(status: u16, text: &str) -> Result<serde_json::Value, String> {
@@ -192,7 +203,7 @@ impl NodeNames<'_> {
         notice(PUBLIC_NOTICE)?;
         let key = if previous.is_some() { self.load_key()? } else { self.load_or_make_key()? };
         let retry = previous.is_some();
-        let now = if let Some(record) = previous {
+        let now = if let Some(record) = &previous {
             candidate.last_signed = record.last_signed;
             candidate.reserve_time(&pending, now)?
         } else {
@@ -208,12 +219,12 @@ impl NodeNames<'_> {
             signature: wire::sign(&key, "claim", &name, address, now),
         };
         let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
-        let (status, response) = self.transport.post("/v1/claim", &body)?;
+        let (status, response) = self.post_reserved("/v1/claim", &body, &pending, previous.as_ref())?;
         let v = if status == 409 && retry {
             // Recover an ambiguous submission by demonstrating control of the stored key.
             let update = UpdateRequest { name: name.clone(), address: address.into(), ts: now,
                 signature: wire::sign(&key, "update", &name, address, now) };
-            let (status, text) = self.transport.post("/v1/update", &serde_json::to_string(&update).map_err(|e| e.to_string())?)?;
+            let (status, text) = self.post_reserved("/v1/update", &serde_json::to_string(&update).map_err(|e| e.to_string())?, &pending, previous.as_ref())?;
             if status == 403 {
                 // The name is held by another key: this pending claim can never complete.
                 std::fs::remove_file(&pending).map_err(|e| e.to_string())?;
@@ -239,14 +250,18 @@ impl NodeNames<'_> {
         let mut held = self.read_state(&self.held_path())?.ok_or("this node holds no name")?;
         held.check_service(&service)?;
         let key = self.load_key()?;
-        let now = held.reserve_time(&self.held_path(), now)?;
+        let previous = held.clone();
+        let path = self.held_path();
+        let now = held.reserve_time(&path, now)?;
         let req = UpdateRequest {
             name: held.name.clone(),
             address: address.to_string(),
             ts: now,
             signature: wire::sign(&key, "update", &held.name, address, now),
         };
-        self.call("/v1/update", serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
+        let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+        let (status, text) = self.post_reserved("/v1/update", &body, &path, Some(&previous))?;
+        Self::answer(status, &text)?;
         write_private(&self.held_path(), serde_json::to_string(&Held { address: address.to_string(), service: Some(service), ..held.clone() }).unwrap().as_bytes())?;
         Ok(format!("Updated {} to {address}.", held.name))
     }
@@ -267,13 +282,15 @@ impl NodeNames<'_> {
         let mut held = state.ok_or("this node holds no name")?;
         held.check_service(&service)?;
         let key = self.load_key()?;
+        let previous = held.clone();
         let now = held.reserve_time(&path, now)?;
         let req = ReleaseRequest {
             name: held.name.clone(),
             ts: now,
             signature: wire::sign(&key, "release", &held.name, "", now),
         };
-        let (status, text) = self.transport.post("/v1/release", &serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
+        let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
+        let (status, text) = self.post_reserved("/v1/release", &body, &path, Some(&previous))?;
         // A name the service no longer has (expired, or its store was lost) must not pin the hold, nor
         // may a pending claim for a name that another key holds.
         let error = serde_json::from_str::<serde_json::Value>(&text).map_or(serde_json::Value::Null, |v| v["error"].clone());

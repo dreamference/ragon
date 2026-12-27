@@ -115,14 +115,16 @@ fn a_refused_update_or_release_leaves_the_held_name_as_it_was() {
     let t = Script::new(vec![ok(), refused(403), refused(500), Ok((502, "<html>bad gateway".into())), Ok((200, r#"{"ok":false,"message":"later"}"#.into())), Err("cannot reach the name service: down".into())]);
     let n = holder(&t);
     let before = n.held().unwrap();
+    // The reservation advances even on an ambiguous reply. The holding itself stays intact.
+    let reserved = |ts| client::Held { last_signed: Some(ts), ..before.clone() };
 
     let e = n.update(A2, NOW + 1).unwrap_err();
     assert!(e.contains("refused (403)") && e.contains("the service says no"), "{e}");
-    assert_eq!(n.held().unwrap(), before, "a refused update keeps the old address");
+    assert_eq!(n.held().unwrap(), reserved(NOW + 1), "a refused update keeps the old address");
 
     let e = n.release(NOW + 2).unwrap_err();
     assert!(e.contains("refused (500)"), "{e}");
-    assert_eq!(n.held().unwrap(), before, "a refused release keeps the name");
+    assert_eq!(n.held().unwrap(), reserved(NOW + 2), "a refused release keeps the name");
 
     let e = n.release(NOW + 3).unwrap_err();
     assert!(e.contains("answered 502 with no reason"), "{e}");
@@ -130,7 +132,7 @@ fn a_refused_update_or_release_leaves_the_held_name_as_it_was() {
     assert!(e.contains("later"), "status 200 with ok:false is a refusal: {e}");
     let e = n.release(NOW + 5).unwrap_err();
     assert!(e.contains("cannot reach"), "{e}");
-    assert_eq!(n.held().unwrap(), before);
+    assert_eq!(n.held().unwrap(), reserved(NOW + 5));
 }
 
 #[test]
