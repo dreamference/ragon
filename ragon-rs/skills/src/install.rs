@@ -518,10 +518,18 @@ fn too_large() -> String {
 
 /// Copies a local skill folder into `destination`, under the same rules as [`unpack`].
 pub fn copy_local(source: &Path, destination: &Path) -> Result<(), String> {
+    copy_local_with_symlink(source, destination, symlink)
+}
+
+fn copy_local_with_symlink(
+    source: &Path,
+    destination: &Path,
+    create_symlink: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), String> {
     let mut total = 0u64;
     let mut files = 0usize;
     let mut links = LinkCopies::default();
-    copy_tree(source, source, destination, &mut total, &mut files, &mut links)?;
+    copy_tree(source, source, destination, &mut total, &mut files, &mut links, &create_symlink)?;
     links.materialize(destination, &mut total)
 }
 
@@ -532,6 +540,7 @@ fn copy_tree(
     total: &mut u64,
     files: &mut usize,
     links: &mut LinkCopies,
+    create_symlink: &impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
     let entries = std::fs::read_dir(from).map_err(|error| format!("{}: {error}", from.display()))?;
@@ -550,9 +559,9 @@ fn copy_tree(
         if metadata.is_symlink() {
             let link = std::fs::read_link(&source).map_err(|error| error.to_string())?;
             let relative = source.strip_prefix(root).unwrap_or(&source);
-            links.create(relative, &link, &target, symlink)?;
+            links.create(relative, &link, &target, create_symlink)?;
         } else if metadata.is_dir() {
-            copy_tree(root, &source, &target, total, files, links)?;
+            copy_tree(root, &source, &target, total, files, links, create_symlink)?;
         } else {
             *total += metadata.len();
             if *total > MAX_BUNDLE_BYTES {
@@ -1054,6 +1063,24 @@ mod tests {
             assert!(path.symlink_metadata().is_ok_and(|metadata| metadata.is_file()));
             assert_eq!(std::fs::read_to_string(path).as_deref().ok(), Some(SKILL));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_folder_installs_a_file_link_when_symlink_privilege_is_missing() {
+        let root = scratch("local-link-without-privilege");
+        let source = root.join("source");
+        std::fs::create_dir_all(source.join("docs")).unwrap();
+        std::fs::write(source.join("SKILL.md"), SKILL).unwrap();
+        std::os::unix::fs::symlink("../SKILL.md", source.join("docs/alias.md")).unwrap();
+
+        let installed = copy_local_with_symlink(&source, &root.join("out"), |_, _| {
+            Err(std::io::Error::from_raw_os_error(ERROR_PRIVILEGE_NOT_HELD))
+        });
+        assert_eq!(installed, Ok(()));
+        let alias = root.join("out/docs/alias.md");
+        assert!(alias.symlink_metadata().is_ok_and(|metadata| metadata.is_file()));
+        assert_eq!(std::fs::read_to_string(alias).as_deref().ok(), Some(SKILL));
     }
 
     #[test]
