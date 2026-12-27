@@ -1932,3 +1932,10 @@
 /runs/4746.sh @dreamference/nodes
 /scripts/promotion_checksums.py @dreamference/release
 /tests/test_promotion_checksums.py @dreamference/release
+/.github/workflows/release-candidate.yml @dreamference/release @dreamference/security
+/.github/workflows/release-promote.yml @dreamference/release @dreamference/security
+/scripts/promote_engine_tags.sh @dreamference/release @dreamference/security
+/scripts/verify_promotion.sh @dreamference/release @dreamference/security
+/scripts/stage_candidate.sh @dreamference/release
+/tests/test_release_promotion.py @dreamference/release
+/runs/5088.sh @dreamference/release

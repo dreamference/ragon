@@ -247,7 +247,7 @@ module.exports = {
     // `ragon`'s, for `--version` (stampRagonVersion above).
     prePackage: async (forgeConfig) => {
       forgeConfig.packagerConfig.appVersion = packagerVersion(process.env.RAGON_VERSION || pkg.version);
-      stampAppVersion(forgeConfig.packagerConfig, process.env.RAGON_VERSION || pkg.version);
+      stampAppVersion(forgeConfig.packagerConfig, process.env.RAGON_DISPLAY_VERSION || process.env.RAGON_VERSION || pkg.version);
       stampRagonVersion(forgeConfig.packagerConfig);
     },
     // The Codex app's fuse settings (§3, decision 6): the binary cannot be run as Node, takes no

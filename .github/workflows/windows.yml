@@ -43,6 +43,10 @@ on:
         default: ""
   workflow_call:
     inputs:
+      display_version:
+        description: Candidate build identity shown by the app and CLI
+        type: string
+        default: ""
       sign:
         description: "Sign the programs and the installer when the release environment has the Windows certificate"
         type: boolean
@@ -71,6 +75,9 @@ permissions:
 concurrency:
   group: windows-${{ github.workflow == 'Windows' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
   cancel-in-progress: false
+
+env:
+  RAGON_DISPLAY_VERSION: ${{ inputs.display_version }}
 
 jobs:
   # The small crates and the two standalone ones: minutes, so their failures show long before the

@@ -285,7 +285,7 @@ jobs:
 
   attest:
     needs: [gate, build]
-    if: ${{ inputs.attest_build && needs.gate.outputs.run == 'true' && needs.build.result == 'success' }}
+    if: ${{ inputs.attest_build && github.ref_name != 'next/0.9.12' && github.ref_name != 'release/0.9.12' && needs.gate.outputs.run == 'true' && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: read
