@@ -2259,6 +2259,7 @@ fn nodes(server: &Server) -> Response {
     if let Some((name, closed)) = server.public_page.get() {
         if !*closed.borrow() {
             body["publicPage"] = json!(name);
+            body["publicSignInCounts"] = json!(server.public_signin_counts.recent(now));
         }
     }
     if let Some((folder, name)) = server.public_certificate.get() {
@@ -3348,6 +3349,7 @@ async fn run(
     let Some((action, _)) = catalogue.actions().get_key_value(raw_action) else {
         return bad("admin/run", "unknown_action", "not an action of the catalogue");
     };
+    crate::public_log::admin_action(action);
     let action = action.clone();
     let inputs = body.get("inputs").cloned().unwrap_or_else(|| json!({}));
     if let Err(why) = catalogue.vet_inputs(&action, &inputs, &lists) {

@@ -12,9 +12,46 @@
 
   const dispatch = (data) => window.dispatchEvent(new MessageEvent("message", { data, origin: "ragon-web" }));
 
-  function connect() {
+  const publicSession = document.documentElement.dataset.publicSession === "1";
+  const plainFetch = publicSession && window.fetch.bind(window);
+  let tokenRequest;
+  function csrfToken() {
+    if (!publicSession) return Promise.resolve(null);
+    if (!tokenRequest) {
+      tokenRequest = plainFetch("/auth/csrf", { credentials: "same-origin", mode: "same-origin", cache: "no-store" })
+        .then(async (answer) => {
+          if (!answer.ok) { tokenRequest = undefined; return null; }
+          const { csrf } = await answer.json();
+          if (typeof csrf === "string" && csrf) return csrf;
+          tokenRequest = undefined;
+          return null;
+        })
+        .catch(() => { tokenRequest = undefined; return null; });
+    }
+    return tokenRequest;
+  }
+
+  if (publicSession) window.fetch = async (input, init) => {
+    const method = (init?.method ?? input.method ?? "GET").toUpperCase();
+    if (method === "GET" || method === "HEAD" || (init?.credentials ?? input.credentials) === "omit") {
+      return plainFetch(input, init);
+    }
+    const url = new URL(input.url ?? input, location.href);
+    if (url.origin !== location.origin) return plainFetch(input, init);
+    const token = await csrfToken();
+    if (!token) return plainFetch(input, init);
+    const headers = new Headers(init?.headers ?? input.headers);
+    headers.set("x-ragon-csrf", token);
+    // Keep the credential on its own origin even if the server responds with a redirect.
+    const response = await plainFetch(input, { ...init, headers, mode: "same-origin" });
+    if (response.status === 401 || response.status === 403) tokenRequest = undefined;
+    return response;
+  };
+
+  function connect(token) {
     const scheme = location.protocol === "https:" ? "wss" : "ws";
-    socket = new WebSocket(`${scheme}://${location.host}/ws`);
+    const url = `${scheme}://${location.host}/ws`;
+    socket = token ? new WebSocket(url, ["ragon-csrf." + token]) : new WebSocket(url);
     socket.addEventListener("open", () => {
       for (const frame of queue) socket.send(frame);
       queue = [];
@@ -38,6 +75,7 @@
     });
     socket.addEventListener("close", () => {
       socket = null;
+      tokenRequest = undefined;
       queue = [];
       for (const call of pending.values()) call.reject(new Error("the connection to ragon web closed"));
       pending.clear();
@@ -268,9 +306,10 @@
   }
 
   function send(frame) {
-    checked.then((ok) => {
+    checked.then(async (ok) => {
       if (!ok) return;
-      if (!socket) connect();
+      const token = await csrfToken();
+      if (!socket) connect(token);
       if (socket.readyState === WebSocket.OPEN) socket.send(frame);
       else queue.push(frame);
     });

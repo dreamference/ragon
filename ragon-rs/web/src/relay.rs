@@ -661,7 +661,10 @@ pub async fn run_tab_held(
             let _ = out.send(json!({ "answer": id, "error": "This link's sign-in has ended." }));
             break;
         }
-        let answer = match tab.handle(call.get("message").cloned().unwrap_or(Value::Null)).await {
+        let message = &call["message"];
+        let result = tab.handle(message.clone()).await;
+        if public_check.is_some() { crate::public_log::relay_result(message, result.is_ok()).await; }
+        let answer = match result {
             Ok(result) => json!({ "answer": id, "result": result }),
             Err(error) => json!({ "answer": id, "error": error }),
         };

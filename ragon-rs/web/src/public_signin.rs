@@ -817,7 +817,7 @@ impl Service {
                 // Counted like a wrong password (PW-44), except a request refused only because the
                 // same name is being checked right now: it was not a guess.
                 if why != Why::InFlight {
-                    lock(&self.limiter).record_failure(addr, name, self.now());
+                    crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 }
                 return (Reply::failure(401, None), why);
             }
@@ -849,7 +849,7 @@ impl Service {
                 (Reply { status: 200, body: body.to_string(), set_cookie: Some(session_cookie(&id)), retry_after: None }, Why::Signed)
             }
             Grant::Denied => {
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 (Reply::failure(401, None), Why::WrongPassword)
             }
             Grant::Refused(tokens) => {
@@ -857,14 +857,14 @@ impl Service {
                 // rest of the grant (PW-44); a failed revoke stays queued and is retried.
                 lock(&self.store).requeue(vec![tokens]);
                 self.flush_revocations().await;
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 (Reply::failure(401, None), Why::WrongPassword)
             }
             // The primary did not answer. Counted like a wrong password, though it was no guess:
             // not counting it would tell a name that exists (no failures) from one that does not
             // (failures) during every outage (PW-44).
             Grant::Unavailable => {
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 (Reply::failure(401, None), Why::Unavailable)
             }
         }
@@ -985,11 +985,16 @@ async fn login(State(svc): State<Arc<Service>>, request: Request) -> Response {
     let Some(addr) = client_addr(&request) else { return bare(StatusCode::FORBIDDEN) };
     // An address the limiter already refuses is answered before its body is read (Codex review 5).
     let refused = lock(&svc.limiter).address_refused(addr, svc.now());
-    if let Some(r) = refused {
-        return Reply::failure(r.public_status(), r.public_retry_after()).into_response();
-    }
-    let (name, password) = read_pair(request.into_body(), "username", "password").await;
-    svc.signin(addr, &name, &password).await.0.into_response()
+    let (reply, why, account) = if let Some(r) = refused {
+        (Reply::failure(r.public_status(), r.public_retry_after()), Why::Refused(r.reason), String::new())
+    } else {
+        let (name, password) = read_pair(request.into_body(), "username", "password").await;
+        let (reply, why) = svc.signin(addr, &name, &password).await;
+        (reply, why, name.chars().take(64).collect())
+    };
+    let mut response = reply.into_response();
+    response.extensions_mut().insert(crate::public_log::Details { account, why: Some(format!("{why:?}")) });
+    response
 }
 
 /// Whether the request carries the session's token (PW-32).
@@ -1485,6 +1490,7 @@ async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: 
         return bare(StatusCode::UNAUTHORIZED);
     };
 
+    crate::public_log::account(&view.account);
     if view.must_change && !MUST_CHANGE_PATHS.contains(&request.uri().path()) {
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "password_change_required" }));
     }
@@ -1584,7 +1590,7 @@ async fn change_password(
         lock(&svc.store).requeue(vec![tokens]);
     }
     if !outcome.changed {
-        lock(&svc.limiter).record_failure(addr, &view.account, svc.now());
+        crate::public_log::failure(lock(&svc.limiter).record_failure(addr, &view.account, svc.now()));
         svc.flush_revocations().await;
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "wrong_password" }));
     }

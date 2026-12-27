@@ -447,6 +447,23 @@ fn short_lived() -> public_session::Config {
     public_session::Config { idle_secs: 100, absolute_secs: 150, ..public_session::Config::default() }
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn the_served_browser_bridge_opens_a_socket_and_signs_out() {
+    let env = env("browser-bridge", public_session::Config::default(), 3_600_000).await;
+    let (id, _, _) = env.session("member");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = tokio::process::Command::new("node")
+        .arg(root.join("tests/bridge_page_driver.js")).arg(root.join("static/bridge.js"))
+        .args([env.port.to_string(), NAME.into(), String::new(), String::new(),
+            format!("{}={id}", public_signin::SESSION_COOKIE), "public".into()])
+        .output().await.unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["upgraded"], 1);
+    assert_eq!(report["sockets"], 1);
+    assert_eq!(report["logout"], 200);
+}
+
 /// Bug #2878: a browser drops the socket when the answer selects none of the subprotocols it offered.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_answer_selects_the_subprotocol_that_carries_the_csrf_value() {

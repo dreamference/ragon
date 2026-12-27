@@ -453,7 +453,9 @@ pub async fn start_on(
     };
     let mut tasks = Vec::new();
     let http_router = only_while_primary(names.router(false), server.as_ref());
-    let tls_router = names.router(true);
+    let monitor = server.as_ref().and_then(|s| s.config.monitor.clone());
+    let counts = server.as_ref().map(|s| s.public_signin_counts.clone()).unwrap_or_default();
+    let tls_router = crate::public_log::logged(names.router(true), home.join(".local/state/dreamference/web-public"), monitor, counts);
     {
         let (names, home) = (names.clone(), home.to_path_buf());
         let mut stopped = stopped.clone();
