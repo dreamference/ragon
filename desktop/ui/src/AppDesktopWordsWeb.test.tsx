@@ -88,22 +88,6 @@ async function openWindow(): Promise<void> {
   await vi.waitFor(() => expect(host.querySelector(".work.view-work .composer textarea")).not.toBeNull());
 }
 
-/** Closes the window and opens it again, as a restart of the app does: only what the main process kept is left. */
-async function reopen(): Promise<void> {
-  act(() => root.unmount());
-  localStorage.clear();
-  requests = [];
-  browserAsks = 0;
-  await openWindow();
-}
-
-const buttonNamed = (scope: Element, name: string) => {
-  const found = [...scope.querySelectorAll("button")].find((each) => each.textContent === name);
-  if (!found) throw new Error(`no button ${name}`);
-  return found;
-};
-const press = (button: Element) => act(async () => (button as HTMLButtonElement).click());
-
 beforeEach(() => {
   localStorage.clear();
   requests = [];
