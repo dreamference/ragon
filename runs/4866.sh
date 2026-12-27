@@ -43,6 +43,7 @@ python3 -m pytest -q -rs -p no:cacheprovider \
     tests/test_port_claim.py::test_a_second_server_start_that_fails_leaves_the_running_gate \
     tests/test_port_claim.py::test_a_gate_is_not_replaced_when_a_stranger_has_the_port_on_a_docker_network \
     tests/test_port_claim.py::test_a_container_whose_sockets_nobody_shows_proves_nothing \
+    tests/test_port_claim.py::test_a_listener_table_that_cannot_be_read_proves_nothing \
     tests/test_port_claim.py::test_an_engine_of_another_user_is_replaced_when_its_container_shows_the_socket \
     tests/test_port_claim.py::test_only_the_container_this_start_made_is_removed \
     tests/test_port_claim.py::test_a_diffusion_start_says_what_became_of_its_service \

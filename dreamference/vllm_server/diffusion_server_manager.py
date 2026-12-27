@@ -86,6 +86,8 @@ class DiffusionServerManager:
         self.host: str = host.rstrip("/")
         # The image `start_server` did not find here, for `fetch_missing_image`.
         self.missing_image: str | None = None
+        # Whether the container runs but had not opened its port when `start_server` stopped waiting.
+        self.still_starts: bool = False
 
     def check_health(self, timeout: float = 2.0) -> bool:
         """Reports whether the sidecar is up with its model loaded.
@@ -345,9 +347,10 @@ class DiffusionServerManager:
                 sidecar shares it, a missing one is fetched here: the main model needs it anyway.
 
         Returns:
-            bool: True when the container runs; False when it did not start or ended at once, when
-            there is no image with torch to run it in, or when that image is not on this machine
-            (`missing_image` then names it). Each is said in one line, and nothing is started.
+            bool: True when the service has its port; False when it did not start or ended at once,
+            when there is no image with torch to run it in, or when that image is not on this
+            machine (`missing_image` then names it): nothing is left running. False as well when it
+            has not opened its port in time (`still_starts`): it goes on. Each is said in one line.
 
         Raises:
             AirgapRefusalError: When the node is air-gapped and the image or the weights are missing;
@@ -396,33 +399,46 @@ class DiffusionServerManager:
         if result.returncode != 0:
             _say(f"⚠️  Diffusion sidecar failed to start: {result.stderr.strip()}")
             return False
-        ended = self._why_it_ended(result.stdout.strip())
-        if ended is not None:
+        serves, ended = self._has_its_port(result.stdout.strip())
+        if ended:
             why = PortClaim.advice(port) if PortClaim.taken(BIND_ADDRESS, port) else ended
             PortClaim.remove_made(result)  # Docker would start it again for ever
             _say(f"⚠️  Diffusion sidecar not started: {why}")
+            return False
+        if not serves:
+            self.still_starts = True
+            _say(
+                f"⚠️  Diffusion sidecar '{container_name}' has not opened port {port} after "
+                f"{START_WAIT_S:.0f} seconds. It is still starting; `docker logs {container_name}` "
+                "shows how far it is."
+            )
             return False
         _say(f"🌫️  Diffusion sidecar '{container_name}' started ({model}) at {self.host}")
         return True
 
     @staticmethod
-    def _why_it_ended(container: str) -> str | None:
-        """Waits until the service has its port: its last line when it ended before, else None.
+    def _has_its_port(container: str) -> tuple[bool, str]:
+        """Waits until the service says that it has its port, for `START_WAIT_S` at most.
 
-        One that still starts after `START_WAIT_S` has not ended.
+        Returns:
+            tuple[bool, str]: Whether it said so and runs, and the last line of one that ended.
+            Neither for one that still starts.
         """
         from dreamference.vllm_server.diffusion_openai_service import SERVING
 
         look = ["docker", "inspect", "-f", "{{.State.Status}} {{.RestartCount}}", container]
         deadline = time.monotonic() + START_WAIT_S
         while True:
-            state = subprocess.run(look, capture_output=True, text=True).stdout.split()
             logs = subprocess.run(["docker", "logs", container], capture_output=True, text=True)
             lines = f"{logs.stdout}\n{logs.stderr}".strip().splitlines()
+            # Asked after the logs: it may end while Docker reads them.
+            state = subprocess.run(look, capture_output=True, text=True).stdout.split()
             if state != STILL_RUNS:
-                return lines[-1] if lines else "its program ended"
-            if any(f"] {SERVING} " in line for line in lines) or time.monotonic() > deadline:
-                return None
+                return False, lines[-1] if lines else "its program ended"
+            if any(f"] {SERVING} " in line for line in lines):
+                return True, ""
+            if time.monotonic() > deadline:
+                return False, ""
             time.sleep(START_POLL_S)
 
     def stop_server(self, port: int = DEFAULT_DIFFUSION_PORT) -> None:
