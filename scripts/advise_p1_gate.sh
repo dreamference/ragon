@@ -48,7 +48,7 @@ fi
 # the crate takes serde_json, toml and reqwest from its workspace (the codex tree the launcher builds
 # in): a one-member workspace around a copy of it builds the same code without that tree. safegit, the
 # hardened git it runs, and remote-node (with what that takes by path) are its path dependencies
-mkdir -p "$WORK/ws" && cp -R "$SRC/ragon-rs/advise" "$SRC/ragon-rs/safegit" "$SRC/ragon-rs/remote-node" "$SRC/ragon-rs/supervisor" "$SRC/ragon-rs/airgapped" "$SRC/ragon-rs/log" "$SRC/ragon-rs/node-package" "$SRC/ragon-rs/vectors" "$WORK/ws/" && rm -rf "$WORK/ws"/*/target
+mkdir -p "$WORK/ws" && cp -R "$SRC/ragon-rs/advise" "$SRC/ragon-rs/safegit" "$SRC/ragon-rs/remote-node" "$SRC/ragon-rs/supervisor" "$SRC/ragon-rs/airgapped" "$SRC/ragon-rs/log" "$SRC/ragon-rs/node-package" "$SRC/ragon-rs/vectors" "$WORK/ws/" && rm -rf "$WORK/ws"/{advise,safegit,remote-node,supervisor,airgapped,log,node-package,vectors}/target
 printf '[workspace]\nmembers = ["advise"]\nexclude = ["safegit", "remote-node", "supervisor", "airgapped", "log", "node-package"]\nresolver = "2"\n[workspace.dependencies]\nserde_json = "1"\ntoml = "0.9"\nreqwest = { version = "0.12", default-features = false }\nsha2 = "0.10"\ntokio = "1"\nlibc = "0.2"\ntempfile = "3"\n' >"$WORK/ws/Cargo.toml"
 if (cd "$WORK/ws" && CARGO_TARGET_DIR="$WORK/target" cargo build --release -p ragon-advise --bins >"$WORK/build.log" 2>&1); then
   step build ok "ragon-advise-stub and ragon-advise-probe"
