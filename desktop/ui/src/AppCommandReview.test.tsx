@@ -5,7 +5,7 @@
 // /pet and /project, each run in the desktop app's window up to what it does.
 // The second `describe` is the whole window's shortcuts over its tabs, panels and menus (tracker #3082,
 // #3154, #3123, #3099, #3146): a key pressed on the page, and what changes on screen and in the saved
-// preferences. The packaged app gets the same keys in desktop/electron/e2e/shortcuts.e2e.ts.
+// preferences. No test presses these keys in the packaged app yet.
 import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
