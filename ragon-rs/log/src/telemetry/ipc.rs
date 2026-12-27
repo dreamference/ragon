@@ -1,10 +1,13 @@
 //! The private endpoints (OBSERVABILITY O1): one per component, for the writer's own account only.
 //!
 //! Unix: `<component>.sock`, mode 0600, in a directory of mode 0700, and the peer's uid is read from
-//! the kernel. Windows: a named pipe whose DACL names this account only, that refuses remote clients
+//! the kernel. On Linux the engine's endpoint also takes root: the engine runs as root in its container.
+//! Windows: a named pipe whose DACL names this account only, that refuses remote clients
 //! and whose client's SID is read from its token. A peer that cannot be verified is refused.
 //! Both sides never block the writer: accept and read say `WouldBlock`.
 
+#[cfg(target_os = "linux")]
+pub(super) use unix::reap;
 #[cfg(unix)]
 pub(super) use unix::{Conn, Listener, connect, private_dir};
 #[cfg(windows)]
@@ -21,6 +24,11 @@ mod unix {
 
     /// A writer that takes nothing for this long is given up; the producer's queue fills meanwhile.
     const STALLED: Duration = Duration::from_secs(1);
+
+    const ROOT: u32 = 0;
+    /// The one component that may be another account: a Linux node starts the engine's container without
+    /// `--user`. Root reads every file of this account anyway, so letting it in gives it nothing more.
+    const RUNS_AS_ROOT: &str = "engine";
 
     fn own_uid() -> u32 {
         // SAFETY: no arguments, cannot fail.
@@ -75,25 +83,96 @@ mod unix {
         dir.join(format!("{component}.sock"))
     }
 
+    /// On Linux a datagram lookup of a live stream socket fails with EPROTOTYPE. A dead
+    /// socket gives ECONNREFUSED. The probe never queues a connection on a busy listener.
+    #[cfg(target_os = "linux")]
+    fn remove_dead(path: &Path) -> io::Result<()> {
+        if let Ok(meta) = path.symlink_metadata() {
+            if meta.file_type().is_socket() {
+                let probe = std::os::unix::net::UnixDatagram::unbound()?;
+                if matches!(probe.connect(path), Err(e) if e.kind() == ErrorKind::ConnectionRefused)
+                {
+                    return fs::remove_file(path);
+                }
+            }
+            return Err(ErrorKind::AddrInUse.into());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn private_socket(dir: &Path, component: &str) -> PathBuf {
+        dir.join(format!(".{component}"))
+    }
+
+    fn remove_same(path: &Path, made: (u64, u64)) {
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| (m.dev(), m.ino()) == made)
+        {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    /// The caller has reaped the process and holds writer.lock. A private name is made
+    /// before the public hard link: even a process lost inside bind leaves an identifiable socket.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reap(dir: &Path, component: &str) -> io::Result<()> {
+        let private = private_socket(dir, component);
+        let meta = match private.symlink_metadata() {
+            Ok(m) if m.file_type().is_socket() => m,
+            Ok(_) => return Ok(()),
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        remove_dead(&private)?;
+        remove_same(&socket(dir, component), (meta.dev(), meta.ino()));
+        Ok(())
+    }
+
     pub struct Listener {
         inner: UnixListener,
         path: PathBuf,
+        #[cfg(target_os = "linux")]
+        private: PathBuf,
+        /// Device and inode of the socket made at `path`.
+        made: (u64, u64),
         allowed: u32,
+        takes_root: bool,
     }
 
     impl Listener {
-        /// The caller holds the writer's lock, so a socket already there is a dead writer's.
+        /// The caller holds the writer's lock throughout binding and teardown.
         pub fn bind(dir: &Path, component: &str) -> io::Result<Listener> {
             let path = socket(dir, component);
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
-                fs::remove_file(&path)?;
-            }
-            let inner = UnixListener::bind(&path)?;
+            #[cfg(target_os = "linux")]
+            let private = private_socket(dir, component);
+            #[cfg(target_os = "linux")]
+            let bind_path = {
+                reap(dir, component)?;
+                remove_dead(&path)?;
+                &private
+            };
+            #[cfg(not(target_os = "linux"))]
+            let bind_path = {
+                if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+                    fs::remove_file(&path)?;
+                }
+                &path
+            };
+            let inner = UnixListener::bind(bind_path)?;
+            let made = fs::symlink_metadata(bind_path)?;
             let listener = Listener {
                 inner,
                 path,
+                #[cfg(target_os = "linux")]
+                private,
+                made: (made.dev(), made.ino()),
                 allowed: own_uid(),
+                takes_root: cfg!(target_os = "linux") && component == RUNS_AS_ROOT,
             };
+            #[cfg(target_os = "linux")]
+            fs::hard_link(&listener.private, &listener.path)?;
             fs::set_permissions(&listener.path, Permissions::from_mode(0o600))?;
             listener.inner.set_nonblocking(true)?;
             Ok(listener)
@@ -114,7 +193,7 @@ mod unix {
         }
 
         fn admits(&self, uid: u32) -> bool {
-            uid == self.allowed
+            uid == self.allowed || (self.takes_root && uid == ROOT)
         }
 
         #[cfg(test)]
@@ -125,7 +204,10 @@ mod unix {
 
     impl Drop for Listener {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
+            // What took the socket's place since is not this writer's to remove.
+            remove_same(&self.path, self.made);
+            #[cfg(target_os = "linux")]
+            remove_same(&self.private, self.made);
         }
     }
 
@@ -162,6 +244,20 @@ mod unix {
             let _other = connect(&dir, "web").unwrap();
             let refused = listener.accept().map(|_| ()).unwrap_err();
             assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        }
+
+        #[test]
+        fn an_endpoint_that_ends_removes_its_own_socket_and_nothing_that_took_its_place() {
+            let home = tempfile::tempdir().unwrap();
+            let path = socket(home.path(), "web");
+            drop(Listener::bind(home.path(), "web").unwrap());
+            assert!(!path.exists());
+
+            let listener = Listener::bind(home.path(), "web").unwrap();
+            fs::remove_file(&path).unwrap();
+            fs::write(&path, "another's").unwrap();
+            drop(listener);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "another's");
         }
 
         /// #1800: the engine of a Linux node runs as root in its container.

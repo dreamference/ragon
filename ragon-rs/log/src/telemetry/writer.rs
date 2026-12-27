@@ -108,6 +108,30 @@ impl Writer {
         }))
     }
 
+    /// Reclaims sockets after a supervised Linux writer exits in the middle of a disk operation.
+    /// A competing writer keeps ownership through its lock. An idle account creates nothing.
+    #[cfg(target_os = "linux")]
+    pub fn reap_endpoints(dir: &Path) -> io::Result<()> {
+        let lock = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join(LOCK_FILE))
+        {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        match lock.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(()),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+        for component in components() {
+            ipc::reap(dir, component)?;
+        }
+        Ok(())
+    }
+
     /// The records stored from now on, as lines of JSON; never one from before. There is one
     /// follower: a second call ends the first. The writer does not wait for it, so what it does not
     /// take in time is only stored.
