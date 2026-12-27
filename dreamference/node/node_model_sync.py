@@ -184,7 +184,11 @@ class NodeModelSync:
     def _send_remaining(
         command: list[str], paths: list[Path], hub: Path, held: dict[str, str]
     ) -> tuple[int, int]:
-        """Stream missing payloads and the full snapshot layout to a resume-capable receiver."""
+        """Stream the payloads the receiver lacks and the full snapshot layout.
+
+        Python writes the archive on every system: the system's `tar` sends the second name of a
+        file as a hard link, which every receiver refuses, and only GNU's can be told not to.
+        """
         with subprocess.Popen(command, stdin=subprocess.PIPE) as ssh:
             assert ssh.stdin is not None
             try:
@@ -315,27 +319,7 @@ class NodeModelSync:
             f"at {command[-2].partition('@')[2]}..."
         )
         started = time.time()
-        if held:
-            code, tar_code = cls._send_remaining(command, paths, hub, held)
-        else:
-            tar = subprocess.Popen(
-                [
-                    "tar",
-                    "-C",
-                    str(hub),
-                    "-cf",
-                    "-",
-                    "--exclude=*.incomplete",
-                    *[path.relative_to(hub).as_posix() for path in paths],
-                ],
-                stdout=subprocess.PIPE,
-            )
-            ssh = subprocess.Popen(command, stdin=tar.stdout)
-            if tar.stdout is not None:
-                tar.stdout.close()
-            code = ssh.wait()
-            tar.wait()
-            tar_code = tar.returncode
+        code, tar_code = cls._send_remaining(command, paths, hub, held)
         if code != 0 or tar_code != 0:
             _say(
                 f"❌ The copy did not complete (node exit {code}, tar exit {tar_code}); "
