@@ -275,10 +275,6 @@ def test_a_url_that_is_none_is_refused(node, web, url, said):
     assert web.asked == []
 
 
-PORT_ZERO = pytest.mark.xfail(strict=True, reason="bug #910: port 0 becomes the scheme's port")
-
-
-@PORT_ZERO
 @pytest.mark.parametrize("scheme", ["http", "https"])
 @pytest.mark.parametrize("port", ["0", "000"])
 def test_port_zero_is_refused_and_never_replaced(node, web, scheme, port):
@@ -494,13 +490,11 @@ def answer(node, *blocks, route="messages"):
 
 
 ROUTES = ["messages", "stream", "count_tokens"]
-TOGETHER = pytest.mark.xfail(strict=True, reason="bug #910: inline images are not counted")
-UNBOUNDED = pytest.mark.xfail(strict=True, reason="bug #910: a fetch reads past the allowance")
 
 
 @pytest.mark.parametrize("route", ROUTES)
 @pytest.mark.parametrize("url_first", [False, True])
-@pytest.mark.parametrize("over", [0, pytest.param(1, marks=TOGETHER)])
+@pytest.mark.parametrize("over", [0, 1])
 def test_inline_and_fetched_images_share_the_limit(node, web, monkeypatch, over, url_first, route):
     sent, fetched = picture(3000), picture(1500)
     web.pages["/a.png"] = (200, {}, fetched)
@@ -545,7 +539,6 @@ def test_fetched_images_alone_keep_the_limit(node, web, monkeypatch, over):
         assert content(node, *blocks) == [seen(picture(3000)), seen(picture(1500))]
 
 
-@UNBOUNDED
 def test_with_the_allowance_used_up_no_other_image_is_asked_for(node, web, monkeypatch):
     web.pages["/a.png"] = (200, {}, picture(3000))
     monkeypatch.setattr(model_gate_claude, "BODY_LIMIT", length(picture(3000)))
@@ -553,7 +546,6 @@ def test_with_the_allowance_used_up_no_other_image_is_asked_for(node, web, monke
     assert web.asked == ["pictures.example"]
 
 
-@UNBOUNDED
 @pytest.mark.parametrize("places", [1, 3])
 @pytest.mark.parametrize(
     ("headers", "start"),

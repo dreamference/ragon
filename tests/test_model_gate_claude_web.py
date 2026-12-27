@@ -994,7 +994,6 @@ def test_an_image_by_address_is_there_beside_a_call_that_waited(node, monkeypatc
     assert len(pictures.seen) == 2  # Once a request.
 
 
-@pytest.mark.xfail(strict=True, reason="bug #910: images are fetched after the waiting calls ran")
 @pytest.mark.parametrize("route", ["messages", "stream", "count_tokens"])
 def test_images_over_the_limit_are_refused_before_a_call_that_waited(node, monkeypatch, route):
     pictures = PictureWeb().start(monkeypatch)
