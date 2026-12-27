@@ -8,27 +8,62 @@ export TMPDIR="$PWD"
 umask 077
 start_run 2574 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
-if [[ $RUN_PLATFORM != mac || $(uname -s) != Darwin || $(uname -m) != arm64 ||
-      ! $(sw_vers -productVersion) =~ ^12\.3(\.|$) ]]; then
-    printf '%s\n' 'The soak requires macOS 12.3 arm64.' >&2
+if [[ $RUN_PLATFORM != mac || $(uname -s) != Darwin || $(uname -m) != arm64 ]]; then
+    printf '%s\n' 'The soak requires macOS 12.x on arm64.' >&2
+    exit 1
+fi
+macos_version=$(sw_vers -productVersion) || exit 1
+if [[ $macos_version != 12.* ]]; then
+    printf 'The soak requires macOS 12.x; this Mac runs %s.\n' "$macos_version" >&2
     exit 1
 fi
 
-python=
-for candidate in python3.13 python3.12 python3.11 python3; do
-    if "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
-        python=$candidate
-        break
-    fi
+for tool in cargo curl ditto git ps rustup shasum tar; do
+    command -v "$tool" >/dev/null || { printf 'Required tool is missing: %s\n' "$tool" >&2; exit 1; }
 done
-[[ -n $python ]] || { printf '%s\n' 'Python 3.11 or newer is required for the release exporter.' >&2; exit 1; }
+
+python_asset=cpython-3.12.12%2B20251120-aarch64-apple-darwin-install_only_stripped.tar.gz
+python_sha=9955ac87eff0d561e64920dc46fd8625912d2c2be4a53c66ad80125d6d9fbdb7
+python_archive="$fixture/python.tar.gz"
+curl --fail --silent --show-error --location --max-time 120 \
+    "https://github.com/astral-sh/python-build-standalone/releases/download/20251120/$python_asset" \
+    -o "$python_archive" || exit 1
+printf '%s  %s\n' "$python_sha" "$python_archive" | shasum -a 256 -c > "$RUN_EVIDENCE/python.sha256" || exit 1
+tar -xzf "$python_archive" -C "$fixture" || exit 1
+python="$fixture/python/bin/python3"
+"$python" -I -c 'import sys, tomllib; print(sys.version)' > "$RUN_EVIDENCE/python.log" 2>&1 || exit 1
 
 diagnostics="$HOME/Library/Logs/DiagnosticReports"
 export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
 export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-$(rustup show active-toolchain | cut -d' ' -f1)}"
 [[ -n $RUSTUP_TOOLCHAIN ]] || exit 1
+signal_browsers() {
+    local signal=$1 record pid started current command
+    for record in "$fixture"/browser-pids/*; do
+        [[ -f $record ]] || continue
+        pid=${record##*/}
+        [[ $pid =~ ^[1-9][0-9]*$ ]] || continue
+        IFS= read -r started < "$record" || continue
+        command=$(ps -ww -p "$pid" -o command= 2>/dev/null) || continue
+        [[ $command == "$browser" || $command == "$browser "* ]] || continue
+        current=$(LC_ALL=C TZ=UTC ps -p "$pid" -o lstart= 2>/dev/null) || continue
+        [[ -n $current && $current == "$started" ]] || continue
+        printf 'Sending %s to Chromium PID %s\n' "$signal" "$pid" >&2
+        kill "-$signal" "$pid" 2>/dev/null && browser_signalled=1
+    done
+    return 0
+}
+
 cleanup_run() {
     local rc=0
+    if [[ -d $fixture/browser-pids ]]; then
+        local browser_signalled=0
+        signal_browsers TERM
+        if [[ $browser_signalled == 1 ]]; then
+            sleep 1
+            signal_browsers KILL
+        fi
+    fi
     if [[ -n ${companion_pid:-} ]]; then
         touch "$fixture/stop-companion" || return 1
         wait "$companion_pid" || rc=1
@@ -58,7 +93,18 @@ printf '%s  %s\n' "$chrome_sha" "$chrome_zip" | shasum -a 256 -c > "$RUN_EVIDENC
 ditto -x -k "$chrome_zip" "$fixture" || exit 1
 browser="$fixture/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"
 [[ -x $browser ]] || exit 1
-export RAGON_BROWSER_EXECUTABLE="$browser"
+mkdir "$fixture/browser-pids" || exit 1
+# Chromium starts a new session. Record each launcher PID before exec preserves it.
+cat > "$fixture/record-browser" <<'BASH' || exit 1
+#!/bin/bash
+fixture=${0%/*}
+started=$(LC_ALL=C TZ=UTC ps -p "$$" -o lstart=) || exit 1
+[[ -n $started ]] || exit 1
+printf '%s\n' "$started" > "$fixture/browser-pids/$$" || exit 1
+exec "$fixture/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" "$@"
+BASH
+chmod +x "$fixture/record-browser" || exit 1
+export RAGON_BROWSER_EXECUTABLE="$fixture/record-browser"
 
 {
     printf 'head=%s\n' "$RUN_HEAD"
@@ -173,7 +219,7 @@ for ((attempt=1; attempt<=30 && count<20; attempt++)); do
     stamp=$(date -u +%FT%TZ) || exit 1
     log="$RUN_EVIDENCE/attempt-$attempt.log"
     status=0
-    RUST_TEST_THREADS=2 "${browser_test[@]}" > "$log" 2>&1 || status=$?
+    "${browser_test[@]}" > "$log" 2>&1 || status=$?
     after=$(load_sample) || exit 1
     completed=$(companion_count) || exit 1
     if grep -Fq 'Clean Chromium failed to start its DevTools pipe' "$log"; then
