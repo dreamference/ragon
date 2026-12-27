@@ -321,7 +321,7 @@ function besidePin(home: string, nodeId: string, file: string): string | null {
  * What the node's own machine shows at its web page and its model port (`pin::of_machine` in the launcher):
  * its own authority where the pin is the cluster's, because the primary was first met at its door.
  */
-function machineCaFrom(home: string, nodeId: string): string | null {
+export function machineCaFrom(home: string, nodeId: string): string | null {
   return besidePin(home, nodeId, "machine-ca.pem");
 }
 
