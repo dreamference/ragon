@@ -481,6 +481,8 @@ class ModelGate:
             DOOR_SOURCE,
             AUTH_SOURCE,
             *RAW_USAGE_SOURCES,
+            Path(__file__).with_name("model_gate_usage_policy.py"),
+            Path(__file__).parents[1] / "accounts" / "usage_periods.py",
             COMPAT_SOURCE,
             PLACEMENT_SOURCE,
             *CONTROL_SOURCES,
@@ -498,6 +500,7 @@ class ModelGate:
         cls.stage_tls()
         cls.write_node_info()
         cls.write_remote_session_features()
+        cls.prepare_usage_budgets()
         cls.remove(port)
         if cls.app_server_launcher() is not None:
             cls.prepare_app_server_dirs()
@@ -1031,6 +1034,22 @@ class ModelGate:
         # The gate runs without this package, so it gets this machine's cap here.
         served = {"version": __version__, "build": build, "seats": SeatCaps.here()}
         cls._write(GATE_DIR / SERVED_FILE, served)
+
+    @classmethod
+    def prepare_usage_budgets(cls) -> None:
+        """Stage primary usage settings. A damaged policy must never prevent serving."""
+        from dreamference.accounts.accounts_error import AccountsError
+        from dreamference.accounts.accounts_store import AccountsStore
+        from dreamference.accounts.groups import GROUPS_FILE
+        from dreamference.accounts.usage_budgets import BudgetFile
+        from dreamference.node.node_settings import ROLE_SECONDARY, NodeSettings
+
+        if NodeSettings.role() == ROLE_SECONDARY:
+            return
+        try:
+            BudgetFile(GATE_DIR).prepare(AccountsStore.default_path().with_name(GROUPS_FILE))
+        except (ValueError, OSError, KeyError, AccountsError) as error:
+            print(f"Usage budgets unavailable: {error}")  # noqa: T201 - server start reports damaged state
 
     @classmethod
     def write_remote_session_features(cls) -> None:

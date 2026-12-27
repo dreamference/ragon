@@ -1,6 +1,6 @@
 """The period for a completion follows cluster-local calendar boundaries."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 
 def test_resets_follow_the_cluster_zone_over_clock_changes():
@@ -23,7 +23,7 @@ def test_zone_changes_at_midnight_and_rollback_expires():
     from dreamference.accounts.usage_periods import UsagePeriods
 
     clock = UsagePeriods("UTC")
-    before = datetime(2026, 1, 31, 23, tzinfo=timezone.utc)
+    before = datetime(2026, 1, 31, 23, tzinfo=UTC)
     assert clock.at(before, zone="Asia/Tokyo", elapsed=0)[0] == "2026-01-31"
     assert clock.at(before + timedelta(hours=1), elapsed=3600)[0] == "2026-02-01"
     assert clock.zone == "Asia/Tokyo"

@@ -40,6 +40,7 @@ setup(
     install_requires=[
         "pyyaml>=6.0",
         "toml>=0.10.2",
+        "tzlocal>=5.0",  # primary IANA zone, including the Windows registry mapping
         "rich>=13.0.0",
         "requests>=2.33.0",
         "sentence-transformers>=5.6.0",

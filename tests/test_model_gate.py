@@ -784,6 +784,13 @@ def test_starting_the_gate_copies_the_service_beside_its_state(monkeypatch):
         ),
     )
     assert ModelGate.start(8000, "image")
+    import runpy
+
+    staged_policy = runpy.run_path(str(model_gate.GATE_DIR / "model_gate_usage_policy.py"))
+    policy = staged_policy["read_policy"](model_gate.GATE_DIR)
+    assert (model_gate.GATE_DIR / "usage_periods.py").is_file()
+    assert policy["version"] == 2
+    assert policy["settings"]["default"] == {"day": None, "month": None}
     assert (model_gate.GATE_DIR / "model_gate_service.py").read_text() == SERVICE.read_text()
     staged = ("model_gate_adapters.py", "model_gate_guard.py", "model_gate_auth.py")
     for rules in (
