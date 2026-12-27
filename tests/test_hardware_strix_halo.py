@@ -165,6 +165,15 @@ def test_the_64gb_entry_machine_passes_as_an_entry_node():
     assert strix_memory_verdict(_memory(34 * 1e9 / GIB, 16 * 1e9 / GIB))[0] == TIER_ENTRY
 
 
+@pytest.mark.parametrize("carve_out_gib", [36, 38, 40, 64])
+def test_qualified_strix_carve_out_fits_a_default_session(carve_out_gib):
+    total_gib = 64 if carve_out_gib <= 40 else 128
+    memory = _memory(carve_out_gib, total_gib - carve_out_gib)
+    tier, _ = strix_memory_verdict(memory)
+    sessions, _, _ = gpu_platform.strix_paged_plan(memory.vram_total / 1e9, 10, 32768, 196608)
+    assert (tier is not None) == (sessions >= 1)
+
+
 def test_a_big_carve_out_with_little_ram_left_is_an_entry_node_or_refused():
     assert strix_memory_verdict(_memory(60, 20))[0] == TIER_ENTRY
     tier, text = strix_memory_verdict(_memory(60, 14))
