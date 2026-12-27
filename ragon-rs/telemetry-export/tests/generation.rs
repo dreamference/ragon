@@ -805,13 +805,14 @@ fn a_decoded_export_holds_no_content_while_the_debug_store_does() {
         );
         let mut all = Vec::new();
         values(&serde_json::from_slice(&body).unwrap(), "", &mut all);
-        // Text and integers only: `bytesValue` would be base64, which the scan does not read.
+        // Text, integers and booleans (`ragon.exportable`, which can carry no text), but no
+        // `bytesValue`: that would be base64, which the scan does not read.
         let kinds = all
             .iter()
             .filter(|(at, key)| at == "a key" && key.ends_with("Value"));
         for (_, kind) in kinds {
             assert!(
-                ["stringValue", "intValue"].contains(&kind.as_str()),
+                ["stringValue", "intValue", "boolValue"].contains(&kind.as_str()),
                 "{kind}"
             );
         }
