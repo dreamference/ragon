@@ -119,8 +119,11 @@ def test_only_advisor_machines_leave_the_backup_here_and_nothing_is_chosen(fleet
 
 
 @pytest.fixture
-def single(monkeypatch, tmp_path):
-    """A first node alone, with a person at its terminal; `answers` are typed in order."""
+def single(monkeypatch, tmp_path, capsys):
+    """A first node alone, with a person at its terminal; `answers` are typed in order.
+
+    `capsys` comes first: it replaces the stdout that this fixture makes a terminal.
+    """
     from dreamference.cli import dreamference_cli_controller as controller
     from dreamference.node.node_advertiser import NodeAdvertiser
 
