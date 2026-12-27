@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=12 needs=none platform=mac scope=shared
+# est_minutes=12 needs=none platform=mac,linux scope=shared
 # covers: Unit request fields and packaged approval and routing smoke. Packaged checks do not assert additionalPermissions, grantRoot, or synced network host.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
@@ -15,8 +15,22 @@ npm test -- src/AppApproval.test.tsx src/SyncedView.test.tsx \
     --reporter=json --outputFile="$RUN_EVIDENCE/cards.json"
 expect_vitest_passes "$RUN_EVIDENCE/cards.json" 5 "$selection" || exit 1
 
-require_mac_session || exit 1
 require_kit || exit 1
+if [[ $RUN_PLATFORM == linux ]]; then
+    require_linux || exit 1
+    prepare_linux_desktop
+    export RAGON_REAL_BIN
+    RAGON_REAL_BIN="$(dirname "$RAGON_GATE_APP")/resources/ragon"
+    test -x "$RAGON_REAL_BIN"
+    RAGON_RELEASE_GATE=1 npm test -- src/sync-host.real.test.ts \
+        --reporter=json --outputFile="$RUN_EVIDENCE/sync.json"
+    expect_vitest_passes "$RUN_EVIDENCE/sync.json" 3 || exit 1
+    RAGON_REAL_E2E=1 run_playwright packaged 3 'real-gate-approval\.e2e\.ts$'
+    finish_run
+    exit
+fi
+
+require_mac_session || exit 1
 export RAGON_GATE_APP RAGON_REAL_BIN
 RAGON_GATE_APP=$(mac_app)
 RAGON_REAL_BIN="$(dirname "$RAGON_GATE_APP")/../Resources/ragon"
