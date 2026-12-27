@@ -26,7 +26,7 @@ const record = {
 };
 const storage = new Map();
 const documentElement = {
-  dataset: optionsRaw.unpaired ? { unpaired: "1" } : {},
+  dataset: { ...(optionsRaw.unpaired ? { unpaired: "1" } : {}), ...(optionsRaw.publicPage ? { publicSession: "1" } : {}) },
   style: {
     setProperty(name, value) {
       record.cssVars[name] = value;
