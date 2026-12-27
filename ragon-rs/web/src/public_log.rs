@@ -10,7 +10,7 @@ use axum::{
 use serde::Serialize;
 use std::{
     fs,
-    io::{self, Seek, SeekFrom, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
@@ -79,7 +79,7 @@ pub(crate) async fn serve_socket(audit: Option<SocketAudit>, serve: impl Future<
 }
 
 // These are the wire fields for the composer, thread/turn RPCs and settings editor.
-fn permission_choices(message: &serde_json::Value) -> (bool, bool) {
+fn permission_choices(policy: &crate::policy::Policy, message: &serde_json::Value) -> (bool, bool) {
     if message["type"] != "work/send" {
         return (false, false);
     }
@@ -92,7 +92,7 @@ fn permission_choices(message: &serde_json::Value) -> (bool, bool) {
         )
     };
     match rpc["method"].as_str() {
-        Some("thread/start" | "turn/start") => (
+        Some(method) if method == "turn/start" || policy.thread_openers.contains(method) => (
             params["permissions"] == ":danger-full-access"
                 || params["sandbox"] == "danger-full-access"
                 || params["sandboxPolicy"]["type"] == "dangerFullAccess",
@@ -113,11 +113,15 @@ fn permission_choices(message: &serde_json::Value) -> (bool, bool) {
 
 // The socket dispatch result is the relay's admission decision, before an upstream RPC reply.
 // Only fixed names enter the log. Never serialize the frame, parameters or error message.
-pub(crate) async fn relay_result(message: &serde_json::Value, admitted: bool) {
+pub(crate) async fn relay_result(
+    policy: &crate::policy::Policy,
+    message: &serde_json::Value,
+    admitted: bool,
+) {
     let Ok(audit) = SOCKET.try_with(Clone::clone) else {
         return;
     };
-    let actions: &[Option<&str>] = match permission_choices(message) {
+    let actions: &[Option<&str>] = match permission_choices(policy, message) {
         (true, true) => &[Some("full-access"), Some("never-ask")],
         (true, false) => &[Some("full-access")],
         (false, true) => &[Some("never-ask")],
@@ -200,7 +204,7 @@ impl Counts {
             };
             // Every segment writer holds this same day's lock until its append completes.
             base.lock_shared()?;
-            for suffix in SEGMENTS {
+            for suffix in segment_suffixes() {
                 let file = if suffix.is_empty() {
                     base.try_clone()?
                 } else {
@@ -235,6 +239,7 @@ struct Event {
     time: u64,
     address: Option<std::net::IpAddr>,
     route: String,
+    #[serde(default, skip_serializing_if = "unspecified_status")]
     status: u16,
     account: String,
     reason: Option<String>,
@@ -244,29 +249,54 @@ struct Event {
     #[serde(default = "one", skip_serializing_if = "single")]
     count: u64,
 }
+fn unspecified_status(status: &u16) -> bool {
+    *status == 0
+}
 fn one() -> u64 {
     1
 }
 fn single(count: &u64) -> bool {
     *count == 1
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retention {
+    Routine,
+    FailedSignin,
+    Protected,
+}
+
 impl Event {
-    fn important(&self) -> bool {
-        (self.route == "/auth/login"
-            && self
-                .reason
-                .as_deref()
-                .is_some_and(|why| why != "RequestRefused"))
-            || (!self.account.is_empty()
-                && matches!(self.route.as_str(), "/api/admin/*" | "/api/admin/run"))
-            || self.lockout
-            || self.burst
-            || self.action.is_some()
-            || self.reason.as_deref() == Some("RelayRefused")
+    fn retention(&self) -> Retention {
+        if self.lockout || self.action.is_some() {
+            return Retention::Protected;
+        }
+        if self.route == "/auth/login" {
+            if self.status == 200 && self.reason.as_deref() == Some("Signed") {
+                return Retention::Protected;
+            }
+            if self.status >= 400 {
+                return Retention::FailedSignin;
+            }
+        }
+        if !self.account.is_empty()
+            && (matches!(
+                self.route.as_str(),
+                "/auth/logout"
+                    | "/auth/password"
+                    | "/auth/sessions/{handle}"
+                    | "/api/admin/*"
+                    | "/api/admin/run"
+            ) || self.reason.as_deref() == Some("RelayRefused"))
+        {
+            return Retention::Protected;
+        }
+        Retention::Routine
     }
 
     fn failures(&self) -> u64 {
-        if self.route == "/auth/login" && self.status >= 400 {
+        if self.route == "/auth/login"
+            && (self.status >= 400 || self.reason.as_deref() == Some("RefusedSummary"))
+        {
             self.count
         } else {
             0
@@ -282,14 +312,25 @@ const SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 // Only fixed fields and bounded account names enter a row. Leave one row of headroom
 // so the primary file seals monotonically, even with multiple writers.
 const MAX_ROW_BYTES: u64 = 8192;
-const SEGMENTS: [&str; 3] = ["", ".older", ".recent"];
+// Two bounded summary segments per hour. A reader can enumerate every possible name.
+const COUNT_SEGMENT_BYTES: u64 = 64 * 1024;
+fn segment_suffixes() -> impl Iterator<Item = String> {
+    ["", ".older", ".recent", ".failed"]
+        .into_iter()
+        .map(str::to_owned)
+        .chain(
+            (0..24).flat_map(|hour| {
+                ["older", "recent"].map(|part| format!(".counts-{hour:02}.{part}"))
+            }),
+        )
+}
 
 struct AccessFile {
     day: u64,
     directory: LogDirectory,
     file: fs::File,
     second: u64,
-    // Offsets belong to this open file. Session and limiter transitions always get a separate row.
+    // The row key determines its file. Neither indexed file rotates during the day.
     repeated: std::collections::HashMap<Vec<u8>, (u64, u64)>,
 }
 
@@ -314,9 +355,7 @@ fn expired(name: &str, today: u64) -> bool {
         return false;
     };
     day < today.saturating_sub(29)
-        && SEGMENTS
-            .iter()
-            .any(|suffix| stem == format!("{day}{suffix}"))
+        && segment_suffixes().any(|suffix| stem == format!("{day}{suffix}"))
 }
 
 // Pin the verified directory while opening and rotating its children.
@@ -391,7 +430,7 @@ impl LogDirectory {
             let file: fs::File = openat(
                 &self.dir,
                 name,
-                OFlags::WRONLY
+                OFlags::RDWR
                     | OFlags::CREATE
                     | OFlags::CLOEXEC
                     | OFlags::NONBLOCK
@@ -413,6 +452,7 @@ impl LogDirectory {
         {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
             let file = fs::OpenOptions::new()
+                .read(true)
                 .write(true)
                 .create(true)
                 .truncate(false)
@@ -480,46 +520,125 @@ impl AccessFile {
             self.second = event.time;
             self.repeated.clear();
         }
+        let class = event.retention();
+        let detailed_failures;
+        let (mut file, limit) = match class {
+            Retention::FailedSignin => {
+                detailed_failures = self
+                    .directory
+                    .file(&format!("access-{}.failed.jsonl", self.day))?;
+                detailed_failures.lock()?;
+                (&detailed_failures, ROUTINE_DAY_BYTES)
+            }
+            Retention::Routine => (&self.file, ROUTINE_DAY_BYTES),
+            Retention::Protected => (&self.file, SEGMENT_BYTES),
+        };
+        let start = file.seek(SeekFrom::End(0))?;
         let mut row = serde_json::to_vec(event)?;
-        let mergeable = !event.lockout
-            && !event.burst
-            && event.action.is_none()
-            && (event.status >= 400 || !event.important());
-        if mergeable && let Some((offset, count)) = self.repeated.get_mut(&row) {
-            self.file.seek(SeekFrom::Start(*offset))?;
-            let next = count.saturating_add(1);
-            self.file.write_all(format!("{next:20}").as_bytes())?;
-            *count = next;
-            return Ok(());
-        }
-        let start = self.file.seek(SeekFrom::End(0))?;
-        let mut repeat = None;
-        if mergeable && self.repeated.len() < 2048 {
-            let key = row.clone();
-            row.pop();
-            row.extend_from_slice(b",\"count\":");
-            repeat = Some((key, start + row.len() as u64));
-            row.extend_from_slice(b"                   1}");
-        }
-        row.push(b'\n');
-        if !event.important() && start.saturating_add(row.len() as u64) > ROUTINE_DAY_BYTES {
-            return Ok(());
-        }
-        if row.len() as u64 > MAX_ROW_BYTES {
+        if row.len() as u64 + 32 > MAX_ROW_BYTES {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "access event exceeds its field limits",
             ));
         }
-        if start >= SEGMENT_BYTES - MAX_ROW_BYTES {
-            return self.append_critical_segment(&row);
+        // Once the detail allowance seals, every further failed sign-in is anonymous.
+        if start >= limit - MAX_ROW_BYTES {
+            return match class {
+                Retention::Protected => {
+                    row.push(b'\n');
+                    self.append_critical_segment(&row)
+                }
+                Retention::FailedSignin => self.count_refusal(event),
+                Retention::Routine => Ok(()),
+            };
         }
-        self.file.write_all(&row)?;
-        if let Some((key, offset)) = repeat {
-            self.repeated.insert(key, (offset, 1));
+        if class != Retention::Protected && !event.burst {
+            if let Some((offset, count)) = self.repeated.get_mut(&row) {
+                file.seek(SeekFrom::Start(*offset))?;
+                let next = count.saturating_add(1);
+                file.write_all(format!("{next:20}").as_bytes())?;
+                *count = next;
+                return Ok(());
+            }
+            if self.repeated.len() < 2048 {
+                let key = row.clone();
+                row.pop();
+                row.extend_from_slice(b",\"count\":");
+                let offset = start + row.len() as u64;
+                row.extend_from_slice(b"                   1}\n");
+                file.write_all(&row)?;
+                self.repeated.insert(key, (offset, 1));
+                return Ok(());
+            }
         }
-        Ok(())
+        row.push(b'\n');
+        file.write_all(&row)
     }
+
+    fn count_refusal(&self, event: &Event) -> io::Result<()> {
+        let minute = event.time / 60 * 60;
+        let summary = Event {
+            time: minute,
+            address: event.address,
+            route: "/auth/login".into(),
+            status: 0,
+            account: String::new(),
+            reason: Some("RefusedSummary".into()),
+            lockout: false,
+            burst: false,
+            action: None,
+            count: 1,
+        };
+        let mut prefix = serde_json::to_vec(&summary)?;
+        prefix.pop();
+        prefix.extend_from_slice(b",\"count\":");
+        let stem = format!("access-{}.counts-{:02}", self.day, minute / 3600 % 24);
+        let recent = format!("{stem}.recent.jsonl");
+        let older = format!("{stem}.older.jsonl");
+        // The base lock covers both segments, including reopen and rotation. Read counts
+        // from the file so concurrent listeners and restarts update the same bucket.
+        let mut current = self.directory.file(&recent)?;
+        current.lock()?;
+        if increment_summary(&mut current, &prefix)? {
+            return Ok(());
+        }
+        let mut previous = self.directory.file(&older)?;
+        previous.lock()?;
+        if increment_summary(&mut previous, &prefix)? {
+            return Ok(());
+        }
+        drop(previous);
+        prefix.extend_from_slice(b"                   1}\n");
+        if current.metadata()?.len() + prefix.len() as u64 > COUNT_SEGMENT_BYTES {
+            drop(current);
+            self.directory.rotate(&recent, &older)?;
+            current = self.directory.file(&recent)?;
+            current.lock()?;
+        }
+        current.seek(SeekFrom::End(0))?;
+        current.write_all(&prefix)
+    }
+}
+
+// Rows have a fixed-width count. Updating it preserves all other offsets and never grows
+// the file. Only the matching row needs to be deserialized.
+fn increment_summary(file: &mut fs::File, prefix: &[u8]) -> io::Result<bool> {
+    let mut bytes = Vec::new();
+    file.take(COUNT_SEGMENT_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > COUNT_SEGMENT_BYTES {
+        return Err(io::Error::other("oversized access count segment"));
+    }
+    let mut offset = 0;
+    for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+        if line.starts_with(prefix) {
+            let row: Event = serde_json::from_slice(line)?;
+            file.seek(SeekFrom::Start((offset + prefix.len()) as u64))?;
+            file.write_all(format!("{:20}", row.count.saturating_add(1)).as_bytes())?;
+            return Ok(true);
+        }
+        offset += line.len();
+    }
+    Ok(false)
 }
 
 impl Writer {
@@ -710,7 +829,8 @@ mod tests {
         writer.append(&action).unwrap();
         assert!(!folder.join(format!("access-{}.jsonl", day - 30)).exists());
         assert_eq!(fs::read(folder.join("keep")).unwrap(), b"fixture");
-        let text = fs::read_to_string(folder.join(format!("access-{day}.jsonl"))).unwrap();
+        let text = fs::read_to_string(folder.join(format!("access-{day}.failed.jsonl"))).unwrap()
+            + &fs::read_to_string(folder.join(format!("access-{day}.jsonl"))).unwrap();
         let rows: Vec<Event> = text
             .lines()
             .map(|line| serde_json::from_str(line).unwrap())
@@ -866,9 +986,14 @@ mod tests {
             log.append(&row).unwrap();
         }
         let text = fs::read_to_string(home.path().join("access-42.recent.jsonl")).unwrap();
-        let rows: Vec<Event> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(rows.iter().map(|r| r.route.as_str()).collect::<Vec<_>>(),
-                   ["/auth/logout", "/auth/password", "/auth/sessions/{handle}"]);
+        let rows: Vec<Event> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            rows.iter().map(|r| r.route.as_str()).collect::<Vec<_>>(),
+            ["/auth/logout", "/auth/password", "/auth/sessions/{handle}"]
+        );
         assert!(rows.iter().all(|r| r.account == "member"));
     }
 
@@ -879,21 +1004,38 @@ mod tests {
         let time = 42 * 86400;
         let mut log = AccessFile::open(home.path(), 42).unwrap();
         // Pre-fill only fixture files, without generating traffic.
-        log.file.set_len(SEGMENT_BYTES).unwrap();
+        let fill = |mut file: &fs::File, bytes: u64| {
+            let mut row = serde_json::to_vec(&event(time)).unwrap();
+            row.resize(bytes as usize - 1, b' ');
+            row.push(b'\n');
+            file.write_all(&row).unwrap();
+        };
+        fill(&log.file, SEGMENT_BYTES);
         let refused = log.directory.file("access-42.failed.jsonl").unwrap();
-        refused.set_len(ROUTINE_DAY_BYTES).unwrap();
+        fill(&refused, ROUTINE_DAY_BYTES);
         let mut lockout = event(time);
         lockout.lockout = true;
         log.append(&lockout).unwrap();
         let protected = home.path().join("access-42.recent.jsonl");
         let before = fs::read(&protected).unwrap();
-        for (dt, name, addr) in [(0, "first", 1), (12, "second", 1), (13, "third", 2), (60, "fourth", 1)] {
+        for (dt, name, addr) in [
+            (0, "first", 1),
+            (12, "second", 1),
+            (13, "third", 2),
+            (60, "fourth", 1),
+        ] {
             let mut row = event(time + dt);
             row.account = name.into();
             row.address = Some(std::net::Ipv4Addr::from(addr as u32).into());
-            AccessFile::open(home.path(), 42).unwrap().append(&row).unwrap();
+            AccessFile::open(home.path(), 42)
+                .unwrap()
+                .append(&row)
+                .unwrap();
         }
-        assert_eq!(fs::read(protected).unwrap(), before);
+        assert!(
+            fs::read(protected).unwrap() == before,
+            "refusal changed the protected segment"
+        );
         assert_eq!(refused.metadata().unwrap().len(), ROUTINE_DAY_BYTES);
         let mut counters = Vec::new();
         for f in home.path().read_dir().unwrap().flatten() {
@@ -908,7 +1050,23 @@ mod tests {
         }
         counters.sort();
         let a = |id| std::net::IpAddr::from(std::net::Ipv4Addr::from(id));
-        assert_eq!(counters, [(time, a(1u32), 2), (time, a(2), 1), (time + 60, a(1), 1)]);
+        assert_eq!(
+            counters,
+            [(time, a(1u32), 2), (time, a(2), 1), (time + 60, a(1), 1)]
+        );
+        let counts = Counts::default();
+        counts.restore(home.path(), time + 60).unwrap();
+        assert_eq!(counts.recent(time + 60), [7, 1]);
+        drop(refused);
+        drop(log);
+        AccessFile::open(home.path(), 72).unwrap();
+        assert!(home.path().read_dir().unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("access-42.")
+        }));
     }
 
     #[test]

@@ -663,7 +663,7 @@ pub async fn run_tab_held(
         }
         let message = &call["message"];
         let result = tab.handle(message.clone()).await;
-        if public_check.is_some() { crate::public_log::relay_result(message, result.is_ok()).await; }
+        if public_check.is_some() { crate::public_log::relay_result(&tab.server.policy, message, result.is_ok()).await; }
         let answer = match result {
             Ok(result) => json!({ "answer": id, "result": result }),
             Err(error) => json!({ "answer": id, "error": error }),

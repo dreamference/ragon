@@ -361,6 +361,21 @@ async fn signed_in(_r: &Rig, app: &Router, user: &str) -> (String, String) {
     (got.cookie_id(), got.json()["csrf"].as_str().unwrap().to_string())
 }
 
+// Detailed refusals and protected events use independent files in the same private directory.
+fn audit_lines(folder: &std::path::Path) -> String {
+    let mut paths: Vec<_> = folder.read_dir().unwrap().map(|e| e.unwrap().path()).collect();
+    paths.sort();
+    let mut lines = String::new();
+    for path in paths {
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        lines.push_str(&std::fs::read_to_string(path).unwrap());
+    }
+    lines
+}
+
 // ---- the cookie and what the answer carries ----
 
 #[tokio::test]
@@ -376,8 +391,7 @@ async fn the_public_log_records_signin_results_without_credentials() {
     assert_eq!(ok.status, 200);
     let refused = send(&app, post_with("/api/upload", &ok.cookie_id(), None, "")).await;
     assert_eq!(refused.status, 403);
-    let path = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap().path();
-    let lines = std::fs::read_to_string(&path).unwrap();
+    let lines = audit_lines(&folder);
     let events: Vec<serde_json::Value> = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
     assert_eq!(events.len(), 4);
     assert_eq!(events[0]["reason"], "UnknownAccount");
@@ -392,10 +406,6 @@ async fn the_public_log_records_signin_results_without_credentials() {
     assert!(!lines.contains(GOOD));
     assert!(!lines.contains(ok.json()["csrf"].as_str().unwrap()));
     assert!(!lines.contains(ok.header("set-cookie").unwrap().split(';').next().unwrap().split_once('=').unwrap().1));
-    #[cfg(unix)] {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
-    }
 }
 
 #[cfg(unix)]
@@ -413,8 +423,7 @@ async fn the_public_log_notifies_the_monitor_on_a_new_lockout() {
     let app = ragon_web_server::public_log::logged(r.app(), folder.clone(), Some(monitor), Default::default());
     assert_eq!(login(&app, "member", "incorrect fixture value").await.status, 401);
     assert_eq!(login(&app, "member", GOOD).await.status, 401);
-    let path = std::fs::read_dir(folder).unwrap().next().unwrap().unwrap().path();
-    let text = std::fs::read_to_string(path).unwrap();
+    let text = audit_lines(&folder);
     let rows: Vec<serde_json::Value> = text.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
     assert_eq!(rows.iter().filter(|row| row["lockout"] == true).count(), 1);
     assert!(rows.iter().any(|row| row["reason"] == "Refused(Locked)"));
