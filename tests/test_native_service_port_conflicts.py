@@ -143,8 +143,24 @@ def test_native_doors_unwind_together(held, request, built_example, tmp_path):
         holder, companion = (first, second) if held == "model" else (second, first)
         port, free = holder.getsockname()[1], companion.getsockname()[1]
         companion.close()
-        cmd = [binary, str(node.kept), "doors", str(model), str(link), "1", "fixture", "build"]
-        advice(result(cmd, port, tmp_path, free), port)
+        cmd = [
+            binary,
+            str(node.kept),
+            "doors-once",
+            str(model),
+            str(link),
+            "1",
+            "fixture",
+            "build",
+            str(free),
+        ]
+        child = subprocess.run(cmd, cwd=tmp_path, capture_output=True, text=True, timeout=DEADLINE)
+        assert child.returncode == 0, child.stderr
+        assert str(port) in child.stdout and "in use" in child.stdout.lower(), child.stdout
+        if "companion retained" in child.stdout:
+            raise StillServingError(child.stdout)
+        assert "companion released" in child.stdout
+        advice(child.stdout, port)
 
 
 def chat_command(service, binary, port, home):
@@ -285,3 +301,39 @@ def test_matrix_sidecar_health_conflict(tmp_path, built_example, request):
         finally:
             homeserver.shutdown()
             server.join(timeout=DEADLINE)
+
+
+def shipped_listener_ports():
+    folder = Path(__file__).resolve().parents[1] / "ragon-rs/supervisor/sidecars"
+    for path in sorted(folder.glob("*.json")):
+        descriptor = json.loads(path.read_text())
+        for spec in descriptor.get("ports", []):
+            yield pytest.param(path, spec["name"], id=f"{path.stem}-{spec['name']}")
+
+
+@pytest.mark.parametrize(("descriptor", "port_name"), shipped_listener_ports())
+def test_supervisor_refuses_occupied_sidecar_port(descriptor, port_name, tmp_path, built_example):
+    binary = executable("RAGON_CLUSTER_NODE", built_example)
+    service = json.loads(descriptor.read_text())
+    target = next(port for port in service["ports"] if port["name"] == port_name)
+    state = tmp_path / "state"
+    state.mkdir()
+    folder = tmp_path / "descriptors"
+    folder.mkdir()
+    shutil.copyfile(descriptor.parent / "policy.json", folder / "policy.json")
+    shutil.copyfile(descriptor, folder / descriptor.name)
+    with socket.socket() as holder:
+        fixed = target.get("advertise") == "forge-ssh"
+        holder.bind((LOCAL, target["port"] if fixed else 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        settings = {service["id"]: {"enabled": True, "ports": {port_name: port}}}
+        (tmp_path / "sidecars.json").write_text(json.dumps(settings))
+        output = result([binary, str(tmp_path), "sidecar-start", service["id"]], port, tmp_path)
+        assert str(port) in output
+        assert ("free it" if fixed else f'"{port_name}" to another port') in output, output
+        cards = json.loads((state / "sidecars-state.json").read_text())
+        [card] = cards
+        assert card["id"] == service["id"] and not card["running"], card
+        assert card["state"] == "stopped" and card["pid"] is None, card
+        assert str(port) in card["reason"] and "refused" in card["reason"], card
