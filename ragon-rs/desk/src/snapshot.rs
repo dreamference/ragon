@@ -423,6 +423,11 @@ fn split_simple_shell_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(crate) static STREAM_QUERY_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,6 +774,29 @@ mod tests {
         fs::write(&fx.document, b"another text").unwrap();
         fx.undo();
         fx.assert_whole();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_hook_reports_undo_unavailable_for_an_indeterminate_stream_inventory() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+
+        for error in [ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED] {
+            let fx = Marked::new();
+            assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+
+            STREAM_QUERY_ERROR.set(Some(error as i32));
+            let (code, out) = run_bash_hook(&fx.desk, &fx.home, &fx.codex_home);
+            STREAM_QUERY_ERROR.set(None);
+
+            assert_eq!(code, 0);
+            let answer: Value = serde_json::from_str(out.trim()).expect("one hook message");
+            let message = answer["systemMessage"].as_str().unwrap();
+            assert!(message.contains("Undo is unavailable"), "{message}");
+            fx.assert_whole();
+        }
     }
 
     #[cfg(windows)]
