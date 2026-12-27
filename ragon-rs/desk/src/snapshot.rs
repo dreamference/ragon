@@ -690,6 +690,83 @@ mod tests {
         assert_eq!(fs::read(&document).unwrap(), b"before");
     }
 
+    #[cfg(windows)]
+    const MARK_OF_THE_WEB: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    /// A desk folder with `report.docx`, which has a stream `notes` and the Mark of the Web.
+    #[cfg(windows)]
+    struct Marked {
+        _root: tempfile::TempDir,
+        home: PathBuf,
+        desk: PathBuf,
+        codex_home: PathBuf,
+        document: PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl Marked {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("home");
+            let (desk, codex_home) = (home.join("Documents").join("Ragon"), home.join(".ragon"));
+            fs::create_dir_all(&desk).unwrap();
+            fs::create_dir(&codex_home).unwrap();
+            let document = desk.join("report.docx");
+            fs::write(&document, b"before").unwrap();
+            let marked = Self { _root: root, home, desk, codex_home, document };
+            fs::write(marked.stream("notes"), b"kept beside the text").unwrap();
+            fs::write(marked.stream("Zone.Identifier"), MARK_OF_THE_WEB).unwrap();
+            marked
+        }
+
+        fn stream(&self, name: &str) -> PathBuf {
+            let mut path = self.document.clone().into_os_string();
+            path.push(format!(":{name}"));
+            path.into()
+        }
+
+        fn undo(&self) {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let env = Some(self.codex_home.as_os_str());
+            let code = undo::run_cli_with_io(&[], Some(&self.desk), env, Some(&self.home), None, None, &mut out, &mut err);
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        }
+
+        fn assert_whole(&self) {
+            assert_eq!(fs::read(&self.document).unwrap(), b"before");
+            assert_eq!(fs::read(self.stream("notes")).expect("the stream `notes`"), b"kept beside the text");
+            assert_eq!(fs::read(self.stream("Zone.Identifier")).expect("the Mark of the Web"), MARK_OF_THE_WEB);
+        }
+    }
+
+    // Regressions for the review of tracker #1076: a document is more than its unnamed stream.
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_restores_the_named_streams_of_a_deleted_or_replaced_document() {
+        let fx = Marked::new();
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+        fs::remove_file(&fx.document).unwrap();
+        fx.undo();
+        fx.assert_whole();
+
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+        fs::remove_file(&fx.document).unwrap();
+        fs::write(&fx.document, b"another text").unwrap();
+        fx.undo();
+        fx.assert_whole();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_restores_a_removed_mark_of_the_web() {
+        let fx = Marked::new();
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+        fs::remove_file(fx.stream("Zone.Identifier")).unwrap();
+        assert_eq!(fs::read(&fx.document).unwrap(), b"before");
+        fx.undo();
+        fx.assert_whole();
+    }
+
     /// A desk folder whose snapshot cannot be kept is said so on stdout (one `systemMessage`), the
     /// tool call is never blocked (exit 0), and a folder that is not a desk folder stays silent.
     #[test]
