@@ -289,7 +289,7 @@ class NightShiftReport:
 
     @classmethod
     def write(cls, night_dir: Path, started: datetime, text: str) -> Path:
-        """Writes the report, numbering it if a report for that date exists.
+        """Writes the report, numbering it if a report for that date exists; never replaces one.
 
         Args:
             night_dir: The queue directory.
@@ -303,8 +303,15 @@ class NightShiftReport:
         reports.mkdir(parents=True, exist_ok=True)
         path = reports / f"{started:%Y-%m-%d}.md"
         counter = 2
-        while path.exists():
-            path = reports / f"{started:%Y-%m-%d}-{counter}.md"
-            counter += 1
-        path.write_text(text, encoding="utf-8", newline="\n")
-        return path
+        while True:
+            # Creating the file claims its name: a run writes its report outside `runner.lock` (it
+            # waits for other nodes first), so another run may be choosing a name at this moment.
+            try:
+                report = path.open("x", encoding="utf-8", newline="\n")
+            except FileExistsError:
+                path = reports / f"{started:%Y-%m-%d}-{counter}.md"
+                counter += 1
+                continue
+            with report:
+                report.write(text)
+            return path

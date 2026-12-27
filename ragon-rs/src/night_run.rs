@@ -1271,17 +1271,25 @@ fn reason(choice: &Choice, ran: usize, tested: bool) -> String {
 }
 
 /// Writes `reports/<date>.md` (numbered `-2`, `-3`… when one exists), in the Python runner's format.
+/// Creating the file claims its name: the Python runner writes its report without `runner.lock`.
 fn write_report(dir: &Path, started: chrono::DateTime<chrono::Local>, tasks: &[Value]) -> Result<PathBuf, String> {
     let reports = dir.join("reports");
     std::fs::create_dir_all(&reports).map_err(|error| error.to_string())?;
     let date = started.format("%Y-%m-%d").to_string();
+    let text = render(started, tasks);
     let mut path = reports.join(format!("{date}.md"));
     let mut counter = 2;
-    while path.exists() {
-        path = reports.join(format!("{date}-{counter}.md"));
-        counter += 1;
-    }
-    std::fs::write(&path, render(started, tasks)).map_err(|error| error.to_string())?;
+    let mut file = loop {
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => break file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = reports.join(format!("{date}-{counter}.md"));
+                counter += 1;
+            }
+            Err(error) => return Err(error.to_string()),
+        }
+    };
+    file.write_all(text.as_bytes()).map_err(|error| error.to_string())?;
     Ok(path)
 }
 
