@@ -27,6 +27,7 @@ from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_auth import ModelGateAuth
 from dreamference.vllm_server.model_gate_service import ModelGateService
 from dreamference.vllm_server.model_gate_tls import ModelGateTls
+from tests.test_node_report import end_process
 
 NAMES = ["localhost"]
 
@@ -631,6 +632,7 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         [
             sys.executable,
             "-I",
+            "-S",  # no installed `dreamference`, as in the container (#3691)
             str(copy / "model_gate_service.py"),
             "--listen",
             f"127.0.0.1:{port}",
@@ -657,8 +659,7 @@ def test_the_copied_service_serves_https_on_its_own_as_the_container_runs_it(tmp
         status, body, _ = ask(port, "/ragon-gate")  # plain HTTP still answers on the same port
         assert json.loads(body)["tls"] is True
     finally:
-        process.terminate()
-        _, errors = process.communicate(timeout=10)
+        _, errors = end_process(process)
     assert "Traceback" not in errors
 
 

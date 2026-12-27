@@ -32,6 +32,17 @@ class SshLinkKeys:
             raise RuntimeError("ssh-keygen could not create the pairing key")
         return NodePairing.key_path()
 
+    def own_public(self) -> str:
+        """This box's own public pairing key, without its comment.
+
+        Raises:
+            RuntimeError: The key could not be created or read.
+        """
+        fields = (NodePairing.ensure_key() or "").split()
+        if len(fields) < MIN_FIELDS or fields[0] != KEY_TYPE:
+            raise RuntimeError("this box has no ed25519 pairing key")
+        return f"{fields[0]} {fields[1]}"
+
     def peer_public(self, peer: str) -> str:
         """The peer's pairing public key, read over the pinned, key-only ssh link.
 

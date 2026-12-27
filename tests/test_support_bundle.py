@@ -946,6 +946,7 @@ ROUND3_TABLE_CASES: Final[tuple[tuple[str, str, str, bool], ...]] = (
     ),
     ("R1_count_assign_str", "secret_count=SampleTblR1Assign", "SampleTblR1Assign", False),
     ("R2_query_first_param", "GET /invite?token=SampleTblR2Q1&a=1", "SampleTblR2Q1", False),
+    ("R2_fragment_param", "open /invite#token=SampleTblR2Fragment", "SampleTblR2Fragment", False),
     ("R2_query_second_param", "GET /cb?a=1&access_token=SampleTblR2Q2", "SampleTblR2Q2", False),
     ("R2_matrix_param", "GET /app;jsessionid=SampleTblR2Matrix", "SampleTblR2Matrix", False),
     ("R3_marker_secret_hdr", '[secret]\nvalue = "SampleTblR3Secret"\n', "SampleTblR3Secret", True),

@@ -53,7 +53,7 @@ mod bound_record {
     }
 
     fn installed(url: &str, ca: &str) -> Setup {
-        Setup { installed: true, url: url.into(), ca_file: ca.into(), pair: Some("pair-1".into()) }
+        Setup { installed: true, url: url.into(), ca_file: ca.into(), pair: Some("pair-1".into()), chain: false }
     }
 
     fn env() -> ragon_advise::Env {
@@ -185,6 +185,31 @@ mod bound_record {
         std::fs::remove_file(dir.path().join("link.bind")).unwrap();
         assert_eq!(super::run_cli(&super::args(&["What changed?"])), 1);
         assert_eq!(stub.completions(), 2, "a setup that does not verify is never called");
+    }
+
+    /// `features.advisor_short_context` in the user's file reaches `ragon advise`: the advisor is
+    /// sent the short instructions, and without the switch the full ones.
+    #[test]
+    fn the_short_context_switch_of_the_config_file_reaches_a_question() {
+        use ragon_advise::packet;
+
+        let dir = tempfile::tempdir().unwrap();
+        // SAFETY: this test runs in its own process, and sets the state directory before starting the stub.
+        unsafe { std::env::set_var("RAGON_ADVISOR_STATE_DIR", dir.path()) };
+        let stub = Stub::start(Mode::Normal, Vec::new());
+        install_loopback(dir.path(), &stub.url());
+        let config = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+        let sent = |switch: &str| {
+            std::fs::write(&config, switch).unwrap();
+            assert_eq!(super::run_cli(&super::args(&["What changed?"])), 0);
+            let request = stub.requests().into_iter().rfind(|request| request.path == "/v1/chat/completions").unwrap();
+            let body: serde_json::Value = serde_json::from_str(&request.body).unwrap();
+            body["messages"][0]["content"].as_str().unwrap().to_string()
+        };
+
+        assert_eq!(sent("[features]\nadvisor_short_context = true\n"), packet::SHORT_SYSTEM_PROMPT);
+        assert_eq!(sent("[features]\nadvisor_short_context = false\n"), packet::SYSTEM_PROMPT);
     }
 
     #[test]
@@ -446,6 +471,45 @@ mod bound_record {
         remove(state.path());
         unsafe { std::env::set_var("RAGON_ADVISOR_LEVEL", "off") };
         assert!(!start(&gate).await.contains("advise --hook") && handed(setup::DOOR).is_none());
+        assert!(paths(&gate).await.is_empty());
+    }
+
+    /// Tracker #214: a chain of Macs recorded here is no advisor of this box while its switch is off.
+    #[test]
+    async fn a_chain_that_is_switched_off_does_not_hide_the_clusters_advisor() {
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let settings = codex.path().join("dreamference.toml");
+        // SAFETY: this test runs in its own process and has no worker threads that read the environment.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+            std::env::set_var("DREAMFERENCE_CONFIG_PATH", &settings);
+        }
+        install_loopback(state.path(), "http://127.0.0.1:8730");
+        let file = state.path().join("state.json");
+        let mut recorded: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        recorded["machines"] = serde_json::json!([{"name": "mini-a", "node": "", "key": ""}]);
+        std::fs::write(&file, recorded.to_string()).unwrap();
+        let start = async |switch: &str, gate: &wiremock::MockServer| {
+            std::fs::write(&settings, switch).unwrap();
+            export_setup_env_for(Some("exec"));
+            ragon_launcher::advise::meet(&gate.uri()).await;
+            register(codex.path(), false);
+            readable(&std::fs::read_to_string(codex.path().join("config.toml")).unwrap_or_default())
+        };
+
+        let gate = primary(true).await;
+        let off = start("", &gate).await;
+        assert!(off.contains("Advisor on the cluster is reviewing"), "{off}");
+        assert_eq!((handed(setup::DOOR), handed("RAGON_ADVISOR_URL")), (Some(gate.uri()), None));
+        assert_eq!(tokio::task::spawn_blocking(|| super::run_cli(&super::args(&["What changed?"]))).await.unwrap(), 0);
+        assert!(paths(&gate).await.contains(&"/ragon/v1/advisor/v1/chat/completions".to_string()));
+
+        // Switched on, this box has an advisor of its own again, and the gate hears nothing.
+        let gate = primary(true).await;
+        let on = start("[features]\nadvisor_mac_chain = true\n", &gate).await;
+        assert!(!on.contains("on the cluster") && on.contains("is reviewing"), "{on}");
+        assert_eq!(handed("RAGON_ADVISOR_URL").as_deref(), Some("http://127.0.0.1:8730"));
         assert!(paths(&gate).await.is_empty());
     }
 }

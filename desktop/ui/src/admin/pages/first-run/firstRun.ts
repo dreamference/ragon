@@ -16,7 +16,7 @@ export const FIRST_RUN_STEPS: readonly StepDef[] = [
   { id: "role", area: "nodes", actions: [] },
   { id: "remote", area: "remote", actions: ["remote.setup"], optional: true },
   { id: "bridge", area: "messengers", actions: ["signal.setup", "chat.telegram.setup"], optional: true },
-  { id: "check", area: "dashboard", actions: ["status", "host.check"] },
+  { id: "check", area: "dashboard", actions: ["dashboard.summary", "host.check"] },
 ];
 
 export type StepMark = "done" | "skipped";

@@ -65,7 +65,6 @@ describe("a retry through a primary older than the start-failure retries", () =>
       .toEqual([["smaller-context", "no-drafter"], ["no-drafter"], ["other-port"]]);
   });
 
-  // The page does not present `server.start` on a real node yet, so an action it does present shows the reading.
   it("knows a primary's inputs from the catalogue that primary sent", async () => {
     const acceptedBy = async (restart: Record<string, unknown>) => {
       const transport = await connectAdmin(async message => ({ status: 200, body: message.type === "admin/nodes"

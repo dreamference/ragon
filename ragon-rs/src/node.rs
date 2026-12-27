@@ -2290,9 +2290,9 @@ impl Request {
 }
 
 /// Whether `args` (after `node`) are one of the pairing commands: `authorize`, `unauthorize <tag>`,
-/// `pair <user@host> [port]`, `unpair <node> [--local-only]`, `id`, `request` (ask a primary to pair, node_request.rs) and the forced command's `serve-job ...`.
+/// `pair <user@host> [port]`, `unpair <node> [--local-only]`, `id`, `request` (ask a primary to pair, node_request.rs), the forced command's `serve-job ...` and the Advisor service's `advisor-stage ...`.
 pub fn is_pairing_words(args: &[&str]) -> bool {
-    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["unpair", _] | ["unpair", _, "--local-only"] | ["id"] | ["request", ..] | ["serve-job", ..])
+    matches!(args, ["authorize"] | ["unauthorize", _] | ["pair", _] | ["pair", _, _] | ["unpair", _] | ["unpair", _, "--local-only"] | ["id"] | ["request", ..] | ["serve-job", ..] | ["advisor-stage", ..])
 }
 
 /// Runs `ragon node …` and returns the exit code.

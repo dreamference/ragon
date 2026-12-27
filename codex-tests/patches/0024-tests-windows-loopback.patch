@@ -1,0 +1,95 @@
+diff --git a/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs b/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs
+--- a/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs
++++ b/codex-rs/windows-sandbox-rs/src/unified_exec/tests.rs
+@@ -13,6 +13,7 @@
+ use base64::engine::general_purpose::STANDARD as BASE64;
+ use codex_protocol::config_types::WindowsSandboxLevel;
+ use codex_protocol::models::PermissionProfile;
++use codex_protocol::permissions::NetworkSandboxPolicy;
+ use codex_utils_absolute_path::AbsolutePathBuf;
+ use codex_utils_pty::ProcessDriver;
+ use codex_utils_pty::ProcessSignal;
+@@ -1132,3 +1133,83 @@
+         assert!(stdout.contains("second"), "stdout={stdout:?}");
+     });
+ }
++
++// Ragon (patch 0071): a command without network reaches no service on this machine.
++#[test]
++#[ignore = "sets up the sandbox accounts and their network filters: hosted runner only"]
++fn elevated_loopback_is_closed_without_network() {
++    let _guard = legacy_process_test_guard();
++    let runtime = current_thread_runtime();
++    runtime.block_on(async move {
++        let cwd = sandbox_cwd();
++        let codex_home = sandbox_home("elevated-loopback");
++        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
++        // A finished handshake waits in the backlog, so nothing here has to wait for one.
++        listener
++            .set_nonblocking(true)
++            .expect("nonblocking listener");
++        let port = listener.local_addr().expect("listener address").port();
++        let url = format!("http://127.0.0.1:{port}/");
++        // Without SystemRoot no program can open a socket, and every connection would "be blocked".
++        let env_map = HashMap::from([(
++            "SystemRoot".to_string(),
++            std::env::var("SystemRoot").expect("SystemRoot"),
++        )]);
++        // curl ends with 7 when it could not connect, and with 28 when it connected and the listener,
++        // which never answers, let its time run out.
++        for (network, exit, arrives) in [
++            (NetworkSandboxPolicy::Restricted, 7, false),
++            (NetworkSandboxPolicy::Enabled, 28, true),
++        ] {
++            let permission_profile = PermissionProfile::workspace_write_with(
++                &[],
++                network,
++                /*exclude_tmpdir_env_var*/ false,
++                /*exclude_slash_tmp*/ false,
++            );
++            let spawned = spawn_windows_sandbox_session_elevated_for_permission_profile(
++                &permission_profile,
++                workspace_roots_for(cwd.as_path()).as_slice(),
++                codex_home.path(),
++                vec![
++                    "C:\\Windows\\System32\\cmd.exe".to_string(),
++                    "/d".to_string(),
++                    "/c".to_string(),
++                    format!("whoami & C:\\Windows\\System32\\curl.exe -v -sS -m 10 {url} 2>&1"),
++                ],
++                cwd.as_path(),
++                env_map.clone(),
++                /*proxy_enforced*/ false,
++                /*network_proxy_restricting_sid*/ None,
++                Some(60_000),
++                /*read_roots_override*/ None,
++                /*read_roots_include_platform_defaults*/ true,
++                /*write_roots_override*/ None,
++                &[],
++                &[],
++                /*tty*/ false,
++                /*stdin_open*/ false,
++            )
++            .await
++            .unwrap_or_else(|err| {
++                panic!(
++                    "spawn elevated loopback session: {err:#}\nsandbox log:\n{}",
++                    sandbox_log(codex_home.path())
++                )
++            });
++            let (stdout, exit_code) =
++                collect_stdout_and_exit(spawned, codex_home.path(), Duration::from_secs(90)).await;
++            let arrived = match listener.accept() {
++                Ok(_) => true,
++                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => false,
++                Err(err) => panic!("accept: {err}"),
++            };
++            let said = String::from_utf8_lossy(&stdout);
++            assert!(
++                !said.contains("failed to open socket"),
++                "{network:?}: {said}"
++            );
++            assert_eq!((exit_code, arrived), (exit, arrives), "{network:?}: {said}");
++        }
++    });
++}

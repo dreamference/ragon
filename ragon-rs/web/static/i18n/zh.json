@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{host} 上的 {app} 请求使用你的 Ragon 账户登录。",
   "access.js.authorizeApp": "{app} 请求使用你的 Ragon 账户登录。",
   "access.js.allowNamed": "允许 {app}",
-  "access.js.wrongAccount": "此 ragon web 属于另一个账户。"
+  "access.js.wrongAccount": "此 ragon web 属于另一个账户。",
+  "access.invite.pageTitle": "设置您的密码 - Ragon",
+  "access.invite.heading": "设置您的密码",
+  "access.invite.inviteIntro": "为您在此节点上的账户选择名称和密码。",
+  "access.invite.resetIntro": "为您的账户设置新密码。您已打开的会话将结束。",
+  "access.invite.codeIntro": "输入邀请代码，或打开您收到的链接。",
+  "access.invite.repeat": "再次输入密码",
+  "access.invite.save": "设置密码",
+  "access.invite.next": "继续",
+  "access.invite.notEncrypted": "此地址未加密，因此无法在这里设置密码。请向管理员索取新链接。",
+  "access.js.inviteInvalid": "此链接或代码无效、已被使用或已过期。请索取新的。",
+  "access.js.inviteLimited": "尝试次数过多。请等几分钟后重试。",
+  "access.js.inviteName": "名称由 1 到 32 个字母、数字、点、下划线或连字符组成。",
+  "access.js.invitePassword": "该密码无法使用。请使用 12 到 256 个字符，且不要使用常见密码。",
+  "access.js.inviteMismatch": "两次输入的密码不一致。",
+  "access.js.inviteCompany": "请改用您的公司账户登录。",
+  "access.js.inviteDone": "密码已设置。请以 {name} 登录。",
+  "access.js.inviteElsewhere": "密码已设置。请在您自己的设备上，通过 Ragon 应用或 ragon login 以 {name} 登录。"
 }

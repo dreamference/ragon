@@ -14,16 +14,19 @@ import itertools
 import os
 import signal
 import socket
+import socketserver
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from psi_threads import current_name, running
+from psi_threads import current_name, running, write_record
+from simulated_cgroup import SimulatedCgroup
 
 from dreamference.vllm_server import psi_guard_unit, psi_watchdog
 from dreamference.vllm_server.psi_watchdog import MemoryPressureWatchdog
@@ -31,7 +34,6 @@ from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
 NOTHING = {"journal": 0, "file": 0, "inbox": 0}
 ONCE = {"journal": 1, "file": 1, "inbox": 1}
-TARGET_PIDS = (99990001, 99990002)  # Above any pid the kernel gives out.
 FILE_ONLY = {**NOTHING, "file": 1}
 TRIP = "memory stalled 27%"
 SOON_S = 3.0
@@ -80,16 +82,19 @@ class Host:
         )
         guard._container_id = "original-id"
         guard._direct_kill_ok = route == "direct"
-        monkeypatch.setattr(guard, "_read_cgroup_pids", lambda: list(TARGET_PIDS))
-        monkeypatch.setattr(guard, "_ensure_cgroup_resolved", lambda: None)
-        monkeypatch.setattr(guard, "_docker_api", self._api)
-        monkeypatch.setattr(psi_watchdog, "sys", SimpleNamespace(stdout=self.out))
-        kill = os.kill
+        # The kernel's part is in test_psi_watchdog_paths.py; here the container ends at once.
         monkeypatch.setattr(
-            psi_watchdog.os,
-            "kill",
-            lambda pid, sig: self._act("signal", pid) if pid in TARGET_PIDS else kill(pid, sig),
+            guard, "_kill_cgroup", lambda: self._act("cgroup kill", "original-id") or True
         )
+        monkeypatch.setattr(guard, "_cgroup_empty", lambda: True)
+        monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 0.0)
+        monkeypatch.setattr(guard, "_resolve", lambda *_: None)
+        monkeypatch.setattr(guard, "_docker_api", self._api)
+        # No answer about names; test_psi_watchdog_paths.py has the trips with one.
+        monkeypatch.setattr(guard, "_look_up", lambda container: None)
+        monkeypatch.setattr(psi_watchdog, "sys", SimpleNamespace(stdout=self.out))
+        # One try at the restart policy, unless a test asks for more.
+        monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", ())
         monkeypatch.setattr(psi_watchdog.subprocess, "run", self._docker)
         monkeypatch.setattr(psi_watchdog.subprocess, "Popen", self._popen)
         monkeypatch.setattr(psi_watchdog, "which", lambda command: command)
@@ -147,7 +152,7 @@ class Host:
 
     def _api(self, action, body=b""):
         what = "api " + action.partition("?")[0]
-        self._act(what, self.guard._container_id or self.guard.container_name)
+        self._act(what, self.guard._container_id)
         return self.answers[what]
 
     def _docker(self, argv, **kwargs):
@@ -253,6 +258,7 @@ from dreamference.vllm_server import psi_watchdog
 psi_watchdog.read_memory_pressure_full = lambda: (0.0, 27.0)
 threading.stack_size(4 << 20)
 guard = psi_watchdog.MemoryPressureWatchdog("stand-in")
+guard._container_id = "container-id"
 killed = threading.Event()
 guard._kill = lambda: killed.set() or True
 status = Path("/proc/self/status").read_text().splitlines()
@@ -507,14 +513,16 @@ def test_a_stop_while_the_pressure_is_read_prevents_the_kill(monkeypatch, host, 
 
 
 def test_a_stop_after_the_kill_began_takes_nothing_back(host):
-    killing = host.hang("signal")
+    killing = host.hang("cgroup kill")
     host.trip()
     assert killing.wait(SOON_S)
     host.guard.stop_requested = True
     host.release.set()
     host.guard.stop()
 
-    assert host.guard.killed and host.record() == ONCE
+    assert host.record() == ONCE
+    host.guard._thread.join(timeout=10)  # `killed` comes after the restart policy.
+    assert host.guard.killed
 
 
 def _statements_before_the_kill():
@@ -574,6 +582,8 @@ def test_a_stop_waits_only_so_long_for_a_trip_that_stands_still(monkeypatch, hos
     monkeypatch.setattr(psi_watchdog, "STOP_WAIT_S", 0.5)
     for line in _statements_before_the_kill():
         guard = MemoryPressureWatchdog("model", sample_interval_s=0.01)
+        guard._container_id = "original-id"
+        monkeypatch.setattr(guard, "_look_up", lambda container: None)
         monkeypatch.setattr(guard, "_kill", lambda: True)
         monkeypatch.setattr(guard, "_unclaimed", {})
         paused, go_on = _pause_the_trip(monkeypatch, line)
@@ -591,9 +601,14 @@ def test_a_stop_waits_only_so_long_for_a_trip_that_stands_still(monkeypatch, hos
 
 def test_a_second_stop_does_not_wait_for_a_trip_that_cannot_come(monkeypatch, host):
     asked, answer = threading.Event(), threading.Event()
-    monkeypatch.setattr(
-        host.guard, "_ensure_cgroup_resolved", lambda: (asked.set(), answer.wait(10))
-    )
+
+    def unanswered(*question):
+        asked.set()
+        answer.wait(10)
+
+    monkeypatch.setattr(host.guard, "_resolve", MemoryPressureWatchdog._resolve.__get__(host.guard))
+    monkeypatch.setattr(host.guard, "_ask_docker", unanswered)
+    host.guard._container_id = None
     host.start()
     assert asked.wait(SOON_S)
     began = time.monotonic()
@@ -688,7 +703,7 @@ def test_the_foreground_guard_ends_after_a_failed_kill_so_that_its_unit_starts_i
     assert ended_by_itself, "the unit stays active and nobody samples"
     assert codes == [1]  # Restart=on-failure
     assert host.record() == ONCE
-    assert "every path to kill" in host.out.getvalue()
+    assert "no path to kill" in host.out.getvalue()
 
 
 @pytest.mark.parametrize("tripped", [False, True], ids=["watching", "tripped"])
@@ -745,13 +760,15 @@ def test_an_error_in_the_foreground_guard_lets_a_trip_finish(monkeypatch, host, 
             raise MemoryError
 
     monkeypatch.setattr(psi_watchdog, "SimpleQueue", Broken)
-    killing = host.hang("signal")
+    killing = host.hang("cgroup kill")
     host.pressure.set()
     thread, codes = _main_in_a_thread()
     thread.join(timeout=10)
 
     assert [type(code) for code in codes] == [MemoryError]
-    assert host.guard.killed and host.record() == ONCE
+    assert host.record() == ONCE
+    host.guard._thread.join(timeout=10)  # `killed` comes after the restart policy.
+    assert host.guard.killed
 
 
 # Stop without a trip
@@ -785,15 +802,8 @@ def _raise_at(monkeypatch, host, step, error):
         host.actions.append((step, None, host.record()))
         raise error("stand-in")
 
-    if step == "read":
-        monkeypatch.setattr(host.guard, "_read_cgroup_pids", broken)
-    elif step == "signal":
-        kill = os.kill
-        monkeypatch.setattr(
-            psi_watchdog.os,
-            "kill",
-            lambda pid, sig: broken() if pid in TARGET_PIDS else kill(pid, sig),
-        )
+    if step == "cgroup kill":
+        monkeypatch.setattr(host.guard, "_kill_cgroup", broken)
     elif step == "request":
         _answer_from_socket(monkeypatch, host, SimpleNamespace(AF_UNIX=1, SOCK_STREAM=1), broken)
     else:
@@ -822,7 +832,7 @@ ANY_ERROR = [MemoryError, RuntimeError, PermissionError, OSError]
 @pytest.mark.parametrize(
     ("step", "killer"),
     [
-        *itertools.product(["read", "signal"], ["api kill", "kill", None]),
+        *itertools.product(["cgroup kill"], ["api kill", "kill", None]),
         ("request", "kill"),
         ("request", None),
         ("kill", "api kill"),
@@ -833,9 +843,7 @@ def test_an_error_in_one_kill_path_leaves_the_others_their_turn(
     monkeypatch, host, step, error, killer
 ):
     paths = {
-        "read": ["read", "api kill", "kill"],
-        # A process that is gone is no reason to leave out the next one.
-        "signal": ["signal"] * (2 if error is OSError else 1) + ["api kill", "kill"],
+        "cgroup kill": ["cgroup kill", "api kill", "kill"],
         "request": ["request", "kill"],
         "kill": ["api kill", "kill"],
     }[step]
@@ -854,24 +862,22 @@ def test_an_error_in_one_kill_path_leaves_the_others_their_turn(
     assert host.guard.killed is bool(killer)
     assert host.record() == ONCE
     assert len(host.outcomes) == bool(killer)
-    assert host.out.getvalue().count("every path to kill 'model' failed") == (not killer)
+    assert host.out.getvalue().count("no path to kill 'model' reported success") == (not killer)
 
 
-@pytest.mark.parametrize("error", [MemoryError, RuntimeError, PermissionError])
-def test_a_container_signalled_in_part_is_not_killed(monkeypatch, host, error):
+@pytest.mark.parametrize("error", ANY_ERROR)
+def test_a_container_that_nobody_saw_end_is_not_killed(monkeypatch, host, error):
     host.status = 1
-    kill = os.kill  # The host's stand-in.
+    monkeypatch.setattr(psi_watchdog, "CGROUP_EMPTY_LIMIT_S", 0.1)
 
-    def second_fails(pid, sig):
-        kill(pid, sig)
-        if pid == TARGET_PIDS[1]:
-            raise error("stand-in")
+    def broken():
+        raise error("stand-in")
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", second_fails)
+    monkeypatch.setattr(host.guard, "_cgroup_empty", broken)
     host.trip()
     host.guard._thread.join(timeout=10)
 
-    assert host.did() == ["signal", "signal", "api kill", "kill"]
+    assert host.did() == ["cgroup kill", "api update", "api kill", "kill"]
     assert not host.guard.killed and host.record() == ONCE
 
 
@@ -933,7 +939,7 @@ def test_an_error_after_the_kill_does_not_undo_it(monkeypatch, host, step, error
     host.trip()
     host.guard._thread.join(timeout=10)
 
-    assert host.did() == ["signal", "signal", "api update", "update"]
+    assert host.did() == ["cgroup kill", "api update", "update"]
     assert host.guard.killed and host.record() == ONCE
     assert len(host.outcomes) == 1
 
@@ -941,8 +947,8 @@ def test_an_error_after_the_kill_does_not_undo_it(monkeypatch, host, step, error
 @pytest.mark.parametrize(
     ("host", "event", "did"),
     [
-        ("direct", "_hold_over", ["signal", "signal", "api update", "update"]),
-        ("direct", "_reports_due", ["signal", "signal", "api update", "update"]),
+        ("direct", "_hold_over", ["cgroup kill", "api update", "update"]),
+        ("direct", "_reports_due", ["cgroup kill", "api update", "update"]),
         ("fallback", "_hold_over", ["api kill", "kill"]),
     ],
     indirect=["host"],
@@ -991,7 +997,7 @@ def test_an_error_while_the_fallback_runs_does_not_abandon_it(monkeypatch, host)
 @pytest.mark.parametrize(
     ("host", "kill"),
     [
-        ("direct", ["signal", "signal"]),
+        ("direct", ["cgroup kill"]),
         ("socket", ["api kill"]),
         ("fallback", ["api kill", "kill"]),
     ],
@@ -1013,7 +1019,7 @@ def test_the_record_does_not_wait_for_the_restart_policy(host, step):
     host.trip()
     assert updating.wait(SOON_S)
 
-    assert host.did()[:2] == ["signal", "signal"]
+    assert host.did()[:1] == ["cgroup kill"]
     assert _within(SOON_S, lambda: host.record() == ONCE), host.record()
     assert host.outcomes == []
 
@@ -1159,7 +1165,7 @@ def test_a_retried_report_thread_that_hangs_as_it_starts_holds_up_no_kill(monkey
     monkeypatch.setattr(UnwaitedThread, "start", hang)
     host.trip()
     assert starting.wait(SOON_S)
-    assert host.did() == (["signal"] * 2 if host.guard._direct_kill_ok else ["api kill", "kill"])
+    assert host.did() == (["cgroup kill"] if host.guard._direct_kill_ok else ["api kill", "kill"])
 
 
 @linux_only
@@ -1253,50 +1259,123 @@ def test_a_fallback_after_a_lost_reply_spares_a_new_container_with_the_name(monk
     assert running == {"original-id": False, "new-id": True}
 
 
-@pytest.mark.parametrize(
-    ("resolved", "target"), [("original-id", "original-id"), (None, "model")], ids=["id", "name"]
-)
+@pytest.mark.parametrize("resolved", ["original-id", None], ids=["id", "no id"])
 @pytest.mark.parametrize("room", [True, False], ids=["threads", "no threads"])
 @pytest.mark.parametrize("host", ["direct", "fallback"], indirect=True)
-def test_every_call_names_the_id_and_the_name_only_without_one(
-    monkeypatch, host, room, resolved, target
-):
+def test_every_call_names_the_id_and_without_one_there_is_none(monkeypatch, host, room, resolved):
     host.guard._container_id = resolved
     host.answers["api kill"] = None  # Sent, no answer: the last step asks whether it stopped.
     host.status = 1
     if not room:
         _limit_threads(monkeypatch, lambda thread: thread.name == "psi-report")
     host.trip()
+    if resolved is None:  # Docker looks a name up anew each time: it is no target (#3999).
+        assert _within(SOON_S, lambda: "nothing was stopped" in host.out.getvalue())
+        time.sleep(0.2)  # As many readings more.
+        assert host.actions == [] and not host.guard.tripped and host.guard._thread.is_alive()
+        return
     host.guard._thread.join(timeout=10)
 
-    calls = [(what, named) for what, named, _ in host.actions if what != "signal"]
+    calls = [(what, named) for what, named, _ in host.actions if what != "cgroup kill"]
     if host.guard._direct_kill_ok:
-        assert calls == [("api update", target), ("update", target)]
+        assert calls == [("api update", resolved), ("update", resolved)]
     else:
-        assert calls == [("api kill", target), ("kill", target), ("inspect", target)]
-        assert f"docker kill {target}\n" in host.out.getvalue()
+        assert calls == [("api kill", resolved), ("kill", resolved), ("inspect", resolved)]
+        assert f"docker kill {resolved}\n" in host.out.getvalue()
 
 
 def test_a_resolved_id_is_kept_while_its_cgroup_is_not_found(monkeypatch, tmp_path):
     # The name moves to a new container in between; the guard stays with the one it resolved.
-    owner, asked = ["original-id"], []
+    original, new = "9a" * 32, "b7" * 32
+    owner, asked = [original], []
 
     def docker(argv, **kwargs):
         asked.append(argv)
         return SimpleNamespace(returncode=0, stdout=owner[0] + "\n")
 
-    monkeypatch.setattr(psi_watchdog, "CGROUP_PROCS_CANDIDATES", (str(tmp_path / "{id}"),))
+    monkeypatch.setattr(psi_watchdog, "CGROUP_CANDIDATES", (str(tmp_path / "{id}"),))
     monkeypatch.setattr(psi_watchdog.subprocess, "run", docker)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+    write_record(original, "model")
     guard = MemoryPressureWatchdog("model")
-    guard._ensure_cgroup_resolved()
-    owner[0] = "new-id"
-    guard._ensure_cgroup_resolved()
-    assert guard._container_id == "original-id" and guard._cgroup_procs is None
+    guard._sample(None)
+    guard._resolver.join(5)
+    owner[0] = new
+    guard._sample(None)
+    assert guard._container_id == original and guard._cgroup is None
 
-    (tmp_path / "original-id").write_text("")
-    guard._ensure_cgroup_resolved()
-    assert guard._cgroup_procs == str(tmp_path / "original-id")
+    (tmp_path / original).mkdir()
+    guard._sample(None)
+    assert guard._cgroup == str(tmp_path / original)
     assert len(asked) == 1
+
+
+class LateDocker(BaseHTTPRequestHandler):
+    """dockerd between a container's kill and its own notice of the end: every update fails (#2372)."""
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["content-length"]))
+        self.server.asked.append((self.path, time.monotonic()))
+        noticed = time.monotonic() >= self.server.notices_at
+        self.server.policy = "no" if noticed else self.server.policy
+        self.send_response(200 if noticed else 500)
+        self.end_headers()
+
+    def address_string(self):
+        return "docker"
+
+    def log_message(self, *args):
+        pass
+
+
+@linux_only
+def test_the_restart_policy_is_off_once_docker_has_seen_the_container_end(monkeypatch, tmp_path):
+    """Tracker #2372: Docker answers 500 until then, over the socket and to its command alike."""
+    command = tmp_path / "docker"
+    command.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    command.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
+    guard = MemoryPressureWatchdog("model")
+    guard._container_id, guard._cgroup = "original-id", str(cgroup.folder)
+    guard._direct_kill_ok = True
+    # A socket's path has room for 107 characters, which the test's own folder may exceed.
+    with (
+        tempfile.TemporaryDirectory() as folder,
+        socketserver.UnixStreamServer(f"{folder}/docker.sock", LateDocker) as docker,
+    ):
+        docker.asked, docker.policy = [], "unless-stopped"
+        docker.notices_at = time.monotonic() + 1.04
+        threading.Thread(target=docker.serve_forever, daemon=True).start()
+        monkeypatch.setenv("DOCKER_HOST", f"unix://{folder}/docker.sock")
+        try:
+            assert guard._kill()
+        finally:
+            docker.shutdown()
+    assert docker.policy == "no", docker.asked
+    assert {path for path, _ in docker.asked} == {"/containers/original-id/update"}
+
+
+def test_a_docker_that_never_takes_the_restart_policy_does_not_hold_the_guard(monkeypatch, host):
+    host.status = 1
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01))
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did() == ["cgroup kill", *["api update", "update"] * 3]
+    assert host.guard.killed and host.record() == ONCE
+    assert len(host.outcomes) == 1
+
+
+def test_a_docker_that_hangs_is_not_asked_about_the_restart_policy_again(monkeypatch, host):
+    host.status = 1
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01))
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_LIMIT_S", 0.0)
+    host.trip()
+    host.guard._thread.join(timeout=10)
+
+    assert host.did() == ["cgroup kill", "api update", "update"]
+    assert host.guard.killed and host.record() == ONCE
 
 
 # Stop during a trip
@@ -1335,12 +1414,12 @@ ROOM = ("always", "by the trip", "after a kill action", "for two", "for one", "n
 # Where the trip is held: (route, the calls that stay silent, the calls until the stop).
 STAGES = {
     "answered": ("socket", (), ["api kill"]),
-    "policy request": ("direct", ("api update",), ["signal", "signal", "api update"]),
-    "policy command": ("direct", ("update",), ["signal", "signal", "api update", "update"]),
+    "policy request": ("direct", ("api update",), ["cgroup kill", "api update"]),
+    "policy command": ("direct", ("update",), ["cgroup kill", "api update", "update"]),
     "request": ("fallback", ("api kill",), ["api kill"]),
     "fallback": ("fallback", ("kill",), ["api kill", "kill"]),
     "question": ("fallback", ("inspect",), ["api kill", "kill", "inspect"]),
-    "policy launch": ("direct", ("update launch",), ["signal", "signal", "api update", "update"]),
+    "policy launch": ("direct", ("update launch",), ["cgroup kill", "api update", "update"]),
     "fallback launch": ("fallback", ("kill launch",), ["api kill", "kill"]),
     "question launch": ("fallback", ("inspect launch",), ["api kill", "kill", "inspect"]),
 }
@@ -1446,6 +1525,8 @@ def _set_the_stage(monkeypatch, host, stage):
         ("INBOX_TIMEOUT_S", 0.2),
         ("STOP_WAIT_S", 1.0),
         ("DOCKER_CLI_LIMIT_S", 2.5),
+        ("RESTART_POLICY_PAUSES_S", (0.05, 0.1)),
+        ("RESTART_POLICY_LIMIT_S", 0.5),
     ):
         monkeypatch.setattr(psi_watchdog, limit, seconds)
     for call in STAGES[stage][1]:
@@ -1461,6 +1542,58 @@ def _set_the_stage(monkeypatch, host, stage):
             host.release.wait(30 if what in ("kill", "update") else 0.2)
 
     monkeypatch.setattr(host, "_act", bounded)
+
+
+def _time_the_holds_from_their_events(monkeypatch, host, route, expected):
+    """Makes the two scaled limits wait for what they stand for, so that load costs no record.
+
+    A report's hold runs out only once the `docker kill` it goes beside has been called, and
+    `stop()` starts its own limit only once the record is as `expected`. Both limits still run.
+
+    Returns:
+        list[float]: The limit of every wait that `stop()` asked for.
+    """
+    guard, asked = host.guard, []
+    hold, settled = guard._hold_over.wait, guard._settled.wait
+
+    def held(timeout):
+        if route == "fallback":
+            _within(SOON_S, lambda: "kill" in host.did() or guard._hold_over.is_set())
+        return hold(timeout)
+
+    def stopping(timeout):
+        asked.append(timeout)
+        _within(SOON_S, lambda: host.record() == expected())
+        return settled(timeout)
+
+    monkeypatch.setattr(guard._hold_over, "wait", held)
+    monkeypatch.setattr(guard._settled, "wait", stopping)
+    return asked
+
+
+@linux_only
+@pytest.mark.parametrize("late", ["the kill's launch", "the reports"])
+def test_a_slow_machine_leaves_the_same_record(monkeypatch, tmp_path, late):
+    """The cell that failed once under load, with a loaded machine's delays put in (#3723)."""
+    popen, send = Host._popen, MemoryPressureWatchdog._send
+
+    def late_launch(host, argv, **kwargs):
+        if argv[:2] == ["docker", "kill"]:
+            time.sleep(2 * psi_watchdog.REPORT_HOLD_S)
+        return popen(host, argv, **kwargs)
+
+    def late_report(guard, name):
+        if current_name() == "psi-report":
+            time.sleep(1.5 * psi_watchdog.STOP_WAIT_S)
+        send(guard, name)
+
+    if late == "the reports":
+        monkeypatch.setattr(MemoryPressureWatchdog, "_send", late_report)
+    else:
+        monkeypatch.setattr(Host, "_popen", late_launch)
+    test_every_pair_of_states_leaves_its_record(
+        monkeypatch, tmp_path, "for two", "fallback launch", "inbox launch", True
+    )
 
 
 @linux_only
@@ -1482,6 +1615,7 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
     _set_the_stage(monkeypatch, host, stage)
     _stall(monkeypatch, host, stalled)
     started = _limit_room(monkeypatch, host, room)
+    asked = _time_the_holds_from_their_events(monkeypatch, host, route, lambda: now)
     try:
         host.start()
         started.set()
@@ -1494,6 +1628,7 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
             began = time.monotonic()
             host.guard.stop()
             assert time.monotonic() - began < SOON_S
+            assert set(asked) <= {psi_watchdog.STOP_WAIT_S}
         else:
             assert _within(SOON_S, lambda: host.record() == now), host.record()
         assert host.record() == now
@@ -1508,9 +1643,11 @@ def test_every_pair_of_states_leaves_its_record(monkeypatch, tmp_path, room, sta
     finally:
         host.end()
 
-    kills = [record for what, _, record in host.actions if what in ("signal", "api kill", "kill")]
+    kills = [
+        record for what, _, record in host.actions if what in ("cgroup kill", "api kill", "kill")
+    ]
     assert kills == [NOTHING] * len(kills)
-    assert {target for what, target, _ in host.actions if what != "signal"} == {"original-id"}
+    assert {target for what, target, _ in host.actions if what != "cgroup kill"} == {"original-id"}
     if room == "never":  # The file is out before a call that only follows the kill.
         later = [record for what, _, record in host.actions if what in LATER_CALLS]
         assert later == [{**NOTHING, "file": int(stalled != "file")}] * len(later)
@@ -1650,12 +1787,17 @@ from pathlib import Path
 from dreamference.vllm_server import psi_watchdog
 
 home = Path(sys.argv[1])
-psi_watchdog.CGROUP_PROCS_CANDIDATES = (str(home / "{id}.procs"),)
-asked = home / "docker.log"
+psi_watchdog.CGROUP_CANDIDATES = (str(home / "{id}"),)
+find, found = psi_watchdog.MemoryPressureWatchdog._find_cgroup, []
+
+def finds(guard, container_id):
+    find(guard, container_id)
+    found.append(container_id)
 
 def pressure():
-    resolved = asked.exists() and "inspect" in asked.read_text()
-    return (0.0, 27.0) if resolved else (0.0, 0.0)
+    return (0.0, 27.0) if found else (0.0, 0.0)
+
+psi_watchdog.MemoryPressureWatchdog._find_cgroup = finds
 
 psi_watchdog.read_memory_pressure_full = pressure
 raise SystemExit(psi_watchdog.main(["model"]))
@@ -1666,7 +1808,7 @@ raise SystemExit(psi_watchdog.main(["model"]))
 @pytest.mark.parametrize(
     ("at", "stalled"),
     [
-        ("signals", None),
+        ("cgroup kill", None),
         ("update", None),
         ("update", "file"),
         ("request", None),
@@ -1675,23 +1817,24 @@ raise SystemExit(psi_watchdog.main(["model"]))
 )
 def test_the_guard_process_stopped_during_a_trip_leaves_kill_and_record(tmp_path, at, stalled):
     # The unit's own process with a real SIGTERM. dockerd accepts and never answers, `docker
-    # update` and `docker kill` hang; the guarded "container" is one process of this test.
+    # update` and `docker kill` hang; this test is the kernel for the simulated container.
+    original = "9a" * 32
     asked, noticed = tmp_path / "docker.log", tmp_path / "inbox.log"
     log = tmp_path / ".local/state/ragon/psi-trips.log"
+    write_record(original, "model", tmp_path)
     if stalled == "file":
-        log.parent.mkdir(parents=True)
         os.mkfifo(log)
     tools = tmp_path / "bin"
     tools.mkdir()
     scripts = {
-        "docker": f'echo "$@" >> "{asked}"\n[ "$1" = inspect ] && echo original-id && exit 0\n'
+        "docker": f'echo "$@" >> "{asked}"\n[ "$1" = inspect ] && echo {original} && exit 0\n'
         "exec sleep 60\n",
         "coord-inbox": f'echo "$@" >> "{noticed}"\n',
     }
     for name, body in scripts.items():
         (tools / name).write_text("#!/bin/sh\n" + body)
         (tools / name).chmod(0o755)
-    direct = at in ("signals", "update")
+    direct, cgroup = at in ("cgroup kill", "update"), tmp_path / original
 
     def said(path, words):
         return path.exists() and words in path.read_text()
@@ -1700,13 +1843,14 @@ def test_the_guard_process_stopped_during_a_trip_leaves_kill_and_record(tmp_path
         tempfile.TemporaryDirectory() as short,
         socket.socket(socket.AF_UNIX) as mute,
         (tmp_path / "out").open("wb") as out,
-        subprocess.Popen(["sleep", "60"]) as container,
     ):
         mute.bind(f"{short}/docker.sock")
         mute.listen(8)
         mute.settimeout(20)
         if direct:
-            (tmp_path / "original-id.procs").write_text(f"{container.pid}\n")
+            cgroup.mkdir()
+            (cgroup / "cgroup.events").write_text("populated 1\n")
+            (cgroup / "cgroup.kill").touch()
         guard = subprocess.Popen(
             [sys.executable, "-u", "-c", GUARD_PROCESS, str(tmp_path)],
             stdin=subprocess.DEVNULL,
@@ -1720,12 +1864,14 @@ def test_the_guard_process_stopped_during_a_trip_leaves_kill_and_record(tmp_path
             cwd=Path(__file__).parents[1],
         )
         try:
-            if at == "signals":
-                assert container.wait(timeout=20) == -signal.SIGKILL
-            elif at == "request":
+            if direct:
+                assert _within(20, lambda: said(cgroup / "cgroup.kill", "1"))
+                (cgroup / "cgroup.events").write_text("populated 0\n")
+            if at == "request":
                 mute.accept()
-            else:
-                step = "update --restart=no original-id" if at == "update" else "kill original-id"
+            elif at != "cgroup kill":
+                step = "update --restart=no" if at == "update" else "kill"
+                step = f"{step} {original}"
                 assert _within(25, lambda: said(asked, step))
             began = time.monotonic()
             guard.terminate()
@@ -1735,14 +1881,12 @@ def test_the_guard_process_stopped_during_a_trip_leaves_kill_and_record(tmp_path
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(guard.pid, signal.SIGKILL)
             guard.wait(timeout=10)
-            container.kill()
 
     assert took < STOP_LIMIT_S
-    if direct:
-        assert container.returncode == -signal.SIGKILL
-    else:
-        assert said(asked, "kill original-id")
-    assert "model" not in asked.read_text().replace("inspect --format {{.Id}} model", "")
+    if not direct:
+        assert said(asked, f"kill {original}")
+    question = "inspect --type=container --format {{.Id}} model"
+    assert "model" not in asked.read_text().replace(question, "")
     assert (tmp_path / "out").read_text().count(TRIP) == 1
     assert said(noticed, TRIP)
     if stalled != "file":
@@ -1755,7 +1899,7 @@ from pathlib import Path
 from dreamference.vllm_server import psi_watchdog
 from dreamference.vllm_server.unwaited_thread import UnwaitedThread
 
-home, room, target = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+home, room, direct = Path(sys.argv[1]), int(sys.argv[2]), bool(int(sys.argv[3]))
 start, started = UnwaitedThread.start, []
 one, second = threading.Lock(), threading.Event()
 
@@ -1768,20 +1912,25 @@ def limited(thread):
         started.append(thread)
         number = len(started)
     start(thread)
-    if target and number == 1:
+    if direct and number == 1:
         second.wait(0.5)  # Whoever else hands out threads does it now, before this one is noted.
     elif number == 2:
         second.set()
 
 UnwaitedThread.start = limited
 psi_watchdog.REPORT_HOLD_S, psi_watchdog.STOP_WAIT_S = 0.5, 2.0
+psi_watchdog.STAYS_DOWN_S = 0.1
 psi_watchdog.read_memory_pressure_full = lambda: (0.0, 27.0 * (home / "trip").exists())
 guard_class = psi_watchdog.MemoryPressureWatchdog
-guard_class._ensure_cgroup_resolved = lambda guard: None
-if target:
-    begin = guard_class.start
-    guard_class._read_cgroup_pids = lambda guard: [target]
-    guard_class.start = lambda guard: setattr(guard, "_direct_kill_ok", True) or begin(guard)
+guard_class._resolve = lambda *_: None
+guard_class._kill_cgroup = guard_class._cgroup_empty = lambda guard: True
+begin = guard_class.start
+
+def bound(guard):  # As after a healthy minute.
+    guard._container_id, guard._direct_kill_ok = "original-id", direct
+    return begin(guard)
+
+guard_class.start = bound
 raise SystemExit(psi_watchdog.main(["model"]))
 """
 
@@ -1797,8 +1946,8 @@ def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
     tmp_path, room, expected, first_sample
 ):
     # A write lease on the command makes the kernel hold the exec; the record is read after the
-    # guard's exit and before the lease is given back. A trip on the first sample signals the
-    # target itself, so that its report threads are due while start() may still be running.
+    # guard's exit and before the lease is given back. A trip on the first sample kills
+    # directly, so that its report threads are due while start() may still be running.
     import fcntl
 
     docker, noticed, out = (tmp_path / name for name in ("docker", "inbox.log", "out"))
@@ -1815,11 +1964,10 @@ def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
             (tmp_path / "trip").touch()
         with (
             out.open("wb") as stdout,
-            subprocess.Popen(["sleep", "60"]) as target,
             subprocess.Popen(
                 [
                     *(sys.executable, "-u", "-c", LAUNCH_PROCESS, str(tmp_path), str(room)),
-                    str(target.pid if first_sample else 0),
+                    str(int(first_sample)),
                 ],
                 stdin=subprocess.DEVNULL,
                 stdout=stdout,
@@ -1843,7 +1991,6 @@ def test_the_guard_process_stopped_while_docker_cannot_start_leaves_its_file(
                 }
             finally:
                 guard.kill()
-                target.kill()
     finally:
         fcntl.fcntl(lease, fcntl.F_SETLEASE, fcntl.F_UNLCK)
         os.close(lease)

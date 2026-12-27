@@ -4,8 +4,10 @@ Only the `docker` executable is a stand-in: `server start`'s own step, the setti
 `node.json` and the memory check's allowance are the shipped code.
 """
 
+import importlib
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -209,11 +211,27 @@ def test_a_machine_that_is_no_node_starts_none(node, monkeypatch):
 
 @pytest.mark.parametrize(("platform", "named"), [("darwin", "macOS"), ("win32", "Windows")])
 def test_another_platform_is_named_instead_of_a_port(node, monkeypatch, platform, named):
+    # Imported while `sys.platform` still names this machine: imported first under "win32", the
+    # standard library looks for Windows' certificate store (tracker #2642).
+    importlib.import_module("dreamference.night_shift.night_shift_settings")
     monkeypatch.setattr("sys.platform", platform)
     node.start()
     assert node.docker.argv() == []
     told = NodeSettings.api_services()
     assert told["embeddings"] == told["speech"] == {"platform": named}
+
+
+def test_the_windows_case_passes_in_a_process_of_its_own():
+    """Run alone, nothing has imported what the faked platform must not (tracker #2642)."""
+    case = f"{__file__}::test_another_platform_is_named_instead_of_a_port[win32-Windows]"
+    ran = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", case],
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+
+    assert ran.returncode == 0, ran.stdout[-3000:]
 
 
 # -- a start that fails ------------------------------------------------------------------------------

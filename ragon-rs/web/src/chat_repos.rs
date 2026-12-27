@@ -286,7 +286,7 @@ pub fn statvfs_free_bytes(path: &Path) -> Result<u64, String> {
 }
 
 fn systemctl_swe_active() -> bool {
-    let mut child = match std::process::Command::new("systemctl")
+    let mut child = match ragon_safegit::programs::start("systemctl")
         .args(["--user", "list-units", "--state=active", "--no-legend", "ragon-swe-*"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -1684,7 +1684,7 @@ pub fn count_porcelain_lines_sync(server: &Server, checkout_dir: &Path) -> u32 {
     // The agent can write the checkout's own git config and this runs outside the sandbox, so the
     // command is ragon_safegit's (every program-naming key pinned, the checkout's driver names
     // blanked, a hung git killed after ten seconds), run in a clean environment.
-    let mut cmd = ragon_safegit::command(checkout_dir, &["status", "--porcelain"]);
+    let Ok(mut cmd) = ragon_safegit::command(checkout_dir, &["status", "--porcelain"]) else { return 0 };
     cmd.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", path);
@@ -2281,7 +2281,7 @@ fn build_git_command(
         ensure_git_helpers_for_forge(&server.config.state_dir, &base_url).map_err(|e| e.to_string())?;
     let hooks_arg = format!("core.hooksPath={}", hooks_dir.display());
 
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(ragon_safegit::programs::start("git").into_program().map_err(|e| e.to_string())?);
     cmd.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", path);
@@ -3521,6 +3521,7 @@ fn find_checked_out_thread(server: &Server, thread: &str) -> Result<(CheckoutRec
 /// `merge_in_progress`, and (when `intent` is given) a single-use 32-hex confirmation nonce `confirm`.
 async fn repo_state(
     State(server): State<Arc<Server>>,
+    caller: Option<axum::Extension<crate::server::AdmittedCaller>>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -3547,7 +3548,7 @@ async fn repo_state(
             json!({ "error": "intent must be commit, push, update, merge, pr, main, budget, or access" }),
         );
     }
-    if intent_opt == Some("access") && server.is_bridge_caller(&headers) {
+    if intent_opt == Some("access") && crate::server::AdmittedCaller::is_bridge(caller) {
         return full_access_bridge_refusal();
     }
 
@@ -5284,8 +5285,13 @@ fn full_access_bridge_refusal() -> Response {
 /// - `level: "workspace"` needs no nonce and no forge: ending Full Access must work when anything
 ///   else is down. The checkout's threads are taken back to their sandbox at once
 ///   (`reset_checkout_sandbox`), not only at their next turn.
-async fn repo_access(State(server): State<Arc<Server>>, headers: HeaderMap, body: Bytes) -> Response {
-    if server.is_bridge_caller(&headers) {
+async fn repo_access(
+    State(server): State<Arc<Server>>,
+    caller: Option<axum::Extension<crate::server::AdmittedCaller>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if crate::server::AdmittedCaller::is_bridge(caller) {
         return full_access_bridge_refusal();
     }
     let level = serde_json::from_slice::<Value>(&body)
@@ -10622,6 +10628,10 @@ mod tests {
         assert_eq!(st, StatusCode::OK, "{body}");
         assert_eq!(pushed["pushed"], 1, "{body}");
         assert_eq!(git_stdout(&bare, &["rev-parse", &remote_ref]).trim(), head, "the bare repository holds the pushed commit");
+
+        // Bug #3131: the key is a phone bridge's, so it is given no nonce for Full Access.
+        let (st, _, body) = send("GET", format!("/api/repos/state?thread={thread}&intent=access"), None).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{body}");
 
         forge.set_status(&head, "success", 1);
         forge.set_mergeable(1, true);

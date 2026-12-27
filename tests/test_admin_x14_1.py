@@ -129,7 +129,7 @@ def test_settings_get_returns_structured_fields_and_scrubbed_raw(
 ) -> None:
     cfg_path = tmp_path / "config.toml"
     cfg_path.write_text(
-        'hf_token = "hf_SUPER_SECRET_TOKEN_12345"\nnum_scheduler_steps = 12\n',
+        'hf_token = "hf_SUPER_SECRET_TOKEN_12345"\nnum_scheduler_steps = 12\nnum_speculative_tokens = 6\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(
@@ -143,7 +143,7 @@ def test_settings_get_returns_structured_fields_and_scrubbed_raw(
     assert out["ok"] is True
     assert out["fields"]["section"] == "server"
     by_name = {row["name"]: row for row in out["fields"]["fields"]}
-    assert by_name["numSchedulerSteps"]["value"] == 12
+    assert by_name["numSpeculativeTokens"]["value"] == 6
     assert "hf_SUPER_SECRET_TOKEN_12345" not in json.dumps(out)
     assert "num_scheduler_steps = 12" in out["fields"]["raw"]
 

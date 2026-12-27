@@ -19,7 +19,8 @@ PER_RUN = {"desk-macos", "launcher-macos", "rust-lint", "search-service-conforma
 
 
 def load(name: str) -> dict:
-    return yaml.safe_load((WORKFLOWS / f"{name}.yml").read_text(encoding="utf-8"))
+    [path] = WORKFLOWS.glob(f"{name}.y*ml")
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
 def triggers(name: str) -> dict:
@@ -34,8 +35,8 @@ def triggers(name: str) -> dict:
 PER_VERSION = {"jetbrains-plugin"}
 
 
-PUSHED = sorted(p.stem for p in WORKFLOWS.glob("*.yml") if "push" in triggers(p.stem))
-CALLED = sorted(p.stem for p in WORKFLOWS.glob("*.yml")
+PUSHED = sorted(p.stem for p in WORKFLOWS.glob("*.y*ml") if "push" in triggers(p.stem))
+CALLED = sorted(p.stem for p in WORKFLOWS.glob("*.y*ml")
                 if "workflow_call" in triggers(p.stem) and load(p.stem).get("concurrency"))  # fmt: skip
 
 
@@ -135,7 +136,7 @@ def test_the_shared_selector_has_no_group_because_one_run_calls_it_several_times
 def test_a_push_that_replaced_a_waiting_run_does_not_choose_by_its_own_files() -> None:
     assert load("amd-linux-platform-push")["jobs"]["platform"]["with"] == {"full": True}
     assert load("rel11-windows-sidecars")["jobs"]["select"]["with"]["full"] is True
-    for path in WORKFLOWS.glob("*.yml"):
+    for path in WORKFLOWS.glob("*.y*ml"):
         if path.stem in LANDING:
             assert "github.event.before" not in path.read_text(encoding="utf-8")
 

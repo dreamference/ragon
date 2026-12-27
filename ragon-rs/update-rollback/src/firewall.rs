@@ -285,7 +285,7 @@ foreach ($step in @([Console]::In.ReadToEnd() | ConvertFrom-Json | ForEach-Objec
 
     fn run(script: &str, input: &str) -> Result<String> {
         let failed = |why: &dyn std::fmt::Display| format!("the firewall: {why}");
-        let root = std::env::var_os("SystemRoot").ok_or("%SystemRoot% is not set")?;
+        let root = std::env::var_os("SystemRoot").filter(|root| std::path::Path::new(root).is_absolute()).ok_or("%SystemRoot% is not set to a full path")?;
         let program = Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
         let script = format!(
             "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'{script}"

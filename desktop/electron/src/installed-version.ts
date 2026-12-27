@@ -8,8 +8,8 @@
 //
 // No `electron` import, so it is tested as is.
 
-import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import { readProgram, startProgram } from "../../shared/leader";
 
 const ANSWER_LIMIT_MS = 30_000;
 /** `ragon app` reads how the app ended for 3 seconds (`STARTUP_WATCH`), so the first one stays longer. */
@@ -50,9 +50,7 @@ export function installedVersion(own: string, machine = machineOf(process.platfo
   if (machine === null || !fs.existsSync(machine.state)) return null;
   let said: string;
   try {
-    said = execFileSync(machine.rescue, ["--which", "--", own], {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: ANSWER_LIMIT_MS, windowsHide: true,
-    }).trim();
+    said = readProgram(machine.rescue, ["--which", "--", own], { timeout: ANSWER_LIMIT_MS }).trim();
   } catch (error) {
     // The folder without its program: the set-up was undone, or it never got that far.
     const { code, stdout } = error as NodeJS.ErrnoException & { stdout?: string };
@@ -93,7 +91,7 @@ function refusal(why: string, machine: Machine): string {
 export function startInstead(command: readonly string[], args: readonly string[], watchMs = WATCH_MS): Promise<number> {
   return new Promise((resolve, reject) => {
     // Detached and with the same output: it outlives this process and writes to the same log.
-    const child = spawn(command[0], [...command.slice(1), ...args], { detached: true, stdio: "inherit" });
+    const child = startProgram(command[0], [...command.slice(1), ...args], { detached: true, stdio: "inherit", hold: "watched" });
     const timer = setTimeout(() => {
       child.unref();
       resolve(0);

@@ -3,9 +3,7 @@
 #![cfg(windows)]
 
 use std::ffi::OsString;
-use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use ragon_automations_runner::appserver::{ChildTransport, Recv, Transport};
@@ -33,9 +31,31 @@ fn written(file: &Path) -> String {
     std::fs::read_to_string(file).unwrap().trim().to_owned()
 }
 
+// Liveness from the process itself: `tasklist` prints "Access denied" and no row for a plain
+// user's token over ssh (`runas /trustlevel:0x20000`), which read as "gone" (#2735).
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+    fn WaitForSingleObject(handle: *mut core::ffi::c_void, millis: u32) -> u32;
+    fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+}
+
 fn alive(pid: &str) -> bool {
-    let listed = Command::new("tasklist").args(["/NH", "/FO", "CSV", "/FI", &format!("PID eq {pid}")]).creation_flags(0x0800_0000).output().unwrap();
-    String::from_utf8_lossy(&listed.stdout).contains(&format!("\"{pid}\""))
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const WAIT_TIMEOUT: u32 = 0x0000_0102;
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    let pid: u32 = pid.trim().parse().unwrap();
+    // SAFETY: plain Win32 calls on a handle this function opens and closes itself.
+    unsafe {
+        let handle = OpenProcess(SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            // Refused is not gone: only "no such process" (invalid parameter) means it ended.
+            return std::io::Error::last_os_error().raw_os_error() == Some(ERROR_ACCESS_DENIED);
+        }
+        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        CloseHandle(handle);
+        running
+    }
 }
 
 fn closed_by(transport: &mut ChildTransport) -> Option<String> {

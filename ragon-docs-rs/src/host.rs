@@ -103,7 +103,7 @@ fn read_u64(path: &Path) -> Option<u64> {
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
-    let status = Command::new("systemctl")
+    let status = ragon_safegit::programs::start("systemctl")
         .arg("--user")
         .args(args)
         .stdin(Stdio::null())
@@ -201,7 +201,8 @@ impl Host for SystemdHost {
 
     fn start_scope(&self, unit: &str, cap: u64, argv: &[String], log: &Path) -> Result<Child> {
         let log = File::create(log)?;
-        Command::new("systemd-run")
+        let mut command = ragon_safegit::programs::start("systemd-run").into_program()?;
+        command
             .args(["--user", "--scope", "--quiet", "--collect"])
             .arg(format!("--unit={unit}"))
             .arg(format!("--slice={SLICE}"))
@@ -220,6 +221,11 @@ impl Host for SystemdHost {
                 "--",
             ])
             .args(argv)
+            // The words of `argv` are looked up again: never in the folder this runs in.
+            .env(
+                "PATH",
+                ragon_safegit::programs::full_path_only(std::env::var_os("PATH").as_deref()),
+            )
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)
@@ -302,16 +308,36 @@ impl RlimitHost {
     }
 }
 
+/// The GiB of free memory, of 64 and with no earlyoom, that a test gives an [`RlimitHost`] in
+/// place of the machine's own. Compiled only with `test-host`: a built program never reads it.
+#[cfg(feature = "test-host")]
+fn test_available() -> Option<u64> {
+    let gib = std::env::var("RAGON_DOCS_TEST_MEM_AVAILABLE_GIB").ok()?;
+    Some(gib.parse::<u64>().ok()?.saturating_mul(GIB))
+}
+
 impl Host for RlimitHost {
     fn mem_available(&self) -> u64 {
+        #[cfg(feature = "test-host")]
+        if let Some(bytes) = test_available() {
+            return bytes;
+        }
         meminfo("MemAvailable:")
     }
 
     fn mem_total(&self) -> u64 {
+        #[cfg(feature = "test-host")]
+        if test_available().is_some() {
+            return 64 * GIB;
+        }
         meminfo("MemTotal:")
     }
 
     fn earlyoom_percent(&self) -> Option<f64> {
+        #[cfg(feature = "test-host")]
+        if test_available().is_some() {
+            return None;
+        }
         SystemdHost.earlyoom_percent()
     }
 
@@ -333,7 +359,7 @@ impl Host for RlimitHost {
         #[cfg(not(target_os = "linux"))]
         let _ = cap;
         let log = File::create(log)?;
-        let mut command = Command::new(&argv[0]);
+        let mut command = ragon_safegit::programs::given(&argv[0])?.into_program()?;
         command
             .args(&argv[1..])
             .stdin(Stdio::null())
@@ -579,6 +605,102 @@ mod tests {
         assert!(child.wait().unwrap().success());
         // `ulimit -v` counts KiB: both the soft and the hard limit are the cap.
         assert_eq!(std::fs::read_to_string(&log).unwrap(), "524288\n524288\n");
+    }
+
+    /// Set in the process that `with_only_a_recording_systemd` starts: the folder of the stand-ins.
+    #[cfg(unix)]
+    const STAND_INS: &str = "RAGON_DOCS_TEST_SYSTEMD_STAND_INS";
+
+    /// Runs `body` as the test `name` in a process of its own, whose PATH holds a recording
+    /// `systemd-run` and `systemctl` (the other machine's service manager) and nothing else: neither
+    /// the machine's own systemd nor a test beside this one is ever within reach. Returns the lines
+    /// the two were called with, and in the process of its own, which ran `body`, nothing.
+    #[cfg(unix)]
+    fn with_only_a_recording_systemd(name: &str, body: impl FnOnce()) -> Option<Vec<String>> {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(stand_ins) = std::env::var_os(STAND_INS) {
+            assert_eq!(
+                std::env::var_os("PATH"),
+                Some(stand_ins),
+                "only the stand-ins on PATH"
+            );
+            body();
+            return None;
+        }
+        let before = std::env::var_os("PATH");
+        let dir = tempfile::tempdir().unwrap();
+        let record = dir.path().join("calls");
+        for name in ["systemd-run", "systemctl"] {
+            let bin = dir.path().join(name);
+            std::fs::write(
+                &bin,
+                format!("#!/bin/sh\necho \"{name} $*\" >> '{}'\n", record.display()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let module = module_path!().split_once("::").unwrap().1;
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([&format!("{module}::{name}"), "--exact", "--nocapture"])
+            .env(STAND_INS, dir.path())
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && said.contains("1 passed"),
+            "{said}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(std::env::var_os("PATH"), before, "PATH of the other tests");
+        let calls = std::fs::read_to_string(&record).unwrap_or_default();
+        Some(calls.lines().map(str::to_string).collect())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_real_host_hands_systemd_the_memory_cap_no_swap_and_the_slice() {
+        let test = "the_real_host_hands_systemd_the_memory_cap_no_swap_and_the_slice";
+        let Some(calls) = with_only_a_recording_systemd(test, || {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("log");
+            let mut child = SystemdHost
+                .start_scope("ragon-index-t", 3 * GIB, &["/bin/true".to_string()], &log)
+                .unwrap();
+            assert!(child.wait().unwrap().success());
+        }) else {
+            return;
+        };
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        let call = &calls[0];
+        assert!(call.starts_with("systemd-run --user --scope"), "{call}");
+        assert!(call.contains(&format!("--slice={SLICE}")), "{call}");
+        assert!(call.contains("--unit=ragon-index-t"), "{call}");
+        assert!(
+            call.contains(&format!("-p MemoryMax={}", 3 * GIB)),
+            "{call}"
+        );
+        assert!(call.contains("-p MemorySwapMax=0"), "{call}");
+        assert!(call.ends_with("-- /bin/true"), "{call}");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_real_host_caps_the_whole_slice_without_swap() {
+        let test = "the_real_host_caps_the_whole_slice_without_swap";
+        let Some(calls) = with_only_a_recording_systemd(test, || {
+            SystemdHost.set_slice_limits(20 * GIB).unwrap();
+        }) else {
+            return;
+        };
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].starts_with("systemctl --user set-property --runtime ragon-index.slice"));
+        assert!(
+            calls[0].contains(&format!("MemoryMax={}", 20 * GIB)),
+            "{}",
+            calls[0]
+        );
+        assert!(calls[0].contains("MemorySwapMax=0"), "{}", calls[0]);
     }
 
     #[test]

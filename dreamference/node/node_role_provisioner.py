@@ -31,6 +31,7 @@ from dreamference.node.fleet_session import (
     REMOTE_ADMIN,
     FleetSession,
 )
+from dreamference.node.node_forge_record import NodeForgeRecord
 from dreamference.node.node_pairing import NodePairing
 from dreamference.vllm_server.host_root_helper import (
     DESKTOP_RELEASE_PROFILE,
@@ -483,15 +484,30 @@ class NodeRoleProvisioner:
         Returns:
             bool: True when its forge runs (or `--no-forge`, or an advisor machine, which has none).
         """
-        probed = self.provisioner.results.get(host, {}).get("probe", {})
-        if self.provisioner.options.get("no_forge") or FleetProbe.advisor(probed):
+        forge = NodeForgeRecord(self.provisioner)
+        if forge.has_no_forge(host):
             return True
         running = session.run(
             FleetSession.with_docker_group("docker ps --format '{{.Names}}' | grep -qx ragon-forge")
         )
-        if running.returncode != 0 and not self._change(
-            host, "ragon-admin forge on", lambda: session.run_admin(["forge", "on"], docker=True)
-        ):
+        if running.returncode != 0 and not forge.is_off(host):
+            from dreamference.forge.forge_service import ForgeService
+
+            if forge.record()[0] is None:
+                if not self.dry_run:
+                    return forge.deliver(host, session)
+                forge.waits(host)
+                return True
+            if (self.dry_run or forge.takes_a_record(session)) and not self._change(
+                host,
+                "ragon-admin forge on",
+                lambda: session.run_admin(
+                    ["forge", "on", *ForgeService.record_arguments()], docker=True
+                ),
+            ):
+                return False
+        # One that runs may hold an empty record of its own.
+        if not self.dry_run and not forge.deliver(host, session):
             return False
         if not self.dry_run:
             from dreamference.forge.forge_mirrors import ForgeMirrors

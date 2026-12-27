@@ -632,10 +632,15 @@ mod registered {
         std::fs::write(&node_id, "node-1a2b3c4d").unwrap();
         ok("icacls", &[&node_id, "/inheritance:r", "/grant:r", "*S-1-5-32-544:(F)"]);
         let work = path("work");
-        ok("git", &["init", "-q", &work]);
-        ok("git", &["-C", &work, "-c", "user.name=Drill", "-c", "user.email=drill@localhost", "commit", "-q", "--allow-empty", "-m", "init"]);
-        let commit = ok("git", &["-C", &work, "rev-parse", "HEAD"]);
-        ok("git", &["clone", "-q", "--bare", &work, &path(r"jobs\repos\demo.git")]);
+        let git = |args: &[&str]| {
+            let out = super::isolated("git").args(args).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q", &work]);
+        git(&["-C", &work, "-c", "user.name=Drill", "-c", "user.email=drill@localhost", "commit", "-q", "--allow-empty", "-m", "init"]);
+        let commit = git(&["-C", &work, "rev-parse", "HEAD"]);
+        git(&["clone", "-q", "--bare", &work, &path(r"jobs\repos\demo.git")]);
 
         // As install.ps1 has them installed: the jobs folder named, the model server's words last.
         let mut words = setup.words("install", true);
@@ -690,6 +695,64 @@ mod registered {
         let (record, said) = job(&["cmd.exe", "/d", "/c", "echo made> made.txt && type made.txt"]);
         assert!(said.contains("made"), "{said}");
         assert_eq!((jobs::status_of(&record), record.get("branch").and_then(Value::as_str).is_some()), ("done", true), "{}", record.to_json());
+
+        // Tracker #3657: the level Admin sets counts for the very next job, before the node's service
+        // looks again, though the job service may not read it.
+        let policy = path(r"web\.config\dreamference\config.toml");
+        std::fs::create_dir_all(Path::new(&policy).parent().unwrap()).unwrap();
+        for (level, status) in [("on", "refused"), ("off", "done")] {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let (record, _) = job(&["whoami"]);
+            assert_eq!(jobs::status_of(&record), status, "at {level}: {}", record.to_json());
+        }
+        // The process of a job asks the node's service itself. Its keeper does not know this second
+        // folder, so what is refused here is refused by that question, also for a record that
+        // already says `running`.
+        let own = path("own");
+        std::fs::create_dir_all(Path::new(&own).join("repos")).unwrap();
+        ok("git", &["clone", "-q", "--bare", &work, &path(r"own\repos\demo.git")]);
+        let by_hand = Store::new(&own);
+        let service = job_service::name(&setup.name);
+        let cases = [("on", "queued", "refused"), ("on", "running", "refused"), ("off", "queued", "done"), ("off", "running", "done")];
+        for (n, (level, from, status)) in cases.into_iter().enumerate() {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let id = format!("20261226-0600-{n:03x}");
+            let request = Value::Object(vec![
+                ("id".into(), Value::str(id.as_str())),
+                ("repo".into(), Value::str("demo")),
+                ("commit".into(), Value::str(commit.as_str())),
+                ("command".into(), Value::Array(vec![Value::str("whoami")])),
+                ("memory".into(), Value::str("1G")),
+            ]);
+            by_hand.submit(&request, &Default::default(), &ragon_supervisor::job_exec::now()).unwrap();
+            by_hand.update(&id, |record| record.set("status", Value::str(from))).unwrap();
+            let from_now = std::time::Instant::now();
+            let out = tool(&setup.supervisor().display().to_string(), &["server", "job", "exec", "--jobs-dir", &own, "--service", &service, &id]);
+            println!("{from} at {level}: {:?}", from_now.elapsed());
+            let record = by_hand.read(&id).unwrap();
+            assert_eq!(jobs::status_of(&record), status, "{from} at {level}: {out:?} {}", record.to_json());
+            let note = record.get("note").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(note == job_service::not_started(), level == "on", "{note}");
+        }
+        // The keeper starts the job service again, and a job that runs ends when the level changes.
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+        let set_on = policy.clone();
+        let running = jobs_dir.clone();
+        let switch = std::thread::spawn(move || {
+            let begun = || {
+                let folders = std::fs::read_dir(&running).unwrap().flatten();
+                folders.filter_map(|folder| std::fs::read_to_string(folder.path().join(jobs::OUTPUT_LOG)).ok()).any(|said| said.contains("child "))
+            };
+            wait_until(60, "the long job", begun);
+            std::fs::write(&set_on, "ragon_airgapped = \"on\"\n").unwrap();
+        });
+        let from_now = std::time::Instant::now();
+        let (record, _) = job(&[&standin, "spawn", "300000"]);
+        println!("a running job ended {:?} after it was sent", from_now.elapsed());
+        switch.join().unwrap();
+        assert_eq!(jobs::status_of(&record), "failed", "{}", record.to_json());
+        std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
 
         // A node from before the job service, started by the service manager: no job runs.
         let job_service = job_service::name(&setup.name);
@@ -1205,6 +1268,224 @@ fn user_launchagent_starts_and_removes_the_stand_in() {
     eprintln!("LaunchAgent registered, status 0 -> 3 -> 0; bootout removed registration and child, status 3");
 }
 
+/// `--host`: the server is started on a second loopback address, and `status` probes that address,
+/// not the default one.
+#[cfg(not(target_os = "macos"))] // macOS has no 127.0.0.2 unless root adds it.
+#[test]
+fn server_start_and_status_use_the_host_that_was_typed() {
+    let dir = state_dir("host");
+    let port = free_port();
+    let _stop = Stop(&dir, port);
+    let mut command = server_command(&dir, port, &["start", "--wait", "20", "--host", "127.0.0.2"]);
+    command.args(engine_args(port, &["--host", "127.0.0.2"]));
+    let out = command.output().unwrap();
+    assert!(out.status.success(), "start --host 127.0.0.2: {}", String::from_utf8_lossy(&out.stderr));
+    let out = server(&dir, port, &["status", "--host", "127.0.0.2"], false);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    assert!(text.contains(&format!("\nurl: http://127.0.0.2:{port}/v1/models\nprobe: ok\n")), "{text}");
+}
+
+/// `--start-timeout`: an engine that does not answer within it is killed and reported.
+#[test]
+fn an_engine_that_never_answers_is_given_up_after_the_start_timeout() {
+    let dir = state_dir("starttimeout");
+    let port = free_port();
+    // The stand-in does not listen while this file is there.
+    let hold = dir.join("hold");
+    std::fs::write(&hold, "hold\n").unwrap();
+    let _stop = Stop(&dir, port);
+    let mut command = server_command(&dir, port, &["start", "--wait", "5", "--start-timeout", "1"]);
+    command.args(engine_args(port, &["--hold-file", hold.to_str().unwrap()]));
+    let out = command.output().unwrap();
+    // `start` exits 0 while the supervisor runs; what it prints must not call the engine healthy.
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("\nstate: healthy\n"), "{text}");
+    wait_until_or(
+        10,
+        "the start timeout",
+        || std::fs::read_to_string(dir.join("status.txt")).unwrap_or_default(),
+        || field(&dir, "last_error").as_deref() == Some("start timeout: the engine never answered the probe"),
+    );
+}
+
+/// `program` for a drill's own set-up: none of the account's Git settings or `GIT_*` variables
+/// reach it or what it starts (tracker #4043).
+#[cfg(any(windows, target_os = "macos"))]
+fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+/// The Mac job drill again, from an account whose Git would sign every commit with a program that
+/// fails (tracker #4043).
+#[cfg(target_os = "macos")]
+#[test]
+fn server_job_drill_ignores_the_account_git_configuration() {
+    let dir = state_dir("macjob-account");
+    let config = dir.join("account.gitconfig");
+    std::fs::write(&config, "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /usr/bin/false\n").unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "server_job_submits_runs_reads_and_cancels_on_a_mac"])
+        .env("GIT_CONFIG_GLOBAL", &config)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `server job` on a Mac: a job is submitted, run, read and another one cancelled (job_drills.rs
+/// is compiled out there). `RAGON_JOB_TEST_LAUNCHER` names a built `ragon` to go through instead;
+/// under `RAGON_RELEASE_GATE` it must, or the launcher's Mac dispatch would go unrun.
+#[cfg(target_os = "macos")]
+#[test]
+fn server_job_submits_runs_reads_and_cancels_on_a_mac() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let ragon = std::env::var("RAGON_JOB_TEST_LAUNCHER").unwrap_or_else(|_| {
+        let gated = std::env::var_os("RAGON_RELEASE_GATE").is_some();
+        assert!(!gated, "the release gate runs this through the built ragon: set RAGON_JOB_TEST_LAUNCHER");
+        SUPERVISOR.to_string()
+    });
+    let dir = state_dir("macjob");
+    let git = |at: &Path, args: &[&str]| {
+        let out = isolated("git")
+            .args(["-c", "user.name=drill", "-c", "user.email=drill@example.invalid"])
+            .args(args)
+            .current_dir(at)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    let work = dir.join("work");
+    let jobs = dir.join("jobs");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(jobs.join("repos")).unwrap();
+    git(&work, &["init", "-q"]);
+    std::fs::write(work.join("README"), "demo\n").unwrap();
+    git(&work, &["add", "README"]);
+    git(&work, &["commit", "-q", "-m", "init"]);
+    let commit = git(&work, &["rev-parse", "HEAD"]);
+    git(&dir, &["clone", "-q", "--bare", "work", "jobs/repos/demo.git"]);
+
+    let job = |words: &[&str], stdin: &str| {
+        let mut child = isolated(&ragon)
+            .args(["server", "job"])
+            .args(words)
+            .arg("--jobs-dir")
+            .arg(&jobs)
+            .env("HOME", &dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "server job {words:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let submit = |id: &str| {
+        let request = format!(
+            r#"{{"id": "{id}", "repo": "demo", "commit": "{commit}", "command": ["/bin/echo", "drill-job-output"], "memory": "1G"}}"#
+        );
+        job(&["submit"], &request)
+    };
+    let status = |id: &str| {
+        let text = job(&["status", id], "");
+        ragon_supervisor::json::parse(&text).unwrap().get("status").and_then(|v| v.as_str().map(str::to_owned)).unwrap()
+    };
+
+    let (first, second) = ("20261125-2000-0a1", "20261125-2000-0a2");
+    submit(first);
+    assert_eq!(status(first), "queued");
+    // Without the sandbox, which has its own drill (mac_sandbox.rs).
+    job(&["runner", "--once", "--sandbox", "none"], "");
+    assert_eq!(status(first), "done");
+    let log = job(&["logs", first], "");
+    assert!(log.contains("drill-job-output"), "the job's output is not in its log: {log:?}");
+
+    submit(second);
+    job(&["cancel", second], "");
+    assert_eq!(status(second), "cancelled");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Real LaunchDaemon drill: `server stop` unloads an installed service and it stays stopped.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "installs a temporary LaunchDaemon: needs passwordless sudo"]
+fn server_stop_unloads_an_installed_launchd_service() {
+    use ragon_supervisor::macos_launchd::{Daemon, Kind, parse_print_pid, plist, plist_path, service_target};
+
+    fn sudo(args: &[&str]) -> Output {
+        Command::new("/usr/bin/sudo").arg("-n").args(args).output().unwrap()
+    }
+
+    struct Installed {
+        dir: PathBuf,
+        target: String,
+        plist: String,
+    }
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            let _ = sudo(&["/bin/launchctl", "bootout", &self.target]);
+            let _ = sudo(&["/bin/rm", "-f", &self.plist]);
+            let _ = sudo(&["/bin/rm", "-rf", self.dir.to_str().unwrap()]);
+        }
+    }
+
+    let user = Command::new("/usr/bin/id").arg("-un").output().unwrap();
+    let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
+    // Not under the per-user temporary folder, which a system daemon may not reach.
+    let dir = PathBuf::from(format!("/private/tmp/ragon-daemon-stop-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = drill_service_name(&dir);
+    let port = free_port();
+    let port_text = port.to_string();
+    let state = dir.to_str().unwrap();
+    let common = ["--name", &name, "--state-dir", state, "--port", &port_text];
+    let mut words = vec![SUPERVISOR.to_string(), "server".into(), "run".into()];
+    words.extend(common.map(String::from));
+    words.extend(engine_args(port, &[]));
+    let daemon = Daemon { user_name: user, ..Daemon::new(&name, words, state) };
+    let staged = dir.join("staged.plist");
+    std::fs::write(&staged, plist(&daemon)).unwrap();
+    let installed = Installed {
+        dir: dir.clone(),
+        target: service_target(Kind::Daemon, &name),
+        plist: plist_path(Kind::Daemon, &name).display().to_string(),
+    };
+    let print = || Command::new("/bin/launchctl").args(["print", &installed.target]).output().unwrap();
+    assert_eq!(print().status.code(), Some(113), "the drill's label must be absent");
+    let put = sudo(&["/usr/bin/install", "-o", "root", "-g", "wheel", "-m", "644", staged.to_str().unwrap(), &installed.plist]);
+    assert!(put.status.success(), "{put:?}");
+    let loaded = sudo(&["/bin/launchctl", "bootstrap", "system", &installed.plist]);
+    assert!(loaded.status.success(), "{loaded:?}");
+    wait_until(30, "the installed service's healthy engine", || healthy_pid(&dir).is_some());
+    let engine = healthy_pid(&dir).unwrap();
+    let supervisor = parse_print_pid(&String::from_utf8_lossy(&print().stdout)).unwrap();
+
+    let mut stop = vec![SUPERVISOR, "server", "stop"];
+    stop.extend(common);
+    let out = sudo(&stop);
+    assert!(out.status.success(), "server stop: {}", String::from_utf8_lossy(&out.stderr));
+
+    assert_eq!(print().status.code(), Some(113), "launchd still has the service after `server stop`");
+    assert!(!alive(supervisor) && !alive(engine), "supervisor {supervisor} or engine {engine} still runs");
+    let status = server_command(&dir, port, &["status"]).output().unwrap();
+    assert_eq!(status.status.code(), Some(3), "{}", String::from_utf8_lossy(&status.stdout));
+}
+
 /// Unix: SIGTERM (launchd's stop) is a clean stop: the engine first, then exit 0.
 #[cfg(unix)]
 #[test]
@@ -1374,8 +1655,18 @@ fn version_answers(release: Option<&'static str>) -> [String; 2] {
             answer = ask("/ragon/v1/version");
             answer.is_some()
         });
+        // The engine that answered, as the status names it: under load (a parallel run on Windows)
+        // the supervisor starts the next engine at the same port before this loop looks once, and
+        // a closed port is then never seen (#3003). A new engine pid is as good a sign as that.
+        let mut first = None;
+        wait_until(30, "the answering engine's pid in the status", || {
+            first = healthy_pid(&dir);
+            first.is_some()
+        });
         ask("/exit");
-        wait_until(30, "the engine to exit", || std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+        wait_until(30, "the engine to exit", || {
+            std::net::TcpStream::connect(("127.0.0.1", port)).is_err() || healthy_pid(&dir).is_some_and(|pid| Some(pid) != first)
+        });
         answer.unwrap()
     });
     stop.store(true, Ordering::SeqCst);
@@ -1573,4 +1864,61 @@ fn a_model_copy_goes_in_place_and_the_engine_serves_again() {
     stop.store(true, Ordering::SeqCst);
     assert_eq!(runner.join().unwrap(), 0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn server_start_refuses_a_half_even_before_it_finishes_loading() {
+    let dir = std::env::temp_dir().join(format!("ragon-advisor-start-{}", std::process::id()));
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    for half in [0, 1, 2] {
+        std::fs::write(advisor.join("state.json"), format!(r#"{{"installed":false,"half":{half}}}"#)).unwrap();
+        let reply = Command::new(SUPERVISOR)
+            .args(["server", "start", "--name", "unused-advisor-test", "--state-dir"])
+            .arg(dir.join("node")).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+        assert_eq!(reply.status.code(), Some(1), "{}", String::from_utf8_lossy(&reply.stderr));
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("ragon-admin advisor remove"));
+        assert!(!dir.join("node").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn direct_server_commands_preserve_the_advisor_recovery_record() {
+    let dir = state_dir("advisor-recovery");
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    let record = advisor.join("state.json");
+    let port = free_port();
+    let invoke = |operation| {
+        let mut command = server_command(&dir, port, &[operation, "--wait", "10"]);
+        command.env("HOME", &dir).env("USERPROFILE", &dir);
+        if operation == "start" {
+            command.args(engine_args(port, &[]));
+        }
+        command.output().unwrap()
+    };
+    for (half, pending) in [("null", false), ("0", true), ("0", false)] {
+        let stopping = if pending { r#"["native-model-server"]"# } else { "[]" };
+        let text = format!(r#"{{"half":{half},"services_off":["native-model-server"],"stopping":{stopping}}}"#);
+        std::fs::write(&record, &text).unwrap();
+        let reply = invoke("start");
+        if half == "null" {
+            assert!(reply.status.success(), "{}", String::from_utf8_lossy(&reply.stderr));
+            let again = invoke("start");
+            assert!(again.status.success());
+            assert!(String::from_utf8_lossy(&again.stdout).contains("already running"));
+        } else {
+            assert_eq!(reply.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&reply.stderr).contains("advisor remove"));
+        }
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        for _ in 0..2 {
+            let stop = invoke("stop");
+            assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+            assert!(String::from_utf8_lossy(&stop.stdout).contains("supervisor: stopped"));
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

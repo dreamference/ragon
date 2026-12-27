@@ -11,6 +11,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::routing::delete;
 use axum::routing::get;
+use axum::routing::post;
 use ragon_chat::agent::AgentCommand;
 use ragon_chat::agent::AgentHandle;
 use ragon_chat::agent::CONNECTED;
@@ -91,7 +92,62 @@ fn ok_script() -> Reply {
     })
 }
 
+/// What the stand-in primary says of a binding key: gone from the accounts, or nothing at all.
+#[derive(Default)]
+struct Primary {
+    revoked: Mutex<Vec<String>>,
+    down: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicU32,
+}
+
+/// Waits until `done` holds: a question to the primary has no fixed time.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..200 {
+        if done() {
+            return;
+        }
+        pause(50).await;
+    }
+    panic!("{what} did not happen within 10 s");
+}
+
+/// A stand-in primary, named in the hub's `primary.json`: a key it does not list as revoked stands.
+fn serve_primary(dir: &std::path::Path) -> Arc<Primary> {
+    let primary = Arc::new(Primary::default());
+    let said = primary.clone();
+    let bindings = get(move |headers: axum::http::HeaderMap| {
+        let said = said.clone();
+        async move {
+            said.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let key = headers["authorization"].to_str().unwrap().trim_start_matches("Bearer ").to_string();
+            if said.down.load(std::sync::atomic::Ordering::SeqCst) {
+                axum::http::StatusCode::SERVICE_UNAVAILABLE
+            } else if said.revoked.lock().unwrap().contains(&key) {
+                axum::http::StatusCode::UNAUTHORIZED
+            } else {
+                axum::http::StatusCode::OK
+            }
+        }
+    });
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    ragon_chat::bindings::write_primary(dir, &format!("http://{}", listener.local_addr().unwrap()), "node-one", None).unwrap();
+    let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+    // One code is fresh: it gets a new key. Every other one was spent or never made.
+    let redeem = post(|Json(body): Json<Value>| async move {
+        if body["code"] == "ABC234" {
+            (axum::http::StatusCode::OK, Json(json!({ "id": "b2", "username": "ada", "key": "key-ada-new" })))
+        } else {
+            (axum::http::StatusCode::BAD_REQUEST, Json(json!({ "error": { "code": "invalid_code" } })))
+        }
+    });
+    let app = Router::new().route("/ragon/v1/bindings", bindings).route("/ragon/v1/bindings/redeem", redeem);
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    primary
+}
+
 struct Rig {
+    primary: Arc<Primary>,
     dir: std::path::PathBuf,
     owner_link: Link,
     links: Arc<Mutex<Vec<(String, Link)>>>,
@@ -121,6 +177,9 @@ fn rig(tag: &str, owner: Option<&str>, bound: &[(&str, &str, &str, &str)], repli
         bindings.bind(kind, id, Binding { username: (*username).into(), key: (*key).into(), chat: (*chat).into() });
     }
     bindings.save(&dir).unwrap();
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/service-key"), "sk-ragon-service\n").unwrap();
+    let primary = serve_primary(&dir);
     let owner_link = Link::default();
     let owner_handle = serve_link(&owner_link, ok_script());
     let links: Arc<Mutex<Vec<(String, Link)>>> = Arc::default();
@@ -146,7 +205,7 @@ fn rig(tag: &str, owner: Option<&str>, bound: &[(&str, &str, &str, &str)], repli
     let (inbound, inbound_rx) = mpsc::unbounded_channel();
     let (events, events_rx) = mpsc::unbounded_channel();
     tokio::spawn(hub.run(inbound_rx, events_rx));
-    Rig { dir, owner_link, links, inbound, events, matrix, telegram, discord }
+    Rig { primary, dir, owner_link, links, inbound, events, matrix, telegram, discord }
 }
 
 fn text(chat: &str, text: &str) -> Inbound {
@@ -181,7 +240,10 @@ async fn the_owners_link_pushes_only_to_chats_bound_to_the_home_account() {
         rig.inbound.send(text("matrix:!a:x", "hello")).unwrap();
         rig.inbound.send(text("matrix:!b:x", "hello")).unwrap();
         rig.inbound.send(text("matrix:!c:x", "hello")).unwrap();
-        pause(600).await;
+        for (file, last) in [("night-report-seen", "r1.md"), ("automation-report-seen", "200")] {
+            let file = rig.dir.join(file);
+            until("the look at the reports", || std::fs::read_to_string(&file).is_ok_and(|seen| seen.trim() == last)).await;
+        }
         let mut got = Vec::new();
         let mut auto_got = Vec::new();
         for out in all(&mut rig.matrix) {
@@ -197,6 +259,45 @@ async fn the_owners_link_pushes_only_to_chats_bound_to_the_home_account() {
         assert_eq!(auto_got, expected, "automation reports {tag}");
         assert!(rig.link("key-ada").is_some() && rig.link("key-bob").is_some(), "each bound chat has its own link");
     }
+}
+
+/// The night report the stand-in Matrix got since the last look, as its chats.
+fn night_reports(rig: &mut Rig) -> Vec<String> {
+    all(&mut rig.matrix)
+        .into_iter()
+        .filter_map(|out| if let Outbound::Message { chat, markdown } = out { markdown.contains("Night Shift's report").then_some(chat) } else { None })
+        .collect()
+}
+
+/// #3645: a chat unpaired on the Account page is still in `bindings.json`, and gets none of the
+/// owner's reports and no desk work any more.
+#[tokio::test]
+async fn a_chat_unpaired_on_the_account_page_gets_no_report_and_no_desk_work() {
+    let mut rig = rig("rep-unpaired", Some("ada"), &BOUND, ok_script(), |config| {
+        config.report_interval = Duration::from_millis(150);
+        config.settings.desk_work = true;
+    });
+    rig.primary.revoked.lock().unwrap().push("key-ada".into());
+    rig.inbound.send(text("matrix:!a:x", "hello")).unwrap();
+    let seen = rig.dir.join("night-report-seen");
+    until("the look at the report", || std::fs::read_to_string(&seen).is_ok_and(|seen| seen.trim() == "r1.md")).await;
+    assert_eq!(night_reports(&mut rig), Vec::<String>::new());
+    rig.inbound.send(text("matrix:!a:x", "/desk make a page")).unwrap();
+    pause(300).await;
+    assert_eq!(notices(&all(&mut rig.matrix)), ["Desk work from the phone is for the owner of this machine's account."]);
+}
+
+/// A report that comes while the primary does not answer is kept for a later look, not passed over.
+#[tokio::test]
+async fn a_report_waits_while_the_primary_does_not_answer() {
+    let mut rig = rig("rep-waits", Some("ada"), &BOUND, ok_script(), |config| config.report_interval = Duration::from_millis(150));
+    rig.primary.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "hello")).unwrap();
+    let primary = rig.primary.clone();
+    until("the question to the primary", || primary.asked.load(std::sync::atomic::Ordering::SeqCst) > 0).await;
+    pause(300).await;
+    assert_eq!(night_reports(&mut rig), Vec::<String>::new());
+    assert_eq!(std::fs::read_to_string(rig.dir.join("night-report-seen")).unwrap().trim(), "r0.md", "the report is not noted as sent");
 }
 
 /// A new connection resumes each running turn on its own chat's link, never on the owner's.
@@ -282,7 +383,7 @@ async fn revoking_a_session_removes_the_binding_and_closes_its_link() {
     let link = rig.link("key-ada").expect("the chat's own link was started");
     assert!(!*link.closed.lock().unwrap());
     rig.inbound.send(text("telegram:7", "/sessions revoke 1")).unwrap();
-    pause(500).await;
+    until("the revocation", || Bindings::load(&rig.dir).is_empty() && *link.closed.lock().unwrap()).await;
     assert_eq!(*seen.lock().unwrap(), vec!["list".to_string(), "revoke b1".to_string()]);
     assert!(Bindings::load(&rig.dir).is_empty(), "the entry left bindings.json");
     assert!(*link.closed.lock().unwrap(), "the link's channel closed, so its socket closes");
@@ -316,6 +417,106 @@ async fn a_desk_task_is_started_only_from_the_owners_chat() {
     pause(400).await;
     assert!(notices(&all(&mut unknown.matrix)).iter().any(|n| n.contains("for the owner of this machine's account")));
     assert!(!started(&unknown.owner_link) && unknown.link("key-ada").is_none_or(|link| !started(&link)));
+}
+
+/// `/pair` that reaches the hub: a chat whose pairing stands, or whose primary says nothing, is still
+/// paired; one unpaired on the Account page is told how to pair again (#3860).
+#[tokio::test]
+async fn pair_in_a_revoked_chat_drops_the_binding_and_the_hub_redeems_no_code() {
+    let mut rig = rig("repair", Some("ada"), &BOUND, ok_script(), |_| {});
+    let said = |rig: &mut Rig| notices(&all(&mut rig.matrix));
+    let identity = |rig: &Rig| Bindings::load(&rig.dir).for_chat("matrix:!a:x").map(|b| b.key.clone());
+    rig.inbound.send(text("matrix:!a:x", "/pair ABC234")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["This chat is already paired."]);
+    rig.primary.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/pair ABC234")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["This chat is already paired."]);
+    assert_eq!(identity(&rig).as_deref(), Some("key-ada"));
+    rig.primary.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    // Revoked: the hub drops the binding and asks for a code. It redeems none itself, not even a fresh
+    // one: that is the adapter's, with its own limits (the pairing tests of each messenger).
+    rig.primary.revoked.lock().unwrap().push("key-ada".into());
+    rig.inbound.send(text("matrix:!a:x", "/pair ABC234")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec![ragon_chat::bindings::instruction("matrix")]);
+    assert_eq!(identity(&rig), None, "the revoked pairing left bindings.json and the hub bound nothing");
+}
+
+/// `/whoami` names the account only when the primary says the pairing stands, also before any
+/// `/pair` found out that it does not (#3860). `/sessions` says the same of a revoked one.
+#[tokio::test]
+async fn whoami_names_no_account_the_primary_did_not_confirm() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut rig = rig("whoami", Some("ada"), &BOUND, ok_script(), |_| {});
+    let said = |rig: &mut Rig| notices(&all(&mut rig.matrix));
+    rig.inbound.send(text("matrix:!a:x", "/whoami")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["Paired to ada on node-one"]);
+    rig.primary.down.store(true, SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/whoami")).unwrap();
+    pause(400).await;
+    assert_eq!(said(&mut rig), vec!["The accounts server did not answer; try again in a moment."]);
+    assert!(Bindings::load(&rig.dir).for_chat("matrix:!a:x").is_some(), "no answer unpairs nothing");
+    rig.primary.down.store(false, SeqCst);
+    rig.primary.revoked.lock().unwrap().extend(["key-ada".to_string(), "key-bob".to_string()]);
+    for (chat, command) in [("matrix:!a:x", "/whoami"), ("matrix:!b:x", "/sessions")] {
+        rig.inbound.send(text(chat, command)).unwrap();
+        pause(400).await;
+        assert_eq!(said(&mut rig), vec![ragon_chat::bindings::instruction("matrix")], "{command}");
+        assert!(Bindings::load(&rig.dir).for_chat(chat).is_none(), "{command}");
+    }
+}
+
+/// An adapter pairs a revoked chat again by itself: the old key's link closes with the new one's first use.
+#[tokio::test]
+async fn the_link_of_a_replaced_binding_closes() {
+    let rig = rig("replaced", Some("ada"), &BOUND, ok_script(), |_| {});
+    rig.inbound.send(text("matrix:!a:x", "hello")).unwrap();
+    until("the first link", || rig.link("key-ada").is_some()).await;
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("matrix", "@ada:x", Binding { username: "ada".into(), key: "key-ada-new".into(), chat: "matrix:!a:x".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(text("matrix:!a:x", "hello again")).unwrap();
+    until("the new link", || rig.link("key-ada-new").is_some()).await;
+    let old = rig.link("key-ada").unwrap();
+    until("the old link's end", || *old.closed.lock().unwrap()).await;
+}
+
+/// The old link stays while a question it asked is open, and closes once that is declined on it.
+#[tokio::test]
+async fn the_link_of_a_replaced_binding_waits_for_its_open_question() {
+    let bound = [("telegram:7", "account-one", "initial-key", "telegram:7")];
+    let mut rig = rig("replaced-asking", Some("account-one"), &bound, ok_script(), |_| {});
+    let approval = ask_delete(&mut rig).await;
+    let mut bindings = Bindings::load(&rig.dir);
+    bindings.bind("telegram", "7", Binding { username: "account-two".into(), key: "replacement-key".into(), chat: "telegram:7".into() });
+    bindings.save(&rig.dir).unwrap();
+    rig.inbound.send(text("telegram:7", "/new")).unwrap();
+    rig.inbound.send(text("telegram:7", "hello")).unwrap();
+    until("the new link", || rig.link("replacement-key").is_some()).await;
+    let old = rig.link("initial-key").unwrap();
+    assert!(!*old.closed.lock().unwrap(), "its question is open");
+    rig.inbound.send(Inbound::Answer { chat: "telegram:7".into(), approval, choice: 0 }).unwrap();
+    until("the old link's end", || *old.closed.lock().unwrap()).await;
+    let answers = old.responses.lock().unwrap().clone();
+    assert_eq!((answers.len(), &answers[0].1["success"]), (1, &json!(false)));
+}
+
+/// `/desk` while the accounts server does not answer says so, not that desk work is someone else's,
+/// and the next call asks again at once (#3863).
+#[tokio::test]
+async fn a_desk_task_says_when_the_accounts_server_did_not_answer() {
+    let mut rig = rig("desk-down", Some("ada"), &BOUND, ok_script(), |config| config.settings.desk_work = true);
+    rig.primary.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert_eq!(notices(&all(&mut rig.matrix)), vec!["The accounts server did not answer; try again in a moment."]);
+    rig.primary.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    rig.inbound.send(text("matrix:!a:x", "/desk summarise notes.docx")).unwrap();
+    pause(400).await;
+    assert!(rig.link("key-ada").expect("the owner's chat has its link").requests.lock().unwrap().iter().any(|m| m == "thread/start"));
 }
 
 fn rig_unknown() -> Rig {
@@ -469,4 +670,63 @@ async fn a_typed_yes_on_discord_never_falls_through_to_an_older_approval() {
     pause(200).await;
     let answers = rig.link("initial-key").unwrap().responses.lock().unwrap().clone();
     assert_eq!((answers.len(), &answers[0].0), (1, &json!(41)), "only the card whose button was pressed: {answers:?}");
+}
+
+/// `/whoami` names the account and the node of a paired chat; a chat nobody paired is told how to pair.
+#[tokio::test]
+async fn whoami_names_the_account_and_node_of_the_chat_that_asks() {
+    let mut rig = rig("whoami-named", Some("ada"), &BOUND, ok_script(), |_| {});
+    // The primary of the rig confirms both pairings: without its answer no account is named (#3860).
+    for chat in ["matrix:!a:x", "matrix:!b:x", "matrix:!nobody:x"] {
+        rig.inbound.send(text(chat, "/whoami")).unwrap();
+    }
+    pause(400).await;
+    let replies: Vec<(String, String)> = all(&mut rig.matrix)
+        .into_iter()
+        .filter_map(|out| match out {
+            Outbound::Notice { chat, text } => Some((chat, text)),
+            _ => None,
+        })
+        .collect();
+    let expected = [
+        ("matrix:!a:x", "Paired to ada on node-one".to_string()),
+        ("matrix:!b:x", "Paired to bob on node-one".to_string()),
+        (
+            "matrix:!nobody:x",
+            "This matrix chat is not paired to a Ragon account. On a machine where you are signed in to Ragon, run `ragon pair matrix`, then send me the code it shows.".to_string(),
+        ),
+    ];
+    assert_eq!(replies, expected.map(|(chat, text)| (chat.to_string(), text)));
+}
+
+/// `/sessions` lists the chats the primary holds for this account, numbered as `/sessions revoke <n>` takes
+/// them, asked with the chat's own key and without printing it.
+#[tokio::test]
+async fn sessions_lists_the_accounts_paired_chats_with_their_numbers() {
+    let seen: Seen = Seen::default();
+    let asked = seen.clone();
+    let app = Router::new().route(
+        "/ragon/v1/bindings",
+        get(move |headers: axum::http::HeaderMap| {
+            let asked = asked.clone();
+            async move {
+                asked.lock().unwrap().push(headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string());
+                Json(json!({ "bindings": [
+                    { "id": "b1", "chat_kind": "telegram", "chat_identity": "7" },
+                    { "id": "b2", "chat_kind": "matrix", "chat_identity": "@ada:x" },
+                ] }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let bound = [("telegram:7", "ada", "key-phone", "telegram:7"), ("matrix:@ada:x", "ada", "key-room", "matrix:!a:x")];
+    let mut rig = rig("sessions", Some("ada"), &bound, ok_script(), |_| {});
+    ragon_chat::bindings::write_primary(&rig.dir, &gate, "node-one", None).unwrap();
+    rig.inbound.send(text("telegram:7", "/sessions")).unwrap();
+    pause(500).await;
+    let replies = notices(&all(&mut rig.telegram));
+    assert_eq!(replies, ["Chats paired to ada:\n1. telegram 7\n2. matrix @ada:x\n/sessions revoke <n> unpairs one."]);
+    assert_eq!(*seen.lock().unwrap(), ["Bearer key-phone"]);
 }

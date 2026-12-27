@@ -1,14 +1,16 @@
 import contextlib
-import signal
+import shutil
 import subprocess
 import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 import requests
 from psi_threads import current
+from simulated_cgroup import SimulatedCgroup
 
 from dreamference.vllm_server import VLLMServerManager, VLLMStartupMonitor
 from dreamference.vllm_server.vllm_server_manager import DEFAULT_VLLM_IMAGE
@@ -931,7 +933,7 @@ def _watchdog_with_readings(monkeypatch, readings):
     socket_calls = []
 
     def _fake_socket_kill(self):
-        socket_calls.append(self._container_id or self.container_name)
+        socket_calls.append(self._container_id)
         return False
 
     monkeypatch.setattr(
@@ -941,6 +943,9 @@ def _watchdog_with_readings(monkeypatch, readings):
     monkeypatch.setattr(
         psi_watchdog.MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": False
     )
+    monkeypatch.setattr(
+        psi_watchdog.MemoryPressureWatchdog, "_look_up", lambda self, container: None
+    )
     wd = psi_watchdog.MemoryPressureWatchdog(
         "test-container",
         limit_pct=60.0,
@@ -948,6 +953,7 @@ def _watchdog_with_readings(monkeypatch, readings):
         sustained_pct=25.0,
         sample_interval_s=0.01,
     )
+    wd._container_id = "the-id"  # Bound while the host was healthy; without it nothing is killed.
     wd._socket_calls = socket_calls
     return wd, docker_calls
 
@@ -957,7 +963,7 @@ def test_watchdog_kills_container_on_sustained_pressure(monkeypatch):
     assert wd.start() is True
     wd._thread.join(timeout=5)
     assert wd.tripped is True
-    assert ["docker", "kill", "test-container"] in docker_calls
+    assert ["docker", "kill", "the-id"] in docker_calls
 
 
 def test_watchdog_ignores_pressure_that_does_not_persist(monkeypatch):
@@ -968,7 +974,7 @@ def test_watchdog_ignores_pressure_that_does_not_persist(monkeypatch):
     wd._thread.join(timeout=1)
     wd.stop()
     assert wd.tripped is False
-    assert ["docker", "kill", "test-container"] not in docker_calls
+    assert ["docker", "kill", "the-id"] not in docker_calls
 
 
 def test_watchdog_trips_on_sustained_avg60_that_never_spikes(monkeypatch):
@@ -979,7 +985,7 @@ def test_watchdog_trips_on_sustained_avg60_that_never_spikes(monkeypatch):
     assert wd.start() is True
     wd._thread.join(timeout=5)
     assert wd.tripped is True
-    assert ["docker", "kill", "test-container"] in docker_calls
+    assert ["docker", "kill", "the-id"] in docker_calls
 
 
 def test_watchdog_reports_which_rule_fired(monkeypatch):
@@ -996,48 +1002,62 @@ def test_watchdog_reports_which_rule_fired(monkeypatch):
     assert seen[0][2] >= wd.trip_duration_s
 
 
-def test_watchdog_kills_cgroup_pids_without_forking(monkeypatch, tmp_path):
+def test_watchdog_kills_the_cgroup_without_forking(monkeypatch, tmp_path):
     # The point of resolving the cgroup ahead of time: the trip path must not need docker, which
     # under a reclaim stall may never get scheduled. Only available when this process may actually
-    # signal the container -- i.e. running as root -- which _direct_kill_ok records.
+    # kill the container's cgroup -- i.e. running as root -- which _direct_kill_ok records.
     from dreamference.vllm_server import psi_watchdog
 
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n4243\n", encoding="utf-8")
-
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
     wd, docker_calls = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
-    wd._cgroup_procs = str(procs)
+    wd._cgroup = str(cgroup.folder)
     wd._direct_kill_ok = True
-    signalled = []
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: signalled.append((pid, sig)))
+    # Once the processes are dead the restart policy is turned off, with further tries while Docker
+    # refuses, as this one always does. Their pauses are to scale here.
+    monkeypatch.setattr(psi_watchdog, "RESTART_POLICY_PAUSES_S", (0.01, 0.01))
+    monkeypatch.setattr(psi_watchdog, "STAYS_DOWN_S", 0.0)
+    asked_before = []
+    # Each try asks over the socket first, so this counts them; the socket refuses like the CLI.
+    monkeypatch.setattr(
+        psi_watchdog.MemoryPressureWatchdog,
+        "_docker_api",
+        lambda self, action, body=b"": docker_calls.append(["api", action]) or False,
+    )
+
+    kill = wd._kill_cgroup
+    monkeypatch.setattr(wd, "_kill_cgroup", lambda: asked_before.extend(docker_calls) or kill())
 
     assert wd.start() is True
     wd._thread.join(timeout=5)
     assert wd.tripped is True
     assert wd.killed is True
-    assert signalled == [(4242, signal.SIGKILL), (4243, signal.SIGKILL)]
-    assert ["docker", "kill", "test-container"] not in docker_calls
+    assert cgroup.kills == 1 and cgroup.ended == ["container"] * 2
+    assert asked_before == []  # No kill waits for Docker.
+    assert docker_calls.count(["api", "update"]) == 3
+    assert ["docker", "update", "--restart=no", "the-id"] in docker_calls
     assert wd._socket_calls == []
 
 
-def test_watchdog_probes_whether_it_may_signal_before_relying_on_it(monkeypatch, tmp_path):
-    # `ragon-admin` runs as an ordinary user and the container's processes run as root, so reading
-    # cgroup.procs succeeds while signalling those PIDs raises EPERM. The probe uses signal 0,
-    # which asks the permission question without delivering anything.
+def test_watchdog_probes_whether_it_may_kill_before_relying_on_it(monkeypatch, tmp_path):
+    # `ragon-admin` runs as an ordinary user and the container's cgroup is root's, so its files can
+    # be read while opening cgroup.kill for writing raises EACCES. The probe opens it and writes
+    # nothing, which asks the permission question without killing anything.
     from dreamference.vllm_server import psi_watchdog
 
     wd, _ = _watchdog_with_readings(monkeypatch, [(0.0, 0.0)] * 5)
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", lambda pid, sig: None)
-    wd._probe_direct_kill([4242])
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
+    wd._cgroup = str(cgroup.folder)
+    wd._probe_direct_kill()
     assert wd._direct_kill_ok is True
+    assert cgroup.kills == 0 and cgroup.ended == []
 
-    def _eperm(pid, sig):
-        raise PermissionError(1, "Operation not permitted")
+    def _denied(*args):
+        raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", _eperm)
+    monkeypatch.setattr(psi_watchdog.os, "open", _denied)
     wd._direct_kill_ok = None
-    wd._probe_direct_kill([4242])
+    wd._probe_direct_kill()
     assert wd._direct_kill_ok is False
 
 
@@ -1046,11 +1066,10 @@ def test_watchdog_uses_docker_socket_when_it_cannot_signal(monkeypatch, tmp_path
     # over its socket, which costs a connect and a write, not a fork and exec of the CLI.
     from dreamference.vllm_server import psi_watchdog
 
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n", encoding="utf-8")
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
 
     wd, docker_calls = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
-    wd._cgroup_procs = str(procs)
+    wd._cgroup = str(cgroup.folder)
     wd._direct_kill_ok = False
     wd._container_id = "deadbeef"
     monkeypatch.setattr(
@@ -1065,27 +1084,26 @@ def test_watchdog_uses_docker_socket_when_it_cannot_signal(monkeypatch, tmp_path
     assert wd.killed is True
     assert wd._socket_calls == ["deadbeef"]
     # The CLI is the last resort and must not be reached once the socket has done the job.
-    assert ["docker", "kill", "test-container"] not in docker_calls
+    assert ["docker", "kill", "the-id"] not in docker_calls
 
 
 def test_watchdog_does_not_claim_a_kill_that_failed(monkeypatch, tmp_path):
-    # The regression that mattered: EPERM was swallowed by the same handler that ignores
-    # already-dead PIDs, so an unprivileged watchdog killed nothing, ran the on_trip callback --
+    # The regression that mattered: a refused signal was swallowed by the same handler that ignored
+    # already-dead processes, so an unprivileged watchdog killed nothing, ran the on_trip callback --
     # whose message says the container "has been killed to give the memory back" -- and left the
     # host to freeze while the operator went looking elsewhere.
     from dreamference.vllm_server import psi_watchdog
 
-    procs = tmp_path / "cgroup.procs"
-    procs.write_text("4242\n", encoding="utf-8")
+    cgroup = SimulatedCgroup(monkeypatch, tmp_path / "cgroup")
 
     wd, _ = _watchdog_with_readings(monkeypatch, [(90.0, 0.0)] * 40)
-    wd._cgroup_procs = str(procs)
+    wd._cgroup = str(cgroup.folder)
     wd._direct_kill_ok = True
 
-    def _eperm(pid, sig):
-        raise PermissionError(1, "Operation not permitted")
+    def _denied(*args):
+        raise PermissionError(13, "Permission denied")
 
-    monkeypatch.setattr(psi_watchdog.os, "kill", _eperm)
+    monkeypatch.setattr(psi_watchdog.os, "open", _denied)
     # Socket and CLI both unavailable too, so nothing can kill it.
     monkeypatch.setattr(
         psi_watchdog.MemoryPressureWatchdog, "_kill_via_docker_socket", lambda self: False
@@ -1107,18 +1125,19 @@ def test_watchdog_does_not_claim_a_kill_that_failed(monkeypatch, tmp_path):
 
 
 def test_watchdog_stops_retrying_cgroup_resolution(monkeypatch):
-    # Resolution costs a fork and the loop runs for the life of the server, so a container whose
-    # cgroup never appears must not mean `docker inspect` once a second for hours.
+    # Resolution costs a fork and the loop runs for the life of the server, so a container that
+    # never appears must not mean `docker inspect` once a second for hours.
     from dreamference.vllm_server import psi_watchdog
 
     wd, _docker_calls = _watchdog_with_readings(monkeypatch, [(0.0, 0.0)] * 500)
+    wd._container_id = None
     # The helper patches `subprocess.run` for the whole process, so a watchdog thread an earlier
     # test left running also lands in `docker_calls`; only this watchdog's own calls count.
     ours = []
     fake_run = psi_watchdog.subprocess.run
 
     def _run_recording_ours(cmd, **kw):
-        if current() is wd._thread:
+        if current() is wd._resolver:
             ours.append(cmd)
         return fake_run(cmd, **kw)
 
@@ -1132,13 +1151,13 @@ def test_watchdog_stops_retrying_cgroup_resolution(monkeypatch):
     # build) half a second was not always enough samples to reach it. Then let the loop run on
     # for as many samples again, so a retry past the cap would show.
     deadline = time.monotonic() + 15
-    while count() < psi_watchdog.MAX_CGROUP_RESOLVE_ATTEMPTS and time.monotonic() < deadline:
+    while count() < psi_watchdog.EAGER_RESOLVE_ATTEMPTS and time.monotonic() < deadline:
         time.sleep(0.02)
     reached = time.monotonic()
     while time.monotonic() - reached < 0.5:
         time.sleep(0.02)
     wd.stop()
-    assert count() == psi_watchdog.MAX_CGROUP_RESOLVE_ATTEMPTS
+    assert count() == psi_watchdog.EAGER_RESOLVE_ATTEMPTS
 
 
 def test_watchdog_survives_a_raising_sample(monkeypatch):
@@ -1162,6 +1181,7 @@ def test_watchdog_survives_a_raising_sample(monkeypatch):
         sustained_pct=25.0,
         sample_interval_s=0.01,
     )
+    wd._container_id = "the-id"
     monkeypatch.setattr(
         psi_watchdog.subprocess,
         "run",
@@ -1169,6 +1189,9 @@ def test_watchdog_survives_a_raising_sample(monkeypatch):
     )
     monkeypatch.setattr(
         psi_watchdog.MemoryPressureWatchdog, "_docker_api", lambda self, action, body=b"": False
+    )
+    monkeypatch.setattr(
+        psi_watchdog.MemoryPressureWatchdog, "_look_up", lambda self, container: None
     )
     assert wd.start() is True
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", _flaky)
@@ -1192,7 +1215,7 @@ def test_watchdog_thread_does_not_keep_the_process_alive():
         "from dreamference.vllm_server import psi_watchdog\n"
         "psi_watchdog.read_memory_pressure_full = lambda: (0.0, 0.0)\n"
         "guard = psi_watchdog.MemoryPressureWatchdog('test-container')\n"
-        "guard._ensure_cgroup_resolved = lambda: None\n"
+        "guard._resolve = lambda *_: None\n"
         "assert guard.start() and guard._thread.is_alive()\n"
     )
     ended = subprocess.run(
@@ -1728,3 +1751,204 @@ def test_model_downloader_get_hf_home_falls_back_to_the_home_cache(monkeypatch):
     # With HF_HOME and XDG_CACHE_HOME unset (the conftest home fixture clears both), the home
     # is ~/.cache/huggingface under the HOME this test was given, resolved per call.
     assert ModelDownloader.get_hf_home() == Path.home() / ".cache" / "huggingface"
+
+
+class _StandInLogs:
+    """The `docker logs -f` that follows the started model server."""
+
+    stdout = None
+    pid = 1234
+
+    def poll(self):
+        return None
+
+    def communicate(self, *args, **kwargs):
+        return "", ""
+
+    def wait(self, *args, **kwargs):
+        return 0
+
+    def kill(self):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _stand_in_docker(seen, cmd, kwargs):
+    """Answers `docker`: every image is present, and its probe finds vLLM and tensorizer.
+
+    Every other `docker run` is the model server's launch and is kept.
+    """
+    words = [str(word) for word in cmd]
+    out = ""
+    if words[:3] == ["docker", "image", "inspect"]:
+        seen.images.append(words[-1])
+    if words[:2] == ["docker", "run"]:
+        if any("find_spec" in word for word in words):
+            out = "vllm=0.13.0\ntensorizer=True\n"
+        else:
+            seen.launches.append(words)
+    stdout = out if kwargs.get("text") else out.encode()
+    return subprocess.CompletedProcess(cmd, 0, stdout=stdout)
+
+
+@pytest.fixture
+def server_start(monkeypatch, tmp_path):
+    """`ragon-admin server start` through run_cli, down to the `docker run` it starts.
+
+    Only Docker, the Hub and the machine are stood in for; the command line, the controller and
+    the launch builder are the real ones.
+    """
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.hardware.hardware_telemetry import HardwareTelemetry
+    from dreamference.hardware.model_downloader import ModelDownloader
+    from dreamference.node.node_advertiser import NodeAdvertiser
+    from dreamference.vllm_server import psi_watchdog
+    from dreamference.vllm_server.diffusion_server_manager import DiffusionServerManager
+
+    # The test's own config, whatever the account running the suite names (tracker #4045).
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(tmp_path / "server-start.toml"))
+    # A `docker` program to find, on a machine that has none too (tracker #4105); `subprocess.run`
+    # is stood in for below, so nothing is run through it.
+    which = shutil.which
+    monkeypatch.setattr(
+        "shutil.which",
+        lambda name, *a, **k: "/stand-in/docker" if name == "docker" else which(name, *a, **k),
+    )
+    monkeypatch.setenv("HF_HUB_CACHE", str(tmp_path / "hub"))
+    monkeypatch.setattr(ModelDownloader, "TENSORIZER_CACHE_HOME", tmp_path / "tensorized")
+    monkeypatch.setattr(VLLMServerManager, "_image_probe_cache", {})
+    seen = SimpleNamespace(launches=[], images=[], downloads=[])
+
+    def download(model, **kwargs):
+        seen.downloads.append((model, kwargs.get("auto_tensorize")))
+
+    monkeypatch.setattr("subprocess.run", lambda cmd, *a, **k: _stand_in_docker(seen, cmd, k))
+    monkeypatch.setattr("subprocess.Popen", lambda *a, **k: _StandInLogs())
+    monkeypatch.setattr("dreamference.hardware.download_model", download)
+    monkeypatch.setattr(VLLMServerManager, "is_docker_available", lambda self: True)
+    monkeypatch.setattr(VLLMServerManager, "check_host_safety", classmethod(lambda cls: None))
+    monkeypatch.setattr(VLLMServerManager, "_evict_model_page_cache", lambda self, model: 0.0)
+    monkeypatch.setattr(VLLMServerManager, "_stop_index_scopes", lambda self: None)
+    monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
+    monkeypatch.setattr(
+        "dreamference.hardware.hardware_manager.HardwareManager.detect_gb10_hardware",
+        classmethod(
+            lambda cls: HardwareTelemetry(
+                is_gb10=True,
+                gpu_name="NVIDIA GB10",
+                driver_version="0",
+                arch="aarch64",
+                total_unified_memory_gb=128.0,
+                available_memory_gb=128.0,
+                used_memory_gb=0.0,
+                vram_gb=0.0,
+            )
+        ),
+    )
+    monkeypatch.setattr(DiffusionServerManager, "remove_leftover", classmethod(lambda *a: None))
+    monkeypatch.setattr(NodeAdvertiser, "on_server_starting", lambda *a, **k: None)
+    monkeypatch.setattr(DreamferenceCLIController, "_ensure_node_sidecars", lambda *a: None)
+    monkeypatch.setattr(DreamferenceCLIController, "_after_server_ready", lambda *a, **k: None)
+    monitor = Mock(server_ready=True, fatal=False)
+    monkeypatch.setattr(
+        "dreamference.cli.dreamference_cli_controller.create_model_loading_monitor",
+        lambda *a, **k: monitor,
+    )
+
+    def start(*flags):
+        argv = ["server", "start", "--no-diffusion", "--no-gate"]
+        with contextlib.suppress(SystemExit):
+            DreamferenceCLIController.run_cli([*argv, "--model", "qwen2.5-coder-32b", *flags])
+        assert len(seen.launches) == 1, seen.launches
+        return seen.launches[0]
+
+    seen.start = start
+    return seen
+
+
+def _value_after(command: list[str], flag: str) -> str | None:
+    return command[command.index(flag) + 1] if flag in command else None
+
+
+def test_server_start_enable_auto_tool_choice_reaches_the_engine(server_start, monkeypatch):
+    # The manager's own default is True too, so the engine's command alone cannot show that the
+    # controller passed the flag on: record what start_server was given.
+    given = []
+    start_server = VLLMServerManager.start_server
+
+    def record(self, *args, **kwargs):
+        given.append(kwargs.get("enable_auto_tool_choice"))
+        return start_server(self, *args, **kwargs)
+
+    monkeypatch.setattr(VLLMServerManager, "start_server", record)
+    assert "--enable-auto-tool-choice" in server_start.start("--enable-auto-tool-choice")
+    assert given == [True]
+
+
+def test_server_start_reasoning_parser_reaches_the_engine(server_start):
+    command = server_start.start("--reasoning-parser", "deepseek_r1")
+    assert _value_after(command, "--reasoning-parser") == "deepseek_r1"
+
+
+def test_server_start_moe_backend_reaches_the_engine(server_start):
+    command = server_start.start("--moe-backend", "marlin")
+    assert _value_after(command, "--moe-backend") == "marlin"
+
+
+def test_server_start_guided_decoding_backend_reaches_the_engine(server_start):
+    command = server_start.start("--guided-decoding-backend", "guidance")
+    assert _value_after(command, "--structured-outputs-config.backend") == "guidance"
+
+
+def test_server_start_tensorize_converts_and_loads_the_tensors_file(server_start):
+    from dreamference.hardware import get_tensorized_path
+    from dreamference.hardware.model_downloader import ModelDownloader
+
+    tensors = ModelDownloader.get_tensorized_dir("qwen2.5-coder-32b") / "model.tensors"
+    tensors.parent.mkdir(parents=True, exist_ok=True)
+    tensors.write_bytes(b"weights")
+    assert get_tensorized_path("qwen2.5-coder-32b") == tensors
+
+    command = server_start.start("--tensorize")
+
+    assert server_start.downloads == [("qwen2.5-coder-32b", True)]
+    assert _value_after(command, "--load-format") == "tensorizer"
+
+
+def test_server_start_docker_image_is_the_image_that_runs(server_start):
+    image = "registry.example/team/vllm:chosen"
+    command = server_start.start("--docker-image", image)
+    assert image in command
+    assert DEFAULT_VLLM_IMAGE not in command
+    assert set(server_start.images) == {image}
+
+
+@pytest.fixture
+def account_config(monkeypatch, tmp_path):
+    """The account running the suite names a config of its own."""
+    config = tmp_path / "account.toml"
+    config.write_text('tool_call_parser = "account_parser"\n')
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(config))
+
+
+@pytest.fixture
+def no_docker_program(monkeypatch, tmp_path):
+    """A machine with no `docker` on PATH (tracker #4105)."""
+    empty = tmp_path / "no-programs"
+    empty.mkdir()
+    monkeypatch.setenv("PATH", str(empty))
+
+
+def test_server_start_does_not_read_the_account_config(account_config, server_start):
+    command = server_start.start()
+
+    assert "account_parser" not in command
+
+
+def test_server_start_needs_no_docker_on_the_machine(no_docker_program, server_start):
+    assert server_start.start()[:2] == ["docker", "run"]

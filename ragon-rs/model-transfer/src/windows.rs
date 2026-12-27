@@ -27,7 +27,7 @@ fn pin_dir(path: &Path) -> io::Result<std::fs::File> {
 
 fn checkpoint_acl(root: &Path, create: bool) -> io::Result<()> {
     let system =
-        std::env::var_os("SystemRoot").ok_or_else(|| io::Error::other("missing SystemRoot"))?;
+        std::env::var_os("SystemRoot").filter(|root| std::path::Path::new(root).is_absolute()).ok_or_else(|| io::Error::other("missing SystemRoot"))?;
     let script = r#"
 $ErrorActionPreference = 'Stop'
 $sid = [Security.Principal.SecurityIdentifier]

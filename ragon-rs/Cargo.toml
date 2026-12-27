@@ -192,6 +192,8 @@ windows-sys = { version = "0.52", features = [
     # NetBird's service state by its SCM number (src/remote_join.rs scm_state).
     "Win32_System_Services",
     "Win32_System_StationsAndDesktops",
+    # GetSystemDirectoryW: where the system's own PowerShell is (src/uninstall.rs powershell).
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
@@ -246,4 +248,19 @@ harness = false
 # A Mac node's swap and rollback with a daemon that really runs (this test executable again).
 [[test]]
 name = "mac_node_update_daemon"
+harness = false
+
+# `ragon airgapped` and `/airgapped` through their real code in a disposable home (this test executable again).
+[[test]]
+name = "airgapped_command"
+harness = false
+
+# `ragon ide install` at the air gap: no download, an editor tool that logs, a loopback proxy that counts requests.
+[[test]]
+name = "ide_install_airgapped"
+harness = false
+
+# `ragon advise` at the air gap in a disposable home (this test executable again).
+[[test]]
+name = "advise_airgapped"
 harness = false

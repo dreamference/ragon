@@ -1,9 +1,11 @@
 """The macOS image-search embedder (SC7): the Infinity-shaped interface, on stand-ins, no network."""
 
 import base64
+import contextlib
 import http.client
 import io
 import json
+import socket
 import threading
 import time
 import urllib.error
@@ -464,3 +466,35 @@ def test_selected_server_exits_the_daemon(tmp_path, monkeypatch, selected, raise
     _run_supervised(argv, release, workers, errors)
     assert exits[0] == (selected, 1, False)
     assert errors == ([selected] if raises else [])
+
+
+def test_an_unsupported_method_is_answered_with_its_body_read(server_url, monkeypatch):
+    """A close with the body unread resets the connection, and the client loses the 501 (#3821)."""
+    from dreamference.chat.sidecar_http_server import SidecarHTTPServer
+
+    unread, closed = [], threading.Event()
+    close = SidecarHTTPServer.shutdown_request
+
+    def look(server, request):
+        request.settimeout(0)
+        try:
+            unread.append(len(request.recv(1, socket.MSG_PEEK)))
+        except BlockingIOError:
+            unread.append(0)
+        close(server, request)
+        closed.set()
+
+    monkeypatch.setattr(SidecarHTTPServer, "shutdown_request", look)
+    address = urllib.parse.urlsplit(server_url)
+    body = b"x" * 1_000_000
+    answer = b""
+    with (
+        socket.create_connection((address.hostname, address.port), timeout=10) as client,
+        contextlib.suppress(ConnectionError),
+    ):
+        client.sendall(b"PUT / HTTP/1.1\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+        while chunk := client.recv(4096):
+            answer += chunk
+    assert closed.wait(5)
+    assert unread == [0]
+    assert b" 501 " in answer.split(b"\r\n", 1)[0]

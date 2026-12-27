@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -118,12 +119,74 @@ def test_a_rebuild_replaces_the_server_and_the_home(ends_by_id, tmp_path, monkey
     assert not NODE["pid_file"](home).exists()
 
 
+def test_a_server_that_windows_does_not_end_is_named_and_stays_on_record(tmp_path, monkeypatch):
+    """Tracker #2873: taskkill is refused in a session with a reduced token."""
+    home = tmp_path / "home"
+    record = json.dumps([4242, "639337885642885683"])
+    NODE["pid_file"](home).write_text(record, encoding="utf-8")
+    alive = {"4242"}
+
+    def run(argv, **kwargs):
+        if argv[0] == "taskkill":
+            if refused:
+                return subprocess.CompletedProcess(argv, 1, "", "ERROR: Access is denied.")
+            alive.remove(argv[-1])
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        assert argv[0] == "powershell"
+        return subprocess.CompletedProcess(argv, 0, "639337885642885683\n" if alive else "", "")
+
+    node = NODE["stop"].__globals__
+    monkeypatch.setitem(node, "WINDOWS", os.name)
+    monkeypatch.setitem(node, "subprocess", SimpleNamespace(run=run))
+    refused = True
+    with pytest.raises(PermissionError, match=r"4242.*Access is denied"):
+        NODE["stop"](home)
+    assert NODE["pid_file"](home).read_text(encoding="utf-8") == record
+    refused = False
+    NODE["stop"](home)
+    assert not NODE["pid_file"](home).exists()
+
+
 def test_a_node_that_is_not_a_seeded_one_is_stopped_and_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     argv, home = arguments(tmp_path, "attic"), tmp_path / "home"
     with pytest.raises(RuntimeError, match="not a seeded test node"):
         NODE["main"](argv)
     assert not NODE["pid_file"](home).exists()
+
+
+def test_a_failed_rebuild_ends_its_own_server_where_windows_refuses_the_id(tmp_path, monkeypatch):
+    """Its reason stays the rebuild's, and neither the server nor its record is left (#2873)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    node = NODE["stop"].__globals__
+    servers = []
+
+    def run(argv, **kwargs):
+        refused = argv[0] == "taskkill"
+        said = "" if refused else "639337885642885683"
+        return subprocess.CompletedProcess(argv, int(refused), said, "ERROR: Access is denied.")
+
+    def start(home, *_):
+        servers.append(subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]))
+        record = json.dumps([servers[0].pid, "639337885642885683"])
+        NODE["pid_file"](home).write_text(record, encoding="utf-8")
+        monkeypatch.setitem(node, "WINDOWS", os.name)
+        monkeypatch.setitem(node, "subprocess", SimpleNamespace(run=run))
+        return servers[0]
+
+    def never_up(*_):
+        raise RuntimeError("not a seeded test node")
+
+    monkeypatch.setitem(node, "start", start)
+    monkeypatch.setitem(node, "wait_until_up", never_up)
+    try:
+        with pytest.raises(RuntimeError, match="not a seeded test node"):
+            NODE["main"](arguments(tmp_path))
+        assert servers[0].poll() is not None
+        assert not NODE["pid_file"](tmp_path / "home").exists()
+    finally:
+        servers[0].kill()
+        servers[0].wait()
 
 
 def test_a_used_home_is_never_removed_and_a_reused_pid_is_left_alone(tmp_path):

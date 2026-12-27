@@ -31,12 +31,17 @@ use std::time::Duration;
 
 use futures::SinkExt;
 use futures::StreamExt;
+use ragon_web_server::approvals::Asked;
 use ragon_web_server::app_server::AppServer;
 use ragon_web_server::app_server::Launch;
 use ragon_web_server::ask;
 use ragon_web_server::policy::Policy;
+use ragon_web_server::sync_live::ANSWER_THERE;
 use ragon_web_server::sync_live::ANSWERABLE;
 use ragon_web_server::sync_live::FOLLOWED;
+use ragon_web_server::sync_live::Known;
+use ragon_web_server::sync_live::cut;
+use ragon_web_server::sync_live::may_answer;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::mpsc;
@@ -50,7 +55,7 @@ use crate::config::Settings;
 const LOOK_EVERY: Duration = Duration::from_secs(5);
 /// How long a request to a server may take.
 const ANSWER_WITHIN: Duration = Duration::from_secs(60);
-/// The largest event passed on.
+/// The largest event passed on whole; of a bigger one the hub gets the stub it would keep.
 const EVENT_CAP: usize = 256 << 10;
 /// How the launcher's line begins when it stops a turn whose model node fell silent (`STOPPED` in
 /// ../../src/node_silence.rs); the desktop app's host has the same words.
@@ -60,6 +65,16 @@ const STOPPED: &str = "The turn was stopped: ";
 /// why its turn was stopped.
 fn followed(method: &str, message: &Value) -> bool {
     FOLLOWED.contains(&method) || (method == "warning" && message.pointer("/params/message").and_then(Value::as_str).is_some_and(|text| text.starts_with(STOPPED)))
+}
+
+/// One event as the hub takes it. A request says that it is whole: every connection of this agent
+/// asks for `experimentalApi`, without which the app-server leaves permissions out.
+fn posted(thread: &str, message: Value) -> Value {
+    if message.get("id").is_some() {
+        json!({ "thread": thread, "message": message, "whole": true })
+    } else {
+        json!({ "thread": thread, "message": message })
+    }
 }
 
 /// The refusal of a command about a thread kept on this device; the desktop app's host says the same.
@@ -88,6 +103,8 @@ struct Shared {
     pending: Mutex<HashSet<String>>,
     /// The same requests, whole, with their thread: what an approval is checked against.
     requests: Mutex<HashMap<String, (String, Value)>>,
+    /// What each approval waiting asks for: held from the check of an answer until it is sent.
+    asked: Mutex<Asked>,
     /// Answers awaited, by request id.
     waiting: Mutex<HashMap<String, oneshot::Sender<Value>>>,
     /// Threads attached, with their folder.
@@ -135,7 +152,11 @@ impl Connection {
             }
         });
         let connection = Arc::new(Connection { socket: socket.to_path_buf(), out, shared, next: Mutex::new(0) });
-        let info = json!({ "clientInfo": { "name": "ragon-sync", "title": null, "version": env!("CARGO_PKG_VERSION") } });
+        // Without `experimentalApi` the app-server leaves `additionalPermissions` out of what it asks.
+        let info = json!({
+            "clientInfo": { "name": "ragon-sync", "title": null, "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": { "experimentalApi": true },
+        });
         connection.raw_request("initialize", info).await?;
         connection.send_raw(json!({ "method": "initialized" }))?;
         Ok(connection)
@@ -145,6 +166,12 @@ impl Connection {
         let method = value.get("method").and_then(Value::as_str).map(str::to_string);
         let id = value.get("id").cloned();
         let thread = value.pointer("/params/threadId").and_then(Value::as_str).map(str::to_string);
+        // What a request ends is over for those who follow, too, whoever answers the newer one.
+        for ended in shared.asked.lock().unwrap_or_else(|p| p.into_inner()).take(&value) {
+            shared.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&ended.key);
+            shared.requests.lock().unwrap_or_else(|p| p.into_inner()).remove(&ended.key);
+            let _ = events.send((ended.thread.clone(), ended.notice()));
+        }
         match (method, id) {
             (None, Some(id)) => {
                 if let Some(waiter) = shared.waiting.lock().unwrap_or_else(|p| p.into_inner()).remove(&id.to_string()) {
@@ -181,8 +208,9 @@ impl Connection {
                 }
                 if followed(&method, &value)
                     && let Some(thread) = thread
-                    && value.to_string().len() <= EVENT_CAP
                 {
+                    let length = value.to_string().len();
+                    let value = if length > EVENT_CAP { cut(&thread, &value, length) } else { value };
                     let _ = events.send((thread, value));
                 }
             }
@@ -332,16 +360,35 @@ impl Connection {
                 let request = command.get("request").cloned().ok_or("name the approval")?;
                 let decision = command.get("decision").and_then(Value::as_str).filter(|d| matches!(*d, "accept" | "decline")).ok_or("an approval is accept or decline")?;
                 let waiting = self.shared.requests.lock().unwrap_or_else(|p| p.into_inner()).get(&request.to_string()).cloned();
-                let Some((of_thread, asked)) = waiting else { return Err("that approval is not waiting any more".to_string()) };
-                if !ANSWERABLE.contains(&asked.get("method").and_then(Value::as_str).unwrap_or_default()) {
+                let Some((of_thread, waiting_for)) = waiting else { return Err("that approval is not waiting any more".to_string()) };
+                if !ANSWERABLE.contains(&waiting_for.get("method").and_then(Value::as_str).unwrap_or_default()) {
                     return Err("this question is answered on the device itself".to_string());
                 }
+                let of_method = &waiting_for["method"];
                 // The thread is the one the request was asked in, whatever the hub named.
                 if self.published(&of_thread).await.is_none() {
                     return Err(KEPT.to_string());
                 }
-                let answer = self.vet(policy, codex_home, json!({ "id": request, "result": { "decision": decision } }))?;
+                // Held until the answer is sent: news that came during that look counts, and none comes between.
+                let asked = self.shared.asked.lock().unwrap_or_else(|p| p.into_inner());
+                let Some((_, _, params)) = asked.request(&request).filter(|(thread, method, _)| *thread == of_thread && json!(method) == *of_method) else {
+                    return Err("that approval is not waiting any more".to_string());
+                };
+                // This connection asks for `experimentalApi`, so the request came whole; whether the
+                // user saw all of it is the sender's word, which an older page or hub leaves out.
+                let seen = command.get("seen").filter(|seen| !seen.is_null());
+                let known = Known { whole: true, shown: seen.is_some() && command.get("shown") == Some(&Value::Bool(true)) };
+                if !may_answer(params, decision, known) {
+                    return Err(ANSWER_THERE.to_string());
+                }
+                // It is given for what that page showed.
+                let mut answer = json!({ "id": request, "result": { "decision": decision } });
+                if let Some(refused) = asked.refusal(&json!({ "id": request, "result": answer["result"], "seen": seen })) {
+                    return Err(refused.to_string());
+                }
+                answer = self.vet(policy, codex_home, answer)?;
                 self.send_raw(answer)?;
+                drop(asked);
                 Ok(Some(of_thread))
             }
             "stop" => {
@@ -476,7 +523,7 @@ impl Host {
         while let Ok(more) = incoming.try_recv() {
             batch.push(more);
         }
-        let events: Vec<Value> = batch.into_iter().filter(|(thread, _)| self.holds(thread)).map(|(thread, message)| json!({ "thread": thread, "message": message })).collect();
+        let events: Vec<Value> = batch.into_iter().filter(|(thread, _)| self.holds(thread)).map(|(thread, message)| posted(&thread, message)).collect();
         if events.is_empty() {
             return Ok(());
         }
@@ -651,11 +698,18 @@ mod tests {
     #[test]
     fn only_followed_news_of_a_thread_within_the_cap_is_forwarded() {
         let (shared, events, mut incoming) = routed();
-        // Not followed, no thread, and over the cap: nothing leaves.
+        // Not followed, and no thread: nothing leaves.
         Connection::incoming(&shared, json!({ "method": "account/updated", "params": { "threadId": "t1" } }), &events);
         Connection::incoming(&shared, json!({ "method": "item/started", "params": {} }), &events);
-        let huge = "x".repeat(EVENT_CAP);
-        Connection::incoming(&shared, json!({ "method": "item/completed", "params": { "threadId": "t1", "text": huge } }), &events);
+        assert!(incoming.try_recv().is_err());
+        // Over the cap only its stub leaves, which says whose news it was: the page may show what came before it.
+        let huge = json!({ "method": "item/completed", "params": { "threadId": "t1", "item": { "id": "i1", "text": "x".repeat(EVENT_CAP) } } });
+        let length = huge.to_string().len();
+        Connection::incoming(&shared, huge, &events);
+        let stub = json!({ "method": "item/completed", "params": { "threadId": "t1", "itemId": "i1", "truncated": length } });
+        assert_eq!(incoming.try_recv().unwrap(), ("t1".to_string(), stub));
+        let other = json!({ "method": "account/updated", "params": { "threadId": "t1", "text": "x".repeat(EVENT_CAP) } });
+        Connection::incoming(&shared, other, &events);
         assert!(incoming.try_recv().is_err());
 
         let small = json!({ "method": "item/agentMessage/delta", "params": { "threadId": "t1", "delta": "hi" } });

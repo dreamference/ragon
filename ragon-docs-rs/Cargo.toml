@@ -20,6 +20,12 @@ path = "src/lib.rs"
 name = "ragon-docs"
 path = "src/main.rs"
 
+[features]
+# The fixed memory inputs of `RlimitHost` for this crate's own tests (tracker #4099) and the switches of
+# `src/controls.rs` (#4126). Only the dev-dependency below turns it on, so `cargo test` compiles it
+# and `cargo build` never does.
+test-host = []
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -35,6 +41,7 @@ ignore = "0.4"
 libc = "0.2"
 # The air-gap reader every component uses (specs/DREAMFERENCE_RAGON_AIRGAPPED.md §6.5).
 ragon-airgapped = { path = "../ragon-rs/airgapped" }
+ragon-safegit = { path = "../ragon-rs/safegit" }
 # E-mail (`.eml`, `.mbox`): headers, the text body, attachments (Phase 2, §7.1). Apache-2.0 OR MIT.
 mail-parser = { version = "=0.11.9", default-features = false, features = ["full_encoding"] }
 # Images for OCR (`.png .jpg .tif .webp .bmp .gif`), pure-Rust decoders only, decoded in the OCR
@@ -65,6 +72,7 @@ unicode-normalization = "0.1"
 zip = { version = "=9.0.5", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+ragon-docs = { path = ".", features = ["test-host"] }
 tempfile = "3"
 
 [profile.release]

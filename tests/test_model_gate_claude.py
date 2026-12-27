@@ -31,6 +31,7 @@ from dreamference.node.group_endpoint.errors import GroupEndpointError
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.model_gate_claude import ModelGateClaude as Claude
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from tests.test_node_report import end_process
 
 KEY = "sk-ragon-test"
 OLD = {"anthropic-version": "2023-06-01", "x-api-key": KEY}
@@ -947,8 +948,7 @@ def test_the_copied_files_serve_the_routes_as_the_container_runs_them(tmp_path, 
             time.sleep(0.05)
         assert store.key_references(user["user_id"])["work"] in used.read_text()
     finally:
-        process.terminate()
-        process.wait(10)
+        end_process(process)
         accounts.shutdown()
         accounts.server_close()
         engine.stop()

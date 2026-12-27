@@ -1,6 +1,7 @@
 # The JetBrains plugin's core tests (ide/jetbrains/core: finding `ragon`, the app-server session, the
-# project's one child), tracker issue 153. They need no IDE. On pull requests and pushes to main that
-# touch the core or the files its tests read; a failing test fails the job, and the results are kept.
+# project's one child), tracker issue 153, which need no IDE, and the plugin's own tests, which Gradle
+# runs in a headless IDE it downloads. On pull requests and pushes to main that touch the plugin or the
+# files its tests read; a failing test fails the job, and the results are kept.
 # The plugin itself is built, packaged and published by jetbrains-plugin.yml.
 #
 # GitHub-hosted runners only: nothing here reaches a self-hosted runner.
@@ -45,15 +46,24 @@ jobs:
       - name: Test the core
         working-directory: ide/jetbrains
         run: ./gradlew --no-daemon :core:test
+      - name: Test the plugin in a headless IDE
+        working-directory: ide/jetbrains
+        run: ./gradlew --no-daemon :plugin:test
       - name: The session tests ran
         working-directory: ide/jetbrains/core/build/test-results/test
         run: |
           suite="$(grep -h '<testsuite ' TEST-ai.dreamference.ragon.ide.AppServerSessionTest.xml)"
           echo "$suite"
           grep -Eq ' tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' <<< "$suite"
+      - name: The plugin tests ran
+        working-directory: ide/jetbrains/plugin/build/test-results/test
+        run: |
+          suite="$(grep -h '<testsuite ' TEST-ai.dreamference.ragon.ide.plugin.DiffToolbarTest.xml)"
+          echo "$suite"
+          grep -Eq ' tests="[1-9][0-9]*" skipped="0" failures="0" errors="0"' <<< "$suite"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: ${{ !cancelled() }}
         with:
           name: jetbrains-core-test-results
-          path: ide/jetbrains/core/build/test-results/test/*.xml
+          path: ide/jetbrains/*/build/test-results/test/*.xml
           if-no-files-found: error

@@ -19,7 +19,7 @@ from site_browser import site_browser
 ROOT = Path(__file__).resolve().parent.parent
 WEBSITE = ROOT / "website"
 TOP = ROOT / "website" / "src" / "next" / "sections" / "top.html"
-EXPECTED_ITEMS = {"features": 11, "platforms": 6, "resources": 10, "community": 2}
+EXPECTED_ITEMS = {"features": 11, "platforms": 6, "resources": 11, "community": 2}
 
 
 def _quality() -> ModuleType:
@@ -53,7 +53,7 @@ def test_each_menu_lists_its_items_with_icon_name_line_and_link() -> None:
         assert re.search(r'<span class="top-item-name">\{\{[a-z_.0-9]+\}\}</span>', item)
         assert re.search(r'<span class="top-item-desc">\{\{[a-z_.0-9]+\}\}</span>', item)
         assert re.search(
-            r'href="(/docs/[a-z/-]*|(?:\[\[home\]\])?#[a-z-]+|https://github\.com/dreamference/ragon[^"]*)"',
+            r'href="(/docs/[a-z/-]*|(?:\[\[home\]\])?#[a-z-]+|https://github\.com/dreamference/ragon[^"]*|https://dreamference\.ai/papers/ragon\.pdf)"',
             item,
         )
 

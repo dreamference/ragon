@@ -11,7 +11,7 @@ use crate::machine::LOCK_PATIENCE;
 use crate::machine::{Machine, PLACE, Place};
 #[cfg(windows)]
 use crate::services;
-use crate::{Folders, RECORD, Result, files, os};
+use crate::{Folders, RECORD, RECORD_MORE, Result, files, os, ours, stopping};
 use std::path::Path;
 
 /// One client-only installation of several.
@@ -234,7 +234,11 @@ fn start_containers(
             .try_for_each(|path| trusted(path))?;
         let place = Place::read(&state)?;
         held.sign(&lock)?;
-        replace(Machine::new(folders, &place)).start_containers_locked()?;
+        let machine = Machine {
+            trusted,
+            ..Machine::new(folders, &place)
+        };
+        replace(machine).start_containers_locked()?;
     }
     Ok(())
 }
@@ -244,19 +248,20 @@ fn start_containers(
 /// [`crate::hand_over_at_start`]. It changes nothing and takes no lock. A program of no old path is its
 /// own answer, and so is every program without a record, also when an undo removes that meanwhile.
 ///
-/// On Windows every user may create the state folder, so there a record that a user could have written
-/// does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an error.
+/// On Windows every user may create the state folder, so there an installation that a user could have
+/// written does not count, as in [`crate::ignored`]. Elsewhere only root makes the folder, and it is an
+/// error. The file beside the record is one everywhere: without it nobody knows what an installation that
+/// counts would start (tracker #1867).
 pub(crate) fn which(
     folders: &Folders,
     trusted: fn(&Path) -> Result<()>,
     program: &str,
 ) -> Result<Vec<String>> {
-    let foreign = |path: &Path| cfg!(windows) && trusted(path).is_err();
-    if folders.state.exists() && foreign(&folders.state) {
+    if cfg!(windows) && folders.state.exists() && trusted(&folders.state).is_err() {
         return Ok(vec![program.into()]);
     }
     for state in folders.installations(RECORD)? {
-        if foreign(&state) || foreign(&state.join(RECORD)) {
+        if cfg!(windows) && is_open(folders, trusted, &state) {
             continue;
         }
         let place = trusted_place(folders, trusted, &state, &state.join(RECORD));
@@ -285,6 +290,17 @@ pub(crate) fn which(
     Ok(vec![program.into()])
 }
 
+/// Whether a user could have written the record in the folder `state`, the place beside it or the kept
+/// versions. The place is read only if not, and one that cannot be read is for [`trusted_place`] to name.
+fn is_open(folders: &Folders, trusted: fn(&Path) -> Result<()>, state: &Path) -> bool {
+    let is_open = |path: &Path| !files::is_gone(path) && trusted(path).is_err();
+    let [record, place] = [RECORD, PLACE].map(|name| state.join(name));
+    [state, &record, &place, &folders.generations]
+        .into_iter()
+        .any(is_open)
+        || Place::read(state).is_ok_and(|place| is_open(&place.layout(folders).generations))
+}
+
 /// The place in the folder `state`, if only administrators can write `record`, the place and the kept
 /// versions. A client alone has its versions in a folder of its own, which the place names.
 fn trusted_place(
@@ -295,6 +311,10 @@ fn trusted_place(
 ) -> Result<Place> {
     for path in [record, &state.join(PLACE), &folders.generations] {
         trusted(path)?;
+    }
+    let more = state.join(RECORD_MORE);
+    if !files::is_gone(&more) {
+        trusted(&more)?;
     }
     let place = Place::read(state)?;
     let kept = place.layout(folders).generations;
@@ -319,6 +339,9 @@ fn start(
         .first()
         .ok_or_else(|| format!("{service} was not started: {NOT_SET_UP}"))?;
     let layout = trusted_place(folders, trusted, state, state)?.layout(folders);
+    // The lock and the admission lie in it, and the second says which version may start.
+    trusted(&state.join("services"))?;
+    ours::check(&stopping::admission(&layout), &trusted)?;
     #[cfg(unix)]
     return Err(entries::start(&layout, service, args));
     #[cfg(windows)]

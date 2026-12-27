@@ -18,9 +18,11 @@ let host: HTMLElement;
 let view: AccountState;
 let asked: { wants: "password"; binding: string; account: string; node: string };
 const sent: Record<string, unknown>[] = [];
+const types: string[] = [];
 
 const main = async (message: Record<string, unknown>): Promise<unknown> => {
   const type = String(message.type);
+  types.push(type);
   if (type === "account/state") return view;
   if (type === "account/adminState") return asked;
   if (type === "account/adminSignIn") {
@@ -42,6 +44,7 @@ beforeAll(async () => {
 }, 60_000);
 beforeEach(() => {
   sent.length = 0;
+  types.length = 0;
   window.history.replaceState(null, "", "?admin=dashboard");
   host = document.body.appendChild(document.createElement("div"));
 });
@@ -88,4 +91,17 @@ it("asks anew, and empty, when the next account read finds another sign-in activ
   await vi.waitFor(() => expect(names()).toEqual(["ada", "studio"]));
   expect(host.querySelector<HTMLInputElement>('[data-admin-control="admin-password"]')!.value).toBe("");
   expect(sent).toEqual([]);
+});
+
+// A node without accounts, its own app: Admin is opened in the browser on the node (#845).
+it("says where Admin of a node without accounts is opened, and asks the primary nothing", async () => {
+  const { App } = await import("./App");
+  view = { reachable: true, accounts: false, local: true, signedIn: false, user: null, role: null, node: "box", primary: "box", apiKey: false, text: {} } as unknown as AccountState;
+  root = createRoot(host);
+  await act(async () => root.render(<App />));
+  await vi.waitFor(() => expect(host.querySelector('[data-admin-state="browser-only"]')?.textContent)
+    .toBe("Admin of this node is opened in the browser on the node itself."));
+  expect(host.textContent).not.toContain("Primary unreachable");
+  // Every Admin message goes through main, so none sent means the primary was not asked.
+  expect(types.filter(type => type.startsWith("admin/") || type === "account/adminState")).toEqual([]);
 });

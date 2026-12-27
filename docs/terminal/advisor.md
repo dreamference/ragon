@@ -1,19 +1,25 @@
 # Advisor (preview)
 
-!!! warning "This release cannot set the advisor up yet"
-    Setup needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing. There are no setup steps to follow until a release includes the program.
+!!! warning "DGX Spark setup awaits the engine program"
+    Setup on DGX Spark needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing.
 
 The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
 
-## What it will need
+## Where it runs
+
+| Machines | In Ragon 0.9.12 |
+| --- | --- |
+| Two DGX Spark | This page describes it. |
+| Three Macs | Preview: see [Advisor on three Macs](advisor-three-macs.md). |
+| Windows | Not yet. The advisor for Windows comes in Ragon 0.9.13. Until then `ragon-admin advisor` on a Windows node says so and changes nothing. |
+
+## What it will need on DGX Spark
 
 - Two DGX Spark-class nodes on the same network, [paired with each other](../nodes/connect.md).
 - About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
 - A fast network link between the two nodes.
 
-A native Windows node cannot be one of the two yet. Its node program does not answer the requests that the halves send each other, so setup refuses on either node and changes nothing.
-
-While an advisor is set up, it may use nearly all of each node's memory, and those two nodes serve the advisor only: search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
+While an advisor is set up, it may use nearly all of each node's memory, and those machines serve the advisor only: the normal model server, search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
 
 ## Ask for advice
 
@@ -64,7 +70,7 @@ A consultation the session starts sends more: your messages in the session, its 
 
 The changes are the file contents as they stand in the diff, so anything secret in them is sent too, and so is anything secret in a message or a command's output. Commit, stash or remove what the advisor should not see before you ask, and set the level to `off`, or `RAGON_ADVISOR_LEVEL` to `off` for one session, when nothing should be sent on its own.
 
-The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached, you get the reason and no advice.
+The advisor node is one of your own machines. Air gap limits a consultation to the paired node on your network. If the advisor cannot be reached when you ask, you get the reason and no advice.
 
 ## Limits
 

@@ -5,7 +5,7 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
 
@@ -154,7 +154,7 @@ fn settings(inputs: &Value) -> Result<String, &'static str> {
 
 /// The program's output, or its one line of error. It names no value that it was given.
 fn run(program: &Path, home: &Path, word: &str, input: Option<&str>) -> Result<String, String> {
-    let mut command = Command::new(program);
+    let mut command = ragon_safegit::programs::given(program).map_err(|error| error.to_string())?;
     command
         .arg(word)
         .env("HOME", home)
@@ -180,6 +180,7 @@ fn run(program: &Path, home: &Path, word: &str, input: Option<&str>) -> Result<S
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::process::Command;
     use std::os::unix::fs::PermissionsExt;
 
     /// A stand-in for the program that keeps its word and its input and then does `then`.

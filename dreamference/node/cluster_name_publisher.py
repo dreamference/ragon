@@ -18,6 +18,7 @@ from typing import Final
 
 from dreamference.node.avahi_bus import COLLISION, ESTABLISHED, FAILURE, AvahiBus
 from dreamference.node.cluster_name import ClusterName
+from dreamference.node.node_primary_only import NodePrimaryOnly
 from dreamference.node.node_settings import NodeSettings
 
 STATE_FILE: Final[str] = "~/.local/state/dreamference/door/name.json"
@@ -85,7 +86,7 @@ class ClusterNamePublisher:
             float: The seconds until the next look.
         """
         name = ClusterName.host()
-        if NodeSettings.pinned_primary() is not None:
+        if NodeSettings.pinned_primary() is not None or NodePrimaryOnly.on():
             self.drop()
             self.report(name, WAITING, "this machine follows another primary")
             return CHECK_S

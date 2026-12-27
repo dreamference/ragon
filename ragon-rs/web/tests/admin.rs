@@ -246,6 +246,14 @@ async fn accounts(users: Arc<Mutex<HashMap<String, Value>>>, requests: Arc<Mutex
                             }
                         }
                         Some(profile) if head.starts_with("GET /ragon/v1/users/me ") => ("200 OK", profile.to_string()),
+                        Some(profile) if head.starts_with("GET /ragon/v1/feedback") && profile["role"] == "admin" => {
+                            let line = head.lines().next().unwrap_or_default();
+                            let start: usize = line.split("offset=").nth(1).and_then(|rest| rest.split([' ', '&']).next()?.parse().ok()).unwrap_or(0);
+                            let entries: Vec<Value> = profile["feedback"].as_array().cloned().unwrap_or_default();
+                            let page: Vec<Value> = entries.iter().skip(start).take(8).cloned().collect();
+                            let next = (start + 8 < entries.len()).then_some(start + 8);
+                            ("200 OK", json!({ "entries": page, "next": next }).to_string())
+                        }
                         Some(_) if head.starts_with("DELETE /ragon/v1/users/me/sessions ") => ("200 OK", json!({ "cleared": true }).to_string()),
                         Some(_) if head.starts_with("DELETE /ragon/v1/users/me ") => ("200 OK", json!({ "deleted": true }).to_string()),
                         _ => ("401 Unauthorized", "{}".to_string()),
@@ -1838,7 +1846,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
 
     // Invite decorates QR + full link once only; replay omits all once secrets.
     *env.answer.lock().unwrap() = RunAnswer::Done {
-        result: json!({ "ok": true, "summary": "Invite created.", "once": { "link": "/invite?token=secret-invite-tok", "code": "ABCD-2345" } }),
+        result: json!({ "ok": true, "summary": "Invite created.", "once": { "link": "/invite#token=secret-invite-tok", "code": "ABCD-2345" } }),
     };
     let invite_inputs = json!({ "role": "admin", "expires": "1d" });
     let inv_tok = token_for(&env, "node.user.invite", N2, &invite_inputs).await;
@@ -1846,7 +1854,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     let (status, first_body) = send(&env, &inv_req).await;
     assert_eq!(status, StatusCode::OK);
     let first_json = json_of(&first_body);
-    assert!(first_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=secret-invite-tok"));
+    assert!(first_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite#token=secret-invite-tok"));
     assert!(first_json["result"]["once"]["qr"].as_str().unwrap().starts_with("<svg "));
     let (_, replay_body) = send(&env, &inv_req).await;
     assert!(!replay_body.contains("secret-invite-tok") && !replay_body.contains("ABCD-2345") && !replay_body.contains("<svg "));
@@ -1856,9 +1864,9 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
         result: json!({
             "ok": true,
             "summary": "Give this link to ana only; using it yourself is recorded.",
-            "fields": { "handOver": true, "leakedLink": "/invite?token=hand-tok" },
-            "log": ["/invite?token=hand-tok"],
-            "once": { "link": "/invite?token=hand-tok" }
+            "fields": { "handOver": true, "leakedLink": "/invite#token=hand-tok" },
+            "log": ["/invite#token=hand-tok"],
+            "once": { "link": "/invite#token=hand-tok" }
         }),
     };
     let ho_inputs = json!({ "name": "ana", "handOver": true });
@@ -1867,7 +1875,7 @@ async fn accounts_routes_resolve_primary_bind_selected_node_and_fail_closed() {
     let (ho_status, ho_first) = send(&env, &ho_req).await;
     assert_eq!(ho_status, StatusCode::OK);
     let ho_json = json_of(&ho_first);
-    assert!(ho_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite?token=hand-tok"));
+    assert!(ho_json["result"]["once"]["link"].as_str().unwrap().ends_with("/invite#token=hand-tok"));
     assert!(ho_json["result"]["fields"].get("leakedLink").is_none());
     let (_, ho_replay) = send(&env, &ho_req).await;
     assert!(!ho_replay.contains("hand-tok"));
@@ -2682,7 +2690,8 @@ async fn a_supervised_nodes_forge_link_needs_the_native_forge_running_with_its_c
     let node_dir = env._dir.0.join("node-dir");
     std::fs::create_dir_all(node_dir.join("node")).unwrap();
     let state = node_dir.join("node").join("sidecars-state.json");
-    env.server.set_supervised(node_dir.clone());
+    let state_dir = Some(node_dir.join("node"));
+    env.server.set_supervised(ragon_web_server::node_sidecars::Supervisor { node_dir: node_dir.clone(), state_dir });
     let (_desk_id, desk_secret) = auth::add_device(&env.server.config.state_dir, "desk").unwrap();
     let control_cookie: &'static str = Box::leak(format!("{}={desk_secret}", auth::DEVICE_COOKIE).into_boxed_str());
     *env.answer.lock().unwrap() = RunAnswer::Done {
@@ -3808,6 +3817,66 @@ async fn ask_keeps_an_earlier_answer_in_the_shape_the_model_writes() {
     assert_eq!((&earlier["propose"], earlier["ask"].as_str()), (&Value::Null, Some("")));
 }
 
+/// A conversation left alone for over 30 minutes is gone: the next question carries no history and the
+/// review it left open cannot be confirmed. The route stamps a question with the real clock, so the
+/// later time is given by a question of another session, which drops the idle ones as any question does.
+#[tokio::test]
+async fn ask_forgets_a_conversation_left_idle_for_thirty_minutes() {
+    let (model, seen) = local_model(r#"{"answer": "Review it.", "propose": {"action": "forge.on", "node": "22222222-2222-4222-8222-222222222222", "inputs": {}}}"#).await;
+    let env = env_with_model("ask-idle", true, &[], Some(model)).await;
+    let conversations = &env.server.admin.conversations;
+    let session = session_key(ANA);
+    let question = ask(json!({ "node": N1, "page": "forge", "question": "Turn on the forge on the second node." }));
+    let (status, body) = send(&env, &question).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let id = json_of(&body)["review"]["id"].as_str().expect("a review is offered").to_string();
+    let asked = std::time::Instant::now();
+    let later = |minutes: u64| drop(conversations.begin("another session", "u2", asked + std::time::Duration::from_secs(minutes * 60)).unwrap());
+    let open = || conversations.review(&session, "u1", &id, env.server.admin.clock.now()).is_some();
+    // The roles of what the model was sent with the newest question.
+    let sent_roles = || {
+        let seen = seen.lock().unwrap();
+        let chat = seen.iter().rfind(|line| line.starts_with("POST /v1/chat/completions") && !line.contains("CHECK FAILED") && !line.contains("CHECK: does")).unwrap();
+        let sent: Value = serde_json::from_str(chat.split_once(" | ").unwrap().1.rsplit_once(" | ").unwrap().0).unwrap();
+        sent["messages"].as_array().unwrap().iter().map(|turn| turn["role"].as_str().unwrap().to_string()).collect::<Vec<_>>()
+    };
+
+    later(29);
+    assert!(open(), "29 minutes is not idle");
+
+    later(31);
+    assert!(!open(), "the review of an idle conversation is gone");
+    let (status, body) = send(&env, &question).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sent_roles(), ["system", "user"], "an idle conversation's question carries no history");
+
+    // Without the pause the next question does carry the one before it.
+    let (status, body) = send(&env, &question).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(sent_roles(), ["system", "user", "assistant", "user"]);
+}
+
+#[tokio::test]
+async fn ask_sends_a_second_question_with_the_earlier_messages_unchanged() {
+    // Three questions of one conversation, each on another page: only the last message may differ.
+    let (model, seen) = local_model(r#"{"answer": "Set it in the invite form.", "go": "node.user.invite.expires", "cite": ["fact.audit.retention"]}"#).await;
+    let env = env_with_model("ask-same-prefix", true, &[], Some(model)).await;
+    let asked = [("accounts", "Where do I set how long an invitation lasts?"), ("audit", "Where can I attach a group to an invite?"), ("forge", "Where do I set the invite expiry?")];
+    for (page, words) in asked {
+        let (status, body) = send(&env, &ask(json!({ "node": N1, "page": page, "question": words }))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    let sent: Vec<Vec<Value>> = chats(&seen).iter().filter(|chat| !chat.contains("CHECK")).map(|chat| json_of(chat)["messages"].as_array().unwrap().clone()).collect();
+    assert_eq!(sent.iter().map(Vec::len).collect::<Vec<_>>(), [2, 4, 6]);
+    let bytes = |messages: &[Value]| serde_json::to_string(messages).unwrap();
+    assert_eq!(bytes(&sent[1][..1]), bytes(&sent[0][..1]));
+    assert_eq!(bytes(&sent[2][..3]), bytes(&sent[1][..3]));
+    for (messages, (page, words)) in sent.iter().zip(asked) {
+        let last = messages.last().unwrap()["content"].as_str().unwrap();
+        assert!(last.contains(&format!("CURRENT PAGE: {page}\n")) && last.contains("\nREFERENCE:\n") && last.ends_with(words), "{last}");
+    }
+}
+
 #[tokio::test]
 async fn ask_keeps_no_earlier_turn_whose_proposal_the_box_dropped() {
     // An input forge.on does not declare: the box drops the proposal and shows the offer without a card.
@@ -4218,10 +4287,10 @@ async fn ask_dismisses_the_session_s_pending_review_when_the_administrator_drops
     assert!(asked.iter().any(|request| request.contains(&format!("PENDING REVIEW: node.user.invite on {N1}"))), "the model is told the review is open");
     let request = asked.last().unwrap().split(" | ").nth(1).unwrap();
     let messages = json_of(request)["messages"].as_array().unwrap().clone();
-    let system = messages[0]["content"].as_str().unwrap();
-    let parameters = system.lines().find_map(|line| line.strip_prefix("PENDING REVIEW PARAMETERS: ")).unwrap();
+    let last = messages.last().unwrap()["content"].as_str().unwrap();
+    let parameters = last.lines().find_map(|line| line.strip_prefix("PENDING REVIEW PARAMETERS: ")).unwrap();
     assert_eq!(json_of(parameters), json!({ "expires": "24h", "role": "user" }));
-    assert!(system.contains("CURRENT PAGE: accounts") && system.contains("fact.dashboard.state"));
+    assert!(last.contains("CURRENT PAGE: accounts") && last.contains("fact.dashboard.state"));
     assert!(request.contains("old question 89") && !request.contains("old question 84"));
     assert!(conversations.review(&session_key(ANA), "u1", "rv-pending", now).is_none(), "the session no longer holds it");
     only_status_reads(&env); // nothing written, nothing revoked: status reads only
@@ -4733,8 +4802,8 @@ async fn x13_the_accounts_off_owner_is_one_credential_whatever_header_it_adds() 
 
 /// N1: the catalogue pickers the page asks for (`?pageSize=200` through the v1 route, `pick` through
 /// the legacy one) used to answer 501 for every list without a hand-written source.
-const N1_PICKERS: [&str; 15] = [
-    "model.list", "node.jobs", "power.plugs", "remote.peers", "chat.telegram.users",
+const N1_PICKERS: [&str; 14] = [
+    "model.list", "node.jobs", "remote.peers", "chat.telegram.users",
     "signal.instances", "signal.untrusted", "monitor.items", "node.services", "adapter.available",
     "adapter.trainers", "adapter.list", "forge.local-repos", "index.dirs", "forge.repos",
 ];
@@ -4772,6 +4841,148 @@ async fn n1_catalogue_pickers_serve_the_node_choices_and_answer_empty_without_a_
     assert_eq!(status, StatusCode::OK, "{body}");
     let ids: Vec<Value> = json_of(&body)["items"].as_array().unwrap().iter().map(|row| row["id"].clone()).collect();
     assert_eq!(ids, vec![json!("/srv/model.list"), json!("model.list-one")]);
+}
+
+/// The node offers these for `model.list`, and records what reaches it.
+struct ModelRunner {
+    reads: Arc<Mutex<usize>>,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+impl Runner for ModelRunner {
+    fn choices(&self, node: String, list: String) -> ragon_web_server::admin::Boxed<Option<Vec<String>>> {
+        *self.reads.lock().unwrap() += 1;
+        Box::pin(async move {
+            (node == N1 && list == "model.list").then(|| vec!["org/big".into(), "small".into(), "org/../up".into()])
+        })
+    }
+    fn run(&self, request: RunRequest) -> ragon_web_server::admin::Boxed<RunAnswer> {
+        self.seen.lock().unwrap().push(request.inputs);
+        Box::pin(async { RunAnswer::Done { result: json!({ "ok": true, "summary": "Done.", "fields": {}, "log": [], "once": {} }) } })
+    }
+}
+
+/// Tracker #4089: a model named `owner/name` is sent on when the node's own list holds exactly it.
+#[tokio::test]
+async fn a_pick_with_a_slash_is_sent_on_only_when_the_node_offers_it() {
+    let env = env("pick-slash", true, &[]).await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let runner = Arc::new(ModelRunner { seen: seen.clone(), reads: Default::default() });
+    env.server.admin.set_parts(|parts| parts.runner = runner);
+    let named = |name: &str| json!({ "modelName": name });
+
+    let (status, body) = send(&env, &Spec::post("run", run_body(N1, "main-model.set", named("org/big"), 9101))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut v1 = Spec::post(&format!("v1/nodes/{N1}/main-model:set"), named("org/big"));
+    v1.headers.push(("idempotency-key", "00000000-0000-4000-8000-000000009102"));
+    let (status, body) = send(&env, &v1).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(*seen.lock().unwrap(), vec![named("org/big"), named("org/big")]);
+
+    for (n, refused) in ["org/other", "org/../up", "../small", "org\\big", ".."].into_iter().enumerate() {
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "main-model.set", named(refused), 9110 + n as u32))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {body}");
+        assert!(!body.contains(refused) || refused == "..", "{body}");
+    }
+    // A member's list is not known here, so its slash stays refused.
+    let (status, body) = send(&env, &Spec::post("run", run_body(N2, "main-model.set", named("org/big"), 9120))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(seen.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_denied_action_or_source_never_requests_choices() {
+    let env = env("pick-grants", true, &[]).await;
+    key_user(&env, "admin", json!({}));
+    let store = keyed(&env);
+    let reads = Arc::new(Mutex::new(0));
+    let runner = Arc::new(ModelRunner { seen: Default::default(), reads: reads.clone() });
+    env.server.admin.set_parts(|parts| parts.runner = runner);
+    for (index, actions) in [vec!["model.list".into()], vec!["main-model.set".into()]].iter().enumerate() {
+        store.revoke("u1", "ci", &ragon_web_server::auth::sha256_hex("tok-key")).unwrap();
+        store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci",
+            &ragon_web_server::auth::sha256_hex("tok-key"), actions, "1h").unwrap();
+        let mut refusals = Vec::new();
+        for (offset, name) in ["org/big", "org/absent"].iter().enumerate() {
+            let body = run_body(N1, "main-model.set", json!({"modelName":name}), 9250 + (index * 2 + offset) as u32);
+            let (status, answer) = send(&env, &Spec::post("run", body).as_token("tok-key")).await;
+            assert_eq!(*reads.lock().unwrap(), 0);
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            refusals.push(answer);
+            let request = rest_post(N1, "main-model:set", json!({"modelName":name}), 9260 + (index * 2 + offset) as u32);
+            let (status, answer) = send(&env, &request.as_token("tok-key")).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+            assert_eq!(*reads.lock().unwrap(), 0);
+            assert_eq!(json_of(&answer)["error"]["code"], "scope_refused", "{answer}");
+        }
+        assert_eq!(refusals[0], refusals[1]);
+    }
+    let hash = ragon_web_server::auth::sha256_hex("tok-key");
+    store.revoke("u1", "ci", &hash).unwrap();
+    store.mint(&env.server.policy.admin_actions, "u1", "admin", "ci", &hash,
+        &["model.list".into(), "main-model.set".into()], "1h").unwrap();
+    let body = run_body(N1, "main-model.set", json!({"modelName":"org/big"}), 9254);
+    let (status, answer) = send(&env, &Spec::post("run", body).as_token("tok-key")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(*reads.lock().unwrap(), 1);
+    let request = rest_post(N1, "main-model:set", json!({"modelName":"org/big"}), 9264);
+    let (status, answer) = send(&env, &request.as_token("tok-key")).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(*reads.lock().unwrap(), 2);
+}
+
+/// Tracker #4112: one name, `configWritable`, on both routes; a node of an older release says `writable`.
+#[tokio::test]
+async fn the_air_gap_answer_says_whether_its_file_can_be_written() {
+    let env = env("airgap-writable", true, &[]).await;
+    let mut nonce = 9200;
+    for (told, expected) in [
+        (json!({ "configWritable": true }), true),
+        (json!({ "configWritable": false }), false),
+        (json!({ "writable": true }), true),
+        (json!({ "writable": false }), false),
+        (json!({ "configWritable": false, "writable": true }), false),
+        (json!({}), false),
+    ] {
+        let mut fields = json!({ "level": "off", "configured": "off", "tier": "user", "overrideTier": null, "lastAudit": null, "items": [] });
+        fields.as_object_mut().unwrap().extend(told.as_object().unwrap().clone());
+        *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": "Air-gap is off for this node.", "fields": fields }) };
+        nonce += 1;
+        let (status, body) = send(&env, &Spec::post("run", run_body(N1, "airgap.status", json!({}), nonce))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["result"]["fields"]["configWritable"], json!(expected), "{told}");
+        let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/air-gap"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json_of(&body)["writable"], json!(expected), "{told}");
+    }
+}
+
+/// Tracker #1700: what the telemetry export says can name a private path; neither route passes that on.
+#[tokio::test]
+async fn an_air_gap_answer_never_carries_the_exporters_own_words() {
+    let env = env("airgap-reason", true, &[]).await;
+    let why = "cannot open /home/user/private/telemetry: Permission denied";
+    let status_says = format!("Air-gap is set to on for this node, but not confirmed: {why}.");
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": true, "summary": status_says, "fields": {
+        "level": "off", "configured": "on", "unconfirmed": status_says, "tier": "user", "overrideTier": null,
+        "configWritable": true, "lastAudit": null, "items": [],
+    } }) };
+    let read = send(&env, &Spec::post("run", run_body(N1, "airgap.status", json!({}), 9301))).await;
+    let read_v1 = send(&env, &Spec::get(&format!("v1/nodes/{N1}/air-gap"))).await;
+    let fixed = "the telemetry export on the node gives the reason.";
+    assert!(read.1.contains(fixed), "{}", read.1);
+    *env.answer.lock().unwrap() = RunAnswer::Done { result: json!({ "ok": false, "refused": "export",
+        "summary": format!("The air-gap setting is saved, but Air-gap is not confirmed as on: {why}."),
+    }) };
+    let on = json!({ "level": "on" });
+    let set = send(&env, &Spec::post("run", run_body(N1, "airgap.set", on.clone(), 9302))).await;
+    let again = send(&env, &Spec::post("run", run_body(N1, "airgap.set", on.clone(), 9302))).await;
+    let set_v1 = send(&env, &rest_post(N1, "air-gap:set", on, 9303)).await;
+    for (_, body) in [&set, &again] {
+        assert!(body.contains(fixed) && body.contains("The air-gap setting is saved"), "{body}");
+    }
+    for (_, body) in [read, read_v1, set, again, set_v1] {
+        assert!(!body.contains("/home/user"), "{body}");
+    }
 }
 
 #[tokio::test]
@@ -5353,7 +5564,7 @@ async fn typed_reasks_for_a_registered_action_omitted_from_the_prompt() {
     probe.server.admin.set_parts(|parts| parts.ask_acting = false);
     assert_eq!(send(&probe, &ask(ask_body(question))).await.0, StatusCode::OK);
     let request = json_of(&chats(&seen)[0]);
-    let context = request["messages"][0]["content"].as_str().unwrap();
+    let context = request["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap();
     let allowed = request.pointer("/response_format/json_schema/schema/properties/action/enum").and_then(Value::as_array).unwrap();
     let reference = Reference::installed();
     let omitted = reference.actions.keys().filter(|id| {
@@ -6001,4 +6212,168 @@ async fn with_message_log_off_the_route_is_a_path_that_does_not_exist() {
     message_log_of(&env, true);
     assert_eq!(send(&env, &Spec::get(&message_log_path(""))).await.0, StatusCode::OK);
     assert_eq!(json_of(&send(&env, &Spec::get("nodes")).await.1)["messageLog"], true);
+}
+
+/// Ana's account holds `count` uploads for the stand-in's feedback route, newest first.
+fn uploads(env: &Env, count: usize) {
+    let entries: Vec<Value> = (0..count)
+        .map(|n| json!({ "id": format!("{n:016x}"), "time": 1000 - n, "user_id": "u3", "username": "cy", "text": format!("upload {n}") }))
+        .collect();
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["feedback"] = Value::Array(entries);
+}
+
+#[tokio::test]
+async fn the_feedback_route_answers_an_admin_with_the_primarys_uploads_and_nobody_else() {
+    let env = env("feedback-route", true, &[]).await;
+    uploads(&env, 3);
+    let path = format!("v1/nodes/{N1}/feedback");
+    let (status, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        json_of(&body)["items"],
+        json!([
+            { "id": "0000000000000000", "username": "cy", "text": "upload 0" },
+            { "id": "0000000000000001", "username": "cy", "text": "upload 1" },
+            { "id": "0000000000000002", "username": "cy", "text": "upload 2" },
+        ])
+    );
+    assert!(env.accounts_requests.lock().unwrap().iter().any(|line| line.starts_with("GET /ragon/v1/feedback ")));
+    assert_eq!(last_audit(&env)["action"], "feedback");
+
+    env.accounts_requests.lock().unwrap().clear();
+    let (status, body) = send(&env, &Spec::get(&path).as_token(CY)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!body.contains("upload"), "{body}");
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N2}/feedback"))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(json_of(&body)["error"]["code"], "wrong_authority", "{body}");
+    assert!(!env.accounts_requests.lock().unwrap().iter().any(|line| line.contains("/ragon/v1/feedback")));
+}
+
+#[tokio::test]
+async fn the_feedback_route_answers_every_upload_not_only_the_accounts_first_page() {
+    let env = env("feedback-pages", true, &[]).await;
+    uploads(&env, 11);
+    let (status, body) = send(&env, &Spec::get(&format!("v1/nodes/{N1}/feedback?pageSize=50"))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body)["items"].as_array().unwrap().len(), 11, "{body}");
+}
+
+/// Every page of the feedback list from the first one on: the ids in order, and how many reads of the
+/// accounts service the dearest page took. `between` runs after each page.
+async fn feedback_ids(env: &Env, size: usize, mut between: impl FnMut(usize)) -> (Vec<String>, usize) {
+    let (mut ids, mut dearest, mut token) = (Vec::new(), 0, None::<String>);
+    for page in 0.. {
+        assert!(page < 100, "the cursor does not end");
+        env.accounts_requests.lock().unwrap().clear();
+        let after = token.map(|token| format!("&pageToken={token}")).unwrap_or_default();
+        let (status, body) = send(env, &Spec::get(&format!("v1/nodes/{N1}/feedback?pageSize={size}{after}"))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let body = json_of(&body);
+        let items = body["items"].as_array().unwrap();
+        assert!(items.len() <= size && body.get("notice").is_none(), "{body}");
+        ids.extend(items.iter().map(|item| item["id"].as_str().unwrap().to_string()));
+        dearest = dearest.max(env.accounts_requests.lock().unwrap().iter().filter(|line| line.starts_with("GET /ragon/v1/feedback")).count());
+        between(page);
+        token = body["nextPageToken"].as_str().map(str::to_string);
+        if token.is_none() {
+            break;
+        }
+    }
+    (ids, dearest)
+}
+
+#[tokio::test]
+async fn the_feedback_cursor_reaches_every_upload_and_each_page_reads_a_bounded_part() {
+    let env = env("feedback-cursor", true, &[]).await;
+    let all: Vec<String> = (0..1003).map(|n| format!("{n:016x}")).collect();
+    uploads(&env, all.len());
+    for size in [200, 50] {
+        let (ids, dearest) = feedback_ids(&env, size, |_| {}).await;
+        assert_eq!(ids, all, "pages of {size}: each upload once, newest first");
+        // The stand-in answers 8 at a time; a page may begin and end inside one of them.
+        assert!(dearest <= size / 8 + 2, "a page of {size} took {dearest} reads");
+    }
+    // A list that ends with a full page offers no empty one.
+    uploads(&env, 100);
+    assert_eq!(feedback_ids(&env, 50, |_| {}).await.0, all[..100]);
+}
+
+/// Uploads that come while an administrator turns the pages move the older ones down.
+#[tokio::test]
+async fn an_upload_between_two_feedback_pages_repeats_and_hides_none() {
+    let env = env("feedback-moves", true, &[]).await;
+    uploads(&env, 60);
+    let before: Vec<String> = (0..60).map(|n| format!("{n:016x}")).collect();
+    let (ids, _) = feedback_ids(&env, 20, |page| {
+        let mut users = env.users.lock().unwrap();
+        let kept = users.get_mut(ANA).unwrap()["feedback"].as_array_mut().unwrap();
+        for n in 0..11 {
+            kept.insert(0, json!({ "id": format!("new-{page}-{n}"), "username": "cy", "text": "later" }));
+        }
+    })
+    .await;
+    assert_eq!(ids, before);
+}
+
+#[tokio::test]
+async fn a_feedback_cursor_that_is_not_this_lists_is_refused_and_reads_nothing() {
+    let env = env("feedback-token", true, &[]).await;
+    uploads(&env, 30);
+    let path = |query: &str| format!("v1/nodes/{N1}/feedback?{query}");
+    let first = json_of(&send(&env, &Spec::get(&path("pageSize=10"))).await.1);
+    let token = first["nextPageToken"].as_str().unwrap().to_string();
+    let forged = format!("20{}", token.strip_prefix("10").unwrap());
+    env.accounts_requests.lock().unwrap().clear();
+    for query in [format!("pageSize=10&pageToken={forged}"), format!("pageSize=20&pageToken={token}"), "pageSize=10&pageToken=10.x".into(), "pageSize=0".into(), "pageSize=201".into(), "pageSize=%2B5".into()] {
+        let (status, body) = send(&env, &Spec::get(&path(&query))).await;
+        assert_eq!((status, json_of(&body)["error"]["code"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_page_token")), "{query}: {body}");
+    }
+    assert!(!env.accounts_requests.lock().unwrap().iter().any(|line| line.contains("/ragon/v1/feedback")));
+    // The upload the page follows was removed since: no place in the list is certain.
+    env.users.lock().unwrap().get_mut(ANA).unwrap()["feedback"].as_array_mut().unwrap().remove(9);
+    assert_eq!(send(&env, &Spec::get(&path(&format!("pageSize=10&pageToken={token}")))).await.0, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn the_forge_admin_link_route_answers_the_owner_session_with_the_nodes_own_forge_address() {
+    let env = env("forge-admin-link", true, &[]).await;
+    let (_desk_id, desk_secret) = auth::add_device(&env.server.config.state_dir, "desk").unwrap();
+    let cookie: &'static str = Box::leak(format!("{}={desk_secret}", auth::DEVICE_COOKIE).into_boxed_str());
+    env.reads.lock().unwrap().insert(
+        format!("{N1} forge.status"),
+        Some(RunAnswer::Done {
+            result: json!({
+                "ok": true,
+                "summary": "Forge on (record)",
+                "fields": {
+                    "nodeId": N1, "host": "studio", "webPort": 3100, "webShared": true, "enabled": true,
+                    "running": true, "role": "record", "ownerReady": true,
+                    "adminUrl": "http://owner:planted-secret@evil.example/forge/"
+                }
+            }),
+        }),
+    );
+    let path = format!("v1/nodes/{N1}/forge/admin-link");
+    let mut owner = Spec::get(&path);
+    owner.headers.push(("cookie", cookie));
+    let (status, body) = send(&env, &owner).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body), json!({ "state": "ready", "redirect": "http://127.0.0.1:3100/forge/" }));
+    assert_eq!(env.runs.lock().unwrap().iter().map(|run| format!("{} {}", run.node, run.action)).collect::<Vec<_>>(), vec![format!("{N1} forge.status")]);
+    assert_eq!(last_audit(&env)["action"], "forgeAdminLink");
+
+    // An admin with no owner session on this page gets a state and no link.
+    let (status, body) = send(&env, &Spec::get(&path)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(json_of(&body), json!({ "state": "unauthorized" }));
+
+    // Someone who is no admin gets the answer of any unknown path, and the node is not asked.
+    env.runs.lock().unwrap().clear();
+    let mut user = Spec::get(&path).as_token(CY);
+    user.headers.push(("cookie", cookie));
+    let (status, body) = send(&env, &user).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert!(!body.contains("/forge/"), "{body}");
+    assert_eq!(runs(&env), 0);
 }

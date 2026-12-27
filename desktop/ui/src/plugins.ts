@@ -7,6 +7,7 @@ import type { ConfigBatchWriteParams } from "./protocol/v2/ConfigBatchWriteParam
 import type { PluginDetail } from "./protocol/v2/PluginDetail";
 import type { PluginMarketplaceEntry } from "./protocol/v2/PluginMarketplaceEntry";
 import type { PluginSummary } from "./protocol/v2/PluginSummary";
+import type { UserInput } from "./protocol/v2/UserInput";
 
 /** Whether a plugin matches the search: every word in its name, id or keywords, case ignored. */
 export function pluginMatches(plugin: Pick<PluginSummary, "id" | "name" | "keywords">, query: string): boolean {
@@ -35,6 +36,31 @@ export function installedPlugins(marketplaces: PluginMarketplaceEntry[]): { plug
     }
   }
   return installed;
+}
+
+/** An installed, enabled plugin as the composer's "+" menu offers it: `token` is what `@token` in a message names it by. */
+export interface OfferedPlugin {
+  id: string;
+  label: string;
+  name: string;
+  token: string;
+}
+
+/** The plugins "+" lists (APP_UI_MATCH R7): installed and on. Two of one name are told apart by their ids. */
+export function offeredPlugins(marketplaces: PluginMarketplaceEntry[]): OfferedPlugin[] {
+  const on = installedPlugins(marketplaces).map((entry) => entry.plugin).filter((plugin) => plugin.enabled);
+  return on.map((plugin) => ({
+    id: plugin.id,
+    label: plugin.interface?.displayName || plugin.name,
+    name: plugin.name,
+    token: on.filter((other) => other.name === plugin.name).length > 1 ? plugin.id : plugin.name,
+  }));
+}
+
+/** A `mention` item for every `@token` that names an offered plugin, so the server loads the plugin for the turn. */
+export function pluginMentions(text: string, plugins: OfferedPlugin[]): UserInput[] {
+  const named = new Set(Array.from(text.matchAll(/(?:^|\s)@([A-Za-z0-9_.@:-]+)/g), (match) => match[1].replace(/[.:-]+$/, "")));
+  return plugins.filter((plugin) => named.has(plugin.token)).map((plugin) => ({ type: "mention", name: plugin.name, path: `plugin://${plugin.id}` }));
 }
 
 /**

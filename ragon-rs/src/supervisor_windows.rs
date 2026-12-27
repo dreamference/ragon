@@ -25,6 +25,13 @@ pub fn run_cli(args: &[String]) -> i32 {
         if node_job_windows::is_job_operation(args) {
             return node_job_windows::run_cli(args);
         }
+        if let Some((job, rest)) = args.split_first()
+            && job == "job"
+        {
+            let web_home =
+                ragon_supervisor::node_home::web_home(&ragon_supervisor::cli::default_state_dir());
+            return ragon_supervisor::job_cli::run(rest, win::airgap_reader(web_home));
+        }
         match ragon_supervisor::cli::parse(args) {
             Ok(opts) if opts.command == "run" => {
                 // Before anything reads a switch: the service reads what Admin writes.
@@ -179,16 +186,10 @@ pub fn forge_browser(
     })
 }
 
-/// Whether the node is air-gapped: `own` is the level as `ragon airgapped` reads it for the service's
-/// account, `web_home` the folder Admin writes to. The stricter one holds, and a file that cannot be
-/// read counts as on; the environment goes before both files, as everywhere.
-pub fn node_airgapped(web_home: &std::path::Path, own: &ragon_airgapped::Resolved) -> bool {
-    use ragon_airgapped::{Level, Source, read_file, resolve_read};
-    if own.level == Level::On || own.source == Source::Environment {
-        return own.level == Level::On;
-    }
-    let admins = web_home.join(".config").join("dreamference").join("config.toml");
-    read_file(&admins).is_some_and(|text| resolve_read(None, None, &[(admins, text)]).level == Level::On)
+/// Whether the node is air-gapped, by the one reader that the stand-alone supervisor asks too;
+/// `web_home` is the folder Admin writes to.
+pub fn node_airgapped(web_home: &std::path::Path) -> bool {
+    ragon_airgapped::node_airgapped(Some(web_home))
 }
 
 #[cfg(windows)]
@@ -197,12 +198,16 @@ mod win {
     use crate::node_advertise_windows::{network_categories, public_reason, Registration};
     use crate::node_link;
     use ragon_remote_node::node_doors::NodeDoors;
-    use ragon_supervisor::cli::Options;
+    use ragon_supervisor::cli::{AirgapReader, Options};
     use std::io::Write;
     use std::path::PathBuf;
 
-    fn airgap_on(web_home: &std::path::Path) -> bool {
-        super::node_airgapped(web_home, &crate::airgapped::resolve(None))
+    pub fn airgap_on(web_home: &std::path::Path) -> bool {
+        super::node_airgapped(web_home)
+    }
+
+    pub fn airgap_reader(web_home: PathBuf) -> Option<AirgapReader> {
+        Some(std::sync::Arc::new(move || airgap_on(&web_home)))
     }
 
     /// The ports of the node once it follows a primary (src/node_link.rs), and the folder its pin
@@ -245,6 +250,10 @@ mod win {
 
         fn airgapped(&self) -> Option<bool> {
             Some(airgap_on(&self.web_home))
+        }
+
+        fn airgap_reader(&self) -> Option<AirgapReader> {
+            airgap_reader(self.web_home.clone())
         }
     }
 
@@ -316,6 +325,11 @@ mod win {
             Some(airgap_on(&self.data_root.join("web")))
         }
 
+        // A job here has the network, so none runs while the node is at `on` (job_service.rs).
+        fn airgap_reader(&self) -> Option<AirgapReader> {
+            airgap_reader(self.data_root.join("web"))
+        }
+
         fn on_sidecars(&mut self, advertised: &[(String, u16)]) {
             self.sidecar_ports = ragon_supervisor::sidecar_run::record_ports(advertised);
         }
@@ -367,35 +381,46 @@ mod win {
 
 #[cfg(test)]
 mod neutral_tests {
-    use ragon_airgapped::{Level, Resolved, Source};
-
-    fn own(level: Level, source: Source) -> Resolved {
-        Resolved { level, source, invalid: Vec::new() }
-    }
-
-    /// Tracker #2985: Admin writes the air gap to the web home, the service's account has another one.
+    /// Trackers #2985 and #3657: Admin writes the air gap to the web home, the service's account has
+    /// another one, and the environment may say something else. `on` wins.
     #[test]
-    fn the_service_is_air_gapped_when_admin_or_its_own_profile_says_so() {
-        let web = tempfile::tempdir().unwrap();
-        let policy = web.path().join(".config").join("dreamference").join("config.toml");
-        std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
-        let service = || own(Level::Off, Source::Default);
-        let strict = || own(Level::On, Source::ConfigFile("/service-profile/config.toml".into()));
-        assert!(!super::node_airgapped(web.path(), &service()), "nobody has set it");
-        // As Admin turns it on and off while the service runs.
-        for (text, want) in [("on", true), ("off", false), ("on", true)] {
-            std::fs::write(&policy, format!("ragon_airgapped = \"{text}\"\n")).unwrap();
-            assert_eq!(super::node_airgapped(web.path(), &service()), want, "{text}");
-            assert!(super::node_airgapped(web.path(), &strict()), "the profile's own level holds");
+    fn the_service_is_air_gapped_when_admin_its_own_profile_or_the_environment_says_so() {
+        let on = "ragon_airgapped = \"on\"\n";
+        let off = "ragon_airgapped = \"off\"\n";
+        for (environment, own, admin, want) in [
+            (None, "", "", false),
+            (None, "", on, true),
+            (None, "", off, false),
+            (None, on, off, true),
+            (Some("off"), "", on, true),
+            (Some("off"), on, off, true),
+            (Some("off"), "", off, false),
+            (Some("on"), "", off, true),
+            (None, "", "ragon_airgapped = \"\n", true),
+            (Some("off"), "", "ragon_airgapped = \"\n", true),
+        ] {
+            let top = tempfile::tempdir().unwrap();
+            let (profile, web) = (top.path().join("profile"), top.path().join("web"));
+            for (home, text) in [(&profile, own), (&web, admin)] {
+                let folder = home.join(".config").join("dreamference");
+                std::fs::create_dir_all(&folder).unwrap();
+                if !text.is_empty() {
+                    std::fs::write(folder.join("config.toml"), text).unwrap();
+                }
+            }
+            // This test has a process of its own (`test_home.rs`), and nothing else runs in it.
+            unsafe {
+                std::env::set_var("HOME", &profile);
+                std::env::set_var("USERPROFILE", &profile);
+                std::env::remove_var("CODEX_HOME");
+                std::env::remove_var("DREAMFERENCE_CONFIG_PATH");
+                match environment {
+                    Some(level) => std::env::set_var(ragon_airgapped::ENV_VAR, level),
+                    None => std::env::remove_var(ragon_airgapped::ENV_VAR),
+                }
+            }
+            assert_eq!(super::node_airgapped(&web), want, "{environment:?}, own {own:?}, admin {admin:?}");
         }
-        // The environment goes before the files, here as everywhere.
-        assert!(!super::node_airgapped(web.path(), &own(Level::Off, Source::Environment)));
-        // What cannot be read counts as on.
-        std::fs::write(&policy, "ragon_airgapped = \"\n").unwrap();
-        assert!(super::node_airgapped(web.path(), &service()), "not TOML");
-        std::fs::remove_file(&policy).unwrap();
-        std::fs::create_dir(&policy).unwrap();
-        assert!(super::node_airgapped(web.path(), &service()), "not a file");
     }
 
     #[test]

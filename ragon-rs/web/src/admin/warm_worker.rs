@@ -157,7 +157,7 @@ struct WorkerState {
     probe_timeouts: u8,
 }
 
-pub type ExecutableResolver = Arc<dyn Fn() -> PathBuf + Send + Sync>;
+pub type ExecutableResolver = Arc<dyn Fn() -> std::io::Result<PathBuf> + Send + Sync>;
 
 pub struct WarmReadWorker {
     home: PathBuf,
@@ -204,7 +204,7 @@ impl WarmReadWorker {
     ) -> Self {
         Self::with_resolver_and_limits(
             home,
-            Arc::new(move || executable.clone()),
+            Arc::new(move || Ok(executable.clone())),
             queue_limit,
             startup_timeout,
             read_timeout,
@@ -315,8 +315,8 @@ impl WarmReadWorker {
         }
     }
 
-    fn build_command(home: &Path, executable: &Path) -> Command {
-        let mut command = Command::new(executable);
+    fn build_command(home: &Path, executable: &Path) -> std::io::Result<Command> {
+        let mut command = Command::from(ragon_safegit::programs::given(executable)?.into_program()?);
         command
             .args(["admin-exec", "--read-worker"])
             .current_dir(home)
@@ -328,7 +328,7 @@ impl WarmReadWorker {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        command
+        Ok(command)
     }
 
     /// Spawns the worker, retrying while exec reports ETXTBSY ("text file busy").
@@ -340,11 +340,11 @@ impl WarmReadWorker {
     /// The condition clears by itself within microseconds to milliseconds; every other error is
     /// final and returned at once.
     async fn spawn_retrying_busy(home: &Path, executable: &Path) -> std::io::Result<Child> {
-        retry_text_file_busy(|| Self::build_command(home, executable).spawn()).await
+        retry_text_file_busy(|| Self::build_command(home, executable)?.spawn()).await
     }
 
     async fn spawn_ready(&self, ever_ready: bool) -> Result<WorkerProc, SpawnFailure> {
-        let executable = (self.resolver)();
+        let executable = (self.resolver)().map_err(|_| SpawnFailure::Unavailable)?;
         let mut child = Self::spawn_retrying_busy(&self.home, &executable)
             .await
             .map_err(|_| SpawnFailure::Unavailable)?;

@@ -9,6 +9,8 @@ import path from "node:path";
 import { PassThrough } from "node:stream";
 import type { BrowserWindow } from "electron";
 import { afterEach, expect, it, vi } from "vitest";
+import { startProgram } from "../../shared/leader";
+import { runProgram } from "../../shared/server";
 import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
 import { AdminSession } from "./admin-connection";
@@ -111,6 +113,30 @@ vi.mock("node:child_process", () => {
   const block = () => { throw new Error("unexpected subprocess in IPC fixture"); };
   const methods = { execFile: desktop.execFile, execFileSync: block, exec: block, execSync: block, spawn: desktop.spawn, spawnSync: block };
   return { ...methods, default: methods };
+});
+
+// A program is stood in where it is started, above the holder that starts it on Windows: `startProgram` hands the
+// program, its arguments and its folder to `spawn` on every system, as the real one does on Linux and macOS.
+// `execTimed` starts its program under a leader: the answer is `execFile`'s here, and its input goes to `execFile`'s, as for Git.
+vi.mock("../../shared/leader", async (original) => {
+  const { EventEmitter } = await import("node:events");
+  return {
+    ...await original<object>(),
+    startProgram: (file: string, args: string[], { hold: _, ...options }: { hold?: unknown } = {}) => desktop.spawn(file, args, options),
+    lead: (file: string, args: string[], options: object) => {
+      const stream = () => Object.assign(new EventEmitter(), { setEncoding() { return this; }, destroy: () => undefined });
+      const child = new EventEmitter();
+      const [out, err] = [stream(), stream()];
+      let failed: string | undefined;
+      const started = desktop.execFile(file, args, options, (error: (Error & { code?: unknown }) | null, stdout: string, stderr: string) => setImmediate(() => {
+        out.emit("data", stdout);
+        err.emit("data", stderr);
+        if (error && typeof error.code !== "number") failed = String(error.code ?? "UNKNOWN");
+        child.emit("close", error ? error.code : 0, null);
+      }));
+      return { child, input: started?.stdin ?? null, stdout: out, stderr: err, release: () => undefined, end: () => undefined, outcome: (code: number | null, signal: null) => ({ code, signal, failed }) };
+    },
+  };
 });
 
 const thread = "thread-fixture";
@@ -247,7 +273,7 @@ const state = { self: "1", owners: { [thread]: "1" }, fallback: "1" };
 type Reply = [args: string[], stdout: string];
 
 function fixtureProgram(home: string, setting: "RAGON_BIN" | "RAGON_ADMIN" | "RAGON_GH"): string {
-  const executable = path.join(home, setting.toLowerCase() + "-fixture");
+  const executable = path.join(home, setting.toLowerCase() + (process.platform === "win32" ? "-fixture.exe" : "-fixture"));
   fs.writeFileSync(executable, "", { mode: 0o700 });
   vi.stubEnv(setting, executable);
   return executable;
@@ -416,8 +442,11 @@ function sshHost({ agent, home }: Fixture) {
   switchOn(agent, "remote_sessions");
   fs.mkdirSync(path.join(home, ".ssh"));
   fs.writeFileSync(path.join(home, ".ssh", "config"), "Host fixture-host\n  HostName ssh.example.invalid\n");
+  // On the fixture's PATH, which is its home.
+  const ssh = path.join(home, binName("ssh"));
+  fs.writeFileSync(ssh, "", { mode: 0o755 });
   desktop.spawn.mockImplementation((file: string, args: string[], options: { stdio?: unknown }) => {
-    expect([file, args[0], args.at(-1)]).toEqual(["ssh", "-G", "fixture-host"]);
+    expect([file, args[0], args.at(-1)]).toEqual([ssh, "-G", "fixture-host"]);
     expect(options.stdio).toEqual(["ignore", "pipe", "pipe"]);
     const { child } = fakeChild();
     queueMicrotask(() => {
@@ -453,7 +482,7 @@ type ExecCallback = (err: null, stdout: string, stderr: string) => void;
 // The production Git wrapper still runs its path checks and argument construction.
 function stubGit(f: Fixture, replies: GitReply[] = [], gh?: { file: string; args: unknown[]; stdout: string }) {
   const commands = vi.fn<(args: string[], cwd: string) => void>();
-  const stdin = { on: vi.fn(), end: vi.fn() };
+  const stdin = { on: vi.fn().mockReturnThis(), end: vi.fn() };
   const execGit = path.join(f.home, binName("git"));
   desktop.execFile.mockImplementation((file: string, args: string[], options: { cwd?: string }, reply: ExecCallback) => {
     const { cwd } = options;
@@ -501,6 +530,7 @@ function worktreeFixture(f: Fixture, ...replies: GitReply[]) {
   const commands = stubGit(f, [
     [["worktree", "list", "--porcelain", "-z"], `worktree ${checkout}\0HEAD ${sha}\0detached\0\0`],
     [["rev-parse", "--git-path", "codex-thread.json"], "codex-thread.json"],
+    [["rev-parse", "--git-path", "ragon-permanent.json"], "ragon-permanent.json"],
     ...replies,
   ]);
   return { root, checkout, base: { sourceCwd: f.home, root }, ...commands };
@@ -572,12 +602,15 @@ async function openPreview(f: Fixture) {
 
 function spawnFixture() {
   const { child } = fakeChild();
-  desktop.spawn.mockReturnValueOnce(child);
+  desktop.spawn.mockImplementationOnce(() => {
+    setImmediate(() => child.emit("spawn"));
+    return child;
+  });
 }
 
 const cases = {
   "account/state": ({ home }) => {
-    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"signedIn":true,"user":"fixture"}']);
+    stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"accounts":true,"setup":false,"signedIn":true,"apiKey":false,"primaryId":"node-1","user":"fixture"}']);
     return [{}, value(expect.objectContaining({ reachable: true, signedIn: true, user: "fixture" }))];
   },
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
@@ -638,6 +671,7 @@ const cases = {
       expect(desktop.execFile).toHaveBeenCalledWith(executable, ["advise", "--status"], expect.objectContaining(ofChat(home)), expect.any(Function));
     })];
   },
+  "work/browser-status": () => [{}, value({ switchable: null, firstRun: null, chats: [] })],
   "work/advise": ({ home }) => {
     const executable = stubRagon(home, [["advise", "fixture"], "fixture answer\n"]);
     return [{ question: "fixture", cwd: home, thread }, value({ ok: true, text: "fixture answer" }, () => {
@@ -816,6 +850,10 @@ const cases = {
     stubGit(f);
     return [{ cwd: f.home }, value([f.home])];
   },
+  "git/enclosing": (f) => {
+    stubGit(f);
+    return [{ cwd: f.home }, value({ root: f.home, inside: "" })];
+  },
   "git/missing": () => [{}, value(null)],
   "git/status": (f) => {
     stubGit(f, [[gitStatusArgs, gitStatus + "? fixture.txt\0"]]);
@@ -971,7 +1009,16 @@ const cases = {
     // Told also with the switch off meanwhile; a folder without the line is not a handoff's to tell.
     for (const name of ["handoff-a", "handoff-b"]) fs.mkdirSync(path.join(agent, name));
     fs.writeFileSync(path.join(agent, "handoff-a", "interrupted.txt"), "A handoff was cut off.");
-    return [{}, value(["A handoff was cut off."], () => {
+    return [{}, value([{ id: "handoff-a", text: "A handoff was cut off." }], () => {
+      expect(fs.readdirSync(agent).filter((name) => name.startsWith("handoff-")).sort()).toEqual(["handoff-a", "handoff-b"]);
+    })];
+  },
+  "handoff/dismiss": ({ agent }) => {
+    for (const name of ["handoff-a", "handoff-b"]) {
+      fs.mkdirSync(path.join(agent, name));
+      fs.writeFileSync(path.join(agent, name, "interrupted.txt"), "A handoff was cut off.");
+    }
+    return [{ id: "handoff-a" }, value(undefined, () => {
       expect(fs.readdirSync(agent).filter((name) => name.startsWith("handoff-"))).toEqual(["handoff-b"]);
     })];
   },
@@ -1088,6 +1135,7 @@ const cases = {
     return [{}, value([expect.objectContaining({ name: bundleName })])];
   },
   "folder/check": ({ home }) => [{ dir: home }, value(true)],
+  "folder/same": ({ home }) => [{ dir: home, others: [home, path.dirname(home)] }, value([home])],
   "preview/open": ({ window }) => [{ id: relative, url: site, thread, cwd: null }, value(null, () => {
     expect(window.contentView.addChildView).toHaveBeenCalledOnce();
     expect(desktop.loadUrl).toHaveBeenCalledWith(site);
@@ -1234,6 +1282,16 @@ it.each(Object.entries(cases))("routes %s", async (type, scenario) => {
   }
 });
 
+it("automations/request asks the installed ragon for the machine's requirements file where no `ragon web` answers", async () => {
+  const f = fixture();
+  const fault = "/srv/policy/machine.toml could not be read, so what it can restrict is off: fixture";
+  const ragon = stubRagon(f.home, [["automations", "doctor", "--json"], JSON.stringify({ ok: false, automations_enabled: false, issues: [fault] })]);
+  await expect(f.handle({ type: "automations/request", method: "GET", path: "/api/automations" }, f.own))
+    .resolves.toMatchObject({ automations: [], not_run_here: fault });
+  expect(desktop.execFile).toHaveBeenCalledExactlyOnceWith(ragon, ["automations", "doctor", "--json"],
+    expect.objectContaining({ env: expect.objectContaining({ CODEX_HOME: f.agent }) }), expect.any(Function));
+});
+
 it("open/editor starts the editor the message names, not the first one found", async () => {
   const f = fixture();
   // A second editor on the fixture's PATH, behind `code` where the app lists them.
@@ -1312,6 +1370,42 @@ it("keeps remote sessions, server sign-in and file editing off by default", asyn
   for (const call of [request, desktop.execFile, desktop.spawn, desktop.messageBox]) expect(call).not.toHaveBeenCalled();
 });
 
+it("tells of a cut-off handoff in every window that is opened, until it is dismissed", async () => {
+  const { agent, handle, own } = fixture();
+  const lines = { "handoff-a": "The changes are in the Git stash.", "handoff-b": "The changes are in the file." };
+  for (const [name, line] of Object.entries(lines)) {
+    fs.mkdirSync(path.join(agent, name));
+    fs.writeFileSync(path.join(agent, name, "interrupted.txt"), line);
+  }
+  const told = async () => Object.fromEntries((await handle({ type: "handoff/interrupted" }, own) as { id: string; text: string }[]).map(({ id, text }) => [id, text]));
+  expect(await told()).toEqual(lines);
+  expect(await told()).toEqual(lines);
+  await handle({ type: "handoff/dismiss", id: "handoff-a" }, own);
+  expect(await told()).toEqual({ "handoff-b": lines["handoff-b"] });
+  await expect(handle({ type: "handoff/dismiss", id: "../sessions" }, own)).rejects.toThrow("not a handoff notice");
+  await handle({ type: "handoff/dismiss", id: "handoff-b" }, own);
+  expect(await told()).toEqual({});
+});
+
+it("tells a window opened during a handoff of the earlier cut-off one once that handoff ended", async () => {
+  const { agent, handle, home, own } = fixture();
+  switchOn(agent, "remote_sessions");
+  fs.mkdirSync(path.join(agent, "handoff-a"));
+  fs.writeFileSync(path.join(agent, "handoff-a", "interrupted.txt"), "A handoff was cut off.");
+  let answer = (_: { response: number }) => {};
+  desktop.messageBox.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  const running = handle({ type: "handoff/send", thread, cwd: home }, own);
+  await vi.waitFor(() => expect(desktop.messageBox).toHaveBeenCalledOnce());
+  const told = handle({ type: "handoff/interrupted" }, own);
+  let early = false;
+  void told.then(() => { early = true; });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(early).toBe(false);
+  answer({ response: 1 });
+  await expect(running).resolves.toBeNull();
+  await expect(told).resolves.toEqual([{ id: "handoff-a", text: "A handoff was cut off." }]);
+});
+
 it("tells the computer's wake lock when its preference is written", async () => {
   const { handle, own, remoteAwake } = fixture();
   await handle({ type: "prefs/write", values: { theme: "dark" } }, own);
@@ -1368,13 +1462,18 @@ it("writes a vetted approval reply and updates the pet", async () => {
   const f = fixture();
   const { input, child } = startChild(f);
   await f.handle({ type: "work/start" }, f.own);
-  const request = { id: 42, method: "item/fileChange/requestApproval", params: { threadId: thread } };
+  const about = { threadId: thread, turnId: "turn-1", itemId: "f1" };
+  const change = { path: "a.ts", kind: { type: "add" } };
+  const request = { id: 42, method: "item/fileChange/requestApproval", params: about };
+  child.stdout.write(JSON.stringify({ method: "item/started", params: { threadId: thread, turnId: "turn-1", item: { type: "fileChange", id: "f1", status: "inProgress", changes: [{ ...change, diff: "" }] } } }) + "\n");
   child.stdout.write(JSON.stringify(request) + "\n");
   expect(f.deliver).toHaveBeenCalledWith({ channel: "work://message", payload: request });
   f.hub.incoming(request);
   expect(f.petStatus.observe(request)).toBe(true);
   const message = { id: 42, result: { decision: "accept" } };
-  await expect(f.handle({ type: "work/send", message }, f.own)).resolves.toBeNull();
+  // It says what its card showed, which the server is not told.
+  await expect(f.handle({ type: "work/send", message }, f.own)).rejects.toThrow("has changed since it was shown");
+  await expect(f.handle({ type: "work/send", message: { ...message, seen: { method: request.method, params: about, item: { changes: [change] } } } }, f.own)).resolves.toBeNull();
   expect(input).toHaveBeenCalledExactlyOnceWith(JSON.stringify(message) + "\n");
   expect(f.sendPet).toHaveBeenCalledOnce();
   expect(f.petStatus.answered(42)).toBe(false);
@@ -1397,4 +1496,46 @@ it("keeps the opened preview wired to navigation, placement, selection and close
   await handle({ type: "preview/close", id: relative }, own);
   expect(window.contentView.removeChildView).toHaveBeenCalledOnce();
   expect(desktop.closePreview).toHaveBeenCalledOnce();
+});
+
+// The stand-ins above take the place of the one start of a program, and on every system: on Windows the holder
+// would stand between it and `spawn` otherwise, which then sees PowerShell in place of the program (tracker #4181).
+it("stands in for a program's start in one place, the same on every system", () => {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const folder = os.tmpdir();
+  for (const platform of ["win32", "linux", "darwin"] as const) {
+    const { child } = fakeChild();
+    desktop.spawn.mockReset().mockReturnValueOnce(child);
+    Object.defineProperty(process, "platform", { ...real, value: platform });
+    try {
+      expect(startProgram("fixture-program", ["--fixture"], { cwd: folder, stdio: "ignore", hold: "free" })).toBe(child);
+    } finally {
+      Object.defineProperty(process, "platform", real);
+    }
+    expect(desktop.spawn).toHaveBeenCalledExactlyOnceWith("fixture-program", ["--fixture"], { cwd: folder, stdio: "ignore" });
+  }
+});
+
+// A run with an input, as Git's: its stand-in gets the program, its words and its input on every system.
+it("stands in for a run with its input in one place, the same on every system", async () => {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  const folder = os.tmpdir();
+  for (const platform of ["win32", "linux", "darwin"] as const) {
+    const stdin = { on: vi.fn().mockReturnThis(), end: vi.fn() };
+    desktop.execFile.mockReset().mockImplementation((_file: string, _args: string[], _options: object, reply: ExecCallback) => {
+      reply(null, "fixture output", "");
+      return { stdin };
+    });
+    Object.defineProperty(process, "platform", { ...real, value: platform });
+    const answered = (() => {
+      try {
+        return new Promise<string>((done, fail) => runProgram("fixture-program", ["--fixture"], { cwd: folder, maxBuffer: 1 << 20, input: "fixture\n" }, (error, stdout) => (error ? fail(error) : done(stdout))));
+      } finally {
+        Object.defineProperty(process, "platform", real);
+      }
+    })();
+    await expect(answered).resolves.toBe("fixture output");
+    expect(desktop.execFile).toHaveBeenCalledExactlyOnceWith("fixture-program", ["--fixture"], expect.objectContaining({ cwd: folder }), expect.any(Function));
+    expect(stdin.end).toHaveBeenCalledExactlyOnceWith("fixture\n");
+  }
 });

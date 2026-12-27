@@ -2,7 +2,8 @@
 
 Compares ``README.md`` against the rendered English front page in six dimensions:
 section order, headings (including multi-column grid headers and FAQ questions),
-the text of every table heading and of every command block, numbers and button targets.
+the text of every table heading and of every command block or terminal panel, numbers and
+button targets.
 ``ALLOWLIST`` names the few front-page constructs that GitHub Markdown cannot carry
 directly, plus the repository's required tail sections.
 
@@ -24,6 +25,9 @@ from typing import Final
 
 SITE_URL: Final[str] = "https://ragon.dreamference.ai"
 H2_LEVEL: Final[int] = 2
+CODE_TAG: Final[str] = "code"
+# The front-page section whose terminal panels are README's "Terminal agent" block.
+TERMINAL_SECTION = "surfaces"
 MIN_REASON_WORDS: Final[int] = 4
 
 VOID_TAGS: Final[frozenset[str]] = frozenset(
@@ -72,6 +76,7 @@ ALLOWLIST: Final[dict[str, str]] = {
     "demo-window": "interactive live-window widgets inside features and surfaces",
     "picker-controls": "interactive copy buttons, terminal tab bar and section radio pickers",
     "grid-tables": "docs-map, platform-tile and company-tier grids render as Markdown tables",
+    "companies-offer": "the companies band opens on an offer sentence; README heads plan rows by the band label",
     "footer-nav": "site footer navigation columns and cookie-settings toggle",
     "readme-tail": "repository Build from source, License and Contributing sections after footer",
 }
@@ -108,6 +113,8 @@ class SectionData:
     table_headings: list[str] = field(default_factory=list)
     # The text of each command block: a ``<pre>`` on the front page, a fenced block in README.
     commands: list[str] = field(default_factory=list)
+    # The commands the front page's terminal panels hold in ``<code>``, one per panel.
+    terminal_commands: list[str] = field(default_factory=list)
     faq_questions: list[str] = field(default_factory=list)
     numbers: list[str] = field(default_factory=list)
     buttons: list[tuple[str, str]] = field(default_factory=list)
@@ -196,6 +203,7 @@ class _FrontPageParser(HTMLParser):
         self._button_parts: list[str] = []
         self._th_parts: list[str] | None = None
         self._pre_parts: list[str] | None = None
+        self._terminal_parts: list[str] | None = None
 
     def _is_active(self) -> bool:
         return self._skip_depth == 0 and (self._demo_depth == 0 or self._live_note_depth > 0)
@@ -261,6 +269,8 @@ class _FrontPageParser(HTMLParser):
             self._th_parts = []
         elif tag == "pre":
             self._pre_parts = []
+        elif tag == CODE_TAG and self._has_ancestor_class(frozenset({"terminal-panel"})):
+            self._terminal_parts = []
 
     def handle_data(self, data: str) -> None:
         if self._current is None or not self._is_active():
@@ -276,6 +286,8 @@ class _FrontPageParser(HTMLParser):
             self._th_parts.append(data)
         if self._pre_parts is not None:
             self._pre_parts.append(data)
+        if self._terminal_parts is not None:
+            self._terminal_parts.append(data)
 
     def handle_endtag(self, tag: str) -> None:
         if self._current is not None:
@@ -326,6 +338,9 @@ class _FrontPageParser(HTMLParser):
         elif tag == "pre" and self._pre_parts is not None:
             self._current.commands.append(_command_text("".join(self._pre_parts).split("\n")))
             self._pre_parts = None
+        elif tag == CODE_TAG and self._terminal_parts is not None:
+            self._current.terminal_commands.append(normalize_space("".join(self._terminal_parts)))
+            self._terminal_parts = None
 
 
 def parse_front_page(front_html: str, site_url: str = SITE_URL) -> list[SectionData]:
@@ -424,9 +439,7 @@ def _first_column(rows: list[str]) -> list[str]:
     for row in rows:
         if not row.lstrip().startswith("|"):
             break
-        cells.append(
-            normalize_space(_clean_inline_markdown(row.strip().strip("|").split("|")[0]))
-        )
+        cells.append(normalize_space(_clean_inline_markdown(row.strip().strip("|").split("|")[0])))
     return cells
 
 
@@ -646,13 +659,47 @@ def _compares_commands(front: SectionData) -> bool:
     return bool(front.commands) or not front.has_demo
 
 
+def _command_lines(blocks: list[str]) -> list[str]:
+    """Return every line of ``blocks`` that is a command, not a shell comment."""
+    return [line for block in blocks for line in block.split("\n") if not line.startswith("#")]
+
+
+def _compare_commands(front: SectionData, readme: SectionData) -> list[str]:
+    """Compare the command blocks and terminal panels of one paired section."""
+    front_commands, readme_commands = front.commands, readme.commands
+    # The panels' section is compared by name too: a page that lost every command must not pass.
+    if front.section_id == TERMINAL_SECTION or front.terminal_commands:
+        # README shows the panels as one block, each command under a comment saying what it does.
+        front_commands = _command_lines(front.commands) + front.terminal_commands
+        readme_commands = _command_lines(readme.commands)
+    elif not _compares_commands(front):
+        return []
+    if readme_commands == front_commands:
+        return []
+    return [
+        f"{front.section_id}: commands differ: front page has {front_commands}, "
+        f"README has {readme_commands}"
+    ]
+
+
 def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
     """Compare one paired front-page and README section: headings, commands, numbers, buttons."""
     sid = front.section_id
     problems: list[str] = []
     # A grid of titled cards, such as the company tiers, is a table with the titles in its first column.
     as_rows = readme.headings + [(3, name) for name in readme.row_headings]
-    if front.headings not in (readme.headings, as_rows):
+    offer = sid == "companies" and readme.row_headings and front.headings[:1] != readme.headings[:1]
+    if offer:
+        # Every plan and every number of the band is still in README, which may say more.
+        plans = [name for level, name in front.headings if level > H2_LEVEL]
+        if plans != readme.row_headings:
+            problems.append(
+                f"{sid}: headings differ: front page has plans {plans}, README has {readme.row_headings}"
+            )
+        missing = sorted(set(front.numbers) - set(readme.numbers))
+        if missing:
+            problems.append(f"{sid}: numbers differ: README lacks {missing}")
+    elif front.headings not in (readme.headings, as_rows):
         problems.append(
             f"{sid}: headings differ: front page has {front.headings}, README has {readme.headings}"
         )
@@ -668,16 +715,13 @@ def _compare_section(front: SectionData, readme: SectionData) -> list[str]:
             f"{sid}: table headings differ: front page has {front.table_headings}, "
             f"README has {readme.table_headings}"
         )
-    if _compares_commands(front) and readme.commands != front.commands:
-        problems.append(
-            f"{sid}: commands differ: front page has {front.commands}, README has {readme.commands}"
-        )
+    problems.extend(_compare_commands(front, readme))
     if front.faq_questions and readme.faq_questions != front.faq_questions:
         problems.append(
             f"{sid}: FAQ headings differ: front page has {front.faq_questions}, "
             f"README has {readme.faq_questions}"
         )
-    if readme.numbers != front.numbers:
+    if not offer and readme.numbers != front.numbers:
         problems.append(
             f"{sid}: numbers differ: front page has {front.numbers}, README has {readme.numbers}"
         )

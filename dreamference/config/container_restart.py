@@ -36,6 +36,11 @@ class ContainerRestart:
         return ["--restart", "no", "--label", f"{LABEL}={POLICY}"]
 
     @classmethod
+    def stops_are_written(cls) -> bool:
+        """Returns whether this host keeps the list of stopped containers: update rollback is set up."""
+        return (STATE / STOPPED).exists()
+
+    @classmethod
     def write_stop(cls, name: str) -> None:
         """Keeps a container down whose processes were killed without Docker, until somebody starts it.
 

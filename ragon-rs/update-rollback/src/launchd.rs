@@ -5,7 +5,7 @@ use crate::boot::{Tool, is_off};
 use crate::entries::{Entries, Original};
 use crate::files::at;
 use crate::stopping::{self, Part, answers};
-use crate::{Layout, Result, os};
+use crate::{Entry, Layout, Result, os};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -108,6 +108,13 @@ impl Services<'_> {
     /// ends with the returned file.
     pub fn start(&self, folder: &Path) -> Result<File> {
         let admission = stopping::admit(self.layout, folder)?;
+        self.start_stopped()?;
+        Ok(admission)
+    }
+
+    /// Start them in the version that the record names. While rollback is set up or that is undone, that is
+    /// the one at the old paths.
+    pub fn start_stopped(&self) -> Result<()> {
         let stopped = stopping::stopped(self.layout)?.unwrap_or_default();
         for service in self.all()? {
             if !stopped.contains(&service.label) {
@@ -120,17 +127,17 @@ impl Services<'_> {
                 return Err(format!("{} did not start: {why}", service.label));
             }
         }
-        Ok(admission)
+        Ok(())
     }
 
-    /// Whether the version in `folder` works: its programs start, and every service of it runs, the
+    /// Whether the version `entry` works: its programs start, and every service of it runs, the
     /// model server with an answer. After a start it gets the time to come up, and has to stay.
-    pub fn healthy(&self, folder: &Path, started: bool) -> bool {
-        stopping::healthy(self.patience, started, || self.look(folder))
+    pub fn healthy(&self, entry: &Entry, started: bool) -> bool {
+        stopping::healthy(self.patience, started, || self.look(entry))
     }
 
     /// The process of every service that should run, or what is wrong.
-    fn look(&self, folder: &Path) -> Result<Vec<u32>> {
+    fn look(&self, entry: &Entry) -> Result<Vec<u32>> {
         let expected = stopping::stopped(self.layout)?;
         let mut processes = Vec::new();
         for service in self.all()? {
@@ -147,16 +154,14 @@ impl Services<'_> {
                 return Err(format!("{} runs without its lock", service.label));
             }
             if stopping::is_node(&service.args) {
-                let generation = crate::Entry::Generation(folder.into());
-                let args = crate::entries::resolve(self.layout, &generation, &service.args);
+                let args = crate::entries::resolve(self.layout, entry, &service.args);
                 answers(&mut stopping::status_of_node(args))?;
             }
             processes.push(id);
         }
         for part in ["client", "node"] {
-            let program = folder.join(part).join("ragon");
-            if folder.join(part).exists() {
-                answers(Command::new(&program).arg("--version"))?;
+            if let Some(folder) = self.layout.part(entry, part) {
+                answers(Command::new(folder.join("ragon")).arg("--version"))?;
             }
         }
         Ok(processes)

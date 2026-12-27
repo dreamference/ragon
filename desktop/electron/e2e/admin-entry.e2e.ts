@@ -126,6 +126,15 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
       await password.fill(login!.password);
       await submit.click();
     }
+    if (mode === "local") {
+      // A node without accounts: the app does not ask the primary, it says where Admin is opened (#845).
+      await test.step("Admin says it is opened in the browser on the node", async () => {
+        await expect(page.locator('[data-admin-state="browser-only"]')).toHaveText("Admin of this node is opened in the browser on the node itself.", { timeout: 30_000 });
+        await expect(page.getByText("Primary unreachable")).toHaveCount(0);
+        await expect(page.locator('[data-admin-control="target-node"]')).toHaveCount(0);
+      });
+      return;
+    }
     await test.step("Admin shows the primary", () => expect(page.locator('[data-admin-control="target-node"]')).toHaveValue(nodeId, { timeout: 30_000 }));
     if (mode === "loopback") {
       // These selectors name the disposable primary and its actual job. A shell that opens

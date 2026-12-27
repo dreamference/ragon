@@ -84,8 +84,8 @@ Risk is the class before any `when` rule raises it. Inputs show the field kinds 
 | `node.fetch` | read | yes | `job`: `pick:node.jobs` |
 | `node.sync-model` | change | yes | `name`: `pick:node.list`; `model`: `pick:model.list` |
 | `node.power-cycle` | risky | no (can resolve to danger) | `name`: `pick:node.list`; `offSeconds`: `int:5..300`; `waitMinutes`: `int:1..60`; `force`: `bool` |
-| `node.power-config.plug` | change | yes | `plug`: `name`; `host`: `pick:power.plugs`; `kind`: `shelly`; `channel`: `int:0..7`; `generation`: `int:1..3` |
-| `node.power-config.node` | change | yes | `name`: `pick:node.list`; `plug`: `pick:power.plugs`; `via`: `pick:node.list?` |
+| `node.power-config.plug` | change | yes | `plug`: `name`; `host`: `hostname`; `kind`: `shelly`; `channel`: `int:0..7`; `generation`: `int:1..3` |
+| `node.power-config.node` | change | yes | `name`: `pick:node.list`; `plug`: `id`; `via`: `pick:node.list?` |
 | `node.power-config.show` | read | yes | none |
 | `node.provision` | read | yes | `nodes`: `list:pick:node.list?`; `all`: `bool`; `model`: `model?`; `role`: `one:night|engine?`; `modelSource`: `one:copy|hf?`; `restart`: `bool`; `osUpdate`: `bool`; `noStart`: `bool`; `noForge`: `bool`; `web`: `bool`; `mesh`: `bool`; `dryRun`: `bool` |
 | `node.prepare` | read | yes | none |

@@ -5,13 +5,14 @@
 // launcher's own command, so the window never writes a task file itself; Run now starts
 // `ragon-admin night run`, the runner, which gives way to a busy machine on its own. No Electron here.
 
-import { execFile, spawn } from "node:child_process";
 import { command } from "./platform";
 import { driverOverrides, gitEnv, gitProgram, hardenedArgs } from "./git";
 import fs from "node:fs";
 import path from "node:path";
 import * as userFs from "./userfs";
 import { CADENCES, type Cadence, cadenceArgs } from "./cadence";
+import { startProgram } from "../../shared/leader";
+import { execTimed, ONLY_READS, resultLost, runProgram } from "../../shared/server";
 
 export interface NightTask {
   id: string;
@@ -88,10 +89,9 @@ export function readReport(nightDir: string, name: unknown): string {
 function run(ragon: string, args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execFile(started.file, started.args, { cwd, timeout: 30_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { cwd, timeout: 30_000, shell: started.shell, windowsHide: true, look: args[1] === "every" && args[2] === "list" ? ONLY_READS : args[1] === "apply" ? "Look at the files of the project and at the task's state." : "Look at the list of tasks." }, (error, stdout, stderr) => {
       const output = String(stdout || stderr).trim();
-      if (error && !output) reject(new Error(error.message));
-      else if (error) reject(new Error(output));
+      if (error) reject(new Error(resultLost(error, stderr) ?? (output || error.message)));
       else resolve(output);
     });
   });
@@ -100,10 +100,10 @@ function run(ragon: string, args: string[], cwd: string): Promise<string> {
 function runStdout(program: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): Promise<string> {
   return new Promise((resolve, reject) => {
     const started = command(program, args);
-    execFile(started.file, started.args, { cwd, env, timeout: 30_000, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
+    execTimed(started.file, started.args, { cwd, env, timeout: 30_000, shell: started.shell, windowsHide: true, look: ONLY_READS }, (error, stdout, stderr) => {
       const out = String(stdout ?? "").trim();
       const err = String(stderr ?? "").trim();
-      if (error) reject(new Error(err || out || error.message));
+      if (error) reject(new Error(resultLost(error, stderr) ?? (err || out || error.message)));
       else resolve(out);
     });
   });
@@ -295,10 +295,12 @@ export function taskNote(nightDir: string, id: unknown): { report: string; text:
 }
 
 /** Run now: the runner (`ragon-admin night run`), detached; it refuses on its own when the machine is busy. */
-export function runNow(admin: string): void {
-  const child = spawn(admin, ["night", "run"], { detached: true, stdio: "ignore" });
-  child.on("error", () => {});
+export function runNow(admin: string): Promise<void> {
+  const child = startProgram(admin, ["night", "run"], { detached: true, stdio: "ignore", hold: "free" });
   child.unref();
+  return new Promise((resolve, reject) => {
+    child.once("spawn", resolve).on("error", reject);
+  });
 }
 
 /** What a finished task left (DESKTOP_PARITY §4.5 item 18, the owner's decision 7): its last message, its diff, its transcript. */
@@ -353,7 +355,7 @@ function branchDiff(repo: string, base: string, branch: string): Promise<string 
     void driverOverrides(repo).then((drivers) => {
       const program = gitProgram();
       if (!program) return resolve(null);
-      execFile(program, hardenedArgs(["diff", "--no-color", `${base}..${branch}`], drivers), { cwd: repo, timeout: 15_000, maxBuffer: DETAIL_LIMIT * 2, env: gitEnv() }, (error, stdout) => {
+      runProgram(program, hardenedArgs(["diff", "--no-color", `${base}..${branch}`], drivers), { cwd: repo, timeout: 15_000, maxBuffer: DETAIL_LIMIT * 2, env: gitEnv() }, (error, stdout) => {
         resolve(error ? null : stdout.length > DETAIL_LIMIT ? `${stdout.slice(0, DETAIL_LIMIT)}\n[cut]` : stdout);
       });
     });

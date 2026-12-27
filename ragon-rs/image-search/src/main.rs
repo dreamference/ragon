@@ -86,7 +86,8 @@ fn run_mcp(args: &[String]) -> ExitCode {
     let ragon = match args {
         [] => {
             let name = if cfg!(windows) { "ragon.exe" } else { "ragon" };
-            std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name))).unwrap_or_else(|| name.into())
+            // Empty where this program does not know its own folder: no launcher, so no internet.
+            std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.join(name))).unwrap_or_default()
         }
         [flag, path] if flag == "--ragon" => path.into(),
         _ => return usage(),

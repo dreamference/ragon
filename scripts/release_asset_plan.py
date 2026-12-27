@@ -52,6 +52,8 @@ _WINDOWS_ENGINE = "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip"
 # The value of release.yml's windows_x64_runner that keeps the release off the box.
 _HOSTED_RUNNER = "github"
 _WINDOWS_SETUP = "Ragon-Setup-$env:RAGON_VERSION-"
+# The list of the files in the Windows app, which the set-up of update rollback compares it with.
+_WINDOWS_APP_LIST = "windows-app-files.ps1 -Folder"
 _WINDOWS_SIDECARS = "ragon-sidecars-$version-windows-x86_64.zip"
 _IDE_EXTENSION = 'cp -- "${packed[0]}" ../../out/ragon-vscode/'
 _IDE_SUMS = "ragon-vscode.sha256sums"
@@ -242,6 +244,8 @@ def _windows_files(sources: _Sources, version: str, inputs: Mapping[str, object]
     if _WINDOWS_SETUP in windows:
         arches = set(re.findall(r"^\s+arch: (arm64|x64)$", windows, re.MULTILINE))
         names |= {f"Ragon-Setup-{version}-{arch}.exe" for arch in arches}
+        if _WINDOWS_APP_LIST in windows:
+            names |= {f"ragon-desktop-{version}-windows-{arch}.files" for arch in arches}
     if _WINDOWS_SIDECARS in sources.called("windows-sidecars.yml", "windows.yml"):
         names.add(f"ragon-sidecars-{version}-windows-x86_64.zip")
         names.add("ragon-sidecars-windows-x86_64.sha256sums")

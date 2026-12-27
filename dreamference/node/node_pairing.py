@@ -1769,12 +1769,12 @@ class NodePairing:
         NodePoolCheck.expect(str(record["node"]))
 
     @staticmethod
-    def _certify(record: dict[str, Any]) -> None:
+    def _certify(record: dict[str, Any], *, fresh: bool = True) -> None:
         """Gives the node its cluster certificate over the new pairing (FRONTDOOR R39)."""
         from dreamference.node.node_certificate import NodeCertificate
         from dreamference.node.node_pool_check import NodePoolCheck
 
-        NodeCertificate.after_pairing(record)
+        NodeCertificate.after_pairing(record, fresh=fresh)
         NodePoolCheck.paired(str(record["node"]))
 
     @classmethod
@@ -1931,7 +1931,8 @@ class NodePairing:
             )
             return False
         _say("✅ The secondary is already paired through the locked key.")
-        cls._certify(record)  # what a push that was cut off after its record had left to do
+        # What a push that was cut off after its record had left to do; no new pairing, one try.
+        cls._certify(record, fresh=False)
         return True
 
     @classmethod
@@ -2672,8 +2673,8 @@ class NodePairing:
         root = Path.home() / STATE_REL
         node_id = record["node"]
 
-        def recorded(stage: "OwnStage") -> str:
-            return stage.state.peer_node
+        def recorded(stage: "OwnStage") -> set[str]:
+            return stage.state.nodes()
 
         @contextlib.contextmanager
         def checked() -> Iterator[None]:

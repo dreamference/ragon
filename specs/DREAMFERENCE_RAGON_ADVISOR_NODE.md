@@ -225,7 +225,7 @@ One consult at a time per advisor node (starting value, set by the measurement o
 
 ### 4.5 Exclusive node
 
-An advisor node runs no other sidecar and no diffusion model (`exclusive`): every GB of page cache is the advisor's. The node's other sidecars are stopped before the load: search, image search, speech-to-text, mail, the node API's embedding and speech services, and the code forge, which an advisor node never runs and which is not counted among the cluster's copies. Updates, the watchdog and status stay. It has no desktop session either: setup asks once. This holds for the two halves of a pair, not for a single machine that serves a whole advisor model. `ragon-admin advisor remove` starts again what ran and brings the desktop back (built, tracker #2862).
+An advisor node runs no other sidecar and no diffusion model (`exclusive`): every GB of page cache is the advisor's. The node's normal model server (on any port) and its other sidecars are stopped before the load: search, image search, speech-to-text, mail, the node API's embedding and speech services, and the code forge, which an advisor node never runs and which is not counted among the cluster's copies. Nothing loads while a model server still runs or while Docker does not say whether one does, and a model server that starts at the same moment and a setup keep each other out. Updates, the watchdog and status stay. It has no desktop session either: setup asks once. This holds for the two halves of a pair, not for a single machine that serves a whole advisor model. `ragon-admin advisor remove` starts again what ran and brings the desktop back (built, tracker #2862 and #2951).
 
 Requirements:
 - **ADV-M1.** The advisor's resident memory plus KV stays under the Phase 0 figure, and the host's PSI stays below the watchdog's trigger over a 10-consult run; the report names both.
@@ -323,6 +323,10 @@ The advisor node is a DGX Spark only in 0.9.11: the large models are measured an
 
 Requirement:
 - **ADV-P1.** On each platform's gate box a session with a stub advisor consults, receives the answer and, with the stub made slow, ends its wait at the limit.
+
+### 7.1 Three Macs
+
+`[features] advisor_mac_chain` (off by default) spreads one model over three paired Macs, one stage each. The rules of the pair hold for it: the keys of the pairing, one answer at a time, a healthy advisor only while every stage is. A session that gets no answer goes on and says so in one sentence. Speed and memory are measured later; the switch stays off until 120 recorded answers come back the same.
 
 ## 8. Fleet and install
 

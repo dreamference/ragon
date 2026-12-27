@@ -113,14 +113,14 @@ fn git_service(service: &str, name: &str, paths: &Paths, err: &mut dyn Write) ->
             return 2;
         }
         let created = std::fs::create_dir_all(&repo).ok().and_then(|()| {
-            std::process::Command::new("git").args(["init", "--quiet", "--bare"]).arg(&repo).status().ok()
+            ragon_safegit::programs::start("git").args(["init", "--quiet", "--bare"]).arg(&repo).status().ok()
         });
         if !created.is_some_and(|status| status.success()) {
             let _ = writeln!(err, "could not create the job repository.");
             return 1;
         }
     }
-    match std::process::Command::new(service).arg(&repo).status() {
+    match ragon_safegit::programs::given(service).and_then(|mut command| command.arg(&repo).status()) {
         Ok(status) => status.code().unwrap_or(1),
         Err(e) => {
             let _ = writeln!(err, "{service}: {e}");
@@ -575,6 +575,7 @@ mod tests {
     fn the_forced_command_drives_the_supervisor() {
         use ragon_supervisor::job_exec::Sandbox;
         use ragon_supervisor::job_runner::{InProcessSpawner, Runner};
+        use ragon_supervisor::job_service::Permit;
         use ragon_supervisor::job_socket::SocketServer;
         use ragon_supervisor::jobs::Store;
         use std::sync::Arc;
@@ -607,7 +608,11 @@ mod tests {
         let runner_thread = {
             let (store, sandbox, stop) = (store.clone(), sandbox.clone(), Arc::clone(&stop));
             std::thread::spawn(move || {
-                let spawner = InProcessSpawner { store: store.clone(), sandbox: sandbox.clone() };
+                let spawner = InProcessSpawner {
+                    store: store.clone(),
+                    sandbox: sandbox.clone(),
+                    permit: Arc::new(|| Permit::new(Some(Box::new(|| Ok(false))))),
+                };
                 let mut runner = Runner::new(store, spawner, vec!["ragon".into(), "server".into(), "job".into(), "exec".into()], sandbox);
                 runner.run_with_wake(&stop, &wake);
             })

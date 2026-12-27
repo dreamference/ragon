@@ -2,7 +2,7 @@
 
 import json
 import subprocess
-from contextlib import closing
+from contextlib import closing, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
 
@@ -11,7 +11,6 @@ from dreamference.advisor.http_constants import (
     CHAT_PATH,
     DEFAULT_MAX_NEW,
     MAX_BODY,
-    MODEL_ID,
     MODELS_PATH,
 )
 
@@ -31,12 +30,13 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
     def do_GET(self) -> None:
-        """`/v1/models`: the model, ready while the pair can answer a question."""
+        """`/v1/models`: the model, ready while every stage can answer a question."""
         if self.path != MODELS_PATH:
             self._send(HTTPStatus.NOT_FOUND, {"error": "not found"})
             return
         state = "ready" if self.server.ready() else "loading"  # type: ignore[attr-defined]
-        answer: dict = {"data": [{"id": MODEL_ID, "object": "model", "state": state}]}
+        model = self.server.model  # type: ignore[attr-defined]
+        answer: dict = {"data": [{"id": model, "object": "model", "state": state}]}
         if peer := getattr(self.server, "peer", ""):  # at the port of the cluster's primary
             answer["peer"] = peer
         self._send(HTTPStatus.OK, answer)
@@ -71,7 +71,12 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                     self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
-        except (GenerationError, OSError, subprocess.SubprocessError, ValueError, OverflowError):
+        except GenerationError as error:
+            if error.reason is not None:
+                # The stream already has headers. End with the error instead of [DONE].
+                with suppress(OSError):
+                    self.wfile.write(f"data: {json.dumps(error.body())}\n\n".encode())
+        except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
             # EOF without [DONE] signals failure; the HTTP headers were already sent.
             return
 
@@ -95,11 +100,11 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
                 return
             text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
         except (GenerationError, OSError, subprocess.SubprocessError) as error:
-            self._send(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(error)})
+            body = error.body() if isinstance(error, GenerationError) else {"error": str(error)}
+            self._send(HTTPStatus.SERVICE_UNAVAILABLE, body)
             return
         finally:
             busy.release()
         message = {"role": "assistant", "content": text}
-        self._send(
-            HTTPStatus.OK, {"model": MODEL_ID, "choices": [{"index": 0, "message": message}]}
-        )
+        model = self.server.model  # type: ignore[attr-defined]
+        self._send(HTTPStatus.OK, {"model": model, "choices": [{"index": 0, "message": message}]})

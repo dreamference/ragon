@@ -5,7 +5,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ManifestEntry:
-    """One model file: its relative name, SHA-256, the half that needs it (None: both) and its size."""
+    """One model file: its relative name, SHA-256, the stage that needs it (None: all) and its size."""
 
     name: str
     sha256: str

@@ -1205,7 +1205,7 @@ fn xml_escape(s: &str) -> String {
 fn self_exe() -> PathBuf {
     std::env::var_os("RAGON_CODE_SELF")
         .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ragon-code")))
+        .unwrap_or_else(|| std::env::current_exe().unwrap_or_default())
 }
 
 /// Quotes a string for `sh`.
@@ -1227,8 +1227,7 @@ pub fn build_with(
     exact: bool,
     on_demand: bool,
 ) -> (Plan, Vec<String>) {
-    if let Some(why) = crate::submodules::large_repo_hold(repo, crate::submodules::LARGE_REPO_BYTES)
-    {
+    if let Some(why) = crate::file_limit::held(repo, settings) {
         let plan = Plan {
             repo_root: repo.root.clone(),
             main_root: repo.main_root.clone(),

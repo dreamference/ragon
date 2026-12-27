@@ -50,14 +50,58 @@ def test_share_matches_counts() -> None:
         assert abs(point["rbrb_share"] - point["ragon_generated_tokens"] / total) < 5e-4
 
 
-def test_svg_is_regenerated_byte_identical() -> None:
-    module = _load()
-    assert (ROOT / "images" / "rbrb.svg").read_text(encoding="utf-8") == module.render(_data())
+def _data_dir(tmp_path: Path, data: dict | None = None) -> Path:
+    """A stand-in RBRB data checkout holding `data` (this tree's copy by default)."""
+    root = tmp_path / "rbrb-data"
+    (root / "docs").mkdir(parents=True)
+    (root / "docs" / "rbrb.json").write_text(json.dumps(data or _data()), encoding="utf-8")
+    return root
 
 
-def test_check_flag() -> None:
+def test_the_files_are_written_into_the_data_checkout(tmp_path: Path) -> None:
     module = _load()
-    assert module.main(["--check"]) == 0
+    root = _data_dir(tmp_path)
+    assert module.main(["--data-dir", str(root)]) == 0
+    assert (root / "images" / "rbrb.svg").read_text(encoding="utf-8") == module.render(_data())
+    badge = (root / "images" / "rbrb-badge.svg").read_text(encoding="utf-8")
+    assert badge == module.render_badge(_data())
+    assert not list((ROOT / "images").glob("rbrb*"))  # the main tree carries no chart any more
+
+
+def test_check_flag(tmp_path: Path) -> None:
+    module = _load()
+    root = _data_dir(tmp_path)
+    assert module.main(["--check", "--data-dir", str(root)]) == 1  # nothing written yet
+    assert module.main(["--data-dir", str(root)]) == 0
+    assert module.main(["--check", "--data-dir", str(root)]) == 0
+
+
+def test_the_data_checkout_defaults_to_the_cache(monkeypatch) -> None:
+    module = _load()
+    monkeypatch.delenv("RBRB_DATA_DIR", raising=False)
+    assert module.data_dir() == Path.home() / ".cache" / "rbrb-data"
+    monkeypatch.setenv("RBRB_DATA_DIR", "/elsewhere/rbrb")
+    assert module.data_dir() == Path("/elsewhere/rbrb")
+
+
+def test_ingest_writes_the_data_checkout_and_its_readme_block(tmp_path: Path, monkeypatch) -> None:
+    module = _load()
+    root = _data_dir(tmp_path, _w46())
+    (root / "README.md").write_text(
+        "# RBRB\n\n<!-- rbrb:latest -->\nold\n<!-- /rbrb:latest -->\n", encoding="utf-8"
+    )
+    export = tmp_path / "export.json"
+    export.write_text(json.dumps(_export("2026-W47", 100, 900)), encoding="utf-8")
+    refs: list[str] = []
+    monkeypatch.setattr(module, "git_counts", lambda week, ref: refs.append(ref) or _COUNTS)
+    argv = ["--ingest", str(export), "--data-dir", str(root), "--ref", "origin/main"]
+    assert module.main(argv) == 0
+    assert refs == ["origin/main"]
+    written = json.loads((root / "docs" / "rbrb.json").read_text(encoding="utf-8"))
+    assert [p["week"] for p in written["points"]] == ["2026-W46", "2026-W47"]
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    assert "old" not in readme and "(2026-W47, closed)" in readme
+    assert readme.endswith("<!-- /rbrb:latest -->\n")
 
 
 def test_chart_has_two_lines_and_deterministic_badge() -> None:
@@ -86,10 +130,9 @@ def test_chart_has_two_lines_and_deterministic_badge() -> None:
     assert module.revert_percent(data["quality"][1], "ragon") == 10.0
 
 
-def test_badge_is_regenerated_byte_identical() -> None:
+def test_badge_shows_the_latest_share() -> None:
     module = _load()
-    badge = (ROOT / "images" / "rbrb-badge.svg").read_text(encoding="utf-8")
-    assert badge == module.render_badge(_data())
+    badge = module.render_badge(_data())
     assert f"{module.share_percent(_data()['points'][-1]):.2f} %" in badge
 
 
@@ -115,7 +158,6 @@ def test_ingest_upserts_the_week_and_is_idempotent(tmp_path: Path) -> None:
     assert once["quality"][-1]["band"] == "undecided"
     assert "partial_note" in once["points"][0]
     assert "Latest value: **10.00 %** (2026-W47, closed)." in module.latest_line(once)
-    assert not hasattr(module, "update_readme")  # the README carries no RBRB block any more
     module.render(once)  # the chart still renders with the new fields
 
 
@@ -187,7 +229,7 @@ def test_chart_has_a_hollow_so_far_point_and_both_themes() -> None:
     data = module.ingest(data, _export("2026-W47", 100, 900), _COUNTS, provisional=True)
     svg = module.render(data)
     assert svg.count('class="hollow"') >= 2  # the point and its legend key
-    assert "2026-W47 so far 10.00 %" in svg
+    assert ">10.00 % so far<" in svg
     assert "prefers-color-scheme: dark" in svg
     assert svg.count('class="dot"') >= 2  # closed points, filled
 
@@ -205,15 +247,12 @@ def test_badge_and_latest_line_show_closed_and_so_far() -> None:
     assert "2026-W46, closed" in line and "so far in 2026-W47" in line
 
 
-def test_check_accepts_a_provisional_point(tmp_path: Path, monkeypatch) -> None:
+def test_check_accepts_a_provisional_point(tmp_path: Path) -> None:
     module = _load()
     data = module.ingest(_w46(), _export("2026-W47", 100, 900), _COUNTS, provisional=True)
-    monkeypatch.setattr(module, "SVG", tmp_path / "rbrb.svg")
-    monkeypatch.setattr(module, "BADGE", tmp_path / "badge.svg")
-    monkeypatch.setattr(module, "DATA", tmp_path / "rbrb.json")
-    (tmp_path / "rbrb.json").write_text(json.dumps(data), encoding="utf-8")
-    assert module.main([]) == 0
-    assert module.main(["--check"]) == 0
+    root = _data_dir(tmp_path, data)
+    assert module.main(["--data-dir", str(root)]) == 0
+    assert module.main(["--check", "--data-dir", str(root)]) == 0
 
 
 def test_dump_json_keeps_counts_on_one_line_and_round_trips() -> None:
@@ -247,7 +286,7 @@ def test_quality_band_is_public_from_w47_and_decided_by_the_rates() -> None:
     )
     assert [q["week"] for q in data["quality"]] == ["2026-W47"]
     assert data["quality"][0]["band"] == "met"
-    assert "band: met" in module.render(data)
+    assert ">met</text>" in module.render(data)
 
 
 def test_the_target_is_stored_and_drawn_only_from_four_points() -> None:
@@ -282,13 +321,12 @@ def test_refresh_accepts_a_gate_that_exits_1_below_target(tmp_path: Path, monkey
     ingested: list[list[str]] = []
     monkeypatch.setattr(refresh.rbrb, "main", lambda argv: ingested.append(argv) or 0)
     monkeypatch.setattr(refresh, "_git", lambda *a: "")
-    monkeypatch.setattr(refresh, "_rebuild_site", lambda: None)
-    assert refresh.refresh(commit=False) == 0
+    assert refresh.refresh(commit=False, data=_data_dir(tmp_path)) == 0
     assert ingested and ingested[0][0] == "--ingest"
 
 
-def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch) -> None:
-    """The site pages embed the RBRB rows, so a refresh rebuilds them and stages them with the four files."""
+def test_refresh_writes_and_stages_only_the_data_checkout(tmp_path: Path, monkeypatch) -> None:
+    """The running week goes into the RBRB data checkout, counted on origin/main; the main tree is not touched."""
     spec = importlib.util.spec_from_file_location(
         "rbrb_refresh_script", ROOT / "scripts" / "rbrb_refresh.py"
     )
@@ -302,13 +340,46 @@ def test_refresh_rebuilds_and_stages_the_site_pages(tmp_path: Path, monkeypatch)
         'import pathlib, sys\npathlib.Path(sys.argv[2]).write_text("{}\\n", encoding="utf-8")\n',
     )
     monkeypatch.setattr(refresh.shutil, "which", lambda _name: str(gate))
-    monkeypatch.setattr(refresh.rbrb, "main", lambda argv: 0)
-    rebuilt: list[bool] = []
-    monkeypatch.setattr(refresh, "_rebuild_site", lambda: rebuilt.append(True))
-    calls: list[tuple[str, ...]] = []
+    data = _data_dir(tmp_path, {"points": [{"week": "2020-W01", "provisional": True}]})
+    ingested: list[list[str]] = []
+    monkeypatch.setattr(refresh.rbrb, "main", lambda argv: ingested.append(argv) or 0)
+    calls: list[tuple] = []
     monkeypatch.setattr(refresh, "_git", lambda *a: calls.append(a) or "")
-    assert refresh.refresh(commit=False) == 0
-    assert rebuilt == [True]
-    assert ("add", "--", *refresh.PATHS, "website") in calls
-    assert refresh._ours("website/tr/index.html") and not refresh._ours("README.md")
-    assert not refresh._ours("scripts/rbrb.py")
+    assert refresh.refresh(commit=False, data=data) == 0
+    where = ["--data-dir", str(data), "--ref", "origin/main"]
+    assert [argv[2:] for argv in ingested] == [
+        where,
+        ["--provisional", *where],
+    ]  # closed, then running
+    assert calls == [(data, "add", "--", "docs/rbrb.json")]  # the files that exist, nothing else
+    assert all(refresh._ours(path) for path in refresh.PATHS)
+    assert not refresh._ours("website/tr/index.html") and not refresh._ours("scripts/rbrb.py")
+
+
+def test_the_total_is_one_line_and_says_what_it_counts_from_the_cut_over_week() -> None:
+    module = _load()
+    before = module.ingest(_w46(), _export("2026-W51", 100, 900), _COUNTS)
+    assert module.COUNTS_NOTE not in module.render(before)
+    after = module.ingest(before, _export("2026-W52", 200, 800), _COUNTS, provisional=True)
+    svg = module.render(after)
+    assert module.COUNTS_NOTE in svg
+    assert _data()["method"]["from_2026-12-24"] == module.COUNTS_NOTE
+
+
+def test_chart_labels_never_overlap() -> None:
+    module = _load()
+    data = _w46()
+    for number in range(30, 53):
+        data = module.ingest(data, _export(f"2026-W{number}", number % 3, 997), _COUNTS)
+    data = module.ingest(data, _export("2026-W53", 1, 999), _COUNTS, provisional=True)
+    for chart in (data, _data()):
+        boxes = []
+        for attrs, text in re.findall(
+            r"<text ([^>]*middle[^>]*)>([^<]*)</text>", module.render(chart)
+        ):
+            x, y = (float(re.search(rf'\b{k}="([\d.]+)"', attrs).group(1)) for k in "xy")
+            size = 12 if 'font-size="12"' in attrs else 11
+            boxes.append(module._box(x, y, text, size))
+        for i, a in enumerate(boxes):
+            for b in boxes[i + 1 :]:
+                assert a[2] <= b[0] + 0.2 or b[2] <= a[0] + 0.2 or a[3] <= b[1] or b[3] <= a[1]

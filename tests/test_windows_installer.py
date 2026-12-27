@@ -62,7 +62,8 @@ def test_the_release_notes_name_the_installers_the_desktop_job_builds(version):
 def test_the_installers_are_the_desktop_artifacts_the_release_collects():
     windows = WINDOWS_YML.read_text(encoding="utf-8")
     assert "name: desktop-windows-${{ matrix.arch }}" in windows
-    assert "path: dist-desktop/Ragon-Setup-*.exe" in windows
+    assert "            dist-desktop/Ragon-Setup-*.exe\n" in windows
+    assert "            dist-desktop/ragon-desktop-*.files\n" in windows
     # The release downloads every artifact of the run, the called Windows workflow's included,
     # and checksums every file it carries in the signed SHA256SUMS.
     release = RELEASE_YML.read_text(encoding="utf-8")
@@ -146,9 +147,9 @@ def test_install_ps1_checks_the_installer_then_runs_it_silently_with_no_mark_of_
     # The installer runs after the client's files are in place and before the download folder goes.
     placed = text.index("Move-Item -Force -Path (Join-Path $Work")
     cleaned = text.index(
-        "} finally {\n    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work"
+        "    if (-not ($Uninstall -or $UndoSsh)) { Remove-Item -Recurse -Force -LiteralPath $Work"
     )
-    assert placed < run < cleaned
+    assert placed < text.index("} finally {\n    $Held | ") < cleaned and run < cleaned
     assert "[switch]$NoApp" in text and "if (-not $NoApp)" in text
     # The same switch, run silently, as windows.yml's own install checks it.
     assert (
@@ -199,7 +200,7 @@ def test_a_running_app_is_closed_and_its_folder_replaced_whole_or_not_at_all():
     # Asked to close first; then ended by path only, so the ragon.exe install.ps1 put in ..\bin (a
     # terminal may be running it) is never touched; then stopped, never installed over leftovers.
     polite, force, failed = (
-        free.index("taskkill /im"),
+        free.index('nsExec::Exec \'"$SYSDIR\\taskkill.exe" /im'),
         free.index("free_force:"),
         free.index("free_failed:"),
     )

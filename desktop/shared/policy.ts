@@ -605,9 +605,12 @@ class AdminVetter {
   }
 
   private pickValue(source: string, value: string): string | null {
-    if (!isAdminText(value, ADMIN_PICK_MAX) || value.includes("/") || value.includes("\\") || value === "." || value === "..") return "not a value a list returns";
     const known = own(this.lists, source) ? this.lists[source] : undefined;
-    return known !== undefined && !known.includes(value) ? "not in its list" : null;
+    const listed = known !== undefined && known.includes(value);
+    // A `/` that only joins names (`owner/model`) passes for a value that is exactly in its list.
+    const inside = !value.includes("\\") && value.split("/").every((part) => part !== "." && part !== "..");
+    if (!isAdminText(value, ADMIN_PICK_MAX) || !inside || (value.includes("/") && !listed)) return "not a value a list returns";
+    return known !== undefined && !listed ? "not in its list" : null;
   }
 
   private actionValue(kind: string, value: string): string | null {

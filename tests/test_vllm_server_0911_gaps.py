@@ -105,4 +105,6 @@ def test_the_docker_kill_gives_up_quietly_on_a_platform_without_unix_sockets(mon
         raise AssertionError("opened a socket")
 
     monkeypatch.setattr(psi_watchdog.socket, "socket", never)
-    assert MemoryPressureWatchdog("c")._kill_via_docker_socket() is False
+    watchdog = MemoryPressureWatchdog("c")
+    watchdog._container_id = "abc123"
+    assert watchdog._kill_via_docker_socket() is False

@@ -9,12 +9,17 @@ never a repository's `dreamference.toml`), overridden by `DREAMFERENCE_FORGE`. T
 forge of record later never turns a mirror into a second writable forge.
 """
 
+import contextlib
 import json
 import os
+import threading
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
 
 from dreamference import toml_reader
+from dreamference.config.file_lock import FileLock
+from dreamference.forge.forge_state_error import ForgeStateError
 
 # Forgejo's long-term-support line (v15, supported until 2027-07), rootless so the
 # data folder belongs to the node's own user. Pinned by the index digest, as every image
@@ -42,6 +47,9 @@ CPU_SHARES: Final[int] = 256
 SERVICE_TYPE: Final[str] = "_ragon-forge._tcp"
 ROLE_RECORD: Final[str] = "record"
 ROLE_MIRROR: Final[str] = "mirror"
+# The state's key for the record this mirror was told of by someone who knows: a person, a node that set
+# it up, or the record itself. It counts only while it equals `record_node`.
+SETTLED_RECORD: Final[str] = "settled_record"
 ROLES: Final[tuple] = (ROLE_RECORD, ROLE_MIRROR)
 # What `DREAMFERENCE_FORGE` may say to turn the forge off.
 OFF_WORDS: Final[tuple] = ("0", "false", "no", "off")
@@ -70,6 +78,10 @@ BACKUP_COPIES: Final[int] = 2
 
 class ForgeSettings:
     """The forge's paths, switch and role."""
+
+    # `state_lock` within one process: one thread at a time, which may take it again.
+    _state_threads: threading.RLock = threading.RLock()
+    _state_held: bool = False
 
     @classmethod
     def data_dir(cls) -> Path:
@@ -292,6 +304,114 @@ class ForgeSettings:
         return data if isinstance(data, dict) else {}
 
     @classmethod
+    def kept_state(cls) -> dict[str, Any]:
+        """Read the state file for a decision about the role.
+
+        Returns:
+            dict[str, Any]: What `state` returns; empty only when there is no file.
+
+        Raises:
+            ForgeStateError: The file is there but cannot be read, or holds no state or an unknown
+                role. Its node may hold the forge of record, so nobody decides over it.
+        """
+        path = cls.state_path()
+        try:
+            data = json.loads(path.read_text())
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as error:
+            raise ForgeStateError(cls._damaged(path)) from error
+        if not isinstance(data, dict) or data.get("role") not in (None, *ROLES):
+            raise ForgeStateError(cls._damaged(path))
+        return data
+
+    @classmethod
+    def repositories_dir(cls) -> Path:
+        """Return the folder Forgejo keeps the repositories in.
+
+        Returns:
+            Path: `git/repositories` in the data folder, one folder per owner.
+        """
+        return cls.data_dir() / "git" / "repositories"
+
+    @classmethod
+    def no_repository_on_disk(cls) -> bool:
+        """Tell whether the repositories folder is known to hold nothing but empty owner folders.
+
+        Returns:
+            bool: False also when it cannot be read, or changes during the look.
+        """
+        folder = cls.repositories_dir()
+        try:
+            owners = list(folder.iterdir())
+        except FileNotFoundError:
+            # A link whose target is away (a disk that is not mounted) hides what is there.
+            links = [part for part in (folder, *folder.parents[:3]) if part.is_symlink()]
+            return all(link.exists() for link in links)
+        except OSError:
+            return False
+        try:
+            return not any(not owner.is_dir() or any(owner.iterdir()) for owner in owners)
+        except OSError:
+            return False
+
+    @classmethod
+    def decided_state(cls) -> dict[str, Any]:
+        """Read the state for whoever gives this node a role it does not have yet.
+
+        Returns:
+            dict[str, Any]: What `kept_state` returns.
+
+        Raises:
+            ForgeStateError: As `kept_state`, and when no role is kept although repositories are on
+                disk: this node had a role, and may have held the forge of record.
+        """
+        state = cls.kept_state()
+        if not state.get("role") and not cls.no_repository_on_disk():
+            raise ForgeStateError(
+                f"{cls.state_path()} keeps no role, but {cls.repositories_dir()} is not empty or "
+                "cannot be read, so this node may hold the forge of record; nothing was changed. "
+                "If it held the record, run `ragon-admin forge on --record here` on it; if it was a "
+                f"mirror, move {cls.data_dir()} aside and provision it again"
+            )
+        return state
+
+    @staticmethod
+    def _damaged(path: Path) -> str:
+        return (
+            f"{path} cannot be read, so this node's role in the forge is not known; it is left as "
+            "it is (repair the file; a node without one decides afresh)"
+        )
+
+    @classmethod
+    @contextlib.contextmanager
+    def state_lock(cls) -> Iterator[None]:
+        """Hold the forge's role and state still: one process at a time, across this node.
+
+        Every write of the state file takes it, and so does the creation of a repository; whoever
+        holds it may take it again. Never start and then wait for the forge's unit under it: the
+        unit writes its state as it starts.
+
+        Yields:
+            None: While the lock is held.
+        """
+        with cls._state_threads:
+            if cls._state_held:
+                yield
+                return
+            folder = cls.secrets_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            folder.chmod(0o700)
+            with (folder / "state.lock").open("a") as handle:
+                FileLock.lock(handle)
+                cls._state_held = True
+                try:
+                    yield
+                finally:
+                    cls._state_held = False
+                    FileLock.unlock(handle)
+
+    @classmethod
     def update_state(cls, **changes: object) -> dict[str, Any]:
         """Merge changes into the state file; a value of None removes its key.
 
@@ -300,14 +420,18 @@ class ForgeSettings:
 
         Returns:
             dict[str, Any]: The new state.
+
+        Raises:
+            ForgeStateError: The file there cannot be read; it is left as it is.
         """
-        state = cls.state()
-        for key, value in changes.items():
-            if value is None:
-                state.pop(key, None)
-            else:
-                state[key] = value
-        cls.write_secret("state.json", json.dumps(state, indent=2, sort_keys=True))
+        with cls.state_lock():
+            state = cls.kept_state()
+            for key, value in changes.items():
+                if value is None:
+                    state.pop(key, None)
+                else:
+                    state[key] = value
+            cls.write_secret("state.json", json.dumps(state, indent=2, sort_keys=True))
         return state
 
     @classmethod

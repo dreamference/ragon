@@ -109,7 +109,7 @@
  "faq.summary08": "मशीनशिवाय आणखी काय लागते?",
  "faq.p09": "DGX Spark वर: DGX OS 7 किंवा Ubuntu 24.04, NVIDIA Container Toolkit सह Docker, Python 3 आणि Git. AMD Ryzen AI Max असलेल्या Linux वर फर्मवेअर GPU कार्व्ह-आउटसह Ubuntu 24.04 व Docker; Apple silicon Mac वर macOS 27.2 किंवा पुढील; AMD Ryzen AI Max असलेल्या Windows 11 वर PowerShell. <code>ragon-admin host check</code> काय कमी आहे ते सांगते.",
  "faq.summary10": "काही कधी इंटरनेटपर्यंत पोहोचते का?",
- "faq.p11": "फक्त तुम्ही किंवा एजंट जे मागता तेच, जसे तुमच्या स्वतःच्या मशीनवरील SearXNG मार्फत वेब सर्च, आणि पहिल्यांदाचे डाउनलोड. <code>/airgapped on</code> हे सगळे बंद करते.",
+ "faq.p11": "फक्त तुम्ही किंवा एजंट जे मागता तेच, जसे तुमच्या स्वतःच्या मशीनवरील SearXNG मार्फत वेब सर्च, आणि पहिल्यांदाचे डाउनलोड. <code>/airgapped on</code> सह, सँडबॉक्समध्ये चालणाऱ्या एजंटच्या कमांडना नेटवर्क मिळत नाही आणि वेब शोध व पेज आणणे बंद असते. यामुळे सर्व काही बंद होत नाही: <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions\">एअर गॅप कशावर लागू होत नाही ते पाहा</a>.",
  "faq.summary12": "ते कोणते मॉडेल चालवते?",
  "faq.p13": "Qwen3.8-27B, आमच्या ragon-serve इंजिनद्वारे drafter नावाच्या छोट्या सहाय्यकासह (DGX Spark वर NVFP4; AMD Ryzen AI Max वर HIP, आणि Apple silicon वर डिफॉल्ट Q4 प्रोजेक्शन व Neural Engine सह Metal; DGX Spark वर SGLang पर्याय म्हणून राहतो). पेज्ड KV, खरा फोर्क आणि संरचित आउटपुट अंगभूत आहेत, व --auto-prefix डिफॉल्टने बंद राहतो.",
  "cta.h201": "तुमचा कोड तुमच्या डेस्कवरच ठेवा",

@@ -5,6 +5,7 @@ import { adminMessage } from "../bridge";
 import { connectAsk } from "./ask/connect";
 import type { AskActionPort } from "./ask/port";
 import { cancelAsked, confirmAsked, createAskActionPort, reconcileAskedReceipt } from "./askActions/askActions";
+import { en } from "./english";
 import { ADMIN_ROUTES } from "./generated/routes";
 import { connectAdmin, webAdminMessage } from "./production";
 import { isAskActing, type AdminTransport } from "./transport";
@@ -112,7 +113,8 @@ const situations: Record<string, (node: Node, connect: () => Promise<AdminTransp
   "an unlock that cannot read the mode": async (node, connect, act) => {
     const transport = await connect();
     node.state.locked = true;
-    const page = transport.run(REMOVE);
+    // Nor does that read say which node is the primary, so the page's own request for it is refused.
+    const page = expect(transport.run(REMOVE)).rejects.toThrow(en.primaryUnknown);
     const kept = act(transport);
     await later();
     node.state.modeRead = "fails";
@@ -228,8 +230,8 @@ describe("the app's Ask action switch", () => {
 
 // The switch covers a send only if the send passes connectAdmin. These counts fail when one is added beside it.
 describe("no send goes around the choke point", () => {
-  const files = Object.entries(import.meta.glob<string>("../**/*.{ts,tsx}", { query: "?raw", import: "default", eager: true }))
-    .filter(([path]) => !/\.(test|testkit)\.tsx?$/.test(path));
+  const files = Object.entries(import.meta.glob<string>("../**/*.{ts,tsx,js,jsx,mjs,cjs}", { query: "?raw", import: "default", eager: true }))
+    .filter(([path]) => !/\.(test|testkit)\.[cm]?[jt]sx?$|\.e2e\.mjs$/.test(path));
   const code = (text: string) => text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
   const uses = (pattern: RegExp) => Object.fromEntries(files
     .map(([path, text]) => [path, code(text).match(pattern)?.length ?? 0] as const).filter(([, count]) => count > 0));
@@ -237,7 +239,10 @@ describe("no send goes around the choke point", () => {
   it("reads the whole app", () => { expect(files.length).toBeGreaterThan(100); });
 
   it("no file of the app imports a test helper, which the counts leave out", () => {
-    expect(uses(/["'`][^"'`\n]*\.testkit\b/g)).toEqual({});
+    // Read with the comments in: the stripper takes "./*testkit*" for the start of one. A quoted or template string that names
+    // a testkit, or a relative path that ends like a test or e2e file (with or without extension and query).
+    const helper = /["'`](?:[^"'`\n]*testkit[^"'`\n]*|\.{0,2}\/[^"'`\n]*\.(?:test(?:\.[cm]?[jt]sx?)?|e2e\.mjs)(?:[?#][^"'`\n]*)?)["'`]/;
+    expect(files.filter(([, text]) => helper.test(text)).map(([path]) => path)).toEqual([]);
   });
 
   it("the page's raw sends are named only where connectAdmin takes them", () => {

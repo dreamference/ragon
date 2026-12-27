@@ -53,6 +53,8 @@ pub(crate) const LOCK: &str = "containers.lock";
 const TRIES: &str = "containers.tries";
 /// The same, from the undo of the set-up until the next boot. See [`give_back`].
 const UNDONE: &str = "containers.undone";
+/// What only root writes, and what is done to a container follows from it.
+pub(crate) const NOTES: [&str; 3] = [SAVED, UNDONE, TRIES];
 /// On a container that was made while a record exists: the policy it would have without one.
 const LABEL: &str = "ragon.restart";
 /// In [`SAVED`]: it has the label, and somebody has taken its policy away since.
@@ -262,8 +264,8 @@ pub(crate) fn open(data: &Path, state: &Path, account: Option<&str>, first: bool
     if account.is_some() {
         for name in [ASK, STOPPED] {
             let path = state.join(name);
-            files::open_lock(&path)
-                .and_then(|_| os::lock_belongs_to(&path, account, false))
+            files::open_to_give(&path)
+                .and_then(|file| os::lock_belongs_to(&file, account, false))
                 .map_err(|error| at(&path, error))?;
         }
     }
@@ -594,5 +596,15 @@ mod tests {
         assert_eq!(folder(), Some(usual.clone()));
         fs::write(&settings, r#"{"data-root": "/big/docker"}"#).unwrap();
         assert_eq!(folder(), Some("/big/docker".into()));
+    }
+
+    #[test]
+    fn a_note_with_another_name_is_given_to_no_service() {
+        for name in [ASK, STOPPED] {
+            let root = tempfile::tempdir().unwrap();
+            let account = os::account_of(root.path()).unwrap().name;
+            let give = || open(root.path(), root.path(), Some(&account), false);
+            files::only_one_name_is_given(&root.path().join(name), give);
+        }
     }
 }

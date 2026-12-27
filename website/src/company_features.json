@@ -29,6 +29,7 @@
     {"id": "support", "rows": [
       {"id": "tracker", "plans": [1, 1, 1]},
       {"id": "email", "plans": [0, 1, 1], "release": "0.9.13"},
+      {"id": "video", "plans": [0, 1, 1], "release": "0.9.13"},
       {"id": "notices", "plans": [0, 1, 1], "release": "0.9.13"},
       {"id": "lts", "plans": [1, 1, 1], "issue": 2272, "release": "1.0"},
       {"id": "custom", "plans": [0, 0, 1], "release": "0.9.13"}

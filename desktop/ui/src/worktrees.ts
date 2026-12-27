@@ -15,17 +15,6 @@ export function carry(path: string, from: string, to: string): string {
   return insideFolder(path, base) ? `${to.replace(/[\\/]+$/, "")}${path.slice(base.length)}` : path;
 }
 
-/** A Windows path with one separator and no case, for comparing (it does not tell folders apart by case); any other path as it is (a backslash can be part of its name). */
-const oneSeparator = (path: string) => (/^([A-Za-z]:[\\/]|\\\\)/.test(path) ? path.replaceAll("/", "\\").toLowerCase() : path);
-
-/** The repository `folder` is in, from the roots `git.repos` answers for it, or null when it is in none. */
-export function repoRoot(folder: string, roots: string[]): string | null {
-  const [root] = roots;
-  if (!root) return null;
-  const [inner, outer] = [oneSeparator(folder), oneSeparator(root)];
-  return inner === outer || insideFolder(inner, outer) ? root : null;
-}
-
 /** The folder a thread's next turn runs in: its worktree folder, or the same folder in the local checkout after a hand-off. */
 export function turnCwd(link: WorktreeLink | undefined): string | null {
   if (!link) return null;
@@ -41,6 +30,8 @@ export interface ManagedEntry {
   root: string;
   owner: string | null;
   modified: number;
+  /** Marked permanent on disk, also when the preference that says so was not saved (tracker #4000). */
+  permanent?: boolean;
 }
 
 /**
@@ -56,7 +47,7 @@ export function protectedOwners(running: string[], shown: string | null, pinned:
  * never a permanent one, one whose thread is running or pinned, or the one just made; oldest first.
  */
 export function cleanupVictims(entries: ManagedEntry[], keep: number, protectedThreads: Set<string>, permanent: string[], spare: string | null): string[] {
-  const removable = entries.filter((entry) => !permanent.includes(entry.root) && entry.root !== spare && !(entry.owner && protectedThreads.has(entry.owner)));
+  const removable = entries.filter((entry) => !entry.permanent && !permanent.includes(entry.root) && entry.root !== spare && !(entry.owner && protectedThreads.has(entry.owner)));
   const excess = entries.length - Math.max(1, keep);
   if (excess <= 0) return [];
   return removable.sort((a, b) => a.modified - b.modified).slice(0, excess).map((entry) => entry.root);

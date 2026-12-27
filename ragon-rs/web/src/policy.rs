@@ -1675,14 +1675,14 @@ impl AdminVetter<'_> {
     }
 
     fn pick_value(&self, source: &str, value: &str) -> Option<String> {
-        let form = is_admin_str(value, ADMIN_PICK_MAX, 1) && !value.contains(['/', '\\']) && value != "." && value != "..";
-        if !form {
+        let known = self.lists.get(source);
+        let listed = known.is_some_and(|known| known.iter().any(|item| item == value));
+        // A `/` that only joins names (`owner/model`) passes for a value that is exactly in its list.
+        let inside = !value.contains('\\') && value.split('/').all(|part| part != "." && part != "..");
+        if !is_admin_str(value, ADMIN_PICK_MAX, 1) || !inside || (value.contains('/') && !listed) {
             return Some("not a value a list returns".to_string());
         }
-        match self.lists.get(source) {
-            Some(known) if !known.iter().any(|item| item == value) => Some("not in its list".to_string()),
-            _ => None,
-        }
+        (known.is_some() && !listed).then(|| "not in its list".to_string())
     }
 
     /// The settings of a section: each key listed in `settingsFields`, each of its listed kind.

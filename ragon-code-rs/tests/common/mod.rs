@@ -191,3 +191,137 @@ impl Fixture {
         git(&self.repo.root, &["commit", "-qm", message]);
     }
 }
+
+/// A systemd user manager of a test's own, with its own runtime directory, so an index run's
+/// slice, scopes and admission locks are not the account's. The account's manager only hosts it,
+/// as one delegated unit; a command is started by the private manager, inside that unit's cgroup,
+/// so the scopes it asks for can be made there. Its environment is empty but for what is given.
+#[cfg(target_os = "linux")]
+pub struct PrivateUserManager {
+    dir: tempfile::TempDir,
+    host_runtime: PathBuf,
+    unit: String,
+}
+
+#[cfg(target_os = "linux")]
+impl PrivateUserManager {
+    /// None where `host_runtime` reaches no user manager that can start another.
+    pub fn start(host_runtime: &Path) -> Option<PrivateUserManager> {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let systemd = ["/usr/lib/systemd/systemd", "/lib/systemd/systemd"]
+            .into_iter()
+            .find(|p| Path::new(p).exists())?;
+        // Short: the manager's sockets must fit in a socket address.
+        let dir = tempfile::Builder::new()
+            .prefix("um")
+            .tempdir_in("/tmp")
+            .unwrap();
+        for name in ["run", "home"] {
+            let path = dir.path().join(name);
+            std::fs::create_dir(&path).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let manager = PrivateUserManager {
+            host_runtime: host_runtime.to_path_buf(),
+            unit: format!(
+                "ragon-test-manager-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ),
+            dir,
+        };
+        let runtime = manager.runtime();
+        let started = Command::new("systemd-run")
+            .args(["--user", "--quiet", "--collect", "-p", "Delegate=yes"])
+            // Gone by itself if a killed test never stops it.
+            .args(["-p", "RuntimeMaxSec=1800"])
+            .arg(format!("--unit={}", manager.unit))
+            .arg(format!("--setenv=XDG_RUNTIME_DIR={}", runtime.display()))
+            .arg(format!(
+                "--setenv=HOME={}",
+                manager.dir.path().join("home").display()
+            ))
+            .arg(format!(
+                "--setenv=DBUS_SESSION_BUS_ADDRESS=unix:path={}/bus",
+                runtime.display()
+            ))
+            .args([systemd, "--user"])
+            .env("XDG_RUNTIME_DIR", host_runtime)
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !started {
+            return None;
+        }
+        for _ in 0..200 {
+            if manager
+                .systemctl(&["show-environment"])
+                .output()
+                .is_ok_and(|out| out.status.success())
+            {
+                return Some(manager);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        None
+    }
+
+    pub fn runtime(&self) -> PathBuf {
+        self.dir.path().join("run")
+    }
+
+    /// `systemctl --user` of the private manager.
+    pub fn systemctl(&self, args: &[&str]) -> Command {
+        let mut command = Command::new("systemctl");
+        command
+            .arg("--user")
+            .args(args)
+            .env("XDG_RUNTIME_DIR", self.runtime())
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        command
+    }
+
+    /// `program` run by the private manager in `cwd`, its output and exit status passed back,
+    /// with `env` (a later value of a name wins) and nothing else inherited.
+    pub fn command(
+        &self,
+        cwd: &Path,
+        program: &str,
+        env: &[(&str, std::ffi::OsString)],
+        args: &[&str],
+    ) -> Command {
+        let mut command = Command::new("systemd-run");
+        command
+            .args([
+                "--user",
+                "--quiet",
+                "--collect",
+                "--wait",
+                "--pipe",
+                "--same-dir",
+            ])
+            .args(["--", "/usr/bin/env", "-i"])
+            .current_dir(cwd)
+            .env("XDG_RUNTIME_DIR", self.runtime())
+            .env_remove("DBUS_SESSION_BUS_ADDRESS");
+        let runtime = ("XDG_RUNTIME_DIR", self.runtime().into_os_string());
+        for (name, value) in std::iter::once(&runtime).chain(env) {
+            let mut pair = std::ffi::OsString::from(format!("{name}="));
+            pair.push(value);
+            command.arg(pair);
+        }
+        command.arg(program).args(args);
+        command
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for PrivateUserManager {
+    fn drop(&mut self) {
+        let _ = Command::new("systemctl")
+            .args(["--user", "stop", &self.unit])
+            .env("XDG_RUNTIME_DIR", &self.host_runtime)
+            .output();
+    }
+}

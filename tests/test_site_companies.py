@@ -50,12 +50,15 @@ def test_every_language_has_the_band_strings(code: str) -> None:
     strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
     assert list(strings) == list(ENGLISH)
     assert all(value.strip() for value in strings.values())
-    assert "[[companies_price]]" in strings["companies.business_price"]
-    assert "[[companies_minimum]]" in strings["companies.business_terms"]
-    assert "[[companies_enterprise_price]]" in strings["companies.enterprise_price"]
-    assert "[[companies_enterprise_minimum]]" in strings["companies.enterprise_terms"]
-    # Price and minimum are written once, in the builder; no string repeats them.
-    assert not [k for k, v in strings.items() if re.search(r"\b15 ?USD|10[,. \u00a0]?000", v)]
+    assert "[[companies_month]]" in strings["companies.business_price"]
+    assert "[[companies_price]]" in strings["companies.business_terms"]
+    assert "[[companies_nodes]]" in strings["companies.business_terms"]
+    assert "[[companies_enterprise_month]]" in strings["companies.enterprise_price"]
+    assert "[[companies_enterprise_price]]" in strings["companies.enterprise_terms"]
+    # The prices and the node count are written once, in the builder; no string repeats them.
+    assert not [
+        k for k, v in strings.items() if re.search(r"(?:5|10|60|120)[,. \u00a0]?000|\b40\b", v)
+    ]
     assert "0.9.13" in strings["companies.available"]
     footer = json.loads((I18N.parent / "footer" / f"{code}.json").read_text(encoding="utf-8"))
     assert "Ragon" in strings["companies.title"] and "Ragon" in footer["footer.companies"]
@@ -91,7 +94,12 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
             in full
         )
     assert "Windows" not in strings["companies.page_trust_audit"]
-    assert re.search(r"(?<!\d)2[,.\u00a0]400", band)
+    for amount in ("5", "60", "10", "120"):
+        assert re.search(rf"(?<!\d){amount}[,.\u00a0]000(?!\d)", band), amount
+    assert re.search(r"(?<![\d,.\u00a0])40(?![,.]?\d)", band)
+    for gone in ("600", "1.200", "2.400", "4.800", "15.000", "25.000", "2.000", "24.000", "50.000"):
+        pattern = gone.replace(".", "[,.\u00a0]")
+        assert not re.search(rf"(?<![\d,.\u00a0]){pattern}(?!\d)", band), gone
 
 
 _SKIPPED_DIRS = {".git", ".venv", "node_modules", "target", "__pycache__"}
@@ -153,7 +161,9 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
         "business_price",
         "business_terms",
         "business_node",
+        "business_includes",
         "business_text",
+        "business_video",
         "enterprise_price",
         "enterprise_terms",
         "enterprise_text",
@@ -161,10 +171,11 @@ def test_the_readme_and_the_sign_in_page_match_the_site() -> None:
     ):
         text = ENGLISH[f"companies.{key}"]
         for name, amount in (
+            ("month", BUILDER.COMPANIES_MONTH_USD),
             ("price", BUILDER.COMPANIES_PRICE_USD),
-            ("minimum", BUILDER.COMPANIES_MINIMUM_USD),
+            ("enterprise_month", BUILDER.COMPANIES_ENTERPRISE_MONTH_USD),
             ("enterprise_price", BUILDER.COMPANIES_ENTERPRISE_PRICE_USD),
-            ("enterprise_minimum", BUILDER.COMPANIES_ENTERPRISE_MINIMUM_USD),
+            ("nodes", BUILDER.COMPANIES_NODES),
         ):
             text = text.replace(f"[[companies_{name}]]", f"{amount:,}")
         assert text in plain, key
@@ -273,7 +284,7 @@ def test_the_rows_match_the_tracker_now() -> None:
 
 def test_the_support_releases_are_the_band_and_long_term_ones() -> None:
     releases = {row["id"]: row.get("release") for row in ROWS}
-    for key in ("email", "notices", "custom"):
+    for key in ("email", "video", "notices", "custom"):
         assert releases[key] in ENGLISH["companies.available"]
     assert releases["lts"] == "1.0"
 
@@ -302,7 +313,7 @@ def test_the_page_is_complete_in_every_language(code: str) -> None:
         else:
             assert "data-release" not in cells
     assert f"mailto:{BUILDER.COMPANIES_EMAIL}" in page
-    for amount in ("2.400", "15.000", "4.800", "50.000"):
+    for amount in ("5.000", "60.000", "10.000", "120.000"):
         assert re.search(amount.replace(".", "[,.\u00a0]"), page), amount
     home = f"/{code}/"
     assert f'href="{home}#install"' in page
@@ -337,12 +348,65 @@ def test_the_sizing_table_leads_with_one_dgx_spark_row() -> None:
     assert rows.index("NVIDIA DGX Spark (GB10)") < rows.index("Apple")
 
 
+@pytest.mark.parametrize("code", CODES)
+def test_business_and_enterprise_include_a_video_call_for_serious_problems(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    card = f"<p>{html.escape(strings['companies.business_video'], quote=False)}</p>"
+    page = _page(code)
+    for text in (_band(code), page):
+        assert card in html.unescape(text) or card in text
+    row = page[page.index('data-feature="video"') :].split("</tr>", 1)[0]
+    assert row.count("<svg") == 2 and row.count(f'aria-label="{strings["companies.page_no"]}"') == 1
+    assert strings["companies.page_q_serious"] in html.unescape(page)
+    assert strings["companies.page_a_serious"] in html.unescape(page)
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_the_business_card_lists_what_the_support_terms_promise(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    line = strings["companies.business_includes"]
+    assert "15" in line
+    if code == "en":
+        assert line.startswith("Signed support agreement, security notices, ")
+    if code != "en":
+        assert line != ENGLISH["companies.business_includes"]
+    card = f"<p>{strings['companies.business_node']}</p>\n<p>{line}</p>"
+    for text in (_band(code), _page(code)):
+        assert card in text or card in html.unescape(text)
+
+
 def test_the_certification_sentence_claims_no_standard() -> None:
     assert BUILDER.CERTIFICATION_NAME == ""
     assert ENGLISH["companies.page_certification"] == "A third-party certification is under way."
     page = _page("en")
     assert ENGLISH["companies.page_certification"] in page
     assert not re.search(r"ISO ?27001|SOC ?2|certified", page)
+
+
+def test_the_front_page_does_not_scroll_sideways_at_390_px_in_any_language(
+    chrome: Any, base: str
+) -> None:
+    measure = """(() => {
+      const wide = [...document.querySelectorAll('body *')].filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.right > 390.5 && !el.closest('.cp-code, pre, [data-scroll]');
+      }).map((el) => (el.className && String(el.className)) || el.tagName);
+      return { page: document.documentElement.scrollWidth - 390, wide: wide.slice(0, 6) };
+    })()"""
+    problems = []
+    for code in CODES:
+        target, session = OVERLAP._open_session(chrome, f"{base}/{code}/", 390)
+        try:
+            found = chrome.send(
+                "Runtime.evaluate",
+                {"expression": measure, "returnByValue": True},
+                session=session,
+            )["result"]["value"]
+        finally:
+            chrome.send("Target.closeTarget", {"targetId": target})
+        if found["page"] > 0:
+            problems.append(f"{code}: {found}")
+    assert not problems, "\n".join(problems)
 
 
 @pytest.mark.parametrize("width", [390, 1440])
@@ -372,3 +436,99 @@ def test_the_page_fits_without_sideways_scroll_in_every_language(
         if found["page"] > 0 or found["wide"]:
             problems.append(f"{code}: {found}")
     assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_the_reply_tables_break_no_word_in_any_language(chrome: Any, base: str, width: int) -> None:
+    measure = """(() => {
+      const broken = [];
+      for (const cell of document.querySelectorAll('.cp-replies th, .cp-replies td, .cp-levels th')) {
+        if (cell.closest('thead') && getComputedStyle(cell.closest('thead')).position === 'absolute') continue;
+        for (const node of cell.childNodes) {
+          if (node.nodeType !== 3) continue;
+          for (const found of node.data.matchAll(/[^\\s\\-\\u2010\\u3000-\\u9fff\\uff00-\\uffef]+/g)) {
+            const range = document.createRange();
+            range.setStart(node, found.index);
+            range.setEnd(node, found.index + found[0].length);
+            const tops = new Set([...range.getClientRects()].map((r) => Math.round(r.top / 8)));
+            if (tops.size > 1) broken.push(found[0]);
+          }
+        }
+      }
+      return broken;
+    })()"""
+    problems = []
+    for code in CODES:
+        target, session = OVERLAP._open_session(chrome, f"{base}/{code}/companies/", width)
+        try:
+            found = chrome.send(
+                "Runtime.evaluate",
+                {"expression": measure, "returnByValue": True},
+                session=session,
+            )["result"]["value"]
+        finally:
+            chrome.send("Target.closeTarget", {"targetId": target})
+        if found:
+            problems.append(f"{code}: {found}")
+    assert not problems, "\n".join(problems)
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_the_offer_sentence_heads_the_band_and_the_page(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    assert "[[companies_month]]" in strings["companies.offer"]
+    for html_text, tag in ((_band(code), "h2"), (_page(code), "h1")):
+        heading = re.search(rf"<{tag}[^>]*>([^<]*)</{tag}>", html_text)
+        assert heading is not None
+        amount = re.search(r"5[,. \u00a0]?000", html.unescape(heading.group(1)))
+        assert amount is not None, f"{code}: no price in the {tag}"
+        assert 'class="companies-label"' in html_text[: heading.start()]
+
+
+# The word for "four" (the digit in Japanese) as each language writes it in four business hours.
+FOUR = {
+    "ar": "أربع",
+    "bn": "চার",
+    "de": "vier",
+    "en": "four",
+    "es": "cuatro",
+    "fr": "quatre",
+    "ha": "huɗu",
+    "hi": "चार",
+    "id": "empat",
+    "ja": "4営業時間",
+    "mr": "चार",
+    "pcm": "four",
+    "pt": "quatro",
+    "ru": "четыр",
+    "sw": "nne",
+    "te": "నాలుగు",
+    "tr": "dört",
+    "ur": "چار",
+    "vi": "bốn",
+    "zh": "四个",
+}
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_the_business_card_states_four_business_hours(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    assert FOUR[code] in strings["companies.business_text"]
+    band = html.unescape(_band(code))
+    assert html.unescape(strings["companies.business_text"]) in band
+
+
+@pytest.mark.parametrize("code", CODES)
+def test_first_reply_times_are_stated_per_plan(code: str) -> None:
+    strings = json.loads((I18N / f"{code}.json").read_text(encoding="utf-8"))
+    page = html.unescape(_page(code))
+    start = page.index('<table class="cp-replies">')
+    table = page[start : page.index("</table>", start)]
+    four = strings["companies.page_four_hours"]
+    one = strings["companies.page_one_hour"]
+    cell = r'<td data-label="[^"<]+">([^<]*)</td>'
+    rows = re.findall(rf'<tr><th scope="row">([^<]*)</th>{cell}{cell}</tr>', table)
+    assert rows == [
+        (strings["companies.business"], four, four),
+        (strings["companies.enterprise"], one, four),
+    ]

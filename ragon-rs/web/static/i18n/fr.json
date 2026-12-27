@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} sur {host} demande à se connecter avec votre compte Ragon.",
   "access.js.authorizeApp": "{app} demande à se connecter avec votre compte Ragon.",
   "access.js.allowNamed": "Autoriser {app}",
-  "access.js.wrongAccount": "Ce ragon web appartient à un autre compte."
+  "access.js.wrongAccount": "Ce ragon web appartient à un autre compte.",
+  "access.invite.pageTitle": "Choisissez votre mot de passe - Ragon",
+  "access.invite.heading": "Choisissez votre mot de passe",
+  "access.invite.inviteIntro": "Choisissez un nom et un mot de passe pour votre compte sur ce nœud.",
+  "access.invite.resetIntro": "Choisissez un nouveau mot de passe pour votre compte. Vos sessions ouvertes prendront fin.",
+  "access.invite.codeIntro": "Saisissez le code de votre invitation ou ouvrez le lien reçu.",
+  "access.invite.repeat": "Répétez le mot de passe",
+  "access.invite.save": "Définir le mot de passe",
+  "access.invite.next": "Continuer",
+  "access.invite.notEncrypted": "Cette adresse n’est pas chiffrée : aucun mot de passe ne peut être défini ici. Demandez un nouveau lien à un administrateur.",
+  "access.js.inviteInvalid": "Ce lien ou ce code n'est pas valide, a déjà servi ou a expiré. Demandez-en un nouveau.",
+  "access.js.inviteLimited": "Trop de tentatives. Attendez quelques minutes et réessayez.",
+  "access.js.inviteName": "Un nom comporte de 1 à 32 lettres, chiffres, points, tirets bas ou traits d'union.",
+  "access.js.invitePassword": "Ce mot de passe ne peut pas être utilisé. Utilisez de 12 à 256 caractères et évitez les mots de passe courants.",
+  "access.js.inviteMismatch": "Les deux mots de passe ne sont pas identiques.",
+  "access.js.inviteCompany": "Connectez-vous plutôt avec votre compte d'entreprise.",
+  "access.js.inviteDone": "Votre mot de passe est défini. Connectez-vous en tant que {name}.",
+  "access.js.inviteElsewhere": "Votre mot de passe est défini. Connectez-vous en tant que {name} dans l'application Ragon ou avec ragon login sur votre propre appareil."
 }

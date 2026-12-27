@@ -9,7 +9,7 @@ type AdminMessage = Parameters<Parameters<typeof connectAdmin>[0]>[0];
 
 export type Risk = "read" | "change" | "risky" | "danger";
 export interface Received { action: string; inputs: Record<string, unknown>; stepUp?: string }
-export interface Outcome { summary: string; once?: Record<string, string>; ok?: boolean }
+export interface Outcome { summary: string; once?: Record<string, string>; ok?: boolean; greyed?: boolean; reason?: string }
 
 export const PRIMARY = "11111111-1111-4111-8111-111111111111";
 
@@ -45,7 +45,9 @@ export function fakeNode(options: {
     received.push({ action, inputs, ...(stepUp && { stepUp }) });
     events.push(`do:${action}`);
     const outcome = options.act(action, inputs);
-    return reply({ ok: true, result: { ok: outcome.ok ?? true, ...outcome } });
+    // The web server repeats the node's own `ok` on the outside, so a refused change is `ok: false` twice.
+    const ok = outcome.ok ?? true;
+    return reply({ ok, result: { ...outcome, ok } });
   };
   return { send, received, events };
 }
@@ -62,10 +64,13 @@ export async function typeInto(el: HTMLInputElement, value: string) {
 export async function settled(node: { events: string[] }, before: number, reread: string) {
   for (let turn = 0; turn < 400; turn++) {
     const ran = node.events.findIndex((event, at) => at >= before && event.startsWith("do:"));
-    if (ran >= 0 && node.events.slice(ran).includes(`read:${reread}`)) break;
+    if (ran >= 0 && node.events.slice(ran).includes(`read:${reread}`)) {
+      await act(async () => undefined);
+      return;
+    }
     await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)); });
   }
-  await act(async () => undefined);
+  throw new Error(`no change followed by read:${reread}; events since the press: ${node.events.slice(before).join(", ") || "none"}`);
 }
 
 /** The confirmation dialog of a dangerous action: the password, the node's name where it is asked, then the confirming button. */

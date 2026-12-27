@@ -54,6 +54,10 @@ jobs:
   build:
     if: github.event_name != 'release'
     runs-on: ubuntu-latest
+    # The packages MkDocs installs run in this job: it gets no token that can publish.
+    permissions:
+      contents: read
+      pages: read
     outputs:
       pages: ${{ steps.pages.outputs.enabled }}
     steps:

@@ -276,7 +276,7 @@ pub fn system(reference: &Reference, question: &Question, pick: Pick<'_>) -> Str
 
 /// The prompt of a picked reply: the picked pages instead of the whole rulebook, then the history window.
 pub fn messages(reference: &Reference, question: &Question, history: &[(String, String)], pick: Pick<'_>) -> Vec<Value> {
-    with_history(system(reference, question, pick), question, history)
+    with_history(system(reference, question, pick), &question.words, history)
 }
 
 #[cfg(test)]
@@ -488,7 +488,7 @@ mod tests {
     fn a_picked_prompt_reads_only_its_pages_and_is_shorter() {
         let reference = Reference::installed();
         let asked = question("accounts", "Send an invitation for a regular user that lasts two days.");
-        let whole = super::super::ask::messages(reference, &asked, &[])[0]["content"].as_str().unwrap().to_string();
+        let whole: String = super::super::ask::messages(reference, &asked, &[]).iter().map(|message| message["content"].as_str().unwrap()).collect();
         let picked = system(reference, &asked, Pick::Propose { action: "node.user.invite" });
         assert!(picked.contains("THIS REPLY PROPOSES ONE ACTION"), "{picked}");
         assert!(picked.contains("never \"1d\""), "the invites page is in");

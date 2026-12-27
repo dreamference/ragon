@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>गोपनीयता | Ragon</title>
-<meta name="description" content="Ragon क्या भेजता है (कुछ नहीं) और Ragon की वेबसाइट क्या सेट करती है।">
+<meta name="description" content="Ragon क्या भेजता है और क्या नहीं, और Ragon की वेबसाइट क्या सेट करती है।">
 <link rel="canonical" href="https://ragon.dreamference.ai/hi/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">होम</a></p>
 <h1>गोपनीयता</h1>
 <p>दो अलग बातें: आपकी मशीन पर चलने वाला प्रोग्राम, और यह वेबसाइट।</p>
-<h2 id="ragon">Ragon क्या भेजता है: कुछ नहीं</h2>
-<p>Ragon, आपकी मशीन का प्रोग्राम, हमें या किसी और को कुछ नहीं भेजता: न टेलीमेट्री, न एनालिटिक्स, न क्रैश रिपोर्ट। आप ragon-admin audit egress कमांड से खुद जाँच सकते हैं।</p>
+<h2 id="ragon">Ragon क्या नहीं भेजता</h2>
+<p>Ragon, आपकी मशीन पर चलने वाला प्रोग्राम, हमें या किसी और को कोई एनालिटिक्स या क्रैश रिपोर्ट नहीं भेजता, और डिफ़ॉल्ट रूप से कोई टेलीमेट्री भी नहीं। Mac या Windows नोड पर एडमिनिस्ट्रेटर उसके कामों के रिकॉर्ड, जैसे उनके नाम, समय और त्रुटियाँ, अपने नियंत्रण वाले कलेक्टर को निर्यात करना चालू कर सकता है। जो वह भेजता है, जैसे मॉडल अनुरोध, खोजें, डाउनलोड और अपडेट, उसकी सूची <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">नेटवर्क तक क्या पहुँचता है, और कब</a> में है। किसी एजेंट सेशन की जाँच के लिए Linux पर <code>ragon-admin audit egress</code> और Windows पर <code>ragon audit egress</code> उसे ट्रेस करके बताते हैं कि वह किससे संपर्क करता है; ऊपर की सूची में ऐसे सेशन से अधिक बातें शामिल हैं। Mac नोड में ऐसा ऑडिट नहीं है।</p>
 <h2 id="website">यह वेबसाइट क्या सेट करती है</h2>
 <p>वेबसाइट प्रोग्राम नहीं है। योजना है कि वेबसाइट के हर पेज (मुख्य पेज, दस्तावेज़ और ब्लॉग) पर दो नेटवर्कों की विज्ञापन कुकी सेट की जाएँ, ताकि बाद में आगंतुकों को Ragon के विज्ञापन दिखाए जा सकें। कोई भी विज्ञापन चलने से पहले ऑडियंस जुटाई जाती है।</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>इस वेबसाइट के लिए ज़िम्मेदार</h3>
 <p>ज़िम्मेदार: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon कुछ नहीं भेजता</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon कोई एनालिटिक्स या क्रैश रिपोर्ट नहीं भेजता, और डिफ़ॉल्ट रूप से टेलीमेट्री भी नहीं</a></p></footer>
 </body>
 </html>

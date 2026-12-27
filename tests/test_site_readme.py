@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -303,6 +304,23 @@ def test_a_changed_or_missing_tier_name_fails(tmp_path: Path, before: str, after
         TIERS_README.replace(before, after, 1), TIERS_FRONT_HTML, repo_root=tmp_path
     )
     assert any(item.startswith("companies: headings differ") for item in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "said"),
+    [
+        ("| Business | 5,000 USD", "| Business | 6,000 USD", "numbers differ"),
+        ("| Enterprise |", "| Company |", "headings differ"),
+    ],
+)
+def test_a_changed_price_or_plan_of_the_companies_offer_fails(
+    before: str, after: str, said: str
+) -> None:
+    front, site_url = CHECK.render_english_front_page(ROOT)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme.count(before) == 1
+    problems = CHECK.check(readme.replace(before, after), front, site_url=site_url, repo_root=ROOT)
+    assert any(said in problem for problem in problems), problems
 
 
 def test_a_matching_readme_and_front_page_pass(tmp_path: Path) -> None:
@@ -641,3 +659,45 @@ def test_the_site_builders_docs_require_changing_the_readme_in_the_same_landing(
     site_quality_doc = (ROOT / "docs" / "dev" / "site-quality.md").read_text(encoding="utf-8")
     assert "README.md" in builder_doc and "same landing" in builder_doc
     assert "site_readme_check.py" in site_quality_doc and "same landing" in site_quality_doc
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("ragon-admin night pause\n", "ragon-admin night stop\n"),
+        ("\nragon-admin init\n", "\n"),
+        ("\nragon-admin init\n", "\nragon-admin init --yes\n"),
+    ],
+)
+def test_a_changed_terminal_agent_command_fails(before: str, after: str) -> None:
+    """The front page's terminal panels hold its commands in ``<code>``, not ``<pre>`` (#3013)."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert readme.count(before) == 1
+    front_html, site_url = CHECK.render_english_front_page(ROOT)
+
+    problems = CHECK.check(
+        readme.replace(before, after), front_html, repo_root=ROOT, site_url=site_url
+    )
+
+    assert [item for item in problems if item.startswith("surfaces: commands differ")], problems
+
+
+@pytest.mark.parametrize(
+    "removed",
+    [
+        r'(?s)(<div class="terminal-panel"[^>]*>.*?)<code>.*?</code>',
+        r'(?s)<div class="terminal-panel"[^>]*>.*?</div>\s*',
+    ],
+    ids=["every command", "every panel"],
+)
+def test_a_front_page_without_its_terminal_commands_fails(removed: str) -> None:
+    """A page that lost all its commands must not pass for want of anything to compare (#3013)."""
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    front_html, site_url = CHECK.render_english_front_page(ROOT)
+    kept = r"\1" if removed.startswith("(?s)(") else ""
+    front_html, count = re.subn(removed, kept, front_html)
+    assert count == 4
+
+    problems = CHECK.check(readme, front_html, repo_root=ROOT, site_url=site_url)
+
+    assert [item for item in problems if item.startswith("surfaces: commands differ")], problems

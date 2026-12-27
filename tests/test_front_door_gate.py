@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from itertools import chain
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,13 @@ from tests.test_cluster_certificates import (  # noqa: F401 - fixtures
     primary,
     pytestmark,
 )
-from tests.test_node_report import Rig, _free_port, _raw
+from tests.test_node_report import (  # noqa: F401 - `started` is a fixture
+    Rig,
+    _free_port,
+    _raw,
+    left_running,
+    started,
+)
 
 PRIMARY = "primary-node"
 RESPONSES = "/v1/responses"
@@ -201,7 +208,7 @@ class Machine(Rig):
             command += ["--cluster-tls", str(self.certificates)]
         with (self.folder / "log").open("ab") as log:
             self.process = subprocess.Popen(command, cwd=self.folder, stderr=log)
-        self.until(lambda: self.is_open(self.port))
+        self.opened()
 
     @property
     def log(self):
@@ -230,23 +237,46 @@ class Machine(Rig):
         return re.search(rb'"model": "([^"]+)"', answer)[1].decode()
 
 
-@pytest.fixture
-def machines(nodes, tmp_path):  # noqa: F811 - the fixture above
+def a_cluster_of_three(nodes, tmp_path):  # noqa: F811 - the fixture above
     """A primary with the model `m` and two nodes with the models `a` and `b`."""
     for node_id in (NODE, OTHER):
         assert nodes[node_id].certify() == ""
     NodeCertificate.ensure_primary()
-    made = [
-        Machine(tmp_path / "p", PRIMARY, Engine("m"), ClusterTls.directory()),
-        Machine(tmp_path / "a", NODE, Engine("a"), nodes[NODE].folder),
-        Machine(tmp_path / "b", OTHER, Engine("b"), nodes[OTHER].folder),
-    ]
-    for node in made[1:]:
-        node.until(lambda node=node: node.is_open(node.link))
-    listed(*made)
-    yield made
-    for machine in made:
-        machine.close()
+    with contextlib.ExitStack() as cleanup:  # every one is closed, also when another fails
+        made = []
+        for name, node_id, model, certificates in (
+            ("p", PRIMARY, "m", ClusterTls.directory()),
+            ("a", NODE, "a", nodes[NODE].folder),
+            ("b", OTHER, "b", nodes[OTHER].folder),
+        ):
+            made.append(Machine(tmp_path / name, node_id, Engine(model), certificates))
+            cleanup.callback(lambda each=made[-1]: each.close())
+        for node in made[1:]:
+            node.until(lambda node=node: node.is_open(node.link))
+        listed(*made)
+        yield made
+
+
+def closed_after_the_test():
+    """A maker of machines that closes every one it made, however the test ends (#2979)."""
+    with contextlib.ExitStack() as cleanup:
+
+        def make(*args):
+            machine = Machine(*args)
+            cleanup.callback(machine.close)
+            return machine
+
+        yield make
+
+
+@pytest.fixture
+def machine_of():
+    yield from closed_after_the_test()
+
+
+@pytest.fixture
+def machines(nodes, tmp_path):  # noqa: F811 - the fixture above
+    yield from a_cluster_of_three(nodes, tmp_path)
 
 
 def listed(front, *others):
@@ -720,8 +750,12 @@ def test_maintenance_of_a_primary_with_nodes_refuses_what_only_its_engine_answer
     assert front.post(OLD_FUNCTIONS, path=CHAT).startswith(b"HTTP/1.1 200 ")
 
 
-def test_maintenance_of_a_machine_without_nodes_stops_no_model_request(tmp_path, primary):  # noqa: F811
-    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+def test_maintenance_of_a_machine_without_nodes_stops_no_model_request(
+    tmp_path,
+    primary,  # noqa: F811 - the fixture above
+    machine_of,
+):
+    machine = machine_of(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
     maintain(machine)
     assert machine.post(OLD_FUNCTIONS, path=CHAT).startswith(b"HTTP/1.1 200 ")
     machine.close()
@@ -740,10 +774,10 @@ def test_the_own_model_is_held_by_a_run_and_by_maintenance_and_not_by_a_paused_r
     assert held() == "New disk."
 
 
-def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: F811
+def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
     seen = []
     for name, certificates in (("before", None), ("now", tmp_path / "no-certificates")):
-        machine = Machine(tmp_path / name, PRIMARY, Engine("m"), certificates)
+        machine = machine_of(tmp_path / name, PRIMARY, Engine("m"), certificates)
         hold(machine)
         calls = [*CALLS, ("/backend-api/none", b"{}", [])]
         seen.append([machine.post(body, *more, path=path) for path, body, more in calls])
@@ -761,11 +795,11 @@ def test_a_held_machine_without_nodes_answers_as_before(tmp_path, primary):  # n
 CHANGING = re.compile(rb"(request-id: |reset-at: )[0-9a-f-]+")
 
 
-def test_a_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: F811
+def test_a_machine_without_nodes_answers_as_before(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
     """The same bytes reach the engine and the client as from a gate that has no FrontDoor."""
     seen = []
     for name, certificates in (("before", None), ("now", tmp_path / "no-certificates")):
-        machine = Machine(tmp_path / name, PRIMARY, Engine("m"), certificates)
+        machine = machine_of(tmp_path / name, PRIMARY, Engine("m"), certificates)
         answers = [
             CHANGING.sub(rb"\1", machine.post(body, *more, path=path)) for path, body, more in CALLS
         ]
@@ -781,8 +815,8 @@ def test_a_machine_without_nodes_answers_as_before(tmp_path, primary):  # noqa: 
     assert sse("m")[1] in answers[0]
 
 
-def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, primary):  # noqa: F811
-    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
+    machine = machine_of(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
     settings = GateSettings(machine.folder)
     engine = machine.engine
     body = {"model": "m", "input": "hi", "stream": True}
@@ -819,9 +853,15 @@ def test_the_caps_that_admin_saves_count_on_a_primary_without_nodes(tmp_path, pr
 
 @pytest.mark.parametrize("cap", ["own model", "user"])
 @pytest.mark.parametrize("path", [RESPONSES, "/v1/chat/completions"])
-def test_a_request_that_runs_when_the_first_cap_is_saved_counts(tmp_path, primary, cap, path):  # noqa: F811
+def test_a_request_that_runs_when_the_first_cap_is_saved_counts(
+    tmp_path,
+    primary,  # noqa: F811 - the fixture above
+    cap,
+    path,
+    machine_of,
+):
     """It went to the engine before anything was scheduled, and its seat is taken all the same."""
-    machine = Machine(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
+    machine = machine_of(tmp_path / "p", PRIMARY, Engine("m"), tmp_path / "no-certificates")
     settings, engine = GateSettings(machine.folder), machine.engine
     talk = (
         {"input": "hi"} if path == RESPONSES else {"messages": [{"role": "user", "content": "hi"}]}
@@ -933,8 +973,8 @@ def test_a_running_request_counts_when_the_front_door_sees_the_first_cap_itself(
     assert seats == ["alice", 7]
 
 
-def test_a_primary_without_nodes_has_no_queue(tmp_path, primary):  # noqa: F811
-    front = Machine(tmp_path, PRIMARY, Engine("m"))
+def test_a_primary_without_nodes_has_no_queue(tmp_path, primary, machine_of):  # noqa: F811 - the fixture above
+    front = machine_of(tmp_path, PRIMARY, Engine("m"))
     try:
         answer = _raw(front.port, ASK.format("s1").encode())
         assert answer.startswith(b"HTTP/1.1 404 "), answer
@@ -1163,6 +1203,7 @@ def chatting(machines, tmp_path):
     accounts = AccountsService.server(AccountsService.build(store), port=0)
     threading.Thread(target=accounts.serve_forever, daemon=True).start()
     front.accounts = accounts.server_address[1]
+    front.others = machines[1:]
     settings = json.loads((front.folder / "node.json").read_text())
     (front.folder / "node.json").write_text(json.dumps({**settings, "claude_api": True}))
     yield machines
@@ -1554,6 +1595,168 @@ def test_admin_shows_what_each_user_used_through_the_front_door(messages, tmp_pa
     assert refused["refused"] == "ownership" and "t-alice" not in json.dumps(refused)
 
 
+# -- every answered request of an account is counted once, whatever the route (#2247) --------------
+
+COMPLETIONS, EMBEDDINGS = "/v1/completions", "/v1/embeddings"
+EMBEDDED = {"object": "list", "data": [], "usage": {"prompt_tokens": 3, "total_tokens": 3}}
+TURN = {"model": "m", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]}
+TEXT = {"model": "m", "max_tokens": 64, "prompt": "hi"}
+STREAM = {"stream": True}
+ASKED = {"stream": True, "stream_options": {"include_usage": True}}
+# Route: path, body, whether the client gets the report, and the tokens that count.
+PLAIN = {
+    "chat": (CHAT, TURN, True, 13),
+    "chat stream": (CHAT, TURN | STREAM, False, 13),
+    "chat stream, asked": (CHAT, TURN | ASKED, True, 13),
+    "chat stream, chunked": (CHAT, TURN | STREAM, False, 13),
+    "completions": (COMPLETIONS, TEXT, True, 13),
+    "completions stream": (COMPLETIONS, TEXT | STREAM, False, 13),
+    "completions stream, asked": (COMPLETIONS, TEXT | ASKED, True, 13),
+    "responses": (RESPONSES, {"model": "m", "input": "hi"}, True, 10),
+    "responses stream": (RESPONSES, {"model": "m", "input": "hi"} | STREAM, True, 10),
+    "embeddings": (EMBEDDINGS, {"model": "m", "input": "hi"}, True, 3),
+}
+ROUTES = PLAIN | {
+    "messages": (MESSAGES, TURN, True, 13),
+    "messages stream": (MESSAGES, TURN | STREAM, True, 13),
+}
+
+
+class EveryRoute(ChatEngine):
+    """An engine with all the routes; it reports a stream's usage as the real one does."""
+
+    def answer(self, call, body):
+        if call.path == EMBEDDINGS:
+            call.reply(200, json.dumps(EMBEDDED).encode())
+        else:
+            kind = Engine if call.path == RESPONSES else ChatEngine
+            kind.answer(self, call, body)
+
+
+def counted_for_accounts(front, seen=(0, 0)):
+    """The lines with an account of both logs of the primary, after the first `seen` of each."""
+    lines = []
+    for name, known in zip(("routing.jsonl", "direct.jsonl"), seen, strict=True):
+        path = front.folder / "runtime" / name
+        text = path.read_text(encoding="utf-8") if path.exists() else ""
+        found = [json.loads(line) for line in text.splitlines()]
+        lines.append([line for line in found if line["user"] is not None][known:])
+    return lines
+
+
+@pytest.fixture
+def signed_in(chatting):
+    """Starts the primary with or without nodes and with the Messages API on or off."""
+
+    def start(place, claude_api):
+        front = chatting[0]
+        for machine in chatting:
+            machine.engine.stop()
+            machine.engine = EveryRoute(machine.engine.model)
+        settings = json.loads((front.folder / "node.json").read_text())
+        service = {"embeddings": {"port": front.engine.port}}
+        settings |= {"claude_api": claude_api, "api_services": service}
+        (front.folder / "node.json").write_text(json.dumps(settings))
+        if place == "alone":
+            (front.folder / NODES_FILE).write_text('{"version": 1, "nodes": {}}', encoding="utf-8")
+        start_all(*(chatting if place == "nodes" else chatting[:1]))
+        new = {"username": "t-carol", "password": "correct horse battery", "client_id": "c"}
+        made = front.post(new, path="/ragon/v1/users")
+        token = json.loads(made.partition(b"\r\n\r\n")[2])["access_token"]
+        return front, {"token": token, "key": front.key}
+
+    return start
+
+
+@pytest.mark.parametrize(
+    ("place", "claude_api", "credential"),
+    [
+        ("alone", True, "token"),
+        ("alone", True, "key"),
+        ("alone", False, "token"),
+        ("nodes", True, "token"),
+        ("nodes", True, "key"),
+        ("nodes", False, "token"),
+    ],
+)
+def test_every_answered_request_of_an_account_is_counted_once(
+    signed_in, tmp_path, monkeypatch, place, claude_api, credential
+):
+    """#2247: one line with the engine's tokens, also where a stream reports only when asked."""
+    front, secrets = signed_in(place, claude_api)
+    headers = [f"Authorization: Bearer {secrets[credential]}"]
+    routes = ROUTES if claude_api else PLAIN
+    found = {}
+    for name, (path, body, reported, _) in routes.items():
+        before = [len(lines) for lines in counted_for_accounts(front)]
+        sent, more = body, ["anthropic-version: 2023-06-01"] if path == MESSAGES else []
+        if name.endswith("chunked"):
+            data = json.dumps(body).encode()
+            sent = b"%x\r\n%b\r\n0\r\n\r\n" % (len(data), data)
+            more = ["Transfer-Encoding: chunked"]
+        answer = front.post(sent, *headers, *more, path=path)
+        assert answer.startswith(b"HTTP/1.1 200 "), (name, answer)
+        assert (b"_tokens" in answer) is reported, (name, answer)
+        if body.get("stream") and path in (CHAT, COMPLETIONS):
+            assert answer.count(b"[DONE]") == 1, (name, answer)
+        if body.get("stream") and path == RESPONSES and credential == "token":
+            assert answer.endswith(b"0\r\n\r\n"), "the answer keeps its own end"
+        deadline = time.monotonic() + 3
+        while not any(counted_for_accounts(front, before)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.2)  # a second line would come as late as the first
+        lines = list(chain(*counted_for_accounts(front, before)))
+        tokens = [(line["tokens_in"] or 0) + (line["tokens_out"] or 0) for line in lines]
+        found[name] = tokens
+    assert found == {name: [route[3]] for name, route in routes.items()}
+
+    # The same in what Admin shows.
+    monkeypatch.setenv("HOME", str(tmp_path / "admin"))
+    folders = {".local/share/dreamference/accounts": tmp_path, GATE_DIR_REL: front.folder}
+    for name, folder in folders.items():
+        link = Path.home() / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(folder)
+    store = AccountsStore(tmp_path / "accounts.db", primary_name="box", audit_sink=id)
+    alice = store.user_by_name("t-alice")["user_id"]
+    store.db.close()
+    days = sorted(line["time"][:10] for line in chain(*counted_for_accounts(front)))
+    inputs = {"from": days[0], "to": days[-1], "by": "user"}
+    admin = {"id": alice, "username": "t-alice"}
+    shown = AdminRunner.run({"action": "node.user.usage", "inputs": inputs, "admin": admin})
+    used = {row["key"]: row["tokens"] for row in shown["fields"]["rows"] if row["tokens"]}
+    name = "t-carol" if credential == "token" else "t-alice"
+    assert used == {name: sum(route[3] for route in routes.values())}
+
+
+@pytest.mark.parametrize("place", ["alone", "nodes"])
+def test_an_answer_that_an_account_left_is_counted_once_too(signed_in, place):
+    """#2247: by the length of what was asked and answered until then, as for a key."""
+    front, secrets = signed_in(place, True)
+    engines = [front.engine]
+    if place == "nodes":
+        engines += [machine.engine for machine in front.others]
+    for name in ("chat stream", "responses stream", "messages stream"):
+        path, body, *_ = ROUTES[name]
+        before = [len(lines) for lines in counted_for_accounts(front)]
+        for engine in engines:
+            engine.free.clear()
+        headers = [f"Authorization: Bearer {secrets['token']}", "anthropic-version: 2023-06-01"]
+        headers = headers if path == MESSAGES else headers[:1]
+        with front.send(body, *headers, path=path) as link:
+            read = b""
+            # The FrontDoor holds a response back until it has words, and this one gets none.
+            while b"data: " not in read and (place, path) != ("nodes", RESPONSES):
+                read += link.recv(65536)
+            front.until(lambda: any(engine.running for engine in engines))
+        front.until(lambda seen=before: any(counted_for_accounts(front, seen)))
+        time.sleep(0.2)
+        (line,) = chain(*counted_for_accounts(front, before))
+        assert line["tokens_in"] and line["tokens_out"] is not None, (name, line)
+        for engine in engines:
+            engine.free.set()
+
+
 # -- a session with thinking that moves to another node (RAGON_CLAUDE_API CL-27) ------------------
 
 
@@ -1664,3 +1867,60 @@ def test_only_the_primary_hands_keys_over_and_only_to_a_node_with_the_api_on(mes
     held = re.search(rb'"thinking_keys": \["([0-9a-f]{8})"\]', report(node, line))
     assert held and group_file(node).is_file()
     assert held[1].decode() in (tmp_path / KEYS_FILE).read_text()
+
+
+def test_a_gate_of_a_machine_that_fails_while_it_starts_is_stopped(tmp_path, monkeypatch, started):  # noqa: F811 - the fixture above
+    """#2979: the machine never reaches the list its fixture closes."""
+
+    def never(port):
+        raise AssertionError("the port never opened")
+
+    monkeypatch.setattr(Machine, "is_open", staticmethod(never))
+    with pytest.raises(AssertionError, match="never opened"):
+        Machine(tmp_path / "p", PRIMARY, Engine("m"))
+    assert left_running(started) == [False]
+
+
+def test_a_cluster_of_three_that_fails_while_it_is_set_up_leaves_no_gate(
+    nodes,  # noqa: F811 - the fixture above
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture above
+):
+    """#2979: the `machines` fixture stops what it started when its own setup fails."""
+
+    def broken(*_):
+        raise RuntimeError("no list of nodes")
+
+    monkeypatch.setitem(globals(), "listed", broken)
+    with pytest.raises(RuntimeError, match="no list of nodes"):
+        next(a_cluster_of_three(nodes, tmp_path))
+    assert left_running(started) == [False, False, False]
+
+
+def test_a_cluster_of_three_stops_every_gate_when_one_will_not_close(
+    nodes,  # noqa: F811 - the fixture above
+    tmp_path,
+    monkeypatch,
+    started,  # noqa: F811 - the fixture above
+):
+    made = a_cluster_of_three(nodes, tmp_path)
+    first = next(made)[0]  # closed last
+    close = first.close
+
+    def refuses():
+        close()
+        raise OSError("will not close")
+
+    monkeypatch.setattr(first, "close", refuses)
+    with pytest.raises(OSError, match="will not close"):
+        next(made)
+    assert left_running(started) == [False, False, False]
+
+
+def test_every_machine_a_test_makes_is_closed_after_it(tmp_path, primary, started):  # noqa: F811 - the fixture above
+    closing = closed_after_the_test()
+    next(closing)(tmp_path / "p", PRIMARY, Engine("m"))
+    assert left_running(started) == [True]
+    assert list(closing) == []
+    assert left_running(started) == [False]

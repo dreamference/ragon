@@ -25,8 +25,10 @@ import contextlib
 import importlib.util
 import json
 import os
+import shutil
 import ssl
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -204,6 +206,12 @@ class CodexHost:
 # -- the primary: accounts service, gate, three accounts -----------------------------------------
 
 
+def short_socket_dir() -> Path:
+    """A private folder with a short path for a unix socket, whatever TMPDIR is (#3451)."""
+    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
+    return Path(tempfile.mkdtemp(prefix="t15-", dir=base))
+
+
 class Primary:
     """The real accounts service on a thread and the real gate over TLS in this process."""
 
@@ -275,9 +283,12 @@ class Primary:
             encoding="utf-8",
         )
         if app_socket is None:
-            self.app = AppServer(self.tmp / "app.sock")
+            # A unix socket path holds about 100 bytes: bind in a short folder, not under a long
+            # TMPDIR (#3451).
+            self.sock_dir = short_socket_dir()
+            socket_path = str(self.sock_dir / "app.sock")
+            self.app = AppServer(socket_path)
             await self.app.start()
-            socket_path = str(self.tmp / "app.sock")
         else:
             self.app = None
             socket_path = app_socket
@@ -327,6 +338,8 @@ class Primary:
             self.gate.control.task.cancel()
         if self.app is not None:
             await self.app.stop()
+        if getattr(self, "sock_dir", None) is not None:
+            shutil.rmtree(self.sock_dir, ignore_errors=True)
         self.httpd.shutdown()
         self.httpd.server_close()
 
@@ -921,8 +934,7 @@ def test_t15_real_ragon_attach_check_and_remote_watch_against_primary(tmp_path):
 
     async def main() -> None:
         model = await MockModel().start()
-        sock_dir = tmp_path / "primary-app-sock"
-        sock_dir.mkdir(mode=0o700)
+        sock_dir = short_socket_dir()
         sock = sock_dir / "app.sock"
         app_home = tmp_path / "primary-app-home"
         app_home.mkdir(mode=0o700)
@@ -944,6 +956,7 @@ def test_t15_real_ragon_attach_check_and_remote_watch_against_primary(tmp_path):
                     await primary.stop()
         finally:
             await model.stop()
+            shutil.rmtree(sock_dir, ignore_errors=True)
 
     asyncio.run(asyncio.wait_for(main(), 120))
 

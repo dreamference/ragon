@@ -370,6 +370,7 @@ def test_all_launcher_test_binaries_use_the_private_home_harness():
     own_home = {
         integration / "no_codex_signin.rs": '.env("HOME", &home)',
         integration / "airgapped_sandbox_network.rs": '.env("HOME", &home)',
+        integration / "code_index_session.rs": '.env("HOME", &home)',
         integration / "sandbox_workspace_write.rs": '.env("HOME", user_home)',
     }
     for proof, sets_home in own_home.items():
@@ -700,6 +701,12 @@ def test_the_patches_stay_small():
     assert sizes.pop("0078-one-file-write-grant.patch") <= 2_526
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
+    # #2809: `/app` runs `ragon app`; most of the patch removes the vendor app's launch script.
+    # It says too when the session's folder is on another machine. Its allowance is its own size.
+    # The command itself is in ragon-rs, its test in codex-tests/.
+    assert sizes.pop("0079-app-opens-ragon.patch") <= 4_925
+    # #4073: a request is logged with its size, not its body. Its allowance is its own size.
+    assert sizes.pop("0081-http-log-without-body.patch") <= 862
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
 
 
@@ -2876,7 +2883,12 @@ def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_rag
         (tmp_path / "bwrap_real.rs").write_text(
             "use crate::{libc, which};\n" + bwrap_prod, encoding="utf-8"
         )
-        (tmp_path / "userns_real.rs").write_text(userns_prod, encoding="utf-8")
+        (tmp_path / "userns_real.rs").write_text(
+            userns_prod + "\nuse crate::ragon_safegit;\n", encoding="utf-8"
+        )
+        lookup = Path("ragon", "safegit", "src", "programs.rs")
+        (tmp_path / "ragon_safegit").mkdir()
+        shutil.copy(export / "codex-rs" / lookup, tmp_path / "ragon_safegit" / "programs.rs")
         harness = tmp_path / "sandbox_notice_probe.rs"
         harness.write_text(
             """
@@ -2939,6 +2951,10 @@ pub mod airgapped {
 #[allow(dead_code)]
 #[path = "bwrap_real.rs"]
 mod bwrap;
+#[allow(dead_code)]
+pub mod ragon_safegit {
+    pub mod programs;
+}
 #[allow(dead_code)]
 #[path = "userns_real.rs"]
 mod userns;

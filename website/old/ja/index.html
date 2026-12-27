@@ -375,7 +375,7 @@ Networked git commands: none</pre></div>
 <details><summary>マシン以外に必要なものは？</summary>
 <p>DGX Spark では DGX OS 7 または Ubuntu 24.04、NVIDIA Container Toolkit 付き Docker、Python 3、Git。AMD Ryzen AI Max の Linux ではファームウェア GPU メモリ確保済み Ubuntu 24.04 と Docker、Apple silicon Mac では macOS 27.2 以降、AMD Ryzen AI Max の Windows 11 では PowerShell。不足分は <code>ragon-admin host check</code> が知らせます。</p></details>
 <details><summary>インターネットに出ていくものはありますか？</summary>
-<p>あなたまたはエージェントが求めたものだけです。たとえば自分のマシン上の SearXNG 経由の Web 検索や、初回のダウンロードがそうです。<code>/airgapped on</code> にすると、そのすべてが止まります。</p></details>
+<p>あなたまたはエージェントが求めたものだけです。たとえば自分のマシン上の SearXNG 経由の Web 検索や、初回のダウンロードがそうです。<code>/airgapped on</code> にすると、サンドボックス内で実行されるエージェントのコマンドはネットワークを使えず、Web 検索とページ取得もオフになります。すべてが止まるわけではありません。<a href="https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions">エアギャップの対象外となるものを確認してください</a>。</p></details>
 <details><summary>どのモデルが動きますか？</summary>
 <p>自社エンジン ragon-serve と小さな補助 drafter で Qwen3.8-27B を実行します（DGX Spark は NVFP4、AMD Ryzen AI Max は HIP、Apple silicon は既定有効の Q4 射影と Neural Engine 付き Metal。DGX Spark では SGLang が代替として残ります）。ページング KV、真のフォーク、構造化出力を内蔵し、--auto-prefix は既定でオフです。</p></details>
 </div>

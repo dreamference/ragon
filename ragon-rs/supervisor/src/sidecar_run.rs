@@ -1078,7 +1078,7 @@ pub fn state_dir_args(state_dir: &Path, account: &str, installer: &str) -> Vec<S
 pub fn close_state_dir(state_dir: &Path, account: &str) -> Result<(), String> {
     let told = |why: String| format!("{}: {why}", state_dir.display());
     let icacls = |args: &[String]| -> Result<(), String> {
-        let out = std::process::Command::new("icacls").args(args).output().map_err(|e| format!("icacls: {e}"))?;
+        let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).args(args).output().map_err(|e| format!("icacls: {e}"))?;
         if out.status.success() { Ok(()) } else { Err(told(format!("icacls: {}", String::from_utf8_lossy(&out.stdout).trim()))) }
     };
     let service = win::account_sid(account)?;
@@ -1142,7 +1142,7 @@ pub fn make_private_dirs(state_dir: &Path, plans: &[Plan], account: &str) -> Res
         let dir = folders.data(&plan.id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if cfg!(windows) {
-            let out = std::process::Command::new("icacls")
+            let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe"))
                 .args(private_dir_args(&dir, account))
                 .output()
                 .map_err(|e| format!("icacls: {e}"))?;

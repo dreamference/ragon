@@ -109,9 +109,7 @@ pub fn close_args(dir: &Path, owner_sid: &str) -> Vec<String> {
 #[cfg(windows)]
 fn close(dir: &Path) -> std::io::Result<()> {
     let me = ragon_supervisor::windows_service::current_user_sid()?;
-    let icacls = std::env::var_os("SystemRoot")
-        .map_or_else(|| PathBuf::from("icacls"), |root| PathBuf::from(root).join("System32").join("icacls.exe"));
-    let out = std::process::Command::new(icacls).args(close_args(dir, &me)).output()?;
+    let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).args(close_args(dir, &me)).output()?;
     if out.status.success() {
         Ok(())
     } else {

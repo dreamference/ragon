@@ -17,6 +17,11 @@ test.skip(!executable, "set RAGON_REVIEW_E2E_APP to a packaged app");
 async function modelFixture() {
   const server = http.createServer((request, response) => {
     request.resume();
+    if (request.url === "/ragon/v1/info") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({ node_id: "stub-node", accounts: false }));
+      return;
+    }
     if (request.url === "/v1/models") {
       response.writeHead(200, { "Content-Type": "application/json" });
       response.end(JSON.stringify({ data: [{ id: "stub-model", max_model_len: 32768 }] }));

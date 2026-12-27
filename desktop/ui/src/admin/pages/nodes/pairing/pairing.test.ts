@@ -64,15 +64,22 @@ it("offers no pairing API for the accounts-off local owner", async () => {
 });
 
 it("approves with just the request ID and returns the matching audit receipt", async () => {
-  const { api, calls } = await fixture(disabled);
+  const { api, calls } = await fixture({ status: 200, body: { items: [pending] } });
+  // Nothing is approved before this primary's queue was read.
+  await expect(api.approve(id)).rejects.toThrow();
+  expect(calls).toEqual([]);
+  await api.pending();
   expect(await api.approve(id)).toEqual({ status: "approved", id });
-  expect(calls).toEqual([approveMessage]);
+  expect(calls).toEqual([queueMessage, approveMessage]);
   const mismatched = await fixture(disabled, { status: 200, body: { id: "b".repeat(32), status: "approved" } });
+  await mismatched.api.pending();
   await expect(mismatched.api.approve(id)).rejects.toThrow();
+  expect(mismatched.calls).toEqual([queueMessage, approveMessage]);
 });
 
 it("reports a request that expired or was already decided as stale", async () => {
   const { api } = await fixture(disabled, { status: 404, body: { error: { code: "approval_refused" } } });
+  await api.pending();
   expect(await api.approve(id)).toEqual({ status: "stale" });
 });
 

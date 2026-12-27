@@ -488,9 +488,55 @@ async fn uploads_go_to_an_ask_threads_folder_within_the_caps() {
     let (status, _, _) = call(&server, upload("/api/upload?thread=thr-1&name=a.png&kind=image".into(), big)).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
     assert!(!folder.join("a.png").exists());
+    // A kind that is neither an image nor a file is refused, and nothing is written.
+    let (status, _, body) = call(&server, upload("/api/upload?thread=thr-1&name=b.txt&kind=video".into(), b"x".to_vec())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(!folder.join("b.txt").exists());
     // Not an Ask thread: no folder of the user's is ever written.
     let (status, _, _) = call(&server, upload("/api/upload?thread=thr-other&name=a.txt&kind=file".into(), b"x".to_vec())).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A picture an answer shows: a signed-in user gets the stored bytes as a JPEG; every other path under
+/// /images/ is 404, a file the service did not write and a link out of the store among them.
+#[tokio::test]
+async fn a_stored_answer_image_is_given_byte_for_byte_and_nothing_else_is() {
+    let scratch = scratch("images");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let store = scratch.dir.join("images");
+    std::fs::create_dir_all(store.join("sub")).unwrap();
+    let get = |path: String| {
+        let server = server.clone();
+        let request = request("GET", &path).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+        async move {
+            let response = server::router(server).oneshot(request).await.unwrap();
+            let (parts, body) = response.into_parts();
+            (parts.status, parts.headers, axum::body::to_bytes(body, usize::MAX).await.unwrap().to_vec())
+        }
+    };
+    // Not text, so a lossy copy would differ.
+    let stored: [(&str, &[u8]); 2] = [("0123456789abcdef.jpg", b"\xff\xd8\xff\xe0first\x00"), ("fedcba9876543210.jpg", b"\xff\xd8\xff\xe1second\x80")];
+    for (name, bytes) in stored {
+        std::fs::write(store.join(name), bytes).unwrap();
+    }
+    for (name, bytes) in stored {
+        let (status, headers, body) = get(format!("/images/{name}")).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(headers.get(header::CONTENT_TYPE).unwrap(), "image/jpeg");
+        assert_eq!(body, bytes, "{name}");
+    }
+
+    std::fs::write(store.join("notes.txt"), b"private").unwrap();
+    std::fs::write(store.join("sub").join("0123456789abcdef.jpg"), b"private").unwrap();
+    std::fs::write(scratch.dir.join("secret"), b"private").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(scratch.dir.join("secret"), store.join("aaaaaaaaaaaaaaaa.jpg")).unwrap();
+    for path in ["/images/1111111111111111.jpg", "/images/notes.txt", "/images/sub/0123456789abcdef.jpg", "/images/..%2Fsecret", "/images/aaaaaaaaaaaaaaaa.jpg"] {
+        let (status, _, body) = get(path.to_string()).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
+        assert_ne!(body, b"private", "{path}");
+    }
 }
 
 /// The New project dialog's routes (project_folders.rs): a project's own folder from its name, a
@@ -696,6 +742,35 @@ async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
     let (status, _, body) = call(&server, get("/api/ask/file?thread=thr-1&name=report.md")).await;
     unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+/// `/api/ask/file` sends no file over 100 MB (tracker #3086): a sparse file one byte over the cap is
+/// refused with 413 and the same folder's small file still goes; `/api/ask/files` lists both.
+#[tokio::test]
+async fn an_ask_file_over_the_cap_is_refused_and_a_smaller_one_still_goes() {
+    let _env = AIRGAP_ENV.lock().await;
+    let scratch = scratch("filecap");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let cookie = sign_in(&server).await;
+    let root = server.ask_root();
+    let folder = ragon_web_server::ask::new_folder(&root).unwrap();
+    ragon_web_server::ask::link_thread(&root, "thr-cap", &folder).unwrap();
+    std::fs::write(folder.join("small.md"), "ok").unwrap();
+    let cap = ragon_web_server::ask_files::MAX_FILE_BYTES;
+    std::fs::File::create(folder.join("big.bin")).unwrap().set_len(cap + 1).unwrap();
+    // SAFETY: the other tests here accept either level.
+    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "off") };
+    let get = |uri: &str| request("GET", uri).header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=thr-cap&name=big.bin")).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+    let (status, _, body) = call(&server, get("/api/ask/file?thread=thr-cap&name=small.md")).await;
+    assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
+    let (status, _, body) = call(&server, get("/api/ask/files?thread=thr-cap&since=0")).await;
+    unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let mut names: Vec<String> = serde_json::from_str::<Value>(&body).unwrap()["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap().to_string()).collect();
+    names.sort();
+    assert!(names.contains(&"small.md".to_string()), "{names:?}");
 }
 
 /// Desk work from a phone (DW6): a recorded desk thread's folder is the chosen one and its files go
@@ -1053,6 +1128,23 @@ async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_the
     let (frame, _) = next_frame(&mut app_server).await;
     assert_eq!(frame, json!({ "id": 2, "method": "thread/list", "params": {} }));
 
+    // The phone page asks for whole approvals, and gets the change's files and the wider permissions.
+    let hello = json!({ "id": 20, "method": "initialize", "params": { "clientInfo": { "name": "ragon-phone" }, "capabilities": { "experimentalApi": true } } });
+    browser.call(json!({ "type": "work/send", "message": hello })).await;
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame, hello);
+    let started = json!({ "method": "item/started", "params": { "threadId": "t1", "turnId": "u1", "item": { "type": "fileChange", "id": "i1", "status": "inProgress", "changes": [{ "path": "a.ts" }] } } });
+    let approval = json!({ "id": 90, "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i2", "command": "ls",
+        "additionalPermissions": { "network": { "enabled": true }, "fileSystem": null } } });
+    // The newer list of the same change is what the page has to show, also while the request waits.
+    let replaced = json!({ "method": "item/fileChange/patchUpdated", "params": { "threadId": "t1", "turnId": "u1", "itemId": "i1", "changes": [{ "path": "a.ts", "kind": { "type": "delete" }, "diff": "" }] } });
+    for sent in [started, replaced.clone(), approval, replaced] {
+        reply.send(sent.clone()).unwrap();
+        assert_eq!(browser.message().await, sent);
+    }
+    browser.call(json!({ "type": "work/send", "message": { "id": 90, "result": { "decision": "decline" } } })).await;
+    assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": 90, "result": { "decision": "decline" } }));
+
     // An Ask thread: the prompt comes from `ragon prompt show ask --composed`, run in the Ask root;
     // the folder is new, and the UI's cwd, sandbox and instructions are gone.
     let ask = browser
@@ -1091,7 +1183,7 @@ async fn a_tab_reaches_the_app_server_through_the_policy_and_ask_threads_get_the
     assert_eq!(browser.message().await["id"], "ap-1");
     let invented = browser.call(json!({ "type": "work/send", "message": { "id": "ap-2", "result": { "decision": "approved" } } })).await;
     assert!(invented.get("error").is_some());
-    let answered = browser.call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "approved" } } })).await;
+    let answered = browser.call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "approved" }, "seen": { "method": "item/commandExecution/requestApproval", "params": {}, "item": null } } })).await;
     assert!(answered.get("error").is_none(), "{answered}");
     assert_eq!(next_frame(&mut app_server).await.0["id"], "ap-1");
     let twice = browser.call(json!({ "type": "work/send", "message": { "id": "ap-1", "result": { "decision": "approved" } } })).await;
@@ -1424,7 +1516,7 @@ async fn an_answers_only_socket_of_an_internet_session_is_held_to_both() {
                 session_gone: Arc::new(|| true),
                 turns: Arc::new(FreeTurns),
             };
-            upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public), false))
+            upgrade.on_upgrade(move |socket| ragon_web_server::relay::run_tab_held(socket, held, None, None, true, true, false, Some(public), false, false))
         }),
     );
     let serving = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -1471,6 +1563,8 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
     ("DELETE", "/api/auth/session", "/api/auth/session"),
     ("POST", "/api/auth/device", "/api/auth/device"),
     ("POST", "/api/auth/authorize", "/api/auth/authorize"),
+    ("POST", "/api/auth/invite/open", "/api/auth/invite/open"),
+    ("POST", "/api/auth/invite/redeem", "/api/auth/invite/redeem"),
     ("POST", "/auth/enterprise/start", "/auth/enterprise/start"),
     ("POST", "/auth/enterprise/session", "/auth/enterprise/session"),
     ("POST", "/auth/enterprise/first", "/auth/enterprise/first"),
@@ -1527,13 +1621,13 @@ const ROUTES_THAT_CHANGE: &[(&str, &str, &str)] = &[
 fn routes_that_change_in_the_source() -> std::collections::BTreeSet<(String, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = std::collections::BTreeSet::new();
-    for (file, table) in [("server.rs", "pub fn router("), ("admin/mod.rs", "pub fn routes("), ("admin/emergency.rs", "pub fn routes("), ("sync_hub.rs", "pub fn routes("), ("chat_repos.rs", "pub fn routes("), ("enterprise.rs", "pub fn routes(")] {
+    for (file, table) in [("server.rs", "pub fn router("), ("admin/mod.rs", "pub fn routes("), ("admin/emergency.rs", "pub fn routes("), ("sync_hub.rs", "pub fn routes("), ("chat_repos.rs", "pub fn routes("), ("enterprise.rs", "pub fn routes("), ("invite.rs", "pub fn routes(")] {
         let source = std::fs::read_to_string(src.join(file)).unwrap().replace("\r\n", "\n");
         let start = source.find(table).unwrap_or_else(|| panic!("{file}: no {table}"));
         let body = &source[start..start + source[start..].find("\n}\n").unwrap()];
         if file == "server.rs" {
             let merged: Vec<&str> = body.match_indices(".merge(").map(|(at, _)| &body[at..at + body[at..].find('\n').unwrap()]).collect();
-            assert_eq!(merged, [".merge(crate::enterprise::routes())", ".merge(crate::admin::routes())", ".merge(crate::admin::emergency::routes())", ".merge(crate::sync_hub::routes())", ".merge(crate::chat_repos::routes())"], "a new table must be read here too");
+            assert_eq!(merged, [".merge(crate::enterprise::routes())", ".merge(crate::invite::routes())", ".merge(crate::admin::routes())", ".merge(crate::admin::emergency::routes())", ".merge(crate::sync_hub::routes())", ".merge(crate::chat_repos::routes())"], "a new table must be read here too");
             assert!(!body.contains(".nest("), "a nested router must be read here too");
         }
         let mut rest = body;
@@ -3215,4 +3309,190 @@ impl ragon_web_server::public::TurnSlots for FreeTurns {
     fn found(&self, _: &ragon_web_server::public::Place, _: &str) -> bool {
         false
     }
+}
+
+/// A phone bridge writes its question from the request and sends no `seen`; its answers still hold
+/// only the fields that the request that waits takes (#4204).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_answers_with_the_fields_of_the_request_that_waits_alone() {
+    let scratch = scratch("bridge-refusal");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+    let (_, token) = auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, format!("{}={token}", auth::DEVICE_COOKIE).parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut bridge = Browser { sink, stream, next: 0 };
+    assert!(bridge.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    let opened = bridge.call(json!({ "type": "work/send", "message": { "id": 1, "method": "configRequirements/read", "params": {} } })).await;
+    assert!(opened.get("error").is_none(), "{opened}");
+    let (_, reply) = next_frame(&mut app_server).await;
+
+    let wanted = json!({ "network": { "enabled": true } });
+    let answer = |id: u64, result: &Value| json!({ "type": "work/send", "message": { "id": id, "result": result } });
+    let (grant, none) = (json!({ "permissions": wanted, "scope": "turn" }), json!({ "permissions": {}, "scope": "turn" }));
+    let (accept, decline) = (json!({ "decision": "accept" }), json!({ "decision": "decline" }));
+    let mixed = json!({ "decision": "decline", "permissions": wanted });
+    // What does not fit is refused and leaves the request waiting; the answer after it goes on.
+    let [run, change, more] = ["commandExecution", "fileChange", "permissions"].map(|kind| format!("item/{kind}/requestApproval"));
+    let cases = [
+        (&more, [&mixed, &decline, &accept], &grant),
+        (&more, [&mixed, &decline, &accept], &none),
+        (&run, [&mixed, &none, &grant], &accept),
+        (&run, [&mixed, &none, &grant], &decline),
+        (&change, [&mixed, &none, &grant], &decline),
+    ];
+    for (id, (method, misfits, fits)) in (90..).zip(cases) {
+        let request = json!({ "id": id, "method": method, "params": { "threadId": "t1", "turnId": "u1", "itemId": format!("p{id}"), "permissions": wanted } });
+        reply.send(request.clone()).unwrap();
+        assert_eq!(bridge.message().await, request);
+        for result in misfits {
+            let refused = bridge.call(answer(id, result)).await;
+            assert!(refused["error"].as_str().is_some_and(|why| why.contains("this answer does not fit the request that waits")), "{method} {result}: {refused}");
+        }
+        assert!(bridge.call(answer(id, fits)).await.get("error").is_none(), "{method} {fits}");
+        assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": id, "result": fits }));
+    }
+    assert!(app_server.try_recv().is_err(), "nothing else reached the app-server");
+    let _ = stop.send(());
+    serving.await.unwrap().unwrap();
+}
+
+/// The page may not have heard the last messages yet; the relay has.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_approval_is_passed_on_only_for_what_its_request_asks_now() {
+    let vectors: Value = serde_json::from_str(include_str!("../vectors/approval-scope.json")).unwrap();
+    let scratch = scratch("orders");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = config(&scratch.dir, port, Vec::new());
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(server::serve(server.clone(), vec![listener], async move {
+        let _ = stopped.await;
+    }));
+
+    let cookie = sign_in(&server).await;
+    let tcp = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let mut upgrade = format!("ws://127.0.0.1:{port}/ws").into_client_request_with_origin(port);
+    upgrade.headers_mut().insert(header::COOKIE, cookie.parse().unwrap());
+    let (websocket, _) = tokio_tungstenite::client_async(upgrade, tcp).await.unwrap();
+    let (sink, stream) = websocket.split();
+    let mut browser = Browser { sink, stream, next: 0 };
+
+    assert!(browser.call(json!({ "type": "work/start" })).await.get("error").is_none());
+    browser.call(json!({ "type": "work/send", "message": { "id": 1, "method": "thread/list", "params": {} } })).await;
+    let (_, reply) = next_frame(&mut app_server).await;
+    let mut accepted = 0;
+    for (index, case) in vectors["orders"].as_array().unwrap().iter().enumerate() {
+        // Request ids are never used again.
+        let id = 100 + index * 2;
+        let text = case.to_string().replace("\"f1\"", &format!("\"f-{index}\"")).replace("\"c1\"", &format!("\"c-{index}\""))
+            .replace("\"id\":7,", &format!("\"id\":{id},")).replace("\"id\":8,", &format!("\"id\":{},", id + 1)).replace("\"requestId\":7,", &format!("\"requestId\":{id},")).replace("\"requestId\":7}", &format!("\"requestId\":{id}}}"));
+        let own: Value = serde_json::from_str(&text).unwrap();
+        let answer = |seen: Option<&Value>| {
+            let mut message = json!({ "id": id, "result": { "decision": "accept" } });
+            if let Some(seen) = seen {
+                message["seen"] = seen.clone();
+            }
+            json!({ "type": "work/send", "message": message })
+        };
+        for part in ["before", "after"] {
+            for message in own[part].as_array().unwrap() {
+                reply.send(message.clone()).unwrap();
+            }
+            let tag = format!("{part}-{index}");
+            reply.send(json!({ "method": "said", "params": { "tag": tag } })).unwrap();
+            let mut over = false;
+            loop {
+                let message = browser.message().await;
+                over |= message["method"] == "serverRequest/resolved" && message["params"]["requestId"] == id;
+                if message["params"]["tag"] == tag.as_str() {
+                    break;
+                }
+            }
+            if part == "before" {
+                assert!(browser.call(answer(None)).await["error"].is_string(), "{}: without what was shown", case["name"]);
+                if case["approve"] == false {
+                    assert!(browser.call(answer(Some(&own["seen"]))).await["error"].is_string(), "{}", case["name"]);
+                }
+            } else if case["waits"] == false {
+                assert!(over, "{}", case["name"]);
+            }
+        }
+        assert!(browser.call(answer(None)).await["error"].is_string(), "{}: afterwards, without what was shown", case["name"]);
+        let answered = browser.call(answer(Some(&own["seen"]))).await;
+        assert_eq!(answered.get("error").is_none(), case["passes"] == true, "{}: {answered}", case["name"]);
+        if case["passes"] == true {
+            accepted += 1;
+            // What the card showed is for this node alone.
+            assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": id, "result": { "decision": "accept" } }), "{}", case["name"]);
+        }
+    }
+    assert!(accepted > 5);
+    // A grant with a word of refusal beside it is not a refusal: the app-server would read the grant alone.
+    let wanted = json!({ "network": { "enabled": true } });
+    let request = json!({ "id": 90, "method": "item/permissions/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "p", "permissions": wanted } });
+    reply.send(request.clone()).unwrap();
+    assert_eq!(browser.message().await, request);
+    let answer = |result: Value| json!({ "type": "work/send", "message": { "id": 90, "result": result } });
+    for word in ["decline", "cancel", "abort", "denied"] {
+        let refused = browser.call(answer(json!({ "decision": word, "permissions": wanted }))).await;
+        assert!(refused["error"].as_str().is_some_and(|why| why.contains("this answer does not fit the request that waits")), "{word}: {refused}");
+    }
+    let refusal = json!({ "permissions": {}, "scope": "turn" });
+    assert!(browser.call(answer(refusal.clone())).await.get("error").is_none());
+    assert_eq!(next_frame(&mut app_server).await.0, json!({ "id": 90, "result": refusal }));
+    assert!(app_server.try_recv().is_err(), "nothing else reached the app-server");
+    let _ = stop.send(());
+    let _ = serving.await;
+}
+
+/// `GET /api/chat/settings` is what the Signal bridge, which cannot read the home folder, follows: the
+/// node's own files, read anew at every request.
+#[tokio::test]
+async fn the_chat_settings_route_answers_what_the_nodes_own_files_say() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = config(dir.path(), 3100, Vec::new());
+    let user = config.user_config.clone().unwrap();
+    std::fs::create_dir_all(user.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&config.codex_home).unwrap();
+    std::fs::write(
+        &user,
+        "[chat]\nnew_thread_after_hours = 2\nanswer_seconds = 90\ntool_calls = 7\ncommand_seconds = 0\n\
+         night_report_to = [\"Telegram\"]\nautomation_report_to = [\"matrix\"]\nsync_notices_to = []\n\
+         [features]\nmessenger_groups = true\n",
+    )
+    .unwrap();
+    std::fs::write(config.codex_home.join("config.toml"), "[features]\ndesk_work = true\n").unwrap();
+    let server = Server::new(config).unwrap();
+    let cookie = sign_in(&server).await;
+    let get = || request("GET", "/api/chat/settings").header(header::COOKIE, &cookie).body(Body::empty()).unwrap();
+
+    let (status, _, body) = call(&server, get()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&body).unwrap(),
+        serde_json::json!({
+            "deskWork": true, "messengerGroups": true, "newThreadAfterSeconds": 7200, "answerSeconds": 90,
+            "toolCalls": 7, "commandSeconds": 0, "nightReportTo": ["telegram"],
+            "automationReportTo": ["matrix"], "syncNoticesTo": [],
+        })
+    );
+
+    // The user edits the file: the next request answers it, with no restart.
+    std::fs::write(&user, "[chat]\nanswer_seconds = 45\n").unwrap();
+    let (_, _, body) = call(&server, get()).await;
+    let now: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!((now["answerSeconds"].as_u64(), now["toolCalls"].as_u64(), now["messengerGroups"].as_bool()), (Some(45), Some(25), Some(false)), "{body}");
 }

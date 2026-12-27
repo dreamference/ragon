@@ -51,6 +51,8 @@ def parts(tmp_path) -> dict[str, Path]:
         "ragon-image-search.exe",
         "ragon-forge.exe",
         ws.GPU_LIBRARY,
+        "ragon-admin.exe",
+        "advisor-runtime/python312.dll",
     )
     siglip = _put(tmp_path / "siglip", *(file["name"] for file in ws.siglip_files()))
     notices = _put(tmp_path / "licences", *(file["name"] for file in ws.NOTICES))
@@ -112,6 +114,13 @@ def test_a_part_without_a_file_the_node_needs_is_refused(parts, part, name):
     with pytest.raises(SystemExit) as refused:
         ws.assemble(**parts)
     assert Path(name).name in str(refused.value)
+
+
+@pytest.mark.parametrize("missing", ["ragon-admin.exe", "advisor-runtime/python312.dll"])
+def test_node_package_refuses_a_missing_advisor_command_or_runtime(parts, missing):
+    (parts["programs"] / missing).unlink()
+    with pytest.raises(SystemExit, match=re.escape(missing)):
+        ws.assemble(**parts)
 
 
 def test_two_parts_with_the_same_file_are_refused(parts):
@@ -180,3 +189,18 @@ def test_the_archive_is_uploaded_only_after_its_sidecars_answered():
     assert steps[-1]["uses"].startswith("actions/upload-artifact@")
     assert proof < len(steps) - 1
     assert not {"if", "continue-on-error"} & (set(steps[proof]) | set(steps[-1]))
+
+
+def test_the_programs_job_runs_the_forges_command_tests():
+    """Tracker #3859, #3684, #4296: the backup, keys, task and command tests run where the Windows program is built."""
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["programs"]["steps"]
+    [step] = [s for s in steps if s.get("name") == "Test the forge's commands"]
+    assert "if" not in step and "continue-on-error" not in step
+    run = step["run"]
+    assert "--manifest-path forge/windows/ragon-forge/Cargo.toml" in run
+    assert set(re.findall(r"--test (\S+)", run)) == {
+        "backup_cli",
+        "commands_cli",
+        "keys_cli",
+        "task_xml_cli",
+    }

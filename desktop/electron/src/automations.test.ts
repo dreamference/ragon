@@ -12,6 +12,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   automationsRequest,
   closeLocalWebSession,
+  machineRequirements,
   localWebSession,
   localAutomationsRequest,
   patchTomlPreservingFormat,
@@ -32,6 +33,9 @@ function tempHome(): { home: string; codexHome: string; cleanup: () => void } {
     cleanup: () => fs.rmSync(home, { recursive: true, force: true }),
   };
 }
+
+/** What the scheduler's doctor answers where the machine's requirements file is absent or can be read. */
+const MACHINE_FILE_OK = async () => null;
 
 function privateWebDir(codexHome: string): string {
   const webDir = path.join(codexHome, "web");
@@ -378,7 +382,7 @@ describe("desktop automations bridge", () => {
     const daily = { kind: "cron", name: "Daily", prompt: "p", status: "ACTIVE", rrule: "FREQ=DAILY", cwds: [] };
     fs.mkdirSync(path.join(codexHome, "ragon-automations"), { recursive: true });
     fs.writeFileSync(path.join(codexHome, "ragon-automations", "scheduler.json"), JSON.stringify({ last_tick_ms: Date.now() - 30_000, next_due_ms: {} }));
-    const ask = (method: string, on: NodeJS.Platform) => automationsRequest(codexHome, home, method, "/api/automations", method === "POST" ? daily : undefined, undefined, on);
+    const ask = (method: string, on: NodeJS.Platform) => automationsRequest(codexHome, home, method, "/api/automations", method === "POST" ? daily : undefined, undefined, on, MACHINE_FILE_OK);
     try {
       await expect(ask("POST", "freebsd")).rejects.toThrow(/run on Linux, macOS and Windows only/);
       expect(await ask("POST", platform)).not.toHaveProperty("not_run_here");
@@ -388,6 +392,103 @@ describe("desktop automations bridge", () => {
     } finally {
       cleanup();
     }
+  });
+
+  // Bug #3879: as `ragon web` says it (automations-sched/src/api.rs).
+  it("says that a requirements file cannot be read where `ragon web` does not answer", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const file = path.join(codexHome, "requirements.toml");
+    try {
+      localAutomationsRequest(codexHome, home, "POST", "/api/automations", { id: "daily", kind: "cron", name: "Daily", prompt: "p", status: "PAUSED", rrule: "FREQ=DAILY", cwds: [] });
+      fs.writeFileSync(file, "[features\n");
+      expect(await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "linux")).toMatchObject({
+        automations: [{ id: "daily" }],
+        not_run_here: expect.stringContaining(`${file} could not be read, so what it can restrict is off: `),
+      });
+      fs.writeFileSync(file, "[features]\n");
+      expect(await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "linux", MACHINE_FILE_OK)).not.toHaveProperty("not_run_here");
+    } finally {
+      cleanup();
+    }
+  });
+
+  // Bug #4155: `ragon web` answers the same (automations-sched/tests/api.rs).
+  it("names the requirements file on Windows also where no scheduler ticks", async () => {
+    const { home, codexHome, cleanup } = tempHome();
+    const file = path.join(codexHome, "requirements.toml");
+    const list = () => automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "win32");
+    try {
+      fs.writeFileSync(file, "[features\n");
+      expect(await list()).toMatchObject({ not_run_here: expect.stringContaining(`${file} could not be read`) });
+      fs.rmSync(file);
+      expect(await list()).toMatchObject({ not_run_here: expect.stringMatching(/^Nothing on this PC runs/) });
+    } finally {
+      cleanup();
+    }
+  });
+
+  // Bugs #3879 and #4155: the machine's file is where the scheduler says, never where the app would look.
+  describe.skipIf(process.platform === "win32")("asks the scheduler for the machine's requirements file", () => {
+    const FAULT = "/srv/policy/machine.toml could not be read, so what it can restrict is off: invalid table header";
+    const UNASKED = /^Ragon could not ask the scheduler/;
+    /** The list where `ragon` is a program that does `script`, given the app's Codex home. */
+    async function listed(script: string | null, platform: NodeJS.Platform = "linux", own: string | null = null): Promise<{ said: unknown; ran: string }> {
+      const { home, codexHome, cleanup } = tempHome();
+      const ragon = path.join(home, "ragon");
+      const log = path.join(home, "ran");
+      try {
+        if (own !== null) fs.writeFileSync(path.join(codexHome, "requirements.toml"), own);
+        if (script !== null) fs.writeFileSync(ragon, `#!/bin/sh\necho "$* $([ "$CODEX_HOME" = '${codexHome}' ] && echo here)" >> '${log}'\n${script}\n`, { mode: 0o755 });
+        const answer = await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, platform,
+          machineRequirements(() => (script === null ? null : ragon)));
+        return { said: (answer as Record<string, unknown>).not_run_here, ran: fs.existsSync(log) ? fs.readFileSync(log, "utf8") : "" };
+      } finally {
+        cleanup();
+      }
+    }
+    /** The doctor's report: a file it cannot read turns automations off, and is named before every other issue. */
+    const doctor = (issues: string[], exit = 1, enabled = !issues.includes(FAULT)) =>
+      `cat <<'EOF'\n${JSON.stringify({ ok: exit === 0, automations_enabled: enabled, issues }, null, 2)}\nEOF\nexit ${exit}`;
+
+    it.each(["linux", "darwin", "win32"] as const)("names the file the doctor names, before anything else (%s)", async (platform) => {
+      for (const own of [null, "[features]\n"]) {
+        expect(await listed(doctor([FAULT, "invalid automation `x`: no name"]), platform, own)).toEqual({ said: FAULT, ran: "automations doctor --json here\n" });
+      }
+    });
+
+    it.each(["invalid automation policy.toml", "invalid automation `x`: no name.toml", "active automation.toml", "automations are disabled.toml"])("names it whatever its name is: %s", async (name) => {
+      const fault = `${name} could not be read, so what it can restrict is off: invalid table header`;
+      for (const platform of ["linux", "darwin", "win32"] as const) expect((await listed(doctor([fault], 1, false), platform)).said).toBe(fault);
+    });
+
+    it("says nothing where the doctor finds no fault in it, whatever else it finds", async () => {
+      expect((await listed(doctor([], 0))).said).toBeUndefined();
+      expect((await listed(doctor(["invalid automation `x`: a could not be read, so what it can restrict is off: b"]))).said).toBeUndefined();
+      expect((await listed(doctor(["active automation `x` references missing directory `/a could not be read, so what it can restrict is off: b`"]))).said).toBeUndefined();
+      expect((await listed(doctor(["automations are disabled by requirements.toml ([features] in_app_local_automation = false)"], 1, false))).said).toBeUndefined();
+      expect((await listed(doctor([], 0), "darwin")).said).toMatch(/^Nothing on this Mac runs/);
+    });
+
+    it("names the user's own file first, as `ragon web` does, and asks nobody", async () => {
+      const { said, ran } = await listed(doctor([FAULT]), "linux", "[features\n");
+      expect(said).toMatch(/\/\.ragon\/requirements\.toml could not be read/);
+      expect(ran).toBe("");
+    });
+
+    it.each([
+      ["there is no ragon", null],
+      ["the doctor fails", "echo 'ragon automations doctor: could not read scheduler.json' >&2; exit 1"],
+      ["its answer is no report", "echo '{\"ok\": true}'"],
+      ["its answer does not say whether automations are on", "echo '{\"issues\": []}'"],
+      ["its answer is cut short", "echo '{\"issues\": ['"],
+    ])("says that it could not ask where %s, and names no file", async (_what, script) => {
+      for (const platform of ["linux", "darwin"] as const) {
+        const said = String((await listed(script, platform)).said);
+        if (platform === "linux") expect(said).toMatch(UNASKED);
+        else expect(said).toMatch(/^Nothing on this Mac runs .*Ragon could not ask the scheduler/);
+        expect(said).not.toMatch(/\.toml|\/etc/);
+      }
+    });
   });
 
   it.skipIf(!hasOpenSsl)("saves nothing itself when `ragon web` on Windows says that nothing runs it", async () => {
@@ -421,7 +522,7 @@ describe("desktop automations bridge", () => {
     fs.writeFileSync(path.join(codexHome, "config.toml"), "[features]\nscheduled_view = true\n");
     try {
       // No ragon web: the automations are read from the folder, the runs are not.
-      const listed = await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "linux");
+      const listed = await automationsRequest(codexHome, home, "GET", "/api/automations", undefined, undefined, "linux", MACHINE_FILE_OK);
       expect(listed).toMatchObject({ automations: [] });
       expect(listed).not.toHaveProperty("not_run_here");
       await expect(automationsRequest(codexHome, home, "GET", "/api/automations/runs", undefined, undefined, "linux")).rejects.toThrow(WEB_NEEDED);

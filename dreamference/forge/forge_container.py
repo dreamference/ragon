@@ -39,6 +39,9 @@ API_TIMEOUT_S: Final[float] = 30.0
 LABEL: Final[str] = "dreamference.forge=1"
 # What `docker inspect -f {{.State.Running}}` prints for a running container.
 RUNNING_TRUE: Final[str] = "true"
+RUNNING_FALSE: Final[str] = "false"
+# What `docker inspect` says (lower case) of a container that is not there.
+NO_CONTAINER: Final[str] = "no such"
 # The character that starts a URL's query.
 QUERY_START: Final[str] = "?"
 # What an IPv4 address has and an IPv6 one has not.
@@ -225,6 +228,20 @@ class ForgeContainer:
         """
         result = cls.docker(["inspect", "-f", "{{.State.Running}}", cls.name], timeout=30)
         return result.returncode == 0 and result.stdout.strip() == RUNNING_TRUE
+
+    @classmethod
+    def stopped(cls) -> bool:
+        """Tell whether the forge's container is known not to run.
+
+        Not the opposite of `running`: a docker that does not answer makes both False.
+
+        Returns:
+            bool: Whether docker says there is no such container, or that it does not run.
+        """
+        result = cls.docker(["inspect", "-f", "{{.State.Running}}", cls.name], timeout=30)
+        if result.returncode == 0:
+            return result.stdout.strip() == RUNNING_FALSE
+        return NO_CONTAINER in (result.stderr or "").lower()
 
     @classmethod
     def forgejo(cls, arguments: list[str], timeout: int = 300) -> subprocess.CompletedProcess:

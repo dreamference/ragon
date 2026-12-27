@@ -1,5 +1,5 @@
 {
-  "top.tagline": "何もマシンの外に出ません。",
+  "top.tagline": "既定では、テレメトリはマシンの外に出ません。",
   "top.nav_label": "上部",
   "top.features": "機能",
   "top.menu_features": "機能",
@@ -18,7 +18,7 @@
   "top.benchmarks": "ベンチマーク",
   "top.community": "コミュニティ",
   "top.d_terminal": "リポジトリへの変更を依頼し、差分を確認します。",
-  "top.d_web": "ブラウザで Ask and Work を使います。このマシン上のみです。",
+  "top.d_web": "ブラウザで Ask and Work を使います。このマシン上のみ、または共有しているノードではネットワーク内からも、この Web UI が対象とする Ragon アカウントで利用できます。",
   "top.d_phone": "質問して、マシンからステータス行を受け取ります。",
   "top.d_node": "DGX Spark、AMD Ryzen AI Max（Linux または Windows 11）、Apple silicon Mac でモデルを実行。",
   "top.d_linux": "任意の Linux PC から接続、または Linux AMD Ryzen AI Max ノードを実行。",
@@ -38,5 +38,7 @@
   "top.d_proof": "数値と、それぞれの出典。",
   "top.discussions": "ディスカッション",
   "top.d_issues": "バグの報告や機能のリクエスト。",
-  "top.d_discussions": "質問したり、Ragon の使い方を共有したりできます。"
+  "top.d_discussions": "質問したり、Ragon の使い方を共有したりできます。",
+  "top.whitepaper": "ホワイトペーパー（PDF）",
+  "top.d_whitepaper": "技術ホワイトペーパー"
 }

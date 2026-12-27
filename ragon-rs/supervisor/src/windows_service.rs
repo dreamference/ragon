@@ -29,7 +29,7 @@ use windows_sys::Win32::Security::{
     TokenUser,
 };
 use windows_sys::Win32::System::Services::{
-    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, OpenSCManagerW,
+    ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService, GetServiceDisplayNameW, OpenSCManagerW,
     OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatusEx, RegisterServiceCtrlHandlerExW, SC_ACTION, SC_ACTION_RESTART,
     SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO, SERVICE_ACCEPT_SHUTDOWN,
     SERVICE_ACCEPT_STOP, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
@@ -136,6 +136,25 @@ pub fn account(name: &str) -> io::Result<Option<String>> {
 /// The command line the installed service is started with; `Ok(None)` when it is not installed.
 pub fn command_line(name: &str) -> io::Result<Option<String>> {
     config_text(name, |config| config.lpBinaryPathName)
+}
+
+/// What `services.msc` calls the service; `Ok(None)` when it is not installed. The manager's own access
+/// list decides who may ask, not the service's.
+pub fn display_name(name: &str) -> io::Result<Option<String>> {
+    let scm = manager(SC_MANAGER_CONNECT)?;
+    // The longest display name has 256 characters.
+    let (wname, mut text) = (wide(name), [0u16; 257]);
+    let mut length = text.len() as u32;
+    // SAFETY: valid manager handle, NUL-terminated name, and a buffer of the length that is given.
+    if unsafe { GetServiceDisplayNameW(scm.0, wname.as_ptr(), text.as_mut_ptr(), &mut length) } == 0 {
+        let e = io::Error::last_os_error();
+        if e.raw_os_error() == Some(ERROR_SERVICE_DOES_NOT_EXIST as i32) {
+            return Ok(None);
+        }
+        return Err(io::Error::new(e.kind(), format!("GetServiceDisplayName {name}: {e}")));
+    }
+    let end = text.iter().position(|c| *c == 0).unwrap_or(text.len());
+    Ok(Some(String::from_utf16_lossy(&text[..end])))
 }
 
 fn config_text(name: &str, field: impl FnOnce(&QUERY_SERVICE_CONFIGW) -> *mut u16) -> io::Result<Option<String>> {
@@ -306,7 +325,7 @@ fn set_security(service: &Sc, sddl: &str) -> io::Result<()> {
 pub fn install(name: &str, account: &str, command_line: &str, state_dir: &Path) -> io::Result<()> {
     let scm = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
     let (wname, wdisplay, wcmd, waccount) =
-        (wide(name), wide("Ragon node model server"), wide(command_line), wide(account));
+        (wide(name), wide(crate::installed_node::DISPLAY_NAME), wide(command_line), wide(account));
     // SAFETY: all strings are NUL-terminated and outlive the call.
     let h = unsafe {
         CreateServiceW(

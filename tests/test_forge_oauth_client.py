@@ -2,8 +2,11 @@
 
 import inspect
 import json
+import socket
 import subprocess
+import threading
 import urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +16,7 @@ from dreamference.forge import forge_oauth_client as module
 from dreamference.forge.forge_app_ini import ForgeAppIni
 from dreamference.forge.forge_oauth_client import ForgeOauthClient
 from dreamference.forge.forge_settings import ForgeSettings
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 ISSUER = "https://primary.local:8443"
 
@@ -159,7 +163,41 @@ def primary(monkeypatch, kept):
     from dreamference.node.service_key import ServiceKey
 
     monkeypatch.setattr(ServiceKey, "read", classmethod(lambda c: seen["key"]))
-    return seen
+    page = web_server(Forge)
+    page.broken = False
+    seen["page"] = page
+    monkeypatch.setattr(module.ForgeContainer, "http_port", page.server_port)
+    yield seen
+    page.shutdown()
+    page.server_close()
+
+
+class Quiet(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+class Forge(Quiet):
+    """The forge's Ragon page: 500 without the source, else the way to the primary."""
+
+    def do_GET(self):
+        assert self.path == "/user/oauth2/ragon"
+        self.send_response(500 if self.server.broken else 307)
+        # Never to be followed: it would fail this test's name look-up.
+        self.send_header("Location", ISSUER + "/oauth/authorize")
+        self.end_headers()
+
+
+class Discovery(Quiet):
+    def do_GET(self):
+        self.send_response(200 if self.path == module.DISCOVERY_PATH else 404)
+        self.end_headers()
+
+
+def web_server(handler):
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
 
 
 def test_the_primary_trusts_the_issuer_first_then_adds_the_source_once(primary, kept):
@@ -372,3 +410,85 @@ def test_a_closed_port_and_no_word_from_docker_adds_no_address_and_says_so(
     kept.state[module.STATE_TRUST] = ISSUER
     assert ForgeOauthClient.container_arguments() == ([], [], {})
     assert "cannot ask primary.local" in capsys.readouterr().out
+
+
+@pytest.fixture
+def loaded(primary, kept, monkeypatch, tmp_path):
+    """A forge whose source was loaded once, and the primary's gate with a certificate of its own CA."""
+    folder = ModelGateTls.ensure(tmp_path / "tls", ["primary.local"])
+    gate = ThreadingHTTPServer(("127.0.0.1", 0), Discovery)
+    gate.socket = ModelGateTls.server_context(folder).wrap_socket(gate.socket, server_side=True)
+    threading.Thread(target=gate.serve_forever, daemon=True).start()
+    issuer = f"https://primary.local:{gate.server_port}"
+    monkeypatch.setattr(ForgeOauthClient, "issuer", classmethod(lambda c: issuer))
+    monkeypatch.setattr(ForgeOauthClient, "port_closed", classmethod(lambda c: False))
+    monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: "127.0.0.1"))
+    primary["ca"] = folder / "ca.pem"
+    monkeypatch.setattr(ForgeOauthClient, "ca_file", classmethod(lambda c, i: primary["ca"]))
+    kept.state.update({module.STATE_TRUST: issuer, module.STATE_ISSUER: issuer})
+    kept.state[module.STATE_CLIENT] = "forgejo-n1"
+    primary["listing"] = "ID  Name   Type\n1   ragon  OAuth2\n"
+    monkeypatch.setattr(
+        module.ForgeContainer,
+        "forgejo",
+        classmethod(lambda c, a, timeout=300: fake_forgejo([], primary["listing"])(a)),
+    )
+    yield primary
+    gate.shutdown()
+    gate.server_close()
+
+
+def ticks():
+    return ForgeOauthClient.ensure("n1", "http://box.local:3100/forge/")
+
+
+def test_a_forge_that_started_without_the_node_is_restarted_once_the_node_answers(loaded, kept):
+    """Tracker #2898: the container keeps the address and the CA it was started with."""
+    assert ticks() == ([], False)
+    loaded["page"].broken = True
+    lines, changed = ticks()
+    assert changed and "restarting" in lines[0].lower()
+    assert loaded["sources"] == []  # Forgejo has the source; only its start missed the node.
+    # A restart that did not help is not repeated at every tick, and is said.
+    lines, changed = ticks()
+    assert not changed and lines[0].startswith("⚠️")
+    kept.state[module.STATE_RELOAD] -= module.RELOAD_PAUSE_S
+    assert ticks()[1]
+    loaded["page"].broken = False
+    assert ticks() == ([], False)
+
+
+def test_a_forge_that_lost_its_source_gets_it_again(loaded, kept):
+    """A restart alone would never bring it back."""
+    loaded["page"].broken, loaded["listing"] = True, "ID  Name   Type\n"
+    lines, changed = ticks()
+    assert changed and "offers sign-in" in lines[0]
+    assert loaded["sources"] == [kept.state[module.STATE_ISSUER]]
+    assert module.STATE_RELOAD not in kept.state
+
+
+@pytest.mark.parametrize("fault", ["down", "another CA", "no address"])
+def test_a_forge_is_not_restarted_while_a_new_start_would_miss_the_node_too(
+    loaded, kept, monkeypatch, tmp_path, fault
+):
+    loaded["page"].broken = True
+    if fault == "down":
+        with socket.create_server(("127.0.0.1", 0)) as closed:
+            port = closed.getsockname()[1]
+        issuer = f"https://primary.local:{port}"
+        monkeypatch.setattr(ForgeOauthClient, "issuer", classmethod(lambda c: issuer))
+        kept.state.update({module.STATE_TRUST: issuer, module.STATE_ISSUER: issuer})
+    elif fault == "another CA":
+        loaded["ca"] = ModelGateTls.ensure(tmp_path / "other", ["primary.local"]) / "ca.pem"
+    else:
+        monkeypatch.setattr(ForgeOauthClient, "resolve", classmethod(lambda c, host: None))
+    lines, changed = ticks()
+    assert not changed and lines[0].startswith("⚠️") and "ten minutes" in lines[0]
+    assert module.STATE_RELOAD not in kept.state
+
+
+def test_a_forge_that_does_not_answer_is_not_restarted_for_its_sign_in(loaded, monkeypatch):
+    with socket.create_server(("127.0.0.1", 0)) as closed:
+        port = closed.getsockname()[1]
+    monkeypatch.setattr(module.ForgeContainer, "http_port", port)
+    assert ticks() == ([], False)

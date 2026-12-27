@@ -18,6 +18,7 @@ REPO = Path(__file__).resolve().parents[1]
 I18N = REPO / "website" / "i18n" / "next"
 LANGS = ("pcm", "pt", "ru", "sw", "te")
 SECTIONS = (
+    "assist",
     "companies",
     "top",
     "hero",

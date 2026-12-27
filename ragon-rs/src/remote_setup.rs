@@ -81,7 +81,7 @@ pub(super) fn node_id() -> Option<String> {
 }
 
 pub(super) fn ssh_program() -> PathBuf {
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let root = Some(ragon_safegit::programs::system_root());
     tunnel::ssh_program(cfg!(windows), root.as_deref(), None)
 }
 
@@ -312,10 +312,10 @@ fn deploy_box(dirs: &RemoteDirs, run: &Inputs, facts: &[(String, String)], relay
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("Cannot read {}: {e}", p.display()));
     let (certificate, key) = (read(&certificate)?, read(&key)?);
     let secret = stage::read_private(dirs, stage::RELAY_SECRET).ok_or("The relay's secret is missing.")?;
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let root = Some(ragon_safegit::programs::system_root());
     let keygen = tunnel_key::ssh_keygen_program(cfg!(windows), root.as_deref());
     let mut run_tool = |argv: &[String]| {
-        let output = std::process::Command::new(&argv[0]).args(&argv[1..]).stdin(std::process::Stdio::null()).output();
+        let output = ragon_safegit::programs::given(&argv[0]).and_then(|mut command| command.args(&argv[1..]).stdin(std::process::Stdio::null()).output());
         match output {
             Ok(out) => ragon_remote_node::public_cert::RunOutput {
                 code: out.status.code().unwrap_or(1),

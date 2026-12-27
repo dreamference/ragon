@@ -449,6 +449,7 @@ mac_ssh_consent() (
 # nothing that blocks the undo. The file itself stays.
 mac_change_remote_login() (
     local target="$1" lock="$MAC_PREFIX/remote-login.flock" state
+    mac_sound "$MAC_PREFIX" >> "$LOG" || return 1
     { mac_root touch "$lock" && mac_root chmod 0644 "$lock"; } || return 1
     { exec 9< "$lock"; } 2>> "$LOG" || return 1
     lockf -s -t 0 9 2>> "$LOG" || { echo "another installer is changing Remote Login" >> "$LOG"; return 1; }
@@ -683,15 +684,16 @@ free_id() {
 # from $MAC_STATE/.config/dreamference/node-id and advertises the node with it (§4.4); without it
 # nothing is advertised. Written once: clients remember a node by its id.
 mac_node_id() {
-    local dir="$MAC_STATE/.config/dreamference" id
-    id="$($SUDO cat "$dir/node-id" 2>/dev/null < /dev/null | head -n 1 | tr -d '[:space:]')"
+    local id
+    mac_root install -d -m 0755 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/.config" || return 1
+    id="$(mac_file .config size dreamference/node-id)" || return 1
+    if [ -n "$id" ]; then
+        id="$(mac_file .config read dreamference/node-id | head -n 1 | tr -d '[:space:]')" || return 1
+    fi
     if [ -z "$id" ]; then
         id="$({ uuidgen 2>/dev/null || cat /proc/sys/kernel/random/uuid; } | tr 'A-Z' 'a-z' | tr -d '[:space:]')"
         [ -n "$id" ] || return 1
-        mac_root install -d -m 0755 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/.config" "$dir" \
-            && $SUDO sh -c 'printf "%s\n" "$1" > "$2"' sh "$id" "$dir/node-id" >> "$LOG" 2>&1 < /dev/null \
-            && mac_root chown "$MAC_ROLE_USER:$MAC_ROLE_USER" "$dir/node-id" \
-            && mac_root chmod 0644 "$dir/node-id" || return 1
+        mac_file .config write dreamference/node-id "$id" || return 1
     fi
     printf '%s\n' "$id"
 }
@@ -746,9 +748,7 @@ mac_note_dirs() {  # <root> <path>: the folders of <path> below <root>
     mac_note_new dir "${dirs[@]}"
 }
 mac_record_begin() {
-    local made=0 older=0
-    if mac_absent "$MAC_PREFIX"; then made=1; fi
-    mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" || return 1
+    local older=0 lines
     if mac_absent "$MAC_RECORD"; then
         # A node of a release that kept no record: the uninstaller leaves and names what that release made.
         if ! mac_absent "$MAC_PREFIX/engine" || ! mac_absent "$MAC_PREFIX/bin/ragon"; then older=1; fi
@@ -756,11 +756,12 @@ mac_record_begin() {
         say "⚠️  $MAC_RECORD is not an install record of this version's; it stays as it is. Look whose it is, and move it away before you run this again."
         return 1
     fi
-    record_lines "$MAC_RECORD" > "$WORK/install-record" \
-        && record_put "$MAC_RECORD" $SUDO < "$WORK/install-record" 2>> "$LOG" || return 1
+    # Not through a file of the user's: `ragon uninstall --node` removes what root's record names.
+    lines="$(record_lines "$MAC_RECORD")" \
+        && printf '%s\n' "$lines" | record_put "$MAC_RECORD" $SUDO 2>> "$LOG" || return 1
     MAC_RECORDED=1
     if [ "$older" = 1 ]; then mac_note older - "$MAC_PREFIX" || return 1; fi
-    if [ "$made" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
+    if [ "$MAC_PREFIX_MADE" = 1 ]; then mac_note dir - "$MAC_PREFIX" || return 1; fi
     mac_note root prefix "$MAC_PREFIX" && mac_note root state "$MAC_STATE" && mac_note root library "$MAC_LIBRARY"
 }
 # mac_note_state: the node's folders and what the daemon will write in them.
@@ -811,6 +812,197 @@ mac_note_settings() {
 
 # Every change outside the home folder goes through "$SUDO" (asked for once), logged.
 mac_root() { $SUDO "$@" >> "$LOG" 2>&1 < /dev/null; }
+
+# Root's own folders: nobody but root may be able to change one, or put another in its place, so every
+# folder from / down is root's, closed to others and no link. What cannot be read is a no. A folder where
+# all may add but only the owner removes (/tmp's) is good on the way to one that is there, not at the end.
+# An access list may refuse, or allow reading; a volume that ignores owners has nothing to trust.
+MAC_SOUND='
+own="$(id -u)" && volumes="$(mount)" && [ -n "$volumes" ] || { echo "the volumes of this Mac cannot be read"; exit 1; }
+no() { printf "%s %s\n" "$at" "$1"; exit 1; }
+for path in "$@"; do
+    at="$path"; shared=0
+    case "$path/" in *//*|*/../*|*/./*|*"
+"*) no "is no plain path" ;; /*) ;; *) no "is no full path" ;; esac
+    at=""; rest="$path"
+    while :; do
+        at="${at%/}/${rest%%/*}"
+        if [ ! -e "$at" ] && [ ! -L "$at" ]; then
+            [ "$shared" = 0 ] || no "is not there yet, and everybody can make it"
+            break
+        fi
+        list="$(LC_ALL=C ls -lden "$at")" && [ -n "$list" ] || no "cannot be read"
+        why="$(printf "%s\n" "$list" | awk -v own="$own" "
+            NR == 1 {
+                kind = substr(\$1, 1, 1); marked = \$1 ~ /[+]\$/
+                if (kind == \"l\") why = \"is a link\"
+                else if (kind != \"d\") why = \"is no folder\"
+                else if (\$3 != 0 && \$3 != own) why = \"belongs to user \" \$3 \", not to root\"
+                else if (substr(\$1, 6, 1) != \"-\" || substr(\$1, 9, 1) != \"-\")
+                    why = substr(\$1, 10, 1) ~ /[tT]/ ? \"shared\" : \"can be changed by others than root\"
+                next
+            }
+            {
+                lines++
+                if (\$(NF - 1) == \"deny\") next
+                bad = \$(NF - 1) != \"allow\"
+                n = split(\$NF, right, \",\")
+                for (i = 1; i <= n; i++)
+                    if (right[i] !~ /^(list|search|read|execute|readattr|readextattr|readsecurity|file_inherit|directory_inherit|limit_inherit|only_inherit)\$/) bad = 1
+                if (bad) listed = \"has an access list that lets others than root change it\"
+            }
+            END {
+                if (NR == 0 || (marked && !lines)) listed = \"has an access list that cannot be read\"
+                print (listed != \"\" && (why == \"\" || why == \"shared\")) ? listed : why
+            }")" || no "cannot be checked"
+        shared=0
+        case "$why" in
+            "") ;;
+            shared) [ "$at" != "$path" ] || no "can be changed by others than root"; shared=1 ;;
+            *) no "$why" ;;
+        esac
+        printf "%s\n" "$volumes" | AT="$at" awk "
+            /[(,] *noowners *[,)]/ && (index(\$0, \" on \" ENVIRON[\"AT\"] \" (\") || index(\$0, \" on /System/Volumes/Data (\")) { bad = 1 }
+            END { exit bad }" || no "is on a volume that ignores owners"
+        [ "$at" != "$path" ] || break
+        if [ "$at" = / ]; then rest="${path#/}"; else rest="${path#"$at"/}"; fi
+    done
+done'
+# mac_sound <folder>...: 0 when they are root's own, else 1 with the reason.
+mac_sound() {
+    local why
+    if why="$($SUDO sh -c "$MAC_SOUND" sh "$@" 2>> "$LOG" < /dev/null)"; then return 0; fi
+    printf '%s\n' "${why:-$1 cannot be checked}"
+    return 1
+}
+# mac_folder <folder>: root's folder, and those that are missing on the way to it.
+mac_folder() {
+    local at="" rest="${1#/}/"
+    mac_sound "$1" >> "$LOG" || return 1
+    while [ -n "$rest" ]; do
+        at="$at/${rest%%/*}"; rest="${rest#*/}"
+        if [ -z "$rest" ] || mac_absent "$at"; then
+            mac_root install -d -m 0755 -o root -g wheel "$at" || return 1
+        fi
+    done
+}
+
+# One installer at a time changes the node: the lock is the kernel's, on an open file, and ends with this
+# process. It comes before the record, and what is beside it is cleaned up only by who holds it.
+MAC_PREFIX_MADE=0  # 1: this run made the folder
+mac_lock() {
+    local lock="$MAC_PREFIX/install.flock"
+    if mac_absent "$MAC_PREFIX"; then MAC_PREFIX_MADE=1; fi
+    mac_folder "$MAC_PREFIX" && mac_root touch "$lock" && mac_root chmod 0644 "$lock" \
+        && { exec 8< "$lock"; } 2>> "$LOG" || fail "$MAC_PREFIX could not be made ready for the node, see $LOG. The node on this Mac is as it was."
+    lockf -s -t 0 8 2>> "$LOG" || fail "another installer is changing the node on this Mac. Run this again when it is done; the node is as it was."
+    mac_root sh -c 'rm -rf "$1/.step" "$1/.step."* "$2/.step."*' sh "$MAC_PREFIX" "$MAC_STATE"
+}
+mac_unlock() { exec 8<&-; }
+
+# The role account can change its own folders at any time, so root opens, makes and gives away nothing in
+# them: that account does it itself, and could do no more there than it can anyway.
+mac_role() { (cd / && sudo -n -u "$MAC_ROLE_USER" -H "$@"); }
+MAC_FILE='
+umask "$2"; cd "$1" || exit 1
+do="$3"; path="$4"
+for file in "$path" "$path.part"; do
+    case "/$file/" in *//*|*/../*|*/./*) printf "%s is no path below %s\n" "$path" "$1" >&2; exit 1 ;; esac
+    at=""; rest="$file/"
+    while [ -n "$rest" ]; do
+        at="$at${rest%%/*}"; rest="${rest#*/}"
+        [ ! -L "$at" ] || { printf "%s/%s is a link; it was not followed\n" "$1" "$at" >&2; exit 1; }
+        at="$at/"
+    done
+done
+folder() { case "$path" in */*) mkdir -p "${path%/*}" ;; esac; }
+case "$do" in
+    size) [ ! -f "$path" ] || wc -c < "$path" | tr -d " " ;;
+    read) cat "$path" ;;
+    drop) rm -f "$path" ;;
+    folder) folder ;;
+    write) folder && printf "%s\n" "$5" > "$path" ;;
+    # A part that root left can be replaced here, not continued.
+    fetch) { [ ! -e "$path.part" ] || [ -w "$path.part" ] || rm -f "$path.part"; } \
+        && curl -fL --retry 3 -C - -o "$path.part" "$5" ;;
+    keep) [ ! -d "$path" ] && mv -f "$path.part" "$path" ;;
+esac'
+# mac_file <node or .config> <what> <path in it> [<text or address>]: as the role account, through no link.
+mac_file() {
+    local mask=027
+    [ "$1" != .config ] || mask=022
+    mac_role sh -c "$MAC_FILE" sh "$MAC_STATE/$1" "$mask" "${@:2}" 2>> "$LOG" < /dev/null
+}
+# An older release downloaded as root and gave the files away at the end, so a download that was stopped
+# is root's. It changes hands in a folder that is closed to the role account, if it is all plain files of
+# root's; else it goes back as it is, and the role account says what it cannot use.
+mac_adopt() {
+    local name step root role odd
+    root="$($SUDO id -u < /dev/null)" && role="$(mac_role id -u < /dev/null)" && [ -n "$root" ] && [ -n "$role" ] || return 1
+    [ "$root" != "$role" ] || return 0
+    for name in model drafter; do
+        [ -n "$($SUDO find "$MAC_STATE/node/$name" -prune -type d -user "$root" 2>/dev/null < /dev/null)" ] || continue
+        step="$($SUDO mktemp -d "$MAC_STATE/.step.XXXXXX" 2>> "$LOG" < /dev/null)" && [ -n "$step" ] \
+            && mac_root mv "$MAC_STATE/node/$name" "$step/$name" || return 1
+        odd="$($SUDO find "$step/$name" \( ! -user "$root" -o ! -type d ! -type f -o -type f -links +1 \) 2>> "$LOG" < /dev/null)" \
+            || odd=unread
+        if [ -z "$odd" ]; then
+            mac_root chown -R "$MAC_ROLE_USER:$MAC_ROLE_USER" "$step/$name" \
+                && mac_root chmod -R u=rwX,g=rX,o= "$step/$name" || return 1
+        fi
+        mac_root mv -h "$step/$name" "$MAC_STATE/node/$name" && mac_root rmdir "$step" || return 1
+    done
+}
+
+# What root installs was downloaded and checked in a folder that the user can change, so root takes a
+# copy into a closed folder of its own, compares that with the signed sums there, and uses only that.
+# The folder is this run's alone.
+MAC_STEP=""
+MAC_STEP_ON=0  # 1: the folder is made, and the sums in it are checked
+MAC_SUMS=""
+mac_step_begin() {
+    MAC_STEP="$($SUDO mktemp -d "$MAC_PREFIX/.step.XXXXXX" 2>> "$LOG" < /dev/null)" && [ -n "$MAC_STEP" ] || return 1
+    if [ "$RELEASE_SIGNED" = 1 ]; then
+        mac_copy SHA256SUMS && mac_copy SHA256SUMS.sig \
+            && printf '%s\n' "$SIGNERS" | $SUDO tee "$MAC_STEP/signers" > /dev/null 2>> "$LOG" || return 1
+        if ! $SUDO sh -c 'ssh-keygen -Y verify -f "$1/signers" -I ragon-release -n ragon-release \
+                -s "$1/SHA256SUMS.sig" < "$1/SHA256SUMS"' sh "$MAC_STEP" >> "$LOG" 2>&1 < /dev/null; then
+            say "   ❌ SHA256SUMS changed after it was checked; nothing was taken from this download. Run this again."
+            return 1
+        fi
+        MAC_SUMS="$($SUDO cat "$MAC_STEP/SHA256SUMS" 2>> "$LOG" < /dev/null)" || return 1
+    fi
+    MAC_STEP_ON=1
+}
+mac_step_end() {
+    MAC_STEP_ON=0
+    [ -n "$MAC_STEP" ] || return 0
+    mac_root rm -rf "$MAC_STEP" && MAC_STEP=""
+}
+mac_copy() { $SUDO sh -c 'umask 077; cat "$1" > "$2"' sh "$WORK/$1" "$MAC_STEP/$1" 2>> "$LOG" < /dev/null; }
+# mac_take <asset>: root's own copy of a download, in $MAC_STEP. The sum is the signed one, or, of a
+# release or bundle without a signature, the one it was checked against (CHECKED_SUMS).
+mac_take() {
+    local sum
+    [ "$MAC_STEP_ON" = 1 ] || return 1
+    sum="$(printf '%s\n%s\n' "$MAC_SUMS" "$CHECKED_SUMS" \
+        | awk -v file="$1" '{ f = $2; sub(/^\*/, "", f); if (f == file && !seen) { print $1; seen = 1 } }')"
+    [ -n "$sum" ] && mac_copy "$1" || return 1
+    if [ "$(mac_sha "$MAC_STEP/$1")" != "$sum" ]; then
+        mac_root rm -f "$MAC_STEP/$1"
+        say "   ❌ $1 changed after it was checked; it was not used. Run this again."
+        return 1
+    fi
+}
+# mac_program <name>: the release's program, for the daemon: root-owned, and noted with its own sum.
+mac_program() {
+    local sum
+    mac_take "$1-$TARGET.gz" \
+        && $SUDO sh -c 'umask 077; gzip -dc "$1" > "$2"' sh "$MAC_STEP/$1-$TARGET.gz" "$MAC_STEP/$1" 2>> "$LOG" < /dev/null \
+        && sum="$(mac_sha "$MAC_STEP/$1")" \
+        && mac_note file "$sum" "$MAC_PREFIX/bin/$1" \
+        && mac_root install -m 0755 -o root -g wheel "$MAC_STEP/$1" "$MAC_PREFIX/bin/$1"
+}
 # The label of the node's mode: the cap, and the one-conversation clause only in the slower modes.
 mac_label_text() { case "$MAC_MODE" in older) echo "$MAC_OLDER_LABEL" ;; *) echo "$MAC_SLOWER_LABEL" ;; esac; }
 mac_mode_label() { [ "$MAC_MODE" = standard ] || say "  ⚠️  $(mac_label_text) ($MAC_MODE)"; }
@@ -866,39 +1058,41 @@ mac_model_needed() {  # reads the list on stdin
     echo "$total"
 }
 
-# mac_model_fetch: downloads what is missing into the state folder as root, each file to .part, resumed
+# mac_model_fetch: the role account downloads what is missing into its folder, each file to .part, resumed
 # where a stopped run left it, checked against its sha256 (the Hub's LFS id, the registry's) and only
 # then renamed. A .part that is too big or does not match is removed, so the next run starts it again.
-# Owned by the role account at the end.
 mac_model_fetch() {
     local dir="$MAC_STATE/node" path url sha size got have
     while IFS=$'\t' read -r path url sha size; do
-        if [ "$(mac_size "$dir/$path")" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_sha "$dir/$path")" = "$sha" ]; }; then
+        have="$(mac_file node size "$path")" || return 1
+        if [ "$have" = "$size" ] && { [ "$sha" = - ] || [ "$(mac_file node read "$path" | sha256 /dev/stdin)" = "$sha" ]; }; then
             continue
         fi
         mac_note_dirs "$dir" "$(dirname "$dir/$path")" && mac_note_new data "$dir/$path.part" || return 1
-        mac_root install -d -m 0750 "$(dirname "$dir/$path")" || return 1
-        have="$(mac_size "$dir/$path.part")"
-        if [ -n "$have" ] && [ "$have" -gt "$size" ]; then mac_root rm -f "$dir/$path.part"; fi
+        mac_file node folder "$path" || return 1
+        have="$(mac_file node size "$path.part")" || return 1
+        if [ -n "$have" ] && [ "$have" -gt "$size" ]; then mac_file node drop "$path.part" || return 1; fi
         say "   ↓ $path ($((size / 1048576)) MB)"
-        mac_root curl -fL --retry 3 -C - -o "$dir/$path.part" "$url" || {
+        mac_file node fetch "$path" "$url" >> "$LOG" || {
             # A .part that is already whole answers a resume with an error: it is checked below.
-            [ "$(mac_size "$dir/$path.part")" = "$size" ] || return 1
+            [ "$(mac_file node size "$path.part")" = "$size" ] || return 1
         }
-        [ "$(mac_size "$dir/$path.part")" = "$size" ] || { mac_root rm -f "$dir/$path.part"; return 1; }
-        got="$(mac_sha "$dir/$path.part")"
+        [ "$(mac_file node size "$path.part")" = "$size" ] || { mac_file node drop "$path.part"; return 1; }
+        got="$(mac_file node read "$path.part" | sha256 /dev/stdin)"
         if [ "$sha" != - ]; then
-            [ "$got" = "$sha" ] || { mac_root rm -f "$dir/$path.part"; echo "$path: sha256 $got, expected $sha" >> "$LOG"; return 1; }
+            [ "$got" = "$sha" ] || { mac_file node drop "$path.part"; echo "$path: sha256 $got, expected $sha" >> "$LOG"; return 1; }
         fi
         mac_note file "$got" "$dir/$path" || return 1
-        mac_root mv "$dir/$path.part" "$dir/$path" || return 1
+        mac_file node keep "$path" || return 1
     done
-    mac_root chown -R "$MAC_ROLE_USER" "$dir/model" "$dir/drafter" \
-        && mac_root chmod -R u=rwX,g=rX,o= "$dir/model" "$dir/drafter"
 }
 
 MAC_NODE=0
 [ "$ROLE" = "node" ] && [ "$os" = "apple-darwin" ] && MAC_NODE=1
+# sudo on a Mac keeps the caller's PATH, where a folder that the user can change may come first
+# (Homebrew's is one): root's tools, and sudo itself, are the system's. RAGON_MAC_PATH is for the tests.
+USER_PATH="$PATH"
+if [ "$MAC_NODE" = 1 ]; then PATH="${RAGON_MAC_PATH:-/usr/bin:/bin:/usr/sbin:/sbin}"; export PATH; fi
 if [ "$UNDO_REMOTE_LOGIN" = 1 ]; then
     [ "$MAC_NODE" = 1 ] && [ "$DRY_RUN" = 0 ] || fail "--undo-remote-login requires --role node on macOS, without --dry-run."
     mac_undo_remote_login
@@ -988,6 +1182,8 @@ venv_refusal() {
         echo "it is a mount point"
         return 0
     fi
+    # A repair runs and removes the interpreters in `bin`: behind a link they are somebody else's.
+    if [ -L "$dir/bin" ]; then echo "its bin is a link"; return 0; fi
     if [ -z "$held" ] || [ -f "$dir/first-install-unfinished" ]; then return 0; fi
     if [ -f "$dir/pyvenv.cfg" ] && grep -qs '^home *=' "$dir/pyvenv.cfg"; then
         for info in "$dir"/lib/python3*/site-packages/*.dist-info; do
@@ -1012,6 +1208,7 @@ WORK="$(mktemp -d)"
 KEEPALIVE=""
 MOUNTED=""
 cleanup() {
+    if [ -n "$MAC_STEP" ]; then mac_step_end || true; fi
     if [ -n "$MOUNTED" ]; then hdiutil detach "$MOUNTED" -force -quiet 2>/dev/null || true; fi
     rm -rf "$WORK"
     if [ -n "$KEEPALIVE" ]; then kill "$KEEPALIVE" 2>/dev/null || true; fi
@@ -1040,8 +1237,8 @@ else
     # a gh login carries far more access than reading a release). It is only ever sent to the API
     # root, never to a download URL the release names.
     TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-    if [ -z "$TOKEN" ] && [ "$REPO" != "$PUBLIC_REPO" ] && command -v gh >/dev/null 2>&1; then
-        TOKEN="$(gh auth token 2>/dev/null || true)"
+    if [ -z "$TOKEN" ] && [ "$REPO" != "$PUBLIC_REPO" ]; then
+        TOKEN="$(PATH="$USER_PATH"; gh auth token 2>/dev/null || true)" # the user's own tool, with the user's rights
     fi
     auth=()
     [ -n "$TOKEN" ] && auth=(-H "Authorization: Bearer $TOKEN")
@@ -1147,6 +1344,8 @@ manifest_digest() {
 }
 
 RELEASE_SIGNED=0
+SIGNERS=""
+CHECKED_SUMS=""  # "<sha256>  <asset>" of each download that was compared with it
 CHECKOUT_BUNDLE=0
 SIGNATURE_NOTE=""
 if [ -n "$(asset_url SHA256SUMS.sig)" ]; then
@@ -1154,7 +1353,8 @@ if [ -n "$(asset_url SHA256SUMS.sig)" ]; then
 check the release's signature and was not found. On Debian and Ubuntu: sudo apt install openssh-client."
     fetch SHA256SUMS.sig || fail "${FETCH_ERR:+$FETCH_ERR: }could not download SHA256SUMS.sig."
     fetch SHA256SUMS || fail "release $TAG has SHA256SUMS.sig but no SHA256SUMS; nothing was installed."
-    printf '%s\n' "$RELEASE_KEYS" | signers > "$WORK/allowed_signers"
+    SIGNERS="$(printf '%s\n' "$RELEASE_KEYS" | signers)"
+    printf '%s\n' "$SIGNERS" > "$WORK/allowed_signers"
     # A key rotation: the release names the new key, signed by a key trusted here under a namespace
     # of its own (specs/DREAMFERENCE_RELEASE_SIGNING.md §5).
     if [ -n "$(asset_url release-key-transition.pub)" ]; then
@@ -1163,7 +1363,9 @@ check the release's signature and was not found. On Debian and Ubuntu: sudo apt 
         ssh-keygen -Y verify -f "$WORK/allowed_signers" -I ragon-release -n ragon-release-key \
             -s "$WORK/release-key-transition.pub.sig" < "$WORK/release-key-transition.pub" >/dev/null 2>&1 \
             || fail "release $TAG names a new release key that no trusted key has signed; nothing was installed."
-        signers < "$WORK/release-key-transition.pub" >> "$WORK/allowed_signers"
+        SIGNERS="$SIGNERS
+$(signers < "$WORK/release-key-transition.pub")"
+        printf '%s\n' "$SIGNERS" > "$WORK/allowed_signers"
     fi
     if ! ssh-keygen -Y verify -f "$WORK/allowed_signers" -I ragon-release -n ragon-release \
         -s "$WORK/SHA256SUMS.sig" < "$WORK/SHA256SUMS" > "$WORK/verify.out" 2>&1; then
@@ -1380,6 +1582,11 @@ https://github.com/$REPO/releases/latest/download/install.sh && bash install.sh\
         KEEPALIVE=$!
     fi
 fi
+if [ "$MAC_NODE" = 1 ]; then
+    mkdir -p "$LOG_DIR"
+    why="$(mac_sound "$MAC_PREFIX/bin" "$MAC_STATE" "$MAC_LIBRARY/Application Support/Ragon")" \
+        || fail "a node's programs run as root, so they go only where nobody but root can change a folder on the way: $why. Make it root's (\`sudo chown root:wheel\`, \`sudo chmod go-w\`; \`ls -lde\` shows an access list) and run this again. Nothing was installed."
+fi
 
 # "Add to my cluster" of an earlier run on a Mac: done with when the Mac was paired since.
 mac_settle_join() {
@@ -1499,6 +1706,8 @@ for name in $REQUIRED $OPTIONAL; do
     if [ -n "$signed_wanted" ] && [ "$signed_wanted" != "$wanted" ]; then
         fail "$asset has mismatched checksums between $SUMS and SHA256SUMS; nothing was installed."
     fi
+    CHECKED_SUMS="$CHECKED_SUMS
+$wanted  $asset"
     gzip -dc "$WORK/$asset" > "$WORK/$name" \
         || fail "$asset could not be unpacked; nothing was installed."
     INSTALLED="$INSTALLED $name"
@@ -1535,11 +1744,13 @@ if [ "$MAC_NODE" = 1 ]; then
         fail "$engine has a link member, which an engine tarball never has. Nothing was installed."
     fi
     ENGINE="$engine"
+    CHECKED_SUMS="$CHECKED_SUMS
+$wanted  $engine"
     if [ "$MODEL" = 1 ]; then
         say "🔎 Listing the model ($MAC_MODEL_REPO) ..."
-        mac_model_list > "$WORK/model.list" || fail "could not list the model's files ($MAC_MODEL_REPO at $MAC_MODEL_REVISION from $MAC_HF, and the drafter's release). Nothing was installed."
-        MODEL_LIST="$WORK/model.list"
-        need="$(mac_model_needed < "$MODEL_LIST")"
+        # Kept here and in no file: root downloads what it names, to where it says.
+        MODEL_LIST="$(mac_model_list)" || fail "could not list the model's files ($MAC_MODEL_REPO at $MAC_MODEL_REVISION from $MAC_HF, and the drafter's release). Nothing was installed."
+        need="$(printf '%s\n' "$MODEL_LIST" | mac_model_needed)"
         space_dir="$MAC_STATE"
         while [ ! -d "$space_dir" ] && [ "$space_dir" != "/" ]; do space_dir="$(dirname "$space_dir")"; done
         free="$(df -k "$space_dir" | awk 'NR == 2 {print $4 * 1024}')"
@@ -1843,39 +2054,41 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         say "⚠️  Release $TAG has no SHA256SUMS, so $wheel is installed without a checksum check."
     fi
 
-    existing_admin=0
-    if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
-        existing_admin=1
-    fi
-    # An install of this release that stopped halfway leaves `ragon-admin` too, but no earlier set-up.
-    UNFINISHED="$VENV_DIR/first-install-unfinished"
-    set_up_before="$existing_admin"
-    if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
-    # Every path of the virtualenv's folder and the folder itself, or nothing when there is none.
-    venv_paths() {
-        if [ -e "$VENV_DIR" ]; then find "$VENV_DIR" -print0 | LC_ALL=C sort -z; fi
+    # Whether the virtualenv's own python and pip run: a python3 the system replaced, or an install
+    # killed while pip was put in, leaves a folder that only looks like one.
+    venv_whole() {
+        [ -x "$VENV_DIR/bin/python" ] && "$VENV_DIR/bin/python" -m pip --version > /dev/null 2>&1 < /dev/null
     }
-    # `python3 -m venv`; when it fails, what it made goes and what was there before stays. The mark
-    # is written first, so that a folder left by a killed install is known as ours by the next.
+    # Whether this system's python3 can make a virtualenv, tried in this run's own folder: one that
+    # cannot never touches $VENV_DIR, so nothing has to be taken away from there again.
+    venv_works() {
+        rm -rf "$WORK/venv.try"
+        python3 -m venv "$WORK/venv.try" >> "$WORK/venv.log" 2>&1 || return 1
+        rm -rf "$WORK/venv.try"
+    }
+    # `python3 -m venv` in a new folder or our own. It keeps a `bin/python` that is there, and then
+    # fails on one that cannot put pip in (gone, or an interpreter without ensurepip), so the
+    # interpreter's own names go first: python, python3 and python3.<number>, nothing else that starts
+    # so. What a failure leaves stays: the next run makes it whole.
     make_venv() {
-        local path
-        venv_paths > "$WORK/venv.before" 2>> "$WORK/venv.log" \
-            || fail "cannot read every folder in $VENV_DIR, so no virtualenv was made there."
-        if mkdir -p "$VENV_DIR" 2>> "$WORK/venv.log" \
-            && { [ "$existing_admin" = 1 ] || : >> "$UNFINISHED"; } 2>> "$WORK/venv.log" \
-            && python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1; then
-            return 0
-        fi
-        venv_paths > "$WORK/venv.after" 2>> "$WORK/venv.log" || true
-        LC_ALL=C comm -z -13 "$WORK/venv.before" "$WORK/venv.after" | LC_ALL=C sort -rz \
-            | while IFS= read -r -d '' path; do
-                if [ -d "$path" ] && [ ! -L "$path" ]; then rmdir "$path"; else rm -f "$path"; fi
-            done 2>> "$WORK/venv.log" || true
-        return 1
+        local name
+        for name in "$VENV_DIR"/bin/python "$VENV_DIR"/bin/python3 "$VENV_DIR"/bin/python3.[0-9]*; do
+            case "${name##*/python}" in 3.*[!0-9]*) continue ;; esac
+            if [ -L "$name" ] || [ -f "$name" ]; then rm -f "$name"; fi
+        done
+        python3 -m venv "$VENV_DIR" >> "$WORK/venv.log" 2>&1
     }
-    if [ ! -x "$VENV_DIR/bin/python" ]; then
+    # The downloads took a while: whose folder it is comes before anything in it runs, and again under
+    # the lock below.
+    venv_still_ours() {
+        refusal="$(venv_refusal "$VENV_DIR")"
+        [ -z "$refusal" ] \
+            || fail "cannot put the node's virtualenv in $VENV_DIR: $refusal. Nothing was put there; set RAGON_VENV to a new or empty folder, and run this again."
+    }
+    venv_still_ours
+    if ! venv_whole; then
         say "🐍 Creating $VENV_DIR ..."
-        if ! make_venv; then
+        if ! venv_works; then
             # DGX OS ships python3 without venv's ensurepip (python3-venv): measured on a fresh
             # GX10. It is installed here rather than left as a next step.
             if [ "$NODE_ROOT" = 0 ] && [ "$(id -u)" != 0 ]; then
@@ -1886,12 +2099,33 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
             $SUDO env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y python3-venv \
                 >> "$WORK/venv.log" 2>&1 < /dev/null \
                 || fail "could not install python3-venv: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
-            make_venv \
+            venv_works \
                 || fail "python3 could not create a virtualenv even with python3-venv: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
             step done "python3-venv installed (this system's python3 lacked it)"
         fi
     fi
+    # One install at a time in the folder, held on the folder itself until pip is done; and what it
+    # holds is looked at again.
+    mkdir -p "$VENV_DIR" 2>> "$WORK/venv.log" && { exec 6< "$VENV_DIR"; } 2>> "$WORK/venv.log" \
+        || fail "cannot make or read $VENV_DIR: $(tail -n 1 "$WORK/venv.log")"
+    if command -v flock > /dev/null 2>&1; then
+        flock -n 6 || fail "another install is at work in $VENV_DIR. Run this again when it is done."
+    fi
+    venv_still_ours
+    existing_admin=0
+    if [ -x "$VENV_DIR/bin/ragon-admin" ]; then
+        existing_admin=1
+    fi
+    # An install of this release that stopped halfway leaves `ragon-admin` too, but no earlier set-up.
+    UNFINISHED="$VENV_DIR/first-install-unfinished"
+    set_up_before="$existing_admin"
+    if [ -e "$UNFINISHED" ]; then set_up_before=0; fi
+    # The mark comes first, so that a folder left by a killed install is known as ours by the next.
     if [ "$existing_admin" = 0 ]; then : > "$UNFINISHED"; fi
+    if ! venv_whole; then
+        make_venv \
+            || fail "python3 could not create a virtualenv in $VENV_DIR: $(tail -n 2 "$WORK/venv.log" | tr '\n' ' ')"
+    fi
     say "📦 Installing ragon-admin and what it depends on (about 6 GB with PyTorch; a few minutes) ..."
     pip_index=()
     if [ -n "$FROM" ] && [ -d "$FROM/wheelhouse" ]; then
@@ -1904,6 +2138,7 @@ if [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
     # pip keeps an installed version it is given again, and a bundle of a checkout (node provision)
     # carries the release's version number: the wheel itself is put in place, its dependencies not.
     "$VENV_DIR/bin/python" -m pip install --quiet --force-reinstall --no-deps ${pip_index[@]+"${pip_index[@]}"} "$WORK/$wheel"
+    exec 6<&-
     link "$VENV_DIR/bin/ragon-admin" ragon-admin
     say "✅ Installed ragon-admin $TAG in $VENV_DIR"
     step done "ragon-admin $TAG installed in $VENV_DIR"
@@ -2243,15 +2478,14 @@ if [ "$MAC_NODE" = 1 ]; then
 
     # The engine and a root-owned ragon: the daemon runs nothing a user can rewrite.
     MAC_BROKEN=""
-    if mac_record_begin && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
-        && mac_root install -d -m 0755 -o root -g wheel "$MAC_PREFIX" "$MAC_PREFIX/bin" \
-        && mac_note file "$(sha256 "$INSTALL_DIR/bin/ragon")" "$MAC_PREFIX/bin/ragon" \
-        && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon" "$MAC_PREFIX/bin/ragon" \
+    mac_lock
+    if mac_record_begin && mac_note data - "$MAC_PREFIX/install.flock" \
+        && mac_note_new dir "$MAC_PREFIX/bin" && mac_note_new data "$MAC_PREFIX/remote-login.flock" \
+        && mac_folder "$MAC_PREFIX/bin" \
+        && mac_step_begin && mac_program ragon \
         && case " $INSTALLED " in
             # The daemon's Admin and supervisor look for it beside its ragon; an older release has none.
-            *" ragon-telemetry-export "*)
-                mac_note file "$(sha256 "$INSTALL_DIR/bin/ragon-telemetry-export")" "$MAC_PREFIX/bin/ragon-telemetry-export" \
-                    && mac_root install -m 0755 -o root -g wheel "$INSTALL_DIR/bin/ragon-telemetry-export" "$MAC_PREFIX/bin/ragon-telemetry-export" ;;
+            *" ragon-telemetry-export "*) mac_program ragon-telemetry-export ;;
         esac; then
         step done "ragon for the node daemon, root-owned, in $MAC_PREFIX/bin"
     else
@@ -2259,30 +2493,31 @@ if [ "$MAC_NODE" = 1 ]; then
         step failed "ragon for the node daemon: could not copy it into $MAC_PREFIX/bin, see $LOG"
     fi
     engine_version="${ENGINE#ragon-engine-macos-arm64-}"; engine_version="${engine_version%.tar.gz}"
-    staged="$MAC_PREFIX/.engine-$engine_version.new"
-    if mac_root rm -rf "$staged" \
+    staged="$MAC_STEP/engine"; engine_dir="$MAC_PREFIX/engine-$engine_version"
+    if mac_take "$ENGINE" \
         && mac_root install -d -m 0755 -o root -g wheel "$staged" \
-        && mac_root tar -xzf "$WORK/$ENGINE" -C "$staged" \
+        && mac_root tar -xzf "$MAC_STEP/$ENGINE" -C "$staged" \
         && mac_note_engine "$staged" \
         && mac_root chown -R root:wheel "$staged" \
-        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old" \
-        && { [ ! -e "$MAC_PREFIX/engine-$engine_version" ] \
-            || mac_root mv "$MAC_PREFIX/engine-$engine_version" "$MAC_PREFIX/.engine-$engine_version.old"; } \
-        && mac_root mv "$staged" "$MAC_PREFIX/engine-$engine_version" \
+        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.new" "$MAC_PREFIX/.engine-$engine_version.old" \
+        && { [ ! -e "$engine_dir" ] || mac_root mv "$engine_dir" "$staged.old"; } \
+        && { mac_root mv "$staged" "$engine_dir" \
+            || { [ ! -e "$engine_dir" ] && mac_root mv "$staged.old" "$engine_dir"; false; }; } \
         && mac_note link "engine-$engine_version" "$MAC_PREFIX/engine" \
-        && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine" \
-        && mac_root rm -rf "$MAC_PREFIX/.engine-$engine_version.old"; then
+        && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine"; then
         step done "engine $engine_version in $MAC_PREFIX/engine, checked against SHA256SUMS, root-owned"
     else
         MAC_BROKEN="$MAC_BROKEN engine"
         step failed "engine: could not unpack $ENGINE into $MAC_PREFIX, see $LOG"
     fi
+    mac_step_end || true
 
     # The role account runs the daemon and has no shell; a re-run keeps what exists.
     if mac_account "$MAC_ROLE_USER" "Ragon node" /usr/bin/false "$MAC_STATE/node" \
         && mac_note_state \
-        && mac_root install -d -m 0755 -o root -g wheel "$MAC_STATE" \
-        && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" "$MAC_STATE/node/logs"; then
+        && mac_folder "$MAC_STATE" \
+        && mac_root install -d -m 0750 -o "$MAC_ROLE_USER" -g "$MAC_ROLE_USER" "$MAC_STATE/node" \
+        && mac_file node folder logs/x && mac_adopt; then
         step done "account $MAC_ROLE_USER (hidden, no password, no shell) and $MAC_STATE"
     else
         MAC_BROKEN="$MAC_BROKEN account"
@@ -2290,9 +2525,11 @@ if [ "$MAC_NODE" = 1 ]; then
     fi
 
     MAC_MODEL_OK=0
-    if [ "$MODEL" = 1 ]; then
+    if [ "$MODEL" = 1 ] && [ "${MAC_BROKEN#*account}" != "$MAC_BROKEN" ]; then
+        step failed "model: not downloaded without the account $MAC_ROLE_USER; run this again"
+    elif [ "$MODEL" = 1 ]; then
         say "📥 Downloading the model into $MAC_STATE/node (resumable; run this again if it stops) ..."
-        if mac_model_fetch < "$MODEL_LIST"; then
+        if printf '%s\n' "$MODEL_LIST" | mac_model_fetch; then
             MAC_MODEL_OK=1
             step done "model: $MAC_MODEL_REPO, the DFlash2 drafter and its sparse head, in $MAC_STATE/node"
         else
@@ -2354,6 +2591,7 @@ if [ "$MAC_NODE" = 1 ]; then
         step failed "sidecar daemons: this engine payload has no sidecars/ (search, speech and image search not installed); use a release that packs them"
     fi
 
+    mac_unlock
     # Offer this only once the node can be used, with no pending install failure.
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
@@ -2419,7 +2657,7 @@ fi
 
 # -- the summary -----------------------------------------------------------------------------
 
-case ":$PATH:" in
+case ":$USER_PATH:" in
     *":$LINK_DIR:"*) ;;
     *)
         # The profile the user's login shell reads: zsh is the Mac's default.
@@ -2456,7 +2694,12 @@ if [ "$ROLE" = "node" ]; then
         say "  🔌 Power: for the node to return after a power loss, set \"Restore on AC power loss\" / \"Power on after power failure\" in the PC's firmware; Ragon cannot set it."
     fi
     say ""
-    if [ "${upgraded:-0}" = 1 ]; then admin node upgrade --notice || true; fi
+    if [ "${upgraded:-0}" = 1 ]; then
+        admin node upgrade --notice || true
+    elif [ "${existing_admin:-0}" = 1 ]; then
+        # The notice above says it too. Here no role was settled, but a server may run without its guard.
+        admin server guard || true
+    fi
     if [ "$FAILED" = 0 ] && [ -n "$UNFINISHED" ]; then rm -f "$UNFINISHED"; fi
     if [ "$FAILED" = 1 ]; then
         say "⚠️  Not everything succeeded: the lines with ❌ say what to run. Log: $LOG"

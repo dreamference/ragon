@@ -211,7 +211,7 @@ pub fn unit_text(ragon: &Path) -> String {
 }
 
 fn systemctl(args: &[&str]) -> Result<(), String> {
-    let status = std::process::Command::new("systemctl")
+    let status = ragon_safegit::programs::start("systemctl")
         .arg("--user")
         .args(args)
         .status()
@@ -1182,7 +1182,7 @@ fn status(environment: &Environment, dirs: &SupervisedDirs) -> i32 {
             .and_then(|state| crate::sidecar::sidecar_running_in_state(state, crate::sidecar::SIDECAR_ID))
             .unwrap_or(false)
     } else {
-        std::process::Command::new("systemctl")
+        ragon_safegit::programs::start("systemctl")
             .args(["--user", "is-active", "--quiet", UNIT_NAME])
             .status()
             .is_ok_and(|status| status.success())
@@ -1825,7 +1825,7 @@ fn valid_host(host: &str) -> bool {
 /// The hooks name `ragon-admin remote hooks on` recorded (`host` in `hooks.json`), if it is a DNS name.
 fn hooks_host(home: &Path) -> Option<String> {
     let bytes = crate::hooks::read_file(&crate::hooks::folder(home).join(crate::hooks::SETTINGS_FILE), 4096, false)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let value = ragon_web_server::admin::wire_json::value(&bytes)?;
     value.get("name").or_else(|| value.get("host"))?.as_str().map(str::to_string).filter(|host| valid_host(host))
 }
 
@@ -3306,6 +3306,14 @@ approval_timeout_s = 81
         assert_eq!(host(r#"{"host":"localhost"}"#), None, "a bare label is no DNS name");
         assert_eq!(host(r#"{"host":"-bad.example.com"}"#), None);
         assert_eq!(host(r#"{"host":"1.2.3.4:80"}"#), None);
+        for n in include_str!("../../remote-node/tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"name":"a.example.org","future":{n}}}"#);
+            assert_eq!(
+                host(&text).as_deref(),
+                (n != "1e400").then_some("a.example.org"),
+                "{n}"
+            );
+        }
         assert_eq!(host("not json"), None);
         let _ = std::fs::remove_dir_all(&home);
     }

@@ -61,7 +61,12 @@ class _Monitor:
         pass
 
 
-def _start(monkeypatch, monitor, *, start_server=None, warm=1.0, post=None, extra=()):
+_MODEL = "qwen3.8-27b-nvfp4-dflash2"
+
+
+def _start(
+    monkeypatch, monitor, *, start_server=None, warm=1.0, post=None, extra=("--model", _MODEL)
+):
     monkeypatch.setattr(ctl, "create_model_loading_monitor", lambda *a, **k: monitor)
     monkeypatch.setattr(VLLMServerManager, "start_server", start_server or (lambda self, **k: None))
     monkeypatch.setattr(VLLMServerManager, "warm_up", lambda self: warm)
@@ -85,7 +90,7 @@ def _start(monkeypatch, monitor, *, start_server=None, warm=1.0, post=None, extr
         post
         or (lambda *a, **k: MagicMock(status_code=200, json=lambda: {"choices": [{"text": "hi"}]})),
     )
-    argv = ["server", "start", "--model", "qwen3.8-27b-nvfp4-dflash2", *extra]
+    argv = ["server", "start", *extra]
     with contextlib.suppress(SystemExit):
         C.run_cli(argv)
     return None, stopped, suggested
@@ -334,7 +339,7 @@ def _launched(monkeypatch, *extra, model="qwen2.5-coder-32b"):
     """`server start` through the real `VLLMServerManager.start_server`, up to Docker.
 
     The stand-ins are the machine (GB10, host safety, memory), the Hub download and Docker itself,
-    which records what it is given.
+    which records what it is given. Without a `model` the command names none.
 
     Returns:
         tuple[list[str], dict]: The engine's `docker run` command and the environment it got.
@@ -375,7 +380,7 @@ def _launched(monkeypatch, *extra, model="qwen2.5-coder-32b"):
     monkeypatch.setattr("dreamference.hardware.download_recipe_companions", lambda *a, **k: None)
     monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: None)
 
-    argv = ["--model", model, "--no-gate", *extra]
+    argv = [*(["--model", model] if model else []), "--no-gate", *extra]
     start = VLLMServerManager.start_server
     _start(monkeypatch, _Monitor(ready=True), start_server=start, extra=argv)
     launches = [r for r in runs if r[0][:3] == ["docker", "run", "-d"]]
@@ -407,6 +412,35 @@ def test_server_start_quantization_is_the_one_the_engine_is_given(monkeypatch):
     assert _value(cmd, "--quantization") == "int8"
 
 
+@pytest.fixture
+def launched_after_init(monkeypatch, tmp_path):
+    """Starts with no flag for either model, on the file `ragon-admin init` writes for the two.
+
+    That `init` puts both flags into the file is
+    tests/test_cli_entry_points.py::test_init_keeps_every_option_it_was_given.
+    """
+    from dreamference.config.config_generator import generate_default_init_config
+
+    saved = {"model": "qwen2.5-coder-32b", "draft_model": "qwen2.5-coder-1.5b"}
+    config = generate_default_init_config(tmp_path / "saved.toml", saved, False)
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(config))
+    for name in ("DREAMFERENCE_MODEL", "DREAMFERENCE_DRAFT_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    return lambda *extra: _launched(monkeypatch, *extra, model=None)[0]
+
+
+def test_server_start_serves_the_model_that_init_saved(launched_after_init):
+    cmd = launched_after_init("--no-draft")
+    assert cmd[cmd.index("serve") + 1] == resolve_model_hf_repo("qwen2.5-coder-32b")
+    assert "--speculative-config" not in cmd
+
+
+@pytest.mark.xfail(strict=True, reason="bug #4063: server start ignores the configured draft model")
+def test_server_start_gives_the_engine_the_drafter_that_init_saved(launched_after_init):
+    speculative = json.loads(_value(launched_after_init(), "--speculative-config") or "{}")
+    assert speculative.get("model") == resolve_model_hf_repo("qwen2.5-coder-1.5b")
+
+
 def test_server_start_draft_model_is_the_drafter_the_engine_is_given(monkeypatch):
     cmd, _ = _launched(monkeypatch, "--draft-model", "qwen2.5-coder-1.5b")
     assert json.loads(_value(cmd, "--speculative-config"))["model"] == resolve_model_hf_repo(
@@ -428,12 +462,6 @@ def test_server_start_hf_token_reaches_the_container_and_stays_off_its_command(m
     assert "HF_TOKEN" in cmd
     assert env["HF_TOKEN"] == "hf_placeholder_for_the_test"
     assert not any("hf_placeholder_for_the_test" in word for word in cmd)
-
-
-@pytest.mark.xfail(strict=True, reason="bug #3811: the value never reaches the engine")
-def test_server_start_num_scheduler_steps_reaches_the_engine(monkeypatch):
-    cmd, _ = _launched(monkeypatch, "--num-scheduler-steps", "3")
-    assert _value(cmd, "--num-scheduler-steps") == "3"
 
 
 def test_server_start_attention_backend_is_the_one_the_engine_is_given(monkeypatch):
@@ -482,9 +510,25 @@ def test_dreamference_cli_controller_start_diffusion_sidecar_uses_the_flagged_mo
     _start(
         monkeypatch,
         _Monitor(ready=True),
-        extra=["--diffusion-model", "my-diffusion-checkpoint"],
+        extra=["--model", _MODEL, "--diffusion-model", "my-diffusion-checkpoint"],
     )
 
     assert sidecar_started
     assert sidecar_started[0]["model"] == "my-diffusion-checkpoint"
     assert "Diffusion model ready at http://localhost:8001/v1" in capsys.readouterr().out
+
+
+def test_server_start_refuses_num_scheduler_steps_which_no_engine_takes(monkeypatch, capsys):
+    launched = []
+    monkeypatch.setattr(VLLMServerManager, "start_server", lambda self, **k: launched.append(k))
+    argv = ["server", "start", "--model", "qwen3.8-27b-nvfp4-dflash2"]
+    with pytest.raises(SystemExit) as refusal:
+        C.run_cli([*argv, "--num-scheduler-steps", "3"])
+    assert "no engine Ragon starts takes a scheduler-step count" in str(refusal.value.code)
+    assert not launched
+
+
+def test_server_start_says_a_config_line_for_scheduler_steps_is_ignored(monkeypatch, capsys):
+    config = MagicMock(file_data={"num_scheduler_steps": 3})
+    C._refuse_scheduler_steps(MagicMock(num_scheduler_steps=None), config)
+    assert "num_scheduler_steps is ignored" in capsys.readouterr().out

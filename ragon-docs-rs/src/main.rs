@@ -145,6 +145,8 @@ enum Command {
         lib_dir: PathBuf,
         #[arg(long)]
         model_dir: PathBuf,
+        /// The hash embedder instead of the model: a test build only.
+        #[cfg(feature = "test-host")]
         #[arg(long)]
         test_embedder: bool,
         /// An OCR page under this mean confidence counts as poorly read (§20).
@@ -316,7 +318,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 collection.name,
                 collection.root.display()
             )?;
-            let test_embedder = std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("1");
+            let test_embedder = ragon_docs::controls::stand_in_embedder("1");
             if let Some(missing) = (!test_embedder).then(config::missing_runtime).flatten() {
                 writeln!(out, "Indexing waits: {missing}.")?;
             } else {
@@ -617,16 +619,14 @@ fn run(cli: Cli) -> Result<ExitCode> {
             rebuild,
         } => {
             let docs = load_docs()?;
-            // `RAGON_DOCS_TEST_HOST=direct`, as for pdf_search: the workers as plain children
-            // under `RLIMIT_AS`, without bwrap, inside whatever scope runs this (measurements in a
-            // CPU-capped scope of their own; never the product's path).
-            let direct = std::env::var("RAGON_DOCS_TEST_HOST").as_deref() == Ok("direct");
+            // Off in the program that ships.
+            let direct = ragon_docs::controls::direct_host();
             let systemd = SystemdHost;
             let rlimit = ragon_docs::host::RlimitHost::in_temp();
             let host: &dyn ragon_docs::host::Host = if direct { &rlimit } else { &systemd };
             let mut env = index::Env::real(host)?;
             env.sandbox = !direct;
-            if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("1") {
+            if ragon_docs::controls::stand_in_embedder("1") {
                 env.worker_args.push("--test-embedder".into());
             }
             let mut failed = false;
@@ -691,10 +691,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             threads,
             lib_dir,
             model_dir,
+            #[cfg(feature = "test-host")]
             test_embedder,
             send_below,
         } => {
             let mut log = std::io::stderr();
+            #[cfg(not(feature = "test-host"))]
+            let test_embedder = false;
             if test_embedder {
                 let embedder = ragon_docs::embed::HashEmbedder { dim: 64 };
                 index::index_worker_with(

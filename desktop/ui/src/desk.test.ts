@@ -4,13 +4,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { localReference } from "./artifacts";
 import { DeskHeaderSwitch, DeskWorkspaceContent } from "./DeskView";
-import { DeskFolderSession, deskViewField, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, withFolderView } from "./desk";
+import { DeskFolderSession, deskViewField, turnDeskSteps, describeDeskCommand, ensureDeskFolder, folderViewMode, inTaskFolder, otherSpellings, withFolderView } from "./desk";
 import { DEFAULT_PREFS, loadPrefs, savePrefs } from "./prefs";
 import type { Thread } from "./protocol/v2/Thread";
 import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import { ScriptedServer } from "./scripted-server";
 import { initialState, reduce, type TurnView } from "./store";
-import { repoRoot } from "./worktrees";
 
 const root = "/work/documents";
 const file = (fileName: string) => ({ fileName, isFile: true, isDirectory: false });
@@ -198,17 +197,20 @@ describe("the plain Work view", () => {
     const server = new ScriptedServer({ "fs/readDirectory": () => ({ entries: [] }) });
     const folder = await ensureDeskFolder(server.client, home);
     expect(folder).toBe(root);
-    expect(repoRoot(folder, [root])).toBe(root);
   });
 });
 
 describe("saved folder choices on Windows (#2561)", () => {
   it("finds a choice saved under another spelling of the same folder", () => {
-    // 0.9.11 saved the default folder with the mixed spelling; case and separators do not tell folders apart there.
+    // 0.9.11 saved the default folder with the mixed spelling; separators do not tell folders apart there.
     const saved = { "D:\\p/Documents/Ragon": "files" };
     expect(folderViewMode("D:\\p\\Documents\\Ragon", saved)).toBe("files");
     expect(deskViewField("D:\\p\\Documents\\Ragon\\", saved)).toEqual({ deskView: "files" });
-    expect(folderViewMode("d:\\P\\documents\\ragon", { "D:\\p\\Documents\\Ragon": "files" })).toBe("files");
+    // Case does in some folders: a name in another case counts once the disk says it is this folder (#2803).
+    const other = { "D:\\p\\Documents\\Ragon": "files" };
+    const same = otherSpellings("d:\\P\\documents\\ragon", other);
+    expect(same).toEqual(["D:\\p\\Documents\\Ragon"]);
+    expect(folderViewMode("d:\\P\\documents\\ragon", other, same)).toBe("files");
     expect(folderViewMode("D:\\p\\Documents\\Ragon2", saved)).toBe("code");
   });
 
@@ -216,6 +218,68 @@ describe("saved folder choices on Windows (#2561)", () => {
     const next = withFolderView({ "D:\\p/Documents/Ragon": "files" }, "D:\\p\\Documents\\Ragon", "code");
     expect(next).toEqual({ "D:\\p\\Documents\\Ragon": "code" });
     expect(folderViewMode("/work/App", { "/work/app": "files" })).toBe("code");
+  });
+});
+
+describe("saved folder choices under an 8.3 short name on Windows (#2561)", () => {
+  it("offers a short-name spelling of the folder to the disk, and takes what it says is the same folder", () => {
+    const saved = { "D:\\p\\DOCUME~1\\Ragon": "files" as const, "D:\\p\\Other": "code" as const };
+    // Opened by its long name: the short spelling is a name to ask the disk about; a plain other folder is not.
+    const same = otherSpellings("D:\\p\\Documents\\Ragon", saved);
+    expect(same).toEqual(["D:\\p\\DOCUME~1\\Ragon"]);
+    expect(folderViewMode("D:\\p\\Documents\\Ragon", saved, same)).toBe("files");
+    // Saved by its long name and opened by the short one.
+    const longSaved = { "D:\\p\\Documents\\Ragon": "files" as const, "D:\\p\\Other": "code" as const };
+    const back = otherSpellings("D:\\p\\DOCUME~1\\Ragon", longSaved);
+    expect(back).toContain("D:\\p\\Documents\\Ragon");
+    expect(withFolderView(saved, "D:\\p\\Documents\\Ragon", "code", same)).toEqual({ "D:\\p\\Other": "code", "D:\\p\\Documents\\Ragon": "code" });
+    // Without the disk's word the names stay apart, and a folder that merely has a tilde is not offered.
+    expect(folderViewMode("D:\\p\\Documents\\Ragon", saved)).toBe("code");
+    expect(otherSpellings("D:\\p\\Documents\\Ragon", { "D:\\p\\Documents\\Ragon~notes": "files" })).toEqual([]);
+    expect(otherSpellings("/w/DOCUME~1", { "/w/Documents": "files" })).toEqual([]);
+  });
+});
+
+describe("an 8.3 short-name spelling is offered only within the same drive or share (#2561)", () => {
+  const offered = (cwd: string, name: string) => otherSpellings(cwd, { [name]: "files" }).length === 1;
+  it("offers the same share, the same drive and equal other segments", () => {
+    expect(offered("\\\\srv\\share\\Documents\\Ragon", "\\\\SRV\\Share\\DOCUME~1\\Ragon")).toBe(true);
+    expect(offered("C:\\w\\PROGRA~1\\ragon", "c:\\w\\Program Files\\ragon")).toBe(true);
+  });
+  it("never offers a network path for a local folder, nor the reverse", () => {
+    expect(offered("C:\\w\\PROGRA~1\\ragon\\app", "\\\\fileserver\\team\\project")).toBe(false);
+    expect(offered("C:\\w\\dev\\ragon\\app", "\\\\fileserver\\team\\DOCUME~1")).toBe(false);
+    expect(offered("C:\\w\\dev\\ragon\\app", "\\\\fileserver\\team\\DOCUME~1\\x")).toBe(false);
+    expect(offered("C:\\w\\PROGRA~1\\app", "\\\\fileserver\\team")).toBe(false);
+    expect(offered("\\\\fileserver\\team\\DOCUME~1", "C:\\w\\PROGRA~1\\app")).toBe(false);
+  });
+  it("never offers another server, share, drive or segment", () => {
+    expect(offered("\\\\srv1\\shareA\\DOCUME~1\\app", "\\\\srv2\\shareB\\Documents\\app")).toBe(false);
+    expect(offered("\\\\srv\\shareA\\DOCUME~1\\app", "\\\\srv\\shareB\\Documents\\app")).toBe(false);
+    expect(offered("C:\\w\\DOCUME~1\\app", "D:\\w\\Documents\\app")).toBe(false);
+    expect(offered("D:\\p\\Documents\\Ragon", "D:\\x\\DOCUME~1\\Other")).toBe(false);
+    expect(offered("D:\\p\\Documents\\Ragon", "D:\\p\\DOCUME~1\\Other")).toBe(false);
+    expect(offered("D:\\DOCUME~1", "D:\\")).toBe(false);
+  });
+});
+
+describe("folders on Windows that differ in case only, or have the verbatim prefix (#2803)", () => {
+  it("keeps the choices of two folders apart, and moves one the disk knows as the same", () => {
+    const saved = { "C:\\w\\App": "files" as const };
+    expect(folderViewMode("C:\\w\\app", saved)).toBe("code");
+    expect(deskViewField("C:\\w\\app", saved)).toEqual({});
+    expect(withFolderView(saved, "C:\\w\\app", "code")).toEqual({ "C:\\w\\App": "files", "C:\\w\\app": "code" });
+    expect(withFolderView(saved, "C:\\w\\app", "code", ["C:\\w\\App"])).toEqual({ "C:\\w\\app": "code" });
+    expect(otherSpellings("/w/app", { "/w/App": "files" })).toEqual([]);
+  });
+
+  it.each([
+    ["\\\\?\\D:\\p\\Documents\\Ragon", "D:\\p\\Documents\\Ragon"],
+    ["\\\\?\\UNC\\server\\share\\repo", "\\\\server\\share\\repo"],
+  ])("takes %s for the plain name, both ways", (verbatim, plain) => {
+    expect(folderViewMode(verbatim, { [plain]: "files" })).toBe("files");
+    expect(folderViewMode(plain, { [verbatim]: "files" })).toBe("files");
+    expect(withFolderView({ [verbatim]: "files" }, plain, "code")).toEqual({ [plain]: "code" });
   });
 });
 
@@ -229,4 +293,10 @@ describe("deskViewField", () => {
     expect(deskViewField("", saved)).toEqual({});
     expect(deskViewField(null, undefined)).toEqual({});
   });
+});
+
+it("lists a file entry that names no operation as changed, not as written (tracker #3967)", () => {
+  const item = { type: "fileChange", id: "f1", status: "completed", changes: [{ path: "odd.docx" }, { path: "new.docx", kind: { type: "add" }, diff: "x" }] };
+  const turn = { id: "u1", status: "completed", items: [item], error: null, diff: null } as never;
+  expect(turnDeskSteps([turn], "/work/documents").map((step) => step.text)).toEqual(["Changed odd.docx", "Wrote new.docx"]);
 });

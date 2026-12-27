@@ -36,3 +36,37 @@ describe("BrowserCard screenshot read", () => {
     act(() => root.unmount());
   });
 });
+
+describe("BrowserCard screenshot click (#3587)", () => {
+  const show = async (onOpenShot?: (path: string) => void) => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () => root.render(<BrowserCard item={item} codexHome={HOME} scopeBucket="thread-1" readShot={async () => PNG} onOpenShot={onOpenShot} />));
+    const press = (selector: string) => act(() => host.querySelector<HTMLButtonElement>(selector)!.click());
+    return { host, press, close: () => act(() => { root.unmount(); host.remove(); }) };
+  };
+
+  it("hands the file's path over from the thumbnail and from Open, and does not grow the preview", async () => {
+    const opened: string[] = [];
+    const { host, press, close } = await show((path) => opened.push(path));
+    expect(host.querySelector(".browser-shot-trigger")!.getAttribute("title")).toBe("Open screenshot in a tab");
+    press(".browser-shot-trigger");
+    expect(opened).toEqual([SHOT]);
+    expect(host.querySelector(".browser-shot")!.classList.contains("expanded")).toBe(false);
+    press(".browser-shot-meta button");
+    expect(opened).toEqual([SHOT, SHOT]);
+    close();
+  });
+
+  it("grows and shrinks the preview where there is no tab to open it in", async () => {
+    const { host, press, close } = await show();
+    const grown = () => [host.querySelector(".browser-shot")!.classList.contains("expanded"), host.querySelector(".browser-shot-trigger")!.getAttribute("title")];
+    expect(host.querySelector(".browser-shot-meta button")).toBeNull();
+    expect(grown()).toEqual([false, "Expand screenshot preview"]);
+    press(".browser-shot-trigger");
+    expect(grown()).toEqual([true, "Shrink screenshot preview"]);
+    press(".browser-shot-trigger");
+    expect(grown()).toEqual([false, "Expand screenshot preview"]);
+    close();
+  });
+});

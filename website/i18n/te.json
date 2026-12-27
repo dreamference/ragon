@@ -109,7 +109,7 @@
  "faq.summary08": "మెషీన్ కాకుండా నాకు ఇంకా ఏమి కావాలి?",
  "faq.p09": "DGX Spark పై: DGX OS 7 లేదా Ubuntu 24.04, NVIDIA Container Toolkit తో Docker, Python 3, Git. AMD Ryzen AI Max Linux పై ఫర్మ్‌వేర్ GPU కార్వ్-అవుట్ ఉన్న Ubuntu 24.04 మరియు Docker; Apple silicon Mac పై macOS 27.2+; AMD Ryzen AI Max Windows 11 పై PowerShell. <code>ragon-admin host check</code> ఏమి తక్కువో చెబుతుంది.",
  "faq.summary10": "ఏదైనా ఎప్పుడైనా ఇంటర్నెట్‌కు చేరుతుందా?",
- "faq.p11": "మీరు లేదా ఏజెంట్ అడిగినదే, ఉదాహరణకు మీ సొంత మెషీన్‌లోని SearXNG ద్వారా వెబ్ సెర్చ్, మొదటిసారి డౌన్‌లోడ్‌లు. <code>/airgapped on</code> వాటన్నిటినీ ఆపేస్తుంది.",
+ "faq.p11": "మీరు లేదా ఏజెంట్ అడిగినదే, ఉదాహరణకు మీ సొంత మెషీన్‌లోని SearXNG ద్వారా వెబ్ సెర్చ్, మొదటిసారి డౌన్‌లోడ్‌లు. <code>/airgapped on</code> తో శాండ్‌బాక్స్‌లో నడిచే ఏజెంట్ కమాండ్‌లకు నెట్‌వర్క్ ఉండదు, వెబ్ శోధన మరియు పేజీలు తెచ్చుకోవడం ఆఫ్ అవుతాయి. అయితే అన్నీ ఆఫ్ కావు: <a href=\"https://ragon.dreamference.ai/docs/reference/privacy/#air-gapped-sessions\">ఎయిర్ గ్యాప్ వేటికి వర్తించదో చూడండి</a>.",
  "faq.summary12": "ఇది ఏ మోడల్ నడుపుతుంది?",
  "faq.p13": "Qwen3.8-27B, మా ragon-serve ఇంజిన్ మరియు drafter సహాయకుడితో (DGX Spark పై NVFP4; AMD Ryzen AI Max పై HIP, Apple silicon పై డిఫాల్ట్ Q4 ప్రొజెక్షన్లు మరియు Neural Engine తో Metal; DGX Spark పై SGLang ప్రత్యామ్నాయంగా ఉంటుంది). పేజ్డ్ KV, నిజమైన ఫోర్క్, స్ట్రక్చర్డ్ అవుట్‌పుట్ అంతర్నిర్మితం, --auto-prefix డిఫాల్ట్‌గా ఆఫ్.",
  "cta.h201": "మీ కోడ్‌ను మీ డెస్క్ మీదే ఉంచండి",

@@ -1,3 +1,6 @@
+.companies-label { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--color-ink-soft); }
+.companies-offer { margin: 0 0 16px; max-width: 30ch; text-wrap: balance; overflow-wrap: break-word; }
+@media (max-width: 599px) { #companies .companies-offer { font-size: 28px; line-height: 1.2; } }
 .companies-lead { margin: 0 0 32px; max-width: 60ch; color: var(--color-ink-soft); }
 .companies-tiers { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 16px; }
 .companies-tier { min-width: 0; padding: 24px; border: 1px solid var(--color-line); border-radius: var(--radius-card); background: var(--color-bg-soft); overflow-wrap: anywhere; }
@@ -13,7 +16,9 @@
 @media (max-width: 899px) { .companies-tiers { grid-template-columns: minmax(0,1fr); } }
 .companies-more { margin: 16px 0 0; font-size: 14px; }
 #companies-page { max-width: 960px; margin: 0 auto; padding: 0 var(--gutter); overflow-wrap: break-word; }
-#companies-page h1 { margin: var(--section-space) 0 16px; font-size: 40px; line-height: 1.15; letter-spacing: -.03em; }
+#companies-page .companies-label { margin: var(--section-space) 0 12px; }
+#companies-page h1 { margin: 0 0 16px; max-width: 26ch; font-size: 40px; line-height: 1.15; letter-spacing: -.03em; text-wrap: balance; }
+@media (max-width: 599px) { #companies-page h1 { font-size: 28px; } }
 #companies-page h2 { margin: var(--section-space) 0 16px; font-size: 24px; }
 #companies-page h3 { margin: 0 0 8px; font-size: 16px; }
 #companies-page a { text-underline-offset: 3px; }
@@ -29,8 +34,19 @@
 .cp-features col:first-child { width: 52%; }
 #companies-page .cp-features td, #companies-page .cp-features thead th + th { text-align: center; }
 .cp-from { display: inline-block; margin-inline-start: 6px; padding: 0 8px; border: 1px solid var(--color-line); border-radius: var(--radius-pill); font-size: 12px; color: var(--color-ink-soft); white-space: nowrap; }
-.cp-replies col:first-child { width: 22%; }
-.cp-replies col:nth-child(2) { width: 48%; }
+.cp-replies col:first-child { width: 24%; }
+.cp-replies col:nth-child(n+2) { width: 38%; }
+.cp-levels col:first-child { width: 28%; }
+/* On a phone three columns break plan names inside words: each plan becomes a block with labelled lines. */
+@media (max-width: 599px) {
+  #companies-page .cp-replies, #companies-page .cp-replies tbody, #companies-page .cp-replies tr, #companies-page .cp-replies th, #companies-page .cp-replies td { display: block; }
+  .cp-replies colgroup { display: none; }
+  .cp-replies thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #companies-page .cp-replies tr { padding: 10px 0; border-bottom: 1px solid var(--color-line); }
+  #companies-page .cp-replies th, #companies-page .cp-replies td { padding: 2px 8px; border: 0; }
+  #companies-page .cp-replies tbody th { font-weight: 600; }
+  .cp-replies td::before { content: attr(data-label); display: block; font-size: 13px; color: var(--color-ink-soft); }
+}
 .cp-sizing col:first-child { width: 28%; }
 .cp-sizing col:nth-child(2) { width: 18%; }
 .cp-life col:first-child { width: 36%; }

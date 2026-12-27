@@ -275,7 +275,7 @@ def test_a_level_that_cannot_be_read_counts_as_on(node):
 
 def test_the_level_is_for_the_node_itself(node):
     status, _, body = node.call("GET", access.LEVEL_PATH)
-    assert (status, body) == (404, {"error": {"message": "no route"}})  # the engine's answer
+    assert (status, body["error"]["code"]) == (404, "unknown_url")  # the gate's own answer
     assert accounts_service.LEVEL_PATH == access.LEVEL_PATH and node.asked == 0
 
     # A secondary tells its own level and never asks its primary.

@@ -17,7 +17,7 @@ import pytest
 
 from dreamference.admin import catalogue
 from dreamference.admin.backups import AdminBackups
-from dreamference.admin.runner import AdminRunner
+from dreamference.admin.runner import ALWAYS_ON, AdminRunner
 from dreamference.admin.update_power_actions import AdminUpdatePowerActions
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 
@@ -104,7 +104,8 @@ def test_t4_every_wired_action_with_no_inputs_matches_the_parser_defaults():
         if required or not AdminRunner.wired(action, {}):
             continue
         try:
-            expected = vars(parser.parse_args(action.split(".")))
+            switches = [f"--{switch}" for switch in ALWAYS_ON.get(action, ())]
+            expected = vars(parser.parse_args([*action.split("."), *switches]))
         except SystemExit:
             continue  # the parser itself needs an argument the catalogue marks optional
         assert vars(AdminRunner.build_namespace(action, {})) == expected, action
@@ -452,6 +453,33 @@ def test_planned_and_unwired_actions_are_greyed(monkeypatch):
     assert out["greyed"] is True and "SINGLE_ENDPOINT" in out["reason"]
     out = run(monkeypatch, "admin.key.list", {}, platform="linux", airgapped=False)
     assert out["greyed"] is True
+
+
+@pytest.mark.parametrize(
+    ("route", "action", "inputs", "forge_command", "extra"),
+    [
+        ("forge:backup", "forge.backup", {}, "backup", {}),
+        ("forge:restore", "forge.restore", {"check": True}, "restore", {"check": True}),
+        ("forge:restore", "forge.restore", {"check": False}, "restore", {"check": False}),
+    ],
+)
+def test_the_forge_backup_and_restore_routes_reach_their_command(
+    monkeypatch, route, action, inputs, forge_command, extra
+):
+    """The forge:backup and forge:restore routes (#3328, #3333) are not greyed and reach their command."""
+    rest = json.loads(
+        (Path(__file__).resolve().parents[1] / "ragon-rs/web/admin-rest.json").read_text()
+    )
+    routes = [r for r in rest if r["id"] == action]
+    assert [r["path"] for r in routes] == [f"/nodes/{{nodeId}}/{route}"]
+    reached: list[argparse.Namespace] = []
+    monkeypatch.setattr(AdminRunner, "_call_command", lambda ns: reached.append(ns))
+    out = AdminRunner.run({"action": action, "inputs": inputs}, platform="linux", airgapped=False)
+    assert out["ok"] is True and not out.get("greyed") and not out.get("refused"), out
+    assert len(reached) == 1
+    assert (reached[0].command, reached[0].forge_command) == ("forge", forge_command)
+    for field, value in extra.items():
+        assert getattr(reached[0], field) is value
 
 
 def test_refusals_name_no_value(monkeypatch):
@@ -1306,6 +1334,108 @@ def test_local_job_cancel_holds_lock_while_stopping_then_releases(monkeypatch):
     states[unit] = "inactive"
     settled = _exec_json({"op": "job.status", "job": job_id})
     assert settled["ok"] is True and settled["record"]["state"] == "cancelled"
+
+
+CANCEL_ADMIN = {"id": "u1", "username": "ana"}
+
+
+def _job_to_cancel(monkeypatch, unit="active", stop=(0, "inactive"), action="server.stop"):
+    """A started job whose unit is in the state `unit`; `stop`: the code of a stop, and the state after it.
+
+    Returns the job's id and the unit's states; the state None is a manager that gives no answer.
+    """
+    import subprocess as sp
+
+    from dreamference.admin.jobs import AdminJobs
+
+    node, states, _ = _fake_job_units(monkeypatch, Path.home())
+    job = _exec_json(
+        {"op": "job.start", "node": node, "action": action, "inputs": {}, "admin": CANCEL_ADMIN}
+    )["job"]
+    name = AdminJobs.unit_name(job)
+    states[name] = unit
+    asked = AdminJobs.systemctl
+
+    def manager(_cls, arguments):
+        if arguments[0] == "stop":
+            states[name] = stop[1]
+            return sp.CompletedProcess(arguments, stop[0], "", "")
+        if arguments[0] == "is-active" and states[name] is None:
+            return sp.CompletedProcess(arguments, 1, "", "Failed to connect to bus")
+        return asked(arguments)
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(manager))
+    return job, states
+
+
+def _cancel_and_read(job):
+    answer = _exec_json({"op": "job.cancel", "job": job, "admin": CANCEL_ADMIN})
+    return answer, _exec_json({"op": "job.status", "job": job})["record"]
+
+
+@pytest.mark.parametrize("unit", ["inactive", "failed"])
+def test_a_cancel_of_a_job_whose_unit_is_gone_says_that_nothing_was_stopped(monkeypatch, unit):
+    job, _ = _job_to_cancel(monkeypatch, unit, (5, unit))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is True and answer["record"]["state"] == "cancelled"
+    assert record["state"] == "cancelled"
+    said = "The job was cancelled. Its program no longer ran, so nothing was stopped."
+    assert answer["record"]["result"]["summary"] == record["result"]["summary"] == said
+
+
+@pytest.mark.parametrize("after", ["active", None])
+def test_a_failed_stop_checks_the_unit_again_after_an_inactive_read(monkeypatch, after):
+    job, _ = _job_to_cancel(monkeypatch, "inactive", (1, after))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and answer["refused"] == "cancel", answer
+    assert ("still runs" if after == "active" else "could not be read") in answer["summary"]
+    assert record["state"] == "running"
+
+
+def test_a_cancel_that_stops_the_unit_has_nothing_to_add(monkeypatch):
+    job, _ = _job_to_cancel(monkeypatch)
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is True and record["state"] == "cancelled"
+    assert record.get("result") is None
+
+
+def test_a_cancel_that_cannot_stop_the_unit_is_refused_and_can_be_repeated(monkeypatch):
+    job, states = _job_to_cancel(monkeypatch, stop=(1, "active"))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and answer["refused"] == "cancel", answer
+    assert "still runs" in answer["summary"] and "exit code 1" in answer["summary"]
+    assert record["state"] == "running"
+    # Asked again: the same, not "already ended".
+    again, _ = _cancel_and_read(job)
+    assert again["summary"] == answer["summary"]
+    # Its program ends by itself: the page still says that the cancel did not stop it.
+    states[next(iter(states))] = "inactive"
+    ended = _exec_json({"op": "job.status", "job": job})["record"]
+    assert ended["state"] == "cancelled"
+    assert "could not be stopped" in ended["result"]["summary"]
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_cancel_without_an_answer_of_the_manager_says_that_it_is_not_known(monkeypatch, code):
+    job, _ = _job_to_cancel(monkeypatch, None, (code, None))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and answer["refused"] == "cancel", answer
+    assert "could not be read" in answer["summary"]
+    assert record["state"] == "running"
+
+
+def test_a_cancel_that_cannot_run_the_manager_still_answers(monkeypatch):
+    from dreamference.admin.jobs import AdminJobs
+
+    job, _ = _job_to_cancel(monkeypatch)
+
+    def missing(_cls, arguments):
+        raise FileNotFoundError("systemctl")
+
+    monkeypatch.setattr(AdminJobs, "systemctl", classmethod(missing))
+    answer, record = _cancel_and_read(job)
+    assert answer["ok"] is False and "could not be read" in answer["summary"], answer
+    assert record["state"] == "running"
 
 
 def test_raising_result_handler_discards_raw_output_and_failure(monkeypatch):
@@ -3217,6 +3347,33 @@ def test_t17_a1f3_airgap_switch_persists_and_blocks_every_net_action(tmp_path, m
     assert called == ["google"]
 
 
+def test_the_admin_air_gap_reads_a_link_to_nothing_as_on_and_no_file_as_off(tmp_path, monkeypatch):
+    """A policy path that leads nowhere is not checked, so it is an air gap; no file is none."""
+    from dreamference.config.config_path_resolver import ConfigPathResolver
+
+    folder = tmp_path / "dreamference"
+    user_path = folder / "config.toml"
+    monkeypatch.setattr(ConfigPathResolver, "user_path", classmethod(lambda cls: user_path))
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    folder.mkdir()
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    user_path.write_text('ragon_airgapped = "off"\n', encoding="utf-8")
+    assert AdminRunner._read_configured_airgap() == ("off", True)
+    user_path.unlink()
+
+    for target in (tmp_path / "gone.toml", user_path):
+        user_path.symlink_to(target)
+        assert AdminRunner._read_configured_airgap() == ("on", False), target
+        user_path.unlink()
+
+    folder.rmdir()
+    folder.symlink_to(tmp_path / "gone")
+    assert AdminRunner._read_configured_airgap() == ("on", False)
+    folder.unlink()
+    folder.write_text("not a folder", encoding="utf-8")
+    assert AdminRunner._read_configured_airgap() == ("on", False)
+
+
 def test_a1f3_airgap_stricter_tiers_and_unwritable_targets_refuse_and_rollback(
     tmp_path, monkeypatch
 ):
@@ -4168,3 +4325,33 @@ def test_rest_pair_code_actions_match_the_real_runner_refusal():
             {"action": action, "inputs": {"user": "ana", "ttl": "1h"}}, platform="linux"
         )
         assert out["ok"] is False and out.get("greyed") is True, (action, out)
+
+
+def test_forge_status_shows_only_a_working_pull_mirror_as_a_mirror(monkeypatch):
+    """A copy whose first pull failed (#4604) is no mirror in the admin's listing."""
+    from dreamference.forge.forge_repositories import ForgeRepositories
+
+    pulled = {
+        "full_name": "owner/app",
+        "private": False,
+        "mirror": True,
+        "original_url": "http://forge-record:3200/owner/app.git",
+        "empty": True,
+        "size": 0,
+        "mirror_interval": "10m0s",
+        "mirror_updated": "2026-12-26T17:36:28Z",
+    }
+    half_made = {
+        **pulled,
+        "full_name": "owner/web",
+        "original_url": "http://forge-record:3200/owner/web.git",
+        "mirror_interval": "",
+        "mirror_updated": "0001-01-01T00:00:00Z",
+    }
+    monkeypatch.setattr(ForgeRepositories, "all", classmethod(lambda cls: [half_made, pulled]))
+    repositories, readable = AdminRunner._forge_repositories(True)
+    assert readable is True
+    assert [(repo["name"], repo["mirror"]) for repo in repositories] == [
+        ("owner/app", True),
+        ("owner/web", False),
+    ]

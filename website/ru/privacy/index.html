@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Ваша конфиденциальность | Ragon</title>
-<meta name="description" content="Что Ragon отправляет (ничего) и что устанавливает сайт Ragon.">
+<meta name="description" content="Что Ragon отправляет и чего не отправляет и что устанавливает сайт Ragon.">
 <link rel="canonical" href="https://ragon.dreamference.ai/ru/privacy/">
 <link rel="alternate" hreflang="en" href="https://ragon.dreamference.ai/en/privacy/">
 <link rel="alternate" hreflang="zh-Hans" href="https://ragon.dreamference.ai/zh/privacy/">
@@ -38,8 +38,8 @@
 <p><a href="/">Главная</a></p>
 <h1>Ваша конфиденциальность</h1>
 <p>Две разные вещи: программа, работающая на вашей машине, и этот сайт.</p>
-<h2 id="ragon">Что отправляет Ragon: ничего</h2>
-<p>Ragon, программа на вашей машине, ничего не отправляет ни нам, ни кому-либо ещё: без телеметрии, без аналитики, без отчётов о сбоях. Вы можете проверить это сами командой ragon-admin audit egress.</p>
+<h2 id="ragon">Что Ragon не отправляет</h2>
+<p>Ragon, программа на вашем компьютере, не отправляет ни нам, ни кому-либо ещё аналитику и отчёты о сбоях, а телеметрию по умолчанию не отправляет. На узле Mac или Windows администратор может включить экспорт записей о его операциях (например, названий, времени выполнения и ошибок) в коллектор, который он сам контролирует. То, что он всё же отправляет (запросы к модели, поиск, загрузки и обновления), перечислено в разделе <a href="https://ragon.dreamference.ai/docs/reference/privacy/#what-reaches-the-network-and-when">что попадает в сеть и когда</a>. Чтобы проверить сеанс агента, <code>ragon-admin audit egress</code> в Linux и <code>ragon audit egress</code> в Windows отслеживают его и сообщают, с чем он связывается; список выше охватывает больше, чем такой сеанс. У узла Mac такой проверки нет.</p>
 <h2 id="website">Что устанавливает этот сайт</h2>
 <p>Сайт — это не программа. Планируется, что на каждой странице сайта (главная, документация и блог) он будет устанавливать рекламные cookie двух сетей, чтобы позже показывать посетителям рекламу Ragon. Аудитории собираются до запуска любой рекламы.</p>
 <ul>
@@ -58,6 +58,6 @@
 <h3>Ответственный за этот сайт</h3>
 <p>Ответственный: <span>The Ragon project</span></p>
 </main>
-<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon ничего не отправляет</a></p></footer>
+<footer id="footer"><p class="footer-trust"><a href="/en/privacy/">Ragon не отправляет аналитику и отчёты о сбоях, а телеметрию — по умолчанию</a></p></footer>
 </body>
 </html>

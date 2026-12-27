@@ -714,9 +714,9 @@ fn run_tests(options: &Options, env: &[(&str, String)], worktree: &Path, test: &
         "--",
     ]);
     if cfg!(windows) {
-        command.args(["cmd", "/C", test]);
+        command.arg(ragon_safegit::programs::system("cmd.exe")).args(["/C", test]);
     } else {
-        command.args(["bash", "-c", test]);
+        command.arg(ragon_safegit::programs::find("bash").unwrap_or_else(|_| "/bin/bash".into())).args(["-c", test]);
     }
     if let Some(session) = session {
         // The sandbox helper resolves the air-gap level again by itself from this (patch 0019).

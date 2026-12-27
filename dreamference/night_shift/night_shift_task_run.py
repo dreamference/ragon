@@ -33,10 +33,12 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference import toml_reader
+from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.dreamference_config import RAGON_AIRGAPPED_LEVELS, DreamferenceConfig
 from dreamference.config.proxy_bypass import ProxyBypass
-from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV
+from dreamference.git_bash import GitBash
+from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV, TASKKILL
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
 from dreamference.night_shift.refine_prompt import NIGHT_WRITES, RefinePrompt
@@ -330,9 +332,9 @@ class NightShiftTaskRun:
         # agent's own commands left is staged with its changes: the runner cannot tell them apart.
         self._git(self.worktree, "add", "-A")
         test_result = self._run_tests(test_command) if test_command else None
-        if test_result and test_result.get("refused"):
+        if test_result and (refusal := test_result.get("refused")):
             test_result = None
-            test_source = f"{test_source}; not run: {self.REFUSED_UNSEALED}"
+            test_source = f"{test_source}; not run: {refusal}"
         if self._cancelled():
             return self._cleanup_and_finish("cancelled")
         if test_result and test_result.get("timed_out") == WINDOW_CLOSED:
@@ -541,19 +543,6 @@ class NightShiftTaskRun:
         return self.airgapped
 
     @staticmethod
-    def _bash_executable() -> str:
-        """Finds `bash` on PATH, or beside Git for Windows when only `git.exe` is on PATH."""
-        found = shutil.which("bash")
-        if found:
-            return "bash"
-        git_exe = shutil.which("git")
-        if git_exe:
-            candidate = Path(git_exe).resolve().parents[1] / "bin" / "bash.exe"
-            if candidate.is_file():
-                return str(candidate)
-        return "bash"
-
-    @staticmethod
     def _rmtree_force(folder: Path) -> None:
         """Removes `folder`, clearing read-only bits git object files carry on Windows."""
 
@@ -571,13 +560,17 @@ class NightShiftTaskRun:
         level = self._fix_level()
         sandboxed = self.USE_SANDBOX and self.settings.test_sandbox
         if level == SEALED and not self.settings.test_sandbox:
-            return {"command": test_command, "refused": True}
+            return {"command": test_command, "refused": self.REFUSED_UNSEALED}
         extra_env: dict[str, str] = {}
-        command = [self._bash_executable(), "-c", test_command]
         if sandboxed:
             command, extra_env = self.sandboxed_test_command(
                 self.ragon_bin, test_command, level, self.session
             )
+        else:
+            try:
+                command = [GitBash.executable(), "-c", test_command]
+            except BashNotFoundError as error:
+                return {"command": test_command, "refused": str(error)}
         code = self._run_capped(
             command,
             self.worktree,
@@ -1032,7 +1025,7 @@ class NightShiftTaskRun:
         if killpg is None:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    [TASKKILL, "/F", "/T", "/PID", str(process.pid)],
                     capture_output=True,
                     timeout=KILL_GRACE_S,
                     check=False,

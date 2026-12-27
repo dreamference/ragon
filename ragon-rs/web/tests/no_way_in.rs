@@ -33,7 +33,7 @@ const ORIGIN: &str = "http://127.0.0.1:3100";
 const BROWSER_COOKIE: &str = "ragon_browser_device";
 
 /// The pages a caller without an account may be shown: the sign-in pages themselves.
-const SIGN_IN_PAGES: &[&str] = &["/signin", "/device", "/codex/device", "/oauth/authorize"];
+const SIGN_IN_PAGES: &[&str] = &["/signin", "/device", "/codex/device", "/oauth/authorize", "/invite"];
 
 struct Scratch {
     dir: PathBuf,
@@ -511,7 +511,7 @@ async fn the_apps_session_opens_runs_only_with_scheduled_view_on() {
     std::fs::write(scratch.dir.join("config.toml"), "[features]\nscheduled_view = true\n").unwrap();
     std::fs::create_dir_all(&server.config.codex_home).unwrap();
     let config = server.config.codex_home.join("config.toml");
-    for off in [None, Some(""), Some("[features]\nscheduled_view = false\n"), Some("[features]\nscheduled_view = \"true\"\n"), Some("[features\nscheduled_view = true\n")] {
+    for off in [None, Some(""), Some("[features]\nscheduled_view = false\n"), Some("[features]\nscheduled_view = \"true\"\n"), Some("[features]\nscheduled_view = 7\n"), Some("[features\nscheduled_view = true\n")] {
         if let Some(text) = off {
             std::fs::write(&config, text).unwrap();
         }

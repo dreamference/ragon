@@ -1,0 +1,87 @@
+"""The Linux release lane runs the code index tests with its indexers, or fails (tracker #4083)."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+WORKFLOW = Path(__file__).resolve().parents[1] / ".github/workflows/release-build.yml"
+
+
+def _steps() -> list[dict]:
+    return yaml.safe_load(WORKFLOW.read_text())["jobs"]["ragon"]["steps"]
+
+
+def test_the_indexers_are_installed_before_the_router_tests() -> None:
+    names = [step.get("name") for step in _steps()]
+    install = names.index("Install the code indexers and their sandbox")
+    assert install < names.index("Test the code index router")
+    step = _steps()[install]
+    assert step["if"] == "${{ runner.os == 'Linux' }}"
+    for needed in ("bubblewrap", "rust-analyzer", "gradle", "JAVA_HOME", "ragon-admin code setup"):
+        assert needed in step["run"], needed
+
+
+def test_a_missing_indexer_fails_the_router_tests_on_linux() -> None:
+    step = next(s for s in _steps() if s.get("name") == "Test the code index router")
+    run = step["run"]
+    linux = run[run.index('if [ "$RUNNER_OS" = Linux ]') : run.index("\nfi")]
+    assert "export RAGON_REQUIRE_INDEXERS=1" in linux
+    assert "loginctl enable-linger" in linux
+    assert "if" not in step and "continue-on-error" not in step
+
+
+def _run_install(
+    tmp_path: Path, machine: str, env: dict[str, str]
+) -> tuple[subprocess.CompletedProcess, Path]:
+    """The install step's own script, with every command that would change the machine replaced."""
+    bin_dir, home, setup = tmp_path / "bin", tmp_path / "home", tmp_path / "setup.txt"
+    (home / ".cargo/bin").mkdir(parents=True)
+    bin_dir.mkdir()
+    stubs = {bin_dir / name: "true" for name in ("sudo", "curl")}
+    stubs[bin_dir / "sha256sum"] = "cat >/dev/null"
+    stubs[bin_dir / "uname"] = f"echo {machine}"
+    stubs[bin_dir / "ragon-admin"] = f'echo "$JAVA_HOME $*" >"{setup}"'
+    stubs[home / ".cargo/bin/rustup"] = "true"
+    for path, body in stubs.items():
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+    run = next(
+        s for s in _steps() if s.get("name") == "Install the code indexers and their sandbox"
+    )["run"]
+    done = subprocess.run(
+        ["bash", "-e", "-c", run],
+        env={
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "HOME": str(home),
+            "RUNNER_TEMP": str(tmp_path),
+            **env,
+        },
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    return done, setup
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux only")
+@pytest.mark.parametrize("machine", ["aarch64", "x86_64"])
+def test_the_install_step_finds_the_jdk_of_the_runner_image(tmp_path: Path, machine: str) -> None:
+    """The image names its JDK 17 JAVA_HOME_17_X64 on arm64 too (tracker #4141)."""
+    jdk = tmp_path / "jdk"
+    (jdk / "bin").mkdir(parents=True)
+    (jdk / "bin/java").write_text("#!/bin/sh\n")
+    (jdk / "bin/java").chmod(0o755)
+    done, setup = _run_install(tmp_path, machine, {"JAVA_HOME_17_X64": str(jdk)})
+    assert done.returncode == 0, done.stderr
+    assert setup.read_text() == f"{jdk} code setup\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux only")
+def test_the_install_step_stops_without_a_jdk(tmp_path: Path) -> None:
+    done, setup = _run_install(tmp_path, "aarch64", {})
+    assert done.returncode != 0
+    assert "JAVA_HOME_17_X64" in done.stderr
+    assert not setup.exists()

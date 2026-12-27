@@ -74,6 +74,47 @@ fn fixture_subprocess() {
     }
 }
 
+/// `$EDITOR` may be a name: it is the user's own program, not one that lies in the project the command
+/// runs in. The case runs again in a process of its own, in a project that holds such a program.
+#[cfg(unix)]
+#[test]
+fn an_editor_named_without_a_folder_does_not_come_from_the_project() {
+    use std::os::unix::fs::PermissionsExt;
+    const CASE: &str = "RAGON_EDITOR_CASE";
+    if let Some(root) = std::env::var_os(CASE) {
+        let mut h = Harness::new();
+        h.env.editor = vec!["tool".to_string()];
+        let added = h.run(&["add", "--id", "check", "--name", "Check", "--rrule", "FREQ=DAILY;BYHOUR=8;BYMINUTE=30", "--cwd", ".", "--paused", "--prompt", "look"]);
+        assert_eq!(added.exit_code, 0, "{}", added.stderr);
+        let edited = h.run(&["edit", "check"]);
+        std::fs::write(Path::new(&root).join("said"), edited.stderr).unwrap();
+        return;
+    }
+    let root = TempDir::new().unwrap();
+    for folder in ["project", "tools"] {
+        let tool = root.path().join(folder).join("tool");
+        std::fs::create_dir(tool.parent().unwrap()).unwrap();
+        std::fs::write(&tool, format!("#!/bin/sh\necho {folder} >> '{}'\n", root.path().join("ran").display())).unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let ran = |path: &str| {
+        let _ = std::fs::remove_file(root.path().join("ran"));
+        let case = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "an_editor_named_without_a_folder_does_not_come_from_the_project"])
+            .current_dir(root.path().join("project"))
+            .env(CASE, root.path())
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        assert!(case.status.success(), "{}", String::from_utf8_lossy(&case.stdout));
+        std::fs::read_to_string(root.path().join("ran")).unwrap_or_default()
+    };
+    assert_eq!(ran(&format!(".:{}", root.path().join("tools").display())), "tools\n");
+    assert_eq!(ran("."), "");
+    let said = std::fs::read_to_string(root.path().join("said")).unwrap();
+    assert!(said.contains("tool was not found"), "{said}");
+}
+
 struct Harness {
     _tmp: TempDir,
     pub env: Environment,
@@ -1815,4 +1856,70 @@ fn a_node_of_a_primary_takes_no_new_automation() {
     assert!(refused.stderr.contains("run on the primary, primary-id,"), "stderr: {}", refused.stderr);
     let listed = h.run(&["list"]).stdout;
     assert!(listed.contains("Own computer") && !listed.contains("On a node"), "{listed}");
+}
+
+#[test]
+fn doctor_names_a_requirements_file_it_cannot_read() {
+    let h = Harness::new();
+    std::fs::write(h.env.codex_home.join("requirements.toml"), "[features\n").unwrap();
+    let out = h.run(&["doctor", "--json"]);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    assert_eq!(json["automations_enabled"], false, "{json}");
+    assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains("could not be read")), "{json}");
+    // What such a file may forbid counts as forbidden, in the report and on the screen.
+    assert_eq!(json["approval_never_allowed"], false, "{json}");
+    let text = h.run(&["doctor"]).stdout;
+    assert!(text.contains("Approvals: requirements.toml forbids approval_policy"), "{text}");
+}
+
+/// Bug #3727: what the doctor shows comes from one read of each file. Neither content here allows
+/// anything, so whenever the file is replaced, no report may show a permission or go without a reason.
+#[cfg(unix)]
+#[test]
+fn doctor_shows_no_permission_while_its_requirements_file_is_replaced() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let h = Harness::new();
+    let file = h.env.codex_home.join("requirements.toml");
+    let contents = ["[features]\nin_app_local_automation = false\n", "[features\n"];
+    // The policies on their own: they must be denied with either content too.
+    let contents = contents.map(|text| format!("allowed_approval_policies = [\"on-request\"]\n{text}"));
+    std::fs::write(&file, &contents[0]).unwrap();
+    let stop = AtomicBool::new(false);
+    let wrong = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let next = file.with_extension("next");
+            for text in contents.iter().cycle() {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                std::fs::write(&next, text).unwrap();
+                std::fs::rename(&next, &file).unwrap();
+            }
+        });
+        let wrong = (0..5_000).find_map(|_| {
+            let out = h.run(&["doctor", "--json"]);
+            let json: Value = serde_json::from_str(&out.stdout).ok()?;
+            let named = json["issues"][0].as_str().is_some_and(|issue| issue.contains("requirements.toml"));
+            (json["automations_enabled"] != false || json["approval_never_allowed"] != false || !named).then_some(json)
+        });
+        stop.store(true, Ordering::Relaxed);
+        wrong
+    });
+    assert!(wrong.is_none(), "{wrong:?}");
+}
+
+/// Bug #3727: every requirements file that cannot be read is named, not only the first.
+#[test]
+fn doctor_names_each_requirements_file_it_cannot_read() {
+    let h = Harness::new();
+    let files = [h.env.system_requirements_path.clone().unwrap(), h.env.codex_home.join("requirements.toml")];
+    for file in &files {
+        std::fs::write(file, "[features\n").unwrap();
+    }
+    let out = h.run(&["doctor", "--json"]);
+    let json: Value = serde_json::from_str(&out.stdout).unwrap();
+    for file in &files {
+        let named = format!("{} could not be read", file.display());
+        assert!(json["issues"].as_array().unwrap().iter().any(|issue| issue.as_str().unwrap().contains(&named)), "{named}: {json}");
+    }
 }
