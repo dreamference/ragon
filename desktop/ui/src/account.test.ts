@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  accountConfirmed, windowOwner, accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
+  accountConfirmed, accountKey, windowOwner, accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
 import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
@@ -466,5 +466,26 @@ describe("company-account sign-in", () => {
     expect(html).toContain("ABCD-EFGH");
     expect(html).toContain("Annuler");
     expect(html).not.toContain("Se connecter avec le compte d'entreprise");
+  });
+});
+
+describe("accountKey (#3795)", () => {
+  const known: AccountState = {
+    lang: "en", text: {}, reachable: true, accounts: true, setup: false, local: true, node: "node-1", primary: "node-1", primaryId: "id-1",
+    signedIn: true, user: "ann", role: "user", apiKey: false, error: null,
+  };
+  const out: AccountState = { ...known, signedIn: false, user: null, role: null };
+
+  it.each([["with ids", true], ["from an older launcher that names none", false]])("tells accounts, nodes and a window without an account apart, %s", (_how, ids) => {
+    const keys = [known, { ...known, user: "bob" }, { ...known, primary: "node-2", primaryId: "id-2" }, { ...out, accounts: false }, { ...out, apiKey: true, apiKeyId: "0a" }, { ...out, apiKey: true, apiKeyId: "0b" }, out]
+      .map((state) => accountKey(ids ? state : { ...state, primaryId: undefined }));
+    expect(new Set(keys).size).toBe(7);
+    expect(keys[6]).toBe("");
+    expect(keys).not.toContain(null);
+  });
+
+  it("does not guess from a node that does not answer, was replaced, or names nobody", () => {
+    expect([null, { ...known, reachable: false }, { ...known, error: "busy" }, { ...known, replaced: { name: "node-1", certificate: "x" } }, { ...known, user: null }].map(accountKey))
+      .toEqual([null, null, null, null, null]);
   });
 });

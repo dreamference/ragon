@@ -175,6 +175,12 @@ describe("automation_update tool client logic", () => {
     expect(html).toContain("Decline");
   });
 
+  it("keeps a folder whose name ends with a space (dreamference/ragon-tracker#3874)", () => {
+    const call = { mode: "create", kind: "cron", name: "n", prompt: "p", rrule: "RRULE:FREQ=DAILY;BYHOUR=9;BYMINUTE=0" };
+    const folders = [{ cwd: "/w/task " }, { cwds: ["/w/task "] }, {}].map((named) => parseAutomationCall({ ...call, ...named }, "th-1", "/w/task "));
+    for (const parsed of folders) expect(JSON.stringify(parsed)).toContain('["/w/task "]');
+  });
+
   it("enforces exact 3,600-byte heartbeat envelope math, slugged id cost, and destination='thread' (B1)", () => {
     expect(
       parseAutomationCall(

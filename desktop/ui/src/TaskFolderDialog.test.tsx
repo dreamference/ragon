@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as bridge from "./bridge";
 import { TaskFolderDialog } from "./DeskView";
+import type { Claim } from "./destination";
 import { ScriptedServer } from "./scripted-server";
 
 vi.mock("./bridge", () => ({
@@ -25,6 +26,8 @@ const USE_DEFAULT = "Use ~/Documents/Ragon/";
 let host: HTMLDivElement;
 let root: Root;
 let server: ScriptedServer;
+/** What the app answers the first press with; the folder comes back with it. */
+const claim: Claim = { resolve: () => true, fail: () => true };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -41,7 +44,7 @@ afterEach(() => {
 });
 
 async function renderDialog(): Promise<DialogProps> {
-  const props: DialogProps = { client: server.client, onPick: vi.fn(), onClose: vi.fn(), notice: vi.fn() };
+  const props: DialogProps = { client: server.client, onAsk: vi.fn(() => claim), onPick: vi.fn(), onClose: vi.fn(), notice: vi.fn() };
   await act(async () => root.render(<TaskFolderDialog {...props} />));
   return props;
 }
@@ -57,7 +60,8 @@ describe("TaskFolderDialog", () => {
     expect(waiting()).toEqual([false, false, false]);
     await act(async () => buttonByText(CHOOSE)!.click());
     expect(bridge.chooseFolder).toHaveBeenCalledTimes(1);
-    expect(props.onPick).toHaveBeenCalledWith(`${HOME}/Documents/Invoices`);
+    expect(props.onPick).toHaveBeenCalledWith(`${HOME}/Documents/Invoices`, claim);
+    expect(props.onAsk).toHaveBeenCalledExactlyOnceWith(false);
     // The folder the user chose is used as it is: the default folder is neither looked for nor made.
     expect(bridge.homeFolder).not.toHaveBeenCalled();
     expect(server.methods()).toEqual([]);
@@ -73,6 +77,8 @@ describe("TaskFolderDialog", () => {
     await act(async () => buttonByText(CHOOSE)!.click());
     expect(bridge.chooseFolder).toHaveBeenCalledTimes(1);
     expect(waiting()).toEqual([true, true, true]);
+    // The place is asked for in the moment of the press, not when the picker answers (#3874).
+    expect(props.onAsk).toHaveBeenCalledExactlyOnceWith(false);
     // A second picker, the default folder and Close all wait for the one that is open.
     await act(async () => {
       buttonByText(CHOOSE)!.click();
@@ -93,7 +99,7 @@ describe("TaskFolderDialog", () => {
     vi.mocked(bridge.chooseFolder).mockResolvedValueOnce(`${HOME}/Desktop/Letters`);
     await act(async () => buttonByText(CHOOSE)!.click());
     expect(bridge.chooseFolder).toHaveBeenCalledTimes(2);
-    expect(props.onPick).toHaveBeenCalledWith(`${HOME}/Desktop/Letters`);
+    expect(props.onPick).toHaveBeenCalledWith(`${HOME}/Desktop/Letters`, claim);
   });
 
   it("makes the default folder below the home folder for 'Use ~/Documents/Ragon/' when it is missing, and hands it to the new task", async () => {
@@ -110,13 +116,14 @@ describe("TaskFolderDialog", () => {
     });
     const props = await renderDialog();
     await act(async () => buttonByText(USE_DEFAULT)!.click());
+    expect(props.onAsk).toHaveBeenCalledExactlyOnceWith(true);
     expect(bridge.homeFolder).toHaveBeenCalledTimes(1);
     expect(bridge.chooseFolder).not.toHaveBeenCalled();
     // Looked for first, made with one fixed command run in the home folder, then looked for again.
     expect(server.methods()).toEqual(["fs/readDirectory", "command/exec", "fs/readDirectory"]);
     expect(server.sent.map((sent) => sent.params?.path ?? sent.params?.cwd)).toEqual([DEFAULT_FOLDER, HOME, DEFAULT_FOLDER]);
     expect(server.sent[1].params).toMatchObject({ command: ["mkdir", "-p", "Documents/Ragon"] });
-    expect(props.onPick).toHaveBeenCalledWith(DEFAULT_FOLDER);
+    expect(props.onPick).toHaveBeenCalledWith(DEFAULT_FOLDER, claim);
     expect(props.notice).not.toHaveBeenCalled();
     expect(props.onClose).not.toHaveBeenCalled();
     expect(waiting()).toEqual([false, false, false]);
@@ -140,6 +147,6 @@ describe("TaskFolderDialog", () => {
     // Still open: the other way is there.
     vi.mocked(bridge.chooseFolder).mockResolvedValueOnce(`${HOME}/Desktop/Letters`);
     await act(async () => buttonByText(CHOOSE)!.click());
-    expect(props.onPick).toHaveBeenCalledWith(`${HOME}/Desktop/Letters`);
+    expect(props.onPick).toHaveBeenCalledWith(`${HOME}/Desktop/Letters`, claim);
   });
 });

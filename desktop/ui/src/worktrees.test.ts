@@ -25,6 +25,10 @@ describe("worktree threads", () => {
     expect(carry("C:\\wt\\ab12\\app2\\src", "C:\\wt\\ab12\\app", "C:\\src\\app")).toBe("C:\\wt\\ab12\\app2\\src");
   });
 
+  it("carry no folder whose name only begins like another's and goes on with a backslash (#3795)", () => {
+    expect(carry(String.raw`/w/app\copy`, "/w/app", "/c")).toBe(String.raw`/w/app\copy`);
+  });
+
   it("are listed under the project they were started for", () => {
     const thread = (id: string, cwd: string) => ({ id, cwd, updatedAt: 1, recencyAt: null, ephemeral: false, parentThreadId: null, turns: [] } as unknown as Thread);
     const state = reduce(initialState, { type: "threads", list: [thread("w", link.cwd), thread("l", link.sourceCwd)] });

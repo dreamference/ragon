@@ -212,7 +212,7 @@ describe("the Customize page's header (tracker #960)", () => {
 
 describe("the search window's quick actions (tracker #960)", () => {
   it("show their shortcut at the right", async () => {
-    await show(<SearchPalette chats={[]} actions={[{ id: "newChat", label: "New chat", icon: "squarePen", key: "Ctrl+N", run: vi.fn() }, { id: "x", label: "Other", icon: "folder", run: vi.fn() }]} onOpenChat={vi.fn()} onSettings={vi.fn()} onClose={vi.fn()} />);
+    await show(<SearchPalette chats={[]} found={[]} onQuery={vi.fn()} actions={[{ id: "newChat", label: "New chat", icon: "squarePen", key: "Ctrl+N", run: vi.fn() }, { id: "x", label: "Other", icon: "folder", run: vi.fn() }]} onOpenChat={vi.fn()} onSettings={vi.fn()} onClose={vi.fn()} />);
     expect([...host.querySelectorAll(".palette-option")].map((row) => row.querySelector("kbd")?.textContent)).toEqual(["Ctrl+N", undefined, undefined]);
   });
 });

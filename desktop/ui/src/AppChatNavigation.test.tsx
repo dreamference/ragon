@@ -456,6 +456,30 @@ describe("find and search chats (#3623)", () => {
     await vi.waitFor(() => expect(shown()).toBe("t5"));
   }, 20_000);
 
+  it("does not list what is found late for words that are not in the box any more (#4075)", async () => {
+    const waiting: Record<string, () => void> = {};
+    const server = await start({ pinned: [], answers: { "thread/search": { data: [], nextCursor: null } } });
+    const main = window.electronBridge!;
+    const send = main.sendMessageFromView.bind(main);
+    main.sendMessageFromView = async (raw: unknown) => {
+      const request = (raw as { message?: { id?: number; method?: string; params?: { searchTerm?: string } } }).message;
+      if (request?.method !== "thread/search") return send(raw);
+      const chat = request.params!.searchTerm === "pineapple" ? CHATS[4] : CHATS[5];
+      waiting[request.params!.searchTerm!] = () => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload: { id: request.id, result: { data: [{ thread: chat, snippet: "said there" }], nextCursor: null } } } }));
+      return null;
+    };
+    const listed = await search("pineapple");
+    const titles = () => listed().map((option) => option.querySelector(".palette-title")?.textContent?.slice(0, 6));
+    await vi.waitFor(() => expect(Object.keys(waiting)).toEqual(["pineapple"]), { timeout: 2000 });
+    await act(async () => type(host.querySelector<HTMLInputElement>('input[aria-label="Search chats"]')!, "quince"));
+    await vi.waitFor(() => expect(Object.keys(waiting)).toEqual(["pineapple", "quince"]), { timeout: 2000 });
+    await act(async () => waiting.quince());
+    await vi.waitFor(() => expect(titles()).toEqual(["Chat 6"]));
+    await act(async () => waiting.pineapple());
+    expect(titles()).toEqual(["Chat 6"]);
+    expect(server.opened()).toEqual([]);
+  }, 20_000);
+
   it("opens the same search from the command menu's Search chats entry (the shortcut has no key)", async () => {
     await start();
     expect(host.querySelector('input[aria-label="Search chats"]')).toBeNull();

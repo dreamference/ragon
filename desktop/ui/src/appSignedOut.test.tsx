@@ -217,6 +217,14 @@ describe("the window while nobody is signed in (#4314)", () => {
       draft: composer().value,
       address: window.location.hash,
     });
+    /** The account's own words are out of sight behind the dialog, and there again when it is back (#3795). */
+    const WORDS = "Fix the login page";
+    async function ownWordsAreBack(): Promise<void> {
+      await news("view", "work");
+      await openChat();
+      await settle();
+      expect(shown()).toMatchObject({ thread: "thread-1", draft: WORDS });
+    }
     /** Signs in again and reads the new question's own draft, which the dialog hid. */
     async function newQuestionDraft(): Promise<string> {
       account = ANN;
@@ -244,13 +252,15 @@ describe("the window while nobody is signed in (#4314)", () => {
       await accountChanged();
       await vi.waitFor(() => expect(gate()).not.toBeNull());
       const before = shown();
-      expect(before).toMatchObject({ thread: "thread-1", draft: "Fix the login page", address: "#work" });
+      expect(before).toMatchObject({ thread: "thread-1", draft: "", address: "#work" });
+      expect(page()).not.toContain(WORDS);
       await deliver();
       await settle();
       expect(page()).toContain("Sign in first");
       expect(shown()).toEqual(before);
       expect(left()).toEqual([]);
       expect(await newQuestionDraft()).toBe("");
+      await ownWordsAreBack();
     });
 
     it("leaves them as they were when a later reading failed and the dialog stayed up", async () => {
@@ -266,13 +276,14 @@ describe("the window while nobody is signed in (#4314)", () => {
       await settle();
       expect(gate()).not.toBeNull();
       const before = shown();
-      expect(before).toMatchObject({ thread: "thread-1", draft: "Fix the login page" });
+      expect(before).toMatchObject({ thread: "thread-1", draft: "" });
       await news("link", ASK_LINK);
       await settle();
       expect(page()).toContain("Sign in first");
       expect(shown()).toEqual(before);
       expect(left()).toEqual([]);
       expect(await newQuestionDraft()).toBe("");
+      await ownWordsAreBack();
     });
 
     it.each([["Quick Entry's question", QUICK_ENTRY], ["a link", ASK_LINK]])("sends and keeps nothing of the one the window was opened with: %s", async (_name, link) => {
@@ -326,7 +337,14 @@ describe("the window while nobody is signed in (#4314)", () => {
     await press("Enter", {}, composer());
     await settle();
     expect(left()).toEqual([]);
+    // Out of sight while nobody is signed in, and there again for the account that wrote them (#3795).
+    expect(composer().value).toBe("");
+    account = ANN;
+    await accountChanged();
+    await vi.waitFor(() => expect(gate()).toBeNull());
+    await settle();
     expect(composer().value).toBe("Fix the login page");
+    expect(left()).toEqual([]);
   });
 
   it("sends nothing from a pop-out, which draws no dialog", async () => {
@@ -362,11 +380,14 @@ describe("the window while nobody is signed in (#4314)", () => {
     await news("link", { page: "ask", prompt: "Before the account", send: true });
     await settle();
     expect(left()).toEqual([]);
-    expect(composer().value).toBe("Before the account");
-    expect(page()).toContain("could not be read which account");
+    // It is not known whose words they are until somebody is confirmed: they are kept out of sight (#3795).
+    expect(composer().value).toBe("");
+    expect(page()).toContain("It is not known right now which account is signed in");
     account = ANN;
     await act(async () => { window.dispatchEvent(new Event("storage")); });
     await settle();
+    expect(left()).toEqual([]);
+    expect(composer().value).toBe("Before the account");
     await press("Enter", {}, composer());
     await vi.waitFor(() => expect(left()).toEqual(["thread/start", "turn/start"]));
   });
@@ -473,14 +494,22 @@ describe("the window while nobody is signed in (#4314)", () => {
     });
 
     it("retains the pop-out draft and attachment when the launcher cannot confirm the account", async () => {
-      account = AWAY;
+      let answer: (state: AccountState) => void = () => {};
+      account = new Promise<AccountState>((resolve) => { answer = resolve; });
       await open("#popout=thread-1");
       await pick([PICTURE()]);
       await write(composer(), "Review this sketch");
+      await act(async () => answer(AWAY));
       expect(await leaving(() => press("Enter", {}, composer()))).toEqual([]);
+      // Out of sight while it is not known whose they are (#3795), and all there with the account.
+      expect(composer().value).toBe("");
+      expect(document.body.innerHTML).not.toContain("plan.png");
+      expect(page()).toContain("It is not known right now which account is signed in");
+      account = ANN;
+      await act(async () => { window.dispatchEvent(new Event("storage")); });
+      await settle();
       expect(composer().value).toBe("Review this sketch");
       expect(document.body.innerHTML).toContain("plan.png");
-      expect(page()).toContain("could not be read which account");
     });
 
     it("is shut in a pop-out for a picture, which stays there", async () => {
@@ -692,6 +721,45 @@ describe("a new project saved while another account signs in (#4288)", () => {
     await add();
     expect(made()).toHaveLength(1);
     expect(requests("project/update")).toHaveLength(1);
+  });
+
+  it.each([["another account", BOB], ["nobody", OUT], ["an account that cannot be read", new Error("busy")]])("sends no file of it that was still being read when the window became one of %s (#4288)", async (_who, now) => {
+    account = ANN;
+    answers["project/folder-create"] = () => "/projects/delta";
+    let read: () => void = () => {};
+    const file = new File(["Ann's private figures"], "figures.txt", { type: "text/plain" });
+    const reading = vi.fn(() => new Promise<ArrayBuffer>((resolve) => { read = () => resolve(new TextEncoder().encode("Ann's private figures").buffer as ArrayBuffer); }));
+    Object.defineProperty(file, "arrayBuffer", { value: reading });
+    await open();
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="Add new project"]')!);
+    await write(document.querySelector<HTMLInputElement>('.project-dialog input[aria-label="Name"]')!, "Delta");
+    await act(async () => {
+      const input = document.querySelector<HTMLInputElement>('.project-dialog input[type="file"]')!;
+      Object.defineProperty(input, "files", { configurable: true, value: [file] });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await click(document.querySelector<HTMLButtonElement>(".project-buttons .primary")!);
+    await vi.waitFor(() => expect(reading).toHaveBeenCalled());
+    account = now;
+    await act(async () => read());
+    await settle();
+    expect(sent.filter((message) => message.type === "project/file-write")).toEqual([]);
+  });
+
+  it("gives a project no folder that was made when the window is another account's by then, and takes it back (#4288)", async () => {
+    account = ANN;
+    projects.push({ ...PROJECT, roots: [] });
+    let made: (folder: string) => void = () => {};
+    answers["project/folder-create"] = () => new Promise((resolve) => { made = resolve; });
+    await open();
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="Project Delta"]')!);
+    await click(labelled("Add folder"));
+    await vi.waitFor(() => expect(sent.some((message) => message.type === "project/folder-create")).toBe(true));
+    account = BOB;
+    await act(async () => made("/projects/delta"));
+    await settle();
+    expect(requests("project/update")).toEqual([]);
+    expect(sent.filter((message) => message.type === "project/folder-remove").map((message) => message.folder)).toEqual(["/projects/delta"]);
   });
 
   it("makes no folder for a project when the launcher supplies only display names", async () => {

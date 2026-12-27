@@ -92,11 +92,11 @@ describe("the app's host", () => {
     const why = "The upload broke off: nothing arrived for 60 seconds.";
     const slow = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(`${why}\n`, { status: 408 }));
     await expect(upload("thread-1", file, "file", "a.bin")).rejects.toThrow(why);
-    await expect(projectFolders.write("/p", "a.bin", file)).rejects.toThrow(why);
+    await expect(projectFolders.write("/p", "a.bin", file, async () => {})).rejects.toThrow(why);
     slow.mockImplementation(async () => { throw new TypeError("Failed to fetch"); });
     const lost = "The upload broke off: the connection to the page was lost.";
     await expect(upload("thread-1", file, "file", "a.bin")).rejects.toThrow(lost);
-    await expect(projectFolders.write("/p", "a.bin", file)).rejects.toThrow(lost);
+    await expect(projectFolders.write("/p", "a.bin", file, async () => {})).rejects.toThrow(lost);
     slow.mockRestore();
   });
 

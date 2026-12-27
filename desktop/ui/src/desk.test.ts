@@ -300,3 +300,11 @@ it("lists a file entry that names no operation as changed, not as written (track
   const turn = { id: "u1", status: "completed", items: [item], error: null, diff: null } as never;
   expect(turnDeskSteps([turn], "/work/documents").map((step) => step.text)).toEqual(["Changed odd.docx", "Wrote new.docx"]);
 });
+
+it("keeps the view of a folder whose name ends with a space apart from its neighbour's (dreamference/ragon-tracker#3874)", () => {
+  const saved = withFolderView({}, "/w/task ", "files");
+  expect(folderViewMode("/w/task ", saved)).toBe("files");
+  expect(folderViewMode("/w/task", saved)).toBe("code");
+  expect(deskViewField("/w/task", saved)).toEqual({});
+  expect(deskViewField("/w/task /", saved)).toEqual({ deskView: "files" });
+});

@@ -285,7 +285,7 @@ describe("the activity view in the sidebar", () => {
 });
 
 it("names a chat's place in the search window, before its key", async () => {
-  await show(<SearchPalette chats={[{ id: "t1", title: "Tidy the parser", key: "Ctrl+1", project: "fetcher" }]} actions={[]} onOpenChat={noop} onSettings={noop} onClose={noop} />);
+  await show(<SearchPalette chats={[{ id: "t1", title: "Tidy the parser", key: "Ctrl+1", project: "fetcher" }]} found={[]} onQuery={noop} actions={[]} onOpenChat={noop} onSettings={noop} onClose={noop} />);
   expect(host.querySelector(".palette-option")!.textContent).toBe("Tidy the parserfetcherCtrl+1");
 });
 

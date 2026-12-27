@@ -8,7 +8,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { WRITE_FILE, environments, readEnvironment, writeEnvironment } from "./environments";
 import { gitEnv } from "./git";
@@ -174,6 +174,47 @@ describe("managed worktrees", () => {
       fs.chmodSync(path.join(source, ".env"), 0o644);
     }
     expect(run(source, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+  });
+
+  describe("whose folder does not answer (#4382)", () => {
+    afterEach(() => userFs.setUserFs(null));
+    const never = () => new Promise<never>(() => {});
+    // Calls of an earlier test that never came back are counted for good: only what is added says something.
+    let before = 0;
+    beforeEach(() => { before = userFs.pendingCalls(); });
+
+    it("are given up on when no folder can be made for them, and the call is counted at quit", async () => {
+      const { source, root } = repo();
+      userFs.setUserFs({ mkdirNew: never }, 1_000);
+      await expect(worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).rejects.toThrow("did not answer within");
+      expect(userFs.pendingCalls()).toBeGreaterThan(before);
+      expect(run(source, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+    }, 45_000);
+
+    it.each([["written", { writeFile: never }], ["put in place", { link: never }], ["tidied up after", { rm: never }]])("are bound with an answer when the owner's record cannot be %s, and it is not said to be another thread's", async (_what, calls) => {
+      const { source, root } = repo();
+      const made = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      userFs.setUserFs(calls, 1_000);
+      await expect(worktree.bindThread(made.root, "thread-1")).rejects.toThrow("did not answer within");
+      expect(userFs.pendingCalls()).toBeGreaterThan(before);
+    }, 45_000);
+
+    it("are snapshotted with an answer when the snapshot's index cannot be taken away", async () => {
+      const { source, root } = repo();
+      const made = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      userFs.setUserFs({ rm: never }, 1_000);
+      await expect(worktree.snapshot(made.root, "kept")).rejects.toThrow("did not answer within");
+      expect(userFs.pendingCalls()).toBeGreaterThan(before);
+    }, 45_000);
+
+    it("are removed all the same when the empty folder above them stays", async () => {
+      const { source, root } = repo();
+      const made = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      userFs.setUserFs({ rmdir: never }, 1_000);
+      await worktree.remove(source, made.root, root, "gone");
+      expect(userFs.pendingCalls()).toBeGreaterThan(before);
+      expect(fs.existsSync(made.root)).toBe(false);
+    }, 45_000);
   });
 
   it("are bound to one thread when two ask at once, and the other is told", async () => {
