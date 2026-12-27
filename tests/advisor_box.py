@@ -52,7 +52,8 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 # The one of a pair refuses an option it does not have, as the program does, and adds its command to `argv.jsonl`. With
 # `no_draft` it is a build before `--draft`; with `short` a start with drafts finds too little memory, with
 # `short_plain` any start. One that has
-# enough says what it plans to hold before it loads anything, as the program does.
+# enough says what it plans to hold before it loads anything, as the program does. `judges_at` and `loads_at` name a
+# file: a start with drafts waits for it before it judges the memory, and any start of stage 0 waits for it in its load.
 STAGE = """#!{python}
 import hashlib, json, os, signal, socket, sys, time
 sys.path[:0] = {path!r}
@@ -77,6 +78,8 @@ if a[0].endswith("ragon-glm53-pair"):
             sys.exit(64)
     with open(os.path.expanduser("~/argv.jsonl"), "a") as commands:
         commands.write(json.dumps(a) + "\\n")
+    while "--draft" in a and "judges_at" in box and not os.path.exists(box["judges_at"]):
+        time.sleep(0.05)
     if box.get("short") and "--draft" in a or box.get("short_plain"):
         print({short!r}, file=sys.stderr)
         sys.exit(75)
@@ -86,6 +89,8 @@ if "says" in box:
 if box.get("ends"):
     sys.exit(1)
 time.sleep(box.get("load_s", 0))
+while value("--stage") == "0" and "loads_at" in box and not os.path.exists(box["loads_at"]):
+    time.sleep(0.05)
 if "--listen" in a:
     loaded = "stage {{}}: layers {{}} of 48 loaded in 1.5 s, a row is 2048 bytes"
     print(loaded.format(value("--stage"), value("--layers")), file=sys.stderr, flush=True)

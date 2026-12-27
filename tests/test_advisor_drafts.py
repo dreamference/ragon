@@ -2,16 +2,21 @@
 
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from advisor_box import NODES, AdvisorBox
-from test_advisor_real import _chat, needs_proc
+from test_advisor_real import _chat, _tokenizer_json, needs_proc
 from test_advisor_two_boxes import _verdicts, boxes  # noqa: F401  (a fixture)
 
+from dreamference.advisor.advisor_http_server import AdvisorHttpServer
+from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.state import AdvisorState
 
@@ -82,6 +87,12 @@ def refused_as_in_status(pair: list[AdvisorBox]) -> None:
         assert "so the pair does not answer" in error and SWITCH in error
         assert error in pair[0].run("status").stdout.splitlines()
     assert started(pair[0]) == before
+
+
+def without_records(box: AdvisorBox) -> None:
+    """The other half's record cannot be had any more, while the stage link goes on."""
+    ssh = box.home / "bin" / "ssh"
+    ssh.write_text(ssh.read_text().replace("others =", "sys.exit(255)\nothers =", 1))
 
 
 def stage_command(box: AdvisorBox) -> list[str]:
@@ -163,6 +174,135 @@ def test_halves_that_differ_only_after_the_ready_check_refuse_the_question(
     switch(boxes[half], False)
     assert set_up(boxes[half])[0] == 0
     refused_as_in_status(boxes)
+
+
+def test_a_pair_with_drafts_has_a_stage_link_of_its_own(boxes) -> None:  # noqa: F811
+    """So that no question ever reaches a half that differs, whatever anybody knew before."""
+    drafting(boxes)
+    for box in (boxes[1], boxes[0]):
+        box.setup()
+    listening = running(boxes[1])
+    assert listening[listening.index("--listen") + 1] == str(boxes[1].ports["link"] + 1)
+    assert ask(boxes)[0] == 200
+    asking = started(boxes[0])[-1]
+    assert asking[asking.index("--peer") + 1] == f"localhost:{boxes[0].ports['link'] + 1}"
+
+
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("before", [False, True])
+def test_a_half_that_changes_its_drafts_after_the_check_answers_nothing(
+    boxes,  # noqa: F811
+    tmp_path: Path,
+    before: bool,
+    stream: bool,
+) -> None:
+    """The last check is over and stage 0 loads: half 1 is set up anew before it is dialled."""
+    drafting(boxes)
+    for box in (boxes[1], boxes[0]):
+        switch(box, before)
+        box.setup()
+    loads = tmp_path / "loads"
+    boxes[0].traits["loads_at"] = str(loads)
+    boxes[0].write()
+    count = len(started(boxes[0]))
+    with ThreadPoolExecutor(1) as pool:
+        asked = pool.submit(post, boxes, stream)
+        until = time.monotonic() + 20
+        while len(started(boxes[0])) == count and time.monotonic() < until:
+            time.sleep(0.05)
+        try:
+            switch(boxes[1], not before)
+            assert set_up(boxes[1])[0] == 0
+        finally:
+            loads.touch()
+        status, kind, body = asked.result()
+    assert (status, kind) == (503, "application/json"), body
+    error = json.loads(body)["error"]
+    assert error in boxes[0].run("status").stdout.splitlines() and SWITCH in error
+    assert len(started(boxes[0])) == count + 1
+
+
+def test_halves_that_come_to_differ_while_memory_is_given_back_start_no_stage(
+    tmp_path: Path,
+) -> None:
+    why = [""]
+    ran = tmp_path / "ran"
+
+    class Memory:
+        def give_back(self, note: object) -> str:
+            why[0] = "they differ"
+            return ""
+
+    _tokenizer_json(tmp_path / "tokenizer.json")
+    argv = [sys.executable, "-c", f"open({str(ran)!r}, 'w')"]
+    generator = StageGenerator(argv, tmp_path, memory=Memory())
+    server = AdvisorHttpServer(generator, lambda: True, 0, refusal=lambda: why[0])
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    pair = [SimpleNamespace(ports={"front": server.port})]
+    try:
+        for stream in (False, True):
+            why[0] = ""
+            status, kind, body = post(pair, stream)
+            assert (status, kind) == (503, "application/json")
+            assert json.loads(body) == {"error": "they differ"}
+    finally:
+        server.httpd.shutdown()
+        server.httpd.server_close()
+    assert not ran.exists()
+
+
+@pytest.mark.parametrize("on", [0, 1])
+def test_halves_that_differ_refuse_though_nobody_can_ask_for_the_record(boxes, on: int) -> None:  # noqa: F811
+    drafting(boxes)
+    switch(boxes[1 - on], False)
+    for box in (boxes[1], boxes[0]):
+        assert set_up(box)[0] == 0
+    without_records(boxes[0])
+    before = started(boxes[0])
+    for stream in (False, True):
+        status, kind, body = post(boxes, stream)
+        assert (status, kind) == (503, "application/json"), body
+        error = json.loads(body)["error"]
+        assert NODES[1] in error and "advisor status" in error
+    assert started(boxes[0]) == before
+
+
+@pytest.mark.parametrize("drafts", [True, False])
+def test_equal_halves_answer_though_nobody_can_ask_for_the_record(boxes, drafts: bool) -> None:  # noqa: F811
+    drafting(boxes)
+    for box in (boxes[1], boxes[0]):
+        switch(box, drafts)
+        box.setup()
+    without_records(boxes[0])
+    assert post(boxes, False)[0] == 200
+    status, kind, body = post(boxes, True)
+    assert (status, kind) == (200, "text/event-stream") and body.endswith("data: [DONE]\n\n")
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_no_question_is_taken_before_the_drafts_are_known_to_fit(
+    boxes,  # noqa: F811
+    tmp_path: Path,
+    fits: bool,
+) -> None:
+    drafting(boxes)
+    boxes[1].setup()
+    judges = tmp_path / "judges"
+    boxes[0].traits |= {"judges_at": str(judges), "short": not fits}
+    boxes[0].write()
+    with ThreadPoolExecutor(1) as pool:
+        setup = pool.submit(set_up, boxes[0])
+        until = time.monotonic() + 60
+        while not started(boxes[0]) and time.monotonic() < until:
+            time.sleep(0.05)
+        try:
+            with pytest.raises(urllib.error.URLError, match="refused"):
+                post(boxes, True)
+            assert len(started(boxes[0])) == 1
+        finally:
+            judges.touch()
+        assert setup.result()[0] == (0 if fits else 1)
+    assert not fits or ask(boxes)[0] == 200
 
 
 def test_a_running_pair_keeps_its_drafts_until_setup_runs_again(boxes) -> None:  # noqa: F811
@@ -281,12 +421,11 @@ def test_a_question_without_memory_says_so_whole_and_streamed(boxes, drafts: boo
     boxes[0].write()
     whole, streamed = post(boxes, False), post(boxes, True)
     assert whole[0] == 503
-    error = json.loads(whole[2])["error"]
-    assert "exited 75" in error
+    answer = json.loads(whole[2])
+    error = answer["error"]
+    assert "exited 75" in error and answer["reason"] == "low_memory"
     assert (f"{SWITCH} = false" in error) is drafts
-    assert streamed[:2] == (200, "text/event-stream")
-    (event,) = streamed[2].strip().split("\n\n")  # and no [DONE]
-    assert json.loads(event.removeprefix("data: ")) == {"error": error, "reason": "low_memory"}
+    assert streamed == whole  # nothing was sent before the stage began to answer
     if drafts:  # not tried without
         assert all("--draft" in command for command in started(boxes[0]))
 
