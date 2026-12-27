@@ -1,0 +1,39 @@
+--- a/runner/answers.py
++++ b/runner/answers.py
+@@ -174,18 +174,23 @@
+             records = []
+             for index, tag in enumerate(ORDER):
+                 clock = recheck(room=False)
+-                # If it might still fit, settle traffic before declaring this start.
++                dest = None
++                # If it might still fit, settle traffic and make the folder first: the last look follows all setup.
+                 if clock + 6000 <= end:
+                     transport.wait_quiet(tag)
++                    expected = plans(admission,pair,tag,remainder(tag,records),end)
++                    dest = day/expected[0]["identity"]["block"]
++                    fresh_dir(dest)
+                     clock = recheck(room=False)
+                 if clock + 6000 > end:
++                    if dest:
++                        dest.rmdir()
++                        sync_dir(day)
+                     require(index >= 4,"time expired before a required start")
+                     journal.append("skip_plain",clock=clock,booking=own,tags=list(ORDER[index:]))
+                     break
+-                expected = plans(admission,pair,tag,remainder(tag,records),end)
+                 journal.append("start",clock=clock,booking=own,plans=expected)
+-                dest = day/expected[0]["identity"]["block"]
+-                fresh_dir(dest)
++                require(now() + 6000 <= end,"fewer than 100 minutes before dispatch")
+                 transport.block(expected,dest,journal.append)
+                 journal.append("block_end")
+                 partial = evaluate(day,anchor,name,final=False)
+--- a/runner/SUMS
++++ b/runner/SUMS
+@@ -1,5 +1,5 @@
+ c3b179e9f78ab56eaa02287d60b7161dc20ad3e7e4edff93bf55bfc647cd8687  RUN.md
+-302f2735fb1f8f35efd4f5d4da002544138c7ebae3dadf5f0d0e2fd48f3ed3ea  answers.py
++a45a6b10dca126d7271e38d000ce7a29819d7355537c6aa797bbdae69deac1ca  answers.py
+ d20a1ac62940357b1be757e936b9ba316b89dcdce602ce0c34482e6b3eecd290  booking.py
+ edd0a3f3f07152ffbdf6f6f7791374f538987d1f1b52aac44600ebadd3d8499d  history.py
+ 7ed8df73f23680a90601a229955a23fe20f9e4257c25433df320e7cb49902358  result.py
