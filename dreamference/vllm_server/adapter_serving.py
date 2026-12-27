@@ -14,7 +14,7 @@ import json
 import os
 import secrets
 from contextlib import suppress
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Final
 
 from dreamference.hardware.adapter_installer import AdapterInstaller
@@ -35,15 +35,11 @@ from dreamference.vllm_server.model_gate_adapters import (
 from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
 from dreamference.vllm_server.sglang_runtime_patcher import SGLangRuntimePatcher
 
-BACKSLASH: Final[str] = "\\"
 DEFAULT_MAX_LOADED: Final[int] = 8
 FILE_MODE: Final[int] = 0o600
 GIB: Final[float] = float(1024**3)
 LIBRARY_PREFIX: Final[str] = "lora."
 LINKS_FILE: Final[str] = "library-links.json"
-MODELS_PREFIX: Final[str] = "models--"
-PARENT_PART: Final[str] = ".."
-SLASH: Final[str] = "/"
 WINDOWS_OS: Final[str] = "nt"
 
 
@@ -208,8 +204,9 @@ class AdapterServing:
         ragon-serve takes one name per adapter and loads only what resolves inside
         `--lora-library`. A snapshot sits two folders down and its files link to `blobs` beside
         them, so the library has to be the hub and each adapter needs a name at its top. The links
-        are relative, so they resolve in the container as they do here; only links `link_library()`
-        owns are removed or replaced.
+        are relative, so they resolve in the container as they do here. Only links on record as made
+        here are removed or replaced. A link that already is the one this start would make is kept
+        and recorded: older versions made them without a record.
 
         Args:
             adapters: The adapters this start serves.
@@ -222,7 +219,7 @@ class AdapterServing:
         hub = ModelDownloader.get_hf_cache_dir()
         hub_key = str(hub)
         records = cls._read_links()
-        owned = dict(records.get(hub_key, {}))
+        owned = records[hub_key] if hub_key in records else cls._listed_links()
         kept = cls._sweep_library(hub, planned, owned)
         records[hub_key] = dict(kept)
         cls._write_links(records)
@@ -247,54 +244,52 @@ class AdapterServing:
             snapshot = str(entry["snapshot"])
             if Path(snapshot).is_absolute() or PurePosixPath(snapshot).is_absolute():
                 raise OSError(f"{entry['name']} is outside the hub")
-            planned[cls.library_name(entry)] = (
-                str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
-            )
+            planned[cls.library_name(entry)] = cls._link_target(snapshot)
         return planned
 
     @classmethod
     def _sweep_library(
         cls, hub: Path, planned: dict[str, str], owned: dict[str, str]
     ) -> dict[str, str]:
-        """Unlinks stale `link_library()` symlinks in `hub` and returns owned links still current."""
+        """Unlinks the owned symlinks in `hub` that are stale and returns those already right."""
         kept: dict[str, str] = {}
         for existing in hub.glob(f"{LIBRARY_PREFIX}*"):
-            if not existing.is_symlink() or not cls._is_own_link(existing, owned):
+            if not existing.is_symlink():
                 continue
-            target = planned.get(existing.name)
-            if target is not None and target == owned.get(existing.name):
+            try:
+                target = str(existing.readlink())
+            except OSError:
+                continue
+            if target == planned.get(existing.name):
                 kept[existing.name] = target
-            else:
+            elif target == owned.get(existing.name):
                 existing.unlink()
         return kept
 
     @classmethod
-    def _is_own_link(cls, link: Path, owned: dict[str, str]) -> bool:
-        """Whether a hub symlink was created by `link_library()`."""
+    def _listed_links(cls) -> dict[str, str]:
+        """The links the last start made, by the gate's list: older versions kept no other record."""
         try:
-            target = str(link.readlink())
-        except OSError:
-            return False
-        expected = owned.get(link.name)
-        if expected is not None:
-            return target == expected
-        return cls._is_dangling_snapshot_link(link, target)
+            record = json.loads((cls.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        adapters = record.get("adapters") if isinstance(record, dict) else None
+        if not isinstance(adapters, dict):
+            return {}
+        mount = f"{ModelDownloader.CONTAINER_HF_HUB_DIR}/"
+        links: dict[str, str] = {}
+        for entry in adapters.values():
+            if not isinstance(entry, dict) or not entry.get(LIBRARY_NAME_FIELD):
+                continue
+            path = str(entry.get("path"))
+            if path.startswith(mount):
+                links[str(entry[LIBRARY_NAME_FIELD])] = cls._link_target(path.removeprefix(mount))
+        return links
 
     @staticmethod
-    def _is_dangling_snapshot_link(link: Path, target: str) -> bool:
-        """Whether an unrecorded symlink is a broken relative `models--*` hub link."""
-        if PurePosixPath(target).is_absolute() or PureWindowsPath(target).is_absolute():
-            return False
-        parts = PurePosixPath(target.replace(BACKSLASH, SLASH)).parts
-        if not parts or PARENT_PART in parts or not parts[0].startswith(MODELS_PREFIX):
-            return False
-        try:
-            link.stat()
-        except FileNotFoundError:
-            return True
-        except OSError:
-            return False
-        return False
+    def _link_target(snapshot: str) -> str:
+        """A snapshot's path in the hub as a link here spells it."""
+        return str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
 
     @classmethod
     def _read_links(cls) -> dict[str, dict[str, str]]:
