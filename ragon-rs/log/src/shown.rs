@@ -57,36 +57,39 @@ fn lookalike_script(c: char) -> bool {
     matches!(c, '\u{370}'..='\u{3ff}' | '\u{400}'..='\u{52f}' | '\u{1f00}'..='\u{1fff}') && c.is_alphabetic()
 }
 
-/// Where in `text` the Cyrillic and Greek letters stand that are inside a word with Latin letters:
-/// a word of one script is read as it is; one of two scripts is where a name is made to look like another.
+/// Whether a Cyrillic or Greek letter is drawn like a Latin one.
+fn passes_for_latin(c: char) -> bool {
+    "АВЕЁКМНОРСТУХЅІЇЈҮӀԀҺԚԜѴаекорсухёѕіїјүӏԁһԛԝѵΑΒΕΖΗΙΚΜΝΟΡΤΥΧαγικνορυχϲϳ".contains(c)
+}
+
+/// Where in `text` the Cyrillic and Greek letters stand that can be read as letters of another
+/// alphabet. In a word (letters and their accents) these are all of them when the word also has
+/// letters of a second alphabet, and when the word is made only of letters that pass for Latin ones
+/// and stands in a piece (no space in it: a name, a path) that has Latin letters. A word with a letter
+/// of its own is read as it is, and so is a piece in one alphabet.
 fn mixed_script_letters(text: &str) -> Vec<usize> {
+    let cyrillic = |c: char| lookalike_script(c) && matches!(c, '\u{400}'..='\u{52f}');
+    let other = |c: char| c.is_alphabetic() && !lookalike_script(c) && !combining(c);
     let mut found = Vec::new();
-    let mut word: Vec<usize> = Vec::new();
-    let mut latin = false;
-    let mut flush = |word: &mut Vec<usize>, latin: &mut bool| {
-        if *latin {
-            found.append(word);
-        }
-        word.clear();
-        *latin = false;
-    };
-    for (at, c) in text.char_indices() {
-        if c.is_alphabetic() || combining(c) {
-            latin |= c.is_ascii_alphabetic() || ('\u{c0}'..='\u{24f}').contains(&c);
-            if lookalike_script(c) {
-                word.push(at);
+    for piece in text.split(char::is_whitespace) {
+        let start = piece.as_ptr() as usize - text.as_ptr() as usize;
+        let latin = piece.chars().any(other);
+        for word in piece.split(|c: char| !c.is_alphabetic() && !combining(c)) {
+            let lookalikes = || word.chars().filter(|&c| lookalike_script(c));
+            let two_scripts = word.chars().any(other) || (lookalikes().any(cyrillic) && lookalikes().any(|c| !cyrillic(c)));
+            if two_scripts || (latin && lookalikes().all(passes_for_latin)) {
+                let at = start + (word.as_ptr() as usize - piece.as_ptr() as usize);
+                found.extend(word.char_indices().filter(|&(_, c)| lookalike_script(c)).map(|(i, _)| at + i));
             }
-        } else {
-            flush(&mut word, &mut latin);
         }
     }
-    flush(&mut word, &mut latin);
     found
 }
 
 /// One line, written out so that it can be read back: a backslash is two, so that an escape written
 /// here never looks like the same characters in the text. A space at the end can not be seen.
-/// What only looks alike (a letter of another alphabet, an accent as a character of its own) stays.
+/// An accent that stands as a character of its own is written out, and so is a letter of another
+/// alphabet where it can be read as a Latin one (`mixed_script_letters`).
 fn line(text: &str, writes: Writes) -> String {
     let seen = text.trim_end_matches(' ').len();
     let mixed = mixed_script_letters(text);
