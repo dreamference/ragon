@@ -20,9 +20,11 @@ Every user-facing text is in ``TEXT``, English source with keys ready for the tr
 import hashlib
 import json
 import secrets
+import shutil
 import sqlite3
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Final
 
 from dreamference.accounts.accounts_error import AccountsError
@@ -102,7 +104,7 @@ class AccountLifecycle:
         self.store = store
         self.send = send
         self.export = export or self._account_record
-        self.wipe = wipe
+        self.wipe = wipe or self._wipe_home
         self.clock = clock
         self.store.db.executescript(SCHEMA)
         self.store.db.commit()
@@ -151,29 +153,42 @@ class AccountLifecycle:
         Raises:
             AccountsError: For the admin's own account, a service account or the last admin.
         """
-        user = self.store.user_by_name(name)
-        if user["username"].lower() == admin.lower():
+        if name.casefold() == admin.casefold():
             raise AccountsError(self.text("lifecycle.self"))
-        if user["service"]:
-            raise AccountsError(self.text("lifecycle.service", name=user["username"]))
-        uid = user["user_id"]
-        # The removal ends a provider suspension; its time goes with the bindings, whose 30 days run on.
-        since = self.store.provider_suspended_since(uid)
-        bound = [
-            [row["chat_kind"], row["chat_identity"], row["created"], since]
-            for row in self.store.db.execute(
-                "SELECT chat_kind, chat_identity, created FROM bindings WHERE user_id = ?", (uid,)
+        return self.start_removal(name, admin)
+
+    def start_removal(
+        self, name: str, actor: str, *, erase_id: str | None = None
+    ) -> dict[str, Any]:
+        """Disable the account and record the keep in the same commit as revocation.
+
+        A self-delete supplies the authenticated account id and expires immediately.
+        """
+        db = self.store.db
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            user = self.store.user_by_name(name)
+            uid = user["user_id"]
+            if user["service"] or (erase_id is not None and erase_id != uid):
+                raise AccountsError(self.text("lifecycle.service", name=name))
+            since = self.store.provider_suspended_since(uid)
+            bound = [
+                [row["chat_kind"], row["chat_identity"], row["created"], since]
+                for row in db.execute(
+                    "SELECT chat_kind, chat_identity, created FROM bindings WHERE user_id = ?",
+                    (uid,),
+                )
+            ]
+            now = self.clock()
+            until = now if erase_id is not None else now + KEEP_SECONDS
+            db.execute(
+                "INSERT INTO lifecycle_removed VALUES (?, ?, ?, ?, ?, ?)",
+                (uid, user["username"], now, until, actor, json.dumps(bound)),
             )
-        ]
-        self.store.remove_user(name)  # revokes sessions, devices and keys, drops the bindings
-        now = self.clock()
-        until = now + KEEP_SECONDS
-        self.store.db.execute(
-            "INSERT OR REPLACE INTO lifecycle_removed VALUES (?, ?, ?, ?, ?, ?)",
-            (uid, user["username"], now, until, admin, json.dumps(bound)),
-        )
-        self.store.db.commit()
-        self._audit("delete", user["username"], admin)
+            self.store.remove_user(name)
+        if erase_id is not None:
+            self._erase(uid, user["username"])
+        self._audit("delete", user["username"], actor)
         date = time.strftime("%Y-%m-%d", time.gmtime(until))
         return {
             "name": user["username"],
@@ -204,22 +219,30 @@ class AccountLifecycle:
             AccountsError: When it is not kept, the keep is over, or the name is taken again.
         """
         row = self._by_name(name)
-        taken = self.store.db.execute(
-            "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL", (name.lower(),)
-        ).fetchone()
-        if taken:
-            raise AccountsError(self.text("lifecycle.name_taken", name=row["username"]))
-        uid = row["user_id"]
-        self.store.db.execute("UPDATE users SET removed = NULL WHERE user_id = ?", (uid,))
-        for kind, identity, created, *since in json.loads(row["bindings"]):
-            if since and since[0] and self.store.suspension_over(since[0], self.clock()):
-                continue
-            self.store.db.execute(
-                "INSERT OR IGNORE INTO bindings VALUES (?, ?, ?, ?)", (kind, identity, uid, created)
-            )
-        self.store.db.execute("DELETE FROM lifecycle_removed WHERE user_id = ?", (uid,))
-        self.store.db.execute("DELETE FROM lifecycle_exports WHERE user_id = ?", (uid,))
-        self.store.db.commit()
+        with self.store.db:
+            self.store.db.execute("BEGIN IMMEDIATE")
+            if not self.store.db.execute(
+                "SELECT 1 FROM lifecycle_removed WHERE user_id = ? AND purge_after > ?",
+                (row["user_id"], self.clock()),
+            ).fetchone():
+                raise AccountsError(self.text("lifecycle.not_removed", name=name))
+            taken = self.store.db.execute(
+                "SELECT 1 FROM users WHERE username_lower = ? AND removed IS NULL",
+                (row["username"].lower(),),
+            ).fetchone()
+            if taken:
+                raise AccountsError(self.text("lifecycle.name_taken", name=row["username"]))
+            uid = row["user_id"]
+            self.store.db.execute("UPDATE users SET removed = NULL WHERE user_id = ?", (uid,))
+            for kind, identity, created, *since in json.loads(row["bindings"]):
+                if since and since[0] and self.store.suspension_over(since[0], self.clock()):
+                    continue
+                self.store.db.execute(
+                    "INSERT OR IGNORE INTO bindings VALUES (?, ?, ?, ?)",
+                    (kind, identity, uid, created),
+                )
+            self.store.db.execute("DELETE FROM lifecycle_removed WHERE user_id = ?", (uid,))
+            self.store.db.execute("DELETE FROM lifecycle_exports WHERE user_id = ?", (uid,))
         self._audit("restore", row["username"], admin)
         return {
             "name": row["username"],
@@ -281,22 +304,70 @@ class AccountLifecycle:
         self.store.audit("export", kept["username"], "person", "ok")
         return self.export(user_id, kept["username"])
 
-    def _erase(self, user_id: str, username: str) -> None:
-        if self.wipe is not None:
-            self.wipe(user_id, username)
-        for table in (
-            "tokens",
-            "keys",
-            "bindings",
-            "pairing_codes",
-            "usage",
-            "lifecycle_exports",
-            "lifecycle_removed",
+    def _wipe_home(self, user_id: str, username: str) -> None:
+        """Remove the dedicated data root identified by the account's immutable id."""
+        if self.store.path != self.store.default_path():
+            return
+        roots = self.store.path.parent.parent / "users"
+        if not roots.exists() and not roots.is_symlink():
+            return
+        if (
+            roots.is_symlink()
+            or not user_id
+            or Path(user_id).name != user_id
+            or user_id in (".", "..")
         ):
-            self.store.db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-        self.store.db.execute("DELETE FROM lifecycle_notices WHERE user_id = ?", (user_id,))
-        self.store.db.execute("DELETE FROM users WHERE user_id = ?", (user_id,))
-        self.store.db.commit()
+            raise AccountsError("Cannot verify the account data directory.")
+        home = roots / user_id
+        if not home.exists() and not home.is_symlink():
+            return
+        marker = home / "web/served-account.json"
+        if marker.resolve() != roots.resolve() / user_id / "web/served-account.json":
+            raise AccountsError("Cannot verify the account data directory.")
+        # Keep the ownership marker until everything else is gone. A retry after
+        # unlinking the marker may finish removing empty directories only.
+        if marker.exists():
+            if json.loads(marker.read_text(encoding="utf-8")) != {"user_id": user_id}:
+                raise AccountsError("The data directory belongs to another account.")
+            for folder, keep in ((home, marker.parent), (marker.parent, marker)):
+                for entry in folder.iterdir():
+                    if entry == keep:
+                        continue
+                    if entry.is_symlink() or not entry.is_dir():
+                        entry.unlink()
+                    else:
+                        shutil.rmtree(entry)
+            marker.unlink()
+        if marker.parent.exists():
+            marker.parent.rmdir()
+        home.rmdir()
+
+    def _erase(self, user_id: str, username: str) -> None:
+        db = self.store.db
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            kept = db.execute(
+                "SELECT 1 FROM lifecycle_removed JOIN users USING (user_id)"
+                " WHERE user_id = ? AND users.removed IS NOT NULL",
+                (user_id,),
+            ).fetchone()
+            if kept is None:
+                return
+            self.wipe(user_id, username)
+            for table in (
+                "tokens",
+                "keys",
+                "bindings",
+                "pairing_codes",
+                "usage",
+                "provider_suspensions",
+                "lifecycle_exports",
+                "lifecycle_notices",
+                "lifecycle_removed",
+                "users",
+            ):
+                db.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
+            db.execute("DELETE FROM device_codes WHERE approved_user_id = ?", (user_id,))
 
     def purge(self, name: str, admin: str, password: str) -> dict[str, Any]:
         """Removes a kept account and its data now; the admin proves it with their own password.
@@ -308,6 +379,14 @@ class AccountLifecycle:
             self._audit("purge", name, admin, "bad_password")
             raise AccountsError(self.text("lifecycle.password"))
         row = self._by_name(name)
+        # Once physical erasure starts, a failed wipe must be retried, never restored.
+        with self.store.db:
+            changed = self.store.db.execute(
+                "UPDATE lifecycle_removed SET purge_after = ? WHERE user_id = ? AND removed = ?",
+                (self.clock(), row["user_id"], row["removed"]),
+            ).rowcount
+            if not changed:
+                raise AccountsError(self.text("lifecycle.not_removed", name=name))
         self._erase(row["user_id"], row["username"])
         self._audit("purge", row["username"], admin)
         return {
@@ -317,14 +396,27 @@ class AccountLifecycle:
 
     def sweep(self) -> list[str]:
         """Erases every kept account whose 30 days are over; returns their names."""
+        with self.store.db:
+            self.store.db.execute(
+                "INSERT OR IGNORE INTO lifecycle_removed"
+                " SELECT user_id, username, removed, removed + ?, 'legacy', '[]'"
+                " FROM users WHERE removed IS NOT NULL",
+                (KEEP_SECONDS,),
+            )
         rows = self.store.db.execute(
             "SELECT user_id, username FROM lifecycle_removed WHERE purge_after <= ?",
             (self.clock(),),
         ).fetchall()
+        erased = []
         for row in rows:
-            self._erase(row["user_id"], row["username"])
+            try:
+                self._erase(row["user_id"], row["username"])
+            except (OSError, ValueError, AccountsError) as error:
+                self.store.audit("purge", row["username"], "keep-over", type(error).__name__)
+                continue
             self.store.audit("purge", row["username"], "keep-over", "ok")
-        return [row["username"] for row in rows]
+            erased.append(row["username"])
+        return erased
 
     def stop(self, name: str, admin: str, kind: str, target: str) -> dict[str, Any]:
         """Signs out a device or session, or revokes a key, and leaves the person a notice.

@@ -30,6 +30,7 @@ from dreamference.accounts.accounts_store import (
 from dreamference.accounts.accounts_thread_move import AccountsThreadMove
 from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
+from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.accounts.refresh_rotation import RefreshRotation
 
 CMD_LOG: Final[str] = "log"
@@ -343,7 +344,7 @@ class AccountsAdmin:
 
     @classmethod
     def _do_remove(cls, args: argparse.Namespace, store: AccountsStore) -> None:
-        store.remove_user(args.name)
+        AccountLifecycle(store).start_removal(args.name, "node-admin")
         cls._say(f"✅ Removed {args.name}")
 
     @classmethod
