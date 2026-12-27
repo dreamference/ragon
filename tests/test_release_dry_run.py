@@ -246,6 +246,7 @@ def _run_marketplace_upload(tmp_path: Path, token: str) -> subprocess.CompletedP
     )
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
 def test_visual_studio_marketplace_uploads_the_release_vsix_with_token(tmp_path: Path) -> None:
     result = _run_marketplace_upload(tmp_path, "fixture-only")
     assert result.returncode == 0, result.stderr
@@ -258,6 +259,7 @@ def test_visual_studio_marketplace_uploads_the_release_vsix_with_token(tmp_path:
     ]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs a step of an Ubuntu job")
 def test_visual_studio_marketplace_skips_without_token(tmp_path: Path) -> None:
     result = _run_marketplace_upload(tmp_path, "")
     assert result.returncode == 0, result.stderr
@@ -437,7 +439,10 @@ def test_dry_run_attestation_is_opt_in_and_carries_the_signed_bundle() -> None:
     assert upload["with"]["if-no-files-found"] == "error"
 
 
-@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="attestation uses sha256sum")
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sha256sum") is None,
+    reason="runs a step of an Ubuntu job with sha256sum",
+)
 def test_dry_run_hashes_nested_assets_without_colliding_names(tmp_path: Path) -> None:
     assets = tmp_path / "build-output"
     payloads = {
@@ -459,7 +464,10 @@ def test_dry_run_hashes_nested_assets_without_colliding_names(tmp_path: Path) ->
     ]
 
 
-@pytest.mark.skipif(shutil.which("sha256sum") is None, reason="attestation uses sha256sum")
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("sha256sum") is None,
+    reason="runs a step of an Ubuntu job with sha256sum",
+)
 def test_dry_run_rejects_an_empty_attestation_manifest(tmp_path: Path) -> None:
     (tmp_path / "build-output").mkdir()
     step = workflow("release-dry-run.yml")["jobs"]["attest"]["steps"][1]
@@ -947,7 +955,8 @@ def _run_post_draft_step(
 
 
 @pytest.mark.skipif(
-    shutil.which("sha256sum") is None, reason="Open VSX verification uses sha256sum"
+    sys.platform == "win32" or shutil.which("sha256sum") is None,
+    reason="runs a step of an Ubuntu job with sha256sum",
 )
 @pytest.mark.parametrize("hide_jq", [False, True])
 def test_post_draft_open_vsx_dispatch_verifies_run_release_state_and_signed_sums(

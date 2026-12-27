@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,7 @@ TARGETS = ("aarch64-apple-darwin", "x86_64-apple-darwin")
 VERSION = "0.9.12"
 
 
+@unittest.skipIf(sys.platform == "win32", "runs Ubuntu release.yml bash steps")
 @unittest.skipUnless(shutil.which("jq"), "the script needs jq")
 class HomebrewReleaseTest(unittest.TestCase):
     """Run the release script against an isolated, recording gh stub."""
