@@ -146,9 +146,19 @@ jobs:
           set -euo pipefail
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
           trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          said="$(mktemp)"
           for crate in automations automations-runner automations-sched; do
-            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml"
+            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml" | tee -a "$said"
           done
+          # None of the three crates' tests is skipped (#295). `ignored` is allowed only for what runs
+          # anyway: a helper process another test starts, and the two tests later steps run.
+          runs_anyway='lock_holder_process|scheduled_cron_edits_its_worktree_through_the_real_app_server|windows_service_registration_records_one_run'
+          skipped="$(grep -E '^test .* \.\.\. ignored' "$said" | grep -v -E "^test ($runs_anyway) \.\.\. ignored" || true)"
+          if [[ -n "$skipped" ]]; then
+            echo "::error::scheduled automations tests are skipped on Windows:"
+            echo "$skipped"
+            exit 1
+          fi
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
