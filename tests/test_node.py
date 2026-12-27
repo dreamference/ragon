@@ -3872,6 +3872,63 @@ def test_a_model_is_copied_to_a_paired_node_and_lands_whole(tmp_path, monkeypatc
     assert NodeModelSync.sync("spark-2", SYNC_KEY) == 1
 
 
+def test_two_names_of_one_file_are_copied_as_two_files(tmp_path, monkeypatch, capsys):
+    """#4752: the archive named the second one a hard link, which the receiver refuses."""
+    from dreamference.node import NodeModelSync, NodePairing
+
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls, timeout=6: []))
+    here, there = tmp_path / "here", tmp_path / "there"
+    monkeypatch.setenv("HF_HUB_CACHE", str(here))
+    monkeypatch.setattr(NodeModelSync, "_native_sync", classmethod(lambda cls, *_: None))
+    monkeypatch.setattr(NodeModelSync, "repos", classmethod(lambda cls, key: ["org/model"]))
+    snapshot = model_cache(here, "org/model", {"model.safetensors": b"w" * 1000}) / "snapshots/rev1"
+    (snapshot / "a.json").write_bytes(b"{}")
+    os.link(snapshot / "a.json", snapshot / "b.json")
+    paired_record()
+    receiver = (
+        f"import os, sys; os.environ['HF_HUB_CACHE'] = {str(there)!r}; "
+        + PLENTY_OF_DISK
+        + "from dreamference.node.node_model_sync import NodeModelSync; "
+        "NodeModelSync.repos = classmethod(lambda cls, key: ['org/model']); "
+        f"sys.exit(NodeModelSync.receive({SYNC_KEY!r}, int(sys.argv[1])))"
+    )
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]))
+    refused = subprocess.CompletedProcess([], 2, "", "operation refused")
+    monkeypatch.setattr(NodePairing, "run", classmethod(lambda cls, record, request: refused))
+    monkeypatch.setattr(
+        NodePairing,
+        "ssh_command",
+        classmethod(lambda cls, _, request: [sys.executable, "-c", receiver, request.split()[-1]]),
+    )
+    assert NodeModelSync.sync("spark-2", SYNC_KEY) == 0, capsys.readouterr()
+    arrived = there / "models--org--model/snapshots/rev1"
+    names = [arrived / "a.json", arrived / "b.json"]
+    assert [path.read_bytes() for path in names] == [b"{}", b"{}"]
+    assert not any(path.is_symlink() for path in names) and not names[0].samefile(names[1])
+    assert (arrived / "model.safetensors").is_symlink()
+
+
+@pytest.mark.parametrize("target", ["models--org--model/blobs/x", "../../outside"])
+def test_a_hard_link_in_a_copy_is_still_refused(tmp_path, monkeypatch, capsys, target):
+    import io
+    import tarfile
+
+    from dreamference.node import NodeModelSync
+
+    folder = "models--" + NodeModelSync.repos(SYNC_KEY)[0].replace("/", "--")
+    packed = io.BytesIO()
+    with tarfile.open(fileobj=packed, mode="w") as archive:
+        link = tarfile.TarInfo(f"{folder}/snapshots/rev1/a.json")
+        link.type, link.linkname = tarfile.LNKTYPE, target
+        archive.addfile(link)
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    packed.seek(0)
+    said = NodeModelSync._unpack(packed, staging, {folder}, 10)
+    assert said is not None and "not a folder of this model" in said
+    assert list(staging.iterdir()) == []
+
+
 @pytest.mark.installed_binary
 @pytest.mark.skipif(os.name != "posix", reason="the native hub receiver is Unix-only")
 def test_paired_model_sync_round_trips_through_native_model_download(tmp_path, monkeypatch, capsys):

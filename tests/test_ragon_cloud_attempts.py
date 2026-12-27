@@ -276,9 +276,6 @@ def test_cloud_apply_leaves_a_conflicting_checkout_as_it_was(tmp_path, switched_
     run(go())
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #3830: the gate's task details lack the task"
-)
 def test_cloud_status_prints_the_state_the_task_is_in(tmp_path):
     checkout = Checkout(tmp_path / "checkout")
 

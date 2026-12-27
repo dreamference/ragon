@@ -11,6 +11,7 @@ import os
 import socket
 import struct
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -728,10 +729,11 @@ def test_a_jump_address_is_used_only_for_a_single_machine():
 def test_node_model_sync_sync_fails_when_the_node_refuses_the_copy(monkeypatch, tmp_path, capsys):
     # A failed node-side receive (non-zero ssh exit) ends the copy with 1 and keeps the node's
     # cache as it was; the failure message names both exit codes.
+    real_popen = subprocess.Popen
+
     def fake_popen(argv, **kwargs):
-        if argv[0] == "tar":
-            return SimpleNamespace(stdout=io.BytesIO(), returncode=0, wait=lambda: 0)
-        return SimpleNamespace(wait=lambda: 3)
+        node = "import sys; sys.stdin.buffer.read(); sys.exit(3)"
+        return real_popen([sys.executable, "-c", node], **kwargs)
 
     import dreamference.node.node_model_sync as nms
 

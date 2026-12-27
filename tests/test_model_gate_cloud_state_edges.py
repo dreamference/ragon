@@ -198,3 +198,36 @@ def test_repo_urls_a_node_must_not_clone_are_refused(url):
 )
 def test_remote_repo_urls_are_accepted(url):
     assert mgc.repo_url_ok(url) is True
+
+
+def test_task_details_carry_what_cloud_status_prints():
+    """Bug #3830: `ragon cloud status <task>` reads the task and its state from the details."""
+    task = finished_task()
+    details = CloudTasks.details(task, [task])
+    assert details["task"]["title"] == "change one file"
+    assert details["task"]["created_at"] == 100.0
+    assert (
+        details["task_status_display"] == CloudTasks.list_item(task, [task])["task_status_display"]
+    )
+
+
+def finished_task(**extra):
+    return running_task(
+        id="task_1",
+        title="change one file",
+        environment_id="env_1",
+        environment_label="app",
+        prompt="change one file",
+        updated_at=101.0,
+        **{"diff": "", "turns": [], "error": None, **extra},
+    )
+
+
+@pytest.mark.parametrize("said", [[], [{"role": "assistant", "text": "I changed y."}]])
+def test_a_tasks_error_is_among_the_texts_the_client_shows(said):
+    """#2120: the pinned client shows `error` only when the turn has no text."""
+    task = finished_task(turns=said, error="The primary keeps the diff for 7 days.")
+    turn = CloudTasks.details(task, [])["current_assistant_turn"]
+    texts = [part["text"] for item in turn["output_items"] for part in item["content"]]
+    assert texts == [t["text"] for t in said] + ["Error: The primary keeps the diff for 7 days."]
+    assert turn["error"]["message"] == task["error"]

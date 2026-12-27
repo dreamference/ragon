@@ -1396,10 +1396,10 @@ def test_an_update_settles_the_role_before_the_door_and_says_what_changed(tmp_pa
     """FRONTDOOR R56, R57: only for a machine that was set up before; the notice comes last."""
     server, env = release_server(node_release()), {"FAKE_GROUPS": "tester docker"}
 
-    def update(**extra):
+    def update(code=0, **extra):
         (tmp_path / "admin.log").unlink(missing_ok=True)
         result = run_install(tmp_path, server, gpu="NVIDIA GB10", env_extra={**env, **extra})
-        assert result.returncode == 0, result.stdout + result.stderr
+        assert result.returncode == code, result.stdout + result.stderr
         asked = logged(tmp_path, "admin.log").splitlines()
         return result.stdout, [line for line in asked if line.startswith(("node door", "node up"))]
 
@@ -1413,6 +1413,10 @@ def test_an_update_settles_the_role_before_the_door_and_says_what_changed(tmp_pa
     said, asked = update(FAKE_UPGRADE="4")
     assert asked == ["node upgrade", "node upgrade --notice"]
     assert "⚪ the cluster's door: not opened on this machine" in said
+    # Its accounts could not be read: no door before the role is decided, and it says what to run.
+    said, asked = update(1, FAKE_UPGRADE="5")
+    assert asked == ["node upgrade", "node upgrade --notice"]
+    assert "\u274c the update is not finished" in said and "ragon-admin node upgrade" in said
     # `node push` adds the machine to a cluster and settles its role itself.
     said, asked = update(RAGON_JOINS_CLUSTER="1")
     assert asked == ["node door --install --yes"] and "what the update changed" not in said

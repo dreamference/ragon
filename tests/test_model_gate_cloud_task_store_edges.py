@@ -275,13 +275,13 @@ def create(tasks, env, user, prompt="add y"):
     return tasks.answer(user, "POST", "wham/tasks", {}, json.dumps(doc).encode())
 
 
-def finish(tasks, identifier, diff):
+def finish(tasks, identifier, diff, **report):
     state = tasks.load()
     state["tasks"][identifier].update(
         status=mgc.RUNNING, node_id="S", report_digest=mgc.digest("s")
     )
     tasks.save(state)
-    return tasks.report("S", identifier, "s", {"status": "completed", "diff": diff})
+    return tasks.report("S", identifier, "s", {"status": "completed", "diff": diff, **report})
 
 
 def used(tasks, user):
@@ -352,6 +352,29 @@ def test_a_result_that_cannot_fit_keeps_the_diff_and_reports_its_location(tmp_pa
     retry = tasks.report("S", identifier, "s", {"status": mgc.COMPLETED, "diff": "another diff"})
     assert retry == tasks.not_running()
     assert (tmp_path / kept).read_text() == diff
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="a Windows primary runs no cloud task, so no result comes"
+)
+def test_a_result_that_cannot_fit_keeps_the_workers_words_and_its_error(tmp_path, monkeypatch):
+    """#2120: only the diff goes to a file, and the user is told for how long."""
+    tasks, env = store(tmp_path)
+    monkeypatch.setattr(mgc, "USER_LIMIT", 4096, raising=False)
+    identifier = create(tasks, env, "alice")[1]["id"]
+    turns = [{"role": "assistant", "text": "I changed y."}]
+    failed = {"status": mgc.FAILED, "error": "The tests failed.", "turns": turns}
+    assert finish(tasks, identifier, "+" * 8192, **failed)[0] == mgc.HTTP_OK
+    task = tasks.load()["tasks"][identifier]
+    assert task["status"] == mgc.FAILED and task["diff"] == "" and task["turns"] == turns
+    assert task["error"].startswith("The tests failed. The result is larger than")
+    assert "for 7 days" in task["error"] and f"{identifier}{mgc.DIFF_SUFFIX}" in task["error"]
+    # Words that do not fit either are dropped, and the error stays.
+    other = create(tasks, env, "alice")[1]["id"]
+    failed["turns"] = [{"role": "assistant", "text": "x" * 8192}]
+    assert finish(tasks, other, "+" * 8192, **failed)[0] == mgc.HTTP_OK
+    task = tasks.load()["tasks"][other]
+    assert task["turns"] == [] and task["error"].startswith("The tests failed. ")
 
 
 def test_a_member_whose_open_tasks_use_the_whole_limit_is_told_so(tmp_path, monkeypatch):
@@ -557,7 +580,7 @@ def _files_of_a_change(module, store: Path) -> tuple[list[str], bytes | None, li
     claim = store / ".cloud-store.claim"
     with module.CloudTasks(str(store)).changing():
         held = sorted(entry.name for entry in store.iterdir())
-        side = claim.read_bytes() if claim.exists() else None
+        side = claim.read_bytes().split()[0] if claim.exists() else None  # then a word of its turn
     return held, side, sorted(entry.name for entry in store.iterdir())
 
 
