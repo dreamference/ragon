@@ -657,6 +657,44 @@ mod tests {
         (code, String::from_utf8(stdout).unwrap())
     }
 
+    // Regression for tracker #1076. Use the same hook and undo entry points as a desk session.
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_restores_document_after_a_tool_call() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let desk = home.join("Documents").join("Ragon");
+        let codex_home = home.join(".ragon");
+        fs::create_dir_all(&desk).unwrap();
+        fs::create_dir(&codex_home).unwrap();
+        let document = desk.join("budget.xlsx");
+        fs::write(&document, b"before").unwrap();
+
+        let (hook_code, hook_out) = run_bash_hook(&desk, &home, &codex_home);
+        assert_eq!(hook_code, 0);
+        fs::remove_file(&document).unwrap();
+
+        let mut undo_out = Vec::new();
+        let mut undo_err = Vec::new();
+        let undo_code = undo::run_cli_with_io(
+            &[],
+            Some(&desk),
+            Some(codex_home.as_os_str()),
+            Some(&home),
+            None,
+            None,
+            &mut undo_out,
+            &mut undo_err,
+        );
+        assert_eq!(
+            undo_code,
+            0,
+            "hook stdout: {hook_out}; undo stderr: {}",
+            String::from_utf8_lossy(&undo_err),
+        );
+        assert_eq!(fs::read(&document).unwrap(), b"before");
+    }
+
     /// A desk folder whose snapshot cannot be kept is said so on stdout (one `systemMessage`), the
     /// tool call is never blocked (exit 0), and a folder that is not a desk folder stays silent.
     #[test]
