@@ -190,6 +190,12 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
 
     # Keep real HTTP for the model. The Hugging Face architecture lookup has no
     # fixture model to find, and no other endpoint should be contacted.
+    from secrets import token_hex
+
+    from dreamference.node.service_key import ServiceKey
+
+    key = "sk-ragon-" + token_hex(24)
+    ServiceKey.write(key)
     request = requests.Session.request
 
     def request_fixture(session, method, url_requested, **kwargs):
@@ -198,6 +204,8 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
             response.status_code = 404
             return response
         assert url_requested.startswith(f"{url}/"), url_requested
+        if method.upper() == "POST":
+            assert kwargs["headers"].get("Authorization") == "Bearer " + key
         session.trust_env = False
         return request(session, method, url_requested, **kwargs)
 

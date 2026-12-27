@@ -109,3 +109,52 @@ def test_exit_code_is_propagated(env):
     env.sub.call.return_value = 7
     with patch("dreamference.chat.docker_bridge.DockerBridge.container_vllm_url", return_value="u"):
         assert OpenHandsRunner(CONFIG).run_session() == 7
+
+
+def test_local_container_authenticates_over_verified_tls(env, monkeypatch, tmp_path):
+    import http.client
+    import socket
+    import ssl
+    import threading
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    from secrets import token_hex
+    from urllib.parse import urlsplit
+
+    from dreamference.node.service_key import ServiceKey
+    from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
+
+    key = "sk-ragon-" + token_hex(24)
+    ServiceKey.write(key)
+    monkeypatch.setattr(ModelGateTls, "names", lambda: ["gate.test", "localhost"])
+    folder = ModelGateTls.ensure()
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def do_POST(self):
+            valid = self.headers.get("Authorization") == "Bearer " + key
+            self.send_response(200 if valid and self.path == "/v1/chat/completions" else 401)
+            self.end_headers()
+
+    with HTTPServer(("127.0.0.1", 0), Endpoint) as server:
+        server.socket = ModelGateTls.server_context(folder).wrap_socket(server.socket, server_side=True)
+        config = SimpleNamespace(vllm_host=f"http://localhost:{server.server_port}", model="m")
+        assert OpenHandsRunner(config).run_session() == 0
+        args = env.sub.call.call_args.args[0]
+        settings = env.sub.call.call_args.kwargs.get("env", {})
+        endpoint = urlsplit(next(arg.split("=", 1)[1] for arg in args if arg.startswith("LLM_BASE_URL=")))
+        assert endpoint.scheme == "https"
+        assert f"{endpoint.hostname}:host-gateway" in args
+        assert any(arg.startswith(str(folder / CA_CERT) + ":") and arg.endswith(":ro") for arg in args)
+        assert "LLM_API_KEY" in args and settings.get("LLM_API_KEY") == key
+        assert all(key not in arg for arg in args)
+        context = ssl.create_default_context(cafile=str(folder / CA_CERT))
+        worker = threading.Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            client = http.client.HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=5)
+            client._create_connection = lambda addr, *a, **kw: socket.create_connection(server.server_address, timeout=5)
+            client.request("POST", endpoint.path + "/chat/completions", headers={"Authorization": "Bearer " + settings["LLM_API_KEY"]})
+            assert client.getresponse().status == 200
+            client.close()
+        finally:
+            server.shutdown()
+            worker.join()
