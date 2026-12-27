@@ -79,6 +79,7 @@
   "contextProblems": "Probleme: {count}",
   "ragonChanged": "Ragon hat {files} geändert",
   "waitingForDetails": "Warte auf die Details der Änderung: Annehmen geht erst, wenn die Dateien geprüft werden können",
+  "declineOnly": "Die Einzelheiten der Änderung waren bei der Anfrage nicht bekannt: Sie kann nur abgelehnt werden",
   "wantsNetwork": "Ragon bittet um Netzwerkzugriff auf {host}",
   "cardCommand": "Befehl:",
   "wantsCommand": "Ragon bittet um Freigabe eines Befehls",

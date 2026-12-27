@@ -79,6 +79,7 @@
   "contextProblems": "Matsaloli: {count}",
   "ragonChanged": "Ragon ya canza {files}",
   "waitingForDetails": "Ana jiran bayanan canjin: ba za a iya karɓa ba sai an iya duba fayilolin",
+  "declineOnly": "Ba a san bayanan canjin ba lokacin da aka yi tambayar: za a iya ƙin wannan buƙata kawai",
   "wantsNetwork": "Ragon yana neman damar shiga hanyar sadarwa zuwa {host}",
   "cardCommand": "Umarni:",
   "wantsCommand": "Ragon yana neman amincewa da wani umarni",

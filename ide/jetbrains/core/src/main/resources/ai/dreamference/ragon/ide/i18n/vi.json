@@ -79,6 +79,7 @@
   "contextProblems": "Vấn đề: {count}",
   "ragonChanged": "Ragon đã thay đổi {files}",
   "waitingForDetails": "Đang chờ chi tiết thay đổi: chưa thể chấp nhận cho đến khi kiểm tra được các tệp",
+  "declineOnly": "Khi yêu cầu được đưa ra, chưa rõ chi tiết thay đổi: chỉ có thể từ chối yêu cầu này",
   "wantsNetwork": "Ragon yêu cầu truy cập mạng tới {host}",
   "cardCommand": "Lệnh:",
   "wantsCommand": "Ragon yêu cầu phê duyệt một lệnh",

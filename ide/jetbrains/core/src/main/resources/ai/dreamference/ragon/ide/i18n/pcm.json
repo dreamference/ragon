@@ -79,6 +79,7 @@
   "contextProblems": "Wahala: {count}",
   "ragonChanged": "Ragon don change {files}",
   "waitingForDetails": "E dey wait for di change details: you no fit agree until e fit check di files",
+  "declineOnly": "Dem never know di change details wen dem ask dis one: you fit only refuse dis request",
   "wantsNetwork": "Ragon dey ask for network access to {host}",
   "cardCommand": "Di command:",
   "wantsCommand": "Ragon dey ask make you approve one command",

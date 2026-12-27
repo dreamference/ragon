@@ -79,6 +79,7 @@
   "contextProblems": "সমস্যা: {count}",
   "ragonChanged": "Ragon {files} পরিবর্তন করেছে",
   "waitingForDetails": "পরিবর্তনের বিবরণের অপেক্ষায়: ফাইলগুলি যাচাই করা না গেলে গ্রহণ করা যাবে না",
+  "declineOnly": "অনুরোধের সময় পরিবর্তনের বিবরণ জানা ছিল না: এই অনুরোধ শুধু প্রত্যাখ্যান করা যায়",
   "wantsNetwork": "Ragon {host}-এ নেটওয়ার্ক অ্যাক্সেস চাইছে",
   "cardCommand": "কমান্ড:",
   "wantsCommand": "Ragon একটি কমান্ডের অনুমোদন চাইছে",

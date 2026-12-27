@@ -79,6 +79,7 @@
   "contextProblems": "समस्याएँ: {count}",
   "ragonChanged": "Ragon ने {files} बदला",
   "waitingForDetails": "बदलाव के विवरण का इंतज़ार है: फ़ाइलें जाँचे जाने तक स्वीकार करना बंद रहेगा",
+  "declineOnly": "पूछे जाने के समय बदलाव का विवरण पता नहीं था: इस अनुरोध को केवल अस्वीकार किया जा सकता है",
   "wantsNetwork": "Ragon {host} तक नेटवर्क पहुँच माँग रहा है",
   "cardCommand": "कमांड:",
   "wantsCommand": "Ragon एक कमांड के लिए मंज़ूरी माँग रहा है",

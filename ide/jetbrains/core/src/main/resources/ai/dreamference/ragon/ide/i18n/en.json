@@ -79,6 +79,7 @@
   "contextProblems": "Problems: {count}",
   "ragonChanged": "Ragon changed {files}",
   "waitingForDetails": "Waiting for the change details: Accept stays off until the files can be checked",
+  "declineOnly": "The change details were not known when this was asked: this request can only be declined",
   "wantsNetwork": "Ragon requests network access to {host}",
   "cardCommand": "Command:",
   "wantsCommand": "Ragon requests command approval",

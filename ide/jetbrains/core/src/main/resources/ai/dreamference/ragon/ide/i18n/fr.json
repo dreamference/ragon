@@ -79,6 +79,7 @@
   "contextProblems": "Problèmes : {count}",
   "ragonChanged": "Ragon a modifié {files}",
   "waitingForDetails": "En attente des détails de la modification : impossible d’accepter tant que les fichiers ne peuvent pas être vérifiés",
+  "declineOnly": "Les détails de la modification n’étaient pas connus au moment de la demande : elle ne peut qu’être refusée",
   "wantsNetwork": "Ragon demande un accès réseau à {host}",
   "cardCommand": "Commande :",
   "wantsCommand": "Ragon demande l’approbation d’une commande",

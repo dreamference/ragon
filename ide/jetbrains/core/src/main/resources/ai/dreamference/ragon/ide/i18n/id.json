@@ -79,6 +79,7 @@
   "contextProblems": "Masalah: {count}",
   "ragonChanged": "Ragon mengubah {files}",
   "waitingForDetails": "Menunggu detail perubahan: tidak dapat diterima sampai berkas dapat diperiksa",
+  "declineOnly": "Detail perubahan belum diketahui saat diminta: permintaan ini hanya bisa ditolak",
   "wantsNetwork": "Ragon meminta akses jaringan ke {host}",
   "cardCommand": "Perintah:",
   "wantsCommand": "Ragon meminta persetujuan untuk sebuah perintah",

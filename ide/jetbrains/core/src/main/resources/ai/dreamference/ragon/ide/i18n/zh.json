@@ -79,6 +79,7 @@
   "contextProblems": "问题：{count}",
   "ragonChanged": "Ragon 更改了 {files}",
   "waitingForDetails": "正在等待更改详情：在能够检查文件之前，无法接受",
+  "declineOnly": "提出请求时尚不清楚改动详情：此请求只能拒绝",
   "wantsNetwork": "Ragon 请求通过网络访问 {host}",
   "cardCommand": "命令：",
   "wantsCommand": "Ragon 请求批准一条命令",

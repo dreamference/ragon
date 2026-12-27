@@ -79,6 +79,7 @@
   "contextProblems": "Matatizo: {count}",
   "ragonChanged": "Ragon imebadilisha {files}",
   "waitingForDetails": "Inasubiri maelezo ya mabadiliko: huwezi kukubali hadi faili ziweze kukaguliwa",
+  "declineOnly": "Maelezo ya badiliko hayakujulikana ombi lilipotolewa: ombi hili linaweza kukataliwa tu",
   "wantsNetwork": "Ragon inaomba ufikiaji wa mtandao kwa {host}",
   "cardCommand": "Amri:",
   "wantsCommand": "Ragon inaomba idhini ya amri",

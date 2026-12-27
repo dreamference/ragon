@@ -484,6 +484,17 @@ class ApprovalCoordinator(
                 approval.reason == null && approval.grantRoot == null && approval.scope.lines.isEmpty()
     }
 
+    /**
+     * Why Accept is off for want of the change details: for now, or for good. It is for good when what was known as the
+     * request came does not allow it, or the item has been told otherwise since: no later news gives Accept back then.
+     */
+    private fun noDetails(approval: PendingApproval): String {
+        val asked = approval.asked
+        val never = overloaded || asked.lacks.isNotEmpty() || approval.scope.refusal("accept") != null ||
+            (asked.request != null && asked.news != newsOf(approval))
+        return if (never) Messages.text("declineOnly") else ApprovalText.WAITING_FOR_DETAILS
+    }
+
     private fun fileCard(approval: PendingApproval): PendingApproval {
         val record = recordFor(approval)
         val places = record?.let(::placesOf).orEmpty()
@@ -491,7 +502,7 @@ class ApprovalCoordinator(
         val files = if (overloaded) null else filesOf(approval)
         val dirty = files.orEmpty().filter { buffers.isDirty(it.fsPath) }
         val message = when {
-            files == null -> ApprovalText.WAITING_FOR_DETAILS
+            files == null -> noDetails(approval)
             dirty.isNotEmpty() -> ApprovalText.saveOrRevertFirst(dirty.first().displayPath)
             else -> null
         }
@@ -837,7 +848,7 @@ class ApprovalCoordinator(
             }
             fun refused(): AnswerResult.Lost? = when (val reason = refusal(entry, decision, diff)) {
                 null -> null
-                "noChangeDetails" -> AnswerResult.Lost(reason, message = ApprovalText.WAITING_FOR_DETAILS)
+                "noChangeDetails" -> AnswerResult.Lost(reason, message = noDetails(entry))
                 else -> AnswerResult.Lost(reason)
             }
             /** The card names other files than an approval would now go to. `isNow` asks the same of a diff. */

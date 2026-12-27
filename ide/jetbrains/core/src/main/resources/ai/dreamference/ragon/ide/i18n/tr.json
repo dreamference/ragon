@@ -79,6 +79,7 @@
   "contextProblems": "Sorunlar: {count}",
   "ragonChanged": "Ragon {files} üzerinde değişiklik yaptı",
   "waitingForDetails": "Değişikliğin ayrıntıları bekleniyor: dosyalar denetlenene kadar kabul edilemez",
+  "declineOnly": "İstek geldiğinde değişikliğin ayrıntıları bilinmiyordu: bu istek yalnızca reddedilebilir",
   "wantsNetwork": "Ragon {host} için ağ erişimi istiyor",
   "cardCommand": "Komut:",
   "wantsCommand": "Ragon bir komut için onay istiyor",
