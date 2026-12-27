@@ -1,28 +1,79 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # Tracker #1181: in a Telegram group with topics the answer appears in the topic of its question,
 # whatever is tagged afterwards and also when the bridge restarts meanwhile. A stand-in Bot API and
-# a stand-in agent on loopback; no Telegram account, model or GPU. Run from a committed checkout or
-# its export, on a build host with cargo; CARGO_TARGET_DIR is kept when set. The bridge crates are
-# built from a copy, because ragon-rs/ itself is no workspace.
-# est_minutes=8
-set -u
-cd "$(dirname "$0")/.." || exit 2
-head=$(git rev-parse HEAD 2>/dev/null || cat .ragon-commit 2>/dev/null || echo unknown)
-work=$(mktemp -d) || exit 2
-trap 'rm -rf "$work"' EXIT
+# a stand-in agent on loopback; no Telegram account, model or GPU.
+# est_minutes=15 needs=none platform=linux,spark,mac scope=shared kit=none
+set -uo pipefail
+
 result=FAIL
-if mkdir "$work/tests" && cp -R ragon-rs "$work/" && cp -R tests/fixtures "$work/tests/"; then
+work=
+repo=${RUN_REPO:-}
+if [[ -z $repo ]]; then
+    repo=$(cd "$(dirname "$0")/.." 2>/dev/null && pwd -P) || repo=.
+fi
+platform=${RUN_PLATFORM:-}
+if [[ -z $platform ]]; then
+    case $(uname -s 2>/dev/null) in
+        Darwin) platform=mac ;;
+        *) platform=linux ;;
+    esac
+fi
+head=${RUN_HEAD:-}
+if [[ -z $head ]]; then
+    head=$(git -C "$repo" rev-parse HEAD 2>/dev/null || cat "$repo/.ragon-commit" 2>/dev/null || echo unknown)
+fi
+
+finish() {
+    local rc=1
+    trap - EXIT
+    if [[ -n $work && -d $work ]]; then
+        chmod -R u+rwX "$work" 2>/dev/null || true
+        rm -rf -- "$work" 2>/dev/null || true
+    fi
+    if [[ $result == PASS ]]; then
+        rc=0
+    fi
+    printf 'RUN-RESULT issue=1181 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
+    exit "$rc"
+}
+trap finish EXIT
+trap 'exit 1' TERM HUP INT
+
+if [[ -n ${RUN_ISSUE:-} && $RUN_ISSUE != 1181 ]]; then
+    echo "Expected RUN_ISSUE=1181, got $RUN_ISSUE" >&2
+    exit 1
+fi
+if [[ ! $head =~ ^[0-9a-f]{40}$ ]]; then
+    echo "Expected 40-char commit head, got $head" >&2
+    exit 1
+fi
+
+work=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-1181.XXXXXX") || exit 1
+work=$(cd "$work" && pwd -P) || exit 1
+export CI=1 GIT_TERMINAL_PROMPT=0 CARGO_INCREMENTAL=0 TMPDIR="$work"
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.cargo/bin"
+mkdir -p "$work/source" || exit 1
+
+if (cd "$repo" && tar --exclude=target -cf - ragon-rs tests/fixtures codex-patches/Cargo.lock) |
+    tar -xf - -C "$work/source" &&
+    chmod -R u+rwX "$work/source"; then
     # As the release export does: one workspace, the crates' own empty tables dropped, its lockfile.
-    for manifest in "$work"/ragon-rs/*/Cargo.toml; do
-        sed '/^\[workspace\]$/d' "$manifest" > "$work/manifest" && cat "$work/manifest" > "$manifest"
+    for manifest in "$work"/source/ragon-rs/*/Cargo.toml; do
+        sed '/^\[workspace\]$/d' "$manifest" > "$work/manifest" && cat "$work/manifest" > "$manifest" || exit 1
     done
-    printf '[workspace]\nresolver = "2"\nmembers = ["chat", "signal"]\n' > "$work/ragon-rs/Cargo.toml"
-    cp codex-patches/Cargo.lock "$work/ragon-rs/"
-    if (cd "$work/ragon-rs" && cargo test --release --target-dir "${CARGO_TARGET_DIR:-$work/target}" -p ragon-chat --test telegram_topics) > "$work/log" 2>&1 \
-        && grep -q '^test result: ok\. [1-9]' "$work/log"; then
+    printf '[workspace]\nresolver = "2"\nmembers = ["chat", "signal"]\n' > "$work/source/ragon-rs/Cargo.toml" || exit 1
+    cp "$work/source/codex-patches/Cargo.lock" "$work/source/ragon-rs/Cargo.lock" || exit 1
+    if (
+        cd "$work/source/ragon-rs" &&
+        cargo test --release -j "${CARGO_BUILD_JOBS:-4}" \
+            --target-dir "${CARGO_TARGET_DIR:-$work/target}" \
+            -p ragon-chat --test telegram_topics
+    ) > "$work/log" 2>&1 &&
+        grep -Eq '^test result: ok\. 10 passed; 0 failed; 0 ignored;' "$work/log"; then
         result=PASS
     fi
-    tail -n 40 "$work/log"
+    if [[ -n ${RUN_EVIDENCE:-} ]]; then
+        mkdir -p "$RUN_EVIDENCE" && cp "$work/log" "$RUN_EVIDENCE/telegram_topics.log" || result=FAIL
+    fi
+    tail -n 40 "$work/log" 2>/dev/null || true
 fi
-echo "RUN-RESULT issue=1181 result=$result platform=$(uname -s)-$(uname -m) head=$head needs=none"
-[ "$result" = PASS ]
