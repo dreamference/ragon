@@ -4,7 +4,8 @@ Bugs #2337 (the fetch steps of server start, node enable, host setup, init and f
 #2353 (the model containers' start arguments) and #2354 (the speech container). Each refusal has
 the matching case without the air gap: the node downloads what is missing there. #2608 and #2609:
 no fetch path goes round the refusal, and the command itself says what is missing. #2610: only a
-whole checkpoint counts as cached. #2614: the speech container decides that at every boot.
+whole checkpoint counts as cached. #2614: the speech container decides that at every boot. #2690:
+SearXNG is not removed before what replaces it is known to be here.
 """
 
 import argparse
@@ -24,7 +25,8 @@ from conftest import (
     REAL_SPEECH_START,
 )
 
-from dreamference.chat import speech_sidecar
+from dreamference.chat import searxng_sidecar, speech_sidecar
+from dreamference.chat.searxng_sidecar import SearxngSidecar
 from dreamference.chat.speech_sidecar import SpeechSidecar
 from dreamference.forge import forge_container
 from dreamference.forge.forge_container import ForgeContainer
@@ -40,6 +42,7 @@ from dreamference.hardware.model_matrix_registry import (
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader
 from dreamference.node.node_advertiser import NodeAdvertiser
 from dreamference.node.node_job import NodeJob
+from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import diffusion_server_manager as diffusion_module
 from dreamference.vllm_server import host_safety_setup
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
@@ -904,3 +907,84 @@ def test_a_speech_server_that_booted_online_restarts_behind_the_air_gap(
     docker = SpeechDocker(state="running", offline=offline)
     assert _speech_start(monkeypatch, docker)
     assert bool(docker.did("restart")) is (level == "on" and not offline)
+
+
+# -- #2690: SearXNG is recreated from what is here -------------------------------------
+
+OLD_IMAGE = "sha256:the-containers-own"
+
+
+def _searxng_docker(monkeypatch, named, container):
+    """A Docker that has the SearXNG image under its name, and a container of it, or does not."""
+    calls = []
+
+    def run(argv, **_):
+        calls.append(list(argv))
+        code, out = 0, ""
+        if argv[1:3] == ["image", "inspect"]:
+            code = 0 if named else 1
+        elif argv[1] == "inspect":
+            code = 0 if container else 1
+            out = OLD_IMAGE if argv[-1] == "{{.Image}}" else "127.0.0.1"
+        return SimpleNamespace(returncode=code, stdout=out if not code else "", stderr="")
+
+    monkeypatch.setattr(searxng_sidecar.subprocess, "run", run)
+    monkeypatch.setattr(searxng_sidecar.HostMountSources, "ensure", lambda argv: argv)
+    return calls
+
+
+def _runs(calls):
+    return [argv for argv in calls if argv[1] == "run"]
+
+
+@pytest.mark.parametrize(
+    "named, container",
+    [(True, True), (False, True), (False, False)],
+    ids=["named", "name-lost", "nothing-here"],
+)
+def test_searxng_is_never_removed_for_an_image_that_is_not_here(
+    level, named, container, monkeypatch, capsys
+):
+    calls = _searxng_docker(monkeypatch, named, container)
+    mode = "sidecars" if container else ""
+    network = searxng_sidecar.SidecarNetwork
+    monkeypatch.setattr(network, "network_mode", lambda name: mode)
+    monkeypatch.setattr(network, "created_on_default_bridge", lambda name: False)
+    monkeypatch.setattr(network, "ensure", lambda: True)
+    monkeypatch.setattr(SearxngSidecar, "apply_settings", classmethod(lambda c, say=None: ""))
+    # `node enable` moved the address, so a container that is here has to be created again.
+    monkeypatch.setattr(NodeSettings, "search_bind_address", classmethod(lambda c: "0.0.0.0"))
+
+    started = SearxngSidecar.start()
+
+    if level == "on" and not named and not container:
+        assert started is False and _runs(calls) == []
+        assert "does not download what is missing, the SearXNG image" in capsys.readouterr().out
+        return
+    assert started is True
+    (argv,) = _runs(calls)
+    assert ("--pull=never" in argv) == (level == "on")
+    image = OLD_IMAGE if level == "on" and not named else searxng_sidecar.SEARXNG_IMAGE
+    assert argv[-1] == image
+
+
+@pytest.mark.parametrize(
+    "named, container",
+    [(True, True), (False, True), (False, False)],
+    ids=["named", "name-lost", "nothing-here"],
+)
+def test_searxng_settings_are_written_without_a_pull_when_airgapped(
+    level, named, container, monkeypatch
+):
+    calls = _searxng_docker(monkeypatch, named, container)
+
+    written = SearxngSidecar.write_settings_as_owner("/config", "text")
+
+    if level == "on" and not named and not container:
+        assert written is False and _runs(calls) == []
+        return
+    assert written is True
+    (argv,) = _runs(calls)
+    assert ("--pull=never" in argv) == (level == "on")
+    image = OLD_IMAGE if level == "on" and not named else searxng_sidecar.SEARXNG_IMAGE
+    assert image in argv
