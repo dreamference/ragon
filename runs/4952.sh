@@ -53,7 +53,7 @@ types() { (cd "$tree/$1" && npm run typecheck); }
 crate() {
     local folder=$1
     shift
-    (cd "$work/crates/$folder" && cargo test --target-dir "$work/target-crates" --no-fail-fast "$@")
+    (cd "$work/crates/ragon-rs/$folder" && cargo test --target-dir "$work/target-crates" --no-fail-fast "$@")
 }
 export_workspace() {
     rmdir "$tree/codex" 2>/dev/null
@@ -111,7 +111,8 @@ for part in $parts; do
         check "the extension" vitests ide/vscode src/policy.test.ts
         ;;
     crates)
-        rm -rf "$work/crates" && cp -R "$tree/ragon-rs" "$work/crates" && rm "$work/crates/Cargo.toml" || failed=1
+        rm -rf "$work/crates" && mkdir -p "$work/crates" && cp -R "$tree/ragon-rs" "$tree/contracts" "$work/crates/" &&
+            rm "$work/crates/ragon-rs/Cargo.toml" || failed=1
         check "#1048 the web policy" crate web --lib policy::
         have every_conformance_vector_holds
         check "#1264 the scheduler" crate automations-sched
