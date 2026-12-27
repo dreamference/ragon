@@ -30,6 +30,7 @@ from typing import ClassVar
 import pytest
 from test_model_gate import _quiet_start, stop_gate
 
+from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.cli.adapter_command import AdapterCommand
 from dreamference.config import file_lock
 from dreamference.hardware.adapter_installer import AdapterInstaller
@@ -434,19 +435,15 @@ def test_prepare_mounts_the_recipes_patch_together_with_the_adapters(verified, m
     assert given != [SGLangRuntimePatcher.for_launch(recipe, lora=False)]
 
 
-def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
+def test_a_start_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: None)
     )
-    assert in_the_hub(
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
-    )
+    assert in_the_hub(taking_the_port(engine=SGLANG))
     assert not gate_list().exists()
     assert AdapterServing.gate_mounts() == []
     install()
-    assert in_the_hub(
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
-    )
+    assert in_the_hub(taking_the_port(engine=SGLANG))
     if os.name != "nt":
         assert gate_list().stat().st_mode & 0o777 == 0o600
     listing = json.loads(gate_list().read_text())
@@ -461,17 +458,13 @@ def test_prepare_writes_the_gates_list_or_removes_it(verified, monkeypatch):
     AdapterServing.withdraw("rust")
     assert json.loads(gate_list().read_text(encoding="utf-8"))["adapters"] == {}
     # Behind no gate the list a former start wrote is removed, and the gate mounts nothing.
-    assert in_the_hub(
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=False, port=8000, engine=SGLANG)
-    )
+    assert in_the_hub(taking_the_port(engine=SGLANG, gated=False))
     assert not gate_list().exists()
     assert AdapterServing.gate_mounts() == []
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "no file")
     )
-    assert AdapterServing.prepare(
-        DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG
-    ).refused
+    assert taking_the_port(engine=SGLANG).refused
     assert not gate_list().exists()
 
 
@@ -1061,9 +1054,7 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     entry = install()
     hub = ModelDownloader.get_hf_cache_dir()
     (hub / "lora.unrecorded").symlink_to("models--removed")
-    assert in_the_hub(
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
-    )
+    assert in_the_hub(taking_the_port())
     # Relative, so it resolves in the container's mount of the hub as it does here.
     assert (hub / "lora.rust").readlink() == pathlib.Path(entry["snapshot"])
     assert (hub / "lora.rust" / "adapter_model.safetensors").is_file()
@@ -1073,15 +1064,35 @@ def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     assert listed["path"] == AdapterServing.container_path(entry)
 
 
-def prepare(port=8000):
+def prepare(port=8000, engine="ragon", gated=True):
     return AdapterServing.prepare(
-        DEFAULT_MODEL_ALIAS, "image", gated=True, port=port, engine="ragon"
+        DEFAULT_MODEL_ALIAS, "image", gated=gated, port=port, engine=engine
     )
+
+
+def taking_the_port(port=8000, **how):
+    """A start whose old engine is gone: what it goes on with once the gate's list is its own."""
+    answer = prepare(port, **how)
+    return AdapterServing.confirm(answer, port) or answer
+
+
+def names_and_list(port=8000):
+    """What a running engine and its gate live on: the names in the hub, the gate's list."""
+    links = (
+        path for path in ModelDownloader.get_hf_cache_dir().glob("lora.*") if path.is_symlink()
+    )
+    return {link.name: str(link.readlink()) for link in links}, gate_list(port).read_bytes()
+
+
+def listed(port=8000):
+    """The adapters on the gate's list, each with the files the list gives for it."""
+    record = json.loads(gate_list(port).read_text(encoding="utf-8"))
+    return {name: adapter["path"] for name, adapter in record["adapters"].items()}
 
 
 def start(port=8000) -> bool:
     """A start that got as far as the launch and then ended."""
-    answer = prepare(port)
+    answer = taking_the_port(port)
     AdapterServing.release(answer)
     return not answer.refused
 
@@ -1656,6 +1667,7 @@ if sys.argv[2] == "its own":
 answer = adapter_serving.AdapterServing.prepare(
     sys.argv[1], "image", gated=True, port=8000, engine="ragon"
 )
+answer = adapter_serving.AdapterServing.confirm(answer, 8000) or answer
 print("refused" if answer.refused or not answer.adapters else "served")
 print("prepared", flush=True)
 sys.stdin.read()
@@ -1721,8 +1733,7 @@ def test_a_second_start_leaves_the_list_of_a_start_in_another_living_process(
             AdapterStore.drop("rust")
         if second == "no lock":
             no_lock_opens(patch)
-        answer = prepare(8001)
-        AdapterServing.confirm(answer, 8001)
+        answer = taking_the_port(8001)
         AdapterServing.sweep_libraries(answer)
         AdapterServing.release(answer)
         assert gate_list(8000).read_bytes() == listing
@@ -1769,7 +1780,7 @@ def test_an_engines_library_stays_whole_from_its_preparation_to_its_removal(
 
     def another_start():
         chosen.append(published(port=8001))
-        answer = prepare(8001)
+        answer = taking_the_port(8001)
         AdapterServing.sweep_libraries(answer)
         AdapterServing.release(answer)
         assert chosen[0].is_file(), "the other start removed the library this engine is given"
@@ -1783,6 +1794,151 @@ def test_an_engines_library_stays_whole_from_its_preparation_to_its_removal(
     del engines[name]
     AdapterServing.sweep_libraries()
     assert not chosen[0].exists() and published(port=8001).is_file()
+
+
+# -- the engine that runs on the port ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "replacement", ["another version", "another adapter", "the base alone", "refused"]
+)
+def test_a_start_that_has_not_taken_the_port_changes_nothing_of_the_engine_on_it(
+    verified, monkeypatch, living_library, replacement
+):
+    """#4932: what it prepares lies beside the names and the list; they are replaced after it."""
+    source = AdapterInstaller.folder_of(install()) / "adapter_model.safetensors"
+    assert start() is True
+    names, listing = names_and_list()
+    weights = published()
+    if living_library == "the hub":
+        weights = ModelDownloader.get_hf_cache_dir() / "lora.rust" / weights.name
+    if replacement != "another version":
+        AdapterStore.drop("rust")
+    if replacement in ("another version", "another adapter"):
+        name = "rust" if replacement == "another version" else "cpp"
+        wanted = {name: AdapterServing.container_path(install(name, commit="3" * 40))}
+    if replacement == "refused":
+        install("cpp", commit="3" * 40)
+        monkeypatch.setattr(AdapterServing, "_links_refused", lambda *_a: refused(errno.ENOSPC))
+
+    answer = prepare()
+    AdapterServing.sweep_libraries(answer)
+    AdapterServing.release(answer)
+    names_now, listing_now = names_and_list()
+    assert names.items() <= names_now.items(), "a name the running engine reads leads elsewhere"
+    assert listing_now == listing, "the running engine's gate reads another list"
+    assert weights.samefile(source)
+
+    assert start() is (replacement != "refused")
+    if replacement in ("another version", "another adapter"):
+        assert listed() == wanted
+    else:
+        assert not gate_list().exists(), "the base alone is served, and the gate lists adapters"
+
+
+def cut_off(*_args, **_kwargs):
+    raise SystemExit("cut off")
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("where", ["admission", "_replace_old_engine", "_remove_old_engine"])
+def test_a_start_that_breaks_off_before_it_has_the_port_leaves_the_running_engine_its_adapters(
+    verified, monkeypatch, engines, living_library, where
+):
+    """#4932: the old engine runs on, so its names and its gate's list are as they were."""
+    source = AdapterInstaller.folder_of(install()) / "adapter_model.safetensors"
+    mgr, _ = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    running, before = dict(engines), names_and_list()
+    assert list(running) == ["dreamference-vllm-8000"] and "--lora-paths" in str(running)
+    newer = install(commit="3" * 40)
+    with monkeypatch.context() as patch:
+        patch.setattr(AdvisorServeOnly if where == "admission" else mgr, where, cut_off)
+        with pytest.raises(SystemExit, match="cut off"):
+            mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    assert engines == running
+    assert names_and_list() == before
+    if living_library == "its own":
+        assert published().samefile(source)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    assert listed() == {"rust": AdapterServing.container_path(newer)}
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("docker_says", ["it is gone", "it runs", "nothing"])
+@pytest.mark.parametrize("where", ["the record", "the gate", "the engine"])
+def test_a_start_that_breaks_off_after_it_took_the_port_leaves_no_list_of_an_engine_that_is_gone(
+    verified, monkeypatch, engines, living_library, where, docker_says
+):
+    """#4932: only when docker says that no engine runs; the list may be a running one's."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    first = gate_list().read_bytes()
+    newer = install(commit="3" * 40)
+    docker = subprocess.run
+
+    def cut_docker(command, *args, **kwargs):
+        if where == "the engine" and command[:2] == ["docker", "run"]:
+            cut_off()
+        if command[:3] == ["docker", "ps", "-q"]:
+            if docker_says == "nothing":
+                raise subprocess.TimeoutExpired(command, 10)
+            running = "c0ffee\n" if docker_says == "it runs" else ""
+            return subprocess.CompletedProcess(command, 0, running, "")
+        return docker(command, *args, **kwargs)
+
+    def record(_name, *, after_removal=False):
+        return cut_off() if after_removal else False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(subprocess, "run", cut_docker)
+        if where == "the record":
+            patch.setattr(mgr, "_prepare_record", record)
+        if where == "the gate":
+            patch.setattr(ModelGate, "start", cut_off)
+        with pytest.raises(SystemExit, match="cut off"):
+            mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    if docker_says == "it is gone":
+        assert not gate_list().exists(), "the gate would give out what no engine has"
+    elif where == "the record":
+        assert gate_list().read_bytes() == first
+    else:
+        assert listed() == {"rust": AdapterServing.container_path(newer)}
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_an_engine_whose_gate_did_not_start_has_no_adapters_and_no_list(
+    verified, monkeypatch, engines, living_library
+):
+    """#4932: the engine then holds the public port itself, where nothing checks an adapter."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    monkeypatch.setattr(ModelGate, "start", lambda *_a: False)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    assert "--lora-paths" not in engines["dreamference-vllm-8000"]
+    assert not gate_list().exists()
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_list_that_cannot_be_written_once_the_port_is_taken_has_the_base_served_alone(
+    verified, monkeypatch, capsys, engines, living_library
+):
+    """#4932: neither the old engine's list nor an engine with adapters that no gate checks."""
+    install()
+    mgr, gates = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    install(commit="3" * 40)
+    capsys.readouterr()
+
+    def disk_is_full():
+        monkeypatch.setattr(AdapterServing, "_write", lambda *_a: refused(errno.ENOSPC))
+
+    between(monkeypatch, disk_is_full)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+    assert "--lora-paths" not in engines["dreamference-vllm-8000"]
+    assert "--base-only" in gates[-1] and not gate_list().exists()
+    assert flat("Adapters are not served at this start") in flat(capsys.readouterr().out)
 
 
 @pytest.mark.filterwarnings("ignore::ResourceWarning")
@@ -2043,16 +2199,14 @@ def test_prepare_for_ragon_serve_names_the_engine_and_patches_nothing(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: "never called")
     )
     install()
-    assert in_the_hub(
-        AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine="ragon")
-    )
+    assert in_the_hub(taking_the_port())
     listing = json.loads(gate_list().read_text(encoding="utf-8"))
     assert listing["engine"] == "ragon" and "rust" in listing["adapters"]
     # The same adapters on SGLang carry no engine name: the gate rewrites the id as before.
     monkeypatch.setattr(
         SGLangRuntimePatcher, "prepare", classmethod(lambda cls, image, patches: None)
     )
-    AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, port=8000, engine=SGLANG)
+    taking_the_port(engine=SGLANG)
     assert "engine" not in json.loads(gate_list().read_text(encoding="utf-8"))
 
 
@@ -2149,7 +2303,8 @@ def test_prepare_for_ragon_serve_keeps_user_backups_and_unlisted_shortcuts(
 
     # Drop cpp from the store while leaving its snapshot folder on disk, then refresh.
     AdapterStore.drop("cpp")
-    assert start() is True
+    # The first start leaves the names of the engine it replaces; the next one finds them free.
+    assert start() is True and start() is True
 
     assert attempted == [], f"startup attempted to unlink unlisted user shortcuts: {attempted}"
     assert personal.readlink() == original_target
@@ -2184,7 +2339,8 @@ def test_prepare_for_ragon_serve_keeps_a_user_shortcut_to_a_missing_snapshot(ver
     AdapterStore.drop("cpp")
     shutil.rmtree(hub / "models--dreamference--ragon-cpp")
     assert (hub / "lora.cpp").is_symlink()
-    assert start() is True
+    # The first start leaves the names of the engine it replaces; the next one finds them free.
+    assert start() is True and start() is True
     assert not (hub / "lora.cpp").is_symlink()
     assert shortcut.is_symlink() and shortcut.readlink() == target
 
@@ -2310,7 +2466,8 @@ def test_the_first_start_after_an_update_replaces_the_alias_of_an_older_adapter(
     if old_snapshot == "missing":
         shutil.rmtree(hub / "models--dreamference--ragon-rust" / "snapshots" / COMMIT)
 
-    assert start() is True
+    # The first start leaves the names of the engine it replaces; the next one finds them free.
+    assert start() is True and start() is True
     assert alias.readlink() == pathlib.Path(newer["snapshot"])
 
 
@@ -2324,7 +2481,8 @@ def test_the_list_from_before_the_ports_does_not_hold_its_names_for_ever(verifie
     # At the first start after the update, and when this gate has a list of its own beside it.
     for commit in ("4" * 40, "5" * 40):
         newer = install(commit=commit)
-        assert start() is True
+        # The names on this gate's own list are free from the second start on.
+        assert start() is True and start() is True
         assert (AdapterServing.gate_dir() / LIST_FILE).is_file(), "the case needs the old list"
         assert alias.readlink() == pathlib.Path(newer["snapshot"])
 
@@ -2652,7 +2810,7 @@ def test_a_start_on_another_port_ends_nothing_a_gate_serves(
         if why == "nothing to serve":
             patch.setattr(AdapterServing, "launch_adapters", classmethod(lambda _cls, _model: []))
         else:
-            patch.setattr(AdapterServing, "_place_and_publish", lambda *_a: refused(errno.ENOSPC))
+            patch.setattr(AdapterServing, "_links_refused", lambda *_a: refused(errno.ENOSPC))
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8010, background=False)
     served = first()
     assert served is not None, "the other port's start took this gate's list"
@@ -2898,7 +3056,7 @@ def test_a_start_whose_random_name_is_taken_leaves_the_other_start_whole(
     """#4060: only what a start made itself is removed when it fails."""
     install()
     monkeypatch.setattr(adapter_serving.secrets, "token_hex", lambda size: "d" * 2 * size)
-    answer = prepare()
+    answer = taking_the_port()
     weights = published()
     staging = gate_list().with_name(f".{gate_list().name}.{'d' * 16}.tmp")
     if taken != "its lease":
@@ -3081,7 +3239,12 @@ def test_an_adapter_removed_while_a_start_runs_stays_off_its_list(
     """A start puts its own list back, but not an adapter that was taken off it."""
     install()
     install("cpp", commit="4" * 40)
-    between(monkeypatch, lambda: AdapterServing.withdraw("rust"))
+
+    def removed():
+        AdapterServing.withdraw("rust")
+        AdapterStore.drop("rust")
+
+    between(monkeypatch, removed)
     server.start(engine)
     assert list(gate_of(server.gates[-1])()["adapters"]) == ["cpp"]
 

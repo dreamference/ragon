@@ -79,6 +79,50 @@ def test_a_session_using_a_removed_adapter_is_refused_at_its_next_request(port):
     assert ask(port, "cpp") == served("cpp")
 
 
+def after_a_start_took_its_port(monkeypatch, then=lambda: None):
+    """Has a start write its list between the withdrawal and the removal of the files.
+
+    It still finds the adapter installed, so its list names it again.
+    """
+    path, real = AdapterServing.list_path(8000), AdapterInstaller.remove
+    before = path.read_bytes()
+
+    def removing(_cls, name):
+        path.write_bytes(before)
+        then()
+        return real(name)
+
+    monkeypatch.setattr(AdapterInstaller, "remove", classmethod(removing))
+
+
+def test_an_adapter_that_a_start_listed_during_its_removal_is_refused_too(port, monkeypatch):
+    """#4932: a start writes its list once it has the port, which may be in between."""
+    after_a_start_took_its_port(monkeypatch)
+    assert remove("rust") == 0
+    assert list(json.loads(AdapterServing.list_path(8000).read_text("utf-8"))["adapters"]) == [
+        "cpp"
+    ]
+    with pytest.raises(urllib.error.HTTPError) as refused:
+        ask(port, "rust")
+    assert refused.value.code == 404
+
+
+def test_a_removal_says_when_a_list_may_name_the_adapter_after_all(port, monkeypatch, capsys):
+    """#4932: its files are gone, and the gate would go on giving it out."""
+
+    def no_more_writing():
+        def denied(_cls, _name):
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+        monkeypatch.setattr(AdapterServing, "withdraw", classmethod(denied))
+
+    after_a_start_took_its_port(monkeypatch, no_more_writing)
+    assert remove("rust") == 1
+    out = capsys.readouterr().out
+    assert "rust is removed" in out and "may still name it" in out and "✅" not in out
+    assert AdapterStore.get("rust") is None
+
+
 def test_removing_a_name_that_is_not_installed_fails_and_withdraws_nothing(port):
     # On the gate's list but no longer installed: a failed remove must leave the list alone.
     AdapterStore.drop("rust")

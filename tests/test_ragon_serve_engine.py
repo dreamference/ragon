@@ -221,6 +221,7 @@ def test_sglang_serves_adapters_and_an_older_ragon_serve_none(monkeypatch):
         DEFAULT_MODEL_ALIAS, QWEN38_RAGON_IMAGE, True, ENGINE_RAGON, port=8000
     )
     assert (answer.adapters, answer.library, answer.refused) == ((), None, False)
+    AdapterServing.confirm(answer, 8000)
     assert not listing.exists()
 
 
