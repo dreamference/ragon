@@ -70,7 +70,4 @@ run_rust -p ragon-web-server --lib phone_reports_the_local_listener_and_node_doo
 run_rust -p ragon-web-server --test admin_jobs pairing
 cp -R "$root/ragon-rs/names" "$work/names"
 manifest="$work/names/Cargo.toml"
-run_rust --lib ordinary_words_are_available_and_mail_policy_names_are_reserved
-run_rust --lib documentation_and_relay_prefixes_are_unavailable
-run_rust --test client_recovery
-run_rust --test tls standalone_name_uses_userprofile_and_refuses_extra_words
+run_rust --no-fail-fast
