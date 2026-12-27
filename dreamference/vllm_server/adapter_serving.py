@@ -410,6 +410,9 @@ class AdapterServing:
     def _names_in_use(cls, port: int) -> frozenset[str] | None:
         """The names in the hub that a start on this port must leave to its peers.
 
+        The list from before the ports is no peer's: nothing removes it after an update, and the
+        version that wrote it let every start replace the names.
+
         Args:
             port: The model server's public port; its own list is about to be replaced.
 
@@ -423,11 +426,11 @@ class AdapterServing:
             lists = AdapterLists.every(cls.gate_dir())
         except UnknownListError:
             return None
-        own = cls.list_path(port)
+        not_a_peers = (cls.list_path(port), cls.gate_dir() / LIST_FILE)
         return frozenset(
             str(item[LIBRARY_NAME_FIELD])
             for path, record in lists.items()
-            if path != own and LIBRARY_FIELD not in record
+            if path not in not_a_peers and LIBRARY_FIELD not in record
             for item in record["adapters"].values()
             if isinstance(item, dict) and item.get(LIBRARY_NAME_FIELD)
         )
