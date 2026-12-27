@@ -746,6 +746,29 @@ mod tests {
         assert_eq!(shlex_join(&words), r#"python -c 'print('"'"'hi'"'"')' 'a b' ''"#);
     }
 
+    /// git run for a job repository takes no repository location from the caller's environment.
+    #[test]
+    fn git_for_a_job_repository_inherits_no_repository_location() {
+        let command = git_command();
+        let removed: Vec<_> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        let inherited = [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_INDEX_FILE",
+            "GIT_NAMESPACE",
+        ];
+        for name in inherited {
+            assert!(removed.iter().any(|r| r == name), "{name} is passed on to git");
+        }
+    }
+
     #[test]
     fn verbatim_paths_become_plain_for_git() {
         assert_eq!(plain(PathBuf::from(r"\\?\C:\jobs\repos\d.git")), PathBuf::from(r"C:\jobs\repos\d.git"));
