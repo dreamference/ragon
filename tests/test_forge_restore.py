@@ -230,3 +230,13 @@ def test_the_admin_page_restores_without_a_second_question():
     from dreamference.admin.runner import ALWAYS_ON
 
     assert ALWAYS_ON["forge.promote"] == ("yes",)
+
+
+def test_a_primary_that_sees_another_forge_sets_its_own_up(finished_setup, monkeypatch):  # noqa: F811
+    seen = [{"node": "secondary", "name": "b", "role": "record", "address": "192.0.2.9"}]
+    monkeypatch.setattr(
+        NodeBrowser, "browse_service", classmethod(lambda cls, kind, timeout=6: seen)
+    )
+    assert not NodePrimaryOnly.on()
+    assert ForgeService.setup(show_password=False) is True
+    assert ForgeSettings.role() == "record" and finished_setup["advertised"] == ["record"]
