@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def test_ca8_receipt():
-    script = Path(__file__).with_name("911.sh")
+    script = Path(__file__).resolve().parents[1] / "runs" / "911.sh"
     run = subprocess.run(
         [script], env={**os.environ, "PYTHON": sys.executable}, check=True,
         text=True, stdout=subprocess.PIPE,
