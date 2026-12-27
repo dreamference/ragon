@@ -48,6 +48,7 @@ INVALID: Final[str] = "invalid_invite"
 BAD_NAME: Final[str] = "bad_name"
 NAME_TAKEN: Final[str] = "name_taken"
 PASSWORD_REFUSED: Final[str] = "password_refused"
+PASSWORD_POLICY: Final[str] = "password_policy"  # The stricter rule while company sign-in is on.
 COMPANY: Final[str] = "company"
 NO_ADMIN: Final[str] = "no_admin"
 
@@ -259,6 +260,10 @@ class AccountsInvites:
         ).fetchone()
         return None if row is None else str(row["kind"])
 
+    def _password_code(self) -> str:
+        """Which password rule the page has to explain: the company's, or that of every account."""
+        return PASSWORD_POLICY if self.store.policy.active() else PASSWORD_REFUSED
+
     def _taken(self, username: str) -> bool:
         try:
             self.store.user_by_name(username)
@@ -289,7 +294,7 @@ class AccountsInvites:
         """
         with AccountsInviteError.coded(BAD_NAME):
             self.store.check_username(username)
-        with AccountsInviteError.coded(PASSWORD_REFUSED):
+        with AccountsInviteError.coded(self._password_code()):
             self.store.check_password(password)
         row = self._claim(secret, KIND_INVITE)
         if row is None:
@@ -308,7 +313,7 @@ class AccountsInvites:
             self._give_back(row)
             if self._taken(username):
                 raise AccountsInviteError(NAME_TAKEN, TEXT["invite.name_taken"]) from error
-            raise AccountsInviteError(PASSWORD_REFUSED, str(error)) from error
+            raise AccountsInviteError(self._password_code(), str(error)) from error
         if user["role"] != row["role"]:
             self.store.set_role(username, row["role"])
             user = self.store.user_by_name(username)
@@ -450,7 +455,7 @@ class AccountsInvites:
         Raises:
             AccountsInviteError: When the link is invalid, used or expired, or the password is refused.
         """
-        with AccountsInviteError.coded(PASSWORD_REFUSED):
+        with AccountsInviteError.coded(self._password_code()):
             self.store.check_password(password)
         row = self._claim(secret, KIND_RESET)
         if row is None:
@@ -466,7 +471,7 @@ class AccountsInvites:
         except AccountsError as error:
             # Refused (the password policy): no password changed, so the link stays usable.
             self._give_back(row)
-            raise AccountsInviteError(PASSWORD_REFUSED, str(error)) from error
+            raise AccountsInviteError(self._password_code(), str(error)) from error
         self.store.revoke_sessions(user["user_id"])
         hand = bool(row["hand_over"])
         self.add_notice(
