@@ -1879,6 +1879,7 @@
 
 /runs/test-common.bash @dreamference/release
 /runs/773.sh                                   @dreamference/quality
+/runs/600.sh                                   @dreamference/quality
 
 /tests/test_service_port_conflicts.py           @dreamference/nodes
 /tests/test_sidecar_port_publication.py        @dreamference/nodes
