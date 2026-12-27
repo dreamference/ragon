@@ -11,7 +11,13 @@ import threading
 
 import pytest
 from enterprise_fake_provider import CLIENT_ID, ISSUER
-from test_accounts_enterprise import Node
+from test_accounts_enterprise import (
+    ANSWER_S,
+    Node,
+    _callback_fields,
+    _hold_provider_response,
+    _post_accounts,
+)
 from test_accounts_store import blank_password
 
 from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
@@ -444,6 +450,23 @@ def test_unlink_ends_a_company_session_after_its_refresh_token_rotated(primary):
     assert (status, answer) == (200, {"unlinked": True, "sessions_ended": 1})
     assert not primary.store.refresh_token_valid(token)
     assert primary.store.refresh_token_valid(local["refresh_token"])
+
+
+def test_an_unlink_while_the_provider_answers_opens_no_session(primary, monkeypatch):
+    user, local = primary.linked_user()
+    fields = _callback_fields(primary)
+    with _hold_provider_response(primary, monkeypatch, fields) as blocked:
+        port, release, callback, _clients = blocked
+        status, answer = primary.call("DELETE", METHODS, local, password=PASSWORD)
+        assert (status, answer["unlinked"]) == (200, True)
+        assert not callback.done()
+        release.set()
+        # The company identity is nobody's now: it may choose a new name, and is not this person.
+        assert callback.result(timeout=ANSWER_S)[1]["reason"] == "first-sign-in"
+        handoff = _post_accounts(port, "/internal/enterprise/handoff", {"handle": fields["handle"]})
+        assert handoff[0] == 400
+    assert primary.store.refresh_token_valid(local["refresh_token"])
+    assert sorted(primary.people()) == ["alice", "root"] and user["username"] == "alice"
 
 
 def test_a_company_only_account_cannot_unlink(primary):

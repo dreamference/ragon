@@ -238,6 +238,31 @@ def test_a_callback_beyond_the_queue_is_refused_and_can_be_sent_again(node, monk
         assert _post_accounts(port, CALLBACK_PATH, second)[1]["ok"] is True
 
 
+def test_a_provider_that_breaks_off_frees_its_turn_for_the_next_callback(node, monkeypatch):
+    monkeypatch.setattr(accounts_parallel_server, "MAX_CALLBACKS", 1)
+    node.pass_test()
+    node.link()
+    local = _password_fields(node)
+    first, second = _callback_fields(node), _callback_fields(node)
+    token = node.provider.token
+
+    def broken_line(headers, body):
+        if dict(urllib.parse.parse_qsl(body.decode())).get("code") == first["code"]:
+            raise EnterpriseError("provider-unreachable", "The provider could not be reached.")
+        return token(headers, body)
+
+    monkeypatch.setattr(node.provider, "token", broken_line)
+    with _hold_provider_response(node, monkeypatch, first) as blocked:
+        port, release, callback, _clients = blocked
+        release.set()
+        status, answer = callback.result(timeout=ANSWER_S)
+        assert status == 200 and answer["ok"] is False
+        assert answer["reason"] == "provider-unreachable"
+        assert _post_accounts(port, "/internal/enterprise/handoff", first)[0] == 400
+        assert _post_accounts(port, "/oauth/token", local)[0] == 200
+        assert _post_accounts(port, CALLBACK_PATH, second)[1]["ok"] is True
+
+
 def test_a_connection_beyond_the_cap_waits_instead_of_being_dropped(node, monkeypatch):
     monkeypatch.setattr(accounts_parallel_server, "MAX_CONNECTIONS", 1)
     node.pass_test()
