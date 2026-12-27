@@ -1284,6 +1284,7 @@ def test_setup_fails_when_its_front_cannot_listen(box) -> None:
     one = box()
     with socket.create_server(("127.0.0.1", 0)) as taken:
         one.engine.port = taken.getsockname()[1]
+        one.engine.start_wait_s = 30  # a front that lives on elsewhere fails here, not in minutes
         assert one.service.setup(0, "peer") == 1
         assert any("the listening port is already in use" in line for line in one.lines), one.lines
         assert not any("is set up" in line for line in one.lines)
