@@ -1856,4 +1856,9 @@
 
 /runs/ @dreamference/release
 
+/runs/1350.ps1 @dreamference/release
+/runs/3802.ps1 @dreamference/release
+/runs/3965.ps1 @dreamference/release
+/runs/4062.ps1 @dreamference/release
+/runs/common.ps1 @dreamference/release
 /runs/test-common.bash @dreamference/release
