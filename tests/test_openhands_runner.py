@@ -115,7 +115,6 @@ class _Daemon:
     """A Docker daemon's containers by name, behind the subprocess calls the runner makes."""
 
     DEVNULL = mod.subprocess.DEVNULL
-    TimeoutExpired = mod.subprocess.TimeoutExpired
 
     def __init__(self):
         self.containers = {}
@@ -134,7 +133,7 @@ class _Daemon:
         return found[0] if found else None
 
     def run(self, argv, **_kwargs):
-        verb = [word for word in argv[1:] if word != "container"][0]
+        verb = next(word for word in argv[1:] if word != "container")
         if verb == "rm":
             self.before_removal()
         name = self._find(argv[-1])
@@ -183,7 +182,6 @@ def daemon(env, monkeypatch):
     return fake
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4824: the second launch removes the live container")
 def test_second_launch_preserves_active_container(daemon, monkeypatch, tmp_path, capsys):
     seen = {}
 
@@ -205,7 +203,6 @@ def test_second_launch_preserves_active_container(daemon, monkeypatch, tmp_path,
     assert "already running" in capsys.readouterr().out
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4824: a launch removes a container in any state")
 @pytest.mark.parametrize("status", ["running", "paused", "restarting"])
 def test_an_active_container_in_any_state_is_kept(daemon, status):
     box = daemon.add(status)
@@ -221,7 +218,6 @@ def test_a_stale_container_is_replaced(daemon, status):
     assert daemon.containers == {}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4824: a launch removes one that is still starting")
 def test_a_container_another_launch_is_starting_is_kept(daemon):
     box = daemon.add("created")
     wait = daemon.clock.sleep
@@ -235,7 +231,6 @@ def test_a_container_another_launch_is_starting_is_kept(daemon):
     assert daemon.containers == {NAME: box}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4824: the removal goes by name and is forced")
 def test_a_session_that_takes_the_name_before_the_removal_is_kept(daemon):
     daemon.add("exited")
     newer = []
@@ -249,7 +244,6 @@ def test_a_session_that_takes_the_name_before_the_removal_is_kept(daemon):
     assert daemon.containers == {NAME: newer[0]}
 
 
-@pytest.mark.xfail(strict=True, reason="bug #4824: the loser of two launches is told nothing")
 def test_the_loser_of_two_simultaneous_launches_removes_nothing(daemon, monkeypatch, capsys):
     winner = []
     launch = daemon.call

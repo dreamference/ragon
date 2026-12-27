@@ -8,6 +8,7 @@ and launches the OpenHands web UI.
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Final
 
@@ -23,6 +24,18 @@ from dreamference.vllm_server.vllm_server_manager import (
 
 # Where the OpenHands web UI is published on the host: 3001.
 OPENHANDS_HOST_PORT: Final[int] = 3001
+
+# One name for every workspace: they share the port, so one session runs at a time.
+CONTAINER_NAME: Final[str] = "dreamference-openhands"
+# States a container holds no session in; every state not named here counts as a live session.
+STOPPED_STATES: Final[tuple[str, ...]] = ("exited", "dead")
+# Another launch passes through `created`, and a closing session through `removing`, in a moment. One
+# that stays `created` was left by a launch that failed.
+PASSING_STATES: Final[tuple[str, ...]] = ("created", "removing")
+PASSING_STATE_WAIT: Final[float] = 10.0
+PASSING_STATE_POLL: Final[float] = 0.5
+# What `docker run` exits with when Docker itself refused, a taken name included.
+DOCKER_RUN_REFUSED: Final[int] = 125
 
 # `docker run -v source:target` splits on this, so a workspace path holding it cannot be mounted.
 DOCKER_VOLUME_SEPARATOR: Final[str] = ":"
@@ -86,6 +99,89 @@ class OpenHandsRunner:
         _say(f"💡 {hint}")
         return 1
 
+    @staticmethod
+    def _occupant() -> tuple[str, str]:
+        """Looks up the container that holds the session's name.
+
+        Returns:
+            tuple[str, str]: Its id and state, both empty when there is none or Docker did not say.
+        """
+        looked = subprocess.run(
+            [
+                "docker",
+                "container",
+                "inspect",
+                "--format",
+                "{{.Id}} {{.State.Status}}",
+                CONTAINER_NAME,
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if looked.returncode != 0:
+            return "", ""
+        container_id, _, state = looked.stdout.strip().partition(" ")
+        return container_id, state
+
+    @classmethod
+    def _make_way(cls) -> bool:
+        """Removes a stopped container that holds the session's name, and never a live one.
+
+        The removal is unforced and by id: if the container started after the look, or another
+        launch took the name, Docker leaves the live one alone.
+
+        Returns:
+            bool: False if a live session holds the name.
+        """
+        deadline = time.monotonic() + PASSING_STATE_WAIT
+        container_id, state = cls._occupant()
+        while state in PASSING_STATES and time.monotonic() < deadline:
+            time.sleep(PASSING_STATE_POLL)
+            container_id, state = cls._occupant()
+        if not container_id:
+            return True
+        if state not in STOPPED_STATES + PASSING_STATES:
+            return False
+        subprocess.run(
+            ["docker", "rm", container_id],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return True
+
+    @classmethod
+    def _refuse_second_session(cls) -> int:
+        """Says that a live session holds the name, and leaves it running."""
+        return cls._refuse(
+            f"OpenHands is already running ({CONTAINER_NAME}); that session was left as it is.",
+            f"Use it on http://localhost:{OPENHANDS_HOST_PORT}, or end it with `docker stop"
+            f" {CONTAINER_NAME}`: files kept only inside its container are deleted then.",
+        )
+
+    @classmethod
+    def _launch(cls, cmd: list[str], banner: str) -> int:
+        """Runs the session's container unless a live session holds its name.
+
+        Args:
+            cmd (list[str]): The `docker run` command.
+            banner (str): What to say once the name is free.
+
+        Returns:
+            int: The container's exit code, or 1 if it was not started.
+        """
+        try:
+            if not cls._make_way():
+                return cls._refuse_second_session()
+            _say(banner)
+            exit_code = subprocess.call(cmd)
+            # Another launch may have taken the name since the look above.
+            if exit_code == DOCKER_RUN_REFUSED and not cls._make_way():
+                return cls._refuse_second_session()
+            return exit_code
+        except OSError as e:
+            _say(f"❌ Failed to launch OpenHands: {e}")
+            return 1
+
     def run_session(self, prompt: str | None = None, debug: bool = False) -> int:
         """Runs the OpenHands web UI container on http://localhost:3001 (this machine only).
 
@@ -123,14 +219,6 @@ class OpenHandsRunner:
         OpenHandsInstaller.pull_image_if_missing()
 
         hf_model = VLLMReadinessWaiter.served_model(self.vllm_manager, self.config.model)
-        container_name = "dreamference-openhands"
-
-        # Remove stale container if present
-        subprocess.run(
-            ["docker", "rm", "-f", container_name],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
 
         # From inside the container `localhost` is the container itself, so a loopback vLLM URL
         # is rewritten to the Docker bridge gateway.
@@ -145,7 +233,7 @@ class OpenHandsRunner:
             *ContainerLogOptions.args("openhands"),
             "-it",
             "--name",
-            container_name,
+            CONTAINER_NAME,
             "-e",
             f"LLM_MODEL=openai/{hf_model}",
             "-e",
@@ -184,14 +272,9 @@ class OpenHandsRunner:
             CONFIG_SOURCE,
         ]
 
-        _say(
-            f"\n🚀 Launching OpenHands Autonomous Agent Web UI on http://localhost:{OPENHANDS_HOST_PORT}..."
+        return self._launch(
+            cmd,
+            f"\n🚀 Launching OpenHands Autonomous Agent Web UI on http://localhost:{OPENHANDS_HOST_PORT}...\n"
+            f"   Local LLM Model: openai/{hf_model} ({self.config.vllm_host})\n"
+            f"   Workspace Dir:   {cwd}\n",
         )
-        _say(f"   Local LLM Model: openai/{hf_model} ({self.config.vllm_host})")
-        _say(f"   Workspace Dir:   {cwd}\n")
-
-        try:
-            return subprocess.call(cmd)
-        except OSError as e:
-            _say(f"❌ Failed to launch OpenHands: {e}")
-            return 1

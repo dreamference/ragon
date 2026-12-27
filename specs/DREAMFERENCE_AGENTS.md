@@ -130,7 +130,7 @@ Port 3001, not 3000, because 3000 is a common development port (`ragon web` is o
 ### 5.2. Container Launch
 
 ```bash
-docker rm -f dreamference-openhands
+docker rm {id of a stopped dreamference-openhands}   # never forced
 docker run --rm -it --name dreamference-openhands \
   -e LLM_MODEL=openai/{hf_repo} \
   -e LLM_BASE_URL={DockerBridge.container_vllm_url(vllm_host)} \
@@ -149,7 +149,7 @@ docker run --rm -it --name dreamference-openhands \
 1. Wait for vLLM (§6).
 2. Require a working Docker daemon (`docker ps`).
 3. Pull the image if missing.
-4. Remove any stale container, then run.
+4. Remove a stopped `dreamference-openhands` container, then run. While one is live, in this workspace or another, the launch is refused and the live session is left as it is.
 
 The prompt is unused.
 

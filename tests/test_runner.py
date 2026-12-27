@@ -1,5 +1,6 @@
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -131,7 +132,7 @@ def test_openhands_stays_on_this_machine_and_off_port_3000(monkeypatch):
     monkeypatch.setattr(
         runner.vllm_manager, "get_models", lambda timeout=2.0: ["served/other-model"]
     )
-    monkeypatch.setattr("subprocess.run", lambda *a, **k: None)
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=1))
     calls = []
     monkeypatch.setattr("subprocess.call", lambda cmd, **k: calls.append(cmd) or 0)
 
@@ -161,7 +162,7 @@ def test_openhands_runner_run_session_reports_a_failed_launch_and_exits_1(
     monkeypatch.setattr(
         runner.vllm_manager, "get_models", lambda timeout=2.0: ["served/other-model"]
     )
-    monkeypatch.setattr("subprocess.run", lambda *a, **k: None)
+    monkeypatch.setattr("subprocess.run", lambda *a, **k: SimpleNamespace(returncode=1))
 
     def refuse(cmd, **kwargs):
         raise OSError(13, "docker refused the container")
