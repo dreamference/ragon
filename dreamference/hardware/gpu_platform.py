@@ -253,9 +253,10 @@ def read_strix_memory() -> StrixHaloMemory:
     with contextlib.suppress(OSError):
         for line in MEMINFO_PATH.read_text(encoding="utf-8", errors="replace").splitlines():
             key, _, rest = line.partition(":")
-            if key in ("MemTotal", "MemAvailable") and rest.split():
-                with contextlib.suppress(ValueError):
-                    meminfo[key] = int(rest.split()[0]) * 1024
+            if key not in ("MemTotal", "MemAvailable") or not rest.split():
+                continue
+            with contextlib.suppress(ValueError):
+                meminfo[key] = int(rest.split()[0]) * 1024
     return StrixHaloMemory(
         vram_total=best.get("vram_total", 0),
         gtt_total=best.get("gtt_total", 0),
