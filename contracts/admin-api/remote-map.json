@@ -72,38 +72,18 @@
    "forge.github-mirror": "local",
    "forge.import": "local",
    "forge.key.add": "local",
-   "forge.mirrors": [
-    "forge-mirror-plan",
-    "forge-mirror-apply"
-   ],
-   "forge.move": [
-    "forge-backup-receive",
-    "forge-restore",
-    "forge-become-mirror",
-    "forge-hand-over",
-    "forge-unfreeze",
-    "forge-mirror-plan",
-    "forge-mirror-apply"
-   ],
+   "forge.mirrors": "local",
+   "forge.move": "local",
    "forge.follow": "local",
    "forge.off": "local",
-   "forge.on": [
-    "forge-mirror-plan"
-   ],
+   "forge.on": "local",
    "forge.password": "local",
-   "forge.promote": [
-    "forge-promote",
-    "forge-mirror-plan",
-    "forge-mirror-apply"
-   ],
+   "forge.promote": "local",
    "forge.restore": "local",
    "forge.run": "local",
    "forge.status": "local",
    "forge.storage": "no-cli",
-   "forge.tick": [
-    "forge-mirror-plan",
-    "forge-mirror-apply"
-   ],
+   "forge.tick": "local",
    "metrics.history": "no-cli",
    "monitor.history": "local",
    "monitor.status": "local",
@@ -201,9 +181,7 @@
    "node.promote": "no-cli",
    "node.provision": [
     "info",
-    "start",
-    "forge-mirror-plan",
-    "forge-mirror-apply"
+    "start"
    ],
    "node.reboot": "no-cli",
    "node.remove": [
@@ -473,110 +451,10 @@
    "class": "stream",
    "scope": "operate",
    "cli": [
-    "forge backup",
-    "forge move"
+    "forge backup"
    ],
    "actions": [],
    "note": "",
-   "served_by": [
-    "python"
-   ]
-  },
-  {
-   "verb": "forge-become-mirror",
-   "class": "peer",
-   "scope": "admin",
-   "cli": [
-    "forge move"
-   ],
-   "actions": [],
-   "note": "",
-   "served_by": [
-    "python"
-   ]
-  },
-  {
-   "verb": "forge-hand-over",
-   "class": "peer",
-   "scope": "admin",
-   "cli": [
-    "forge move --back"
-   ],
-   "actions": [],
-   "note": "",
-   "served_by": [
-    "python"
-   ]
-  },
-  {
-   "verb": "forge-mirror-apply",
-   "class": "peer",
-   "scope": "operate",
-   "cli": [
-    "forge mirrors",
-    "forge tick",
-    "forge move",
-    "forge promote",
-    "node provision"
-   ],
-   "actions": [],
-   "note": "Plan on standard input.",
-   "served_by": [
-    "python"
-   ]
-  },
-  {
-   "verb": "forge-mirror-plan",
-   "class": "peer",
-   "scope": "read",
-   "cli": [
-    "forge mirrors",
-    "forge tick",
-    "forge move",
-    "forge promote",
-    "node provision"
-   ],
-   "actions": [],
-   "note": "",
-   "served_by": [
-    "python"
-   ]
-  },
-  {
-   "verb": "forge-promote",
-   "class": "peer",
-   "scope": "admin",
-   "cli": [
-    "forge promote"
-   ],
-   "actions": [],
-   "note": "",
-   "served_by": [
-    "python"
-   ]
-  },
-  {
-   "verb": "forge-restore",
-   "class": "peer",
-   "scope": "admin",
-   "cli": [
-    "forge move"
-   ],
-   "actions": [],
-   "note": "",
-   "served_by": [
-    "python"
-   ]
-  },
-  {
-   "verb": "forge-unfreeze",
-   "class": "peer",
-   "scope": "admin",
-   "cli": [
-    "forge move"
-   ],
-   "actions": [],
-   "note": "Recovery after a failed move.",
    "served_by": [
     "python"
    ]
@@ -1012,7 +890,6 @@
    "dreamference/forge/forge_move.py::ForgeMove.restore_on": 1,
    "dreamference/forge/forge_move.py::ForgeMove.pull_here": 3,
    "dreamference/forge/forge_move.py::ForgeMove.receive_hand_over": 1,
-   "dreamference/forge/forge_move.py::ForgeMove.promote": 1,
    "dreamference/forge/forge_service.py::ForgeService._record_name": 1,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.submit": 3,
    "dreamference/night_shift/night_shift_remote.py::NightShiftRemote.collect": 2,
