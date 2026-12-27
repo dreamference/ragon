@@ -26,7 +26,7 @@ def test_latest_start_fits_booking(tmp_path):
     assert "fewer than 100 minutes" in (harness.day / "averdict.txt").read_text()
 
 
-@pytest.mark.parametrize("delay", ["query", "quiet", "directory", "none"])
+@pytest.mark.parametrize("delay", ["query", "quiet", "directory", "final_lookup", "successor", "none"])
 def test_launch_has_full_reserve(tmp_path, monkeypatch, delay):
     import answers
 
@@ -36,6 +36,7 @@ def test_launch_has_full_reserve(tmp_path, monkeypatch, delay):
     original_backend = harness.backend
     calendar = harness.bookings
     dispatch = []
+    directory_ready = False
 
     def advance():
         harness.time = end - 5998
@@ -43,6 +44,8 @@ def test_launch_has_full_reserve(tmp_path, monkeypatch, delay):
     def booked():
         if delay == "query":
             advance()
+        if directory_ready and delay == "successor":
+            return calendar().replace("; counted run ", "; counted run successor mentioning ")
         return calendar()
 
     def make_backend(*args):
@@ -60,16 +63,30 @@ def test_launch_has_full_reserve(tmp_path, monkeypatch, delay):
     mkdir = answers.fresh_dir
 
     def fresh(path):
+        nonlocal directory_ready
         result = mkdir(path)
-        if delay == "directory" and path.parent == harness.day:
-            advance()
+        if path.parent == harness.day:
+            directory_ready = True
+            if delay == "directory":
+                advance()
         return result
 
+    find = answers.booking.find
+
+    def lookup(*args):
+        slots = find(*args)
+        if directory_ready and delay == "final_lookup":
+            advance()
+        return slots
+
+    monkeypatch.setattr(answers.booking, "find", lookup)
     harness.bookings = booked
     harness.backend = make_backend
     monkeypatch.setattr(answers, "fresh_dir", fresh)
     assert harness.go() == 2
     assert dispatch == ([6000] if delay == "none" else [])
-    if delay != "none":
+    if delay == "successor":
+        assert "another counted run" in (harness.day / "averdict.txt").read_text()
+    elif delay != "none":
         verdict = (harness.day / "averdict.txt").read_text()
         assert "fewer than 100 minutes" in verdict or "time expired" in verdict
