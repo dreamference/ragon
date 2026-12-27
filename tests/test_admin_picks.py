@@ -103,6 +103,16 @@ def node(monkeypatch, tmp_path) -> Path:
     return tmp_path
 
 
+def _on_platform(monkeypatch, platform: str) -> None:
+    """The node answers as one of this platform; adapter training is offered on Linux alone."""
+    monkeypatch.setattr(AdminRunner, "platform_name", lambda *_: platform)
+
+
+@pytest.fixture
+def linux_node(monkeypatch) -> None:
+    _on_platform(monkeypatch, "linux")
+
+
 def _send(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
     """One request as the web server writes it, and the one line the node answers."""
     answer = io.StringIO()
@@ -179,6 +189,7 @@ REACH: list[tuple[str, dict[str, Any], str, Any]] = [
 @pytest.mark.parametrize(
     ("action", "inputs", "attribute", "value"), REACH, ids=[row[0] for row in REACH]
 )
+@pytest.mark.usefixtures("linux_node")
 def test_a_value_of_the_offered_list_reaches_its_command(
     node, reached, action, inputs, attribute, value
 ):
@@ -245,6 +256,7 @@ def _git(folder: Path, *arguments: str) -> str:
 @pytest.fixture
 def forge_repository(node, monkeypatch) -> Path:
     """The picked repository as this node's Forge serves it; only its address is replaced."""
+    _on_platform(monkeypatch, "linux")
     source = node / "source"
     source.mkdir()
     _git(source, "init", "-q", "-b", "main")
@@ -261,6 +273,19 @@ def forge_repository(node, monkeypatch) -> Path:
     ForgeSettings.write_secret("admin-token", "t" * 40)
     monkeypatch.setattr(AdapterVerifier, "served_id", lambda _host: None)  # no model server runs
     return source
+
+
+@pytest.mark.parametrize(("platform", "name"), [("win32", "Windows"), ("darwin", "macOS")])
+def test_a_node_that_cannot_train_says_so_for_a_listed_repository(
+    node, reached, monkeypatch, platform, name
+):
+    """It said the repository "is not a value a list returns", though the list offers it (#4271)."""
+    _on_platform(monkeypatch, platform)
+    assert "team/app" in AdminLocalReads.choices("forge.local-repos")
+    answer = _send("adapter.train", NEEDED["adapter.train"])
+    assert answer["ok"] is False and answer["greyed"] is True, answer
+    assert answer["reason"] == f"This node runs {name}; this action needs Linux for now."
+    assert reached == []
 
 
 def test_the_picked_forge_repository_is_trained_on(forge_repository, node):
