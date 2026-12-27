@@ -346,6 +346,7 @@
 /tests/test_workflow_concurrency.py            @dreamference/release
 /tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
+/tests/test_mac_guest.py                       @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
 /scripts/draft_release_notes.py                 @dreamference/release
