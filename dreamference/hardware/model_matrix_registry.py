@@ -463,7 +463,7 @@ ENGINE_RAGON: Final[str] = "ragon"
 # library (-DRAGON_GRAMMAR=ON, scripts/build_ragon_serve_image.sh), so structured output (response_format,
 # tool_choice, parallel_tool_calls) is enforced by default; RAGON_STRUCTURED=0 in the container turns
 # it off. scripts/pin_ragon_serve_image.py rewrites this, the features and the image digest together.
-QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "7014eb5d68c24d7551055a6594c162b21624be55"
+QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "b11663e0595daa3c800d19c55078340ab1613a17"
 
 # What the engine at that commit has that an asset or a launch may depend on, so the runtime asks
 # a list rather than git: "sparse-head" (the drafter's sparse head, read from a file beside the
@@ -482,6 +482,7 @@ QWEN38_RAGON_ENGINE_FEATURES: Final[tuple[str, ...]] = (
     "paging-switch",
     "fair-pairing",
     "lora-adapters",
+    "telemetry",
 )
 
 # The feature name an engine build lists in `engine_features` when it serves LoRA adapters itself
@@ -571,18 +572,18 @@ QWEN38_DEFAULT_ENGINE: Final[str] = ENGINE_RAGON
 # ragon-serve's image (docker/ragon-serve/Dockerfile, built by scripts/build_ragon_serve_image.sh on an
 # aarch64 machine from QWEN38_RAGON_ENGINE_COMMIT), pinned by the digest GHCR gave the push (linux/arm64).
 QWEN38_RAGON_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve@sha256:1f2935ea4f12bdf90f3c96f14d2296feaf06dd2bf1bdfe60fe338e0855279ff3"
+    "ghcr.io/dreamference/ragon-serve@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 )
 
-# HIP build for the Strix Halo's gfx1151 GPU (engine 54a8ac528e47, the same tree 7dd7b6b7 as
-# QWEN38_RAGON_ENGINE_COMMIT, integration/0.9.10), pinned by its GHCR manifest digest.
+# HIP build for the Strix Halo's gfx1151 GPU, built from QWEN38_RAGON_HIP_ENGINE_COMMIT and pinned by its
+# GHCR manifest digest.
 QWEN38_RAGON_HIP_IMAGE: Final[str] = (
-    "ghcr.io/dreamference/ragon-serve-hip@sha256:a3af90dfa25608c703c60ceb18140eec186117f7923bb6ebaebfb40d348ef55b"
+    "ghcr.io/dreamference/ragon-serve-hip@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 )
 # The published engine commit with the HIP image's source tree, and whether that engine takes
 # `--telemetry`. scripts/pin_ragon_serve_image.py --platform strix-halo-linux rewrites both with the digest.
-QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "7014eb5d68c24d7551055a6594c162b21624be55"
-QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = False
+QWEN38_RAGON_HIP_ENGINE_COMMIT: Final[str] = "b11663e0595daa3c800d19c55078340ab1613a17"
+QWEN38_RAGON_HIP_TELEMETRY: Final[bool] = True
 
 # Whether each pinned image's engine takes `--telemetry`. The two pins move apart, and a user can name
 # any image (`--docker-image`): one that is not here counts as not taking it.

@@ -285,6 +285,7 @@
 /.github/pull_request_template.md               @dreamference/docs
 /.github/ISSUE_TEMPLATE/                        @dreamference/docs
 /.github/release-engine-macos.json               @dreamference/release
+/tests/test_release_engine_pins.py                @dreamference/release
 /.github/release-clients-macos.json              @dreamference/release
 /.github/release-plugins-mirror.json             @dreamference/release
 /install.sh                                     @dreamference/release

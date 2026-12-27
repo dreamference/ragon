@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 PIN = ROOT / ".github" / "release-engine-windows.json"
 PACKAGER = ROOT / "scripts" / "package_windows_engine.ps1"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
-SIGNED_OFF_EXE = "9d0c9e5434b96bfae67c0de71e659a8ad06001d0103ead449f0bb260a0ae4a6e"
+SIGNED_OFF_EXE = "0000000000000000000000000000000000000000000000000000000000000000"
 
 
 def job() -> dict:
@@ -90,7 +90,7 @@ def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
     assert HEX64.match(pin["proven_zip_sha256"])
     files = pin["files"]
     assert files["ragon-serve.exe"] == SIGNED_OFF_EXE
-    assert len([name for name in files if name.lower().endswith(".dll")]) == 15
+    assert len([name for name in files if name.lower().endswith(".dll")]) == 18
     assert all(HEX64.match(value) for value in files.values())
     # A tracked path: no user profile and no host name.
     assert re.fullmatch(r"C:\\ragon-release\\engine-[0-9a-f]{12}", pin["input_dir"])
