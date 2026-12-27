@@ -240,3 +240,17 @@ def test_a_primary_that_sees_another_forge_sets_its_own_up(finished_setup, monke
     assert not NodePrimaryOnly.on()
     assert ForgeService.setup(show_password=False) is True
     assert ForgeSettings.role() == "record" and finished_setup["advertised"] == ["record"]
+
+
+def test_an_update_tells_once_that_the_copy_stopped_and_stays(machine, monkeypatch, capsys):
+    data = ForgeSettings.data_dir() / "git"
+    data.mkdir(parents=True)
+    ForgeSettings.update_state(role="mirror", record_node=OLD)
+    paired_with(monkeypatch, OLD)
+    assert ForgeService.tick() == 0
+    assert "stopped" not in capsys.readouterr().out, "the timer's output reaches nobody"
+    ForgeService.rebind()
+    said = capsys.readouterr().out
+    assert "stopped" in said and "Nothing was deleted" in said and data.is_dir()
+    ForgeService.rebind()
+    assert "Nothing was deleted" not in capsys.readouterr().out
