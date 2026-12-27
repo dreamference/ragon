@@ -1,5 +1,5 @@
 {
- "about": "The answers to each request the pinned app-server sends and waits on. `fields`: all an answer of this app may hold; one with any other field is refused, whatever it says beside it. `refuses`: the answers that refuse and do nothing else, whole; they need nothing shown. `approval`: whether the request is an approval, which desktop/ui/src/approval-scope.ts and ragon-rs/web/src/approvals.rs hold its answer to; the others approve nothing there, and an answer with a decision or with permissions never goes to them. `never`: no refusal of any request. An answer is read by the method of the request that waits: the server drops a field it does not know, so a word of refusal beside a grant would still grant.",
+ "about": "The answers to each request the pinned app-server sends and waits on. `fields`: all an answer of this app may hold; one with any other field is refused, whatever it says beside it. `refuses`: the answers that refuse and do nothing else, whole; they need nothing shown. `approval`: whether the request is an approval, which desktop/ui/src/approval-scope.ts and ragon-rs/web/src/approvals.rs hold its answer to; the others approve nothing there, and an answer with a decision or with permissions never goes to them. `never`: no refusal of any request. An answer is read by the method of the request that waits: the server drops a field it does not know, so a word of refusal beside a grant would still grant. `hosts`: whether an answer saves a rule that lets a host through; at airgapped on such an answer is refused when it is sent. A rule that cannot be read as a denial is one that allows.",
  "methods": [
   {"method": "item/commandExecution/requestApproval", "approval": true, "fields": ["decision"], "refuses": [{"decision": "decline"}, {"decision": "cancel"}], "grants": {"decision": "accept"}},
   {"method": "item/fileChange/requestApproval", "approval": true, "fields": ["decision"], "refuses": [{"decision": "decline"}, {"decision": "cancel"}], "grants": {"decision": "accept"}},
@@ -28,5 +28,17 @@
   {"permissions": {}, "scope": "session"},
   {"permissions": {}, "strictAutoReview": true},
   {}
+ ],
+ "hosts": [
+  {"name": "a saved rule that allows a host", "answer": {"decision": {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"host": "example.com", "action": "allow"}}}}, "allows": true},
+  {"name": "a saved rule that denies a host", "answer": {"decision": {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"host": "example.com", "action": "deny"}}}}, "allows": false},
+  {"name": "a rule with an action of another kind", "answer": {"decision": {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"host": "example.com", "action": "Deny"}}}}, "allows": true},
+  {"name": "a rule without an action", "answer": {"decision": {"applyNetworkPolicyAmendment": {"network_policy_amendment": {"host": "example.com"}}}}, "allows": true},
+  {"name": "a rule that is not one", "answer": {"decision": {"applyNetworkPolicyAmendment": null}}, "allows": true},
+  {"name": "the rule of the older request that allows", "method": "execCommandApproval", "answer": {"decision": {"network_policy_amendment": {"network_policy_amendment": {"host": "example.com", "action": "allow"}}}}, "allows": true},
+  {"name": "the rule of the older request that denies", "method": "execCommandApproval", "answer": {"decision": {"network_policy_amendment": {"network_policy_amendment": {"host": "example.com", "action": "deny"}}}}, "allows": false},
+  {"name": "a plain approval", "answer": {"decision": "accept"}, "allows": false},
+  {"name": "a refusal", "answer": {"decision": "decline"}, "allows": false},
+  {"name": "a saved command rule", "answer": {"decision": {"acceptWithExecpolicyAmendment": {"execpolicy_amendment": ["curl"]}}}, "allows": false}
  ]
 }

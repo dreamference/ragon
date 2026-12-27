@@ -638,13 +638,118 @@ mod tests {
         case.get(key).and_then(Value::as_object).map(|items| items.iter().map(|(k, v)| (k.clone(), f(v))).collect()).unwrap_or_default()
     }
 
+    /// What the child receives, and the refusals, for `answers` once the server has written `said`.
+    fn answered(host: VectorHost, said: &[Value], answers: &[Value]) -> (Vec<Value>, Vec<Value>) {
+        let state = Shared::default();
+        for message in said {
+            route_server_line(&state, &message.to_string());
+        }
+        let input: String = answers.iter().map(|answer| format!("{answer}\n")).collect();
+        let (status, frames) = drive(Arc::new(host), &echo(), &input, state);
+        assert_eq!(status, 0);
+        frames.into_iter().partition(|frame| frame.get("__ragonFailed").is_none())
+    }
+
+    fn command_request(command: &str) -> Value {
+        json!({ "id": 7, "method": "item/commandExecution/requestApproval", "params": { "threadId": "t1", "turnId": "u1", "itemId": "c1", "command": command } })
+    }
+
+    fn shown(request: &Value) -> Value {
+        json!({ "method": request["method"], "params": request["params"], "item": null })
+    }
+
     #[test]
     fn an_approval_reaches_the_server_without_what_its_card_showed() {
+        let request = command_request("ls");
+        let answer = json!({ "id": 7, "result": { "decision": "accept" }, "seen": shown(&request) });
+        let (sent, refused) = answered(VectorHost::default(), &[request], &[answer]);
+        assert_eq!((sent, refused), (vec![json!({ "id": 7, "result": { "decision": "accept" } })], vec![]));
+    }
+
+    /// The shared cases of a request and what is said of its item before and after its card is shown
+    /// (`approval-scope.json`): only an approval of what the request asks now reaches the server.
+    #[test]
+    fn an_approval_reaches_the_server_only_for_the_request_its_card_showed() {
+        let vectors: Value = serde_json::from_str(include_str!("../vectors/approval-scope.json")).unwrap();
+        let orders = vectors["orders"].as_array().unwrap();
+        assert!(orders.len() >= 35);
+        for case in orders {
+            let name = &case["name"];
+            let mut said: Vec<Value> = Vec::new();
+            for message in case["before"].as_array().unwrap().iter().chain(case["after"].as_array().unwrap()) {
+                said.push(match message.get("snapshot") {
+                    Some(items) => json!({ "id": "read", "result": { "thread": { "id": "t1", "turns": [{ "id": "u1", "items": items }] } } }),
+                    None => message.clone(),
+                });
+            }
+            let accept = json!({ "id": 7, "result": { "decision": "accept" }, "seen": case["seen"] });
+            let (sent, refused) = answered(VectorHost::default(), &said, &[accept]);
+            assert_eq!((sent.len(), refused.len()), if case["passes"] == true { (1, 0) } else { (0, 1) }, "{name}");
+            let (sent, _) = answered(VectorHost::default(), &said, &[json!({ "id": 7, "result": { "decision": "accept" } })]);
+            assert!(sent.is_empty(), "{name}: an approval that does not say what was shown");
+            let (sent, _) = answered(VectorHost::default(), &said, &[json!({ "id": 7, "result": { "decision": "decline" } })]);
+            assert_eq!(!sent.is_empty(), case["declines"] == true, "{name}: a refusal");
+        }
+    }
+
+    /// An id used again asks something else: the card still open approves nothing, and the request stays to be answered.
+    #[test]
+    fn an_approval_of_a_replaced_request_is_refused_and_the_new_one_still_waits() {
+        let (first, second) = (command_request("ls"), command_request("rm -rf build"));
+        let accept = |of: &Value| json!({ "id": 7, "result": { "decision": "accept" }, "seen": shown(of) });
+        let (sent, refused) = answered(VectorHost::default(), &[first.clone(), second.clone()], &[accept(&first), accept(&second)]);
+        assert_eq!(sent, vec![json!({ "id": 7, "result": { "decision": "accept" } })]);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0]["id"], 7);
+    }
+
+    /// An answer whose saved rule lets a host through is held to the level when it is sent, not when its card was drawn.
+    #[test]
+    fn an_answer_that_allows_a_host_is_refused_while_airgapped_is_on() {
+        let answers: Value = serde_json::from_str(include_str!("../vectors/approval-answers.json")).unwrap();
+        let cases = answers["hosts"].as_array().unwrap();
+        assert!(cases.len() >= 8);
+        for case in cases {
+            let mut request = command_request("curl example.com");
+            if let Some(method) = case.get("method") {
+                request["method"] = method.clone();
+            }
+            let answer = json!({ "id": 7, "result": case["answer"], "seen": shown(&request) });
+            for airgapped in [true, false] {
+                let host = VectorHost { airgapped, ..VectorHost::default() };
+                let (sent, refused) = answered(host, &[request.clone()], &[answer.clone()]);
+                let stopped = airgapped && case["allows"] == true;
+                assert_eq!((sent.len(), refused.len()), if stopped { (0, 1) } else { (1, 0) }, "{} airgapped={airgapped}", case["name"]);
+                if stopped {
+                    assert!(refused[0]["__ragonFailed"].as_str().unwrap().starts_with("airgapped is on"), "{refused:?}");
+                }
+            }
+        }
+    }
+
+    /// A child that writes much before it reads: an answer on its way to it must not stop the bridge from reading what it writes.
+    #[test]
+    fn an_answer_to_a_child_that_is_still_writing_does_not_stop_the_bridge() {
+        // Both pipes are filled: the child reads only after all its own lines are taken.
+        let child = vec!["/bin/sh".to_string(), "-c".to_string(), r#"i=0; while [ $i -lt 3000 ]; do printf '{"method":"x/y","params":{"n":"%0200d"}}\n' $i; i=$((i+1)); done; exec cat"#.to_string()];
+        let request = command_request("ls");
         let state = Shared::default();
-        lock(&state.pending).insert("7".to_string());
-        let answer = json!({ "id": 7, "result": { "decision": "accept" }, "seen": { "method": "item/fileChange/requestApproval", "params": {}, "item": null } });
-        let (forward, _) = vet_panel_line(&Policy::embedded(), &VectorHost::default(), &state, &answer.to_string()).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&forward.unwrap()).unwrap(), json!({ "id": 7, "result": { "decision": "accept" } }));
+        route_server_line(&state, &request.to_string());
+        // One message fills the pipe to the child but for a few bytes, so the answer behind it has to wait for the child.
+        let named = |name: String| json!({ "id": 1, "method": "thread/name/set", "params": { "threadId": "t1", "name": name } }).to_string();
+        let fill = 65_500 - named(String::new()).len();
+        let input = format!(
+            "{}\n{}\n",
+            named("x".repeat(fill)),
+            json!({ "id": 7, "result": { "decision": "accept" }, "seen": shown(&request) }),
+        );
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(drive(Arc::new(VectorHost::default()), &child, &input, state));
+        });
+        let (_, frames) = finished.recv_timeout(Duration::from_secs(60)).expect("the bridge stands still");
+        assert_eq!(frames.iter().filter(|frame| frame["method"] == "x/y").count(), 3000);
+        assert!(frames.contains(&json!({ "id": 7, "result": { "decision": "accept" } })), "the answer never arrived");
     }
 
     /// Every case of `outgoing.json` through the bridge's own stdin-to-child path: an accepted message
@@ -686,7 +791,14 @@ mod tests {
                 made: made.clone(),
             };
             let state: Shared = Arc::new(State { pending: Mutex::new(strings(case, "pending")), ..State::default() });
-            let (status, frames) = drive(Arc::new(host), &echo(), &format!("{}\n", case["message"]), state.clone());
+            let mut message = case["message"].clone();
+            // An approval passes this bridge only for a request it has seen, with what its card showed.
+            if message.get("method").is_none() && case["accept"] == true {
+                let request = json!({ "id": message["id"], "method": "execCommandApproval", "params": {} });
+                route_server_line(&state, &request.to_string());
+                message["seen"] = shown(&request);
+            }
+            let (status, frames) = drive(Arc::new(host), &echo(), &format!("{message}\n"), state.clone());
             assert_eq!(status, 0, "{name}");
             if case["accept"].as_bool().unwrap() {
                 // The echo of an accepted request is also noted as the server's, which the case's pending set does not model.
@@ -771,8 +883,8 @@ mod tests {
         ];
         let input = concat!(
             "{\"id\":\"zzz\",\"result\":{\"decision\":\"accept\"}}\n",
-            "{\"id\":\"a1\",\"result\":{\"decision\":\"accept\"}}\n",
-            "{\"id\":\"a1\",\"result\":{\"decision\":\"accept\"}}\n",
+            "{\"id\":\"a1\",\"result\":{\"decision\":\"accept\"},\"seen\":{\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"t1\"},\"item\":null}}\n",
+            "{\"id\":\"a1\",\"result\":{\"decision\":\"accept\"},\"seen\":{\"method\":\"item/commandExecution/requestApproval\",\"params\":{\"threadId\":\"t1\"},\"item\":null}}\n",
         );
         // The panel's lines arrive at once, before the server's request is noted: wait for it by feeding in two steps.
         let state: Shared = Default::default();
