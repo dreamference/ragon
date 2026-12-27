@@ -161,3 +161,12 @@ def test_refuses_unmatched_or_incomplete_evidence(tmp_path, night, arm, key, val
     assert proc.returncode == 2
     assert reason in proc.stderr
     assert not proc.stdout
+
+
+def test_refuses_three_matched_arms_below_minimum_repetitions(tmp_path, night):
+    for arm in night[:3]:
+        arm["repetitions"] = 2
+    proc = replay(tmp_path, night)
+    assert proc.returncode == 2
+    assert "repetitions must be an integer >= 3" in proc.stderr
+    assert not proc.stdout
