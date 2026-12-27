@@ -573,7 +573,7 @@ process.stdin.on("data", (chunk) => {
     const ragonPath = nodeScript(dir, "ragon", `const fs = require("fs");
 const args = process.argv.slice(2);
 const at = (name) => ${JSON.stringify(dir)} + "/" + name;
-if (args[0] === "app-server") {
+if (args.includes("app-server")) {
   setInterval(() => { if (fs.existsSync(at("end"))) process.exit(0); }, 20);
   process.stdin.on("data", (part) => {
     fs.appendFileSync(at("read"), part);
