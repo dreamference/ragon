@@ -138,38 +138,43 @@ def fields_file(table: dict[Key, str], proof: dict[Key, list[str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def top_level(table: dict[Key, str], route: str, kind: str) -> dict[str, str]:
-    """The first-level fields of a route, each with the status of all below it."""
-    found: dict[str, set[str]] = {}
-    for (where, what, name), value in table.items():
-        if where == route and what == kind:
-            found.setdefault(name.split(".")[0], set()).add(value)
-    return {name: combined(seen) for name, seen in sorted(found.items())}
-
-
-def markdown(header: tuple[str, str], entries: Iterable[tuple[str, str]]) -> list[str]:
-    """A two-column table of names and statuses."""
-    lines = [f"| {header[0]} | {header[1]} |", "|---|---|"]
-    lines += [f"| `{name}` | {value} |" for name, value in entries]
+def markdown(
+    header: str,
+    entries: Iterable[tuple[str, Key]],
+    table: dict[Key, str],
+    proof: dict[Key, list[str]],
+) -> list[str]:
+    """Summarize statuses and show only platforms that observed every field in a group."""
+    groups: dict[str, list[Key]] = {}
+    for name, key in entries:
+        groups.setdefault(name, []).append(key)
+    lines = [f"| {header} | Status | Proven |", "|---|---|---|"]
+    for name, keys in groups.items():
+        value = combined({table[key] for key in keys})
+        platforms = set(proof.get(keys[0], ()))
+        for key in keys[1:]:
+            platforms.intersection_update(proof.get(key, ()))
+        where = ", ".join(sorted(platforms)) or "-"
+        lines.append(f"| `{name}` | {value} | {where} |")
     return [*lines, ""]
 
 
-def page_block(table: dict[Key, str]) -> str:
+def page_block(table: dict[Key, str], proof: dict[Key, list[str]]) -> str:
     """The generated part of the page."""
     served = set(SERVED.values())
     out = ["## Endpoints", ""]
-    routes = {route: table[(route, "route", "-")] for route in SERVED.values()}
-    out += markdown(("Served route", "Status"), routes.items())
-    others = [(where, value) for (where, what, _), value in table.items() if what == "route"]
-    others = [one for one in others if one[0] not in served]
+    routes = [(route, (route, "route", "-")) for route in SERVED.values()]
+    out += markdown("Served route", routes, table, proof)
+    others = [(key[0], key) for key in table if key[1] == "route" and key[0] not in served]
     out += [f'??? note "The {len(others)} other endpoints of the reference"', ""]
-    out += [f"    {line}".rstrip() for line in markdown(("Endpoint", "Status"), others)]
+    out += [f"    {line}".rstrip() for line in markdown("Endpoint", others, table, proof)]
     for title, route in (
         ("Messages", SERVED["messages"]),
         ("Token counting", SERVED["count_tokens"]),
     ):
         out += [f"## {title}: request fields", ""]
-        out += markdown(("Field", "Status"), top_level(table, route, "body").items())
+        fields = ((key[2].split(".")[0], key) for key in table if key[:2] == (route, "body"))
+        out += markdown("Field", fields, table, proof)
     for title, kind in (
         ("Stream events", "event"),
         ("Stop reasons", "stop-reason"),
@@ -179,26 +184,24 @@ def page_block(table: dict[Key, str]) -> str:
         ("API versions", "version"),
         ("Beta names", "beta"),
     ):
-        found: dict[str, set[str]] = {}
-        for (_, what, name), value in table.items():
-            if what == kind:
-                found.setdefault(name, set()).add(value)
+        names = sorted((key[2], key) for key in table if key[1] == kind)
         out += [f"## {title}", ""]
-        out += markdown(("Name", "Status"), ((n, combined(s)) for n, s in sorted(found.items())))
+        out += markdown("Name", names, table, proof)
     return "\n".join(out)
 
 
-def rendered(page: str, table: dict[Key, str]) -> str:
+def rendered(page: str, table: dict[Key, str], proof: dict[Key, list[str]]) -> str:
     """The page with its generated part replaced."""
     head, rest = page.split(BEGIN)
-    return f"{head}{BEGIN}\n{page_block(table)}\n{END}{rest.split(END)[1]}"
+    return f"{head}{BEGIN}\n{page_block(table, proof)}\n{END}{rest.split(END)[1]}"
 
 
 def main() -> None:
     """Rewrites both files."""
     table = statuses(load_rows(), load_rules())
-    FIELDS.write_text(fields_file(table, native_proof()), encoding="utf-8")
-    PAGE.write_text(rendered(PAGE.read_text(encoding="utf-8"), table), encoding="utf-8")
+    proof = native_proof()
+    FIELDS.write_text(fields_file(table, proof), encoding="utf-8")
+    PAGE.write_text(rendered(PAGE.read_text(encoding="utf-8"), table, proof), encoding="utf-8")
 
 
 if __name__ == "__main__":
