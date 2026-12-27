@@ -94,6 +94,12 @@ pub fn switches(dirs: &RemoteDirs, windows: bool, var: impl Fn(&str) -> Option<O
     found
 }
 
+/// Whether the file is a switch that reads as closed, and nothing else: no link, nothing oversized
+/// or malformed. A purge that takes `remote.json` away takes such a switch with it.
+pub fn closed_switch(path: &Path) -> bool {
+    matches!(read(path), Ok(Some(value @ Value::Object(_))) if value.get("enabled") == Some(&Value::Bool(false)))
+}
+
 /// A regular file's JSON: None when there is no such file, Err when it is a link, oversized or
 /// cannot be read or parsed.
 fn read(path: &Path) -> Result<Option<Value>, String> {
