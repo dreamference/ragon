@@ -616,8 +616,8 @@ class RemoteHooks:
             record: `remote.json`.
 
         Returns:
-            str: The commands that work for this record: `on` and `off` need the cleanup record,
-            which a setup of an earlier version dropped.
+            str: The commands that work for this record: without the cleanup record, which a setup of
+            an earlier version dropped, only `off`, after its owner deleted the DNS records.
         """
         if record.get(JOURNAL):
             return (
@@ -625,8 +625,9 @@ class RemoteHooks:
                 "what is left"
             )
         return (
-            "it has no cleanup record (an earlier version's setup dropped it), so it cannot be opened "
-            "again; delete its A, AAAA and CAA records in Cloudflare by hand"
+            "it has no cleanup record (an earlier version's setup dropped it): "
+            "`ragon-admin remote hooks off` lists the DNS records to delete in Cloudflare by hand and, "
+            "once they are gone, closes the name; then `hooks on` works again"
         )
 
     @classmethod
@@ -751,7 +752,11 @@ class RemoteHooks:
         journal = record.get(JOURNAL)
         if journal is None:
             if held or any(cls.certificate_files(name, staging=stage) for stage in (False, True)):
-                _say("Existing hooks certificate state has no cleanup record; choose a fresh name.")
+                _say(
+                    f"❌ {held}: {cls.reopen_hint(record)}."
+                    if held
+                    else "Existing hooks certificate state has no cleanup record; choose a fresh name."
+                )
                 return False
             record[JOURNAL] = {"name": name, "marker": secrets.token_hex(16), "removed": {}}
             RemoteSettings.write(record)
@@ -869,7 +874,7 @@ class RemoteHooks:
         if record.get(RECORD_KEY) or unconfirmed:
             left += cls._close_open_name(record, keep_switch=unconfirmed)
         if name:
-            left += cls._close_records(name, record.get(JOURNAL))
+            left += cls._close_records(record, name)
         if other and not cls._records_are_gone(record, other):
             left.append(f"the DNS and CAA records of {other}")
         if left:
@@ -889,10 +894,15 @@ class RemoteHooks:
         return left
 
     @classmethod
-    def _close_records(cls, name: str, journal: dict[str, Any] | None) -> list[str]:
+    def _close_records(cls, record: dict[str, Any], name: str) -> list[str]:
         """The step of `off` after the exposure, for the recorded name; what is left of it."""
-        left = []
-        if not journal or not HooksCertificate.restore(name, journal):
+        left, journal = [], record.get(JOURNAL)
+        restored = (
+            HooksCertificate.restore(name, journal)
+            if journal
+            else cls._records_are_gone(record, name)
+        )
+        if not restored:
             left.append("the DNS and CAA records")
         if not cls.remove_certificate(name):
             left.append("the certificate files")
@@ -935,14 +945,14 @@ class RemoteHooks:
 
     @classmethod
     def _records_are_gone(cls, record: dict[str, Any], name: str) -> bool:
-        """Whether no DNS record is left of a name that only the switch has.
+        """Whether no DNS record is left of a name without a cleanup record; lists what is there.
 
         None is deleted: without a cleanup record nothing proves which are ragon's. A name that `on`
         would not take (no DNS name, the box's, the relay's, the public page's) has none of ours.
 
         Args:
             record: `remote.json`.
-            name: The name in `hooks.json`.
+            name: The hooks name, or the one that only `hooks.json` has.
 
         Returns:
             bool: True when Cloudflare answered for every kind and holds none.
@@ -959,9 +969,14 @@ class RemoteHooks:
             RemoteRelayCertificate._records(zone, name, kind, HooksCertificate)
             for kind in ("A", "AAAA", "CAA")
         ]
-        if any(lists):
-            _say(f"❌ {name} has no cleanup record: delete its A, AAAA and CAA records by hand.")
-        return not any(lists) and None not in lists
+        held = [item for records in lists for item in records or []]
+        if held:
+            _say(
+                f"❌ {name} has no cleanup record: delete these DNS records in Cloudflare by hand:"
+            )
+        for item in held:
+            _say(f"   {item['type']} {item.get('content') or json.dumps(item.get('data'))}")
+        return not held and None not in lists
 
     @classmethod
     def close_before_switch(cls, record: dict[str, Any], dns_name: str) -> bool:
@@ -1088,6 +1103,8 @@ class RemoteHooks:
         """
         with cls.lock():
             current_record = RemoteSettings.read() or {}
+            if current_record.get(RECORD_KEY) and not current_record.get(JOURNAL):
+                _say(f"❌ {current_record[RECORD_KEY]}: {cls.reopen_hint(current_record)}.")
             if current_record.get(RECORD_KEY) != record.get(RECORD_KEY) or not (
                 current_record.get(JOURNAL) or {}
             ).get("active"):
