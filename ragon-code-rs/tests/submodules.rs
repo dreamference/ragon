@@ -80,7 +80,7 @@ fn add_submodule(root: &Path, source: &Path, path: &str, url: Option<&str>) {
             "submodule",
             "add",
             "-q",
-            &source.to_string_lossy(),
+            &common::plain_path(&source.to_string_lossy()),
             path,
         ],
     );
@@ -440,7 +440,10 @@ fn a_linked_worktree_is_held_to_the_main_checkouts_files() {
         &["worktree", "add", "-q", &wt.to_string_lossy()],
     );
     let repo = Repo::discover(&wt).unwrap();
-    assert_eq!(repo.main_root, f.repo.root.canonicalize().unwrap());
+    assert_eq!(
+        repo.main_root.canonicalize().unwrap(),
+        f.repo.root.canonicalize().unwrap()
+    );
     assert!(decisions(&repo)
         .iter()
         .all(|s| s.reason == Reason::NotCheckedOut));
@@ -734,15 +737,15 @@ fn a_choice_recorded_inside_the_repository_changes_nothing() {
     f.write(
         "ragon-code.toml",
         &format!(
-            "[projects.\"{}\".submodules]\nvendored = \"include\"\n",
-            key.display()
+            "[projects.{}.submodules]\nvendored = \"include\"\n",
+            toml::Value::String(key.to_string_lossy().into_owned())
         ),
     );
     f.write(
         ".dreamference/ragon-code.toml",
         &format!(
-            "[projects.\"{}\".submodules]\nvendored = \"include\"\n",
-            key.display()
+            "[projects.{}.submodules]\nvendored = \"include\"\n",
+            toml::Value::String(key.to_string_lossy().into_owned())
         ),
     );
     let (_, out) = f.run(&["submodules"]);
@@ -958,8 +961,8 @@ fn trust(f: &Fixture, paths: &[&Path]) -> PathBuf {
         .iter()
         .map(|p| {
             format!(
-                "[projects.\"{}\"]\ntrust_level = \"trusted\"\n\n",
-                p.display()
+                "{}\ntrust_level = \"trusted\"\n\n",
+                common::project_table(&p.to_string_lossy())
             )
         })
         .collect();

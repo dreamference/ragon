@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 pub struct Spec {
     /// The user's home directory: replaced by an empty tmpfs.
     pub home: PathBuf,
+    /// Further directories replaced by an empty tmpfs, for a tool that writes there whatever
+    /// `HOME` says.
+    #[serde(default)]
+    pub hidden: Vec<PathBuf>,
     /// The run's own directory: the only place the indexer writes by default.
     pub scratch: PathBuf,
     /// Bound back read-only after the tmpfs mounts: the source, toolchains, caches, tools.
@@ -55,7 +59,12 @@ pub fn bwrap_args(spec: &Spec) -> Vec<String> {
     for dir in ["/tmp", "/run", "/var/tmp", "/dev/shm"] {
         args.extend(["--tmpfs".to_string(), dir.to_string()]);
     }
-    args.extend(["--tmpfs".to_string(), s(&spec.home)]);
+    // Parents first: a tmpfs over an outer directory would cover an inner one made before it.
+    let mut emptied: Vec<&PathBuf> = spec.hidden.iter().chain([&spec.home]).collect();
+    emptied.sort_by_key(|dir| dir.components().count());
+    for dir in emptied {
+        args.extend(["--tmpfs".to_string(), s(dir)]);
+    }
     // Then the binds, parents before children, read-only before read-write at the same depth.
     let mut binds: Vec<(PathBuf, bool)> =
         spec.read_only.iter().map(|p| (p.clone(), false)).collect();
@@ -155,6 +164,7 @@ mod tests {
     fn spec() -> Spec {
         Spec {
             home: "/home/u".into(),
+            hidden: vec![],
             scratch: "/tmp/ragon-index-x".into(),
             read_only: vec![
                 "/home/u/.cargo".into(),

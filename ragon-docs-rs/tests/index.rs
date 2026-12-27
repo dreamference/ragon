@@ -1655,7 +1655,6 @@ fn pdf_search_waits_for_the_embedding_no_longer_than_docs_pdf_wait_s() {
         return;
     };
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
-    static HOST: std::sync::OnceLock<ragon_docs::host::RlimitHost> = std::sync::OnceLock::new();
     for wait_s in [0u64, 3] {
         let (_dir, home) = scratch_home();
         std::fs::write(
@@ -1686,9 +1685,14 @@ fn pdf_search_waits_for_the_embedding_no_longer_than_docs_pdf_wait_s() {
         unsafe { std::env::set_var("DREAMFERENCE_CONFIG_PATH", &config) };
         let settings = Settings::load();
         unsafe { std::env::remove_var("DREAMFERENCE_CONFIG_PATH") };
+        // Its own locks and home: the user's pause file and quiet hours would defer the indexing.
+        let host: &'static ragon_docs::host::RlimitHost =
+            Box::leak(Box::new(ragon_docs::host::RlimitHost {
+                lock_dir: home.join("locks"),
+            }));
         let env_for = |settings: &Settings| {
-            let host = HOST.get_or_init(ragon_docs::host::RlimitHost::in_temp);
             let mut env = ragon_docs::index::Env::real(host)?;
+            env.user_home = home.clone();
             env.settings = settings.clone();
             env.exe = worker.clone();
             env.lib_dir = lib_dir().unwrap();

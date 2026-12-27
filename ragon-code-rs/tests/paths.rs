@@ -18,6 +18,13 @@ fn locked() -> std::sync::MutexGuard<'static, ()> {
     guard
 }
 
+/// The real path, as git spells it too: on Windows `canonicalize` answers with a `\\?\` prefix,
+/// which git neither prints nor takes as a submodule's address.
+fn spelled(path: &Path) -> std::path::PathBuf {
+    let real = path.canonicalize().unwrap();
+    common::plain_path(&real.to_string_lossy()).into()
+}
+
 fn committed_repo(dir: &Path, name: &str) -> std::path::PathBuf {
     let root = dir.join(name);
     std::fs::create_dir_all(&root).unwrap();
@@ -25,7 +32,7 @@ fn committed_repo(dir: &Path, name: &str) -> std::path::PathBuf {
     std::fs::write(root.join("a.txt"), "a\n").unwrap();
     common::git(&root, &["add", "-A"]);
     common::git(&root, &["commit", "-qm", "init"]);
-    root.canonicalize().unwrap()
+    spelled(&root)
 }
 
 #[test]
@@ -49,7 +56,7 @@ fn a_linked_worktree_keeps_its_state_in_the_main_checkout() {
     let main = committed_repo(dir.path(), "main");
     let linked = dir.path().join("linked");
     common::git(&main, &["worktree", "add", "-q", linked.to_str().unwrap()]);
-    let linked = linked.canonicalize().unwrap();
+    let linked = spelled(&linked);
     let repo = Repo::discover(&linked).unwrap();
     assert_eq!(repo.root, linked);
     assert_eq!(repo.main_root, main);
@@ -76,7 +83,7 @@ fn a_submodule_is_its_own_repository_with_its_own_state() {
     );
     let sub = outer.join("vendor/inner");
     let repo = Repo::discover(&sub).unwrap();
-    assert_eq!(repo.root, sub.canonicalize().unwrap());
+    assert_eq!(repo.root, spelled(&sub));
     assert_eq!(repo.main_root, repo.root, "not the superproject");
     let outer_repo = Repo::discover(&outer).unwrap();
     assert_eq!(outer_repo.submodules(), vec!["vendor/inner".to_string()]);

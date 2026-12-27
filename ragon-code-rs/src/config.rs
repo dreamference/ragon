@@ -47,8 +47,6 @@ pub struct Settings {
     pub min_interval_s: u64,
     /// Commits the exact Rust index may fall behind before a run is wanted (§6.3).
     pub stale_commits: u64,
-    /// Whether search by meaning is offered (§4); off by default.
-    pub semantic: bool,
     /// Whether indexing is on at all.
     pub enabled: bool,
     /// Which layers answer and are built.
@@ -74,7 +72,6 @@ impl Default for Settings {
             small_ceiling_mb: 4 << 10,
             min_interval_s: 15 * 60,
             stale_commits: 20,
-            semantic: false,
             enabled: true,
             layers: Layers::All,
             submodule_max_files: 5000,
@@ -219,12 +216,6 @@ impl Settings {
         }
         if let Some(v) = int("code_index_submodule_max_files") {
             settings.submodule_max_files = v as usize
-        }
-        if let Some(v) = table
-            .get("ragon_code_semantic")
-            .and_then(toml::Value::as_bool)
-        {
-            settings.semantic = v
         }
         if let Some(v) = table
             .get("code_index_enabled")
@@ -399,7 +390,6 @@ code_index_small_ceiling_mb = 2048
 code_index_min_interval_s = 120
 code_index_stale_commits = 5
 code_index_submodule_max_files = 300
-ragon_code_semantic = true
 code_index_enabled = false
 ragon_code_layers = "exact"
 "#,
@@ -420,7 +410,6 @@ ragon_code_layers = "exact"
         assert_eq!(s.min_interval_s, 120);
         assert_eq!(s.stale_commits, 5);
         assert_eq!(s.submodule_max_files, 300);
-        assert!(s.semantic);
         assert!(!s.enabled);
         assert_eq!(s.layers, Layers::Exact);
 

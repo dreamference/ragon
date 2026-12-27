@@ -24,7 +24,18 @@ pub struct Fixture {
 
 /// The git every fixture repository is built with.
 pub fn git_program() -> Command {
-    Command::new("git")
+    let mut command = Command::new("git");
+    // Nothing of the caller's: GIT_DIR would send `add -A` into their repository, and their
+    // configuration may hold hooks and signing.
+    for (name, _) in std::env::vars_os() {
+        if name.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(name);
+        }
+    }
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" });
+    command
 }
 
 pub fn git(dir: &Path, args: &[&str]) -> String {
@@ -52,12 +63,20 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
 
 /// A path as git and a person spell it: without the `\\?\` prefix `canonicalize` adds on Windows.
 pub fn plain_path(path: &str) -> String {
-    path.to_string()
+    match path.strip_prefix(r"\\?\") {
+        Some(rest) => match rest.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => rest.to_string(),
+        },
+        None => path.to_string(),
+    }
 }
 
 /// The `[projects."<path>"]` header of the Codex configuration for `path`.
 pub fn project_table(path: &str) -> String {
-    format!("[projects.\"{path}\"]")
+    // Quoted by TOML's own rule: a Windows path is full of backslashes.
+    let key = toml::Value::String(plain_path(path));
+    format!("[projects.{key}]")
 }
 
 /// `path` for a git configuration file, which reads a backslash as an escape.

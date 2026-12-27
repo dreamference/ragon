@@ -1335,7 +1335,10 @@ fn a_graph_node_that_ends_before_it_starts_does_not_break_a_location_query() {
     assert!(out.contains("shapes/report.py:9"), "{out}");
 }
 
+/// Unix only: Windows cannot hold a file of this name (`a:b.py` is the stream `b.py` of a file
+/// `a` there), so there is no such row to keep.
 #[test]
+#[cfg(not(windows))]
 fn text_rows_for_a_graph_only_answer_keep_a_path_with_a_colon() {
     let f = fixture();
     rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db"))

@@ -87,11 +87,57 @@ pub fn indexer_version(indexer: &str) -> &'static str {
     }
 }
 
+/// A directory the user's environment names, by its real path: `bwrap` cannot make a mount point
+/// through a link. Only for such names, never for a path out of the repository, where a planted
+/// link would bind what the sandbox hides. A link to the home directory or above it is left as it
+/// is, for the same reason.
+fn real_dir(dir: PathBuf) -> PathBuf {
+    match std::fs::canonicalize(&dir) {
+        Ok(real) if cfg!(unix) && !paths::home().starts_with(&real) => real,
+        _ => dir,
+    }
+}
+
+/// The home directory of the account record, when it is not `home`. .NET takes its named locks
+/// under it whatever `HOME` says, so it has to be writable: an empty tmpfs, like `home` itself.
+#[cfg(unix)]
+fn account_home_beside(home: &Path) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStringExt;
+    let mut record: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    let mut text = vec![0 as libc::c_char; 1 << 16];
+    // SAFETY: every pointer is to a live local, and the length is the buffer's.
+    let rc = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            &mut record,
+            text.as_mut_ptr(),
+            text.len(),
+            &mut found,
+        )
+    };
+    if rc != 0 || found.is_null() || record.pw_dir.is_null() {
+        return None;
+    }
+    // SAFETY: a found record's `pw_dir` is a NUL-terminated string in `text`.
+    let dir = unsafe { std::ffi::CStr::from_ptr(record.pw_dir) };
+    let dir = std::ffi::OsString::from_vec(dir.to_bytes().to_vec());
+    let dir = std::fs::canonicalize(dir).ok()?;
+    let real_home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
+    // Never the whole file system.
+    (dir.is_dir() && dir.parent().is_some() && dir != real_home).then_some(dir)
+}
+
+#[cfg(not(unix))]
+fn account_home_beside(_home: &Path) -> Option<PathBuf> {
+    None
+}
+
 impl Tools {
     pub fn find() -> Tools {
-        let bin = paths::install_bin_dir();
+        let bin = real_dir(paths::install_bin_dir());
         let existing = |p: PathBuf| p.is_file().then_some(p);
-        let indexers = paths::indexers_dir();
+        let indexers = real_dir(paths::indexers_dir());
         let node = existing(indexers.join("node"));
         let scip_python = existing(indexers.join("node_modules/@sourcegraph/scip-python/index.js"))
             .and_then(|js| node.clone().map(|n| (n, js)));
@@ -101,6 +147,7 @@ impl Tools {
         let rustup_home = std::env::var_os("RUSTUP_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| paths::home().join(".rustup"));
+        let rustup_home = real_dir(rustup_home);
         let toolchain = std::fs::read_dir(rustup_home.join("toolchains"))
             .ok()
             .and_then(|entries| {
@@ -584,10 +631,8 @@ pub fn universal_run(
         // sandbox's own tmpfs.
         ("CBM_RUNTIME_DIR".into(), "/tmp/cbm".into()),
         ("CBM_WORKERS".into(), "4".into()),
-        (
-            "CBM_SEMANTIC_ENABLED".into(),
-            if settings.semantic { "1" } else { "0" }.into(),
-        ),
+        // `search` is full-text; no search of ragon-code reads codebase-memory's vectors.
+        ("CBM_SEMANTIC_ENABLED".into(), "0".into()),
         (
             "CBM_MEM_BUDGET_MB".into(),
             ((ceiling >> 20) * 3 / 4).to_string(),
@@ -602,6 +647,7 @@ pub fn universal_run(
         path_prefix: String::new(),
         spec: Spec {
             home: home.clone(),
+            hidden: vec![],
             scratch: scratch.clone(),
             read_only: vec![repo.main_root.clone(), cbm.parent().unwrap().to_path_buf()],
             writable: vec![],
@@ -698,9 +744,11 @@ pub fn exact_run(
         }
         "rust-analyzer" => {
             let (ra, rustup_home, toolchain_bin) = tools.rust_analyzer.clone()?;
-            let cargo_home = std::env::var_os("CARGO_HOME")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| home.join(".cargo"));
+            let cargo_home = real_dir(
+                std::env::var_os("CARGO_HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| home.join(".cargo")),
+            );
             // In the superproject the workspace is indexed where it is, read-only. In a submodule
             // it is indexed from a copy of the submodule's tracked files in scratch (§6.2): a
             // build script may write beside its manifest and Cargo may rewrite `Cargo.lock`, and
@@ -1106,6 +1154,10 @@ pub fn exact_run(
             format!("{}/", target.root)
         },
         spec: Spec {
+            hidden: match target.indexer {
+                "scip-dotnet" => account_home_beside(&home).into_iter().collect(),
+                _ => vec![],
+            },
             home,
             scratch: scratch.clone(),
             read_only,

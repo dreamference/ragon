@@ -203,8 +203,8 @@ fn nothing_inside_the_repository_grants_trust() {
     std::fs::write(
         codex_home.join("config.toml"),
         format!(
-            "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-            root.display()
+            "{}\ntrust_level = \"trusted\"\n",
+            common::project_table(&root.to_string_lossy())
         ),
     )
     .unwrap();
@@ -238,8 +238,8 @@ fn a_linked_worktree_is_planned_on_the_main_worktrees_trust() {
     std::fs::write(
         codex_home.join("config.toml"),
         format!(
-            "[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
-            repo.main_root.display()
+            "{}\ntrust_level = \"trusted\"\n",
+            common::project_table(&repo.main_root.to_string_lossy())
         ),
     )
     .unwrap();
@@ -612,6 +612,7 @@ fn a_hostile_script_in_the_sandbox_cannot_write_the_repository_or_reach_the_netw
     "#;
     let spec = sandbox::Spec {
         home: home.clone(),
+        hidden: vec![],
         scratch: scratch.clone(),
         read_only: vec![repo.clone()],
         writable: vec![],

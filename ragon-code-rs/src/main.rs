@@ -241,14 +241,19 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
                 }
             };
             ragon_code::submodules::set_repo_choice(&repo, choice)?;
-            let _ = ragon_code::requests::append(
-                &repo.state_dir(),
-                ragon_code::requests::Request::Index,
-            );
             println!(
                 "recorded in {}",
                 ragon_code::submodules::choices_file().display()
             );
+            match ragon_code::file_limit::held(&repo, &settings) {
+                Some(why) => println!("{why}"),
+                None => {
+                    let _ = ragon_code::requests::append(
+                        &repo.state_dir(),
+                        ragon_code::requests::Request::Index,
+                    );
+                }
+            }
             Ok(ExitCode::SUCCESS)
         }
         Command::Submodules { verb, path } => {
@@ -262,10 +267,12 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
                     // A change adds or drops the submodule's files: ask for a re-index, as a
                     // query that found changed files does. Without a session, the next launch or
                     // `ragon-code index` picks it up.
-                    let _ = ragon_code::requests::append(
-                        &repo.state_dir(),
-                        ragon_code::requests::Request::Index,
-                    );
+                    if ragon_code::file_limit::held(&repo, &settings).is_none() {
+                        let _ = ragon_code::requests::append(
+                            &repo.state_dir(),
+                            ragon_code::requests::Request::Index,
+                        );
+                    }
                     lines
                 }
                 (Some(verb), None) => {

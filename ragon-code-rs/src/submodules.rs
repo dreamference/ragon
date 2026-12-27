@@ -961,7 +961,9 @@ pub fn change(repo: &Repo, settings: &Settings, verb: &str, wanted: &str) -> Res
         },
         now.reason.label()
     )];
-    if now.indexed != submodule.indexed {
+    if let Some(why) = crate::file_limit::held(repo, settings) {
+        lines.push(why);
+    } else if now.indexed != submodule.indexed {
         lines.push(if crate::paths::indexing_here() {
             "re-index: `ragon-code index` (a running ragon session does it by itself)".to_string()
         } else {

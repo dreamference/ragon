@@ -856,6 +856,13 @@ impl Context {
         if self.changed.is_empty() && self.deleted.is_empty() {
             return;
         }
+        // Nothing indexes a held repository: no session, and no later launch.
+        if let Some(why) = crate::file_limit::held(&self.repo, &self.settings) {
+            answer.notes.push(format!(
+                "index is behind the working tree and will not be re-indexed: {why}"
+            ));
+            return;
+        }
         if requests::append(&self.repo.state_dir(), requests::Request::Index).is_ok() {
             answer.notes.push("re-index requested".to_string());
         } else {
