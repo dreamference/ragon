@@ -14,8 +14,9 @@ The paired night gate supplies machine_id, night, tier_gb, engine, model, weight
 converted_drafter, check, passed and the four disjoint task counts both, neither,
 baseline_only, candidate_only. Its check identifies the archived quality result.
 It decides quality. The speed arms retain their separate shared quality check.
-Exit 0 for measured gain within budget, 1 for failed qualification, 2 for invalid
-evidence. The JSON reports yardstick parity separately for headline eligibility.
+Exit 0 for a steady-writing gain within budget, 1 for failed qualification, 2 for
+invalid evidence. Read against_existing for first-word and concurrent performance.
+Headline eligibility also requires parity on every yardstick row.
 """
 
 from __future__ import annotations
