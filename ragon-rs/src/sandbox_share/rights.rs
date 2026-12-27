@@ -487,6 +487,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_profile_control_makes_only_a_new_file_in_the_held_folder() {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        let names = |folder: &Path| {
+            let entries = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name());
+            entries.collect::<std::collections::BTreeSet<_>>()
+        };
         let dir = tempfile::tempdir().unwrap();
         let (folder, moved, link) = (dir.path().join("folder"), dir.path().join("moved"), dir.path().join("link"));
         std::fs::create_dir(&folder).unwrap();
@@ -499,11 +506,18 @@ mod tests {
         assert!(hold_folder(&link).is_err(), "a link is no folder to hold");
         let held = hold_folder(&folder).unwrap();
         assert!(std::fs::rename(&folder, &moved).is_err(), "a held folder stays in its place");
-        for there in ["kept", "junction"] {
-            let err = create_in(&held, there).expect_err(there);
-            assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "{there}: {err}");
-        }
+        let outside = names(dir.path());
+        let err = create_in(&held, "kept").expect_err("kept");
+        assert_eq!(err.kind(), io::ErrorKind::AlreadyExists, "kept: {err}");
+        // A junction is a folder, and Windows answers a request for a file on a folder's name with
+        // "access denied". The new file below shows that this folder allows the access asked for.
+        let err = create_in(&held, "junction").expect_err("junction");
+        assert!(matches!(err.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::PermissionDenied), "junction: {err}");
         assert_eq!(std::fs::read_to_string(folder.join("kept")).unwrap(), "text");
+        let junction = std::fs::symlink_metadata(folder.join("junction")).unwrap();
+        assert_ne!(junction.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT, 0, "the junction stays a link");
+        assert_eq!(names(&folder), ["junction", "kept"].map(std::ffi::OsString::from).into());
+        assert_eq!(names(dir.path()), outside, "nothing changed behind the junction");
 
         let file = create_in(&held, "new").unwrap();
         let place = |file: &File| std::path::PathBuf::from(super::super::place(file).unwrap());
