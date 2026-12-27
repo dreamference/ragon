@@ -43,6 +43,7 @@ mod bound_record {
     use ragon_launcher::advise::{Discovery, PairedAdvisor, bind_record, export_setup_env_for, register, status};
     use ragon_launcher::node::{Advert, Node};
     use std::path::{Path, PathBuf};
+    use std::time::{Duration, Instant};
 
     fn advert(name: &str, address: &str) -> Advert {
         Advert {
@@ -101,13 +102,26 @@ mod bound_record {
     }
 
     fn install_with_peer(dir: &Path, url: &str, peer_key: &[u8]) {
+        install_with_ca(dir, url, "", peer_key);
+    }
+
+    fn install_with_ca(dir: &Path, url: &str, ca_file: &str, peer_key: &[u8]) {
         let key = b"fixture local key";
+        let ca = if ca_file.is_empty() { Vec::new() } else { std::fs::read(ca_file).unwrap() };
         std::fs::write(dir.join("link.key"), key).unwrap();
         std::fs::write(dir.join("link.peers"), peer_key).unwrap();
-        let digest = setup::binding_digest("peer", url, "", b"", key, peer_key);
+        let digest = setup::binding_digest("peer", url, ca_file, &ca, key, peer_key);
         std::fs::write(dir.join("link.bind"), digest).unwrap();
-        let state = serde_json::json!({"installed": true, "half": 0, "peer": "peer", "url": url, "ca_file": ""});
+        let state = serde_json::json!({"installed": true, "half": 0, "peer": "peer", "url": url, "ca_file": ca_file});
         std::fs::write(dir.join("state.json"), state.to_string()).unwrap();
+    }
+
+    /// The setup of an advisor on another machine, whose pin `codex` holds: only a search finds that machine.
+    fn install_remote(dir: &Path, codex: &Path) {
+        let pin = ragon_launcher::auth::pin::path(codex, "device-a");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, "pem").unwrap();
+        install_with_ca(dir, "https://one.invalid:9443", pin.to_str().unwrap(), b"ssh-ed25519 fixture peer key");
     }
 
     /// `config` with every hook command that Windows gets in base64 written out.
@@ -163,6 +177,146 @@ mod bound_record {
         std::fs::remove_file(state.path().join("state.json")).unwrap();
         let removed = start();
         assert!(!removed.contains("advise --hook"), "the hooks of an earlier session go: {removed}");
+    }
+
+    /// Every search of the network listens for at least 1.5 s; what ends sooner made none.
+    const SEARCH: Duration = Duration::from_millis(1400);
+
+    /// The quickest of three runs, so that a busy machine is not taken for a search.
+    fn quickest(mut run: impl FnMut()) -> Duration {
+        let timed = |()| {
+            let started = Instant::now();
+            run();
+            started.elapsed()
+        };
+        [(); 3].map(timed).into_iter().min().unwrap()
+    }
+
+    /// Tracker #1202: a start took up to 2 s for a search, with an advisor or without one.
+    #[test]
+    fn a_session_start_waits_for_no_search_of_the_network() {
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process and has no worker threads.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+        }
+        let config = codex.path().join("config.toml");
+        let users = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"formatter --hook Stop\"\n";
+        std::fs::write(&config, users).unwrap();
+        let start = || {
+            export_setup_env_for(Some("exec"));
+            register(codex.path(), false);
+        };
+        let hooks = || readable(&std::fs::read_to_string(&config).unwrap()).matches("advise --hook").count();
+
+        let without = quickest(start);
+        assert!(without < SEARCH && hooks() == 0, "{without:?} without an advisor");
+        install_remote(state.path(), codex.path());
+        let with = quickest(start);
+        assert!(with < SEARCH && hooks() == 2, "{with:?} with the advisor of another machine");
+        assert!(std::fs::read_to_string(&config).unwrap().starts_with(users.trim_end()), "the user's own hook stays");
+    }
+
+    const HOOK: &str = "RAGON_TEST_ADVISE_HOOK";
+
+    /// `ragon advise --hook PostToolUse` as Codex runs it, in a process of its own that reads the event of the
+    /// last of `failures` failures of one command: this test executable again, in the same test.
+    fn hook_after(failures: usize, test: &str, dir: &Path) -> String {
+        use std::io::Write as _;
+        let mut lines = Vec::new();
+        for run in 1..=failures {
+            let id = format!("c{run}");
+            let call = serde_json::json!({"type": "function_call", "name": "exec_command", "call_id": id, "arguments": "{\"cmd\":\"pytest\"}"});
+            let ended = serde_json::json!({"type": "CommandExecution", "id": id, "exit_code": 1, "aggregated_output": "FAILED"});
+            lines.push(serde_json::json!({"type": "response_item", "payload": call}).to_string());
+            lines.push(serde_json::json!({"type": "event_msg", "payload": {"type": "item_completed", "item": ended}}).to_string());
+        }
+        let rollout = dir.join("rollout.jsonl");
+        std::fs::write(&rollout, lines.join("\n")).unwrap();
+        let event = serde_json::json!({"session_id": "s1", "transcript_path": rollout, "cwd": dir, "tool_use_id": format!("c{failures}")});
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("bound_record::{test}"), "--nocapture"])
+            .env(HOOK, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(event.to_string().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    /// True in the process that [`hook_after`] started, once the hook has run.
+    fn ran_as_the_hook() -> bool {
+        let child = std::env::var_os(HOOK).is_some();
+        if child {
+            assert_eq!(super::run_cli(&super::args(&["--hook", "PostToolUse"])), 0);
+        }
+        child
+    }
+
+    /// Tracker #1202: with an advisor registered, each tool call took 1.5 to 2 s longer.
+    #[test]
+    fn a_tool_call_waits_for_a_search_only_when_a_consult_is_due() {
+        if ran_as_the_hook() {
+            return;
+        }
+        let test = "a_tool_call_waits_for_a_search_only_when_a_consult_is_due";
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let settings = codex.path().join("dreamference.toml");
+        // With the time limit on, a consult that finds no node is recorded.
+        std::fs::write(&settings, "[features]\nadvisor_time_limit = true\n").unwrap();
+        // SAFETY: this test runs in its own process and has no worker threads.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+            std::env::set_var("RAGON_ADVISOR_HOME", codex.path().join("advisor"));
+            std::env::set_var("DREAMFERENCE_CONFIG_PATH", &settings);
+        }
+        install_remote(state.path(), codex.path());
+        export_setup_env_for(Some("exec"));
+        let consults = || std::fs::read_to_string(codex.path().join("advisor/calls.jsonl")).unwrap_or_default().lines().count();
+
+        for failures in [1, 2] {
+            let took = quickest(|| drop(hook_after(failures, test, codex.path())));
+            assert!(took < SEARCH, "{took:?} after failure {failures}");
+        }
+        assert_eq!(consults(), 0);
+        hook_after(3, test, codex.path());
+        assert_eq!(consults(), 1, "the third failure asks, so the calls before it were the advisor's too");
+    }
+
+    /// Tracker #1202: `[advisor] level = "off"` in the user's file did nothing.
+    #[test]
+    fn the_level_of_the_users_file_reaches_a_session_start_and_its_hooks() {
+        if ran_as_the_hook() {
+            return;
+        }
+        let test = "the_level_of_the_users_file_reaches_a_session_start_and_its_hooks";
+        let (state, codex) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        // SAFETY: this test runs in its own process, and sets the variables before starting the stub.
+        unsafe {
+            std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
+            std::env::set_var("CODEX_HOME", codex.path());
+            std::env::set_var("RAGON_ADVISOR_HOME", codex.path().join("advisor"));
+        }
+        let stub = Stub::start(Mode::Normal, Vec::new());
+        install_loopback(state.path(), &stub.url());
+        let file = ragon_airgapped::user_config_file().unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let config = codex.path().join("config.toml");
+        for (level, hooks, consults) in [("off", 0, 0), ("verdict", 2, 0), ("auto", 2, 1)] {
+            std::fs::write(&file, format!("[advisor]\nlevel = \"{level}\"\n")).unwrap();
+            export_setup_env_for(Some("exec"));
+            register(codex.path(), false);
+            let text = readable(&std::fs::read_to_string(&config).unwrap_or_default());
+            assert_eq!(text.matches("advise --hook").count(), hooks, "{level}: {text}");
+            // Also a hook that an earlier start registered asks nobody at `off`.
+            hook_after(3, test, codex.path());
+            assert_eq!(stub.completions(), consults, "{level}");
+        }
     }
 
     #[test]
