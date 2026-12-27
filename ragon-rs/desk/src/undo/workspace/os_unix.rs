@@ -13,7 +13,7 @@ use rustix::fs::{
     symlinkat, unlinkat,
 };
 
-use super::{Stamp, UndoError, changed, mount_error, unavailable_stage};
+use super::{Stamp, UndoError, changed, unavailable_stage};
 
 pub(crate) type Ino = u64;
 
@@ -69,7 +69,7 @@ fn linux_mount(dir: &File, name: &OsStr, flags: AtFlags) -> Result<u64, UndoErro
     let st = at::statx(dir, name, flags, mask).map_err(io::Error::from)?;
     (st.stx_mask & mask.bits() != 0)
         .then_some(st.stx_mnt_id)
-        .ok_or_else(mount_error)
+        .ok_or_else(super::mount_error)
 }
 
 pub(super) fn mount_id(file: &File) -> Result<u64, UndoError> {
@@ -84,7 +84,7 @@ pub(super) fn mount_id(file: &File) -> Result<u64, UndoError> {
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     {
         let _ = file;
-        Err(mount_error())
+        Err(super::mount_error())
     }
 }
 
@@ -105,7 +105,7 @@ pub(super) fn entry_mount(dir: &File, name: &OsStr) -> Result<u64, UndoError> {
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     {
         let _ = (dir, name);
-        Err(mount_error())
+        Err(super::mount_error())
     }
 }
 
