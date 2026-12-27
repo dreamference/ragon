@@ -36,7 +36,7 @@ needs longer, we will say why and agree a later date with you.
 ## Known and accepted
 
 - **The model server listens on every interface, without a key** (port 8000), because image search
-  and OpenHands run in Docker containers and reach it through the Docker bridge. Ragon assumes a
+  runs in a Docker container and reaches it through the Docker bridge. Ragon assumes a
   trusted local network; see [Privacy & security](docs/reference/privacy.md) for how to restrict it.
 - **Full Access has no sandbox.** That is what it means, and why it cannot be combined with
   `/airgapped on`.
