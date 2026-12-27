@@ -5,6 +5,7 @@
 //! the queues stay with the producers.
 
 use super::context::is_producer_id;
+use super::otlp::Message;
 use super::record::{ErrorKind, Operation, Outcome, Record, Severity, components};
 use super::storage::{Limits, Store};
 use super::{CONNECTIONS_MAX, Drops, RECORD_MAX_BYTES, ipc, reason};
@@ -359,6 +360,17 @@ impl Peer {
 }
 
 fn read_frame(payload: &[u8]) -> Option<Said> {
+    // Goes with this file, once the telemetry store has taken its place.
+    match super::otlp::decode(payload) {
+        Some(Message::Record(record)) => return Some(Said::Record(record)),
+        Some(Message::Dropped { producer, totals, .. }) => {
+            return Some(match producer {
+                Some(id) => Said::DroppedSince(id, totals),
+                None => Said::Dropped(totals),
+            });
+        }
+        None => {}
+    }
     if let Some(record) = Record::from_json(payload) {
         return Some(Said::Record(record));
     }
