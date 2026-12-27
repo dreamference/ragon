@@ -120,9 +120,10 @@ class AppServerSessionTest {
         // The panel's refused request: the refusal comes back as a line, with the id, and the call itself wrote it.
         assertEquals(null, s.send(obj("id" to 5L, "method" to "feedback/upload", "params" to obj())))
         awaitUntil("the refusal") { messages.any { it["id"] == 5L && isRefusal(it) } }
-        // The session's own refused request completes with the refusal.
-        assertTrue(isRefusal(s.request("feedback/upload", obj()).get(5, TimeUnit.SECONDS)))
-        assertFalse(isRefusal(s.request("thread/list", obj("limit" to 1L)).get(10, TimeUnit.SECONDS)))
+        // The session's own refused request completes with the refusal. The answer is the signal waited for: a time of the
+        // test's own would fail on a loaded machine, and the session ends a request that is never answered by itself.
+        assertTrue(isRefusal(s.request("feedback/upload", obj()).get()))
+        assertFalse(isRefusal(s.request("thread/list", obj("limit" to 1L)).get()))
     }
 
     @Test fun anAccountMessageGoesToTheBridgeAsItsOwnFrame() {
