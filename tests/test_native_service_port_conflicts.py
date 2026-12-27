@@ -1,5 +1,6 @@
 """Exercise the native node listeners on CPU using the release's binaries and shared service code."""
 
+import base64
 import hashlib
 import json
 import os
@@ -17,6 +18,7 @@ from queue import Queue
 from threading import Thread
 
 import pytest
+import yaml
 
 from tests.test_cluster_certificates import NODE, authority, nodes, primary  # noqa: F401 - fixtures
 from tests.test_service_port_conflicts import (
@@ -479,3 +481,50 @@ def watchdog_exit(child, holder):
         if child.poll() is None:
             child.kill()
         child.communicate(timeout=DEADLINE)
+
+
+def netbird_config(tmp_path, ports):
+    from dreamference.remote.remote_control_plane import RemoteControlPlane
+
+    certificate(tmp_path)
+    data = tmp_path / "data"
+    data.mkdir()
+    key = base64.b64encode(os.urandom(32)).decode("ascii")
+    config = yaml.safe_load(RemoteControlPlane.render_config("localhost", "fixture", key))
+    server = config["server"]
+    server["listenAddress"] = f"{LOCAL}:{ports['control']}"
+    server["healthcheckAddress"] = f"{LOCAL}:{ports['health']}"
+    server["metricsPort"] = ports["metrics"]
+    server["dataDir"] = str(data)
+    server["tls"] = {
+        "certFile": str(tmp_path / "tls/server.pem"),
+        "keyFile": str(tmp_path / "tls/server.key"),
+    }
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    return path
+
+
+@pytest.mark.parametrize("held", ["control", "health", "metrics"])
+def test_netbird_control_plane_conflict(held, tmp_path, built_example, monkeypatch):
+    binary = executable("RAGON_NETBIRD_SERVER_BINARY", built_example)
+    monkeypatch.setenv("NB_DISABLE_GEOLOCATION", "true")
+    with ExitStack() as stack:
+        sockets = {}
+        ports = {}
+        for role in ("control", "health", "metrics"):
+            sock = stack.enter_context(socket.socket())
+            sock.bind((LOCAL, 0))
+            sock.listen()
+            sockets[role] = sock
+            ports[role] = sock.getsockname()[1]
+        path = netbird_config(tmp_path, ports)
+        for role, sock in sockets.items():
+            if role != held:
+                sock.close()
+        companion = ports["health" if held == "control" else "control"]
+        output = result([binary, "--config", str(path)], ports[held], tmp_path, companion)
+    for port in ports.values():
+        with socket.socket() as probe:
+            probe.bind((LOCAL, port))
+    advice(output, ports[held])
