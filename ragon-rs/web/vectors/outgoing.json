@@ -781,6 +781,31 @@
       "out": {"id": 337, "method": "turn/start", "params": {"threadId": "chat-1", "input": []}}
     },
     {
+      "name": "a page's thread/settings/update carries the picked permissions profile and nothing else",
+      "message": {"id": 991, "method": "thread/settings/update", "params": {"threadId": "work-t2", "permissions": ":workspace", "cwd": "/", "approvalPolicy": "never", "approvalsReviewer": "auto_review", "sandboxPolicy": {"type": "dangerFullAccess"}, "model": "m", "disabledPluginIds": []}},
+      "accept": true,
+      "out": {"id": 991, "method": "thread/settings/update", "params": {"threadId": "work-t2", "permissions": ":workspace"}}
+    },
+    {
+      "name": "a page's thread/settings/update on a repo thread changes nothing",
+      "repoThreads": {"repo-t1": "/codex/chat-repos/org_widget/deadbeef"},
+      "message": {"id": 992, "method": "thread/settings/update", "params": {"threadId": "repo-t1", "permissions": ":danger-full-access", "sandboxPolicy": {"type": "dangerFullAccess"}}},
+      "accept": true,
+      "out": {"id": 992, "method": "thread/settings/update", "params": {"threadId": "repo-t1"}}
+    },
+    {
+      "name": "a page's thread/settings/update on an Ask thread changes nothing",
+      "message": {"id": 993, "method": "thread/settings/update", "params": {"threadId": "ask-7", "permissions": ":danger-full-access"}},
+      "accept": true,
+      "out": {"id": 993, "method": "thread/settings/update", "params": {"threadId": "ask-7"}}
+    },
+    {
+      "name": "a bridge does not send thread/settings/update",
+      "bridge": true,
+      "message": {"id": 994, "method": "thread/settings/update", "params": {"threadId": "chat-1", "permissions": ":danger-full-access"}},
+      "accept": false
+    },
+    {
       "name": "a page's chat-work thread/start drops a permissions profile and extra workspace roots",
       "repoCheckouts": {"/codex/chat-repos/org_widget/deadbeef": false},
       "message": {"id": 338, "method": "thread/start", "params": {"prompt": "chat-work", "cwd": "/codex/chat-repos/org_widget/deadbeef", "sandbox": "danger-full-access", "permissions": ":danger-full-access", "runtimeWorkspaceRoots": ["/"]}},
