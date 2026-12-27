@@ -2293,7 +2293,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const starting = !selected;
     if (starting) setOpened(null);
     // `@Browser` in a new chat turns browser use on for that chat when only the user's own settings had it off (§10.3).
-    const started = selected ? null : startThread(browserSwitchable && browserNote === null && browserMentioned(message), composed);
+    const started = selected ? null : startThread(browserSwitchable && browserMentioned(message), composed);
     // Counted from after the start's own choice of its chat, so that it lapses with the user's next one only.
     const waits = sameSince(destination.watch());
     const target = selected?.thread ?? (await started);

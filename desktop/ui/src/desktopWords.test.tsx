@@ -2,6 +2,7 @@
 // Package #4954, part by part: the progress word and the row preview (#1157), and the frame's logical
 // sides for right-to-left, Quick Entry's box and Customize in the pet's card (#2202), Portuguese (#2118).
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -46,13 +47,13 @@ describe("words and layout (#1157, #2202, #2118)", () => {
 
   it("names the frame's sides by writing direction, so right-to-left mirrors them", () => {
     const rule = (file: string, selector: string) => {
-      const css = readFileSync(new URL(`./styles/${file}`, import.meta.url), "utf8");
+      const css = readFileSync(resolve(__dirname, "styles", file), "utf8");
       return css.split("\n").filter((line) => line.startsWith(selector)).join("\n");
     };
     const sidebar = rule("p02-sidebar.css", ".sidebar-body");
     expect(sidebar).toContain("border-inline-end");
     expect(sidebar).not.toContain("border-right");
-    const title = readFileSync(new URL("./styles/p03-titlebar.css", import.meta.url), "utf8");
+    const title = readFileSync(resolve(__dirname, "styles", "p03-titlebar.css"), "utf8");
     expect(title).not.toMatch(/border-radius: 10px 0 0 10px|border-radius: 0 10px 10px 0|border-left: none/);
   });
 
@@ -63,7 +64,7 @@ describe("words and layout (#1157, #2202, #2118)", () => {
     expect(host.querySelector('.pet-preview-box[aria-label="Quick Entry box"]')).not.toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>(".pet-preview-customize")!.click());
     expect(customize).toHaveBeenCalled();
-    const css = readFileSync(new URL("./styles/p13-features-a.css", import.meta.url), "utf8");
+    const css = readFileSync(resolve(__dirname, "styles", "p13-features-a.css"), "utf8");
     expect(css).toMatch(/\.pet-preview-box \{[^}]*width: 120px; height: 40px/);
   });
 

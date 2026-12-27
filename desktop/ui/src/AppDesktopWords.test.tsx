@@ -137,7 +137,7 @@ function plainHttp(copies: boolean): string[] {
   const copied: string[] = [];
   vi.stubGlobal("navigator", { ...window.navigator, clipboard: undefined, userAgent: window.navigator.userAgent, platform: window.navigator.platform, language: "en" });
   document.execCommand = vi.fn(() => {
-    const field = document.activeElement as HTMLTextAreaElement | null;
+    const field = document.querySelector<HTMLTextAreaElement>("body > textarea[readonly]");
     if (copies) copied.push(field?.value ?? "");
     return copies;
   });

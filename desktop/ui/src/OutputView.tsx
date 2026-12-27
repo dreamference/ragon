@@ -69,12 +69,13 @@ export async function copyOutputText(
   clipboard?: ClipboardWriter | null,
 ): Promise<string> {
   // Over plain http a page has no `navigator.clipboard`: copyText still copies there.
-  if (clipboard === undefined) return (await copyText(text)) ? "Copied" : "Copy failed: clipboard unavailable";
-  if (!clipboard || typeof clipboard.writeText !== "function") {
+  const writer = clipboard === undefined ? globalThis.navigator?.clipboard : clipboard;
+  if (clipboard === undefined && !writer) return (await copyText(text)) ? "Copied" : "Copy failed: clipboard unavailable";
+  if (!writer || typeof writer.writeText !== "function") {
     return "Copy failed: clipboard unavailable";
   }
   try {
-    await clipboard.writeText(text);
+    await writer.writeText(text);
     return "Copied";
   } catch (error) {
     const detail = error instanceof Error && error.message ? error.message : String(error);
