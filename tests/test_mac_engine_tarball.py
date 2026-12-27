@@ -2,7 +2,7 @@
 
 otool's output, the dependency walk, the install_name_tool plan, the packing and the member and
 SHA256SUMS checks install.sh makes. The build, the rewrite and the dyld check run on a Mac only
-(the script's `build`/`pack`/`verify`); nothing here calls otool, codesign or cmake.
+(the script's `build`/`pack`/`sign`/`verify`); nothing here calls the real otool, codesign or cmake.
 """
 
 import hashlib
@@ -357,7 +357,7 @@ def _cli(*args):
     )
 
 
-@pytest.mark.parametrize("command", [(), ("build",), ("pack",), ("verify",)])
+@pytest.mark.parametrize("command", [(), ("build",), ("pack",), ("sign",), ("verify",)])
 def test_the_command_line_starts(command):
     # `--sidecars` was registered twice: argparse refused it and every command stopped.
     done = _cli(*command, "--help")
@@ -390,3 +390,101 @@ def test_verify_runs_on_a_tarball_from_the_command_line(tmp_path):
     assert f"verified {tarball.name}" in done.stdout
     sums.write_text("0" * 64 + f"  {tarball.name}\n")
     assert _cli("verify", tarball).returncode != 0
+
+
+MACHO = b"\xcf\xfa\xed\xfe"
+
+
+@pytest.fixture
+def signing(tmp_path, monkeypatch):
+    """A packed tarball and stand-ins for macOS's codesign and otool, for the script's own process.
+
+    codesign appends `signed by <identity>` to the file, or with --verify looks for it.
+    """
+    stage = _stage(tmp_path)
+    serve = stage / "bin/ragon-serve"
+    serve.write_text(f'#!/bin/sh\ntouch "{tmp_path}/started"\n')
+    (stage / "sidecars/python/bin/python3").write_bytes(MACHO + b"py")
+    (stage / "sidecars/python/bin/python3").chmod(0o755)
+    (stage / "sidecars/python/notes.txt").write_text("text")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "otool").write_text("#!/bin/sh\nexit 0\n")
+    (tools / "codesign").write_text(
+        "#!/bin/sh\n"
+        f'echo "$*" >> "{tmp_path}/codesign.log"\n'
+        'for file in "$@"; do :; done\n'
+        'case "$1" in\n'
+        '    --verify) exec grep -aq "signed by" "$file";;\n'
+        '    --force) [ -z "$REFUSE" ] || exit 1; printf "signed by %s" "$3" >> "$file";;\n'
+        "    *) exit 64;;\n"
+        "esac\n"
+    )
+    for tool in tools.iterdir():
+        tool.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tools}:/usr/bin:/bin")
+    monkeypatch.delenv("MAC_SIGN_IDENTITY", raising=False)
+    monkeypatch.delenv("MAC_SIGN_KEYCHAIN", raising=False)
+    (tmp_path / "dist").mkdir()
+    tarball = tmp_path / "dist" / met.asset_name("0.9.13")
+    met.pack(stage, tarball)
+    return tarball
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in tools are shell scripts")
+def test_a_built_tarball_is_signed_whole_and_nothing_of_it_is_started(
+    tmp_path, signing, monkeypatch
+):
+    """#3944: the signing job has the identity, so no program of the tarball may run there."""
+    monkeypatch.setenv("MAC_SIGN_IDENTITY", "ABCDEF")
+    monkeypatch.setenv("MAC_SIGN_KEYCHAIN", "/tmp/k.keychain")
+    with tarfile.open(signing) as tar:
+        before = {m.name: (m.mode & 0o755, m.type) for m in tar.getmembers()}
+    done = _cli("sign", signing)
+    assert done.returncode == 0, done.stderr
+    assert not (tmp_path / "started").exists()
+    with tarfile.open(signing) as tar:
+        assert {m.name: (m.mode & 0o755, m.type) for m in tar.getmembers()} == before
+        for name in ("bin/ragon-serve", "lib/libpcre2-8.0.dylib", "sidecars/python/bin/python3"):
+            assert tar.extractfile(name).read().endswith(b"signed by ABCDEF"), name
+        assert tar.extractfile("sidecars/python/notes.txt").read() == b"text"
+    calls = (tmp_path / "codesign.log").read_text().splitlines()
+    made = [call for call in calls if call.startswith("--force")]
+    assert len(made) == 3
+    for call in made:
+        assert "--sign ABCDEF --keychain /tmp/k.keychain --timestamp --options runtime" in call
+    # The sums line is of the signed file, and it is the only tarball there.
+    met.check_sums(signing, signing.with_name(signing.name + ".sha256").read_text())
+    assert sorted(p.name for p in signing.parent.iterdir()) == [
+        signing.name,
+        signing.name + ".sha256",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in tools are shell scripts")
+@pytest.mark.parametrize("why", ["no identity", "codesign refuses", "a link", "a member outside"])
+def test_a_tarball_that_cannot_be_signed_stays_as_it_was(tmp_path, signing, monkeypatch, why):
+    if why != "no identity":
+        monkeypatch.setenv("MAC_SIGN_IDENTITY", "ABCDEF")
+    if why == "codesign refuses":
+        monkeypatch.setenv("REFUSE", "1")
+    if why in ("a link", "a member outside"):
+        with tarfile.open(signing, "w:gz") as tar:
+            for name in (met.SERVE, met.SIDECAR_PYTHON):
+                tar.add(tmp_path / "stage" / name, arcname=name)
+            info = tarfile.TarInfo("lib/more" if why == "a link" else "../outside")
+            if why == "a link":
+                info.type, info.linkname = tarfile.SYMTYPE, "/etc"
+            tar.addfile(info)
+    before = signing.read_bytes()
+    done = _cli("sign", signing)
+    assert done.returncode != 0
+    wanted = {
+        "no identity": "MAC_SIGN_IDENTITY",
+        "codesign refuses": "codesign",
+        "a link": "lib/more: a link",
+        "a member outside": "members outside",
+    }
+    assert wanted[why] in done.stderr
+    assert signing.read_bytes() == before
+    assert not (tmp_path / "started").exists()
