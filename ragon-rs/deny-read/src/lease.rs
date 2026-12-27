@@ -1,0 +1,241 @@
+//! Which paths a command relies on being denied, from before it starts until its last process is gone.
+//!
+//! An ordinary user cannot list the processes of the sandbox's accounts, so nobody is asked about
+//! them. Every process of a command is in a job object instead ([`Crew`]), which none of them can
+//! leave, and whoever started the command looks at the job. A lease is a file that its owner keeps
+//! open: the owner takes it away once the job is empty. An owner that dies leaves the file behind
+//! without anybody holding it. Its command may live on then, so the paths stay denied until the
+//! machine has certainly been restarted.
+//!
+//! The files are in `.sandbox-secrets`, which the sandbox cannot write.
+
+use std::fs::File;
+#[cfg(not(windows))]
+use std::fs::TryLockError;
+use std::io;
+use std::io::Seek;
+use std::io::Write;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
+
+use serde::Deserialize;
+use serde::Serialize;
+
+const FOLDER: &str = "deny-read-leases";
+/// A command's last processes end a moment after its result.
+const END_WAIT: Duration = Duration::from_secs(1);
+/// The first byte of a lease: whether a process of its command was ever let run.
+const NOT_YET: u8 = b'0';
+const RUNS: u8 = b'1';
+
+/// All processes of one command.
+pub trait Crew: Send {
+    /// Whether none is left. An answer that cannot be had is a "no".
+    fn gone(&self) -> bool;
+}
+
+#[derive(Deserialize, Serialize)]
+struct Text {
+    /// Empty for a command nobody knows the paths of.
+    paths: Vec<PathBuf>,
+    /// How long the machine had been running when the lease was last looked at, in milliseconds.
+    uptime: u64,
+}
+
+/// Keeps the denials of a command's paths in place. Dropping it ends the lease when the command's
+/// processes are gone, else a thread waits for them.
+pub struct Lease(Option<Inner>);
+
+struct Inner {
+    path: PathBuf,
+    file: Mutex<File>,
+    crews: Mutex<Vec<Box<dyn Crew>>>,
+}
+
+impl Lease {
+    /// Before the setup puts the denials of `paths` in place. `None` for a command without any.
+    pub fn begin_at(codex_home: &Path, paths: &[PathBuf], uptime: u64) -> io::Result<Option<Self>> {
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let (path, file) = create(&folder(codex_home), paths, uptime)?;
+        Ok(Some(Self(Some(Inner { path, file: Mutex::new(file), crews: Mutex::default() }))))
+    }
+
+    /// Just before the first process of `crew` is let run.
+    pub fn runs(&self, crew: Box<dyn Crew>) -> io::Result<()> {
+        let Some(inner) = &self.0 else { return Err(io::ErrorKind::NotFound.into()) };
+        // Asked of first: a crew that could not be noted is not let run, and is gone then.
+        inner.crews.lock().map_err(|_| io::Error::other("a lease is broken"))?.push(crew);
+        let mut file = inner.file.lock().map_err(|_| io::Error::other("a lease is broken"))?;
+        file.rewind()?;
+        file.write_all(&[RUNS])
+    }
+}
+
+impl Inner {
+    fn gone(&self) -> bool {
+        self.crews.lock().is_ok_and(|crews| crews.iter().all(|crew| crew.gone()))
+    }
+
+    /// Takes the file away while it is still held. One that stays is in doubt, which is safe.
+    fn end(self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let Some(inner) = self.0.take() else { return };
+        let end = Instant::now() + END_WAIT;
+        while !inner.gone() {
+            if Instant::now() >= end {
+                let _ = std::thread::Builder::new().name("deny-read-lease".into()).spawn(move || {
+                    while !inner.gone() {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                    inner.end();
+                });
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        inner.end();
+    }
+}
+
+fn folder(codex_home: &Path) -> PathBuf {
+    codex_home.join(".sandbox-secrets").join(FOLDER)
+}
+
+fn create(folder: &Path, paths: &[PathBuf], uptime: u64) -> io::Result<(PathBuf, File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(folder)?;
+    let text = serde_json::to_vec(&Text { paths: paths.to_vec(), uptime })?;
+    loop {
+        let path = folder.join(format!("{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let mut file = match open_new(&path) {
+            Ok(file) => file,
+            // Left by an earlier process with this number.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        };
+        file.write_all(&[&[NOT_YET], text.as_slice()].concat())?;
+        return Ok((path, file));
+    }
+}
+
+/// A lease of commands that nobody can tell anything about: every denial stays until a restart.
+pub(crate) fn doubt_everything(codex_home: &Path, uptime: u64) -> io::Result<()> {
+    let folder = folder(codex_home);
+    std::fs::create_dir_all(&folder)?;
+    renew(&folder.join("earlier-version"), Vec::new(), uptime)
+}
+
+/// Writes a lease that nobody holds, whole or not at all.
+fn renew(path: &Path, paths: Vec<PathBuf>, uptime: u64) -> io::Result<()> {
+    let new = path.with_extension("new");
+    let text = serde_json::to_vec(&Text { paths, uptime })?;
+    std::fs::write(&new, [&[RUNS], text.as_slice()].concat())?;
+    std::fs::rename(&new, path)
+}
+
+/// What the commands of all leases rely on.
+#[derive(Default)]
+pub(crate) struct Needs {
+    pub paths: Vec<PathBuf>,
+    /// A command that may rely on any path.
+    pub anything: bool,
+}
+
+/// Reads the leases, and takes away those no command can rely on. The caller holds the ledger's lock.
+pub(crate) fn needs(codex_home: &Path, uptime: u64) -> io::Result<Needs> {
+    let mut needs = Needs::default();
+    let files = match std::fs::read_dir(folder(codex_home)) {
+        Ok(files) => files,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(needs),
+        Err(error) => return Err(error),
+    };
+    for file in files {
+        let path = file?.path();
+        if path.extension().is_some() {
+            // Half of a renewal, below; the lease itself is still there.
+            std::fs::remove_file(&path)?;
+            continue;
+        }
+        // Asked first: once nobody holds it, nobody writes it either.
+        let Some(held) = held(&path)? else { continue };
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let text = bytes.get(1..).and_then(|text| serde_json::from_slice::<Text>(text).ok());
+        if !held {
+            // Nobody holds it, and nothing of its command ever ran, or the machine has restarted.
+            if bytes.first().is_none_or(|state| *state == NOT_YET)
+                || text.as_ref().is_some_and(|text| uptime < text.uptime)
+            {
+                std::fs::remove_file(&path)?;
+                continue;
+            }
+            // The longer a machine is known to have run, the sooner its next restart is noticed.
+            if let Some(text) = &text {
+                renew(&path, text.paths.clone(), uptime)?;
+            }
+        }
+        match text {
+            Some(text) if !text.paths.is_empty() => needs.paths.extend(text.paths),
+            // Not written to the end yet, not readable, or not known: it may rely on anything.
+            _ => needs.anything = true,
+        }
+    }
+    Ok(needs)
+}
+
+#[cfg(windows)]
+fn open_new(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_DELETE;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+    File::options().write(true).create_new(true).share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE).open(path)
+}
+
+/// Whether the owner of a lease still has it open; `None` for one that is gone.
+#[cfg(windows)]
+fn held(path: &Path) -> io::Result<Option<bool>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION;
+    // Asking to write clashes with the owner's sharing; reading, as other programs do, does not.
+    match File::options().write(true).share_mode(7).open(path) {
+        Ok(_) => Ok(Some(false)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) => Ok(Some(true)),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(windows))]
+fn open_new(path: &Path) -> io::Result<File> {
+    let file = File::options().write(true).create_new(true).open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+#[cfg(not(windows))]
+fn held(path: &Path) -> io::Result<Option<bool>> {
+    match File::open(path) {
+        Ok(file) => match file.try_lock() {
+            Ok(()) => Ok(Some(false)),
+            Err(TryLockError::WouldBlock) => Ok(Some(true)),
+            Err(TryLockError::Error(error)) => Err(error),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
