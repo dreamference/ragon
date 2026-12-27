@@ -16,6 +16,7 @@ from dreamference.remote.remote_public_route_record import PublicRouteRecord
 from dreamference.remote.remote_public_web_settings import PublicWebSettings
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_tunnel import PublicWebTunnel
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
 
@@ -58,6 +59,7 @@ class RemotePublicSetup:
         return RemoteAccess.ssh_destination_problem(destination) if destination else None
 
     @classmethod
+    @RemoteRecordError.said
     def setup(
         cls,
         public_name: str,
@@ -114,6 +116,7 @@ class RemotePublicSetup:
         return None
 
     @classmethod
+    @RemoteRecordError.said
     def remove(cls, yes: bool = False, box_gone: bool = False) -> int:
         """Takes the route off the box and forgets it.
 

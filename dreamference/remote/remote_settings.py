@@ -21,6 +21,7 @@ from typing import Any, Final
 
 from dreamference.node.service_key import set_windows_acl
 from dreamference.remote import stored_json
+from dreamference.remote.remote_record import RemoteRecord
 from dreamference.remote.remote_record_error import RemoteRecordError
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -172,15 +173,13 @@ class RemoteSettings:
         """Reads `remote.json`.
 
         Returns:
-            Optional[Dict[str, Any]]: `remote.json`, or None when remote access is not set up.
+            Optional[Dict[str, Any]]: `remote.json`, or None when there is none: remote access is
+            not set up.
+
+        Raises:
+            RemoteRecordError: It is there and cannot be used.
         """
-        try:
-            value = stored_json.loads(
-                cls.path("remote.json").read_text(encoding="utf-8"), legacy_constants=True
-            )
-        except (OSError, ValueError):
-            return None
-        return value if isinstance(value, dict) and value.get("dns_name") else None
+        return RemoteRecord.box(cls.path("remote.json"))
 
     @classmethod
     def read_or_log(cls, without: str) -> dict[str, Any] | None:

@@ -31,7 +31,7 @@ def _invalid(token: str) -> NoReturn:
     raise ValueError(f"Invalid JSON number: {token}")
 
 
-def loads(text: str, *, finite: bool = False, legacy_constants: bool = False) -> object:
+def loads(text: str, *, finite: bool = False) -> object:
     """Decode JSON with the original numeric types and, for a listener opening, its range limit."""
 
     def integer(token: str) -> int | Decimal:
@@ -50,14 +50,11 @@ def loads(text: str, *, finite: bool = False, legacy_constants: bool = False) ->
             raise ValueError("JSON member name is reserved by the listener")
         return dict(pairs)
 
-    # Old remote.json writers could emit Infinity, -Infinity or NaN. Keep those existing
-    # tokens on that path only; a nonstandard constant has always invalidated a listener switch.
-    constant = StoredFloat if legacy_constants else _invalid
     return json.loads(
         text,
         parse_int=integer,
         parse_float=fraction,
-        parse_constant=constant,
+        parse_constant=_invalid,
         object_pairs_hook=members,
     )
 

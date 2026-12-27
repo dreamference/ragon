@@ -187,6 +187,7 @@ class RemoteAccess:
         ]
 
     @classmethod
+    @RemoteRecordError.said
     def setup(
         cls,
         dns_name: str,
@@ -858,6 +859,7 @@ class RemoteAccess:
     # -- status, peers, revoke --------------------------------------------------------------------
 
     @classmethod
+    @RemoteRecordError.said
     def status(cls) -> int:
         """Prints the tunnel's state, the box's units, the CA's expiry and the peers.
 
@@ -983,6 +985,7 @@ class RemoteAccess:
     # -- the public certificate (spec §15) ---------------------------------------------------------
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_issue(cls, staging: bool = False) -> int:
         """Gets the public certificate for the box's name and puts it in front of the control plane.
 
@@ -1028,6 +1031,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_renew(cls) -> int:
         """Renews the public certificates when due; each restarts only what it must.
 
@@ -1085,6 +1089,7 @@ class RemoteAccess:
         return True
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_relay(cls, staging: bool = False, name: str | None = None) -> int:
         """Gives the relay a public certificate under a name of its own (spec §15.5).
 
@@ -1157,6 +1162,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_relay_off(cls) -> int:
         """Puts the node CA's certificate and the box's name back on the relay.
 
@@ -1174,6 +1180,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def certificate_off(cls) -> int:
         """Puts the node CA's certificate back in front of the control plane, and stops renewing.
 
@@ -1293,6 +1300,7 @@ class RemoteAccess:
         ]
 
     @classmethod
+    @RemoteRecordError.said
     def peers(cls) -> int:
         """Lists the enrolled peers.
 
@@ -1315,6 +1323,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def revoke(cls, name: str) -> int:
         """Deletes a peer.
 
@@ -1468,6 +1477,7 @@ class RemoteAccess:
         return None
 
     @classmethod
+    @RemoteRecordError.said
     def bundle_file(
         cls,
         path: str,
@@ -1549,6 +1559,7 @@ class RemoteAccess:
         return 0
 
     @classmethod
+    @RemoteRecordError.said
     def code(cls) -> int:
         """Prints a code and waits, on the LAN, for one client to enrol with it.
 
@@ -1618,6 +1629,7 @@ class RemoteAccess:
         return True
 
     @classmethod
+    @RemoteRecordError.said
     def remove(cls, purge: bool = False, yes: bool = False) -> int:
         """Removes the box's units and files and the tunnel.
 

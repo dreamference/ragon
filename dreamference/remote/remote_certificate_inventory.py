@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Final, TypeGuard
+from typing import Any, Final, TypeGuard
 
 from cryptography import x509
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import hashes
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_relay_certificate import DNS_LABEL, MAX_NAME, RemoteRelayCertificate
 from dreamference.remote.remote_settings import RemoteSettings
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, ModelGateTls
@@ -80,13 +81,23 @@ class RemoteCertificateInventory:
         cls._remote_rows(node_id, rows)
         return list(rows.values())
 
-    @classmethod
-    def _remote_rows(cls, node_id: str, rows: dict[str, CertificateRow]) -> None:
-        record = RemoteSettings.read()
+    @staticmethod
+    def _remote_record(rows: dict[str, CertificateRow]) -> dict[str, Any] | None:
+        """`remote.json`; without one that can be used the rows say why and this is None."""
+        state, reason = "not_configured", "remote_access_not_configured"
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError:
+            record, state, reason = None, "unavailable", "remote_settings_unavailable"
         if record is None:
-            state, reason = cls._missing_remote_settings()
             for service in REMOTE_SERVICES:
                 rows[service].update(state=state, reason=reason)
+        return record
+
+    @classmethod
+    def _remote_rows(cls, node_id: str, rows: dict[str, CertificateRow]) -> None:
+        record = cls._remote_record(rows)
+        if record is None:
             return
         if record.get("overlay_name") != RemoteSettings.overlay_name(node_id):
             for service in REMOTE_SERVICES:
@@ -145,16 +156,6 @@ class RemoteCertificateInventory:
             and len(name) <= MAX_NAME
             and all(DNS_LABEL.fullmatch(label) for label in name.split("."))
         )
-
-    @classmethod
-    def _missing_remote_settings(cls) -> tuple[str, str]:
-        try:
-            RemoteSettings.path("remote.json").lstat()
-        except FileNotFoundError:
-            return "not_configured", "remote_access_not_configured"
-        except OSError:
-            return "unavailable", "remote_settings_unavailable"
-        return "unavailable", "remote_settings_unavailable"
 
     @classmethod
     def _overlay_issuer(cls, dns_name: str) -> x509.Certificate | None:

@@ -50,6 +50,7 @@ from dreamference.remote.remote_box import (
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
 from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import (
     BOX_HOOKS_TUNNEL_PORT,
@@ -555,11 +556,19 @@ class RemoteHooks:
         return True
 
     @classmethod
+    def _read(cls) -> tuple[dict[str, Any] | None, str | None]:
+        """`remote.json`, and why it cannot say whether a name is open (None when it can)."""
+        try:
+            record = RemoteSettings.read()
+        except RemoteRecordError as error:
+            return None, str(error)
+        return record, cls._record_fault(record)
+
+    @classmethod
     def _record_fault(cls, record: dict[str, Any] | None) -> str | None:
-        """Why `remote.json` cannot say whether a name is open; None when it can or there is none."""
+        """Why the record cannot say whether a name is open; None when it can or there is none."""
         if record is None:
-            there = os.path.lexists(RemoteSettings.path("remote.json"))
-            return "remote.json cannot be read" if there else None
+            return None
         for key, kind in ((RECORD_KEY, str), (JOURNAL, dict)):
             if not isinstance(record.get(key), kind | None):
                 return f"{key} in remote.json is malformed"
@@ -643,7 +652,12 @@ class RemoteHooks:
             box: The box this run deployed (`dns_name`, optional `ssh`).
             name: The hooks name the rerun was to keep.
         """
-        record = RemoteSettings.read() or {}
+        readable = True
+        try:
+            record = RemoteSettings.read() or {}
+        except RemoteRecordError as error:
+            _say(f"❌ {error}.")
+            record, readable = {}, False
         if record.get(JOURNAL):
             record[JOURNAL]["active"] = False
             # A full disk must not keep the steps below from closing what they can.
@@ -658,6 +672,7 @@ class RemoteHooks:
         left = [
             part
             for part, closed in (
+                ("remote.json was not marked", readable),
                 ("the listener was not switched off", listener_closed),
                 ("the box did not confirm its rule is gone", box_closed),
                 ("the plain tunnel was not restored", tunnel_closed),
@@ -772,6 +787,7 @@ class RemoteHooks:
         return True
 
     @classmethod
+    @RemoteRecordError.said
     def on(cls, name: str | None = None, staging: bool = False) -> int:
         """`ragon-admin remote hooks on [--name N] [--staging]`.
 
@@ -820,6 +836,7 @@ class RemoteHooks:
             _say("❌ The box did not confirm the rule is gone: run `ragon-admin remote hooks off`.")
 
     @classmethod
+    @RemoteRecordError.said
     def off(cls) -> int:
         """`ragon-admin remote hooks off`: the exposure first, then the DNS, CAA and certificate.
 
@@ -831,8 +848,7 @@ class RemoteHooks:
 
     @classmethod
     def _off(cls) -> int:
-        record, switch = RemoteSettings.read(), cls._switch()
-        fault = cls._record_fault(record)
+        (record, fault), switch = cls._read(), cls._switch()
         if fault or record is None:
             return cls._off_without_record(fault, switch)
         name = cls._recorded_name(record)
@@ -1031,8 +1047,7 @@ class RemoteHooks:
             int: 0 when it is off, or on and the public handshake presents the node's current leaf;
             1 otherwise.
         """
-        record, switch = RemoteSettings.read(), cls._switch()
-        fault = cls._record_fault(record)
+        (record, fault), switch = cls._read(), cls._switch()
         name = record.get(RECORD_KEY) if record and not fault else None
         if fault is None and not switch.closed and (not name or switch.other(name)):
             held = f"is for {switch.name!a}" if switch.name else "does not say closed"
