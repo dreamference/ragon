@@ -38,7 +38,7 @@ from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.dreamference_config import RAGON_AIRGAPPED_LEVELS, DreamferenceConfig
 from dreamference.config.proxy_bypass import ProxyBypass
-from dreamference.git_bash import GitBash
+from dreamference.git_bash import BASH, GitBash
 from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV, TASKKILL
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
 from dreamference.night_shift.night_shift_settings import NightShiftSettings
@@ -583,15 +583,15 @@ class NightShiftTaskRun:
         if level == SEALED and not self.settings.test_sandbox:
             return {"command": test_command, "refused": self.REFUSED_UNSEALED}
         extra_env: dict[str, str] = {}
-        if sandboxed:
-            command, extra_env = self.sandboxed_test_command(
-                self.ragon_bin, test_command, level, self.session
-            )
-        else:
-            try:
-                command = [GitBash.executable(), "-c", test_command]
-            except BashNotFoundError as error:
-                return {"command": test_command, "refused": str(error)}
+        try:
+            if sandboxed:
+                command, extra_env = self.sandboxed_test_command(
+                    self.ragon_bin, test_command, level, self.session
+                )
+            else:
+                command = GitBash.command([BASH, "-c", test_command])
+        except BashNotFoundError as error:
+            return {"command": test_command, "refused": str(error)}
         code = self._run_capped(
             command,
             self.worktree,
@@ -1296,8 +1296,12 @@ class NightShiftTaskRun:
 
         Returns:
             Tuple[List[str], Dict[str, str]]: The command line, and variables to set for it.
+
+        Raises:
+            BashNotFoundError: Windows has no `bash` that can run it (only the WSL launcher).
         """
-        return cls.sandboxed_command(ragon_bin, ["bash", "-c", test_command], level, session)
+        command = GitBash.command([BASH, "-c", test_command])
+        return cls.sandboxed_command(ragon_bin, command, level, session)
 
     @classmethod
     def sandboxed_command(
