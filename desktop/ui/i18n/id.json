@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "Pesan lebih baru",
   "admin.messageLog.messageLogText.loading": "Membaca log pesan…",
   "admin.messageLog.messageLogText.failed": "Log pesan tidak dapat dibaca.",
-  "admin.shell.en.browserOnlyAdmin": "Admin node ini dibuka di peramban pada node itu sendiri."
+  "admin.shell.en.browserOnlyAdmin": "Admin node ini dibuka di peramban pada node itu sendiri.",
+  "admin.nodes.tableText.health.healthy": "Sehat",
+  "admin.nodes.tableText.health.unknown": "Kesehatan tidak diketahui"
 }

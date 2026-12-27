@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "Daha yeni mesajlar",
   "admin.messageLog.messageLogText.loading": "Mesaj günlüğü okunuyor…",
   "admin.messageLog.messageLogText.failed": "Mesaj günlüğü okunamadı.",
-  "admin.shell.en.browserOnlyAdmin": "Bu düğümün Admin sayfası, düğümün kendisinde tarayıcıda açılır."
+  "admin.shell.en.browserOnlyAdmin": "Bu düğümün Admin sayfası, düğümün kendisinde tarayıcıda açılır.",
+  "admin.nodes.tableText.health.healthy": "Sağlıklı",
+  "admin.nodes.tableText.health.unknown": "Sağlık durumu bilinmiyor"
 }

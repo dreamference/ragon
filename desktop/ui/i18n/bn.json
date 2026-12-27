@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "নতুন বার্তা",
   "admin.messageLog.messageLogText.loading": "বার্তা লগ পড়া হচ্ছে…",
   "admin.messageLog.messageLogText.failed": "বার্তা লগ পড়া যায়নি।",
-  "admin.shell.en.browserOnlyAdmin": "এই নোডের অ্যাডমিন নোডেই ব্রাউজারে খোলা হয়।"
+  "admin.shell.en.browserOnlyAdmin": "এই নোডের অ্যাডমিন নোডেই ব্রাউজারে খোলা হয়।",
+  "admin.nodes.tableText.health.healthy": "সুস্থ",
+  "admin.nodes.tableText.health.unknown": "স্বাস্থ্যের অবস্থা অজানা"
 }

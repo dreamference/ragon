@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "కొత్త సందేశాలు",
   "admin.messageLog.messageLogText.loading": "సందేశాల లాగ్ చదువుతోంది…",
   "admin.messageLog.messageLogText.failed": "సందేశాల లాగ్ చదవలేకపోయింది.",
-  "admin.shell.en.browserOnlyAdmin": "ఈ నోడ్ అడ్మిన్ నోడ్‌పైనే బ్రౌజర్‌లో తెరవబడుతుంది."
+  "admin.shell.en.browserOnlyAdmin": "ఈ నోడ్ అడ్మిన్ నోడ్‌పైనే బ్రౌజర్‌లో తెరవబడుతుంది.",
+  "admin.nodes.tableText.health.healthy": "ఆరోగ్యంగా ఉంది",
+  "admin.nodes.tableText.health.unknown": "ఆరోగ్య స్థితి తెలియదు"
 }

@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "नवे संदेश",
   "admin.messageLog.messageLogText.loading": "संदेश लॉग वाचत आहे…",
   "admin.messageLog.messageLogText.failed": "संदेश लॉग वाचता आला नाही.",
-  "admin.shell.en.browserOnlyAdmin": "या नोडचे अ‍ॅडमिन नोडवरच ब्राउझरमध्ये उघडले जाते."
+  "admin.shell.en.browserOnlyAdmin": "या नोडचे अ‍ॅडमिन नोडवरच ब्राउझरमध्ये उघडले जाते.",
+  "admin.nodes.tableText.health.healthy": "सुस्थितीत",
+  "admin.nodes.tableText.health.unknown": "आरोग्य स्थिती अज्ञात"
 }

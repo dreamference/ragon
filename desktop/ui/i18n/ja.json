@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "新しいメッセージ",
   "admin.messageLog.messageLogText.loading": "メッセージログを読み込み中…",
   "admin.messageLog.messageLogText.failed": "メッセージログを読み込めませんでした。",
-  "admin.shell.en.browserOnlyAdmin": "このノードの Admin は、ノード自体のブラウザーで開きます。"
+  "admin.shell.en.browserOnlyAdmin": "このノードの Admin は、ノード自体のブラウザーで開きます。",
+  "admin.nodes.tableText.health.healthy": "正常",
+  "admin.nodes.tableText.health.unknown": "状態は不明"
 }

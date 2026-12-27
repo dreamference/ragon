@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "Messages wey new pass",
   "admin.messageLog.messageLogText.loading": "We dey read the messages…",
   "admin.messageLog.messageLogText.failed": "We no fit read the messages.",
-  "admin.shell.en.browserOnlyAdmin": "Dem dey open Admin of this node inside browser for the node itself."
+  "admin.shell.en.browserOnlyAdmin": "Dem dey open Admin of this node inside browser for the node itself.",
+  "admin.nodes.tableText.health.healthy": "E dey okay",
+  "admin.nodes.tableText.health.unknown": "We no know how e body be"
 }

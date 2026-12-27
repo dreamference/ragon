@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "Neuere Nachrichten",
   "admin.messageLog.messageLogText.loading": "Das Nachrichtenprotokoll wird gelesen…",
   "admin.messageLog.messageLogText.failed": "Das Nachrichtenprotokoll konnte nicht gelesen werden.",
-  "admin.shell.en.browserOnlyAdmin": "Admin dieses Knotens wird im Browser auf dem Knoten selbst geöffnet."
+  "admin.shell.en.browserOnlyAdmin": "Admin dieses Knotens wird im Browser auf dem Knoten selbst geöffnet.",
+  "admin.nodes.tableText.health.healthy": "In Ordnung",
+  "admin.nodes.tableText.health.unknown": "Zustand unbekannt"
 }

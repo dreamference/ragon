@@ -2128,5 +2128,7 @@
   "admin.messageLog.messageLogText.newer": "更新的消息",
   "admin.messageLog.messageLogText.loading": "正在读取消息日志…",
   "admin.messageLog.messageLogText.failed": "无法读取消息日志。",
-  "admin.shell.en.browserOnlyAdmin": "此节点的 Admin 在节点本机的浏览器中打开。"
+  "admin.shell.en.browserOnlyAdmin": "此节点的 Admin 在节点本机的浏览器中打开。",
+  "admin.nodes.tableText.health.healthy": "正常",
+  "admin.nodes.tableText.health.unknown": "健康状态未知"
 }
