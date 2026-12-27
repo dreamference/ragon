@@ -3164,11 +3164,16 @@ def test_a_session_here_holds_up_this_machines_lane_and_not_a_replicas(
     assert "Also using spark-2's model server" in report
 
 
-def test_a_lane_still_in_use_gets_no_task_while_an_idle_replica_takes_them(
-    setup, fake_host, monkeypatch
+@pytest.mark.parametrize(
+    ("in_use", "takes_them"),
+    [("http://x", "spark-2"), (REPLICA["host"], None)],
+    ids=["this-machine-in-use", "replica-in-use"],
+)
+def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
+    setup, fake_host, monkeypatch, in_use, takes_them
 ):
-    # ragon-tracker#4838: each lane waits out its own idle interval. This machine's server keeps
-    # serving someone (no TUI open, nothing running at the instant of a look), the replica's is quiet.
+    # ragon-tracker#4838: each lane waits out its own idle interval. One server keeps serving
+    # someone (no TUI open, nothing running at the instant of a look), the other is quiet.
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
     for index in range(2):
         queue(
@@ -3190,7 +3195,7 @@ def test_a_lane_still_in_use_gets_no_task_while_an_idle_replica_takes_them(
         classmethod(
             lambda cls, host, timeout=3.0: {
                 "running": 0.0,
-                "served": float(next(served)) if host == "http://x" else 1.0,
+                "served": float(next(served)) if host == in_use else 1.0,
                 "kv_pool": 144870.0,
             }
         ),
@@ -3207,7 +3212,7 @@ def test_a_lane_still_in_use_gets_no_task_while_an_idle_replica_takes_them(
         == 0
     )
     tasks = NightShiftQueue.tasks(setup["night"])
-    assert [task["result"]["model_node"] for task in tasks] == ["spark-2", "spark-2"]
+    assert [task["result"].get("model_node") for task in tasks] == [takes_them, takes_them]
 
 
 def test_a_replica_counts_only_its_own_tasks_and_never_a_session_here(fake_host, monkeypatch):
