@@ -282,7 +282,7 @@ class GoogleService:
             check=False,
             env={**os.environ, SECRET_ENV: secret},
         )
-        result = PortClaim.published(result, GOOGLE_CONTAINER_NAME, GOOGLE_HOST_PORT)
+        result = PortClaim.published(result, GOOGLE_HOST_PORT)
         if result.returncode != 0:
             cls.problem = f"Could not start the Google service: {result.stderr.strip()[:200]}"
         return result.returncode == 0

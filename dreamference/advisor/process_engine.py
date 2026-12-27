@@ -141,7 +141,7 @@ class ProcessAdvisorEngine:
             wanted.append((LINK_BIND, self.port + NODE_LINK_PORT_OFFSET))
         own = self._pid()
         for address, port in wanted:
-            if PortClaim.taken(address, port) and not (own and self._serves(own, port)):
+            if PortClaim.taken(address, port) and not (own and self._holds(own, address, port)):
                 return str(PortTakenError(port))
         return ""
 
@@ -482,6 +482,16 @@ class ProcessAdvisorEngine:
         if sys.platform == MACOS:
             return MacProcesses().serves(pid, port)
         return bool(PortClaim.states(pid, port) & SERVING)
+
+    @classmethod
+    def _holds(cls, pid: int, address: str, port: int) -> bool:
+        """Whether process `pid` is proven to be all that keeps a front from `address` and `port`."""
+        if sys.platform == MACOS:
+            return MacProcesses().serves(pid, port)
+        try:
+            return PortClaim.held_only_by(PortClaim.sockets(pid), address, port)
+        except OSError:
+            return False
 
     def _ready(self) -> bool:
         """Whether half 0's front answers `/v1/models` with a ready model."""

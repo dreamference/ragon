@@ -125,9 +125,9 @@ class ApiSidecars:
         if not pull:
             command[1:1] = ["--pull", "never"]
         ran = cls._docker(*command, timeout=600)
-        ran = PortClaim.published(ran, sidecar.container, sidecar.port)
+        ran = PortClaim.published(ran, sidecar.port)
         if ran.returncode != 0:
-            cls.remove(sidecar)
+            PortClaim.remove_made(ran)
             return ran.stderr.strip()[-200:] or f"docker ended with {ran.returncode}"
         if sidecar is SPEECH:
             fetch = SpeechModelFetch.command(sidecar.model, STT_FETCH_LIMIT_S)

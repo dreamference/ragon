@@ -10,6 +10,7 @@ The model gate's container runs a copy of this file and of port_taken_error.py: 
 import contextlib
 import errno
 import importlib
+import ipaddress
 import re
 import socket
 import subprocess
@@ -33,7 +34,9 @@ SERVING: Final[frozenset[str]] = frozenset({TCP_LISTEN, TCP_ESTABLISHED})
 UNPUBLISHED: Final[re.Pattern[str]] = re.compile(
     r"port is already allocated|address already in use|ports are not available", re.I
 )
+CONTAINER_ID: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$", re.M)
 REMOVE_WAIT_S: Final[float] = 60.0
+WINDOWS: Final[str] = "win"  # how `sys.platform` begins there
 
 
 class PortClaim:
@@ -51,24 +54,60 @@ class PortClaim:
         try:
             yield
         except OSError as error:
-            if error.errno != errno.EADDRINUSE:
+            if not PortClaim._in_use(error):
                 raise
             raise PortTakenError(port) from error
+
+    @staticmethod
+    def _in_use(error: OSError) -> bool:
+        """Whether a bind failed for another program's port; Windows denies one held exclusively."""
+        denied = isinstance(error, PermissionError) and sys.platform.startswith(WINDOWS)
+        return denied or error.errno == errno.EADDRINUSE
 
     @staticmethod
     def taken(address: str, port: int) -> bool:
         """Whether a program listens there now; an address this machine lacks is not taken."""
         family = socket.AF_INET6 if address.count(":") else socket.AF_INET
         with socket.socket(family, socket.SOCK_STREAM) as probe:
-            if not sys.platform.startswith(
-                "win"
-            ):  # there it would share the port of a running server
+            # On Windows it would share the port of a running server.
+            if not sys.platform.startswith(WINDOWS):
                 probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind((address, port))
             except OSError as error:
-                return error.errno == errno.EADDRINUSE
+                return PortClaim._in_use(error)
         return False
+
+    @staticmethod
+    def sockets(pid: int) -> set[str]:
+        """The inode numbers of the sockets that process `pid` itself holds (Linux).
+
+        Raises:
+            OSError: The process is gone, or is another user's.
+        """
+        found = set()
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            with contextlib.suppress(FileNotFoundError):
+                found |= PortClaim.inodes(str(fd.readlink()))
+        return found
+
+    @staticmethod
+    def inodes(text: str) -> set[str]:
+        """The socket numbers in what /proc says of open files."""
+        return set(re.findall(r"socket:\[(\d+)\]", text))
+
+    @staticmethod
+    def _table(process: int | str, port: int) -> Iterator[tuple[str, str, str]]:
+        """The local address, state and inode of each TCP socket on `port` in the process's network."""
+        for table in ("tcp", "tcp6"):
+            try:
+                text = Path(f"/proc/{process}/net/{table}").read_text(encoding="ascii")
+            except FileNotFoundError:
+                continue  # IPv6 may be disabled, and only Linux has these files
+            for fields in map(str.split, text.splitlines()[1:]):
+                local, _, number = fields[1].partition(":")
+                if int(number, 16) == port:
+                    yield local, fields[3], fields[9]
 
     @staticmethod
     def states(pid: int, port: int) -> set[str]:
@@ -77,51 +116,66 @@ class PortClaim:
         Raises:
             OSError: The process is gone, or is another user's.
         """
-        proc = Path(f"/proc/{pid}")
-        sockets = set()
-        for fd in (proc / "fd").iterdir():
-            try:
-                target = str(fd.readlink())
-            except FileNotFoundError:
-                continue
-            if target.startswith("socket:["):
-                sockets.add(target[8:-1])
-        states = set()
-        for table in ("tcp", "tcp6"):
-            try:
-                rows = (proc / "net" / table).read_text(encoding="ascii").splitlines()[1:]
-            except FileNotFoundError:
-                continue  # IPv6 may be disabled
-            for fields in map(str.split, rows):
-                if fields[9] in sockets and fields[1].endswith(f":{port:04X}"):
-                    states.add(fields[3])
-        return states
+        held = PortClaim.sockets(pid)
+        return {state for _, state, inode in PortClaim._table(pid, port) if inode in held}
+
+    @staticmethod
+    def held_only_by(sockets: set[str], address: str, port: int) -> bool:
+        """Whether `sockets` are proven to be all that keeps this program from `address` and `port`.
+
+        Every listener of this program's own network that the address meets must be one of them. A
+        machine that does not show its listeners (macOS, Windows) proves nothing: False.
+
+        Args:
+            sockets: Inode numbers, as `sockets` gives them.
+            address: The local address that is wanted.
+            port: The port there.
+        """
+        wanted = ipaddress.ip_address(address)
+        found = set()
+        for local, state, inode in PortClaim._table("self", port):
+            # The kernel writes the address as 32-bit words in this machine's byte order.
+            raw = bytes.fromhex(local)
+            words = [int.from_bytes(raw[at : at + 4], "big") for at in range(0, len(raw), 4)]
+            here = ipaddress.ip_address(b"".join(word.to_bytes(4, sys.byteorder) for word in words))
+            here = getattr(here, "ipv4_mapped", None) or here
+            meets = here == wanted or here.is_unspecified or wanted.is_unspecified
+            if state == TCP_LISTEN and meets:
+                found.add(inode)
+        return bool(found) and found <= sockets
+
+    @staticmethod
+    def remove_made(ran: subprocess.CompletedProcess[str]) -> None:
+        """Removes the container that this `docker run -d` made, by the id it printed.
+
+        Never by name: another start may have taken the name since. A run that made none printed none.
+        """
+        made = CONTAINER_ID.search(ran.stdout or "")
+        if made:
+            subprocess.run(
+                ["docker", "rm", "-f", made.group()],
+                capture_output=True,
+                timeout=REMOVE_WAIT_S,
+                check=False,
+            )
 
     @staticmethod
     def published(
-        ran: subprocess.CompletedProcess[str], container: str, port: int
+        ran: subprocess.CompletedProcess[str], port: int
     ) -> subprocess.CompletedProcess[str]:
-        """The result of a `docker run -p`, with nothing left of it when the port was taken.
+        """The result of a `docker run -d -p`, with nothing left of it when the port was taken.
 
-        Docker makes the container first and publishes its port after that. So this failure proves
-        that the container is this run's own; one of another run fails by its name instead, and stays.
+        Docker makes the container first and publishes its port after that, so a failure leaves one.
 
         Args:
-            ran: What `docker run` ended with.
-            container: The container's name.
+            ran: What `docker run` ended with, its output included.
             port: The port on this machine.
 
         Returns:
-            subprocess.CompletedProcess[str]: `ran`; for a taken port its error is the sentence of `advice`.
+            subprocess.CompletedProcess[str]: `ran`; for a taken port its error is the sentence of
+            `advice`, and the id of the removed container is gone from its output.
         """
         if ran.returncode == 0 or not UNPUBLISHED.search(ran.stderr or ""):
             return ran
-        subprocess.run(
-            ["docker", "rm", "-f", container],
-            capture_output=True,
-            timeout=REMOVE_WAIT_S,
-            check=False,
-        )
-        return subprocess.CompletedProcess(
-            ran.args, ran.returncode, ran.stdout, PortClaim.advice(port)
-        )
+        PortClaim.remove_made(ran)
+        return subprocess.CompletedProcess(ran.args, ran.returncode, "", PortClaim.advice(port))

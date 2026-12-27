@@ -13,6 +13,7 @@ python3 -m pytest -q -rs -p no:cacheprovider \
     'tests/test_port_claim.py::test_a_second_service_on_the_same_ports_ends_and_the_first_serves_on[advisor-link]' \
     tests/test_port_claim.py::test_a_second_advisor_setup_that_fails_leaves_the_running_one \
     tests/test_port_claim.py::test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken \
+    tests/test_port_claim.py::test_an_advisor_setup_sees_a_stranger_beside_its_own_front \
     2>&1 | tee "$RUN_EVIDENCE/advisor.log"
-grep -Eq '^6 passed' "$RUN_EVIDENCE/advisor.log" || exit 1
+grep -Eq '^7 passed' "$RUN_EVIDENCE/advisor.log" || exit 1
 finish_run

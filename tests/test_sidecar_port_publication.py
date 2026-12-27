@@ -27,7 +27,7 @@ class ContainerLeftError(AssertionError):
     """The manager did not remove the container after publication failed."""
 
 
-def fail_publication(monkeypatch, occupied):
+def fail_publication(monkeypatch, occupied, replaced=False):
     """Exercise the emitted mapping in a child, with the daemon's create-before-bind ordering."""
     run = subprocess.run
     attempts = []
@@ -59,10 +59,15 @@ with socket.socket() as sock:
             assert probe.stdout.strip() == str(errno.EADDRINUSE), (mapping, probe.stdout)
             name = argv[argv.index("--name") + 1]
             attempts.append(name)
+            made = ""
             if "--rm" not in argv:
-                run(["docker", "create", *argv[2:]], **{**kwargs, "check": True})
+                create = ["docker", "create", *argv[2:]]
+                made = run(create, **{**kwargs, "check": True}).stdout
+            if replaced:  # another start wins the name before this one cleans up
+                run(["docker", "rm", "-f", name], check=True, capture_output=True)
+                run(create, **{**kwargs, "check": True})
             return subprocess.CompletedProcess(
-                argv, 125, "", f"Bind for {host}:{port} failed: port is already allocated"
+                argv, 125, made, f"Bind for {host}:{port} failed: port is already allocated"
             )
         return run(argv, **kwargs)
 
@@ -113,9 +118,10 @@ def start(service, port, tmp_path, monkeypatch):
     return ok, image_search_sidecar.ImageSearchSidecar.problem
 
 
-@pytest.mark.parametrize(
-    "service", ["searxng", "google", "speech", "images", "siglip", "embeddings", "tts"]
-)
+SERVICES = ["searxng", "google", "speech", "images", "siglip", "embeddings", "tts"]
+
+
+@pytest.mark.parametrize("service", SERVICES)
 def test_failed_port_publication(service, tmp_path, monkeypatch, capsys, request, image_dirs):  # noqa: F811 - fixture
     daemon = request.getfixturevalue("docker")
     with socket.socket() as holder:
@@ -135,3 +141,19 @@ def test_failed_port_publication(service, tmp_path, monkeypatch, capsys, request
         diagnostic = "\n".join((out.out, out.err, reason))
         if str(port) not in diagnostic or not REMEDY.search(diagnostic):
             raise MissingAdviceError(diagnostic)
+
+
+@pytest.mark.parametrize("service", SERVICES)
+def test_the_container_that_took_the_name_since_stays(
+    service,
+    tmp_path,
+    monkeypatch,
+    request,
+    image_dirs,  # noqa: F811 - fixture
+):
+    daemon = request.getfixturevalue("docker")
+    with socket.create_server((LOCAL, 0)) as holder:
+        port = holder.getsockname()[1]
+        attempts = fail_publication(monkeypatch, port, replaced=True)
+        assert not start(service, port, tmp_path, monkeypatch)[0]
+    assert len(attempts) == 1 and attempts[0] in daemon.containers()

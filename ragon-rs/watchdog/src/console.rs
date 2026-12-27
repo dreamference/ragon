@@ -14,6 +14,8 @@ pub struct Console<T> {
     board: Board,
     page: Option<StatusPage>,
     port: u16,
+    /// Why the page is not open, once it was said.
+    said: Option<String>,
 }
 
 impl<T: Transport> Console<T> {
@@ -24,6 +26,7 @@ impl<T: Transport> Console<T> {
             board: Board::default(),
             page: None,
             port: PORT,
+            said: None,
         }
     }
 
@@ -75,6 +78,7 @@ impl<T: Transport> Console<T> {
         let (role, sample, report) = (seen.role, seen.sample, seen.report);
         if !settings.primary_watchdog || role != Role::Primary {
             self.page = None;
+            self.said = None;
             *self.board() = Default::default();
             return outcome;
         }
@@ -101,8 +105,16 @@ impl<T: Transport> Console<T> {
                 status.history = history.ok();
             }
         }
-        // A port taken since the start is tried again on the next step; alerts do not depend on the page.
-        let _ = self.open_page(settings, role);
+        // A port taken since the start is said once and tried again on the next step; alerts do not
+        // depend on the page.
+        let why = self
+            .open_page(settings, role)
+            .err()
+            .map(|error| error.to_string());
+        if let Some(why) = why.as_ref().filter(|_| why != self.said) {
+            eprintln!("the status page is not open and is tried again: {why}");
+        }
+        self.said = why;
         let pumped = self.sender.pump(settings, role, now);
         let lines = self.sender.lines();
         let mut status = self.board();
