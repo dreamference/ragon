@@ -4,6 +4,7 @@ The root `conftest.py` writes each failed or errored test beside the `--junitxml
 its report arrives. These tests run the real file in a pytest of their own, under xdist.
 """
 
+import contextlib
 import json
 import os
 import shutil
@@ -55,19 +56,33 @@ def _start(tmp_path: Path, source: str) -> subprocess.Popen:
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
     env["PYTHONUNBUFFERED"] = "1"
     return subprocess.Popen(
-        [sys.executable, "-m", "pytest", "test_inner.py", "-v", "-n", "2", "--dist", "worksteal",
-         "-p", "no:cacheprovider", "--junitxml=pytest-full.xml"],
-        cwd=tmp_path, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            "test_inner.py",
+            "-v",
+            "-n",
+            "2",
+            "--dist",
+            "worksteal",
+            "-p",
+            "no:cacheprovider",
+            "--junitxml=pytest-full.xml",
+        ],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         start_new_session=True,
     )
 
 
 def _kill(run: subprocess.Popen) -> None:
     if os.name == "posix":
-        try:
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(run.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
     else:
         subprocess.run(["taskkill", "/F", "/T", "/PID", str(run.pid)], capture_output=True)
 
@@ -83,8 +98,11 @@ def test_a_killed_run_has_saved_each_failure_with_its_error(tmp_path):
     run = _start(tmp_path, BROKEN)
     watchdog = threading.Timer(120, _kill, [run])
     watchdog.start()
-    wanted = {"FAILED test_inner.py::test_fails", "ERROR test_inner.py::test_setup_errors",
-              "ERROR test_inner.py::test_teardown_errors"}
+    wanted = {
+        "FAILED test_inner.py::test_fails",
+        "ERROR test_inner.py::test_setup_errors",
+        "ERROR test_inner.py::test_teardown_errors",
+    }
     output = ""
     try:
         # Not by line: the reporter ends a line only when it starts the next one, and the hanging
