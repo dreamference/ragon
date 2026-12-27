@@ -362,7 +362,7 @@ def stand_in_weights(node: Node, mp: "MonkeyPatch") -> None:
         repo = ModelMatrixRegistry.resolve_hf_repo(model) or model
         folder = hub / ("models--" + repo.replace("/", "--"))
         release = ModelMatrixRegistry.get_release_source(model)
-        if release:  # the pinned files, each a link to the blob its pin names
+        if release:  # the pinned files, each a hard link to its blob
             snapshot = folder / "snapshots" / release["revision"]
             files = {
                 name: folder / "blobs" / pin["sha256"] for name, pin in release["files"].items()
@@ -377,10 +377,10 @@ def stand_in_weights(node: Node, mp: "MonkeyPatch") -> None:
         for name, blob in files.items():
             if blob is None:
                 (snapshot / name).write_text("{}")
-            elif not (snapshot / name).is_symlink():
+            elif not (snapshot / name).exists():
                 blob.parent.mkdir(parents=True, exist_ok=True)
                 blob.write_text("{}")
-                (snapshot / name).symlink_to(blob)
+                (snapshot / name).hardlink_to(blob)
         return is_complete(model, revision, tokenizer)
 
     mp.setattr(ModelDownloader, "is_model_complete", present)
