@@ -11,6 +11,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -194,6 +195,33 @@ def bind_second(sock, port):
     return True
 
 
+@contextmanager
+def fixed_port(number):
+    """Hold a port the product does not let a caller choose; suites on one machine take turns."""
+    import fcntl
+
+    turn = Path(tempfile.gettempdir()) / f"ragon-fixed-port-{number}.lock"
+    with turn.open("a") as lock, socket.socket() as holder:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        holder.bind((LOCAL, number))
+        holder.listen()
+        yield holder
+
+
+def assert_session_gone(pid):
+    """A child started with `start_new_session` leaves no process of its session behind."""
+    if not Path("/proc/self/stat").exists():
+        return
+    assert not Path(f"/proc/{pid}").exists()
+    for entry in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = entry.read_bytes().rsplit(b")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        assert int(fields[3]) != pid, f"startup left a process in session {pid}"
+
+
 def accepting(port):
     with socket.socket() as probe:
         probe.settimeout(1)
@@ -270,14 +298,7 @@ def check_service(tmp_path, service, occupied, front, span=0):
             reclaimed.bind((LOCAL, front))
     assert not list(tmp_path.rglob("*.pid")), output
     assert not list(tmp_path.rglob("*.sock")), output
-    if Path("/proc/self/stat").exists():
-        assert not Path(f"/proc/{child.pid}").exists()
-        for entry in Path("/proc").glob("[0-9]*/stat"):
-            try:
-                fields = entry.read_bytes().rsplit(b")", 1)[1].split()
-            except (FileNotFoundError, ProcessLookupError, PermissionError):
-                continue
-            assert int(fields[3]) != child.pid, f"startup left a process in session {child.pid}"
+    assert_session_gone(child.pid)
     output = "\n".join(line for line in output.splitlines() if not line.startswith(" "))
     conflict = re.search(
         r"in use|unavailable|cannot (bind|listen)|could not (bind|listen)|no .*port|no .*address",
