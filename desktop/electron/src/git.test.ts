@@ -56,6 +56,22 @@ function hunkPatches(diff: string): string[] {
 }
 
 describe("window-side git", () => {
+  it("stages the exact bytes of a mixed-encoding hunk (#4770)", async () => {
+    const root = repo();
+    const file = "mixed.txt";
+    const line = Buffer.concat([Buffer.from("雪�"), Buffer.from([0xe9, 0x81, 0x0a])]);
+    fs.writeFileSync(path.join(root, file), line);
+    const patch = (await git.diff(root, "unstaged")).diff.split(/(?=^diff --git )/m)
+      .find((part) => part.startsWith("diff --git a/mixed.txt "))!;
+    await git.apply(root, patch, { cached: true });
+    expect(execFileSync("git", ["show", ":" + file], { cwd: root, env: git.gitEnv() })).toEqual(line);
+    fs.appendFileSync(path.join(root, file), line);
+    const tracked = (await git.diff(root, "unstaged")).diff.split(/(?=^diff --git )/m)
+      .find((part) => part.startsWith("diff --git a/mixed.txt "))!;
+    await git.apply(root, tracked, { cached: true });
+    expect(execFileSync("git", ["show", ":" + file], { cwd: root, env: git.gitEnv() })).toEqual(Buffer.concat([line, line]));
+  });
+
   it("knows a repository by its top level, and refuses anything else", async () => {
     const root = repo();
     await expect(git.checkRoot(root)).resolves.toBe(root);
