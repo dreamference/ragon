@@ -1860,10 +1860,6 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
-/runs/899.e2e.ts @dreamference/release
-/runs/179.sh @dreamference/release
-/runs/899.sh @dreamference/release
-/runs/899.ps1 @dreamference/release
 /runs/4761.sh @dreamference/release
 /runs/784.sh @dreamference/release
 /runs/1285.sh @dreamference/release
