@@ -1209,7 +1209,8 @@ def test_the_release_check_says_the_amd64_admin_cases_do_not_run(tmp_path: Path)
     cases = re.search(r"for entry in (.+); do", admin).group(1).split()
     job = wf["jobs"]["required-suites"]
     assert job["if"] == "${{ always() }}"
-    step = job["steps"][0]  # before the step that fails the job
+    step = next(s for s in job["steps"] if s.get("name", "").startswith("Say which packaged"))
+    assert step["if"] == "always()"  # also after the step that fails the job
     summary = tmp_path / "summary.md"
     env = {**os.environ, "GITHUB_STEP_SUMMARY": str(summary)}
     proc = subprocess.run(
