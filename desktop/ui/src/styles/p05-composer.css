@@ -37,6 +37,10 @@ button.steer { border-radius: var(--radius-pill); padding: 0 14px; font-size: 13
 .queue { display: flex; flex-direction: column; gap: 4px; margin: 0 6px 6px; }
 .queued { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); border-radius: var(--radius-md); background: var(--panel); font-size: 13px; color: var(--muted); }
 .queued-text { flex: 1; min-width: 0; color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* Messages that were not sent, over the composer that is another message's by now: as wide as its box. */
+.queue.unsent { max-width: var(--column); width: calc(100% - 44px); margin: 6px auto 0; }
+.queue.unsent .queued { border-color: var(--line-strong); }
+.unsent-files, .unsent-place { flex: 0 1 auto; min-width: 0; max-width: 30%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .other-follow-up { font-size: 12px; }
 .picker-anchor { position: relative; display: inline-flex; }
 /* As wide as the box under it, with no card of its own. */

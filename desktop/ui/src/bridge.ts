@@ -856,9 +856,17 @@ export const projectFolders = {
     if (projectFolders.inDesktop()) return desktopProjectCall<boolean>({ type: "project/folder-own", folder });
     return (await projectAnswer<{ own: boolean }>(await fetch(`/api/projects/own?${new URLSearchParams({ folder })}`, { credentials: "same-origin" }))).own;
   },
-  /** Writes one file into the project's folder at `path` (relative, `/`-separated); answers the path written. */
-  write: async (folder: string, path: string, file: Blob): Promise<string> => {
-    if (projectFolders.inDesktop()) return desktopProjectCall<string>({ type: "project/file-write", folder, path, data: base64Of(await file.arrayBuffer()) });
+  /**
+   * Writes one file into the project's folder at `path` (relative, `/`-separated); answers the path written. `mayGo` is asked
+   * when the file was read and only the write is left; when it throws, nothing is written (#4288).
+   */
+  write: async (folder: string, path: string, file: Blob, mayGo: () => Promise<void>): Promise<string> => {
+    if (projectFolders.inDesktop()) {
+      const data = base64Of(await file.arrayBuffer());
+      await mayGo();
+      return desktopProjectCall<string>({ type: "project/file-write", folder, path, data });
+    }
+    await mayGo();
     const response = await postFile(`/api/projects/file?${new URLSearchParams({ folder, path })}`, file);
     return (await projectAnswer<{ path: string }>(response)).path;
   },

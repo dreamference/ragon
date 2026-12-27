@@ -445,8 +445,7 @@ describe("find and search chats (#3623)", () => {
     expect(host.querySelector('input[aria-label="Search chats"]')).toBeNull();
   }, 20_000);
 
-  // Expected to fail until bug #4075 is fixed: the words never reach the server, which alone knows what was said.
-  it.fails("lists the question the words were said in, and not a Work chat (#3118, bug #4075)", async () => {
+  it("lists the question the words were said in, and not a Work chat (#3118, bug #4075)", async () => {
     const work = question(30, { cwd: FOLDER, name: "In Work" });
     const server = await start({ answers: { "thread/search": { data: [{ thread: CHATS[4], snippet: "a ripe pineapple" }, { thread: work, snippet: "pineapple" }], nextCursor: null } } });
     const listed = await search("pineapple");

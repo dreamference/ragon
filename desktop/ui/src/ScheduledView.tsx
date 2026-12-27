@@ -13,6 +13,7 @@ import { Fragment, useCallback, useEffect, useState, type ReactNode } from "reac
 import * as bridge from "./bridge";
 import { type Cadence, cadenceWords, toggleDay, WEEKDAYS } from "./cadence";
 import { Icon } from "./icons";
+import { Kept } from "./Kept";
 import { renderMarkdown } from "./markdown";
 import { NIGHT_TEMPLATES, type NightTemplate } from "./nighttemplates";
 import { NightArchive } from "./NightArchive";
@@ -323,7 +324,7 @@ export function ScheduledView(props: {
         ) : null}
         <NightArchive notice={notice} onOpenThread={openThread} />
       </section>
-      {composing ? dialog : null}
+      {composing ? <Kept note>{dialog}</Kept> : null}
     </>
   );
 }

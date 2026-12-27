@@ -63,6 +63,9 @@ export function accountView(state: AccountState | null): AccountView {
   return { kind: "none" };
 }
 
+/** Where the browser's pages keep the signed-in account's token (admin/transport.ts); every one of them hears when it changes. */
+export const ACCOUNT_TOKEN_KEY = "ragon.account.token";
+
 /** Whether the face is a dialog over the window (the signed-in face is a chip in the header). */
 export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !== "signedIn";
 
@@ -119,6 +122,16 @@ export function windowOwner(state: AccountState | null): string | null {
   const who = whoIsIn(state);
   const node = state?.primaryId;
   return who && who.id !== null && node?.trim() ? JSON.stringify([who.kind, node, who.id]) : null;
+}
+
+/**
+ * The same for what a window keeps (drafts.ts `Keeping`, #3795): "" when a node that answers says that nobody is signed in, null
+ * when it cannot be told. An older launcher that names no ids is taken at the names it does tell, as `accountConfirmed` takes it.
+ */
+export function accountKey(state: AccountState | null): string | null {
+  if (state?.reachable && !state.error && !state.replaced && state.accounts && !state.signedIn && !state.apiKey) return "";
+  const who = whoIsIn(state);
+  return windowOwner(state) ?? (state && who ? JSON.stringify(["unnamed", who.kind, state.primary ?? state.node ?? null, who.id]) : null);
 }
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */

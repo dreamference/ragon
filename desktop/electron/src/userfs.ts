@@ -19,7 +19,11 @@ export interface UserFsCalls {
   readFile(place: string): Promise<string>;
   copyFile(from: string, to: string): Promise<void>;
   mkdir(place: string): Promise<void>;
+  mkdirNew(place: string): Promise<void>;
   writeFile(place: string, text: string): Promise<void>;
+  link(from: string, to: string): Promise<void>;
+  rm(place: string): Promise<void>;
+  rmdir(place: string): Promise<void>;
 }
 
 const REAL: UserFsCalls = {
@@ -33,7 +37,11 @@ const REAL: UserFsCalls = {
   mkdir: async (place) => {
     await fsp.mkdir(place, { recursive: true });
   },
+  mkdirNew: (place) => fsp.mkdir(place),
   writeFile: (place, text) => fsp.writeFile(place, text),
+  link: (from, to) => fsp.link(from, to),
+  rm: (place) => fsp.rm(place, { force: true }),
+  rmdir: (place) => fsp.rmdir(place),
 };
 
 let calls: UserFsCalls = REAL;
@@ -132,6 +140,26 @@ export function copyFile(from: string, to: string): Promise<void> {
 
 export function mkdir(place: string): Promise<void> {
   return bounded("mkdir", place, () => calls.mkdir(place));
+}
+
+/** A folder that must be new: `EEXIST` when there is an entry of that name. */
+export function mkdirNew(place: string): Promise<void> {
+  return bounded("mkdir", place, () => calls.mkdirNew(place));
+}
+
+/** A second name for a file: `EEXIST` when the name is taken. */
+export function link(from: string, to: string): Promise<void> {
+  return bounded("link", to, () => calls.link(from, to));
+}
+
+/** Removes a file; none there is no error. */
+export function removeFile(place: string): Promise<void> {
+  return bounded("remove", place, () => calls.rm(place));
+}
+
+/** Removes a folder that is empty. */
+export function removeEmptyFolder(place: string): Promise<void> {
+  return bounded("rmdir", place, () => calls.rmdir(place));
 }
 
 export function writeText(place: string, text: string): Promise<void> {

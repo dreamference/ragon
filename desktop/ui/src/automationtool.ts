@@ -344,14 +344,14 @@ function parseCwds(object: Record<string, unknown>): { ok: true; cwds: string[] 
     const out: string[] = [];
     for (const item of object.cwds) {
       if (typeof item !== "string" || !item.trim()) return { ok: false, error: "cwds must contain non-empty directory strings" };
-      out.push(item.trim());
+      out.push(item);
     }
     if (out.length > MAX_PROJECTS) return { ok: false, error: `at most ${MAX_PROJECTS} projects per automation` };
     return { ok: true, cwds: out };
   }
   if (object.cwd !== undefined && object.cwd !== null) {
     if (typeof object.cwd !== "string" || !object.cwd.trim()) return { ok: false, error: "cwd must be a non-empty directory string" };
-    return { ok: true, cwds: [object.cwd.trim()] };
+    return { ok: true, cwds: [object.cwd] };
   }
   return { ok: true, cwds: null };
 }
@@ -479,7 +479,7 @@ export function parseAutomationCall(
 
     const parsedCwds = parseCwds(args);
     if (!parsedCwds.ok) return parsedCwds;
-    const cwds = parsedCwds.cwds ?? (kind === "cron" && defaultCwd?.trim() ? [defaultCwd.trim()] : []);
+    const cwds = parsedCwds.cwds ?? (kind === "cron" && defaultCwd ? [defaultCwd] : []);
 
     let model: string | null = null;
     if (args.model !== undefined && args.model !== null) {

@@ -1,4 +1,5 @@
 import { serverActions } from "./pages/server/serverActions";
+import { ACCOUNT_TOKEN_KEY } from "../account";
 import type { MoveTransport } from "./pages/nodes/move/moveFlow";
 import type { Authority } from "./pages/nodes/authority/authority";
 import type { PairingApi } from "./pages/nodes/pairing/api";
@@ -98,7 +99,7 @@ const deviceSession = () => (globalThis as typeof globalThis & {
   ragonDeviceSession?: { check(): Promise<{ token: string | null; refused: boolean }> };
 }).ragonDeviceSession;
 
-const storedAccountToken = () => localStorage.getItem("ragon.account.token");
+const storedAccountToken = () => localStorage.getItem(ACCOUNT_TOKEN_KEY);
 const accountAccess = async () => deviceSession()?.check() ?? { token: storedAccountToken(), refused: false };
 
 export async function accountToken(): Promise<string | null> {

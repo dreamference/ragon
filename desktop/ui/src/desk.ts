@@ -22,9 +22,8 @@ const isWindowsPath = (path: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(path);
 /** Normalises a folder path for the per-folder view preference; a Windows path is spelled with backslashes and without the verbatim prefix, as git spells it. */
 export function folderViewKey(named: string): string {
   const cwd = plainPath(named);
-  const trimmed = cwd.trim();
-  if (/^[\\/]+$/.test(trimmed)) return "/";
-  const spelled = isWindowsPath(trimmed) ? trimmed.replaceAll("/", "\\") : trimmed;
+  if (/^[\\/]+$/.test(cwd)) return "/";
+  const spelled = isWindowsPath(cwd) ? cwd.replaceAll("/", "\\") : cwd;
   if (/^[A-Za-z]:\\+$/.test(spelled)) return `${spelled.slice(0, 2)}\\`;
   return spelled.replace(/[\\/]+$/, "");
 }
@@ -97,7 +96,7 @@ export function folderViewMode(
   saved: Record<string, unknown> | undefined,
   same: readonly string[] = [],
 ): FolderViewMode {
-  if (!cwd || !cwd.trim()) return "code";
+  if (!cwd) return "code";
   const picked = savedChoice(cwd, saved, same);
   if (picked === "code" || picked === "files") return picked;
   return "code";
@@ -109,7 +108,7 @@ export function folderViewMode(
  * (§6.1). Empty when the user has not chosen: the folder test decides.
  */
 export function deskViewField(cwd: string | null | undefined, saved: Record<string, unknown> | undefined, same: readonly string[] = []): { deskView?: "code" | "files" } {
-  if (!cwd || !cwd.trim()) return {};
+  if (!cwd) return {};
   const picked = savedChoice(cwd, saved, same);
   return picked === "code" || picked === "files" ? { deskView: picked } : {};
 }

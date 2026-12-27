@@ -27,11 +27,12 @@ const giving = new Map<string, Promise<string>>();
 /**
  * Gives a project that has no folder one Ragon makes for it, as a new project gets, and answers its path.
  * One request at a time for a project; one that has a folder by now keeps it, and that one is answered.
+ * `mayGo` is asked before each write, after whatever was waited for; when it throws, nothing more is written (#4288).
  */
-export function giveFolder(client: RpcClient, project: Project): Promise<string> {
+export function giveFolder(client: RpcClient, project: Project, mayGo: () => Promise<void> = async () => {}): Promise<string> {
   const running = giving.get(project.id);
   if (running) return running;
-  const given = makeAndAssign(client, project).finally(() => giving.delete(project.id));
+  const given = makeAndAssign(client, project, mayGo).finally(() => giving.delete(project.id));
   giving.set(project.id, given);
   return given;
 }
@@ -40,17 +41,25 @@ export function giveFolder(client: RpcClient, project: Project): Promise<string>
 const folderNow = async (client: RpcClient, projectId: string) =>
   primaryFolder(((await client.request("project/read", { projectId })) as { project: Project }).project);
 
-async function makeAndAssign(client: RpcClient, project: Project): Promise<string> {
+async function makeAndAssign(client: RpcClient, project: Project, mayGo: () => Promise<void>): Promise<string> {
   const assigned = await folderNow(client, project.id);
   if (assigned) return assigned;
   let folder = "";
   // The name's folder may be there already (an older project of the same name): then the next number is tried.
   for (let count = 1; !folder; count++) {
+    await mayGo();
     try {
       folder = await bridge.projectFolders.create(count === 1 ? project.name : `${project.name} ${count}`);
     } catch (refused) {
       if (!(refused instanceof bridge.ProjectFolderError) || refused.code !== "taken" || count >= 20) throw refused;
     }
+  }
+  try {
+    await mayGo();
+  } catch (refused) {
+    // The folder is still empty: take it back, so the name is free again.
+    await bridge.projectFolders.remove(folder).catch(() => undefined);
+    throw refused;
   }
   try {
     // Only the folder: metadata sent along would replace what was edited since the page read it.
@@ -72,6 +81,8 @@ export function ProjectDialog(props: {
   project: Project | null;
   /** The names of the projects the account has: a new one may not take one of them. */
   names?: string[];
+  /** Create was pressed: from here on the new project is on its way. What it answers is called with the project, instead of `onSaved`: it is this creation's alone. */
+  onCreate?: () => (project: Project) => void;
   onSaved: (project: Project) => void;
   onClose: () => void;
   /** A knowledge file was removed: that is done at once, not with Save, so the page behind the dialog reads its files again. */
@@ -151,12 +162,16 @@ export function ProjectDialog(props: {
   const copyIn = async (folder: string): Promise<number> => {
     let failed = 0;
     let theirs = true;
+    /** Asked afresh for every file: what the window last read can be older than a sign-in elsewhere. Once it is another's, no more go. */
+    const mayGo = async () => {
+      theirs = theirs && (await stillTheirs().then(() => true, () => false));
+      if (!theirs) throw new Error(OTHER_ACCOUNT);
+    };
     for (const entry of items.flatMap((item) => item.files)) {
       try {
-        // Asked afresh for every file: what the window last read can be older than a sign-in elsewhere.
-        theirs = theirs && (await stillTheirs().then(() => true, () => false));
-        if (!theirs) throw new Error(OTHER_ACCOUNT);
-        await bridge.projectFolders.write(folder, entry.path, entry.file);
+        await mayGo();
+        // And again by the bridge, once the file is read (#4288).
+        await bridge.projectFolders.write(folder, entry.path, entry.file, mayGo);
       } catch {
         failed++;
       }
@@ -170,6 +185,7 @@ export function ProjectDialog(props: {
     if (!project && (props.names ?? []).some((each) => each.trim().toLowerCase() === wanted.toLowerCase())) return setError(t.taken(wanted));
     setSaving(true);
     setError(null);
+    const made = (project ? undefined : props.onCreate?.()) ?? props.onSaved;
     try {
       if (project) {
         await stillTheirs();
@@ -202,7 +218,7 @@ export function ProjectDialog(props: {
       }
       const failed = items.length ? await copyIn(folder) : 0;
       if (failed) notice(t.notAdded(failed));
-      props.onSaved(created);
+      made(created);
     } catch (failure) {
       notice(failure);
     } finally {

@@ -330,11 +330,12 @@ export function paletteFocusTarget(count: number, active: number, key: string, s
 
 export interface PaletteChat { id: string; title: string; key: string | null; summary?: string; /** The folder or project the chat is in. */ project?: string }
 
-/** The centred search palette (R14): chats, Quick actions, Settings. */
-export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
+/** The centred search palette (R14): chats, Quick actions, Settings. `onQuery` hears what is typed; `found` are the chats it was said in. */
+export function SearchPalette(props: { chats: PaletteChat[]; found: PaletteChat[]; onQuery: (query: string) => void; actions: { id: string; label: string; icon: IconName; key?: string; run: () => void }[]; onOpenChat: (id: string) => void; onSettings: () => void; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const needle = query.trim().toLowerCase();
-  const chats = props.chats.filter((chat) => !needle || `${chat.title}\n${chat.summary ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
+  const titled = props.chats.filter((chat) => !needle || `${chat.title}\n${chat.summary ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
+  const chats = needle ? [...titled, ...props.found.filter((chat) => !titled.some((each) => each.id === chat.id))] : titled;
   const actions = props.actions.filter((action) => !needle || action.label.toLowerCase().includes(needle));
   const settings = !needle || "settings".includes(needle);
   const first = () => {
@@ -355,7 +356,7 @@ export function SearchPalette(props: { chats: PaletteChat[]; actions: { id: stri
           items[target]?.focus();
         }}>
         <label className="palette-field">
-          <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => setQuery(event.target.value)}
+          <input type="search" role="searchbox" aria-label="Search chats" placeholder="Search chats" autoFocus value={query} onChange={(event) => { setQuery(event.target.value); props.onQuery(event.target.value); }}
             onKeyDown={(event) => { if (event.key === "Enter") first(); if (event.key === "Escape") props.onClose(); }} />
         </label>
         <div className="palette-list" role="listbox" aria-label="Results">

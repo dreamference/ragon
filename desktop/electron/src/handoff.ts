@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import zlib from "node:zlib";
-import { GitError, git } from "./git";
+import { GitError, git, printedPath } from "./git";
 import { parseToml } from "./toml";
 
 const MAX_FILE = 64 * 1024 * 1024;
@@ -40,7 +40,7 @@ async function requireEnabled(home: string): Promise<void> {
 
 async function project(cwd: string): Promise<Project> {
   const resolved = await fs.realpath(cwd);
-  const root = await fs.realpath((await git(resolved, ["rev-parse", "--show-toplevel"])).trim());
+  const root = await fs.realpath(printedPath(await git(resolved, ["rev-parse", "--show-toplevel"])));
   // Match the fetch origin without storing its address or any credentials in the handoff.
   const remote = (await git(root, ["config", "--get", "remote.origin.url"])).trim();
   if (!remote) throw new Error("The project must have an origin.");

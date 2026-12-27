@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { Icon } from "./icons";
+import { useOutOfSight } from "./Kept";
 import { renderMarkdown } from "./markdown";
 import type { SideMessage } from "./sidechatstate";
 
@@ -16,9 +17,8 @@ export interface SideChatProps {
   running: boolean;
   /** Keeping is under way (or the chat has nothing to keep yet). */
   keepDisabled: boolean;
-  /** Asked before the words leave; when it answers false they stay in the box. */
-  maySend?: () => boolean;
-  onSend: (text: string) => void;
+  /** Resolves with whether it was sent. */
+  onSend: (text: string) => Promise<boolean>;
   onKeep: () => void;
   onClose: () => void;
 }
@@ -31,12 +31,13 @@ export function SideChat(props: SideChatProps) {
   useEffect(() => end.current?.scrollIntoView?.({ block: "end" }), [props.messages.length, props.messages[props.messages.length - 1]?.text]);
   const send = () => {
     const text = draft.trim();
-    if (!text || props.maySend?.() === false) return;
-    props.onSend(text);
+    if (!text) return;
     setDraft("");
+    // Not sent: its words are back in the box, before what was typed there since (#3795).
+    void props.onSend(text).then((sent) => { if (!sent) setDraft((since) => (since.trim() ? `${text}\n\n${since}` : text)); });
   };
   return (
-    <aside className="side-chat" aria-label="Side chat">
+    <aside className="side-chat" aria-label="Side chat" {...useOutOfSight()}>
       <header>
         <Icon name="messageSquare" size={14} />
         <strong>Side chat</strong>
