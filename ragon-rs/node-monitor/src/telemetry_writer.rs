@@ -130,5 +130,8 @@ impl Drop for Owner {
         if let Some(dir) = telemetry::default_dir() {
             self.stop(dir);
         }
+        if let Some(thread) = self.retiring.take() {
+            let _ = thread.join();
+        }
     }
 }
