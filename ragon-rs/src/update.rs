@@ -3059,6 +3059,41 @@ mod tests {
 
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn interrupted_desktop_swap_restores_the_recorded_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let record = AppRecord { path: dir.path().join("Ragon"), version: "v1".into() };
+        let file = dir.path().join(APP_RECORD);
+        let aside = dir.path().join(".Ragon.old");
+        let staging = dir.path().join(".Ragon.new");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::create_dir(&aside).unwrap();
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(aside.join("marker"), "installed").unwrap();
+        std::fs::write(staging.join("marker"), "unfinished").unwrap();
+        std::fs::write(&file, format_app_record(&record)).unwrap();
+
+        let (_, found) = installed_app_with(&bin, None).expect("interrupted swap stays recorded");
+        assert_eq!(found, record);
+        assert_eq!(std::fs::read_to_string(record.path.join("marker")).unwrap(), "installed");
+        assert_eq!(std::fs::read_to_string(staging.join("marker")).unwrap(), "unfinished");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), format_app_record(&record));
+    }
+
+    #[test]
+    fn interrupted_desktop_swap_rolls_back_a_failed_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Ragon.app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("marker"), "installed").unwrap();
+        // Successful tool exits with no staged directory force the final rename to fail.
+        let result = install_app_from_dmg(&dir.path().join("app.dmg"), dir.path(), &app, &|_, _| Ok(()));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(app.join("marker")).unwrap(), "installed");
+    }
+
     /// Tracker #4169: with root's rights the record of the user's folder is a hint, never an order. The
     /// second argument is who counts as root.
     #[cfg(unix)]
