@@ -176,11 +176,12 @@ pub fn overlay_name_in(home: &Path, windows: bool, node_dir: Option<&Path>) -> O
 /// [`held_overlay_name`] with the platform and the node's data folder given (for the tests): on
 /// Windows both `remote.json` and `node-id` are in `node_dir`, elsewhere under `home`.
 pub fn recorded_overlay_name(home: &Path, windows: bool, node_dir: Option<&Path>) -> Result<Option<String>, String> {
-    let Ok(text) = std::fs::read_to_string(remote_record(home, windows, node_dir)) else {
+    let path = remote_record(home, windows, node_dir);
+    let Some(text) = ragon_remote_node::record_fault::text(&path)? else {
         return Ok(None);
     };
-    let Some(value) = crate::admin::wire_json::value(text.as_bytes()) else {
-        return Ok(None);
+    let Some(value) = crate::admin::wire_json::value(text.as_bytes()).filter(Value::is_object) else {
+        return Err(format!("{} is not a JSON object", path.display()));
     };
     if value.get("node_peer") != Some(&Value::Bool(true)) {
         return Ok(None);
@@ -196,9 +197,14 @@ pub fn recorded_overlay_name(home: &Path, windows: bool, node_dir: Option<&Path>
 }
 
 /// The names of this node's web certificate in `tls_dir`: its label, loopback, and the overlay name
-/// that `held` gives.
-pub fn certificate_names(label: &str, held: Result<Option<String>, String>, _tls_dir: &Path) -> Vec<String> {
-    crate::node_tls::names(label, held.unwrap_or_default().as_deref())
+/// that `held` gives. When `held` is an error, the certificate keeps the overlay name it has: none is
+/// made anew without it.
+pub fn certificate_names(label: &str, held: Result<Option<String>, String>, tls_dir: &Path) -> Vec<String> {
+    let overlay = held.unwrap_or_else(|_| {
+        let kept = |name: &String| name.contains('.') && !name.ends_with(".local");
+        crate::node_tls::certified_names(tls_dir).into_iter().find(kept)
+    });
+    crate::node_tls::names(label, overlay.as_deref())
 }
 
 /// Where this node's id is: `<node dir>\node-id` on Windows, `~/.config/dreamference/node-id` elsewhere.
