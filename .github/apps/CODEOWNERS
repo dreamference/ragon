@@ -616,6 +616,7 @@
 /desktop/ui/src/admin/pages/power/powerClick.test.tsx      @dreamference/desktop
 /desktop/ui/src/admin/pages/backups/backupsClick.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/AdminPassword.test.tsx      @dreamference/desktop
+/desktop/ui/src/adminModes.window.test.tsx        @dreamference/desktop
 /desktop/ui/src/admin/pages/jobs/jobsEscape.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/pages/nodes/move/copySteps.test.tsx  @dreamference/desktop
 /desktop/ui/src/admin/pickFailure.test.tsx        @dreamference/desktop
@@ -1897,3 +1898,4 @@
 /scripts/draft_answers/ @dreamference/quality
 /tests/test_draft_answers.py @dreamference/quality
 /runs/4877.sh @dreamference/quality
+/runs/4922.sh  @dreamference/quality
