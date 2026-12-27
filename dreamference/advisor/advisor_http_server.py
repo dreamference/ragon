@@ -19,12 +19,14 @@ class AdvisorHttpServer:
         ready: Callable[[], bool],
         port: int = DEFAULT_PORT,
         model: str = PAIR.model,
-        refusal: Callable[[], str] = str,
+        refusal: Callable[[], str] | None = None,
     ) -> None:
         """Binds the loopback port (0 picks a free one).
 
         `ready` is the state that `/v1/models` gives, and `model` the name it gives. `refusal`
-        says why no question may be asked now, or ""; the generator asks it again before each start.
+        is for a pair with drafts: why no question may be asked now, or "". The generator asks it again
+        before each start, and a stream has its headers only once the stage generates. Without it,
+        nobody is asked and the headers leave at once.
         """
         self.generator = generator
         generator.refusal = refusal

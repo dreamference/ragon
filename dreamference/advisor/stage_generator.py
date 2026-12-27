@@ -56,9 +56,8 @@ class StageGenerator:
         self._decode = decode or self._decode_ids
         self.scratch = scratch
         self.memory = memory
-        self.refusal: Callable[[], str] = (
-            str  # why no stage may start now, or ""; the front sets it
-        )
+        # With drafts, why no stage may start now, or ""; the front sets it.
+        self.refusal: Callable[[], str] | None = None
 
     def _give_back(self) -> str:
         """Gives memory back before the stage starts, with a line in the log; what to do when some stays.
@@ -68,7 +67,7 @@ class StageGenerator:
                 changed meanwhile.
         """
         held_back = "" if self.memory is None else self.memory.give_back(self._note)
-        if why := self.refusal():
+        if self.refusal and (why := self.refusal()):
             raise GenerationError(why)
         return held_back
 
@@ -173,18 +172,18 @@ class StageGenerator:
                 raise
 
     @staticmethod
-    def _failure(argv: Sequence[str], code: int, held_back: str) -> str:
-        """What to say of a stage program that ended with `code`."""
-        failed = f"the stage program exited {code}"
+    def _failure(argv: Sequence[str], code: int, held_back: str) -> GenerationError:
+        """The error of a stage program that ended with `code`; with drafts it tells when memory was short."""
+        failed, reason = f"the stage program exited {code}", None
         if code == LOW_MEMORY_EXIT and DRAFT in argv:
-            failed += f": {NO_MEMORY} for its drafts. {WITHOUT}"
-        return f"{failed}. {held_back}" if held_back else failed
+            failed, reason = f"{failed}: {NO_MEMORY} for its drafts. {WITHOUT}", LOW_MEMORY
+        return GenerationError(f"{failed}. {held_back}" if held_back else failed, reason=reason)
 
     @staticmethod
-    def _out_of_memory(process: subprocess.Popen) -> bool:
-        """Whether the program ended because memory was short."""
+    def _drafts_did_not_fit(argv: Sequence[str], process: subprocess.Popen) -> bool:
+        """Whether the program ended because memory was short for its drafts."""
         with suppress(subprocess.TimeoutExpired):
-            return process.wait(EXIT_S) == LOW_MEMORY_EXIT
+            return DRAFT in argv and process.wait(EXIT_S) == LOW_MEMORY_EXIT
         return False
 
     def _stream_command(
@@ -215,9 +214,8 @@ class StageGenerator:
                 answer = self._answer_ids(tokenizer, chain(first, ids))
                 yield from filter(None, (decoder.step(tokenizer, token) for token in answer))
             except GenerationError as error:
-                if error.reason is None and self._out_of_memory(process):
-                    why = self._failure(argv, LOW_MEMORY_EXIT, held_back)
-                    raise GenerationError(why, reason=LOW_MEMORY) from error
+                if error.reason is None and self._drafts_did_not_fit(argv, process):
+                    raise self._failure(argv, LOW_MEMORY_EXIT, held_back) from error
                 raise
             if process.wait():
                 raise GenerationError("incomplete advisor stream")
@@ -251,10 +249,7 @@ class StageGenerator:
                 check=False,
             )
             if done.returncode != 0:
-                reason = LOW_MEMORY if done.returncode == LOW_MEMORY_EXIT else None
-                raise GenerationError(
-                    self._failure(argv, done.returncode, held_back), reason=reason
-                )
+                raise self._failure(argv, done.returncode, held_back)
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
             if not lines:
                 raise GenerationError("the stage program wrote no answer")
