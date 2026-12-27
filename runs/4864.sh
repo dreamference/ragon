@@ -6,6 +6,8 @@ set -euo pipefail
 source "$RUN_REPO/runs/common.bash" || exit 1
 start_run 4864 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
+use_empty_docker || exit 1
+prepare_run_python || exit 1
 cd "$RUN_REPO"
 python3 -m pytest -q -rs -p no:cacheprovider \
     'tests/test_service_port_conflicts.py::test_occupied_second_port[advisor-link]' \
