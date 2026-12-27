@@ -17,6 +17,7 @@ import uuid
 import zlib
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from advisor_stage_peer import StagePeer, write_key
@@ -920,6 +921,21 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
     mine = ProcessAdvisorEngine._start_identity(os.getpid())
     assert mine and mine == ProcessAdvisorEngine._start_identity(os.getpid())
     assert ProcessAdvisorEngine._start_identity(2**22 + 12345) is None
+
+
+def test_a_mac_is_asked_for_the_start_of_a_process_whatever_the_path_holds(monkeypatch) -> None:
+    """Bug #1855: a Mac has no /proc, and the setup of a session whose PATH has no `ps` was refused."""
+    from dreamference.advisor import process_engine
+
+    def run(argv, **kwargs):
+        if not Path(argv[0]).is_absolute():  # as with a PATH that does not hold it
+            raise FileNotFoundError(argv[0])
+        return subprocess.CompletedProcess(argv, 0, "Sat Dec 26 10:00:00 2026\n", "")
+
+    monkeypatch.setattr(process_engine, "sys", SimpleNamespace(platform="darwin"))
+    monkeypatch.setattr(process_engine.subprocess, "run", run)
+    started = ProcessAdvisorEngine._start_identity(2**22 + 12345)  # no such number in /proc
+    assert started == "Sat Dec 26 10:00:00 2026"
 
 
 # ---- half 0's HTTP front ---------------------------------------------------------------------
