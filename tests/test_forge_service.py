@@ -1,4 +1,4 @@
-"""`ForgeService`: finding the record, starting the container, a finished setup, and the tick.
+"""`ForgeService`: starting the container, a finished setup, and the tick.
 
 systemd, docker, the network browse and `exec` are stand-ins; the state file lives in the test's
 own HOME.
@@ -43,21 +43,6 @@ def test_systemctl_that_cannot_run_reads_as_a_failure_with_the_reason(monkeypatc
     monkeypatch.setattr(forge_service.subprocess, "run", broken)
     result = ForgeService.systemctl("restart", UNIT)
     assert result.returncode == 1 and "timed out" in result.stderr
-
-
-def test_the_record_found_is_another_nodes_forge_of_record(monkeypatch):
-    entries = [
-        {"role": "record", "node": "n-mine", "name": "here"},
-        {"role": "mirror", "node": "n-2", "name": "a mirror"},
-        {"role": "record", "name": "no node id"},
-        {"role": "record", "node": "n-3", "name": "the record"},
-    ]
-    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "n-mine"))
-    monkeypatch.setattr(NodeBrowser, "browse_service", classmethod(lambda cls, kind: entries))
-    assert ForgeService.find_record() == entries[3]
-
-    monkeypatch.setattr(NodeBrowser, "browse_service", classmethod(lambda cls, kind: entries[:3]))
-    assert ForgeService.find_record() is None
 
 
 def test_a_forge_with_no_record_node_resolves_no_address_and_browses_nothing(monkeypatch):
@@ -171,7 +156,6 @@ def test_secondary_setup_keeps_old_storage_and_never_starts(finished_setup, monk
     from dreamference.node.node_primary_only import NodePrimaryOnly
 
     monkeypatch.setattr(NodePrimaryOnly, "primary", classmethod(lambda cls: "primary"))
-    monkeypatch.setattr(ForgeService, "find_record", classmethod(lambda cls: None))
     ForgeSettings.update_state(role=role)
     stores = [ForgeSettings.data_dir(), ForgeSettings.share_dir() / "backups"]
     for store in stores:

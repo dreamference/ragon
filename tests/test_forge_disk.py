@@ -44,9 +44,7 @@ def linux(tmp_path, monkeypatch):
             point = tmp_path / name
             point.mkdir(exist_ok=True)
             shown = str(point).replace(" ", "\\040")
-            lines.append(
-                f"{len(lines) + 30} 1 {number} / {shown} rw shared:1 - {kind} {source} rw"
-            )
+            lines.append(f"{len(lines) + 30} 1 {number} / {shown} rw shared:1 - {kind} {source} rw")
             table.write_text("\n".join(lines) + "\n", encoding="utf-8")
             return point
 

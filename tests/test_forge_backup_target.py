@@ -155,9 +155,7 @@ def single(monkeypatch, tmp_path):
     return state
 
 
-def test_set_up_asks_a_single_node_once_for_a_place_outside_the_main_disk(
-    single, tmp_path, capsys
-):
+def test_set_up_asks_a_single_node_once_for_a_place_outside_the_main_disk(single, tmp_path, capsys):
     disk = tmp_path / "usb-disk"
     disk.mkdir()
     single.answers = [str(tmp_path / "missing"), str(disk)]
@@ -192,7 +190,6 @@ def test_turning_the_forge_on_asks_too(single):
 
 @pytest.mark.parametrize("case", ["yes", "no terminal", "no forge", "paired", "secondary"])
 def test_nobody_is_asked_when_it_is_unattended_or_not_a_single_node(single, monkeypatch, case):
-    # Red without the question's own rules: the same set-up with a person asks.
     single.answers = [""]
     if case == "no terminal":
         single.terminal = False

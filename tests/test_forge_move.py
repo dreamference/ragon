@@ -235,7 +235,7 @@ def test_promoting_this_node_restores_its_newest_set(monkeypatch, capsys):
         ),
     )
     monkeypatch.setattr(ForgeMirrors, "sync", classmethod(lambda cls, **k: None))
-    assert ForgeMove.promote(None) == 0
+    assert ForgeMove.promote(None, yes=True) == 0
     assert restored == [(NAME, None)]
     assert "pushed again" in capsys.readouterr().out
     requests = []

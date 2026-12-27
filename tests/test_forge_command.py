@@ -32,7 +32,7 @@ def never(*_, **__):
         ("off", ForgeService, "off", {}, ()),
         ("run", ForgeService, "run", {}, ()),
         ("tick", ForgeService, "tick", {}, ()),
-        ("promote", ForgeMove, "promote", {"node": None}, (None,)),
+        ("promote", ForgeMove, "promote", {"node": None, "yes": True}, (None, True)),
         ("backup", ForgeBackup, "run", {}, ()),
         ("restore", ForgeBackup, "check", {}, ()),
     ],
@@ -42,8 +42,8 @@ def test_each_subcommand_returns_the_exit_code_of_the_operation_it_runs(
 ):
     seen = []
 
-    def operation(cls, *args):
-        seen.append(args)
+    def operation(cls, *args, **options):
+        seen.append((*args, *options.values()))
         return 3
 
     monkeypatch.setattr(owner, method, classmethod(operation))

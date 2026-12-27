@@ -531,14 +531,14 @@ def test_promoting_here_without_a_backup_set_restores_nothing(promotion, capsys)
 def test_promoting_a_node_that_is_not_paired_asks_nothing(promotion, capsys):
     _, seen = promotion
     assert ForgeMove.promote("stranger") == 1
-    assert "Run the restore locally on the primary" in capsys.readouterr().out
+    assert "Run `ragon-admin forge promote` on that node itself" in capsys.readouterr().out
     assert seen["ran"] == [] and seen["synced"] == 0
 
 
 def test_a_failed_promotion_here_syncs_no_mirrors(promotion, capsys):
     state, seen = promotion
     state["result"] = {"ok": False, "error": "the set did not restore"}
-    assert ForgeMove.promote(None) == 1
+    assert ForgeMove.promote(None, yes=True) == 1
     assert "Restore failed: the set did not restore" in capsys.readouterr().out
     assert seen["synced"] == 0
 
@@ -547,7 +547,7 @@ def test_remote_promotion_refuses_even_a_paired_node(promotion, capsys):
     state, seen = promotion
     state["target"] = {"node": "n-2", "name": "node-2"}
     assert ForgeMove.promote("node-2") == 1
-    assert "Run the restore locally on the primary" in capsys.readouterr().out
+    assert "Run `ragon-admin forge promote` on that node itself" in capsys.readouterr().out
     assert seen["ran"] == seen["restored"] == [] and seen["synced"] == 0
 
 

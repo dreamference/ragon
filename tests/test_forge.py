@@ -359,21 +359,10 @@ def test_secrets_are_private_and_the_role_is_kept():
     assert "record_node" not in ForgeSettings.state()
 
 
-def test_the_first_node_is_the_record_and_one_beside_a_record_waits_to_be_told(monkeypatch):
-    def announced(value):
-        monkeypatch.setattr(ForgeService, "record_announced", classmethod(lambda cls: value))
-        monkeypatch.setattr(ForgeService, "asked_record", classmethod(lambda cls: (value, None)))
-
-    announced(False)
+def test_a_first_node_is_the_record_and_a_stored_mirror_stays_one():
     assert ForgeService.decide_role() == "record"
-    ForgeSettings.state_path().unlink()
-    announced(True)
-    assert ForgeService.decide_role() is None and ForgeSettings.role() is None
-    announced(False)
-    assert ForgeService.decide_role() is None, "a browse that misses the record never promotes"
-    ForgeSettings.update_state(told_record={"node": "n-1", "name": "gx10-1a2b"})
-    assert ForgeService.decide_role() == "mirror"
-    assert ForgeService.decide_role() == "mirror", "a browse that misses the record never promotes"
+    ForgeSettings.update_state(role="mirror")
+    assert ForgeService.decide_role() == "mirror", "nothing takes over by itself"
 
 
 def test_the_memory_allowance_is_the_cap_while_the_forge_runs(monkeypatch):
@@ -975,9 +964,14 @@ def test_the_retention_removes_old_sets_keeps_bundles_in_the_newest_and_leaves_o
 
 
 def test_the_latest_set_is_the_newest_received_or_own():
-    (ForgeBackup.received_dir() / "forge-20151028-063000").mkdir(parents=True)
-    (ForgeBackup.local_dir() / "forge-20151029-063000").mkdir(parents=True)
-    assert ForgeBackup.latest().name == "forge-20151029-063000"
+    received = ForgeBackup.received_dir() / "forge-20151028-063000"
+    own = ForgeBackup.local_dir() / "forge-20151029-063000"
+    for folder in (received, own):
+        folder.mkdir(parents=True)
+        (folder / "manifest.json").write_text('{"refs": {}}', encoding="utf-8")
+    assert ForgeBackup.latest() == own
+    (ForgeBackup.local_dir() / "forge-20151030-063000").mkdir()
+    assert ForgeBackup.latest() == own, "a set that broke off, so without its manifest, is no set"
 
 
 def make_set(folder: Path, repositories: Path) -> dict:
