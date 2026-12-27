@@ -1,5 +1,7 @@
 """Unit tests for dreamference.runner.openhands_runner (all I/O mocked)."""
 
+import os
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -133,6 +135,34 @@ def test_exit_code_is_propagated(env):
         assert OpenHandsRunner(CONFIG).run_session() == 7
 
 
+def _run_bundle_step(args, ca, workspace):
+    """Run the image command with its filesystem paths mapped into the fixture."""
+    from dreamference.vllm_server.model_gate_tls import CA_CERT, ModelGateTls
+
+    system_roots = ModelGateTls.ensure(workspace / "system", names=["system.test"]) / CA_CERT
+    # uvicorn is the next process in the real image. Only the shell startup is under test here.
+    server = workspace / "uvicorn"
+    server.write_text("#!/bin/sh\nexit 0\n")
+    server.chmod(0o755)
+    command = args[args.index(mod.OPENHANDS_IMAGE) + 1 :]
+    command[2] = command[2].replace("/etc/ssl/certs/ca-certificates.crt", "system/" + CA_CERT)
+    command[2] = command[2].replace("/app/", "./")
+    bundle = workspace / "ragon-model-roots.pem"
+    subprocess.run(
+        command,
+        cwd=workspace,
+        env={
+            "PATH": os.pathsep.join((str(workspace), os.defpath)),
+            "RAGON_MODEL_CA": str(ca),
+            "SSL_CERT_FILE": str(bundle),
+        },
+        check=True,
+        timeout=10,
+    )
+    assert bundle.read_bytes() == system_roots.read_bytes() + ca.read_bytes()
+    return bundle
+
+
 @pytest.mark.parametrize("live", ["tls"], indirect=True)
 def test_local_container_authenticates_over_verified_tls(env, live, monkeypatch):  # noqa: F811
     import http.client
@@ -171,7 +201,9 @@ def test_local_container_authenticates_over_verified_tls(env, live, monkeypatch)
         return resolve("127.0.0.1" if host == endpoint.hostname else host, *args, **kwargs)
 
     monkeypatch.setattr(socket, "getaddrinfo", resolve_gateway)
-    context = ssl.create_default_context(cafile=str(ca))
+    # The Linux image runs sh. Native Windows still exercises the verified gate exchange.
+    roots = _run_bundle_step(args, ca, env.cwd) if os.name == "posix" else ca
+    context = ssl.create_default_context(cafile=str(roots))
     client = http.client.HTTPSConnection(
         endpoint.hostname, endpoint.port, context=context, timeout=5
     )
@@ -188,4 +220,3 @@ def test_local_container_authenticates_over_verified_tls(env, live, monkeypatch)
         assert any("request user=fixture" in line for line in live["lines"])
     finally:
         client.close()
-    assert (env.cwd / "ragon-model-roots.pem").is_file()
