@@ -80,7 +80,9 @@ fn an_engines_spans_reach_the_file_exactly_while_telemetry_is_on() {
     wait_for("no writer runs", || UnixStream::connect(&socket).is_ok());
     let mut engine = UnixStream::connect(&socket).unwrap();
     for json in [DROPPED, SPAN] {
-        engine.write_all(&(json.len() as u32).to_be_bytes()).unwrap();
+        engine
+            .write_all(&(json.len() as u32).to_be_bytes())
+            .unwrap();
         engine.write_all(json.as_bytes()).unwrap();
     }
     wait_for("the engine's span is not in the writer's file", || {
