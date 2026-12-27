@@ -405,16 +405,15 @@ class DiffusionServerManager:
             PortClaim.remove_made(result)  # Docker would start it again for ever
             _say(f"⚠️  Diffusion sidecar not started: {why}")
             return False
-        if not serves:
-            self.still_starts = True
-            _say(
-                f"⚠️  Diffusion sidecar '{container_name}' has not opened port {port} after "
-                f"{START_WAIT_S:.0f} seconds. It is still starting; `docker logs {container_name}` "
-                "shows how far it is."
-            )
-            return False
-        _say(f"🌫️  Diffusion sidecar '{container_name}' started ({model}) at {self.host}")
-        return True
+        self.still_starts = not serves
+        _say(
+            f"🌫️  Diffusion sidecar '{container_name}' started ({model}) at {self.host}"
+            if serves
+            else f"⚠️  Diffusion sidecar '{container_name}' has not opened port {port} after "
+            f"{START_WAIT_S:.0f} seconds. It is still starting; `docker logs {container_name}` "
+            "shows how far it is."
+        )
+        return serves
 
     @staticmethod
     def _has_its_port(container: str) -> tuple[bool, str]:
