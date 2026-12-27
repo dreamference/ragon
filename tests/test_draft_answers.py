@@ -713,7 +713,6 @@ STEP = "a, b = b, a + b"
         ("code-02 low", [(STEP, "c = a + b\n        a = b\n        b = c")], "SAME"),
         ("code-05 low", [("\nJOIN orders", "\nINNER JOIN orders")], "SAME"),
         ("code-15 high", [("^\\d{4}-\\d{2}-\\d{2}$", "^\\d\\d\\d\\d-\\d\\d-\\d\\d$")], "SAME"),
-        ("code-02 low", [("in range(n)", "in range(n + 1)")], "DIFFERENT"),
         ("code-00 low", [("for c in s if c.isalnum()]", "for c in s]")], "DIFFERENT"),
         ("code-06 low", [("<= list2[j]", ">= list2[j]")], "DIFFERENT"),
         ("code-12 low", [("range(i * i, limit, i)", "range(i * i, limit - 1, i)")], "DIFFERENT"),
@@ -726,9 +725,7 @@ STEP = "a, b = b, a + b"
             [("return total / len(xs)\n", "return total / len(xs) - 1\n")],
             "DIFFERENT",
         ),
-        ("code-05 low", [("DESC\nLIMIT 5;", "DESC\nLIMIT 4;")], "DIFFERENT"),
         ("code-05 low", [("total_amount DESC", "total_amount")], "DIFFERENT"),
-        ("code-15 high", [("^\\d{4}-\\d{2}-\\d{2}$", "^\\d{4}-\\d{2}-\\d{1,2}$")], "DIFFERENT"),
         ("code-02 low", [("n must be non-negative", "n must be negative")], None),
         ("code-02 low", [("print(fibonacci(50))", "print(fibonacci(60))")], None),
         ("code-02 low", [("def fibonacci", "def fib")], None),
@@ -749,6 +746,33 @@ def test_code_checks(rig, name, changes, meaning):
         by_program(rig, name, meaning)
     else:
         by_judges(rig, name)
+
+
+def test_changed_python_comment_cannot_hide_a_wrong_result(rig):
+    name = "code-02 low"
+    step = ("in range(n)", "in range(n + 1)")
+    rig.put("D", name, edited(name, step, (STEP, f"{STEP}  # Advance the sequence")))
+    by_program(rig, name, "DIFFERENT")
+    rig.put("D", name, edited(name, step))
+    by_program(rig, name, "DIFFERENT")
+
+
+def test_wrong_sql_result_in_an_indented_fence_is_different(rig):
+    name = "code-05 high"
+    rig.put("D", name, edited(name, ("WHERE rnk <= 5;", "WHERE rnk <= 4;")))
+    by_program(rig, name, "DIFFERENT")
+    rig.put("D", name, visible(name))
+    name = "code-05 low"
+    rig.put("D", name, edited(name, ("DESC\nLIMIT 5;", "DESC\nLIMIT 4;")))
+    by_program(rig, name, "DIFFERENT")
+
+
+def test_regex_capture_changes_go_to_judges_but_match_changes_fail(rig):
+    name = "code-15 high"
+    rig.put("D", name, edited(name, ("(0[1-9]|1[0-2])", "(?:0[1-9]|1[0-2])")))
+    by_judges(rig, name)
+    rig.put("D", name, edited(name, (r"^\d{4}-\d{2}-\d{2}$", r"^\d{4}-\d{2}-\d{1,2}$")))
+    by_program(rig, name, "DIFFERENT")
 
 
 def test_endless_loop_ends_after_ten_seconds_and_goes_to_the_judges(rig, tmp_path):
