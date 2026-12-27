@@ -11,6 +11,7 @@ import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { Thread } from "./protocol/v2/Thread";
 import type { UserInput } from "./protocol/v2/UserInput";
 import { lastUserTurn } from "./composer";
+import { messageText } from "./diff";
 import type { Action, ThreadView } from "./store";
 
 /** Stop the turn and its commands through the normal interrupt, discarding advisor previews already in transit. */
@@ -186,7 +187,7 @@ export async function askOnce(client: RpcClient, listen: Listen, options: { cwd:
     });
   });
   try {
-    await client.request("turn/start", { threadId, input: [{ type: "text", text: options.prompt, text_elements: [] }] });
+    await client.request("turn/start", { threadId, input: [{ type: "text", text: messageText(options.prompt), text_elements: [] }] });
     return (await answered).trim();
   } finally {
     // A turn that could not start leaves no time-out behind to reject later.

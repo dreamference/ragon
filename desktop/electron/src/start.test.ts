@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChildProcess, execTimed, type TimedError } from "../../shared/server";
+import { ChildProcess, execTimed, runProgram, type TimedError } from "../../shared/server";
 import { startProgram } from "../../shared/leader";
 import { systemProgram } from "../../shared/programs";
 import { git, launch } from "./git";
@@ -195,6 +195,20 @@ describe.skipIf(windows)("a start on Windows", () => {
   it("hands git what it reads, and gives its answer back", async () => {
     nodeScript(bin, "git.exe", 'if (process.argv.includes("config")) process.exit(0);\nlet n = ""; process.stdin.on("data", (d) => { n += d; }).on("end", () => process.stdout.write("read " + n));\n');
     expect(await git(dir, ["apply"], "a patch é")).toBe("read a patch é");
+  }, 20_000);
+
+  it("hands git bytes that are no UTF-8, and gives its own back, as they are (#4770)", async () => {
+    nodeScript(bin, "git.exe", 'if (process.argv.includes("config")) process.exit(0);\nprocess.stdin.pipe(process.stdout);\n');
+    const every = Buffer.from(Array.from({ length: 256 }, (_, byte) => byte));
+    const read = (maxBuffer: number) => new Promise<[unknown, Buffer]>((resolve) =>
+      runProgram(`/${bin}/git.exe`, ["apply"], { cwd: dir, maxBuffer, input: every, encoding: "latin1" }, (error, stdout) => resolve([error, Buffer.from(stdout, "latin1")])));
+    // 256 bytes fit in 256: a byte past ASCII counts as one.
+    const [error, whole] = await read(256);
+    expect(error).toBeNull();
+    expect(whole.toString("hex")).toBe(every.toString("hex"));
+    const [tooLong, cut] = await read(200);
+    expect(tooLong).toMatchObject({ code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" });
+    expect(cut.toString("hex")).toBe(every.subarray(0, 200).toString("hex"));
   }, 20_000);
 
   it("starts nothing where the file is gone, and says so", async () => {

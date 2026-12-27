@@ -229,6 +229,9 @@ export function fingerprint(file: FileDiff): string {
   return `${file.path}:${(hash >>> 0).toString(36)}`;
 }
 
+/** Text from a diff for a message to the server, which cannot read half a character: U+FFFD for each byte that was not UTF-8 (the main process's `patchText`). */
+export const messageText = (text: string): string => text.replace(/\p{Surrogate}/gu, "\ufffd");
+
 export interface ReviewComment {
   path: string;
   /** The line in the new file, or in the old one for a removed line. */
@@ -242,7 +245,7 @@ export interface ReviewComment {
 export function commentsMessage(comments: ReviewComment[]): string {
   if (comments.length === 0) return "";
   const items = comments.map((comment) => `- ${comment.path}:${comment.line}${comment.side === "old" ? " (removed line)" : ""} \`${comment.quote.trim().slice(0, 120)}\`: ${comment.text.trim()}`);
-  return `Please address these review comments:\n${items.join("\n")}`;
+  return messageText(`Please address these review comments:\n${items.join("\n")}`);
 }
 
 /**

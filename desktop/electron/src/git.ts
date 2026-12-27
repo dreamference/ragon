@@ -6,6 +6,7 @@
 // the network except `push`, which only a click runs and which main.ts refuses at `/airgapped on`.
 // No Electron here, so this tests against scratch repositories.
 
+import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -202,19 +203,49 @@ function cutOff(args: string[], timeoutMs: number): string {
 }
 
 /** Runs `git args` in `cwd`; resolves with stdout, rejects with git's own message. */
-export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_000, extraEnv: Record<string, string> = {}): Promise<string> {
+export function git(cwd: string, args: string[], input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}): Promise<string> {
+  return run(cwd, args, "utf8", input, timeoutMs, extraEnv);
+}
+
+/** `git`, with stdout's own bytes: a file's text need not be UTF-8, and a patch of it must not change (tracker #4770). */
+export async function gitBytes(cwd: string, args: string[]): Promise<Buffer> {
+  return Buffer.from(await run(cwd, args, "latin1"), "latin1");
+}
+
+function run(cwd: string, args: string[], encoding: "utf8" | "latin1", input?: string | Buffer, timeoutMs = 60_000, extraEnv: Record<string, string> = {}): Promise<string> {
   const missing = gitToolsMissing();
   if (missing) return Promise.reject(new GitError(missing));
   return driverOverrides(cwd).then((drivers) => new Promise<string>((resolve, reject) => {
     const program = gitProgram();
     if (!program) return reject(new GitError(NO_GIT));
-    runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input }, (error, stdout, stderr) => {
+    runProgram(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input, encoding }, (error, stdout, stderr) => {
       if (error) {
         const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
-        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : String(stderr || error.message).trim()));
+        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : (stderr ? Buffer.from(stderr, encoding).toString("utf8") : error.message).trim()));
       } else resolve(stdout);
     });
   }));
+}
+
+/** One character of UTF-8 past ASCII, or a byte that is part of none; each byte is written as the character of its number. */
+const UTF8_OR_BYTE = /[\xc2-\xdf][\x80-\xbf]|\xe0[\xa0-\xbf][\x80-\xbf]|[\xe1-\xec\xee\xef][\x80-\xbf]{2}|\xed[\x80-\x9f][\x80-\xbf]|\xf0[\x90-\xbf][\x80-\xbf]{2}|[\xf1-\xf3][\x80-\xbf]{3}|\xf4[\x80-\x8f][\x80-\xbf]{2}|[\x80-\xff]/g;
+
+/**
+ * A diff as text the page can show and hand back whole: a byte that is not UTF-8 stands as half a character,
+ * U+DC00 plus the byte, which no UTF-8 text holds. `patchBytes` makes the byte of it again.
+ */
+export function patchText(bytes: Buffer): string {
+  if (isUtf8(bytes)) return bytes.toString("utf8");
+  return bytes.toString("latin1").replace(UTF8_OR_BYTE, (found) =>
+    found.length === 1 ? String.fromCharCode(0xdc00 + found.charCodeAt(0)) : Buffer.from(found, "latin1").toString("utf8"));
+}
+
+/** The bytes `patchText` read; refused where another half character has none, which Node would write as U+FFFD. */
+function patchBytes(text: string): Buffer {
+  if (/[\ud800-\udc7f\udd00-\udfff]/u.test(text)) throw new GitError("not a patch: it holds half a character");
+  const parts = text.split(/([\udc80-\udcff]+)/u).map((part, index) =>
+    index % 2 ? Buffer.from(Array.from(part, (half) => half.charCodeAt(0) - 0xdc00)) : Buffer.from(part, "utf8"));
+  return Buffer.concat(parts);
 }
 
 /** The repository `root` really is: absolute, and git's own top level for it. */
@@ -389,14 +420,15 @@ function notShown(file: string, why: string): string {
 }
 
 /** `git diff --no-index` exits 1 on a difference; this runs it and keeps the output. */
-function diffNoIndex(root: string, file: string): Promise<string> {
+function diffNoIndex(root: string, file: string): Promise<Buffer> {
   return new Promise((resolve) => {
-    if (gitToolsMissing()) return resolve("");
+    const none = Buffer.alloc(0);
+    if (gitToolsMissing()) return resolve(none);
     void driverOverrides(root).then((drivers) => {
       const program = gitProgram();
-      if (!program) return resolve("");
-      runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT },
-        (_error, stdout) => resolve(stdout));
+      if (!program) return resolve(none);
+      runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT, encoding: "latin1" },
+        (_error, stdout) => resolve(Buffer.from(stdout, "latin1")));
     });
   });
 }
@@ -410,30 +442,31 @@ export interface DiffAnswer {
 
 /** The diff of one scope (Last turn is the server's, `turn/diff/updated`). */
 export async function diff(root: string, scope: Scope, commit?: string | null): Promise<DiffAnswer> {
+  const read = async (args: string[]) => patchText(await gitBytes(root, args));
   switch (scope) {
     case "unstaged": {
-      const tracked = await git(root, ["diff", ...DIFF_FLAGS]);
+      const tracked = await read(["diff", ...DIFF_FLAGS]);
       const untracked = (await status(root)).files.filter((file) => file.unstaged === "?").slice(0, 200);
       const added: string[] = [];
       for (const file of untracked) {
         const stat = await userFs.statOrNull(path.join(root, file.path));
         if (!stat || !stat.isFile()) added.push(notShown(file.path, "not a regular file"));
         else if (stat.size > 1024 * 1024) added.push(notShown(file.path, "larger than 1 MB"));
-        else added.push(await diffNoIndex(root, file.path));
+        else added.push(patchText(await diffNoIndex(root, file.path)));
       }
       return { scope, diff: tracked + added.join(""), against: "the index" };
     }
     case "staged":
-      return { scope, diff: await git(root, ["diff", "--cached", ...DIFF_FLAGS]), against: "HEAD" };
+      return { scope, diff: await read(["diff", "--cached", ...DIFF_FLAGS]), against: "HEAD" };
     case "commit": {
       const sha = typeof commit === "string" && /^[0-9a-fA-F]{4,64}$/.test(commit) ? commit : "HEAD";
-      return { scope, diff: await git(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"]), against: sha };
+      return { scope, diff: await read(["show", "--format=", ...DIFF_FLAGS, sha, "--"]), against: sha };
     }
     case "branch": {
       const base = await baseBranch(root);
       if (!base) return { scope, diff: "", against: null };
       const mergeBase = (await git(root, ["merge-base", base, "HEAD"])).trim();
-      return { scope, diff: await git(root, ["diff", ...DIFF_FLAGS, mergeBase]), against: base };
+      return { scope, diff: await read(["diff", ...DIFF_FLAGS, mergeBase]), against: base };
     }
   }
 }
@@ -496,7 +529,7 @@ export async function apply(root: string, patch: unknown, options: { cached?: bo
   if (options.reverse) args.push("--reverse");
   // An edit in the review pane whose change starts or ends at its hunk's edge (desktop/ui/src/diff.ts `zeroContext`).
   if (options.zeroContext) args.push("--unidiff-zero");
-  await git(root, [...args, "-"], patch);
+  await git(root, [...args, "-"], patchBytes(patch));
 }
 
 /** Commits what is staged, or everything first when `all` is set; resolves with the new commit's sha. */
