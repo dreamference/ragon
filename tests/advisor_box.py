@@ -6,6 +6,7 @@ download and the link measurement replaced. The `ssh` in a box's `bin` runs the 
 `<home>/box.json` holds the ports, the other homes and what makes this box different, if anything.
 """
 
+import errno
 import json
 import os
 import socket
@@ -147,6 +148,19 @@ else:
 """
 
 
+def _hold(held: ExitStack, port: int) -> int:
+    """Binds `port` until `held` ends and returns it, or 0 when another program has it."""
+    kept = held.enter_context(socket.socket())
+    kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    try:
+        kept.bind(("127.0.0.1", port))
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            return 0
+        raise
+    return kept.getsockname()[1]
+
+
 @contextmanager
 def held_ports() -> Iterator[dict[str, int]]:
     """The ports of a pair, kept from every other program until the test ends.
@@ -156,22 +170,13 @@ def held_ports() -> Iterator[dict[str, int]]:
     over still keeps a listener off its port for 60 s. So all three are bound here and never listened on:
     a server that sets SO_REUSEADDR, as every one of a box does, may still listen there.
     """
-    with ExitStack() as held:
-
-        def hold(port: int) -> int:
-            kept = held.enter_context(socket.socket())
-            kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            kept.bind(("127.0.0.1", port))
-            return kept.getsockname()[1]
-
-        while True:
-            link = hold(0)
-            try:
-                hold(link + 1)
-                break
-            except (OSError, OverflowError):  # taken, or behind the last port
-                continue
-        yield {"link": link, "front": hold(0)}
+    while True:
+        with ExitStack() as held:
+            link = _hold(held, 0)
+            # when the port after it is taken, both close here and the next two are tried
+            if link < 65535 and _hold(held, link + 1):
+                yield {"link": link, "front": _hold(held, 0)}
+                return
 
 
 class AdvisorBox:
