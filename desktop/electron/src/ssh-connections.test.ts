@@ -16,6 +16,16 @@ vi.mock("../../shared/leader", async (importOriginal) => {
     }) as typeof real.startProgram,
   };
 });
+// Passes through too, unless a test has the removal of a folder refused.
+const removal = vi.hoisted(() => ({ refusal: null as Error | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const rm: typeof real.rm = async (...args) => {
+    if (removal.refusal) throw removal.refusal;
+    return real.rm(...args);
+  };
+  return { ...real, rm, default: { ...real, rm } };
+});
 import type { Prefs } from "./prefs";
 import { SshConnections, sshConfigDump } from "./ssh-connections";
 
@@ -175,4 +185,37 @@ describe("sshConfigDump", () => {
     expect(await listing).toEqual([{ alias: "Slow", enabled: false, endpoint: null }]);
     expect(made()).toEqual([]);
   }, 15_000);
+
+  test.skipIf(!hasShell)("list() still names the hosts when its folder cannot be removed (#2778)", async () => {
+    const home = fakeSsh("printf 'hostname busy.example.invalid\\nuser deploy\\nport 22\\n'");
+    fs.mkdirSync(path.join(home, ".ssh"));
+    fs.writeFileSync(path.join(home, ".ssh", "config"), "Host Busy\n    HostName busy.example.invalid\n");
+    const own = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-own-tmp-"));
+    folders.push(own);
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, own);
+    const prefs = { read: () => ({ sshConnections: {} }), write: () => undefined } as unknown as Prefs;
+    removal.refusal = Object.assign(new Error("EBUSY: resource busy or locked, rmdir"), { code: "EBUSY" });
+    try {
+      const said = await new SshConnections(home, prefs).list().catch((error: Error) => error.message);
+      expect(said).toEqual([{ alias: "Busy", enabled: false, endpoint: { hostname: "busy.example.invalid", user: "deploy", port: "22" } }]);
+    } finally {
+      removal.refusal = null;
+    }
+  });
+
+  test.skipIf(!hasShell)("an error that comes after the answer stops nothing and starts no timer (#2779)", async () => {
+    const home = fakeSsh("echo hostname x");
+    started.length = 0;
+    await sshConfigDump(["-G"], home, { timeoutMs: NO_TIME_LIMIT_MS });
+    const child = started[0].child;
+    const kill = vi.spyOn(child, "kill");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      child.emit("error", new Error("late"));
+      expect(kill).not.toHaveBeenCalled();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
