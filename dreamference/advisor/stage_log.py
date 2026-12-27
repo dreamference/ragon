@@ -8,6 +8,7 @@ from typing import Final
 TAIL_BYTES: Final[int] = 64 * 1024  # only read the end of this start's log
 IN_LOG: Final[str] = "the reason is in the log"
 NO_MEMORY: Final[str] = "not enough free memory"
+CLOSE_OTHERS: Final[str] = "Close other programs and try again"
 PROGRAM: Final[str] = r"ragon-(?:mac-stage|glm53-pair): "
 # A log line chooses a sentence. Only bounded decimal fields may fill its placeholders.
 REFUSALS: Final = (
@@ -24,7 +25,7 @@ REFUSALS: Final = (
     (
         r"memory guard: (?:[0-9]+ MiB available, below 16 GiB; deferring stage"
         r"|MemAvailable [0-9]+ MiB is below the [0-9]+ MiB floor; the stage exits .*)",
-        NO_MEMORY + ". Close other programs and try again",
+        f"{NO_MEMORY}. {CLOSE_OTHERS}",
     ),
     (
         r"(?:OSError: \[Errno [0-9]+\] |" + PROGRAM + r"cannot listen on \S+ port [0-9]+: )"

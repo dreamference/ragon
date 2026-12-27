@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Final
 
 LAYERS_RE: Final[re.Pattern[str]] = re.compile(r"(\d+)-(\d+)")
+EIGHT_BIT: Final[str] = "w8"  # the stage program's name for weights held at 8 bits
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class StageLayout:
     environment: tuple[tuple[str, str], ...] = ()
     text_only: bool = True  # whether setup switches the machine's desktop off
     drafts: int = 0  # tokens a step with `[features] advisor_drafts` on; 0: this setup cannot draft
+    weights: str = ""  # their form with `[features] advisor_8bit_weights` on; "": always 16-bit
 
     @property
     def stages(self) -> int:
@@ -67,6 +69,7 @@ PAIR = StageLayout(
     revision="1d00738646cbb0c6d0a9eb403dac5f366f1473a7",
     manifest="93cef40c71a66910ca1ad1bb547b1a922941eaf52bf10336811e33ca9a6dc984",
     drafts=3,  # 16.74 tokens a second against 9.28 without, with the same 120 of 120 answers
+    weights=EIGHT_BIT,  # with drafts 22.56 tokens a second against 17.57 at 16 bits; other answers
 )
 # Three Macs with 64 GB each, behind `[features] advisor_mac_chain`.
 MAC_CHAIN = StageLayout(

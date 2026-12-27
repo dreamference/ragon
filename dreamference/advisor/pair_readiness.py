@@ -5,10 +5,10 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.draft_check import DraftCheck
 from dreamference.advisor.http_constants import KEY_FLAG, PEER_FLAG, PEER_PROBE_S, PEERS_FLAG
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.pair import AdvisorPair
+from dreamference.advisor.pair_settings import PairSettings
 from dreamference.advisor.ssh_peer_status import SshPeerStatus
 from dreamference.advisor.stage_answers import StageAnswers
 from dreamference.advisor.stage_hello import StageHello
@@ -42,21 +42,19 @@ class PairReadiness:
         self._others = others
 
     def refusal(self) -> str:
-        """Why no question can be asked now, or "": in the words of `status` when the halves differ in drafts.
+        """Why no question can be asked now, or "": in the words of `status` when the halves differ.
 
-        Asked by a front with drafts for every question, as the other half can be set up anew at any
-        time. The stage that will serve it is asked itself, at the port that only halves with drafts
-        share. Its record is looked up only to say why it does not reply. Whatever changes after this,
-        the question goes to the same port, so no half that differs ever answers it. A front without
-        drafts does not ask: its stage finds nobody at its own port when the other half has them.
+        Asked by a front with drafts or 8-bit weights for every question, as the other half can be set up
+        anew at any time. The stage that will serve it is asked itself, at the port that only halves with
+        the same settings share. Its record is looked up only to say why it does not reply. Whatever changes after this,
+        the question goes to the same port, so no half that differs ever answers it. A front with
+        neither does not ask: its stage finds nobody at its own port when the other half has one.
         """
         if self._hello.answered(PEER_PROBE_S):
             return ""
         state = AdvisorState.read(self._stage.root)
         other = next(iter(self._others(PEER_PROBE_S)), None)
-        return DraftCheck.difference(state.draft, other, state.peer) or SILENT.format(
-            peer=state.peer
-        )
+        return PairSettings.difference(state, other) or SILENT.format(peer=state.peer)
 
     @classmethod
     def of(cls, stage_argv: Sequence[str], root: Path) -> "PairReadiness":

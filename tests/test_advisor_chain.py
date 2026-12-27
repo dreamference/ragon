@@ -148,6 +148,20 @@ def test_the_same_setup_on_three_machines_writes_the_three_stages(minis) -> None
 
 
 @needs_proc
+def test_three_machines_say_that_the_settings_of_two_dgx_spark_are_not_for_them(minis) -> None:
+    for box in minis[:3]:
+        box.switch(f"{ON}advisor_drafts = true\nadvisor_8bit_weights = true\n")
+    for box in reversed(minis[:3]):
+        done = box.chain()
+        assert done.returncode == 0, done.stdout + done.stderr
+        for said in (done.stdout, box.run("status").stdout):
+            assert "advisor_drafts is on, but it is for two DGX Spark only: no drafts here." in said
+            assert "advisor_8bit_weights is on, but it is for two DGX Spark only: no 8-bit" in said
+        assert (box.state().draft, box.state().weights) == (0, "")
+    assert minis[0].run("status").returncode == 0
+
+
+@needs_proc
 def test_status_names_each_stage_and_says_which_one_is_lost(minis) -> None:
     _set_up(minis)
     for stage, box in enumerate(minis[:3]):
