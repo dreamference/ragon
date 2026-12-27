@@ -957,6 +957,7 @@ enum Local {
 }
 
 /// A request to the primary's pairing route, authenticated with a messenger binding.
+pub type MonitorNoticeRequest = Box<dyn Fn(String, i64) -> futures::future::BoxFuture<'static, Result<Value, String>> + Send + Sync>;
 pub type NodePairRequest = Box<dyn Fn(String, Value) -> futures::future::BoxFuture<'static, Result<Value, String>> + Send + Sync>;
 
 struct NodePairPrompt {
@@ -1033,6 +1034,7 @@ pub struct Hub {
     seen_pairs: HashSet<String>,
     node_pair_prompts: HashMap<String, NodePairPrompt>,
     node_pair_request: Option<NodePairRequest>,
+    monitor_notice_request: Option<MonitorNoticeRequest>,
     /// 2-second cache of `/api/repos/current` per chat key, refreshed on Switched / RepoOff notices.
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
     /// Threads this connection is subscribed to (started or resumed since it was made).
@@ -1274,6 +1276,7 @@ impl Hub {
             seen_pairs: HashSet::new(),
             node_pair_prompts: HashMap::new(),
             node_pair_request: None,
+            monitor_notice_request: None,
             current_repo_cache: HashMap::new(),
             subscribed: HashSet::new(),
             asks_only_mcp: HashSet::new(),
@@ -1366,6 +1369,55 @@ impl Hub {
             kept.push(chat);
         }
         Some(kept)
+    }
+
+    /// Enables the node monitor's notices to bound admins: `request(binding key, after id)`.
+    #[must_use]
+    pub fn with_monitor_notices(mut self, request: MonitorNoticeRequest) -> Self {
+        self.monitor_notice_request = Some(request);
+        self
+    }
+
+    /// The primary's notices about its nodes and services (NODE_HEALTH N5, N11), to each bound
+    /// admin's own chat, each once. The server refuses a binding that is no admin's and holds the
+    /// notices to the mute and the quiet hours. The first look only notes the newest; nothing goes
+    /// off the node at `/airgapped on`.
+    pub async fn push_monitor_notices(&mut self) {
+        let Some(request) = &self.monitor_notice_request else { return };
+        let airgapped = (self.airgap)();
+        let bindings = crate::bindings::Bindings::load(&self.config.dir);
+        for kind in NODE_PAIR_KINDS {
+            if airgapped && off_node(kind) {
+                continue;
+            }
+            let Some(adapter) = self.adapters.get(kind).cloned() else { continue };
+            for (identity, binding) in bindings.for_kind(kind) {
+                // A shared room has no unambiguous recipient; a Telegram notification is a DM.
+                if binding.chat.is_empty()
+                    || adapter_of(&binding.chat) != kind
+                    || bindings.for_kind(kind).filter(|(_, other)| other.chat == binding.chat).count() != 1
+                    || (kind == "telegram" && binding.chat != format!("telegram:{identity}"))
+                {
+                    continue;
+                }
+                let safe: String = identity.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+                let seen_file = self.config.dir.join(format!("monitor-notice-seen-{kind}-{safe}"));
+                let seen = std::fs::read_to_string(&seen_file).ok().and_then(|text| text.trim().parse::<i64>().ok());
+                let Ok(value) = request(binding.key.clone(), seen.unwrap_or(0)).await else { continue };
+                if seen.is_none() {
+                    let latest = value.get("latest").and_then(Value::as_i64).unwrap_or(0);
+                    let _ = crate::store::write_private(&seen_file, &latest.to_string());
+                    continue;
+                }
+                for notice in value.get("notices").and_then(Value::as_array).into_iter().flatten() {
+                    let (Some(id), Some(text)) = (notice.get("id").and_then(Value::as_i64), notice.get("text").and_then(Value::as_str)) else { continue };
+                    if adapter.send(Outbound::Notice { chat: binding.chat.clone(), text: text.to_string() }).is_err() {
+                        break;
+                    }
+                    let _ = crate::store::write_private(&seen_file, &id.to_string());
+                }
+            }
+        }
     }
 
     /// Enables account-bound pairing requests over the accounts proxy, independently of Ask.
@@ -1549,7 +1601,10 @@ impl Hub {
                     self.look_again().await;
                 }
                 _ = pairs.tick() => self.push_pending_pairs().await,
-                _ = node_pairs.tick() => self.push_node_pairs().await,
+                _ = node_pairs.tick() => {
+                    self.push_node_pairs().await;
+                    self.push_monitor_notices().await;
+                }
                 _ = repo_notices.tick() => self.push_repo_notices().await,
                 _ = reports.tick() => {
                     self.push_reports().await;

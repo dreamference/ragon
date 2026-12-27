@@ -51,6 +51,8 @@ use crate::timing;
 use crate::timing::Timing;
 
 const PAIRING_MESSENGER_PATH: &str = "/ragon/v1/nodes/pairing/messenger";
+/// The delivery id of the last node monitor notice sent, in the bridge's folder.
+const MONITOR_SEEN_FILE: &str = "monitor-notice-seen";
 
 struct NodePairPrompt {
     request: String,
@@ -502,7 +504,10 @@ pub(crate) async fn serve_inner(
                 }
             }
             _ = airgap.tick() => daemon.poll_airgap().await,
-            _ = node_pairs.tick() => daemon.push_node_pairs().await,
+            _ = node_pairs.tick() => {
+                daemon.push_node_pairs().await;
+                daemon.push_monitor_notices().await;
+            }
             _ = &mut stopping => {
                 daemon.save_conversation();
                 daemon.flush_conversation().await;
@@ -636,6 +641,37 @@ impl Daemon {
             let reply = crate::format::reply(&format!("{text} (open Other devices in Ragon)"));
             self.carry_out(vec![Action::Reply(reply)]).await;
             self.sync_seen = Some(seq);
+        }
+    }
+
+    /// The primary's notices about its nodes and services (NODE_HEALTH N5, N11) to the bound
+    /// admin, each once. The server holds them to the role, the mute and the quiet hours; this
+    /// keeps the last id that was sent, and a message that was not taken is sent again. Nothing at
+    /// `/airgapped on`, and the first look only notes the newest.
+    async fn push_monitor_notices(&mut self) {
+        let Some(binding) = self.node_pair_binding() else { return };
+        if !self.linked() {
+            let Some(owner) = &self.config.owner else { return };
+            if self.fingerprint(&owner.aci).await.as_deref() != Some(owner.fingerprint.as_str()) {
+                return;
+            }
+        }
+        let seen_file = self.state_dir.join(MONITOR_SEEN_FILE);
+        let seen = std::fs::read_to_string(&seen_file).ok().and_then(|text| text.trim().parse::<i64>().ok());
+        let path = format!("/api/monitor/notices?after={}", seen.unwrap_or(0));
+        let Ok(value) = agent::web_json(self.config.port, &binding.credential(), &path, None).await else { return };
+        if seen.is_none() {
+            let latest = value.get("latest").and_then(Value::as_i64).unwrap_or(0);
+            let _ = std::fs::write(&seen_file, latest.to_string());
+            return;
+        }
+        for notice in value.get("notices").and_then(Value::as_array).cloned().unwrap_or_default() {
+            let (Some(id), Some(text)) = (notice.get("id").and_then(Value::as_i64), notice.get("text").and_then(Value::as_str)) else { continue };
+            let Some(params) = self.send_params(&Styled::plain(text), &[]) else { return };
+            if self.signal.call("send", params).await.is_err() {
+                return;
+            }
+            let _ = std::fs::write(&seen_file, id.to_string());
         }
     }
 
@@ -1908,6 +1944,102 @@ mod tests {
     #[tokio::test]
     async fn node_pairing_uses_a_linked_note_to_self_and_reprompts_on_failure() {
         check_node_pairing(Mode::Linked { own_device: 4 }).await;
+    }
+
+    /// An alert reaches the messenger (tracker #163): the primary's notice goes to the bound admin
+    /// once, not again at the next look or after a restart, and the first look sends no backlog.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_node_alert_reaches_the_bound_admin_once() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let dir = std::env::temp_dir().join(format!("ragon-signal-monitor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("sent.log");
+        let cli = dir.join("fake-signal-cli");
+        std::fs::write(&cli, format!(r#"#!/bin/sh
+while IFS= read -r line; do
+    id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$line" in
+      *'"method":"listIdentities"'*) result='[{{"uuid":"owner","fingerprint":"fp-owner","trustLevel":"TRUSTED_VERIFIED"}}]' ;;
+      *'"method":"send"'*) printf '%s\n' "$line" >> '{}'; result='{{"timestamp":'"$id"'}}' ;;
+      *) exit 1 ;;
+    esac
+    printf '{{"jsonrpc":"2.0","result":%s,"id":%s}}\n' "$result" "$id"
+done
+"#, log.display())).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let looks = Arc::new(AtomicUsize::new(0));
+        let server = {
+            let looks = looks.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let mut stream = BufReader::new(stream);
+                    let mut line = String::new();
+                    stream.read_line(&mut line).await.unwrap();
+                    let target = line.split(' ').nth(1).unwrap_or_default().to_string();
+                    let mut authorized = false;
+                    while line != "\r\n" {
+                        line.clear();
+                        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+                        authorized |= line.trim_end().eq_ignore_ascii_case("Authorization: Bearer fixture-binding");
+                    }
+                    assert!(authorized);
+                    let look = looks.fetch_add(1, Ordering::SeqCst);
+                    // Id 3 is older than the first look; 4 is the alert that follows it.
+                    let reply = match (look, target.as_str()) {
+                        (0, "/api/monitor/notices?after=0") => json!({ "latest": 3, "notices": [{ "id": 3, "text": "old backlog" }] }),
+                        (_, "/api/monitor/notices?after=3") => json!({ "latest": 4, "notices": [{ "id": 4, "text": "node-a: the model server does not answer" }] }),
+                        (_, "/api/monitor/notices?after=4") => json!({ "latest": 4, "notices": [] }),
+                        other => panic!("unexpected look {other:?}"),
+                    }
+                    .to_string();
+                    let response = format!("HTTP/1.1 200 X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}", reply.len());
+                    stream.get_mut().write_all(response.as_bytes()).await.unwrap();
+                }
+            })
+        };
+        state::save_binding(&dir, &state::AccountBinding {
+            username: "fixture-admin".into(), key: "fixture-binding".into(), identity: "+15550000".into(),
+        }).unwrap();
+        let config = || Config {
+            mode: Mode::Dedicated,
+            account: "+15550000".into(),
+            own_uuid: None,
+            owner: Some(crate::gate::Owner { aci: "owner".into(), fingerprint: "fp-owner".into() }),
+            binding: None,
+            port,
+            node: "fixture-node".into(),
+            signal_cli: cli.clone(),
+            signal_cli_args: vec![],
+            signal_cli_env: vec![],
+            signal_cli_version: "0.14.9".into(),
+            vision: false,
+            instance: None,
+            user: None,
+            delivery: Delivery::Messages,
+        };
+        let sent = || std::fs::read_to_string(&log).unwrap_or_default();
+        let mut daemon = daemon_of(&dir, config());
+        daemon.push_monitor_notices().await;
+        assert_eq!(sent(), "");
+        daemon.push_monitor_notices().await;
+        assert!(sent().contains("the model server does not answer"), "{}", sent());
+        drop(daemon);
+        let mut restarted = daemon_of(&dir, config());
+        restarted.push_monitor_notices().await;
+        assert_eq!(sent().matches("the model server does not answer").count(), 1);
+        assert!(!sent().contains("old backlog"));
+        assert_eq!(looks.load(Ordering::SeqCst), 3);
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

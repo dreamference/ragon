@@ -879,6 +879,14 @@ pub async fn serve_with_dirs(
                 ragon_web_server::ask_client::web_json(port, &format!("Bearer {key}"), route, Some(&body)).await
             })
         }));
+        let notice_state = state_for_users.clone();
+        hub = hub.with_monitor_notices(Box::new(move |key, after| {
+            let port = ragon_web_server::cli::running_port(&notice_state);
+            Box::pin(async move {
+                let path = format!("/api/monitor/notices?after={after}");
+                ragon_web_server::ask_client::web_json(port, &format!("Bearer {key}"), &path, None).await
+            })
+        }));
         hub = hub.with_user_links(Box::new(move |key| {
             let (handle, commands) = AgentHandle::channel();
             let target = WebTarget { state: state_for_users.clone(), ragon: ragon_for_users.clone(), key: Some(key.to_string()) };

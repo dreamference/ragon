@@ -2705,6 +2705,47 @@ async fn automation_update_handles_utf8_until_partial_cron_thread_and_strict_pho
     assert_eq!(rig.log.responses.lock().unwrap().last().unwrap().1["success"], true);
 }
 
+/// An alert reaches the messenger (tracker #163): each bound admin's own chat gets a notice once,
+/// the first look sends no backlog and a binding the server refuses gets nothing.
+#[tokio::test]
+async fn a_node_alert_reaches_each_bound_admin_once() {
+    use ragon_chat::bindings::{Binding, Bindings};
+
+    let dir = scratch("monitor-notice");
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut bindings = Bindings::default();
+    for (identity, key) in [("701", "admin-key"), ("702", "member-key")] {
+        let chat = format!("telegram:{identity}");
+        bindings.bind("telegram", identity, Binding { username: identity.into(), key: key.into(), chat });
+    }
+    bindings.save(&dir).unwrap();
+    let hub = || {
+        let mut hub = Hub::new(HubConfig::new(dir.clone()), AgentHandle::channel().0, Box::new(|| false))
+            .with_monitor_notices(Box::new(move |key, after| {
+                let result = match (key.as_str(), after) {
+                    ("admin-key", 0) => Ok(json!({ "latest": 3, "notices": [{ "id": 3, "text": "old backlog" }] })),
+                    ("admin-key", 3) => Ok(json!({ "latest": 4, "notices": [{ "id": 4, "text": "node-a is down" }] })),
+                    ("admin-key", _) => Ok(json!({ "latest": 4, "notices": [] })),
+                    _ => Err("an admin phone bridge's binding key is needed".to_string()),
+                };
+                Box::pin(async move { result })
+            }));
+        let (output, notices) = mpsc::unbounded_channel();
+        hub.add_adapter("telegram", output);
+        (hub, notices)
+    };
+    let (mut first, mut notices) = hub();
+    first.push_monitor_notices().await;
+    assert!(notices.try_recv().is_err());
+    first.push_monitor_notices().await;
+    let Ok(Outbound::Notice { chat, text }) = notices.try_recv() else { panic!("expected the alert") };
+    assert_eq!((chat.as_str(), text.as_str()), ("telegram:701", "node-a is down"));
+    assert!(notices.try_recv().is_err());
+    let (mut restarted, mut notices) = hub();
+    restarted.push_monitor_notices().await;
+    assert!(notices.try_recv().is_err());
+}
+
 #[tokio::test]
 async fn node_pairing_routes_only_the_prompted_request_from_its_bound_sender() {
     use ragon_chat::bindings::{Binding, Bindings};
