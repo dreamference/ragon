@@ -31,15 +31,39 @@ def workflow_files() -> list[Path]:
     return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
 
 
-def test_no_test_that_lists_the_workflows_leaves_one_ending_out() -> None:
-    """GitHub runs `.yml` and `.yaml`: a check that lists one of them passes over the other (#3961)."""
-    one_sided = [
+def one_sided_listings(tests: Path) -> list[str]:
+    """The test files under `tests` that list more `.yml` than `.yaml` files."""
+    return [
         path.name
-        for path in sorted(Path(__file__).parent.rglob("test_*.py"))
+        for path in sorted(tests.rglob("test_*.py"))
         if len(re.findall(r'glob\("\*\.yml"\)', text := path.read_text(encoding="utf-8")))
         > len(re.findall(r'glob\("\*\.yaml"\)', text))
     ]
-    assert one_sided == []
+
+
+def test_no_test_that_lists_the_workflows_leaves_one_ending_out() -> None:
+    """GitHub runs `.yml` and `.yaml`: a check that lists one of them passes over the other (#3961)."""
+    assert one_sided_listings(Path(__file__).parent) == []
+
+
+# `%s` keeps the ratchet above from reading these samples as listings of this file.
+@pytest.mark.parametrize(
+    ("source", "one_sided"),
+    [
+        ('(tmp_path / "fixtures").glob("*.%s")', False),
+        ('FIXTURES = ROOT / "tests" / "data"\nFIXTURES.rglob("*.%s")', False),
+        ('(ROOT / ".github" / "workflows").glob("*.%s")', True),
+        ('WORKFLOWS.glob("*.%s")', True),
+        ('folder = ROOT / ".github/workflows"\nsorted(folder.glob("*.%s"))', True),
+        ('(ROOT / ".github").rglob("*.%s")', True),
+    ],
+)
+def test_the_ending_check_reads_only_listings_of_the_workflows(
+    tmp_path: Path, source: str, one_sided: bool
+) -> None:
+    """A test that lists other YAML files may name one ending (#4373)."""
+    (tmp_path / "test_sample.py").write_text(source % "yml", encoding="utf-8")
+    assert one_sided_listings(tmp_path) == (["test_sample.py"] if one_sided else [])
 
 
 def test_every_action_is_pinned_to_a_commit_with_its_tag_in_a_comment() -> None:
