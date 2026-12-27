@@ -17,10 +17,11 @@ import types
 from pathlib import Path
 
 source = Path(sys.argv[1])
-for name in ("dreamference", "dreamference.node", "dreamference.config"):
+for name in ("dreamference", "dreamference.node"):
     package = types.ModuleType(name)
     package.__path__ = [str(source / name.replace(".", "/"))]
     sys.modules[name] = package
+sys.modules["dreamference"].__version__ = "0"  # read by modules the switch reader imports
 from dreamference.node.node_settings import NodeSettings
 
 config = Path(os.environ["HOME"]) / ".config/dreamference/config.toml"
