@@ -1,0 +1,10 @@
+# Issue run scripts
+
+Name a script `<issue>.sh` or `<issue>.ps1` and check it with `coord-run check`.
+Put `est_minutes`, `needs` and `platform` in comments before the first command.
+Use `scope=shared` when one named platform proves the fix and `kit=none` for source-only checks.
+The runner supplies `RUN_ISSUE`, `RUN_PLATFORM`, `RUN_HEAD`, `RUN_REPO`, `RUN_KIT` and `RUN_EVIDENCE`.
+Read inputs in place and copy any files that need writing to a private fixture.
+Leave logs in `RUN_EVIDENCE`, ask nobody and clean up only resources the script created.
+Exit 0 for PASS or 1 for FAIL, matching the last line exactly.
+`RUN-RESULT issue=<n> result=PASS|FAIL platform=<p> head=<sha> needs=<needs>`
