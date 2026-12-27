@@ -439,6 +439,7 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
       for (let i = 0; i < 266; i++) producer.emit(record);
       expect(performance.now() - before).toBeLessThan(1_000);
       expect(producer.dropped.queue_full).toBeGreaterThanOrEqual(10);
+      const queued = 266 - (producer.dropped.queue_full ?? 0);
       await until(() => (producer.dropped.queue_full ?? 0) + (producer.dropped.unavailable ?? 0) === 266);
       const totals = { ...producer.dropped };
 
@@ -450,6 +451,7 @@ describe.skipIf(process.platform === "win32")("a turn sent through the app-serve
           producer.emit(record);
           producer.emit(record);
           await until(() => writer.got.length >= 3);
+          expect(queued * writer.sizes[1]).toBeLessThanOrEqual(64 * 1024);
           const id = cumulativeLoss(writer.got[0], totals);
           if (firstId !== undefined) expect(id).toBe(firstId);
           firstId = id;
