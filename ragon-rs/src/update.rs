@@ -62,6 +62,11 @@ pub fn shown_version(cargo: &str) -> &'static str {
     static SHOWN: std::sync::Mutex<std::collections::BTreeSet<&'static str>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
     if let Some(release) = RAGON_VERSION {
+        if let Some(display) = option_env!("RAGON_DISPLAY_VERSION") {
+            if display.strip_prefix(release).is_some_and(|suffix| suffix.starts_with("+g")) {
+                return display;
+            }
+        }
         return release;
     }
     let form = release_form(cargo).unwrap_or_else(|| cargo.to_owned());
@@ -2581,7 +2586,11 @@ pub fn parse_launcher_version_output(stdout: &str) -> Option<String> {
         return None;
     }
     let raw = fields.next()?;
-    let version = raw.strip_prefix('v').unwrap_or(raw);
+    let display = raw.strip_prefix('v').unwrap_or(raw);
+    // Promotion keeps the stable tag while the installed program names its build.
+    let version = display.split_once("+g").and_then(|(base, hash)| {
+        (hash.len() == 12 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(base)
+    }).unwrap_or(display);
     if fields.next().is_some() || release_order(version).is_none() {
         return None;
     }
@@ -3073,6 +3082,12 @@ pub fn sweep_old_in(dir: &Path) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn promoted_launcher_reports_the_stable_update_tag() {
+        assert_eq!(super::parse_launcher_version_output("ragon 0.9.12+g012345abcdef"), Some("0.9.12".into()));
+        assert_eq!(super::parse_launcher_version_output("ragon 0.9.12+custom"), Some("0.9.12+custom".into()));
+    }
+
     #[test]
     fn a_stand_in_release_api_is_only_a_loopback_origin() {
         let origin = Some("http://127.0.0.1:4100/".to_string());

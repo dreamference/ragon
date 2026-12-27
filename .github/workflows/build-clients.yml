@@ -36,6 +36,10 @@ on:
           - github
   workflow_call:
     inputs:
+      display_version:
+        description: Candidate build identity shown by the app and CLI
+        type: string
+        default: ""
       macos_runner:
         description: "mac (the MACOS_RUNNER variable's runner, if set) or github (macos-15)"
         type: string
@@ -61,6 +65,9 @@ permissions:
 concurrency:
   group: build-clients-${{ github.workflow == 'Build clients' && github.event_name != 'workflow_dispatch' && github.ref || github.run_id }}
   cancel-in-progress: false
+
+env:
+  RAGON_DISPLAY_VERSION: ${{ inputs.display_version }}
 
 jobs:
   build:

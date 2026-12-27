@@ -141,8 +141,19 @@ env:
   TAG: v${{ inputs.version }}
 
 jobs:
+  promote:
+    if: inputs.version == '0.9.12' && !inputs.winget_refresh && !inputs.prerelease
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-promote.yml
+    with:
+      rehearsal: ${{ inputs.draft }}
+
   validate:
-    if: ${{ !inputs.winget_refresh }}
+    if: ${{ !inputs.winget_refresh && inputs.version != '0.9.12' }}
     runs-on: ubuntu-latest
     outputs:
       skip_release_notes: ${{ steps.release-notes.outputs.skip_release_notes }}

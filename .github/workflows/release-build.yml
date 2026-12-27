@@ -13,6 +13,10 @@ name: Release build
 on:
   workflow_call:
     inputs:
+      display_version:
+        description: Candidate build identity shown by the app and CLI
+        type: string
+        default: ""
       version:
         description: "Version stamped into setup.py, the desktop apps and the ragon binaries"
         required: true
@@ -128,6 +132,7 @@ permissions:
   actions: read
 
 env:
+  RAGON_DISPLAY_VERSION: ${{ inputs.display_version }}
   VERSION: ${{ inputs.version }}
 
 jobs:
@@ -211,7 +216,7 @@ jobs:
     needs: test
     if: ${{ !inputs.skip_release_notes }}
     # Set RAGON_RELEASE_NOTES_RUNNER to the provisioned translation runner's label.
-    runs-on: ${{ !inputs.test_release_notes && matrix.locale != 'en' && !contains(fromJSON(needs.test.outputs.committed_locales), matrix.locale) && vars.RAGON_RELEASE_NOTES_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ !inputs.display_version && !inputs.test_release_notes && matrix.locale != 'en' && !contains(fromJSON(needs.test.outputs.committed_locales), matrix.locale) && vars.RAGON_RELEASE_NOTES_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -316,6 +321,10 @@ jobs:
       - name: Build sdist and wheel
         run: |
           pip install build
+          if [[ -n "$RAGON_DISPLAY_VERSION" ]]; then
+            [[ "$RAGON_DISPLAY_VERSION" == "$VERSION+g${GITHUB_SHA:0:12}" ]]
+            printf '\n__version__ = "%s"\n' "$RAGON_DISPLAY_VERSION" >> dreamference/__init__.py
+          fi
           python -m build
           # The installer for a machine with no checkout (README, "Install from a release"): it
           # downloads this release's other assets, so it travels with them.
@@ -628,7 +637,7 @@ jobs:
       - name: Packaged Admin against a disposable web primary
         working-directory: desktop/electron
         env:
-          RAGON_GATE_VERSION: ${{ inputs.version }}
+          RAGON_GATE_VERSION: ${{ inputs.display_version || inputs.version }}
         shell: bash -eo pipefail {0}
         run: |
           python -m venv "$RUNNER_TEMP/admin-primary-venv"
@@ -1450,7 +1459,7 @@ jobs:
       # Use the same candidate and Chromium as the page tests, with a disposable identity provider.
       - name: Test company sign-in with Keycloak
         env:
-          RAGON_CANDIDATE_VERSION: ${{ inputs.version }}
+          RAGON_CANDIDATE_VERSION: ${{ inputs.display_version || inputs.version }}
         run: |
           image="$(PYTHONPATH="$GITHUB_WORKSPACE/tests" python -c 'from test_accounts_enterprise_keycloak import IMAGE; print(IMAGE)')"
           docker pull "$image"
@@ -1703,6 +1712,7 @@ jobs:
     if: ${{ inputs.build_windows && !failure() && !cancelled() }}
     uses: ./.github/workflows/windows.yml
     with:
+      display_version: ${{ inputs.display_version }}
       sign: ${{ inputs.sign }}
       version: ${{ inputs.version }}
       windows_x64_runner: ${{ inputs.windows_x64_runner }}
@@ -1715,6 +1725,7 @@ jobs:
     if: ${{ inputs.build_clients && !failure() && !cancelled() }}
     uses: ./.github/workflows/build-clients.yml
     with:
+      display_version: ${{ inputs.display_version }}
       version: ${{ inputs.version }}
       macos_runner: ${{ inputs.macos_runner }}
       targets: ${{ inputs.client_targets }}
@@ -1756,6 +1767,7 @@ jobs:
       actions: read
     uses: ./.github/workflows/mac-preview.yml
     with:
+      display_version: ${{ inputs.display_version }}
       version: ${{ inputs.version }}
       client_run_id: this
       arches: ${{ inputs.dmg_arches }}
