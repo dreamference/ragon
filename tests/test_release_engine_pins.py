@@ -1,4 +1,4 @@
-"""The four node packages of a release carry one engine: the Spark and Linux AMD images, the Windows zip, the Mac tarball."""
+"""The four node packages of a release carry one engine: both Linux images, the Windows zip and the Mac tarball."""
 
 import json
 from pathlib import Path
