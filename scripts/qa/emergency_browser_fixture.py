@@ -1,5 +1,6 @@
 """Scratch node for the emergency browser test. The CLI and backup store are real."""
 
+import asyncio
 import contextlib
 import http.client
 import json
@@ -8,6 +9,7 @@ import runpy
 import select
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -21,15 +23,20 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from dreamference.accounts.accounts_migrate import AccountsMigrate
-from dreamference.accounts.accounts_service import AccountsService
+from dreamference.accounts.accounts_service import LISTEN_HOST, AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.backups import OWN_NAME, AdminBackups
 from dreamference.cli import emergency_cmds
+from dreamference.node import primary_door
+from dreamference.node.cluster_door import ClusterDoor
 from dreamference.node.emergency import Emergency
+from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_primary_only import NodePrimaryOnly
+from dreamference.node.node_serve import NodeServe
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import host_root_helper
 from dreamference.vllm_server.host_root_helper import HostRootHelper
+from dreamference.vllm_server.model_gate_tls import ModelGateTls
 
 PASSPHRASE = "synthetic emergency café backup"
 PASSWORD = "synthetic account password"
@@ -41,21 +48,52 @@ def _executable(path: Path, text: str) -> None:
     path.chmod(0o700)
 
 
+def _pair(home: Path, primary_home: Path, primary: str, member: str) -> None:
+    root = home / "root"
+    primary_config = primary_home / ".config" / "dreamference"
+    # Keep both ends of a confirmed pairing. Only scratch keys are installed.
+    for key in ("host", "management"):
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(root / key)],
+            check=True,
+        )
+    records = primary_config / "nodes"
+    records.mkdir()
+    (records / f"{member}.json").write_text(
+        json.dumps(
+            {
+                "node": member,
+                "name": "member",
+                "user": "fixture",
+                "address_fixed": True,
+                "address": LISTEN_HOST,
+                "old_way": False,
+            }
+        )
+    )
+    host_key = (root / "host.pub").read_text().strip()
+    (records / "known_hosts").write_text(f"{NodePairing.host_alias(member)} {host_key}\n")
+    key = (root / "management.pub").read_text()
+    tag = NodeServe.key_tag(key)
+    line = NodePairing.authorized_line(key, f"ragon node serve-job --key {tag}", primary=primary)
+    auth = NodeServe.authorized_keys()
+    auth.parent.mkdir(exist_ok=True)
+    auth.write_text(line + "\n")
+    ModelGateTls.ensure()
+    with socket.socket() as reserve:
+        reserve.bind((LISTEN_HOST, 0))
+        port = str(reserve.getsockname()[1])
+    (primary_home / "fixture-door-port").write_text(port)
+    (home / "fixture-door-port").write_text(port)
+
+
 def _prepare(home: Path, member: str, primary: str, *, start_source: bool = False) -> None:
     root = home / "root"
     state = root / "state"
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True)
-    # Emulate systemd's fresh invocation ID for each activation. The scratch service
-    # consumes that activation when its process is scheduled.
-    _executable(
-        bin_dir / "systemctl",
-        '#!/bin/sh\ncase "$2" in\n'
-        "daemon-reload|enable) exit 0;;\n"
-        'restart) tr -d -- "-\\n" < /proc/sys/kernel/random/uuid > "$HOME/unit-invocation";;\n'
-        'show) cat "$HOME/unit-invocation";;\n'
-        "*) exit 1;;\nesac\n",
-    )
+    _executable(bin_dir / "systemctl", "#!/bin/sh\nexit 0\n")
+    _executable(bin_dir / "ssh", "#!/bin/sh\nexit 255\n")
     _executable(bin_dir / "logger", "#!/bin/sh\nexit 0\n")
 
     config = home / ".config" / "dreamference"
@@ -67,6 +105,8 @@ def _prepare(home: Path, member: str, primary: str, *, start_source: bool = Fals
     primary_config = primary_home / ".config" / "dreamference"
     primary_config.mkdir(parents=True)
     (primary_config / "node-id").write_text(primary, encoding="utf-8")
+    if start_source:
+        _pair(home, primary_home, primary, member)
     backup = AdminBackups(primary_home, node_id=primary)
     backup.accounts_path.parent.mkdir(parents=True)
     AccountsStore(backup.accounts_path, primary_name="fixture").create_user("fixture", PASSWORD)
@@ -94,6 +134,7 @@ def _prepare(home: Path, member: str, primary: str, *, start_source: bool = Fals
     helper = root / "ragon-node-root"
     with (
         patch.object(host_root_helper, "STATE_DIR", str(state)),
+        patch.object(host_root_helper, "ROLE_HOST_KEYS", (str(root / "host"),), create=True),
         patch.object(host_root_helper, "EMERGENCY_FILE", str(state / "emergency-code")),
         patch.object(host_root_helper, "EMERGENCY_FAILS", str(state / "emergency-fails")),
     ):
@@ -163,10 +204,6 @@ def _accounts_port(stderr: BinaryIO) -> int:
 def _accounts(home: Path, bin_dir: Path, *args: str) -> Iterator[int]:
     command = [sys.executable, "-I", str(Path(__file__).resolve()), "serve-accounts", *args]
     env = {"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"}
-    activation = home / "unit-invocation"
-    if activation.exists():
-        env["INVOCATION_ID"] = activation.read_text(encoding="ascii")
-        activation.unlink()
     with subprocess.Popen(
         command,
         env=env,
@@ -218,6 +255,7 @@ def _before_promotion(primary: Path, secondary: Path) -> None:
 
 
 def verify_promoted_writer(port: int) -> None:
+    """Check that the restored writer can sign in and create a scratch account."""
     status, reply = _sign_in(port, "fixture")
     assert status == HTTPStatus.OK and reply.get("access_token"), (
         f"restored account sign-in through the promoted node: HTTP {status}"
@@ -231,6 +269,18 @@ def verify_promoted_writer(port: int) -> None:
     )
 
 
+async def _serve_role(home: Path) -> None:
+    door = ClusterDoor(MODEL_PORT)
+    context = ModelGateTls.server_context(ModelGateTls.directory())
+    assert context is not None
+    port = int((home / "fixture-door-port").read_text())
+    async with await asyncio.start_server(door.handle, LISTEN_HOST, port, ssl=context) as server:
+        port = server.sockets[0].getsockname()[1]
+        sys.stdout.write(f"{port}\n")
+        sys.stdout.flush()
+        await server.serve_forever()
+
+
 def _main() -> None:
     home = Path.home()
     match sys.argv.pop(1):
@@ -238,7 +288,15 @@ def _main() -> None:
             _prepare(home, *sys.argv[1:], start_source=True)
         case "prepare":
             _prepare(home, *sys.argv[1:])
+        case "serve-role":
+            asyncio.run(_serve_role(home))
         case "serve-accounts":
+            from dreamference.accounts import accounts_service
+
+            accounts_service.WRITER_CHECK_SECONDS = 0.25
+            port_file = home / "fixture-door-port"
+            if port_file.exists():
+                primary_door.DOOR_PORT = int(port_file.read_text())
             raise SystemExit(AccountsService.main(["--port", "0", *sys.argv[1:]]))
         case "before-promotion":
             _before_promotion(home, Path(sys.argv[1]))
