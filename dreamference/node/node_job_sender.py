@@ -20,7 +20,7 @@ import tarfile
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import Any, BinaryIO, Final
+from typing import IO, Any, Final
 
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_job import DEFAULT_MEMORY, DEFAULT_TIME, FINAL_STATUSES, JOB_ID, NodeJob
@@ -523,17 +523,23 @@ class NodeJobSender:
         return True
 
     @classmethod
-    def _read_out(cls, stream: BinaryIO, target: Path) -> int:
+    def _read_out(cls, stream: IO[bytes], target: Path) -> int:
         """Return the number of files extracted, or zero on an incomplete stream."""
         try:
-            with tarfile.open(fileobj=stream, mode="r|") as archive:
-                target.mkdir(parents=True, exist_ok=True)
-                count = 0
-                for member in archive:
-                    archive.extract(member, target, filter="data")
-                    count += (target / member.name).is_file()
-                return count
-        except (tarfile.TarError, OSError, EOFError):
+            target.mkdir(parents=True, exist_ok=True)
+            root = target.resolve()
+            paths: set[Path] = set()
+
+            def received(member: tarfile.TarInfo, destination: str) -> tarfile.TarInfo:
+                filtered = tarfile.data_filter(member, destination)
+                paths.add(root / filtered.name)
+                return filtered
+
+            with tarfile.open(fileobj=stream, mode="r|", errorlevel=2) as archive:
+                archive.extractall(target, filter=received)
+            # A link may precede its target. Count only this transfer's final, contained files.
+            return sum(path.is_file() for path in paths if path.resolve().is_relative_to(root))
+        except (tarfile.TarError, OSError, EOFError, RuntimeError):
             return 0
 
     @classmethod
