@@ -80,4 +80,20 @@ expect wrong-kit 1
 expect matching-kit 0
 expect cleanup 1
 test -s "$RUN_EVIDENCE/cleanup"
+# A Linux script must refuse a kit built from another commit before it uses it.
+if [[ $(uname -s) == Linux ]]; then
+    mkdir "$scratch/other-kit"
+    printf '{"head":"1111111111111111111111111111111111111111","platform":"linux"}\n' \
+        > "$scratch/other-kit/manifest.json"
+    for issue in 2540 4062 4645; do
+        rc=0
+        RUN_ISSUE=$issue RUN_PLATFORM=linux RUN_KIT="$scratch/other-kit" \
+            "$BASH" "$test_dir/$issue.sh" > "$scratch/out" 2>&1 || rc=$?
+        if [[ $rc != 1 ]] || ! grep -Fq 'RUN_KIT manifest does not match' "$scratch/out"; then
+            printf '%s.sh did not refuse a kit of another commit (exit %s)\n' "$issue" "$rc" >&2
+            tail -n 8 "$scratch/out" >&2
+            exit 1
+        fi
+    done
+fi
 printf 'Bash %s: 13 receipt cases passed\n' "$BASH_VERSION"

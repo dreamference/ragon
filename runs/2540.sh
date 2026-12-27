@@ -4,6 +4,7 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 2540 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 require_linux
+require_kit || exit 1
 
 export RAGON_TEST_BINARY
 RAGON_TEST_BINARY=$(linux_launcher)

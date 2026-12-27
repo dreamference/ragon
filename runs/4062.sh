@@ -4,6 +4,7 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 4062 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 require_linux
+require_kit || exit 1
 
 copy_source contracts desktop dreamference ragon-rs/web scripts tests
 cd "$fixture/source"
