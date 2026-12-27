@@ -1,356 +1,467 @@
-//! The endpoints: one for each component, for this account only. A frame is four bytes of length and one
-//! OTLP JSON message, together at most [`RECORD_MAX_BYTES`].
+//! The store's life: it takes the lock, opens the files and every endpoint, and stores what comes until it
+//! is told to stop. A frame is four bytes of length and one message, together at most [`RECORD_MAX_BYTES`].
 //!
-//! One thread serves them all and writes the files: a disk that hangs holds this process and no other, and
-//! its owner ends it.
+//! One thread serves the endpoints and another owns the files, so a slow disk fills the queue and holds
+//! nobody. A disk that hangs holds the end of this process, and its owner ends it. A panic in any part ends
+//! the process, so no endpoint goes missing alone.
 
-#[cfg(unix)]
-pub(crate) use unix::serve;
+use crate::counters::REPORTS_MAX;
+use crate::endpoint::{Conn, Endpoint};
+use crate::files::now_ms;
+use crate::{Batch, Config, FileWriter, Queue, READY, exit, fault};
+use ragon_log::telemetry::otlp::{Message, decode, encode};
+use ragon_log::telemetry::{
+    CONNECTIONS_MAX, Drops, ErrorKind, Operation, Outcome, RECORD_MAX_BYTES, Record, Severity,
+    components, private_dir, reason,
+};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::sync::{oneshot, watch};
+use tokio::task::{JoinError, JoinSet};
+use tokio::time::{interval, sleep, timeout};
 
-/// The named pipes of Windows are not here yet: the store says so and leaves.
-#[cfg(not(unix))]
-pub(crate) fn serve(_config: crate::Config) -> i32 {
-    eprintln!("telemetry-store: no endpoints on this system yet");
-    crate::exit::ENDPOINT
+/// The name that the writer before this one locks too, so the two never run in one folder.
+const LOCK_FILE: &str = "writer.lock";
+const WAITING_MAX_BYTES: usize = 1024 * 1024;
+const WAITING_MAX_RECORDS: usize = 2048;
+/// How often changed counters are saved, and how often old files are looked for.
+const SAVE_EVERY: Duration = Duration::from_secs(1);
+const EXPIRE_EVERY: Duration = Duration::from_secs(3600);
+/// The pause after an endpoint could not take a peer.
+const RETRY: Duration = Duration::from_secs(1);
+/// At a stop: how long an endpoint or a connection that has nothing more is waited for, and how much one
+/// connection may still say.
+const LAST_WAIT: Duration = Duration::from_millis(20);
+const LAST_BYTES: usize = 64 * 1024;
+/// Lines that wait for whoever reads the standard output, each at most one batch, and how long the last
+/// ones may take.
+const TOLD_MAX: usize = 4;
+const LAST_TOLD: Duration = Duration::from_millis(250);
+
+/// Runs until it is told to stop, or says why it cannot. Returns one of [`exit`].
+pub(crate) fn serve(config: Config) -> i32 {
+    match life(&config) {
+        Ok(()) => exit::STOPPED,
+        Err((code, why)) => {
+            fault(format_args!("{}: {why}", config.dir.display()));
+            code
+        }
+    }
 }
 
-#[cfg(unix)]
-mod unix {
-    use crate::files::now_ms;
-    use crate::{Batch, Config, FileWriter, READY, exit};
-    use ragon_log::telemetry::otlp::{Message, decode};
-    use ragon_log::telemetry::{
-        CONNECTIONS_MAX, Drops, RECORD_MAX_BYTES, Record, components, private_dir, reason,
+fn life(config: &Config) -> Result<(), (i32, String)> {
+    let folder = |e: io::Error| (exit::FOLDER, e.to_string());
+    let endpoint = |e: io::Error| (exit::ENDPOINT, e.to_string());
+    // Held to the end: nobody else touches the endpoints and the files.
+    let Some(_lock) = lock(&config.dir).map_err(folder)? else {
+        return Err((exit::LOCKED, "another store runs".to_owned()));
     };
-    use std::fs::{self, File, OpenOptions, Permissions, TryLockError};
-    use std::io::{self, ErrorKind, Read, Write};
-    use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
-    use std::path::{Path, PathBuf};
-    use std::sync::mpsc::{SyncSender, sync_channel};
-    use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::Duration;
-    use tokio::io::AsyncReadExt;
-    use tokio::net::{UnixListener, UnixStream};
-    use tokio::signal::unix::{SignalKind, signal};
-    use tokio::sync::{Semaphore, mpsc, watch};
-    use tokio::time::{Instant, timeout_at};
-
-    /// The name of the writer before this one, so that the two never run in one folder.
-    const LOCK_FILE: &str = "writer.lock";
-    const ENGINE: &str = "engine";
-    /// Records between the endpoints and the files.
-    const WAITING_MAX: usize = 2048;
-    const BATCH_MAX: usize = 64;
-    const BATCH_AGE: Duration = Duration::from_secs(1);
-    /// What one open connection may still have read at a stop.
-    const LAST_BYTES: usize = 64 * 1024;
-    /// Lines that wait for whoever reads the standard output.
-    const TOLD_MAX: usize = 4;
-
-    pub(crate) fn serve(config: Config) -> i32 {
-        let failed = |code: i32, what: &dyn std::fmt::Display| {
-            eprintln!("telemetry-store: {}: {what}", config.dir.display());
-            code
-        };
-        let lock = match lock(&config.dir) {
-            Ok(Some(lock)) => lock,
-            Ok(None) => return failed(exit::LOCKED, &"another store runs"),
-            Err(e) => return failed(exit::FOLDER, &e),
-        };
-        let files = match FileWriter::open(&config.dir, config.limits, now_ms()) {
-            Ok(files) => files,
-            Err(e) => return failed(exit::FOLDER, &e),
-        };
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build();
-        let ended = match runtime {
-            Ok(runtime) => runtime.block_on(live(&config, files)),
-            Err(e) => Err(e.to_string()),
-        };
-        drop(lock);
-        match ended {
-            Ok(()) => exit::STOPPED,
-            Err(e) => failed(exit::ENDPOINT, &e),
+    let files = FileWriter::open(&config.dir, config.limits, now_ms()).map_err(folder)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(endpoint)?;
+    runtime.block_on(async {
+        let stopping = told_to_stop().map_err(endpoint)?;
+        let endpoints = components()
+            .into_iter()
+            .map(|component| Endpoint::bind(config, component))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(endpoint)?;
+        if let Err(e) = store(endpoints, files, stopping).await {
+            fault(format_args!("the counters cannot be saved: {e}"));
         }
+        Ok(())
+    })
+}
+
+/// The folder's lock, or `None` when another store has it.
+fn lock(dir: &Path) -> io::Result<Option<File>> {
+    private_dir(dir)?;
+    let file = OpenOptions::new()
+        .create(true)
+        // Windows refuses to lock a file opened only for append.
+        .read(true)
+        .append(true)
+        .open(dir.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) => Err(e),
     }
+}
 
-    /// The folder's lock, or `None` when another store has it.
-    fn lock(dir: &Path) -> io::Result<Option<File>> {
-        private_dir(dir)?;
-        let mut options = OpenOptions::new();
-        let file = options
-            .create(true)
-            .append(true)
-            .open(dir.join(LOCK_FILE))?;
-        match file.try_lock() {
-            Ok(()) => Ok(Some(file)),
-            Err(TryLockError::WouldBlock) => Ok(None),
-            Err(TryLockError::Error(e)) => Err(e),
-        }
-    }
-
-    /// From the first endpoint to the last record. An error is an endpoint that cannot be had; those made
-    /// before it are gone again.
-    async fn live(config: &Config, mut files: FileWriter) -> Result<(), String> {
-        let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
-        let mut endpoints = Vec::new();
-        for component in components() {
-            let endpoint = Endpoint::bind(&config.dir, component);
-            endpoints.push(endpoint.map_err(|e| format!("endpoint {component}: {e}"))?);
-        }
-        let (stop, stopping) = watch::channel(false);
-        let (give, mut records) = mpsc::channel(WAITING_MAX);
-        let dropped = Arc::new(Mutex::new(Drops::new()));
-        for endpoint in endpoints {
-            let root = config.engine_peer_root && endpoint.component == ENGINE;
-            tokio::spawn(endpoint.serve(Taker {
-                own: private_uid(&config.dir).map_err(|e| e.to_string())?,
-                root,
-                give: give.clone(),
-                dropped: dropped.clone(),
-                stopping: stopping.clone(),
-            }));
-        }
-        drop((give, stopping));
-        let stop = Arc::new(stop);
-        let leash = stop.clone();
-        std::thread::spawn(move || {
-            let _ = io::copy(&mut io::stdin().lock(), &mut io::sink());
-            leash.send_replace(true);
-        });
+/// Turns true at the end of the standard input and at a SIGTERM.
+fn told_to_stop() -> io::Result<watch::Receiver<bool>> {
+    let (stop, stopping) = watch::channel(false);
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (stop, mut term) = (stop.clone(), signal(SignalKind::terminate())?);
         tokio::spawn(async move {
             term.recv().await;
             stop.send_replace(true);
         });
-        let tell = teller();
-        let _ = tell.try_send(READY.to_owned());
-        // Ends when every endpoint and connection has given back its end of the channel.
-        while let Some(batch) = next_batch(&mut records).await {
-            for line in files.write(&batch, now_ms()) {
-                let _ = tell.try_send(line);
-            }
+    }
+    // A read of the standard input cannot be given up, so it has a thread that ends with the process.
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        stop.send_replace(true);
+    });
+    Ok(stopping)
+}
+
+/// From the first record to the last one. An error is that of the counters: the records are stored.
+async fn store(
+    endpoints: Vec<Endpoint>,
+    files: FileWriter,
+    stopping: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let intake = Arc::new(Intake {
+        queue: Queue::new(WAITING_MAX_BYTES, WAITING_MAX_RECORDS),
+        lost: Mutex::default(),
+        stopping,
+    });
+    let mut open = JoinSet::new();
+    for endpoint in endpoints {
+        open.spawn(intake.clone().serve(endpoint));
+    }
+    let (tell, told) = teller();
+    let _ = tell.try_send(READY.to_owned());
+    let (end, ended) = oneshot::channel();
+    let (runtime, disk) = (Handle::current(), Disk { files, tell });
+    let from = intake.clone();
+    std::thread::spawn(move || end.send(runtime.block_on(disk.write(&from))));
+    let take = async {
+        while let Some(ended) = open.join_next().await {
+            pass_panic(ended);
         }
-        let dropped = std::mem::take(&mut *dropped.lock().unwrap_or_else(PoisonError::into_inner));
-        for (why, n) in dropped {
-            files.count(why, n);
-        }
-        if let Err(e) = files.close() {
-            eprintln!("telemetry-store: {}: {e}", config.dir.display());
-        }
-        Ok(())
+        intake.queue.close();
+    };
+    let written = async {
+        ended
+            .await
+            .expect("the thread of the files ended by a panic")
+    };
+    let ((), saved) = tokio::join!(take, written);
+    let _ = told.recv_timeout(LAST_TOLD);
+    saved
+}
+
+fn pass_panic(ended: Result<(), JoinError>) {
+    if let Err(e) = ended {
+        std::panic::resume_unwind(e.into_panic());
     }
+}
 
-    /// Up to [`BATCH_MAX`] records, or those that came within [`BATCH_AGE`] of the first one.
-    async fn next_batch(from: &mut mpsc::Receiver<Record>) -> Option<Batch> {
-        let mut records = vec![from.recv().await?];
-        let end = Instant::now() + BATCH_AGE;
-        while records.len() < BATCH_MAX {
-            let room = BATCH_MAX - records.len();
-            match timeout_at(end, from.recv_many(&mut records, room)).await {
-                Ok(1..) => {}
-                Ok(0) | Err(_) => break,
-            }
-        }
-        Some(Batch { records })
-    }
-
-    /// Writes lines to the standard output from a thread of its own, so nobody who reads slowly holds
-    /// the store. It ends when the other end is gone.
-    fn teller() -> SyncSender<String> {
-        let (tell, lines) = sync_channel::<String>(TOLD_MAX);
-        std::thread::spawn(move || {
-            let mut out = io::stdout();
-            for mut line in lines {
-                line.push('\n');
-                if out
-                    .write_all(line.as_bytes())
-                    .and_then(|()| out.flush())
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        });
-        tell
-    }
-
-    async fn stopped(stopping: &mut watch::Receiver<bool>) {
-        let _ = stopping.wait_for(|stop| *stop).await;
-    }
-
-    /// The account of the folder, which [`private_dir`] found to be this one's.
-    fn private_uid(dir: &Path) -> io::Result<u32> {
-        Ok(fs::metadata(dir)?.uid())
-    }
-
-    /// A socket that listens. Dropping it removes the socket, if it is still the one made here.
-    struct Endpoint {
-        component: &'static str,
-        listener: UnixListener,
-        path: PathBuf,
-        made: (u64, u64),
-    }
-
-    impl Endpoint {
-        /// The caller holds the lock, so a socket that is there is a dead store's. Anything else there
-        /// is not ours and stays.
-        fn bind(dir: &Path, component: &'static str) -> io::Result<Endpoint> {
-            let path = dir.join(format!("{component}.sock"));
-            match fs::symlink_metadata(&path) {
-                Ok(found) if found.file_type().is_socket() => fs::remove_file(&path)?,
-                Ok(_) => return Err(io::Error::other("something else is in its place")),
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-            let listener = UnixListener::bind(&path)?;
-            let found = fs::symlink_metadata(&path)?;
-            let endpoint = Endpoint {
-                component,
-                listener,
-                path,
-                made: (found.dev(), found.ino()),
-            };
-            fs::set_permissions(&endpoint.path, Permissions::from_mode(0o600))?;
-            Ok(endpoint)
-        }
-
-        async fn serve(self, taker: Taker) {
-            // A component's connections are its own: one that opens many shuts out no other.
-            let room = Arc::new(Semaphore::new(CONNECTIONS_MAX / components().len()));
-            let mut stopping = taker.stopping.clone();
-            loop {
-                let stream = tokio::select! {
-                    () = stopped(&mut stopping) => return,
-                    accepted = self.listener.accept() => match accepted {
-                        Ok((stream, _)) => stream,
-                        Err(e) => {
-                            eprintln!("telemetry-store: endpoint {}: {e}", self.component);
-                            tokio::time::sleep(BATCH_AGE).await;
-                            continue;
-                        }
-                    },
-                };
-                let peer = stream.peer_cred().map(|peer| peer.uid());
-                if !peer.is_ok_and(|uid| uid == taker.own || taker.root && uid == 0) {
-                    taker.drop_one(reason::NOT_AUTHORIZED);
-                } else if let Ok(place) = room.clone().try_acquire_owned() {
-                    let (component, taker) = (self.component, taker.clone());
-                    tokio::spawn(async move {
-                        taker.read(component, stream).await;
-                        drop(place);
-                    });
-                } else {
-                    taker.drop_one(reason::UNAVAILABLE);
-                }
-            }
-        }
-    }
-
-    impl Drop for Endpoint {
-        fn drop(&mut self) {
-            let found = fs::symlink_metadata(&self.path);
-            if found.is_ok_and(|found| (found.dev(), found.ino()) == self.made) {
-                let _ = fs::remove_file(&self.path);
-            }
-        }
-    }
-
-    /// What every connection needs.
-    #[derive(Clone)]
-    struct Taker {
-        own: u32,
-        /// Whether root may write here too.
-        root: bool,
-        give: mpsc::Sender<Record>,
-        dropped: Arc<Mutex<Drops>>,
-        stopping: watch::Receiver<bool>,
-    }
-
-    impl Taker {
-        fn drop_one(&self, why: &'static str) {
-            let mut dropped = self.dropped.lock().unwrap_or_else(PoisonError::into_inner);
-            *dropped.entry(why).or_default() += 1;
-        }
-
-        /// Reads a connection to its end. At a stop it takes what has arrived and no more.
-        async fn read(mut self, component: &str, mut stream: UnixStream) {
-            let mut partial = Vec::new();
-            let mut buffer = [0; RECORD_MAX_BYTES];
-            loop {
-                let read = tokio::select! {
-                    biased;
-                    () = stopped(&mut self.stopping) => break,
-                    read = stream.read(&mut buffer) => read,
-                };
-                match read {
-                    Ok(n @ 1..) if self.take(component, &mut partial, &buffer[..n]) => {}
-                    _ => return,
-                }
-            }
-            // Asked of the system itself: the runtime may not have heard yet of what came last.
-            let Ok(mut stream) = stream.into_std() else {
+/// Writes lines to the standard output from a thread of its own, so nobody who reads slowly holds the
+/// store. It ends with the last line or when nobody reads any more, and then its receiver does too.
+fn teller() -> (SyncSender<String>, Receiver<()>) {
+    let (tell, lines) = sync_channel::<String>(TOLD_MAX);
+    let (ended, told) = sync_channel(0);
+    std::thread::spawn(move || {
+        let _ended: SyncSender<()> = ended;
+        for line in lines {
+            if writeln!(io::stdout(), "{line}").is_err() {
                 return;
-            };
-            let mut taken = 0;
-            while taken < LAST_BYTES {
-                match stream.read(&mut buffer) {
-                    Ok(n @ 1..) if self.take(component, &mut partial, &buffer[..n]) => taken += n,
-                    _ => return,
-                }
             }
         }
+    });
+    (tell, told)
+}
 
-        /// Takes the whole frames; `false` when a length cannot be one of ours, after which no boundary
-        /// in the stream can be trusted.
-        fn take(&self, component: &str, partial: &mut Vec<u8>, read: &[u8]) -> bool {
-            partial.extend_from_slice(read);
-            let mut from = 0;
-            while let Some(length) = partial[from..].first_chunk::<4>() {
-                let end = from + 4 + u32::from_be_bytes(*length) as usize;
-                if end - from > RECORD_MAX_BYTES {
-                    self.drop_one(reason::TOO_LARGE);
-                    return false;
+/// Whoever writes: it alone waits for the disk, on a thread of its own.
+struct Disk {
+    files: FileWriter,
+    tell: SyncSender<String>,
+}
+
+impl Disk {
+    /// Stores the batches until the queue is closed and empty.
+    async fn write(mut self, intake: &Intake) -> io::Result<()> {
+        let (mut save, mut expire) = (interval(SAVE_EVERY), interval(EXPIRE_EVERY));
+        let mut unsaved = false;
+        loop {
+            tokio::select! {
+                batch = intake.queue.next_batch() => match batch {
+                    Some(batch) => self.store(&batch),
+                    None => break,
+                },
+                _ = save.tick() => {
+                    self.count(intake.lost());
+                    let saved = self.files.save_counters();
+                    if let Err(e) = &saved && !unsaved {
+                        fault(format_args!("the counters cannot be saved: {e}"));
+                    }
+                    unsaved = saved.is_err();
                 }
-                let Some(payload) = partial.get(from + 4..end) else {
-                    break;
-                };
-                self.store(component, payload);
-                from = end;
+                _ = expire.tick() => self.files.expire(now_ms()),
             }
-            partial.drain(..from);
-            true
         }
+        self.count(intake.lost());
+        self.files.close()
+    }
 
-        fn store(&self, component: &str, payload: &[u8]) {
-            match decode(payload) {
-                Some(Message::Record(record)) if record.component() != component => {
-                    self.drop_one(reason::NOT_AUTHORIZED);
-                }
-                Some(Message::Record(record)) => {
-                    if self.give.try_send(record).is_err() {
-                        self.drop_one(reason::QUEUE_FULL);
-                    }
-                }
-                Some(Message::Dropped { totals, .. }) => {
-                    let mut dropped = self.dropped.lock().unwrap_or_else(PoisonError::into_inner);
-                    for (why, n) in totals {
-                        *dropped.entry(why).or_default() += n;
-                    }
-                }
-                None => self.drop_one(reason::INVALID),
+    fn store(&mut self, batch: &Batch) {
+        for line in self.files.write(batch, now_ms()) {
+            let _ = self.tell.try_send(line);
+        }
+    }
+
+    /// Counts what was lost, and stores what of it producers told of as events, where their traces have
+    /// the gap.
+    fn count(&mut self, lost: Lost) {
+        for (reason, n) in lost.here {
+            self.files.count(reason, n);
+        }
+        let mut new = Drops::new();
+        for (producer, totals) in lost.reported {
+            for (reason, n) in self.files.count_reported(producer, totals) {
+                add(&mut new, reason, n);
             }
+        }
+        let records: Vec<Record> = new.into_iter().filter_map(loss_event).collect();
+        if !records.is_empty() {
+            self.store(&Batch { records });
         }
     }
 }
 
-/// Whether kernel credentials permit this peer on the component's endpoint.
-#[cfg(target_os = "linux")]
-pub fn peer_allowed(
-    _store_uid: u32,
-    _peer_uid: Option<u32>,
-    _component: &str,
-    _engine_peer_root: bool,
-) -> bool {
-    todo!("peer UID policy")
+/// The registered event of a loss that a producer told of.
+fn loss_event((why, n): (&'static str, u64)) -> Option<Record> {
+    let operation = Operation::registered("launcher", "telemetry.write")?;
+    let kind = if why == reason::UNAVAILABLE {
+        ErrorKind::Unavailable
+    } else {
+        ErrorKind::ResourceExhausted
+    };
+    let event = Record::event(
+        operation,
+        Severity::Warn,
+        now_ms().saturating_mul(1_000_000),
+    );
+    Some(event.outcome(Outcome::Error).error_kind(kind).count(n))
+}
+
+fn add(drops: &mut Drops, reason: &'static str, n: u64) {
+    let count = drops.entry(reason).or_default();
+    *count = count.saturating_add(n);
+}
+
+/// What was lost and is not in the counters yet: here, and at the producers that told of it. Without a name
+/// their losses are new ones and add up; with one they are totals, of which the highest counts.
+#[derive(Default)]
+struct Lost {
+    here: Drops,
+    reported: BTreeMap<Option<String>, Drops>,
+}
+
+/// Where every connection puts what it reads.
+struct Intake {
+    queue: Queue,
+    lost: Mutex<Lost>,
+    stopping: watch::Receiver<bool>,
+}
+
+impl Intake {
+    fn losses(&self) -> MutexGuard<'_, Lost> {
+        self.lost.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Hands over what was lost since the last time.
+    fn lost(&self) -> Lost {
+        std::mem::take(&mut self.losses())
+    }
+
+    fn count(&self, reason: &'static str) {
+        add(&mut self.losses().here, reason, 1);
+    }
+
+    fn report(&self, producer: Option<String>, totals: Drops) {
+        let mut lost = self.losses();
+        if lost.reported.len() == REPORTS_MAX && !lost.reported.contains_key(&producer) {
+            return add(&mut lost.here, reason::QUEUE_FULL, 1);
+        }
+        let named = producer.is_some();
+        let before = lost.reported.entry(producer).or_default();
+        for (reason, n) in totals {
+            if named {
+                let total = before.entry(reason).or_default();
+                *total = n.max(*total);
+            } else {
+                add(before, reason, n);
+            }
+        }
+    }
+
+    async fn stopped(&self) {
+        // An error would say that nobody can tell it to stop any more.
+        let _ = self.stopping.clone().wait_for(|stop| *stop).await;
+    }
+
+    /// Takes the peers of one endpoint. A component's connections are its own: one that opens many shuts
+    /// out no other.
+    async fn serve(self: Arc<Self>, mut endpoint: Endpoint) {
+        let mut connections = JoinSet::new();
+        loop {
+            tokio::select! {
+                biased;
+                () = self.stopped() => break,
+                Some(ended) = connections.join_next() => pass_panic(ended),
+                peer = endpoint.accept() => {
+                    if let Err(e) = self.admit(peer, endpoint.component, &mut connections) {
+                        fault(format_args!("endpoint {}: {e}", endpoint.component));
+                        sleep(RETRY).await;
+                    }
+                }
+            }
+        }
+        // Who came before the stop and was not looked at yet has sent its records in good faith.
+        for _ in 0..CONNECTIONS_MAX {
+            let Ok(peer) = timeout(LAST_WAIT, endpoint.accept()).await else {
+                break;
+            };
+            let _ = self.admit(peer, endpoint.component, &mut connections);
+        }
+        drop(endpoint);
+        while let Some(ended) = connections.join_next().await {
+            pass_panic(ended);
+        }
+    }
+
+    fn admit(
+        self: &Arc<Self>,
+        peer: io::Result<Option<Conn>>,
+        component: &'static str,
+        connections: &mut JoinSet<()>,
+    ) -> io::Result<()> {
+        match peer? {
+            None => self.count(reason::NOT_AUTHORIZED),
+            Some(conn) if connections.len() < CONNECTIONS_MAX / components().len() => {
+                connections.spawn(self.clone().read(component, conn));
+            }
+            // Turned away; its producer counts the rest itself.
+            Some(_) => self.count(reason::UNAVAILABLE),
+        }
+        Ok(())
+    }
+
+    /// Reads a connection to its end. After a stop it takes what has arrived and no more.
+    async fn read(self: Arc<Self>, component: &'static str, mut conn: Conn) {
+        let mut buffer = [0; RECORD_MAX_BYTES];
+        // The part of a frame that has come, and what was read since the stop.
+        let (mut held, mut last) = (0, 0);
+        while last < LAST_BYTES {
+            let stopping = *self.stopping.borrow();
+            let more = conn.read(&mut buffer[held..]);
+            let read = if stopping {
+                let Ok(read) = timeout(LAST_WAIT, more).await else {
+                    return;
+                };
+                read
+            } else {
+                tokio::select! {
+                    () = self.stopped() => continue,
+                    read = more => read,
+                }
+            };
+            match read {
+                Ok(n @ 1..) => {
+                    if stopping {
+                        last += n;
+                    }
+                    let Some(rest) = self.take(component, &mut buffer, held + n) else {
+                        return;
+                    };
+                    held = rest;
+                }
+                Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                    return self.count(reason::NOT_AUTHORIZED);
+                }
+                Ok(0) | Err(_) => return,
+            }
+        }
+    }
+
+    /// Takes the whole frames of the first `held` bytes, moves the rest to the front and says how much
+    /// that is. `None` when a length cannot be one of ours, after which no boundary can be trusted.
+    fn take(
+        &self,
+        component: &str,
+        buffer: &mut [u8; RECORD_MAX_BYTES],
+        held: usize,
+    ) -> Option<usize> {
+        let mut from = 0;
+        while let Some(length) = buffer[from..held].first_chunk::<4>() {
+            let end = from + 4 + u32::from_be_bytes(*length) as usize;
+            if end - from > RECORD_MAX_BYTES {
+                self.count(reason::TOO_LARGE);
+                return None;
+            }
+            let Some(payload) = buffer[..held].get(from + 4..end) else {
+                break;
+            };
+            self.keep(component, payload);
+            from = end;
+        }
+        buffer.copy_within(from..held, 0);
+        Some(held - from)
+    }
+
+    fn keep(&self, component: &str, payload: &[u8]) {
+        match decode(payload).or_else(|| decode_v1(payload)) {
+            Some(Message::Record(record)) if record.component() != component => {
+                self.count(reason::NOT_AUTHORIZED);
+            }
+            Some(Message::Record(record)) => {
+                if self.queue.offer(record).is_err() {
+                    self.count(reason::QUEUE_FULL);
+                }
+            }
+            Some(Message::Dropped {
+                producer, totals, ..
+            }) => self.report(producer, totals),
+            None => self.count(reason::INVALID),
+        }
+    }
+}
+
+/// A record or a loss report as senders wrote it before OTLP: the app, the engine and the node are updated
+/// at different times. To be deleted in 0.9.14.
+fn decode_v1(payload: &[u8]) -> Option<Message> {
+    if let Some(record) = Record::from_json(payload) {
+        return Some(Message::Record(record));
+    }
+    let Value::Object(mut fields) = serde_json::from_slice(payload).ok()? else {
+        return None;
+    };
+    let mut totals = Drops::new();
+    for (word, n) in fields.remove("dropped")?.as_object()? {
+        let reason = reason::PRODUCER.into_iter().find(|known| known == word)?;
+        totals.insert(reason, n.as_u64()?);
+    }
+    let producer = match fields.remove("producer") {
+        Some(id) => Some(id.as_str()?.to_owned()),
+        None => None,
+    };
+    if !fields.is_empty() {
+        return None;
+    }
+    // The one decoder says whether the name is a producer's.
+    let cumulative = producer.is_some();
+    decode(
+        encode(&Message::Dropped {
+            producer,
+            totals,
+            cumulative,
+        })
+        .as_bytes(),
+    )
 }

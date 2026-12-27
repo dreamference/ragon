@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 /// The producers whose reports are remembered, the last ones heard. One that is forgotten and still runs
 /// is counted again.
-const REPORTS_MAX: usize = 4 * CONNECTIONS_MAX;
+pub(crate) const REPORTS_MAX: usize = 4 * CONNECTIONS_MAX;
 
 pub(crate) struct Counters {
     path: PathBuf,

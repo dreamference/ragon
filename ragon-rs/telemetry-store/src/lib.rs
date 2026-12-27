@@ -15,17 +15,18 @@
 
 mod child;
 mod counters;
+mod endpoint;
 mod files;
 mod queue;
 mod receiver;
 
 pub use child::{Child, State};
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use endpoint::peer_allowed;
 pub use files::FileWriter;
 pub use queue::{Batch, Full, Queue};
 pub use ragon_log::telemetry::Limits;
-#[cfg(target_os = "linux")]
-#[doc(hidden)]
-pub use receiver::peer_allowed;
 
 use std::ffi::OsString;
 use std::fmt::Display;
