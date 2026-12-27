@@ -13260,6 +13260,7 @@ dependencies = [
  "ragon-log",
  "ragon-monitor",
  "ragon-safegit",
+ "ragon-telemetry-store",
  "rusqlite",
  "serde",
  "serde_json",
@@ -13422,6 +13423,17 @@ dependencies = [
  "socket2 0.6.3",
  "tempfile",
  "toml 0.9.11+spec-1.1.0",
+]
+
+[[package]]
+name = "ragon-telemetry-store"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "ragon-log",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]
