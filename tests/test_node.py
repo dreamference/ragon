@@ -4848,3 +4848,34 @@ def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys,
     assert (code == 0) == (failure == "none")
     if failure != "none":
         assert f"node fetch {job_id}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("layout", ["normalized", "link-first"])
+def test_received_file_count_uses_final_extracted_names(tmp_path, monkeypatch, layout):
+    import io
+    import tarfile
+
+    from dreamference.node import NodeJobSender
+
+    target = tmp_path / "received"
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        if layout == "link-first":
+            link = tarfile.TarInfo("latest")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "model"
+            archive.addfile(link)
+        member = tarfile.TarInfo("/model" if layout == "normalized" else "model")
+        member.size = 1
+        archive.addfile(member, io.BytesIO(b"x"))
+    stream.seek(0)
+    is_file = Path.is_file
+
+    def inside_fixture(path):
+        assert path.is_relative_to(target), "file count must use the extraction destination"
+        return is_file(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_file", inside_fixture)
+        assert NodeJobSender._read_out(stream, target) == (2 if layout == "link-first" else 1)
+    assert (target / "model").read_bytes() == b"x"
