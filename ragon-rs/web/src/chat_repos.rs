@@ -1145,7 +1145,7 @@ impl ChatRepos {
         repo: &str,
     ) -> std::io::Result<()> {
         let _io_guard = self.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut current = load_current_repos(codex_home);
+        let mut current = load_current_repos_to_change(codex_home)?;
         current.insert(chat_key.to_string(), repo.to_string());
         save_current_repos(codex_home, &current)
     }
@@ -1153,7 +1153,7 @@ impl ChatRepos {
     /// Clears `current_repo[chat_key]` in `$CODEX_HOME/chat-repos/current.json` and returns the previous repo.
     pub fn clear_current_repo(&self, codex_home: &Path, chat_key: &str) -> Option<String> {
         let _io_guard = self.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut current = load_current_repos(codex_home);
+        let mut current = load_current_repos_to_change(codex_home).ok()?;
         let prev = current.remove(chat_key);
         let _ = save_current_repos(codex_home, &current);
         prev
@@ -1647,7 +1647,8 @@ pub fn current_repos_path(codex_home: &Path) -> PathBuf {
     root_dir(codex_home).join("current.json")
 }
 
-/// Reads `$CODEX_HOME/chat-repos/current.json` (`chat_key -> repo`).
+/// Reads `$CODEX_HOME/chat-repos/current.json` (`chat_key -> repo`) to look something up: empty when
+/// missing or unreadable. What is saved back comes from `load_current_repos_to_change`.
 pub fn load_current_repos(codex_home: &Path) -> HashMap<String, String> {
     let Ok(text) = std::fs::read_to_string(current_repos_path(codex_home)) else {
         return HashMap::new();
@@ -1658,6 +1659,16 @@ pub fn load_current_repos(codex_home: &Path) -> HashMap<String, String> {
     map.into_iter()
         .filter_map(|(k, v)| Some((k, v.as_str()?.to_string())))
         .collect()
+}
+
+/// Reads the chats' current repositories to save them back whole: empty only when there is no file yet.
+fn load_current_repos_to_change(codex_home: &Path) -> std::io::Result<HashMap<String, String>> {
+    let read = || match std::fs::read_to_string(current_repos_path(codex_home)) {
+        Ok(text) => Ok(serde_json::from_str::<HashMap<String, String>>(&text)?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(err) => Err(err),
+    };
+    read().map_err(|err| unreadable("current.json", &err))
 }
 
 /// Atomically writes `$CODEX_HOME/chat-repos/current.json` via a temp file + rename (`0600`).
@@ -9147,6 +9158,27 @@ mod tests {
         }
         std::fs::remove_file(index_path(&home)).unwrap();
         assert!(!record_app_thread(&home, &checkout, "thr-1").unwrap(), "no index yet");
+    }
+
+    /// The chats' current repositories are saved whole by the same open.
+    #[tokio::test]
+    async fn current_repositories_that_cannot_be_read_are_never_saved_over() {
+        let s = scratch("current-damaged");
+        let (server, cookie, _) = node_with_a_checkout(&s).await;
+        let home = &server.config.codex_home;
+        let current = current_repos_path(home);
+        let good = std::fs::read(&current).unwrap();
+        for bytes in [[&good[..], b"\xff"].concat(), b"[]".to_vec(), br#"{"signal:c1":1}"#.to_vec()] {
+            std::fs::write(&current, &bytes).unwrap();
+            let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+            let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second).await;
+            assert_eq!(std::fs::read(&current).unwrap(), bytes, "an open saved over it");
+            assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+            assert_eq!(server.chat_repos.clear_current_repo(home, "signal:c2"), None);
+            assert_eq!(std::fs::read(&current).unwrap(), bytes, "an /off saved over it");
+        }
+        std::fs::write(&current, &good).unwrap();
+        assert_eq!(server.chat_repos.current_repo(home, "signal:c1").as_deref(), Some("org/first"));
     }
 
     #[tokio::test]
