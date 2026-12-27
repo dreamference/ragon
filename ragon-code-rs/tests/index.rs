@@ -2030,15 +2030,11 @@ fn index_exact_gives_exact_dotnet_answers() {
     cli.answers("refs", "MakeDisk", "exact net/Program.cs:7");
 }
 
-/// `index --exact` starts the three indexers that run the project's build, and `index` alone starts
-/// none of them (tracker #3615). The indexers are stand-ins that say how they were called.
-#[test]
+/// Stand-ins under `fake` for the indexers that run a project's build and what they need, and a
+/// project for each in the repository.
 #[cfg(target_os = "linux")]
-fn index_runs_the_executing_indexers_only_with_exact() {
+fn executing_stand_ins(cli: &Cli, fake: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    let _env = env();
-    let Some(cli) = Cli::new() else { return };
-    let fake = cli.dir.path().join("fake");
     let program = |rel: &str, name: &str| {
         let path = fake.join(rel);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2074,6 +2070,88 @@ fn index_runs_the_executing_indexers_only_with_exact() {
     cli.write("jvm/src/main/java/A.java", "class A {}\n");
     cli.write("net/App.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />\n");
     cli.write("net/A.cs", "class A {}\n");
+}
+
+/// `index --exact --wait` with the stand-ins of `fake`; each of the three must have been started.
+#[cfg(target_os = "linux")]
+fn every_stand_in_runs(cli: &Cli, fake: &Path) {
+    let out = cli
+        .command_with(
+            &["index", "--exact", "--wait"],
+            &[
+                ("RAGON_CODE_TOOLS_DIR", fake.join("tools")),
+                ("RAGON_CODE_INDEXERS_DIR", fake.join("indexers")),
+                ("RUSTUP_HOME", fake.join("rustup")),
+            ],
+        )
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+        cli.log()
+    );
+    for call in [
+        "stand-in rust-analyzer got: scip ",
+        "stand-in scip-java got: index ",
+        "/scip-dotnet/scip-dotnet.dll index ",
+    ] {
+        assert!(cli.log().contains(call), "no `{call}`:\n{said}");
+    }
+}
+
+/// A tools directory, an indexers directory and a `RUSTUP_HOME` reached through a link in their
+/// path run as their real paths do (tracker #4049). The link is where the sandbox sees the
+/// machine's own file system: not under a directory it replaces.
+#[test]
+#[cfg(target_os = "linux")]
+fn indexers_reached_through_a_symlinked_directory_still_run() {
+    let _env = env();
+    let Some(cli) = Cli::new() else { return };
+    let outside = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    std::fs::create_dir(outside.path().join("disk")).unwrap();
+    std::os::unix::fs::symlink(outside.path().join("disk"), outside.path().join("link")).unwrap();
+    let fake = outside.path().join("link/fake");
+    executing_stand_ins(&cli, &fake);
+    cli.trust();
+    git_repo(&cli.repo);
+    every_stand_in_runs(&cli, &fake);
+}
+
+/// With `HOME` elsewhere than the account record says, `dotnet` still gets the account folder it
+/// takes its named locks under (tracker #3966). The stand-in makes a folder there, as .NET does.
+#[test]
+#[cfg(target_os = "linux")]
+fn dotnet_can_lock_under_the_account_home_when_home_is_elsewhere() {
+    let _env = env();
+    let Some(cli) = Cli::new() else { return };
+    let fake = cli.dir.path().join("fake");
+    executing_stand_ins(&cli, &fake);
+    std::fs::write(
+        fake.join("indexers/dotnet/dotnet"),
+        "#!/bin/sh\n\
+         account=$(getent passwd \"$(id -u)\" | cut -d: -f6)\n\
+         mkdir -p \"$account/.dotnet/shm/ragon-test-4959-$$\" || exit 9\n\
+         [ \"$1\" = restore ] && exit 0\n\
+         echo \"stand-in dotnet got: $*\"\nexit 7\n",
+    )
+    .unwrap();
+    cli.trust();
+    git_repo(&cli.repo);
+    every_stand_in_runs(&cli, &fake);
+}
+
+/// `index --exact` starts the three indexers that run the project's build, and `index` alone starts
+/// none of them (tracker #3615). The indexers are stand-ins that say how they were called.
+#[test]
+#[cfg(target_os = "linux")]
+fn index_runs_the_executing_indexers_only_with_exact() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = env();
+    let Some(cli) = Cli::new() else { return };
+    let fake = cli.dir.path().join("fake");
+    executing_stand_ins(&cli, &fake);
     cli.trust();
     git_repo(&cli.repo);
     let index = |args: &[&str]| {

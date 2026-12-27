@@ -22,8 +22,13 @@ pub struct Fixture {
     pub home: PathBuf,
 }
 
+/// The git every fixture repository is built with.
+pub fn git_program() -> Command {
+    Command::new("git")
+}
+
 pub fn git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
+    let out = git_program()
         .args([
             "-c",
             "user.name=t",
@@ -43,6 +48,21 @@ pub fn git(dir: &Path, args: &[&str]) -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A path as git and a person spell it: without the `\\?\` prefix `canonicalize` adds on Windows.
+pub fn plain_path(path: &str) -> String {
+    path.to_string()
+}
+
+/// The `[projects."<path>"]` header of the Codex configuration for `path`.
+pub fn project_table(path: &str) -> String {
+    format!("[projects.\"{path}\"]")
+}
+
+/// `path` for a git configuration file, which reads a backslash as an escape.
+pub fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn copy_tree(from: &Path, to: &Path) {

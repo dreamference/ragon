@@ -17,7 +17,7 @@ use ragon_code::submodules::{self, Choice, Namespace, Reason};
 
 /// Commits as someone else (an upstream author).
 fn git_as(dir: &Path, email: &str, args: &[&str]) {
-    let out = Command::new("git")
+    let out = common::git_program()
         .args([
             "-c",
             "user.name=u",
@@ -614,6 +614,28 @@ fn a_submodule_that_is_not_checked_out_is_not_indexed_whatever_the_policy_says()
         submodules::not_indexed_line(&all).as_deref(),
         Some("ours/ (not checked out), vendored/ (not checked out)")
     );
+}
+
+/// `submodules include` and `large include` in a repository that is never indexed: the choice is
+/// recorded, and neither queues nor promises a re-index (tracker #4362).
+#[test]
+fn a_choice_in_a_held_repository_promises_no_re_index() {
+    let f = with_submodules();
+    f.write("dreamference.toml", "code_index_max_files = 1\n");
+    let requests = f.repo.state_dir().join("code_index.requests");
+
+    let (code, out) = f.run(&["submodules", "include", "vendored"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("vendored  indexed (included by you)"), "{out}");
+    assert!(out.contains("more than 1 files, never indexed"), "{out}");
+    assert!(!out.contains("re-index:"), "{out}");
+    assert!(!requests.exists(), "queued: {out}");
+
+    let (code, out) = f.run(&["large", "include"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("recorded in "), "{out}");
+    assert!(out.contains("more than 1 files, never indexed"), "{out}");
+    assert!(!requests.exists(), "queued: {out}");
 }
 
 #[test]
@@ -1479,7 +1501,7 @@ fn a_committer_of_the_superproject_counts_as_ours() {
         ],
     );
     // Someone who applies others' patches: the committer, never the author.
-    let out = Command::new("git")
+    let out = common::git_program()
         .args([
             "-c",
             "user.name=u",
@@ -1536,7 +1558,7 @@ fn merges_by_others_do_not_outvote_your_commits() {
     // Three merge commits by upstream on top of your two.
     let first = git(&lib, &["rev-parse", "HEAD~1"]);
     for n in 0..3 {
-        let out = Command::new("git")
+        let out = common::git_program()
             .args([
                 "-c",
                 "user.name=u",

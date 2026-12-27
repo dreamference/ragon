@@ -1793,6 +1793,23 @@ mod tests {
         }
     }
 
+    /// `ragon_code_semantic` gave no search by meaning and is gone: a settings file that still has
+    /// it changes nothing about the index run (tracker #3888).
+    #[test]
+    fn a_settings_file_cannot_turn_on_a_search_by_meaning_that_does_not_exist() {
+        let (dir, repo) = make_repo(&[
+            ("a.py", "x = 1\n"),
+            ("dreamference.toml", "ragon_code_semantic = true\n"),
+        ]);
+        std::env::set_var("RAGON_CODE_SCRATCH_DIR", dir.path().join("scratch"));
+        let tools = Tools {
+            codebase_memory: Some(dir.path().join("bin/codebase-memory-mcp")),
+            ..fake_tools(dir.path())
+        };
+        let run = universal_run(&repo, &Settings::load(&repo.root), &tools, 0).unwrap();
+        assert_eq!(env_of(&run, "CBM_SEMANTIC_ENABLED"), Some("0"));
+    }
+
     #[test]
     fn codebase_memory_gets_its_own_cache_four_workers_and_three_quarters_of_its_cap() {
         let (dir, repo) = make_repo(&[("a.py", "x = 1\n")]);

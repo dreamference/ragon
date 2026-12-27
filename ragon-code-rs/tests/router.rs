@@ -66,6 +66,22 @@ fn references_added_since_the_snapshot_are_never_silent() {
     assert!(requests.lines().all(|l| l == "index"), "{requests}");
 }
 
+/// A repository that is never indexed says why, and no re-index is asked for or promised (#4362).
+#[test]
+fn a_held_repository_is_reported_and_never_queued() {
+    let f = fixture();
+    f.write("dreamference.toml", "code_index_max_files = 1\n");
+    f.append(
+        "shapes/report.py",
+        "\n\ndef extra():\n    return make_circle(2.0)\n",
+    );
+    let (_, out) = f.run(&["refs", "make_circle"]);
+    assert!(out.contains("more than 1 files, never indexed"), "{out}");
+    assert!(!out.contains("re-index requested"), "{out}");
+    assert!(!out.contains("next launch"), "{out}");
+    assert!(!f.repo.state_dir().join("code_index.requests").exists());
+}
+
 #[test]
 fn committed_edits_count_too() {
     let f = fixture();
