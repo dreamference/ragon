@@ -25,6 +25,7 @@ from conftest import (
     REAL_SPEECH_START,
 )
 
+from dreamference.admin.runner import AdminRunner
 from dreamference.chat import searxng_sidecar, speech_sidecar
 from dreamference.chat.searxng_sidecar import SearxngSidecar
 from dreamference.chat.speech_sidecar import SpeechSidecar
@@ -489,6 +490,9 @@ def test_forge_on_refused_by_the_air_gap_is_not_switched_on(level, monkeypatch):
     if level == "on":
         assert switched == [] and "pull" not in calls
         assert "does not download what is missing, the forge's image" in ForgeService.last_failure
+        # Admin's `forge.on` says the same sentence, not only that Forge did not start.
+        answer = AdminRunner.forge_on({})
+        assert answer["ok"] is False and "does not download what is missing" in answer["summary"]
     else:
         assert switched == [True] and "pull" in calls
         assert "air-gapped" not in ForgeService.last_failure
