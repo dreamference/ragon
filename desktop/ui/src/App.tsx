@@ -1582,8 +1582,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
-        const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
-        if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        try {
+          const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
+          if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        } catch (error) {
+          notice(error);
+        }
       }
     } catch (error) {
       notice(error);
@@ -2005,15 +2009,22 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
-  /** Archives one thread on the server, its managed worktree removed (a snapshot kept for Restore), without an undo entry. */
+  /** Removes a thread's managed worktree before archiving or deleting the thread; a refusal throws before the thread changes. */
+  const removeThreadWorktree = async (threadId: string): Promise<void> => {
+    const link = prefsRef.current.worktreeThreads[threadId] ?? links[threadId];
+    if (!link || !bridge.git.available() || prefsRef.current.permanentWorktrees.includes(link.checkout)) return;
+    const listed = (await bridge.worktrees.list(link.sourceCwd, wtSettings.root)) ?? [];
+    const present = listed.some((entry) => entry.root === link.checkout)
+      || (listed.length > 0 && (await bridge.sameFolders(link.checkout, listed.map((entry) => entry.root)).catch(() => [])).length > 0);
+    if (!present) return;
+    const kept = await bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, threadId);
+    setLink(threadId, { ...link, snapshot: kept });
+  };
+
+  /** Archives one thread on the server, its managed worktree removed first (a snapshot kept for Restore), without an undo entry. */
   const archiveOne = async (threadId: string) => {
+    await removeThreadWorktree(threadId);
     await client.request("thread/archive", { threadId });
-    // Archiving deletes a managed worktree (a snapshot is kept for Restore), never a permanent one.
-    const link = links[threadId];
-    if (link && bridge.git.available() && !prefs.permanentWorktrees.includes(link.checkout)) {
-      bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, threadId)
-        .then((kept) => setLink(threadId, { ...link, snapshot: kept })).catch(notice);
-    }
     dispatch({ type: "archived", threadId });
     setFound((list) => list?.filter((result) => result.thread.id !== threadId) ?? null);
   };
@@ -2123,12 +2134,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const done: string[] = [];
     try {
       for (const thread of chosen) {
+        await removeThreadWorktree(thread.id);
         await client.request("thread/delete", { threadId: thread.id });
         done.push(thread.id);
-        const link = links[thread.id];
-        if (link && bridge.git.available() && !prefs.permanentWorktrees.includes(link.checkout)) {
-          bridge.worktrees.remove(link.sourceCwd, link.checkout, wtSettings.root, thread.id).catch(notice);
-        }
         dispatch({ type: "notification", notification: { method: "thread/deleted", params: { threadId: thread.id } } as ServerNotification });
         setFound((list) => list?.filter((result) => result.thread.id !== thread.id) ?? null);
       }

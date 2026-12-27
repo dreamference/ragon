@@ -304,10 +304,79 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
   return removeChecked(sourceRoot, checkout, name);
 }
 
+/** Nested repositories and submodules inside `checkout` whose work no snapshot of `checkout` holds. */
+async function nestedWork(checkout: string, seen = new Set<string>()): Promise<string[]> {
+  const key = await userFs.pathKey(checkout);
+  if (seen.has(key)) return [];
+  seen.add(key);
+  const found = new Set<string>();
+  const status = (await git(checkout, ["status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignore-submodules=none"])).split("\0");
+  for (let i = 0; i < status.length; i++) {
+    const line = status[i];
+    if (!line) continue;
+    if (line.startsWith("? ") && line.endsWith("/")) {
+      found.add(line.slice(2, -1));
+    } else if (/^[12u] /.test(line)) {
+      const parts = line.split(" ");
+      const sub = parts[2] ?? "";
+      if (line.startsWith("u ")) {
+        if (sub.startsWith("S") || parts.slice(3, 7).includes("160000")) found.add(parts.slice(10).join(" "));
+      } else {
+        const entryPath = parts.slice(line.startsWith("2 ") ? 9 : 8).join(" ");
+        if (/^S(?:C..|.M.|..U)$/.test(sub) || (parts[3] !== "160000" && (parts[4] === "160000" || parts[5] === "160000"))) {
+          found.add(entryPath);
+        }
+        if (line.startsWith("2 ")) i++;
+      }
+    }
+  }
+  const staged = (await git(checkout, ["ls-files", "-z", "--stage"])).split("\0");
+  const gitlinks = new Set<string>();
+  for (const entry of staged) {
+    if (!entry.startsWith("160000 ")) continue;
+    const tab = entry.indexOf("\t");
+    if (tab !== -1) gitlinks.add(entry.slice(tab + 1));
+  }
+  for (const subPath of gitlinks) {
+    const subDir = path.join(checkout, subPath);
+    const stat = await userFs.lstatOrNull(subDir);
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) {
+      found.add(subPath);
+      continue;
+    }
+    const dotGit = await userFs.present(path.join(subDir, ".git"));
+    if (dotGit === "unknown") {
+      found.add(subPath);
+      continue;
+    }
+    if (!dotGit) {
+      if (stat.isDirectory() && (await userFs.readdir(subDir)).length > 0) found.add(subPath);
+      continue;
+    }
+    for (const inner of await nestedWork(subDir, seen)) found.add(`${subPath}/${inner}`);
+    if (
+      (await git(subDir, ["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"])).trim() !== ""
+      || (await git(subDir, ["branch", "-r", "--contains", "HEAD"]).catch(() => "")).trim() === ""
+      || (await git(subDir, ["rev-list", "-n", "1", "--branches", "--not", "--remotes"]).catch(() => "")).trim() !== ""
+      || (await git(subDir, ["rev-parse", "--verify", "--quiet", "refs/stash"]).catch(() => "")).trim() !== ""
+    ) {
+      found.add(subPath);
+    }
+  }
+  return [...found].sort();
+}
+
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
   let saved: string | null = null;
-  // A snapshot that fails keeps the worktree: removing it then would lose the work it was to save.
-  if (name && (await userFs.exists(checkout))) saved = await snapshot(checkout, name);
+  if (name && (await userFs.exists(checkout))) {
+    const nested = await nestedWork(checkout);
+    if (nested.length) {
+      throw new GitError(`${checkout} holds another git repository with work of its own (${nested.join(", ")}): it is not removed`);
+    }
+    // A snapshot that fails keeps the worktree: removing it then would lose the work it was to save.
+    saved = await snapshot(checkout, name);
+  }
   try {
     await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
   } catch {
