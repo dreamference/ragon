@@ -1014,3 +1014,137 @@ def test_adapter_serving_withdraw_removes_only_the_named_adapter(monkeypatch, tm
         "base": BASE,
         "adapters": {"cpp": {"path": "/y"}},
     }
+
+
+def _require_symlinks(tmp_path: pathlib.Path) -> None:
+    try:
+        probe = tmp_path / "may-link"
+        probe.symlink_to(tmp_path, target_is_directory=True)
+        probe.unlink()
+    except (OSError, pytest.skip.Exception):
+        pytest.skip("#1706: the product makes a symlink this Windows account may not make")
+
+
+def _record_protected_unlinks(monkeypatch, protected: set[pathlib.Path]) -> list[str]:
+    attempted: list[str] = []
+    real_path_unlink = pathlib.Path.unlink
+    real_os_unlink = os.unlink
+
+    def observe_path_unlink(self: pathlib.Path, missing_ok: bool = False) -> None:
+        if self in protected:
+            attempted.append(self.name)
+            return
+        real_path_unlink(self, missing_ok=missing_ok)
+
+    def observe_os_unlink(path, *args, **kwargs) -> None:
+        candidate = pathlib.Path(os.fsdecode(path))
+        if candidate in protected:
+            attempted.append(candidate.name)
+            return
+        real_os_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(pathlib.Path, "unlink", observe_path_unlink)
+    monkeypatch.setattr(os, "unlink", observe_os_unlink)
+    return attempted
+
+
+def test_prepare_for_ragon_serve_keeps_user_backups_and_unlisted_shortcuts(
+    verified, monkeypatch, tmp_path
+):
+    _require_symlinks(tmp_path)
+    entry = install()
+    install("cpp")
+    hub = ModelDownloader.get_hf_cache_dir()
+
+    backup = hub / "lora.backup"
+    backup.mkdir()
+    (backup / ".ragon-linked").write_bytes(b"1")
+    (backup / "notes.txt").write_bytes(b"personal")
+
+    unfinished = hub / ".lora.rust.backup.ragon-unfinished"
+    unfinished.mkdir()
+    (unfinished / ".ragon-linked").write_bytes(b"1")
+    (unfinished / "weights").write_bytes(b"backup")
+
+    source = AdapterInstaller.folder_of(entry)
+    personal = hub / "lora.personal-shortcut"
+    personal.symlink_to(source, target_is_directory=True)
+    backup_link = hub / "lora.backup-shortcut"
+    backup_link.symlink_to("lora.backup", target_is_directory=True)
+    offline_link = hub / "lora.offline-shortcut"
+    offline_link.symlink_to("../offline-backup", target_is_directory=True)
+    (hub / "lora.removed").symlink_to("models--removed", target_is_directory=True)
+
+    attempted = _record_protected_unlinks(monkeypatch, {personal, backup_link, offline_link})
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    assert (hub / "lora.cpp").is_symlink()
+
+    # Drop cpp from the store while leaving its snapshot folder on disk, then refresh.
+    AdapterStore.drop("cpp")
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+
+    assert attempted == [], f"startup attempted to unlink unlisted user shortcuts: {attempted}"
+    assert personal.readlink() == source
+    assert backup_link.readlink() == pathlib.Path("lora.backup")
+    assert offline_link.readlink() == pathlib.Path("../offline-backup")
+    assert {p.name: p.read_bytes() for p in backup.iterdir()} == {
+        ".ragon-linked": b"1",
+        "notes.txt": b"personal",
+    }
+    assert {p.name: p.read_bytes() for p in unfinished.iterdir()} == {
+        ".ragon-linked": b"1",
+        "weights": b"backup",
+    }
+    assert (hub / "lora.rust").readlink() == pathlib.Path(entry["snapshot"])
+    assert not (hub / "lora.cpp").is_symlink()
+    assert not (hub / "lora.removed").is_symlink()
+
+
+@pytest.mark.parametrize("kind", ["user-shortcut", "user-folder"])
+def test_prepare_for_ragon_serve_refuses_to_replace_user_entry_at_adapter_name(
+    verified, capsys, tmp_path, kind
+):
+    _require_symlinks(tmp_path)
+    install()
+    hub = ModelDownloader.get_hf_cache_dir()
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    capsys.readouterr()
+
+    alias = hub / "lora.rust"
+    alias.unlink()
+    if kind == "user-shortcut":
+        (hub / "lora.backup").mkdir()
+        alias.symlink_to("lora.backup", target_is_directory=True)
+    else:
+        alias.mkdir()
+        (alias / "notes.txt").write_text("mine", encoding="utf-8")
+
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is False
+    assert "Adapters are not served at this start" in " ".join(capsys.readouterr().out.split())
+    assert not (AdapterServing.gate_dir() / LIST_FILE).exists()
+    if kind == "user-shortcut":
+        assert alias.readlink() == pathlib.Path("lora.backup")
+    else:
+        assert (alias / "notes.txt").read_text(encoding="utf-8") == "mine"
+
+
+def test_prepare_for_ragon_serve_refuses_corrupt_link_record(verified, capsys, tmp_path):
+    _require_symlinks(tmp_path)
+    install()
+    hub = ModelDownloader.get_hf_cache_dir()
+    hub.mkdir(parents=True, exist_ok=True)
+    (hub / "lora.backup").mkdir()
+    shortcut = hub / "lora.personal-shortcut"
+    shortcut.symlink_to("lora.backup", target_is_directory=True)
+
+    state = AdapterServing.gate_dir()
+    state.mkdir(parents=True, exist_ok=True)
+    record_path = state / "library-links.json"
+    record_path.write_text('{"unfinished":', encoding="utf-8")
+
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is False
+    assert "Adapters are not served at this start" in " ".join(capsys.readouterr().out.split())
+    assert not (hub / "lora.rust").is_symlink()
+    assert shortcut.readlink() == pathlib.Path("lora.backup")
+    assert record_path.read_text(encoding="utf-8") == '{"unfinished":'
+    assert not (state / LIST_FILE).exists()
