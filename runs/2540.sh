@@ -9,6 +9,7 @@ require_kit || exit 1
 export RAGON_TEST_BINARY
 RAGON_TEST_BINARY=$(linux_launcher)
 copy_source contracts dreamference scripts tests install.sh
+prepare_run_python || exit 1
 cd "$fixture/source"
 suite=tests/test_node_uninstall.py
 run_pytest 5 \

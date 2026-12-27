@@ -6,6 +6,7 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 4836 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
 copy_source contracts dreamference scripts tests install.sh
+prepare_run_python || exit 1
 cd "$fixture/source"
 PYTHONPATH="$PWD" python3 -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
     tests/test_night_shift.py::test_overlapping_runs_preserve_both_morning_reports 2>&1 | tee "$RUN_EVIDENCE/pytest.log"
