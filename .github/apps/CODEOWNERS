@@ -1945,3 +1945,4 @@
 /tests/test_release_promotion.py @dreamference/release
 /runs/5088.sh @dreamference/release
 /runs/381.sh                                   @dreamference/quality
+/runs/4987.sh                                  @dreamference/quality
