@@ -253,3 +253,14 @@ fn the_status_without_a_search_names_the_remembered_node_and_says_so() {
         assert!(text.ends_with("\nairgapped is on: the local network was not searched for nodes"), "{text}");
     }
 }
+
+/// The desktop app reads these texts (desktop/electron/src/advisor.test.ts, #4742): a change here is one there.
+#[test]
+fn the_status_of_a_node_nobody_asks_is_what_the_desktop_app_reads() {
+    let shared: serde_json::Value = serde_json::from_str(include_str!("../../vectors/advisor/status-not-asked.json")).unwrap();
+    let (resolved, _) = run(None, None, &[peer("box-b", true)], &[]);
+    for case in shared["cases"].as_array().unwrap() {
+        let text = status_not_asked(resolved.as_ref(), Level::Auto, None, case["set_up"].as_bool().unwrap());
+        assert_eq!(text, case["text"].as_str().unwrap());
+    }
+}
