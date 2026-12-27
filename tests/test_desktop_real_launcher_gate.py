@@ -90,3 +90,18 @@ def test_the_work_window_step_runs_the_admin_runner_tests_against_python():
     before = [s for s in steps[:at] if "python -m pip install --no-deps -e ." in s.get("run", "")]
     assert before
     assert "python -m pip install 'argon2-cffi>=23.1.0' 'cryptography>=42.0'" in before[-1]["run"]
+
+
+def test_the_desktop_job_runs_the_app_session_against_the_real_launcher():
+    """app-session.real.test.ts skips without a launcher, so the job must require one (#1264)."""
+    steps = yaml.safe_load((WORKFLOWS / "release-build.yml").read_text())["jobs"]["desktop"][
+        "steps"
+    ]
+    lines = [
+        line
+        for step in steps
+        for line in step.get("run", "").splitlines()
+        if "npx vitest run" in line and "src/app-session.real.test.ts" in line
+    ]
+    assert len(lines) == 1
+    assert lines[0].split()[0] == "RAGON_REQUIRE_REAL=1"
