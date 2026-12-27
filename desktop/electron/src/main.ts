@@ -1298,7 +1298,7 @@ export function createMessageHandler({
       case "worktree/list":
         return worktree.list(await folder(message.sourceCwd), worktreeRoot(message.root));
       case "worktree/remove":
-        return worktree.remove(await folder(message.sourceCwd), message.checkout, worktreeRoot(message.root), message.snapshot);
+        return worktree.remove(await folder(message.sourceCwd), message.checkout, worktreeRoot(message.root), message.snapshot, message.checkOnly === true);
       case "worktree/restore":
         return worktree.restore(await folder(message.sourceCwd), message.snapshot, worktreeRoot(message.root));
       case "worktree/branch":

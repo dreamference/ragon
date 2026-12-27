@@ -459,6 +459,7 @@ export const worktrees = {
   create: (sourceCwd: string, base: string | null, withChanges: boolean, root: string | null, permanent = false) => send<ManagedWorktree>({ type: "worktree/create", sourceCwd, base, withChanges, root, ...(permanent ? { permanent } : {}) }),
   bind: (checkout: string, thread: string) => send<void>({ type: "worktree/bind", checkout, thread }),
   list: (sourceCwd: string, root: string | null) => send<ManagedWorktree[]>({ type: "worktree/list", sourceCwd, root }),
+  checkRemoval: (sourceCwd: string, checkout: string, root: string | null) => send<null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot: null, checkOnly: true }),
   remove: (sourceCwd: string, checkout: string, root: string | null, snapshot: string | null) => send<string | null>({ type: "worktree/remove", sourceCwd, checkout, root, snapshot }),
   restore: (sourceCwd: string, snapshot: string, root: string | null) => send<ManagedWorktree>({ type: "worktree/restore", sourceCwd, snapshot, root }),
   branch: (checkout: string, name: string) => send<string>({ type: "worktree/branch", checkout, name }),

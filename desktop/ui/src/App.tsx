@@ -1582,8 +1582,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
-        const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
-        if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        try {
+          const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
+          if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        } catch (error) {
+          notice(error);
+        }
       }
     } catch (error) {
       notice(error);
@@ -2005,8 +2009,16 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     }
   };
 
+  const checkChatWorktreeRemoval = async (threadId: string) => {
+    const link = links[threadId];
+    if (link && bridge.git.available() && !prefs.permanentWorktrees.includes(link.checkout)) {
+      await bridge.worktrees.checkRemoval(link.sourceCwd, link.checkout, wtSettings.root);
+    }
+  };
+
   /** Archives one thread on the server, its managed worktree removed (a snapshot kept for Restore), without an undo entry. */
   const archiveOne = async (threadId: string) => {
+    await checkChatWorktreeRemoval(threadId);
     await client.request("thread/archive", { threadId });
     // Archiving deletes a managed worktree (a snapshot is kept for Restore), never a permanent one.
     const link = links[threadId];
@@ -2028,8 +2040,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     },
     redo: async () => {
       for (const threadId of threadIds) {
-        await client.request("thread/archive", { threadId });
-        dispatch({ type: "archived", threadId });
+        await archiveOne(threadId);
       }
     },
   });
@@ -2123,6 +2134,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     const done: string[] = [];
     try {
       for (const thread of chosen) {
+        await checkChatWorktreeRemoval(thread.id);
         await client.request("thread/delete", { threadId: thread.id });
         done.push(thread.id);
         const link = links[thread.id];
