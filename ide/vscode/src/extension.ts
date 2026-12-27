@@ -52,6 +52,7 @@ export interface ExtensionOptions {
   run?: Run;
   watch?: Watch;
   authSettleMs?: number;
+  authWatchRetryMs?: number;
   dirExists?: (dir: string) => boolean;
   remoteName?: () => string | undefined;
   composePrompt?: AppServerOptions["composePrompt"];
@@ -65,6 +66,9 @@ interface WebviewSurface {
   readonly webview: vscode.Webview;
   onDidDispose?(listener: () => unknown): vscode.Disposable;
 }
+
+/** How long until a sign-in watch that is not to be had is tried again. */
+const AUTH_WATCH_RETRY_MS = 5000;
 
 /** Where the editor keeps the panel's own preferences: its global state, on this machine. */
 const PREFS_KEY = "ragon.prefs";
@@ -153,6 +157,9 @@ function attachSurface(
     birthtimeNs: bigint;
     handle: { close(): void };
   } | null = null;
+  /** A sign-in or sign-out may have gone unseen since the last watch. */
+  let authUnseen = false;
+  let authRetry: ReturnType<typeof setTimeout> | null = null;
 
   const post = (payload: unknown): void => {
     if (disposed || typeof surface.webview.postMessage !== "function") return;
@@ -236,6 +243,18 @@ function attachSurface(
     filter,
   );
 
+  /**
+   * The folder is there and no watch is: other programs can hold every one the system gives a user. Nothing else
+   * would try again while nobody touches the panel, so a sign-out elsewhere would stay unseen.
+   */
+  function retryAuthWatch(): void {
+    authUnseen = true;
+    authRetry ??= setTimeout(() => {
+      authRetry = null;
+      ensureAuthWatch();
+    }, options.authWatchRetryMs ?? AUTH_WATCH_RETRY_MS);
+  }
+
   function ensureAuthWatch(): void {
     if (disposed) return;
     const home = codexHome(env);
@@ -262,6 +281,7 @@ function attachSurface(
     }
     let attached = false;
     const selfName = path.basename(home);
+    let lost = false;
     const handle = gate.watchAuth(
       home,
       (folder, listener) => {
@@ -270,14 +290,27 @@ function attachSurface(
           if (name !== null && name !== AUTH_FILE && path.basename(name) === selfName) {
             ensureAuthWatch();
           }
+        }, () => {
+          lost = true;
+          if (disposed || !authWatch || authWatch.handle !== handle) return;
+          authWatch.handle.close();
+          authWatch = null;
+          retryAuthWatch();
         });
         attached = true;
         return inner;
       },
       options.authSettleMs,
     );
-    if (attached) {
-      authWatch = { home, dev: dir.dev, ino: dir.ino, birthtimeNs: dir.birthtimeNs, handle };
+    if (!attached || lost) {
+      handle.close();
+      retryAuthWatch();
+      return;
+    }
+    authWatch = { home, dev: dir.dev, ino: dir.ino, birthtimeNs: dir.birthtimeNs, handle };
+    if (authUnseen) {
+      authUnseen = false;
+      void gate.authChanged();
     }
   }
 
@@ -408,6 +441,7 @@ function attachSurface(
       disposed = true;
       activeSessions.delete(session);
       onDisposed?.();
+      if (authRetry) clearTimeout(authRetry);
       if (authWatch) {
         authWatch.handle.close();
         authWatch = null;

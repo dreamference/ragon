@@ -401,8 +401,9 @@ export class AppServer implements Requester {
       const compose = this.options.composePrompt ?? composePrompt;
       prompt = { name: promptName, text: await compose(ragon, promptName, root, composeEnv) };
     }
-    const thread = airgapThread(message);
-    const needsLevel = thread !== null || levelMatters(message);
+    const hostAnswer = this.filter.hostAnswerThread(message);
+    const thread = hostAnswer ?? airgapThread(message);
+    const needsLevel = thread !== null || hostAnswer !== undefined || levelMatters(message);
     let on = true;
     if (!needsLevel) {
       on = false;

@@ -192,6 +192,8 @@ interface Turn {
   diff: string;
   /** Files that were not there when a change to create them was first announced. */
   absent: Set<string>;
+  /** The changes in progress whose newest list cannot be read, after one that could. */
+  unread: Set<string>;
 }
 
 /** The agent's rule for the names in a turn's diff: the nearest folder with `.git`, else the working folder. */
@@ -422,7 +424,7 @@ export class DiffSession {
       if (cwd === null || relativeInside(this.on, this.root, cwd) === null) return;
       if (this.turns.size >= MAX_TURNS) return;
       this.turns.set(key, {
-        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(this.on, diffPathKey(cwd)), diff: "", absent: new Set(),
+        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(this.on, diffPathKey(cwd)), diff: "", absent: new Set(), unread: new Set(),
       });
       return;
     }
@@ -450,6 +452,7 @@ export class DiffSession {
       if (done) turn.invalid = true;
       // The newest change cannot be shown: a diff of an older one must not pass for it.
       if (typeof itemId === "string" && !turn.items.get(itemId)?.done && turn.items.delete(itemId)) {
+        turn.unread.add(itemId);
         this.documents.update(this, key);
       }
       return;
@@ -462,6 +465,7 @@ export class DiffSession {
       return;
     }
     if (!done) this.noteAbsent(turn, changes);
+    turn.unread.delete(itemId);
     turn.items.set(itemId, { changes, done });
     if (turn.items.size > MAX_FILES || [...turn.items.values()].reduce((count, item) => count + item.changes.length, 0) > MAX_FILES) {
       turn.items.clear();
@@ -478,6 +482,11 @@ export class DiffSession {
       const file = resolveFile(this.on, this.root, turn.cwd, move ?? change.path);
       if (file && isAbsent(this.on, file)) turn.absent.add(file);
     }
+  }
+
+  /** Whether the newest list of this change cannot be read: it takes a decline and nothing else. */
+  unread(turnKey: string, itemId: string): boolean {
+    return this.turns.get(turnKey)?.unread.has(itemId) ?? false;
   }
 
   views(turnKey?: string): View[] {
@@ -791,10 +800,13 @@ export class DiffDocuments implements vscode.Disposable {
     return several.length === 1 ? tabSides(several[0]) : [];
   }
 
-  /** The one item the given diff, or the active tab, proposes; null when it is none, several, out of date or not to be told. */
-  shown(uri?: unknown): ShownProposal | null {
+  /**
+   * The one item the given diff, or the active tab, proposes; null when it is none, several, out of date or not to be told.
+   * To decline it, its newest list need not be readable.
+   */
+  shown(uri?: unknown, declining = false): ShownProposal | null {
     const shown = this.proposalIn(this.sidesFor(uri));
-    if (!shown || this.current(shown)) return shown;
+    if (!shown || this.current(shown) || (declining && shown.session.unread(shown.turn, shown.item))) return shown;
     this.update(shown.session, shown.turn);
     return null;
   }
@@ -885,10 +897,12 @@ export class DiffDocuments implements vscode.Disposable {
     if (!entries?.size) return;
     const views = new Map(session.views(turnKey).map((view) => [view.proposal, view]));
     for (const [key, pair] of entries) {
-      if (JSON.parse(key)[0] !== turnKey) continue;
+      const [turn, item] = JSON.parse(key) as [string, string, string];
+      if (turn !== turnKey) continue;
       const view = views.get(key);
+      const missing = session.unread(turn, item) ? this.strings.nativeDiffUnread : this.strings.nativeDiffUnavailable;
       for (const [index, doc] of pair.entries()) {
-        const text = view ? (index ? view.after : view.before) : this.strings.nativeDiffUnavailable;
+        const text = view ? (index ? view.after : view.before) : missing;
         if (doc.text !== text) {
           doc.text = text;
           this.emitters[doc.scheme].fire(doc.uri);

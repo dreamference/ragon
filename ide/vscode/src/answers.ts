@@ -237,6 +237,21 @@ function knownRule(decision: unknown): boolean {
   return isObject(rule) && holds(rule, ["host", "action"]) && named(rule.host) && (rule.action === "allow" || rule.action === "deny");
 }
 
+/**
+ * Whether an answer saves a rule that lets a host through: any host rule that does not say `deny`. The server knows
+ * the rule by one name in the answers of today and by another in the older ones. `allows_host` in
+ * `ragon-rs/web/src/approvals.rs` is held to the same cases (`hosts` of `approval-answers.json`).
+ */
+export function allowsHost(answer: unknown): boolean {
+  const decision = isObject(answer) ? answer.decision : null;
+  if (!isObject(decision)) return false;
+  return [decision.applyNetworkPolicyAmendment, decision.network_policy_amendment].some((rule) => {
+    if (rule === undefined) return false;
+    const inner = isObject(rule) ? rule.network_policy_amendment : null;
+    return !isObject(inner) || inner.action !== "deny";
+  });
+}
+
 /** Whether a command request's listed answer is one the panel can read: a plain answer or a rule it knows. */
 const knownAnswer = (answer: unknown): boolean => [...APPROVING, ...REFUSING].includes(answer as string) || knownRule(answer);
 

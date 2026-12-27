@@ -1,9 +1,10 @@
 //! `ragon ide install`: Ragon's editor extension into the VS Code family editors on this machine
 //! (specs/DREAMFERENCE_RAGON_IDE_EXTENSION.md, row I11).
 //!
-//! The extension is one platform-neutral `.vsix`, `ragon-vscode-<version>.vsix`, which the release
-//! workflow builds (`.github/workflows/ide-extension.yml`), lists in the release's signed
-//! `SHA256SUMS` and attaches to the release. This command:
+//! The extension is one platform-neutral `.vsix`, `ragon-vscode-<version>.vsix`. No release carries
+//! one yet, so for now the command needs `--vsix`; the release workflow can build it
+//! (`.github/workflows/ide-extension.yml`), list it in the release's signed `SHA256SUMS` and attach
+//! it to the release, and the download below then finds it. This command:
 //!
 //! 1. takes the `.vsix` from `--vsix <file>` when given (an offline install, or a package built
 //!    with `cd ide/vscode && npm run package`); otherwise downloads the one of this `ragon`'s own
@@ -35,8 +36,9 @@ pub const EXTENSION_ID: &str = "dreamference.ragon";
 /// tried: VS Code, its Insiders build, and the open-source builds.
 pub const EDITOR_COMMANDS: [&str; 4] = ["code", "code-insiders", "codium", "codium-insiders"];
 
-/// The release page, for the `.vsix` by hand.
-const RELEASES_PAGE: &str = "https://github.com/dreamference/ragon/releases";
+/// What to do while no release carries the `.vsix`.
+const NO_PACKAGE_YET: &str = "no package of the editor extension comes with Ragon yet; build one from Ragon's source \
+    (docs/ide.md says how) and pass it with --vsix <file>";
 
 const USAGE: &str = "\
 Usage: ragon ide install [--vsix <file>] [--editor <name or path>]... [--dry-run]
@@ -44,7 +46,10 @@ Usage: ragon ide install [--vsix <file>] [--editor <name or path>]... [--dry-run
 Installs Ragon's extension into the VS Code family editors on this machine (VS Code, VS Code
 Insiders, VSCodium): every one found, or those --editor names.
 
-  --vsix <file>     install this .vsix instead of downloading the release's
+No package of the extension comes with Ragon yet. Until one does, build one from Ragon's source
+(docs/ide.md says how) and pass the file with --vsix.
+
+  --vsix <file>     install this .vsix instead of looking for one in the release
   --editor <tool>   an editor's command-line tool, by name (code, code-insiders, codium,
                     codium-insiders) or by path; may be given more than once
   --dry-run         say what would be installed where, and change nothing";
@@ -281,7 +286,7 @@ where
     Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
 {
     if !assets.contains_key(asset) {
-        bail!("release {tag} carries no {asset}; the editor extension is on releases from 0.9.10 on");
+        bail!("release {tag} carries no {asset}: {NO_PACKAGE_YET}");
     }
     require_signature(
         assets.contains_key(release_signature::SUMS_ASSET),
@@ -390,7 +395,7 @@ fn validated_release(release: &serde_json::Value, wanted_tag: Option<&str>) -> a
                 bail!("refusing draft or pre-release {tag} from latest release endpoint");
             }
             if decide(Some("0.9.10"), version) == Decision::NewerThanRelease {
-                bail!("refusing release {tag} older than 0.9.10; the editor extension is on releases from 0.9.10 on");
+                bail!("refusing release {tag} older than 0.9.10: {NO_PACKAGE_YET}");
             }
             tag
         }
@@ -450,12 +455,14 @@ fn write_staged_vsix(dir: &Path, asset: &str, bytes: &[u8]) -> anyhow::Result<Pa
 
 /// The release whose `.vsix` this `ragon` installs: its own, or the latest for a build from source.
 fn release_url(repo: &str) -> (String, Option<String>) {
+    // Where the release is read from is no part of what is trusted: every package goes through `verified_vsix`.
+    let api = crate::update::api_base();
     match RAGON_VERSION {
         Some(version) => {
             let tag = format!("v{}", version.trim_start_matches('v'));
-            (format!("https://api.github.com/repos/{repo}/releases/tags/{tag}"), Some(tag))
+            (format!("{api}repos/{repo}/releases/tags/{tag}"), Some(tag))
         }
-        None => (format!("https://api.github.com/repos/{repo}/releases/latest"), None),
+        None => (format!("{api}repos/{repo}/releases/latest"), None),
     }
 }
 
@@ -500,7 +507,7 @@ async fn download_vsix(dir: &Path) -> anyhow::Result<PathBuf> {
         .context("could not reach GitHub; with no network, pass the .vsix with --vsix <file>")?;
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         bail!(
-            "found no release {} of {repo}; download the .vsix from {RELEASES_PAGE} and pass it with --vsix <file>",
+            "found no release {} of {repo}: {NO_PACKAGE_YET}",
             wanted_tag.as_deref().unwrap_or("(latest)")
         );
     }
@@ -518,7 +525,7 @@ async fn download_vsix(dir: &Path) -> anyhow::Result<PathBuf> {
             anyhow::Ok(response.bytes().await?.to_vec())
         }
     };
-    let trusted = release_signature::parse_keys(release_signature::TRUSTED_KEYS)?;
+    let trusted = release_signature::trusted_keys()?;
     let bytes = verified_vsix(&assets, &download, &tag, &asset, &trusted).await?;
     write_staged_vsix(dir, &asset, &bytes)
 }

@@ -52,8 +52,11 @@ export interface AccountHost {
   refresh?(): void;
 }
 
-/** Watches a folder: `listener` gets the name of the entry that changed (null when the platform does not say). */
-export type Watch = (folder: string, listener: (name: string | null) => void) => { close(): void };
+/**
+ * Watches a folder: `listener` gets the name of the entry that changed (null when the platform does not say);
+ * `lost` is called when the watch broke and says nothing more. Throws when no watch is to be had.
+ */
+export type Watch = (folder: string, listener: (name: string | null) => void, lost?: () => void) => { close(): void };
 
 /** The file whose change means another window or a terminal may have signed in or out. */
 export const AUTH_FILE = "auth.json";
@@ -62,9 +65,12 @@ export const AUTH_FILE = "auth.json";
 export const AUTH_SETTLE_MS = 250;
 
 /** The folder, not the file: the file is replaced by a rename, which ends a watch on the file itself. */
-export const watchFolder: Watch = (folder, listener) => {
+export const watchFolder: Watch = (folder, listener, lost) => {
   const watcher = fs.watch(folder, { persistent: false }, (_event, name) => listener(name === null ? null : String(name)));
-  watcher.on("error", () => watcher.close());
+  watcher.on("error", () => {
+    watcher.close();
+    lost?.();
+  });
   return watcher;
 };
 

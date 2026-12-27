@@ -23,6 +23,7 @@ import {
 // Plain Node, no Electron: the desktop app's own reading of the Ask folders, so both hosts tell an Ask thread the same way.
 import { env } from "vscode";
 import { stringsFor } from "./strings";
+import { allowsHost } from "./answers";
 import { WaitingRequests } from "./waiting";
 import { automationsEnabledByRequirements, folderOf, isWorkFolder } from "../../../desktop/electron/src/ask";
 
@@ -201,15 +202,26 @@ export class PolicyFilter {
   }
 
   /**
+   * For an answer that lets a host through, the thread whose request it answers, whose air-gap level decides
+   * (null when the request names none); undefined for every other message.
+   */
+  hostAnswerThread(message: unknown): string | null | undefined {
+    if (!isObject(message) || typeof message.method === "string" || !allowsHost(message.result)) return undefined;
+    return this.pending.threadOf(JSON.stringify(message.id));
+  }
+
+  /**
    * One protocol message from the panel, vetted by the shared policy against this child's pending requests. An
    * answer has the form its request's method takes and says in `seen` which request its card showed; only a refusal goes
-   * without (answers.ts). That is read here and not sent on.
+   * without (answers.ts). That is read here and not sent on. One that lets a host through is not sent while airgapped is on.
    */
   fromPanel(message: unknown, prompts: PromptSource): FromPanel {
     try {
       let bare = message;
       if (isObject(message) && typeof message.method !== "string" && "id" in message) {
         const { seen, ...answer } = message;
+        const asking = this.hostAnswerThread(message);
+        if (asking !== undefined && prompts.airgappedOn(asking)) throw new Error(stringsFor(env.language).approvalAirgapped);
         const refused = this.pending.refusal(JSON.stringify(message.id), answer, seen);
         if (refused) throw new Error(stringsFor(env.language)[refused]);
         bare = answer;

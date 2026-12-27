@@ -49,6 +49,11 @@ export class WaitingRequests {
     return [...this.requests.keys()];
   }
 
+  /** The thread that asks under this id; null when nothing waits there or the request names none. */
+  threadOf(key: string): string | null {
+    return this.requests.get(key)?.thread || null;
+  }
+
   delete(key: string): void {
     this.requests.delete(key);
   }

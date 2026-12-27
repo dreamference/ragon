@@ -419,7 +419,7 @@ export class ApprovalSession {
 /** The title-bar commands and the listeners that keep an open diff true to the disk. */
 export function registerApprovals(documents: DiffDocuments): vscode.Disposable[] {
   const answer = async (decision: "accept" | "decline", uri: unknown): Promise<void> => {
-    const shown = documents.shown(uri);
+    const shown = documents.shown(uri, decision === "decline");
     const problem = shown?.session.approvals
       ? await shown.session.approvals.answerShown(shown, decision)
       : documents.strings.approvalGone;
