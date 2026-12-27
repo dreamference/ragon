@@ -8,7 +8,9 @@
 #[cfg(unix)]
 pub(super) use unix::{Conn, Listener, connect, private_dir};
 #[cfg(windows)]
-pub(super) use windows::{Conn, Listener, connect, only_this_account, private_dir};
+pub(super) use windows::{
+    Conn, Listener, client_sid, connect, only_this_account, own_sid, pipe, private_dir,
+};
 
 #[cfg(unix)]
 mod unix {
@@ -177,6 +179,7 @@ mod windows {
     use std::fs::OpenOptions;
     use std::io::{self, ErrorKind, Read, Write};
     use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle, RawHandle};
     use std::path::Path;
     use std::ptr::null_mut;
     use std::time::Duration;
@@ -255,7 +258,7 @@ mod windows {
         }
     }
 
-    fn own_sid() -> io::Result<String> {
+    pub fn own_sid() -> io::Result<String> {
         let mut token = Handle(0 as HANDLE);
         // SAFETY: the pseudo handle of this process and an out-pointer.
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token.0) } == 0 {
@@ -265,11 +268,11 @@ mod windows {
     }
 
     /// The account at the other end. Windows allows it only once something was read from the pipe.
-    fn client_sid(pipe: &Handle) -> io::Result<String> {
+    pub fn client_sid(pipe: BorrowedHandle<'_>) -> io::Result<String> {
         // SAFETY: a connected server end; the thread takes its own identity back before going on,
         // and does not go on when it cannot.
         unsafe {
-            if ImpersonateNamedPipeClient(pipe.0) == 0 {
+            if ImpersonateNamedPipeClient(pipe.as_raw_handle() as HANDLE) == 0 {
                 return Err(io::Error::last_os_error());
             }
             let mut token = Handle(0 as HANDLE);
@@ -288,7 +291,7 @@ mod windows {
     }
 
     /// The pipe's name carries a digest of the directory, so two of them do not share an endpoint.
-    fn pipe(dir: &Path, component: &str) -> String {
+    pub fn pipe(dir: &Path, component: &str) -> String {
         let mut digest = Sha256::new();
         for unit in dir.as_os_str().encode_wide() {
             digest.update(unit.to_le_bytes());
@@ -478,7 +481,9 @@ mod windows {
                 };
             }
             if let Some(sid) = &self.sid {
-                if client_sid(&self.pipe).ok().as_ref() != Some(sid) {
+                // SAFETY: the pipe stays open for as long as `self` is borrowed.
+                let pipe = unsafe { BorrowedHandle::borrow_raw(self.pipe.0 as RawHandle) };
+                if client_sid(pipe).ok().as_ref() != Some(sid) {
                     return Err(ErrorKind::PermissionDenied.into());
                 }
                 self.sid = None;

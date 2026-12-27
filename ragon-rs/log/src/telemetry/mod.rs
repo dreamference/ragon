@@ -107,6 +107,24 @@ pub fn only_this_account(path: &Path) -> std::io::Result<()> {
     ipc::only_this_account(path)
 }
 
+/// The name of a component's pipe for the store in `dir`.
+#[cfg(windows)]
+pub fn pipe_name(dir: &Path, component: &str) -> String {
+    ipc::pipe(dir, component)
+}
+
+/// The SID of this account.
+#[cfg(windows)]
+pub fn own_sid() -> std::io::Result<String> {
+    ipc::own_sid()
+}
+
+/// The SID of the account at the other end of a pipe's server end, from which something was read.
+#[cfg(windows)]
+pub fn pipe_client_sid(pipe: std::os::windows::io::BorrowedHandle<'_>) -> std::io::Result<String> {
+    ipc::client_sid(pipe)
+}
+
 fn home() -> Option<PathBuf> {
     let name = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
     std::env::var_os(name)
