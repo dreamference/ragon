@@ -3,65 +3,11 @@
 //! ancestry check and the namespace change. On macOS (and as defense-in-depth on Linux),
 //! exclusive cross-directory moves are paired with handle-relative pre/post ancestry
 //! verification (`F_GETPATH` on Apple plus strict-ancestor stamps) and pre-discard rollback.
+//! On Windows every folder from the selected tree down to the parent is held open without delete
+//! sharing during a move (`VerifiedParent`), so that none of them can be moved meanwhile.
 use super::*;
 
-pub(super) fn move_exclusive(
-    from: &File,
-    old: &OsStr,
-    to: &File,
-    new: &OsStr,
-) -> Result<(), UndoError> {
-    #[cfg(any(target_os = "linux", target_vendor = "apple"))]
-    {
-        at::renameat_with(from, old, to, new, at::RenameFlags::NOREPLACE)?;
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
-    {
-        let _ = (from, old, to, new);
-        Err(UndoError::UnsafeFolder(
-            "exclusive undo moves are unavailable".into(),
-        ))
-    }
-}
-
-fn unavailable_stage() -> UndoError {
-    UndoError::UnsafeFolder(
-        "undo requires private staging on the selected folder's filesystem".into(),
-    )
-}
-
-// Darwin ACLs can grant write/delete-child independently of the Unix mode bits.
-// Require an absent or empty ACL on the stage and its enclosing namespace.
-#[cfg(target_vendor = "apple")]
-fn require_mode_only(dir: &File) -> Result<(), UndoError> {
-    use std::os::fd::AsRawFd;
-    unsafe extern "C" {
-        fn acl_get_fd(fd: libc::c_int) -> *mut libc::c_void;
-        fn acl_get_entry(
-            acl: *mut libc::c_void,
-            index: libc::c_int,
-            entry: *mut *mut libc::c_void,
-        ) -> libc::c_int;
-        fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
-    }
-    // SAFETY: the File owns the fd. A non-null acl_get_fd result belongs to the caller.
-    let acl = unsafe { acl_get_fd(dir.as_raw_fd()) };
-    if acl.is_null() && io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
-        return Ok(());
-    }
-    if !acl.is_null() {
-        let mut first = std::ptr::null_mut();
-        // Darwin returns EINVAL when index zero is past the end of a valid, empty ACL.
-        let empty = unsafe { acl_get_entry(acl, 0, &mut first) } == -1
-            && io::Error::last_os_error().raw_os_error() == Some(libc::EINVAL);
-        unsafe { acl_free(acl) };
-        if empty {
-            return Ok(());
-        }
-    }
-    Err(unavailable_stage())
-}
+use super::os::move_exclusive;
 
 pub(super) struct PrivateStage {
     display_path: PathBuf,
@@ -69,6 +15,9 @@ pub(super) struct PrivateStage {
     name: String,
     id: Stamp,
     pub(super) dir: File,
+    /// Keeps the stage in its place until it is removed.
+    #[cfg(windows)]
+    pin: std::sync::Mutex<Option<File>>,
 }
 
 impl PrivateStage {
@@ -83,19 +32,8 @@ impl PrivateStage {
         Self::create_in(open_root(base)?, base, ".ragon-undo-stage-", root)
     }
 
-    fn verify_parent(parent: &File) -> Result<(), UndoError> {
-        #[cfg(target_vendor = "apple")]
-        require_mode_only(parent)?;
-        let st = fstat(parent)?;
-        // SAFETY: geteuid has no preconditions.
-        if st.st_uid != unsafe { libc::geteuid() } || st.st_mode & 0o022 != 0 {
-            return Err(unavailable_stage());
-        }
-        Ok(())
-    }
-
     fn create_in(parent: File, base: &Path, prefix: &str, root: &File) -> Result<Self, UndoError> {
-        Self::verify_parent(&parent)?;
+        os::verify_stage_parent(&parent)?;
         let mount = mount_id(root)?;
         if mount_id(&parent)? != mount
             || Stamp::for_file(&parent)?.dev != Stamp::for_file(root)?.dev
@@ -111,12 +49,17 @@ impl PrivateStage {
         for _ in 0..64 {
             let seq = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
             let name = format!("{prefix}{}-{seed:016x}-{seq}", std::process::id());
-            match mkdirat(&parent, name.as_str(), Mode::RWXU) {
+            match os::make_private_dir(&parent, name.as_ref()) {
                 Ok(()) => {}
-                Err(rustix::io::Errno::EXIST) => continue,
-                Err(
-                    rustix::io::Errno::ACCESS | rustix::io::Errno::PERM | rustix::io::Errno::ROFS,
-                ) => return Err(unavailable_stage()),
+                Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+                    ) =>
+                {
+                    return Err(unavailable_stage());
+                }
                 Err(err) => return Err(err.into()),
             }
             // A failed reopen or identity check gives no authority to alter this name.
@@ -124,26 +67,20 @@ impl PrivateStage {
             let (dir, id) = (|| {
                 let named = stamp(&parent, name.as_ref())?.ok_or_else(changed)?;
                 let dir = directory(&parent, name.as_ref())?;
-                #[cfg(target_vendor = "apple")]
-                require_mode_only(&dir)?;
-                let raw = fstat(&dir)?;
-                let id = Stamp::from(raw);
-                // SAFETY: geteuid has no preconditions.
-                if raw.st_uid != unsafe { libc::geteuid() }
-                    || named != id
+                os::verify_stage(&dir)?;
+                let id = Stamp::for_file(&dir)?;
+                if named != id
                     || id.mode & 0o7777 != 0o700
-                    || id.links != 2
+                    || id.links != os::EMPTY_DIR_LINKS
                     || id.dev != Stamp::for_file(&parent)?.dev
                     || mount_id(&dir)? != mount
                 {
                     return Err(unavailable_stage());
                 }
-                if Dir::read_from(&dir)?.any(|entry| {
-                    !entry.is_ok_and(|e| matches!(e.file_name().to_bytes(), b"." | b".."))
-                }) {
+                if !os::names(&dir)?.is_empty() {
                     return Err(unavailable_stage());
                 }
-                parent.sync_all()?;
+                os::sync_dir(&parent)?;
                 Ok((dir, id))
             })()
             .map_err(|err: UndoError| {
@@ -152,6 +89,14 @@ impl PrivateStage {
                     path.display()
                 ))
             })?;
+            #[cfg(windows)]
+            let pin = {
+                let pin = os::pin_directory(&parent, name.as_ref())?;
+                if !Stamp::for_file(&pin)?.same_dir(id) {
+                    return Err(changed());
+                }
+                std::sync::Mutex::new(Some(pin))
+            };
             // Never recursively discard a concurrent entry that could not be put back.
             return Ok(Self {
                 display_path: path,
@@ -159,6 +104,8 @@ impl PrivateStage {
                 name,
                 id,
                 dir,
+                #[cfg(windows)]
+                pin,
             });
         }
         Err(unavailable_stage())
@@ -166,7 +113,7 @@ impl PrivateStage {
 
     pub(super) fn finish<T>(&self, result: Result<T, UndoError>) -> Result<T, UndoError> {
         let cleanup = (|| {
-            Self::verify_parent(&self.parent)?;
+            os::verify_stage_parent(&self.parent)?;
             let name = OsStr::new(&self.name);
             let live = stamp(&self.parent, name)?.ok_or_else(changed)?;
             if !live.same_dir(self.id)
@@ -177,7 +124,9 @@ impl PrivateStage {
                     "staging directory identity changed".into(),
                 ));
             }
-            unlinkat(&self.parent, name, AtFlags::REMOVEDIR)?;
+            #[cfg(windows)]
+            self.pin.lock().map_err(|_| changed())?.take();
+            os::remove_dir(&self.parent, name)?;
             Ok(())
         })();
         if let Err(err) = cleanup {
@@ -222,30 +171,26 @@ fn confine(root: &File, stage: &File) -> bool {
     result.is_ok_and(|s| s.ruleset == RulesetStatus::FullyEnforced)
 }
 
-const fn can_confine_move(is_linux: bool, is_apple: bool, confined: bool, nested: bool) -> bool {
-    (is_linux && confined) || ((is_linux || is_apple) && !nested)
+/// `can_confine` is Linux, whose kernel may do it, and Windows, whose pins always do.
+const fn can_confine_move(can_confine: bool, is_apple: bool, confined: bool, nested: bool) -> bool {
+    (can_confine && confined) || ((can_confine || is_apple) && !nested)
 }
 
 fn write_stage_origin(stage: &File, staged: &str, path_bytes: &[u8]) -> Result<(), UndoError> {
     use std::io::Write as _;
     let origin_name = format!("{staged}.path");
-    let mut file = File::from(openat(
-        stage,
-        origin_name.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::RUSR | Mode::WUSR,
-    )?);
+    let mut file = os::create_file(stage, origin_name.as_ref())?;
     if let Err(err) = file.write_all(path_bytes).and_then(|()| file.sync_data()) {
-        unlinkat(stage, origin_name.as_str(), AtFlags::empty())?;
+        os::unlink(stage, origin_name.as_ref())?;
         return Err(err.into());
     }
-    stage.sync_all()?;
+    os::sync_dir(stage)?;
     Ok(())
 }
 
 fn remove_stage_origin(stage: &File, staged: &str) -> Result<(), UndoError> {
     let origin_name = format!("{staged}.path");
-    unlinkat(stage, origin_name.as_str(), AtFlags::empty())?;
+    os::unlink(stage, origin_name.as_ref())?;
     Ok(())
 }
 
@@ -253,7 +198,7 @@ pub(super) struct Mutation {
     pub(super) stage: File,
     confined: bool,
     // Removing one captured name changes ctime and nlink at all surviving aliases.
-    aliases: BTreeMap<(u64, u64), Stamp>,
+    aliases: BTreeMap<(u64, os::Ino), Stamp>,
 }
 
 impl Mutation {
@@ -267,7 +212,7 @@ impl Mutation {
         #[cfg(target_os = "linux")]
         let confined = confine(root, &stage);
         #[cfg(not(target_os = "linux"))]
-        let confined = false;
+        let confined = cfg!(windows);
         Ok(Self {
             stage,
             confined,
@@ -278,7 +223,7 @@ impl Mutation {
     pub(super) fn require_parent(&self, rel: &RelPath) -> Result<(), UndoError> {
         let nested = rel.as_bytes().contains(&b'/');
         if !can_confine_move(
-            cfg!(target_os = "linux"),
+            cfg!(any(target_os = "linux", windows)),
             cfg!(target_vendor = "apple"),
             self.confined,
             nested,
@@ -305,21 +250,17 @@ impl Mutation {
     pub(super) fn probe(&self, private: &PrivateStage, root: &File) -> Result<(), UndoError> {
         let marker = "probe";
         let live = format!(".ragon-{}", private.name);
-        let file = File::from(openat(
-            &self.stage,
-            marker,
-            OFlags::CREATE | OFlags::EXCL | OFlags::WRONLY | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
+        let file = os::create_file(&self.stage, marker.as_ref())?;
+        os::set_mode(&file, 0)?;
         let id = Stamp::for_file(&file)?;
         write_stage_origin(&self.stage, marker, live.as_bytes())?;
         if let Err(err) = move_exclusive(&self.stage, marker.as_ref(), root, live.as_ref()) {
-            unlinkat(&self.stage, marker, AtFlags::empty())?;
+            os::unlink(&self.stage, marker.as_ref())?;
             remove_stage_origin(&self.stage, marker)?;
             return Err(err);
         }
         self.reclaim(root, live.as_ref(), marker, id)?;
-        unlinkat(&self.stage, marker, AtFlags::empty())?;
+        os::unlink(&self.stage, marker.as_ref())?;
         remove_stage_origin(&self.stage, marker)
     }
 
@@ -351,7 +292,7 @@ impl Mutation {
     ) -> Result<(), UndoError> {
         self.require_parent(&vp.rel)?;
         ws.verify_after_move(vp)?;
-        let name = leaf(&vp.rel);
+        let name = &*leaf(&vp.rel);
         let id = stamp(&self.stage, staged.as_ref())?.ok_or_else(changed)?;
         write_stage_origin(&self.stage, staged, vp.rel.as_bytes())?;
         if let Err(err) = move_exclusive(&self.stage, staged.as_ref(), &vp.dir, name) {
@@ -384,14 +325,14 @@ impl Mutation {
     ) -> Result<File, UndoError> {
         self.require_parent(&vp.rel)?;
         let staged = self.name();
-        mkdirat(&self.stage, staged.as_str(), Mode::RWXU)?;
+        os::make_private_dir(&self.stage, staged.as_ref())?;
         let child = directory(&self.stage, staged.as_ref())?;
         let id = Stamp::for_file(&child)?;
         if let Err(err) = self.publish(ws, vp, &staged) {
             if stamp(&self.stage, staged.as_ref())?.is_some_and(|s| s.same_renamed_leaf(id))
                 && stamp(&self.stage, format!("{staged}.path").as_ref())?.is_none()
             {
-                unlinkat(&self.stage, staged.as_str(), AtFlags::REMOVEDIR)?;
+                os::remove_dir(&self.stage, staged.as_ref())?;
             }
             return Err(err);
         }
@@ -433,12 +374,12 @@ impl Mutation {
         post_move_check: impl FnOnce(()) -> Result<(), UndoError>,
     ) -> Result<(), UndoError> {
         let expected = self.expected(scan, rel).ok_or_else(changed)?;
-        verify(parent, leaf(rel), Some(expected))?;
+        verify(parent, &leaf(rel), Some(expected))?;
         let staged = self.name();
         // Keep the original byte path with any claimed item left by a crash or a
         // failed rollback, including a concurrent entry absent from the recovery tree.
         write_stage_origin(&self.stage, &staged, rel.as_bytes())?;
-        if let Err(err) = move_exclusive(parent, leaf(rel), &self.stage, staged.as_ref()) {
+        if let Err(err) = move_exclusive(parent, &leaf(rel), &self.stage, staged.as_ref()) {
             remove_stage_origin(&self.stage, &staged)?;
             return Err(err);
         }
@@ -450,7 +391,7 @@ impl Mutation {
         post_move_check(())?;
         let claimed = stamp(&self.stage, staged.as_ref())?.ok_or_else(changed)?;
         if !claimed.same_dir(expected) && !claimed.same_renamed_leaf(expected) {
-            move_exclusive(&self.stage, staged.as_ref(), parent, leaf(rel)).map_err(|back| {
+            move_exclusive(&self.stage, staged.as_ref(), parent, &leaf(rel)).map_err(|back| {
                 UndoError::UnsafeStore(format!(
                     "incomplete recovery of {} ({back})",
                     rel.display_lossy()
@@ -481,12 +422,9 @@ impl Mutation {
         }
         if actual.kind() == FileType::Directory {
             let dir = directory(&self.stage, name.as_ref())?;
-            let children = Dir::read_from(&dir)?
-                .filter_map(|e| match e {
-                    Ok(e) if matches!(e.file_name().to_bytes(), b"." | b"..") => None,
-                    Ok(e) => Some(rel.child(e.file_name().to_bytes())),
-                    Err(e) => Some(Err(e.into())),
-                })
+            let children = os::names(&dir)?
+                .iter()
+                .map(|name| rel.child(name))
                 .collect::<Result<Vec<_>, _>>()?;
             if children.iter().any(|c| !remove.contains(c)) {
                 return Err(changed());
@@ -495,16 +433,17 @@ impl Mutation {
             let widen = !children.is_empty() && mode & 0o300 != 0o300;
             // Only a directory claimed directly into the private store can be chmod'ed.
             if widen {
-                at::fchmod(&dir, Mode::from_raw_mode((mode | 0o300) as _))?;
+                os::set_mode(&dir, mode | 0o300)?;
             }
             let result = children
                 .iter()
                 .try_for_each(|c| self.remove_staged(&dir, c, scan, remove));
             if widen {
-                at::fchmod(&dir, Mode::from_raw_mode(mode as _))?;
+                os::set_mode(&dir, mode)?;
             }
             result?;
-            unlinkat(&self.stage, name, AtFlags::REMOVEDIR)?;
+            drop(dir);
+            os::remove_dir(&self.stage, name.as_ref())?;
         } else {
             if !matches!(actual.kind(), FileType::RegularFile | FileType::Symlink) {
                 return Err(UndoError::UnsafeFolder(
@@ -512,16 +451,11 @@ impl Mutation {
                 ));
             }
             let alias = if actual.kind() == FileType::RegularFile && actual.links > 1 {
-                Some(File::from(openat(
-                    &self.stage,
-                    name,
-                    OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-                    Mode::empty(),
-                )?))
+                Some(os::open_file(&self.stage, name.as_ref())?)
             } else {
                 None
             };
-            unlinkat(&self.stage, name, AtFlags::empty())?;
+            os::unlink(&self.stage, name.as_ref())?;
             if let Some(file) = alias {
                 let next = Stamp::for_file(&file)?;
                 if !next.same_renamed_leaf(Stamp {
@@ -552,19 +486,32 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     fn private_parent() -> tempfile::TempDir {
-        tempfile::Builder::new()
-            .permissions(fs::Permissions::from_mode(0o700))
-            .tempdir_in(fs::canonicalize(std::env::temp_dir()).unwrap())
+        #[cfg_attr(windows, allow(unused_mut))]
+        let mut builder = tempfile::Builder::new();
+        #[cfg(unix)]
+        builder.permissions(fs::Permissions::from_mode(0o700));
+        builder
+            .tempdir_in(os::canonicalize(&std::env::temp_dir()).unwrap())
             .unwrap()
     }
 
+    /// Only this user may use it. On Windows the stage in it has its own access list.
+    fn make_private(dir: &Path) {
+        #[cfg(unix)]
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
+        #[cfg(windows)]
+        let _ = dir;
+    }
+
+    #[cfg(unix)]
     #[test]
     fn shared_stage_parent_refuses_without_changing_its_entries() {
         let temp = private_parent();
-        let root = File::open(temp.path()).unwrap();
+        let root = open_root(temp.path()).unwrap();
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o770)).unwrap();
         assert!(
             PrivateStage::create_in(
@@ -582,10 +529,11 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn stage_cleanup_leaves_a_replacement_directory_and_recovery_receipt_intact() {
         let temp = private_parent();
-        let root = File::open(temp.path()).unwrap();
+        let root = open_root(temp.path()).unwrap();
         let private = PrivateStage::new(temp.path(), temp.path(), &root).unwrap();
         write_stage_origin(&private.dir, "entry", b"sub/original").unwrap();
         let moved = temp.path().join("moved");
@@ -611,6 +559,7 @@ mod tests {
         assert!(!can_confine_move(false, false, true, true));
     }
 
+    #[cfg(unix)]
     #[test]
     fn cross_device_without_writable_same_fs_parent_refuses_before_staging() {
         use std::os::unix::fs::MetadataExt;
@@ -651,7 +600,7 @@ mod tests {
             assert_eq!(entry.dev, Stamp::for_file(&ws.root).unwrap().dev);
             let mut scan = Scan::default();
             scan.seen
-                .insert(RelPath::root_child(name.as_bytes()).unwrap(), entry);
+                .insert(RelPath::root_child(name.as_encoded_bytes()).unwrap(), entry);
             assert_eq!(ws.preflight_mounts(&scan).is_err(), expect_boundary);
         };
         check(&plain, false);
@@ -667,7 +616,7 @@ mod tests {
         let store = temp.path().join("store");
         let selected = temp.path().join("selected");
         fs::create_dir(&store).unwrap();
-        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        make_private(&store);
         git_store::ensure_bare_repo(&store).unwrap();
         fs::create_dir(&selected).unwrap();
         fs::write(selected.join("live"), b"keep").unwrap();
@@ -706,7 +655,7 @@ mod tests {
     #[test]
     fn exclusive_install_keeps_an_arrival_at_the_destination() {
         let temp = private_parent();
-        let destination = File::open(temp.path()).unwrap();
+        let destination = open_root(temp.path()).unwrap();
         let private = PrivateStage::new(temp.path(), temp.path(), &destination).unwrap();
         fs::write(private.display_path.join("prepared"), b"stored").unwrap();
         fs::write(temp.path().join("document"), b"live").unwrap();
@@ -714,12 +663,14 @@ mod tests {
             dir: private.dir.try_clone().unwrap(),
             name: "prepared".into(),
             id: stamp(&private.dir, "prepared".as_ref()).unwrap().unwrap(),
+            folder_rights: false,
         };
         assert!(prepared.install(&destination, "document".as_ref()).is_err());
         assert_eq!(fs::read(temp.path().join("document")).unwrap(), b"live");
         private.finish(Ok(())).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn unconfined_nested_mutations_refuse_before_publication() {
         let temp = private_parent();
@@ -728,7 +679,7 @@ mod tests {
         let nested = selected.join("section");
         let outside = temp.path().join("outside");
         fs::create_dir_all(&store).unwrap();
-        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        make_private(&store);
         git_store::ensure_bare_repo(&store).unwrap();
         fs::create_dir_all(&nested).unwrap();
         fs::create_dir(&outside).unwrap();
@@ -777,6 +728,7 @@ mod tests {
             id: stamp(&private.dir, "prep-existing".as_ref())
                 .unwrap()
                 .unwrap(),
+            folder_rights: false,
         };
         assert!(
             temp_existing
@@ -793,6 +745,7 @@ mod tests {
             dir: private.dir.try_clone().unwrap(),
             name: "prep-fresh".into(),
             id: stamp(&private.dir, "prep-fresh".as_ref()).unwrap().unwrap(),
+            folder_rights: false,
         };
         assert!(
             temp_fresh

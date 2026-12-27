@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use super::UndoError;
+use super::workspace::os;
 
 /// Maximum time to wait for the per-folder undo lock before failing.
 const LOCK_TIMEOUT: Duration = Duration::from_secs(30);
@@ -100,6 +101,11 @@ fn validate_component_bytes(part: &[u8]) -> Result<(), UndoError> {
     if is_git_reserved_name(part) {
         return Err(UndoError::InvalidPath("reserved .git component".into()));
     }
+    if !os::valid_name(part) {
+        return Err(UndoError::InvalidPath(
+            "a path component with a character that no file name has here".into(),
+        ));
+    }
     Ok(())
 }
 
@@ -115,6 +121,8 @@ pub(crate) fn is_git_reserved_name(name: &[u8]) -> bool {
 
 /// Verifies `ragon_home` and creates/verifies `<ragon_home>/desk/undo/<folder_id>` with private
 /// (`0o700` on Unix) permissions, refusing symbolic links and foreign owners at every step.
+/// Windows does it by handle: `os::private_store`.
+#[cfg(unix)]
 pub(crate) fn ensure_private_store_hierarchy(
     ragon_home: &Path,
     folder_id: &str,
@@ -129,6 +137,7 @@ pub(crate) fn ensure_private_store_hierarchy(
     Ok(store_dir)
 }
 
+#[cfg(unix)]
 fn ensure_home_base(ragon_home: &Path) -> Result<(), UndoError> {
     match fs::symlink_metadata(ragon_home) {
         Ok(meta) => {
@@ -152,6 +161,7 @@ fn ensure_home_base(ragon_home: &Path) -> Result<(), UndoError> {
     }
 }
 
+/// On Windows only for what is inside the store, whose access list it gets.
 pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), UndoError> {
     match fs::symlink_metadata(path) {
         Ok(meta) => {
@@ -167,8 +177,11 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), UndoError> {
                     path.display()
                 )));
             }
-            verify_owner(&meta, path)?;
-            tighten_dir_0700(path, &meta)?;
+            #[cfg(unix)]
+            {
+                verify_owner(&meta, path)?;
+                tighten_dir_0700(path, &meta)?;
+            }
             Ok(())
         }
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -180,14 +193,18 @@ pub(crate) fn ensure_private_dir(path: &Path) -> Result<(), UndoError> {
                     path.display()
                 )));
             }
-            verify_owner(&meta, path)?;
-            tighten_dir_0700(path, &meta)?;
+            #[cfg(unix)]
+            {
+                verify_owner(&meta, path)?;
+                tighten_dir_0700(path, &meta)?;
+            }
             Ok(())
         }
         Err(err) => Err(UndoError::Io(err)),
     }
 }
 
+#[cfg(unix)]
 fn verify_owner(meta: &fs::Metadata, path: &Path) -> Result<(), UndoError> {
     use std::os::unix::fs::MetadataExt;
     // SAFETY: `geteuid` has no preconditions and reads process credentials only.
@@ -204,6 +221,7 @@ fn verify_owner(meta: &fs::Metadata, path: &Path) -> Result<(), UndoError> {
 }
 
 
+#[cfg(unix)]
 fn tighten_dir_0700(path: &Path, meta: &fs::Metadata) -> Result<(), UndoError> {
     use std::os::unix::fs::PermissionsExt;
     if meta.permissions().mode() & 0o077 != 0 {
@@ -220,6 +238,7 @@ fn tighten_dir_0700(path: &Path, meta: &fs::Metadata) -> Result<(), UndoError> {
 }
 
 
+#[cfg(unix)]
 fn create_dir_0700_recursive(path: &Path) -> Result<(), UndoError> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
@@ -228,8 +247,14 @@ fn create_dir_0700_recursive(path: &Path) -> Result<(), UndoError> {
 
 
 fn create_dir_0700_single(path: &Path) -> Result<(), UndoError> {
-    use std::os::unix::fs::DirBuilderExt;
-    match fs::DirBuilder::new().mode(0o700).create(path) {
+    #[allow(unused_mut)]
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    match builder.create(path) {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(err) => Err(UndoError::Io(err)),
@@ -261,6 +286,17 @@ impl StoreLock {
     }
 }
 
+#[cfg(windows)]
+fn try_open_and_lock(lock_path: &Path) -> Result<Option<File>, UndoError> {
+    let file = os::open_lock(lock_path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(fs::TryLockError::WouldBlock) => Ok(None),
+        Err(fs::TryLockError::Error(err)) => Err(UndoError::Io(err)),
+    }
+}
+
+#[cfg(unix)]
 fn try_open_and_lock(lock_path: &Path) -> Result<Option<File>, UndoError> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::os::unix::io::AsRawFd;
@@ -329,6 +365,9 @@ pub(crate) fn write_private_file_atomic(path: &Path, bytes: &[u8]) -> Result<(),
     }
     #[cfg(unix)]
     File::open(parent)?.sync_all()?;
+    // Flushing the file writes out the journal, and the new name with it.
+    #[cfg(windows)]
+    OpenOptions::new().write(true).open(path)?.sync_all()?;
     Ok(())
 }
 
@@ -401,6 +440,8 @@ fn git_command(store_dir: &Path, args: &[&str]) -> io::Result<Command> {
         "-c",
         &hooks_arg,
     ]);
+    #[cfg(windows)]
+    cmd.args(["-c", "core.longpaths=true"]);
     cmd.arg("--git-dir").arg(store_dir);
     cmd.args(ragon_safegit::safe_flags(args));
     ragon_safegit::apply_env(&mut cmd);
@@ -547,25 +588,34 @@ pub(super) fn sync_recovery(store: &Path, id: u64) -> Result<(), UndoError> {
             if kind.is_dir() {
                 sync_objects(&entry.path())?;
             } else if kind.is_file() {
+                // On Windows there is no older store: Git flushed each object of this one when it
+                // wrote it (`core.fsync=all`), and a flush needs a right a read-only file does not give.
+                #[cfg(unix)]
                 File::open(entry.path())?.sync_all()?;
             } else {
                 return Err(UndoError::UnsafeStore("unexpected entry in Git object store".into()));
             }
         }
+        #[cfg(unix)]
         File::open(path)?.sync_all()?;
         Ok(())
     }
 
+    fn open_to_sync(path: &Path) -> io::Result<File> {
+        OpenOptions::new().read(true).write(cfg!(windows)).open(path)
+    }
+
     sync_objects(&store.join("objects"))?;
     let reference = store.join(snapshot_ref(id));
-    match File::open(&reference) {
+    match open_to_sync(&reference) {
         Ok(file) => file.sync_all()?,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             run_git_checked(store, &["show-ref", "--verify", &snapshot_ref(id)], &[])?;
-            File::open(store.join("packed-refs"))?.sync_all()?;
+            open_to_sync(&store.join("packed-refs"))?.sync_all()?;
         }
         Err(err) => return Err(err.into()),
     }
+    #[cfg(unix)]
     for dir in ["refs/snapshots", "refs", "."] {
         File::open(store.join(dir))?.sync_all()?;
     }
@@ -829,6 +879,20 @@ pub(super) fn candidate_relative<'a>(canonical_folder: &Path, candidate: &'a Pat
         return Some(relative);
     }
 
+    // The folder may be kept in the plain form (`C:\…`) and named in the long one (`\\?\C:\…`).
+    #[cfg(windows)]
+    {
+        let mut folder = canonical_folder.components();
+        let mut named = candidate.components();
+        if let (Some(Component::Prefix(kept)), Some(Component::Prefix(given))) =
+            (folder.next(), named.next())
+            && os::drive(kept).is_some()
+            && os::drive(kept) == os::drive(given)
+        {
+            return named.as_path().strip_prefix(folder.as_path()).ok();
+        }
+    }
+
     // Only the two macOS system aliases may stand in for the canonical root prefix.
     // Never canonicalize the candidate or any component within the selected folder.
     #[cfg(target_os = "macos")]
@@ -884,7 +948,7 @@ fn walk_candidate_components<'a>(
                 if !cur_is_dir {
                     return Ok(None);
                 }
-                let part_bytes = part.as_encoded_bytes();
+                let part_bytes = &*os::name_bytes(part);
                 if is_git_reserved_name(part_bytes) {
                     return Ok(None);
                 }

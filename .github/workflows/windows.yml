@@ -431,6 +431,9 @@ jobs:
           $env:CARGO_TARGET_DIR = Join-Path $HOME ".cache/dreamference/ragon-codex/target-standalone"
           cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Undo moves the user's files: its private store and its junction checks run here (#1076).
+          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --lib -- undo snapshot
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
   # runners: they need an administrator (the sandbox's accounts, the firewall rule, ETW), which the

@@ -8,14 +8,13 @@
 //! 30 days are dropped, and each folder's store is capped at 2 GiB (oldest dropped first). The
 //! user's own `.git` inside the folder, if any, is never read or modified.
 
-#[cfg(unix)]
 mod git_store;
-#[cfg(unix)]
 mod workspace;
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests;
+#[cfg(all(test, windows))]
+mod windows_tests;
 
-#[cfg(unix)]
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt;
@@ -27,14 +26,16 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-#[cfg(unix)]
 use git_store::{
     StoreLock, delete_snapshot_ref, directory_bytes, ensure_bare_repo,
-    ensure_private_store_hierarchy, prune_unreachable_objects,
+    prune_unreachable_objects,
     read_private_file, read_snapshot_tree, reset_index_empty, resolve_candidate_inside_folder,
     sync_index_to_snapshot, tree_exists,
     write_private_file_atomic, write_snapshot_tree,
 };
+
+#[cfg(unix)]
+use git_store::ensure_private_store_hierarchy;
 
 /// Files strictly larger than 200 MiB are not stored in the snapshot store (§7.3, Q7).
 pub const MAX_FILE_BYTES: u64 = 200 * 1024 * 1024;
@@ -54,14 +55,11 @@ pub const DESK_TASK_ENV: &str = "RAGON_DESK_TASK";
 /// Fallback task identifier when a caller does not supply one.
 pub const DEFAULT_TASK_ID: &str = "default";
 
-#[cfg(unix)]
 const METADATA_FILE: &str = "snapshots.json";
-#[cfg(unix)]
 const METADATA_VERSION: u32 = 1;
 
 // Once full, keep recording individual changes but grant no new task baselines. Dropping
 // a remembered task here could make a later change look like its original state.
-#[cfg(unix)]
 const MAX_TRACKED_TASKS: usize = 4096;
 const CLI_USAGE: &str =
     "Usage: ragon desk undo [-C <folder> | --folder <folder>] [--change <N> | --task | --latest-for-task <ID>] [--list] [--json]";
@@ -232,7 +230,6 @@ impl From<serde_json::Error> for UndoError {
     }
 }
 
-#[cfg(unix)]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct StoreMetadata {
     version: u32,
@@ -241,12 +238,10 @@ struct StoreMetadata {
     snapshots: Vec<SnapshotRecord>,
     #[serde(default)]
     started_tasks: Vec<String>,
-    #[cfg(unix)]
     #[serde(default)]
     drafts: Vec<DraftReceipt>,
 }
 
-#[cfg(unix)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct DraftReceipt {
     baseline: u64,
@@ -254,27 +249,17 @@ struct DraftReceipt {
     stamp: workspace::Stamp,
 }
 
-/// Said by `ragon desk undo` and by the snapshot hook. Windows is the only target without a store:
-/// it needs one that is private by ACL and reaches the folder by handle, so that a link or junction
-/// cannot lead it outside.
-#[cfg(any(test, not(unix)))]
-const NO_UNDO_HERE: &str = "Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there.";
-
-#[cfg(any(test, not(unix)))]
-fn unsupported_store() -> UndoError {
-    UndoError::UnsafeStore(NO_UNDO_HERE.into())
-}
-
 /// Private bare-git snapshot store for one desk folder (`~/.ragon/desk/undo/<folder id>/`).
 #[derive(Debug, Clone)]
 pub struct SnapshotStore {
-    #[cfg(unix)]
     workspace: workspace::Workspace,
     folder: PathBuf,
     folder_id: String,
     store_dir: PathBuf,
-    #[cfg(unix)]
     limits: Limits,
+    /// The store and the folders above it up to Ragon's home, pinned: none can be replaced meanwhile.
+    #[cfg(windows)]
+    _held: std::sync::Arc<Vec<fs::File>>,
 }
 
 impl SnapshotStore {
@@ -292,7 +277,6 @@ impl SnapshotStore {
         Self::open_with_home_check(ragon_home, folder, limits, crate::home_dir().as_deref())
     }
 
-    #[cfg(unix)]
     pub(crate) fn open_with_home_check(
         ragon_home: &Path,
         folder: &Path,
@@ -303,7 +287,7 @@ impl SnapshotStore {
             return Err(UndoError::UnsafeStore("Ragon home path is empty".into()));
         }
         let canonical_folder =
-            fs::canonicalize(folder).map_err(|err| {
+            workspace::os::canonicalize(folder).map_err(|err| {
                 UndoError::UnsafeFolder(format!(
                     "desk folder {} cannot be opened: {err}",
                     folder.display()
@@ -329,7 +313,7 @@ impl SnapshotStore {
             ));
         }
         if let Some(home) = system_home
-            && let Ok(canon_home) = fs::canonicalize(home)
+            && let Ok(canon_home) = workspace::os::canonicalize(home)
             && canon_home == canonical_folder
         {
             return Err(UndoError::UnsafeFolder(
@@ -348,10 +332,13 @@ impl SnapshotStore {
             ));
         }
 
+        #[cfg(unix)]
         let store_dir = ensure_private_store_hierarchy(&resolved_ragon_home, &folder_id)?;
+        #[cfg(windows)]
+        let (store_dir, held) = workspace::os::private_store(&resolved_ragon_home, &folder_id)?;
         let canonical_ragon_home =
-            fs::canonicalize(&resolved_ragon_home)?;
-        let canonical_store_dir = fs::canonicalize(&store_dir)?;
+            workspace::os::canonicalize(&resolved_ragon_home)?;
+        let canonical_store_dir = workspace::os::canonicalize(&store_dir)?;
         if canonical_folder.starts_with(&canonical_ragon_home)
             || canonical_store_dir.starts_with(&canonical_folder)
         {
@@ -366,21 +353,15 @@ impl SnapshotStore {
             folder_id,
             store_dir,
             limits,
+            #[cfg(windows)]
+            _held: std::sync::Arc::new(held),
         })
     }
 
     /// Deterministic 64-hex SHA-256 identifier of a canonical desk folder path.
     pub fn folder_id(canonical_folder: &Path) -> String {
         let mut hasher = Sha256::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::ffi::OsStrExt;
-            hasher.update(canonical_folder.as_os_str().as_bytes());
-        }
-        #[cfg(not(unix))]
-        {
-            hasher.update(canonical_folder.to_string_lossy().as_bytes());
-        }
+        hasher.update(workspace::os::name_bytes(canonical_folder.as_os_str()));
         let digest = hasher.finalize();
         let mut hex = String::with_capacity(64);
         for byte in digest {
@@ -433,7 +414,6 @@ impl SnapshotStore {
     }
 
     /// Takes a `BeforeChange` snapshot with an explicit timestamp and optional human-readable label.
-    #[cfg(unix)]
     pub fn snapshot_at(
         &self,
         task_id: Option<&str>,
@@ -444,7 +424,6 @@ impl SnapshotStore {
     }
 
     /// Like [`Self::snapshot_if_changed`], with an explicit Unix timestamp and optional label.
-    #[cfg(unix)]
     pub fn snapshot_if_changed_at(
         &self,
         task_id: Option<&str>,
@@ -454,7 +433,6 @@ impl SnapshotStore {
         self.snapshot_inner(task_id, label, now_secs, true)
     }
 
-    #[cfg(unix)]
     fn snapshot_inner(
         &self,
         task_id: Option<&str>,
@@ -528,7 +506,6 @@ impl SnapshotStore {
     }
 
     /// Lists kept snapshots for this folder in chronological order (oldest to newest).
-    #[cfg(unix)]
     pub fn list(&self) -> Result<Vec<SnapshotRecord>, UndoError> {
         if !self.store_dir.join(METADATA_FILE).exists() {
             return Ok(Vec::new());
@@ -544,7 +521,6 @@ impl SnapshotStore {
     }
 
     /// Like [`Self::undo`], with an explicit Unix timestamp for deterministic retention testing.
-    #[cfg(unix)]
     pub fn undo_at(&self, target: UndoTarget, now_secs: u64) -> Result<UndoOutcome, UndoError> {
         let _lock = StoreLock::acquire(&self.store_dir)?;
         ensure_bare_repo(&self.store_dir)?;
@@ -629,18 +605,16 @@ impl SnapshotStore {
     /// Optional seam for a trusted writer after the guard's pre-write snapshot. Register only
     /// a file this call creates exclusively. On a write error the file remains subject to approval.
     /// No post-hoc observation of a tool or shell write can mint a receipt.
-    #[cfg(unix)]
     pub fn create_task_draft(
         &self,
         task_id: &str,
         candidate: &Path,
         write: impl FnOnce(&mut fs::File) -> io::Result<()>,
     ) -> Result<(), UndoError> {
-        use std::os::unix::ffi::OsStrExt;
         let path = git_store::candidate_relative(&self.folder, candidate).ok_or_else(|| {
             UndoError::InvalidPath("draft must be inside the desk folder".into())
         })?;
-        let rel = git_store::RelPath::from_bytes(path.as_os_str().as_bytes())?;
+        let rel = git_store::RelPath::from_bytes(&workspace::os::path_bytes(path))?;
         let _lock = StoreLock::acquire(&self.store_dir)?;
         let mut meta = self.load_metadata()?;
         let id = self.draft_baseline(&meta, task_id, &rel)?.ok_or_else(|| {
@@ -657,7 +631,6 @@ impl SnapshotStore {
     }
 
     /// Only a live creation receipt for this file, baseline and task grants the draft exemption.
-    #[cfg(unix)]
     pub fn is_made_in_task(&self, task_id: &str, candidate: &Path) -> Result<bool, UndoError> {
         let _lock = StoreLock::acquire(&self.store_dir)?;
         let meta = self.load_metadata()?;
@@ -683,7 +656,6 @@ impl SnapshotStore {
         Ok(self.workspace.draft_stamp(&rel)? == Some(receipt.stamp))
     }
 
-    #[cfg(unix)]
     fn draft_baseline(
         &self,
         meta: &StoreMetadata,
@@ -731,7 +703,6 @@ impl SnapshotStore {
         Ok(Some(baseline.id))
     }
 
-    #[cfg(unix)]
     fn load_metadata(&self) -> Result<StoreMetadata, UndoError> {
         let path = self.store_dir.join(METADATA_FILE);
         match read_private_file(&path)? {
@@ -754,13 +725,11 @@ impl SnapshotStore {
                 next_id: 1,
                 snapshots: Vec::new(),
                 started_tasks: Vec::new(),
-                #[cfg(unix)]
                 drafts: Vec::new(),
             }),
         }
     }
 
-    #[cfg(unix)]
     fn save_metadata(&self, meta: &StoreMetadata) -> Result<(), UndoError> {
         let mut bytes = serde_json::to_vec_pretty(meta)?;
         bytes.push(b'\n');
@@ -768,65 +737,17 @@ impl SnapshotStore {
     }
 }
 
-#[cfg(any(test, not(unix)))]
-fn refuse_unverified_store(_: &Path, _: &Path, _: Limits, _: Option<&Path>) -> Result<SnapshotStore, UndoError> {
-    Err(unsupported_store())
-}
-
-// These targets refuse open before creating any private-store path.
-#[cfg(not(unix))]
-impl SnapshotStore {
-    pub(crate) fn open_with_home_check(home: &Path, folder: &Path, limits: Limits, system_home: Option<&Path>) -> Result<Self, UndoError> {
-        refuse_unverified_store(home, folder, limits, system_home)
-    }
-    pub fn list(&self) -> Result<Vec<SnapshotRecord>, UndoError> { Err(unsupported_store()) }
-
-    pub fn snapshot_at(
-        &self,
-        _: Option<&str>,
-        _: Option<&str>,
-        _: u64,
-    ) -> Result<SnapshotOutcome, UndoError> {
-        Err(unsupported_store())
-    }
-    pub fn snapshot_if_changed_at(
-        &self,
-        _: Option<&str>,
-        _: Option<&str>,
-        _: u64,
-    ) -> Result<SnapshotOutcome, UndoError> {
-        Err(unsupported_store())
-    }
-    pub fn undo_at(&self, _: UndoTarget, _: u64) -> Result<UndoOutcome, UndoError> {
-        Err(unsupported_store())
-    }
-    pub fn create_task_draft(
-        &self,
-        _: &str,
-        _: &Path,
-        _: impl FnOnce(&mut fs::File) -> io::Result<()>,
-    ) -> Result<(), UndoError> {
-        Err(unsupported_store())
-    }
-    pub fn is_made_in_task(&self, _: &str, _: &Path) -> Result<bool, UndoError> {
-        Ok(false)
-    }
-}
-
-#[cfg(unix)]
 fn id_after(id: u64) -> Result<u64, UndoError> {
     id.checked_add(1)
         .ok_or_else(|| UndoError::UnsafeStore("undo snapshot IDs exhausted".into()))
 }
 
-#[cfg(unix)]
 fn path_has_dir_prefix(path: &str, dir: &str) -> bool {
     path.len() > dir.len()
         && path.starts_with(dir)
         && path.as_bytes().get(dir.len()) == Some(&b'/')
 }
 
-#[cfg(unix)]
 fn normalize_task_id(task_id: Option<&str>) -> String {
     match task_id.map(str::trim).filter(|s| !s.is_empty()) {
         Some(t) => t.to_string(),
@@ -834,7 +755,6 @@ fn normalize_task_id(task_id: Option<&str>) -> String {
     }
 }
 
-#[cfg(unix)]
 fn select_target(
     store_dir: &Path,
     snapshots: &[SnapshotRecord],
@@ -892,7 +812,6 @@ fn select_target(
     }
 }
 
-#[cfg(unix)]
 fn enforce_retention(
     store_dir: &Path,
     meta: &mut StoreMetadata,
@@ -952,7 +871,6 @@ fn enforce_retention(
     }
 
     let kept_ids: BTreeSet<u64> = meta.snapshots.iter().map(|s| s.id).collect();
-    #[cfg(unix)]
     meta.drafts.retain(|d| kept_ids.contains(&d.baseline));
     if index_cleared_for_cap
         && let Some(last) = meta.snapshots.last()
@@ -969,7 +887,6 @@ fn enforce_retention(
     Ok((bytes, dropped_ids))
 }
 
-#[cfg(unix)]
 fn resolve_nonexistent_path(path: &Path) -> Result<PathBuf, UndoError> {
     let abs = if path.is_absolute() {
         path.to_path_buf()
@@ -983,13 +900,13 @@ fn resolve_nonexistent_path(path: &Path) -> Result<PathBuf, UndoError> {
                 abs.display()
             )));
         }
-        return Ok(fs::canonicalize(&abs)?);
+        return Ok(workspace::os::canonicalize(&abs)?);
     }
 
     let mut suffix = Vec::new();
     let mut cur: &Path = &abs;
     loop {
-        if let Ok(canon) = fs::canonicalize(cur) {
+        if let Ok(canon) = workspace::os::canonicalize(cur) {
             let mut out = canon;
             for part in suffix.iter().rev() {
                 out.push(part);
@@ -1342,65 +1259,6 @@ pub(crate) fn run_cli_with_io(
                 );
             }
             0
-        }
-    }
-}
-
-#[cfg(test)]
-mod private_store_gate {
-    use super::*;
-
-    #[cfg(windows)]
-    #[test]
-    fn windows_public_store_refuses_before_filesystem_access() {
-        // Even invalid inputs receive the platform refusal before any path lookup.
-        let home = Path::new("");
-        let documents = Path::new("");
-        let result = SnapshotStore::open(home, documents);
-        assert!(
-            matches!(result, Err(UndoError::UnsafeStore(message)) if message == NO_UNDO_HERE)
-        );
-    }
-
-    /// The command as typed, for the restore and for the list: the plain sentence and exit 1.
-    #[cfg(windows)]
-    #[test]
-    fn the_undo_command_says_that_windows_has_no_undo() {
-        let temp = tempfile::tempdir().unwrap();
-        for args in [vec![], vec!["--list".to_string()], vec!["--task".to_string()]] {
-            let (mut out, mut err) = (Vec::new(), Vec::new());
-            let code = run_cli_with_io(
-                &args, Some(temp.path()), None, Some(temp.path()), None, Some("t1"), &mut out, &mut err,
-            );
-            assert_eq!(code, 1, "{args:?}");
-            assert!(out.is_empty());
-            assert_eq!(String::from_utf8(err).unwrap().trim_end(), NO_UNDO_HERE);
-        }
-    }
-
-    #[test]
-    fn unverified_platform_refuses_new_and_existing_homes_before_store_io() {
-        let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("desk");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("document"), b"private").unwrap();
-        let home = temp.path().join("app-home");
-        for existing in [false, true] {
-            if existing {
-                fs::create_dir(&home).unwrap();
-            }
-            let result = refuse_unverified_store(&home, &folder, Limits::default(), None);
-            let error = result.unwrap_err();
-            assert!(matches!(error, UndoError::UnsafeStore(_)));
-            assert_eq!(error.to_string(), "Undo is not available on Windows yet: Ragon keeps no earlier versions of your files there.");
-            #[cfg(not(unix))]
-            assert!(matches!(
-                SnapshotStore::open(&home, &folder),
-                Err(UndoError::UnsafeStore(_))
-            ));
-            assert_eq!(home.exists(), existing);
-            assert!(!home.join("desk").exists());
-            assert_eq!(fs::read(folder.join("document")).unwrap(), b"private");
         }
     }
 }
