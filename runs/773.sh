@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=2
-# The advisor's release label with `[features] advisor_out_of_preview` absent and on: the commands' output,
+# The advisor's release label with `[features] advisor_out_of_preview` absent and off: the commands' output,
 # the list of switches, and the whole site (page, navigation, search, Markdown copy).
 # PYTHON names an interpreter with the repository's test packages.
 set -u
@@ -23,7 +23,7 @@ import re
 import sys
 from pathlib import Path
 
-for name, title in (("off", "Advisor (preview)"), ("on", "Advisor")):
+for name, title in (("off", "Advisor (preview)"), ("shipped", "Advisor")):
     site = Path(sys.argv[1]) / name
     folder = site / "terminal/advisor"
     page = (folder / "index.html").read_text(encoding="utf-8")
@@ -42,8 +42,8 @@ for name, title in (("off", "Advisor (preview)"), ("on", "Advisor")):
 PY
 }
 
-: >"$work/off.toml"
-printf '[features]\nadvisor_out_of_preview = true\n' >"$work/on.toml"
+: >"$work/shipped.toml"
+printf '[features]\nadvisor_out_of_preview = false\n' >"$work/off.toml"
 "$python" -m pytest -q -p no:cacheprovider \
     tests/test_advisor_command.py::test_spark_pair_release_label \
     tests/test_docs_advisor_page.py \
@@ -54,17 +54,17 @@ if "$python" -m venv "$work/venv" && "$work/venv/bin/python" -m pip install -q \
     mkdocs==1.6.1 mkdocs-material==9.7.7 mkdocs-redirects==1.2.3; then
     site off &
     off=$!
-    site on &
-    on=$!
+    site shipped &
+    shipped=$!
     wait "$off"; off=$?
-    wait "$on"; on=$?
+    wait "$shipped"; shipped=$?
 else
-    off=1 on=1
+    off=1 shipped=1
 fi
 wait "$tests"; tests=$?
 tail -n 15 "$work"/*.log
-printf 'tests=%s site-off=%s site-on=%s\n' "$tests" "$off" "$on"
-if [[ $tests$off$on == 000 ]] && labels; then
+printf 'tests=%s site-off=%s site-shipped=%s\n' "$tests" "$off" "$shipped"
+if [[ $tests$off$shipped == 000 ]] && labels; then
     result=PASS
 fi
 printf 'RUN-RESULT issue=773 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)" "$head"

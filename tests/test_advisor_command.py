@@ -204,12 +204,23 @@ def test_status_before_and_after_setup(env, capsys):
     assert run(env, "status") == 1
 
 
-@pytest.mark.parametrize("setting, preview", [("", True), ("false", True), ("true", False)])
-def test_spark_pair_release_label(env, tmp_path, monkeypatch, capsys, setting, preview):
+@pytest.mark.parametrize(
+    "platform, setting, preview",
+    [
+        ("linux", "", False),
+        ("linux", "true", False),
+        ("linux", "false", True),
+        ("darwin", "", True),
+        ("win32", "", True),
+    ],
+)
+def test_spark_pair_release_label(env, tmp_path, monkeypatch, capsys, platform, setting, preview):
     settings = tmp_path / "release.toml"
     settings.write_text(f"[features]\nadvisor_out_of_preview = {setting}\n" if setting else "")
-    monkeypatch.setattr(advisor_command, "_WINDOWS", "other-platform")
-    pair = replace(env, out_of_preview=AdvisorCommand.default_env(str(settings)).out_of_preview)
+    with monkeypatch.context() as box:
+        box.setattr(advisor_command, "sys", SimpleNamespace(platform=platform))
+        shipped = AdvisorCommand.default_env(str(settings))
+    pair = replace(env, out_of_preview=shipped.out_of_preview)
     with monkeypatch.context() as missing:
         missing.setattr(pair.engine, "unavailable", lambda: "engine unavailable")
         assert run(pair, "status") == 3
