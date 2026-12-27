@@ -122,7 +122,7 @@ def test_with_the_switch_off_a_request_goes_on_as_before(off):
     assert sent == {"model": MODEL, "messages": USER, **asked}
     assert note is None
     status, headers, body = off.call("POST", "/v1/moderations", {"input": "x"})
-    assert (status, body) == (404, {"error": {"message": "no route"}})  # the engine's own
+    assert (status, body["error"]["code"]) == (404, "unknown_url")  # not on the gate's list
     assert "x-request-id" not in headers
 
 

@@ -8,7 +8,6 @@ from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import Any, Final
 
 HTTP_OK: Final[int] = 200
-EVENT_STREAM: Final[bytes] = b"event-stream"
 FRAMING: Final[tuple[bytes, ...]] = (b"content-length", b"transfer-encoding")
 
 
@@ -46,8 +45,7 @@ class ModelGateMeteredAnswer:
             (name.strip().lower(), value.strip())
             for name, _, value in (line.partition(b":") for line in lines[1:] if line)
         ]
-        stream = EVENT_STREAM in dict(pairs).get(b"content-type", b"")
-        self.body = self.read_along(self.pieces(self.source, pairs), stream)
+        self.body = self.read_along(self.pieces(self.source, pairs))
         kept = [line for line in lines if line.partition(b":")[0].strip().lower() not in FRAMING]
         return b"\r\n".join([*(line for line in kept if line), b"", b""])
 
@@ -55,13 +53,10 @@ class ModelGateMeteredAnswer:
         """The next part of the body; empty at its end."""
         return b"" if self.body is None else await anext(self.body, b"")
 
-    async def read_along(
-        self, pieces: AsyncIterator[bytes], stream: bool
-    ) -> AsyncGenerator[bytes, None]:
+    async def read_along(self, pieces: AsyncIterator[bytes]) -> AsyncGenerator[bytes, None]:
         """The body as the client gets it."""
         async for piece in pieces:
-            passed = self.meter.feed(piece) if stream else piece
-            if passed:
+            if passed := self.meter.feed(piece):
                 yield passed
         if rest := self.meter.rest():
             yield rest

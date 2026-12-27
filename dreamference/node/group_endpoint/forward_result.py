@@ -33,3 +33,8 @@ class ForwardResult:
     failures: list[tuple[str, str]] = field(default_factory=list)
     code: str = ""
     retries: int = 0
+
+    @property
+    def counts(self) -> bool:
+        """Whether its answer is charged: nobody pays for a failed one, nor for a place in the queue."""
+        return bool(self.node_id) and self.outcome in (FINISHED, CLIENT_GONE)

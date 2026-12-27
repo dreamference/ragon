@@ -225,6 +225,7 @@ class ModelGateNodes:
         front = module.FrontDoor(
             self.own_engine, self.state_dir, self.folder, settings, self.report.report, self.held
         )
+        front.remember(self.gate.session_lengths())
         front.hand_keys(self.keys_for)
         return front
 
@@ -404,13 +405,7 @@ class ModelGateNodes:
             tap["user"] = user
         tap = tap or {"carry": b"", "usage": None}  # the routing log counts every request's tokens
         tap["routed"] = True  # that line is the account's count: `end_tap` writes none
-        meter = tap.get("meter")
-        client = self.module("tapped_client").TappedClient(
-            writer,
-            self.gate.answer_headers(method, path, headers),
-            lambda piece: self.gate.feed_usage(tap, piece),
-            meter if meter is not None and meter.stream else None,
-        )
+        client = self.tapped(writer, self.gate.answer_headers(method, path, headers), tap)
         gone = asyncio.ensure_future(self.gate.watch_client(reader))
         try:
             return await self.front.run(asked, client, gone, tap)
@@ -419,6 +414,21 @@ class ModelGateNodes:
             gone.cancel()
             await asyncio.gather(gone, return_exceptions=True)
             self.gate.end_tap(tap if tagged else None, left=left)
+
+    def tapped(
+        self,
+        writer: Any,  # noqa: ANN401 - a client's stream or a `GateAnswer`
+        extra: list[tuple[str, str]],
+        tap: dict[str, Any],
+    ) -> Any:  # noqa: ANN401 - as `load`
+        """A client whose answer a tap's meter reads along; without one the tap does."""
+        meter = tap.get("meter")
+        return self.module("tapped_client").TappedClient(
+            writer,
+            extra,
+            (lambda piece: self.gate.feed_usage(tap, piece)) if meter is None else None,
+            meter,
+        )
 
     def asked_by_gate(self, wire: bytes, caller: tuple[str | None, str]) -> Any:  # noqa: ANN401
         """A request the gate made itself, in the FrontDoor's terms; None when no node may answer it.
@@ -450,14 +460,11 @@ class ModelGateNodes:
             asked: `asked_by_gate`'s answer.
             outer: The tap of who reads the answer: its account is counted by the routing log here.
         """
-        tap: dict[str, Any] = {"carry": b"", "usage": None}  # for the routing log
-        if outer is not None:
-            outer["routed"] = True
-            tap["meter"] = outer.get("meter")
+        # Without a tap of its reader's, one for the routing log.
+        tap: dict[str, Any] = {"carry": b"", "usage": None} if outer is None else outer
+        tap["routed"] = True
         end = self.module("gate_answer").GateAnswer()
-        client = self.module("tapped_client").TappedClient(
-            end, (), lambda piece: self.gate.feed_usage(tap, piece)
-        )
+        client = self.tapped(end, [], tap)
         gone: asyncio.Future[None] = asyncio.get_running_loop().create_future()
         run = asyncio.ensure_future(self.front.run(asked, client, gone, tap))
         run.add_done_callback(lambda _: end.reader.feed_eof())

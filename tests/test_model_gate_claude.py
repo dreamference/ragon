@@ -119,9 +119,8 @@ def test_with_the_switch_off_every_path_answers_as_before(tmp_path, value):
     gate = Gate(tmp_path / "gate", value)
     try:
         status, headers, body = gate.ask()
-        assert (status, body) == (404, {"error": {"message": "no route"}})  # the engine's own
-        assert gate.engine.seen[-1][0] == "/v1/messages"
-        assert gate.engine.seen[-1][2] == ASK
+        assert (status, body["error"]["code"]) == (404, "unknown_url")  # nor by the engine
+        assert "/v1/messages" not in [seen[0] for seen in gate.engine.seen]
         assert "request-id" not in headers
         status, _, body = gate.call("GET", "/v1/models", headers=OLD)
         assert (status, body["object"]) == (200, "list")
@@ -704,7 +703,8 @@ def test_routes_the_node_does_not_serve(gate):
     status, _, body = gate.ask({**OLD, "anthropic-version": "2020-01-01"})
     assert (status, body["error"]["type"]) == (400, "invalid_request_error")
     # The two prefixes are whole path parts: another route is not taken for a Claude one.
-    assert gate.call("POST", "/v1/messagesx", {}, OLD)[2] == {"error": {"message": "no route"}}
+    refused = gate.call("POST", "/v1/messagesx", {}, OLD)[2]
+    assert (refused["error"]["code"], "type" in refused) == ("unknown_url", False)
 
 
 RAGON_LONG = (

@@ -63,7 +63,7 @@ class RoutingLog:
         asked: DoorRequest,
         result: ForwardResult,
         duration_s: float,
-        tap: Mapping[str, Any] | None = None,
+        tap: dict[str, Any] | None = None,
     ) -> None:
         """Hand one finished request to the writer; it never waits.
 
@@ -72,12 +72,18 @@ class RoutingLog:
             result: How it ended.
             duration_s: From its arrival to its end.
             tap: The gate's usage tap, whose `usage` is the answer's, or None. Its `meter`, for a
-                caller that is counted, estimates an answer that ended before the report.
+                request that is counted, says what it used, and gets the answer as `used`.
         """
-        usage = (tap or {}).get("usage")
-        if usage is None and (meter := (tap or {}).get("meter")) is not None:
-            usage = meter.used(result.status or None, left=result.outcome == CLIENT_GONE)
-        usage = usage or {}
+        tap = {} if tap is None else tap
+        used = tap.get("usage")
+        if (meter := tap.get("meter")) is not None:
+            left = result.outcome == CLIENT_GONE
+            try:
+                used = meter.used(result.status or None, left=left) if result.counts else None
+            except Exception:  # noqa: BLE001 - no fault in the counting may stop an answer
+                used = None
+            tap |= {"used": used, "node": result.node_id, "who": asked.user}
+        usage = used or {}
         record = {
             "time": time.strftime(TIME_FORMAT, time.gmtime()),
             "user": None if asked.user.startswith(ANONYMOUS) else asked.user,

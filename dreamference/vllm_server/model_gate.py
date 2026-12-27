@@ -75,8 +75,7 @@ PORT_SOURCES: Final[tuple[Path, ...]] = (
 AUTH_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_auth.py")
 AUTH_FILE: Final[str] = "auth.json"
 RAW_USAGE_SOURCES: Final[tuple[Path, ...]] = tuple(
-    Path(__file__).with_name(name)
-    for name in ("model_gate_raw_usage.py", "model_gate_usage_json.py")
+    Path(__file__).with_name(name) for name in ("model_gate_raw_usage.py", "model_gate_unframed.py")
 )
 # What it answers for an upstream Codex (model list, limit headers, stubs, CORS), copied beside it too.
 COMPAT_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_compat.py")

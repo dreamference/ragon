@@ -28,6 +28,7 @@ from dreamference.node.group_endpoint.placement_request import (
 )
 from dreamference.node.group_endpoint.placement_step import PlacementStep
 from dreamference.node.group_endpoint.sent_request import SentRequest
+from dreamference.node.group_endpoint.session_lengths import SessionLengths
 from dreamference.node.group_endpoint.sticky_table import StickyTable
 from dreamference.node.group_endpoint.wait_queue import WaitQueue
 
@@ -73,6 +74,8 @@ class Placement:
         # v(n): the speed readings that are known, also of nodes outside the pool.
         self._speeds: dict[str, float] = {}
         self._table = StickyTable()
+        # What a session's history counts for when it moves: a node that dropped it takes it away.
+        self.lengths = SessionLengths()
         # The same for the starts of conversations without a session id. A table of its own: many
         # requests that never come back must not push the sessions out.
         self._starts = StickyTable()
@@ -240,6 +243,7 @@ class Placement:
     def history_dropped(self, node_id: str, user: str, session: str) -> PlacementStep:
         """A node reports that it dropped the history of a user's session (R66)."""
         self._table.drop(user, session, node_id)
+        self.lengths.dropped(user, session, node_id)
         return self._run(self._read_clock())
 
     @property
@@ -273,11 +277,10 @@ class Placement:
 
         def gone(user: str, session: str, sent: int) -> bool:
             nonlocal kept
-            if sessions is None:
-                return True
-            if session not in sessions:
+            if sessions is not None and session not in sessions:
                 return False
-            if sent <= asked_at and (user, session) not in busy:
+            if sessions is None or (sent <= asked_at and (user, session) not in busy):
+                self.lengths.dropped(user, session, node_id)
                 return True
             kept = True
             return False

@@ -289,6 +289,15 @@ READ_ONLY_PATHS: Final[tuple[str, ...]] = (
 # the gate's checks (`/generate`) or act on the engine for everybody (`/flush_cache`): a caller on
 # this machine who needs one asks the engine's own port.
 ENGINE_ROUTES: Final[tuple[str, ...]] = (*READ_ONLY_PATHS, "/tokenize")
+# The closed list of what goes on to the engine under `/v1/` (USAGE_LIMITS UL-38): the paths that
+# make the model work, each behind the sign-in check and the meter, and the ones without a charge.
+# A model's own entry is below `/v1/models/`. Any other path is refused.
+METERED_PATHS: Final[tuple[str, ...]] = gate_adapters.GENERATION_PATHS
+ENGINE_PATHS: Final[tuple[str, ...]] = (
+    *METERED_PATHS,
+    "/v1/embeddings",
+    gate_adapters.MODELS_PATH,
+)
 
 HEAD_LIMIT: Final[int] = 1 << 20
 BUFFER: Final[int] = 1 << 16
@@ -505,6 +514,9 @@ class ModelGateService:
         self.stopping: asyncio.Future[None] | None = None  # the last write of those counts
         self.key_usage: Any = None  # what each API key used, loaded with the first count
         self.account_usage: Any = None  # the tokens of accounts' requests no node answered
+        self.usage_rows: Any = None  # what each request used, for the limits (`charge`)
+        self.lengths: Any = None  # how long each session's history is (`session_lengths`)
+        self.usage_fault = ""  # the last fault in the counting, said once
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
@@ -710,8 +722,9 @@ class ModelGateService:
     def origin_form(cls, target: str) -> str | None:
         """The one form of a request target that is judged, and the one that is forwarded.
 
-        The absolute form loses its scheme and host, and an escaped letter, digit or one of `-._~`
-        is written plainly; every other escape and the query stay as sent.
+        The absolute form loses its scheme and host, an escaped letter, digit or one of `-._~`
+        is written plainly, and a path below `/v1/` loses one slash at its end; every other escape
+        and the query stay as sent.
 
         Args:
             target: The target of the request line.
@@ -732,6 +745,8 @@ class ModelGateService:
         ):
             return None
         plain = NEEDLESS_ESCAPE.sub(lambda escape: chr(int(escape[0][1:], 16)), path)
+        if plain.startswith("/v1/") and plain.endswith("/") and len(plain) > len("/v1/"):
+            plain = plain[:-1]  # an engine reads both as one route, so the gate does
         return plain + mark + query
 
     @classmethod
@@ -900,6 +915,7 @@ class ModelGateService:
         framing: tuple[str, int],
         sink: asyncio.StreamWriter | None,
         limit: int | None = None,
+        meter: Any = None,  # noqa: ANN401 - a `ModelGateKeyMeter`
     ) -> None:
         """Moves one request body from the client to the engine (or nowhere, to discard it).
 
@@ -908,6 +924,7 @@ class ModelGateService:
             framing: `framing()`'s answer.
             sink: The engine, or None to discard.
             limit: Stop after this many bytes (only when discarding).
+            meter: Counts what goes on unread, for an estimate.
         """
         kind, remaining = framing
         moved = 0
@@ -915,6 +932,8 @@ class ModelGateService:
         async def send(data: bytes) -> None:
             nonlocal moved
             moved += len(data)
+            if meter is not None:
+                meter.sent(data)
             if sink is not None:
                 sink.write(data)
                 await sink.drain()
@@ -1005,8 +1024,7 @@ class ModelGateService:
     ) -> None:
         """Copies bytes as they arrive until the source ends, replacing one id with another of its length.
 
-        Each piece, once written, is fed to the usage tap (`usage_tap`) when there is one, and to
-        the meter of a stream that did not come through it (`along`).
+        Each piece is fed to the usage tap as it goes to the client (`observe`).
         """
         carry = b""
         while True:
@@ -1020,13 +1038,45 @@ class ModelGateService:
                     return
                 continue  # The whole read may be the start of the id: held back, not the end.
             sink.write(data)
-            if tap is not None and (raw_usage := tap.get("raw_usage")) is not None:
-                raw_usage.feed(data)
+            cls.observe(tap, data)
+            await cls.drained(sink, tap)
+
+    @classmethod
+    async def drained(cls, sink: asyncio.StreamWriter, tap: dict[str, Any] | None) -> None:
+        """Waits until the client took what was written, and notes when it is gone instead."""
+        try:
             await sink.drain()
-            if tap is not None and tap.get("carry") is not None:
-                cls.feed_usage(tap, data)
-                if tap.get("along") is not None:
-                    tap["along"].feed(data)
+        except OSError:
+            if tap is not None:
+                tap["left"] = True  # not the engine: its answer is charged up to here
+            raise
+
+    @classmethod
+    def unframed(cls, head: bytes) -> Any:  # noqa: ANN401 - a `ModelGateUnframed`
+        """What reads the plain body of the answer with this head; None when it cannot be read."""
+        headers = [(name, line.partition(b":")[2].strip()) for name, line in cls.head_headers(head)]
+        try:
+            return cls.load_key_usage("model_gate_unframed").ModelGateUnframed(headers)
+        except Exception:  # noqa: BLE001 - no fault in the counting may stop an answer
+            return None
+
+    @classmethod
+    def observe(cls, tap: dict[str, Any] | None, data: bytes) -> None:
+        """Has a tap read a piece of an answer as it goes over the wire.
+
+        The meter reads the body without its framing, unless the answer already came through it.
+        """
+        if tap is None:
+            return
+        if tap.get("meter") is None:
+            cls.feed_usage(tap, data)
+        elif (body := tap.get("wire")) is not None:
+            try:
+                data = body.feed(data)
+            except ValueError:  # no size of a chunk: the client's reader ends there too
+                tap["wire"] = None
+                return
+            tap["meter"].feed(data)
 
     @classmethod
     async def pipe_response(
@@ -1056,14 +1106,10 @@ class ModelGateService:
                 note(code)
             if tap is not None:
                 tap["status"] = code
-                if (raw_usage := tap.get("raw_usage")) is not None:
-                    headers = [
-                        (name, line.partition(b":")[2].strip())
-                        for name, line in cls.head_headers(head)
-                    ]
-                    raw_usage.begin(code, headers)
+                if tap.get("along"):
+                    tap["wire"] = cls.unframed(head)
             sink.write(GateCompat.head_with(cls.rewrite_head(head), extra or []))
-            await sink.drain()
+            await cls.drained(sink, tap)
             break
         await cls.pipe(source, sink, replacement, tap)
 
@@ -1679,7 +1725,7 @@ class ModelGateService:
     ) -> None:
         """Copies the body to the engine, unless None because it has it; ends when the client leaves."""
         if engine is not None:
-            await self.copy_body(reader, framing, engine)
+            await self.copy_body(reader, framing, engine, meter=KEY_METER.get())
         await self.watch_client(reader)
 
     async def open_engine(
@@ -1740,7 +1786,7 @@ class ModelGateService:
             )
             if admitted is None or engine_head is None:
                 return
-            user, subject, forward = admitted
+            user, _, forward = admitted
             opened = await self.open_engine(seat, method, path)
             if opened is None:
                 self.note(trace, "unreachable")
@@ -1749,7 +1795,7 @@ class ModelGateService:
             upstream_reader, upstream_writer = opened
             upstream_writer.write(engine_head + (forward[1] or b""))
             await upstream_writer.drain()
-            tap = self.direct_answer_tap(request, subject)
+            tap = self.answer_tap(*request)
             if tap is not None and user not in ("", NO_USER):
                 tap["user"] = user
             tasks = [
@@ -1785,14 +1831,14 @@ class ModelGateService:
             left = bool(tasks) and not tasks[1].done()
             await self.close_connection(tasks, (upstream_writer, writer))
             seat.close()
-            await self.finish_direct_answer(tap, left=left)
+            await self.finish_direct_answer(tap, left=left or bool(tap and tap.get("left")))
             self.note(trace, "finish")
 
     async def finish_direct_answer(self, tap: dict[str, Any] | None, *, left: bool) -> None:
-        """Finish observing usage after both connections closed."""
+        """Count a direct answer once both connections are closed, and see the rows to the disk."""
         self.end_tap(tap, left=left)
-        if tap is not None and (raw_usage := tap.get("raw_usage")) is not None:
-            await raw_usage.finish(self.log)
+        if self.usage_rows is not None:
+            await self.usage_rows.flush()
 
     async def head_for_engine(
         self,
@@ -2114,34 +2160,16 @@ class ModelGateService:
         """The reference of the API key this request came with; None without one."""
         return CALLER_KEY.get()
 
-    def direct_answer_tap(
-        self, request: tuple[str, str, list[tuple[bytes, bytes]]], subject: str | None
-    ) -> dict[str, Any] | None:
-        """Add raw usage observation to a direct request's existing usage tap."""
-        tap = self.answer_tap(*request)
-        raw_usage = self.raw_usage_tap(request, subject)
-        if raw_usage is None:
-            return tap
-        return {**(tap or {}), "raw_usage": raw_usage}
-
-    def raw_usage_tap(
-        self, request: tuple[str, str, list[tuple[bytes, bytes]]], subject: str | None
-    ) -> Any:  # noqa: ANN401 - a container module loaded only for primary generation requests
-        """Observe raw usage only when the node record identifies this gate as primary."""
-        method, path, _ = request
-        if method != POST or path not in gate_adapters.GENERATION_PATHS:
-            return None
+    def keeps_rows(self) -> bool:
+        """Whether the node's record says that this gate is the primary, which counts for all."""
         node = self.read_json(Path(self.state_dir) / NODE_FILE) or {}
         node_id = node.get("node_id")
-        if (
-            not isinstance(node_id, str)
-            or not node_id
-            or node_id != node.get("primary_id")
-            or node.get("secondary") is not False
-        ):
-            return None
-        raw_usage = self.load_key_usage("model_gate_raw_usage").ModelGateRawUsage
-        return raw_usage(self.state_dir, subject)
+        return (
+            isinstance(node_id, str)
+            and bool(node_id)
+            and node_id == node.get("primary_id")
+            and node.get("secondary") is False
+        )
 
     def answer_tap(
         self,
@@ -2165,13 +2193,15 @@ class ModelGateService:
         if method != POST:
             return tap
         counted = self.account_tap()
-        if path in gate_adapters.GENERATION_PATHS and self.counts_caller():
+        meter = None
+        if path in METERED_PATHS:
             meter = KEY_METER.get() if body is None else self.key_meter(path, body)
-            counted["meter"] = meter
-            if body is None and meter is not None and not self.rewrites(meter):
-                counted["along"] = meter
-            if self.counts_key():
-                counted |= {"key": CALLER_KEY.get(), "requests": 1}
+        if meter is not None:
+            counted |= {"meter": meter, "headers": headers}
+            if body is None and not self.rewrites(meter):
+                counted["along"] = True
+        if path in METERED_PATHS and self.counts_key():
+            counted |= {"key": CALLER_KEY.get(), "requests": 1}
         return {"carry": b"", "usage": None, **(tap or {}), **counted} if counted else tap
 
     @classmethod
@@ -2188,14 +2218,28 @@ class ModelGateService:
         """Whether this request is counted for an account or an API key."""
         return CALLER_SUBJECT.get() is not None or self.counts_key()
 
-    def key_meter(self, path: str, body: bytes) -> Any:  # noqa: ANN401 - as `load_key_usage`
-        """A `ModelGateKeyMeter` for a request; None when nothing is counted."""
-        if not self.counts_caller():
+    def key_meter(self, path: str, body: bytes | None) -> Any:  # noqa: ANN401 - as `load_key_usage`
+        """The `ModelGateKeyMeter` of a request; None when nothing is counted.
+
+        Args:
+            path: The engine's route.
+            body: The request; None for one that goes on unread.
+        """
+        counted = self.counts_caller()
+        if not counted and not self.keeps_rows():
             return None
-        return self.load_key_usage("model_gate_key_meter").ModelGateKeyMeter(path, body)
+        # Without an account a stream stays as its client asked for it: nobody pays for it.
+        try:
+            meters = self.load_key_usage("model_gate_key_meter")
+            return meters.ModelGateKeyMeter(path, body, asks=counted)
+        except Exception as error:  # noqa: BLE001 - no fault in the counting may stop a request
+            self.say_fault(f"{type(error).__name__}: {error}")
+            return None
 
     def end_tap(self, tap: dict[str, Any] | None, *, left: bool = False) -> None:
-        """Logs a tagged request's usage, counts a key's and an account's, once it is over.
+        """Logs a tagged request's usage and counts what it used, once it is over.
+
+        A fault in here is said once and stops nothing: the client has its answer.
 
         Args:
             tap: `answer_tap()`'s answer after the engine's was copied.
@@ -2203,14 +2247,35 @@ class ModelGateService:
         """
         if tap is None:
             return
+        try:
+            self.count_answer(tap, left=left)
+        except Exception as error:  # noqa: BLE001 - no fault in the counting may stop a request
+            self.say_fault(f"{type(error).__name__}: {error}")
+
+    def say_fault(self, fault: str) -> None:
+        """Logs a fault in the counting, each one once."""
+        if fault != self.usage_fault:
+            self.usage_fault = fault
+            self.log(f"a request was not counted: {fault}")
+
+    def count_answer(self, tap: dict[str, Any], *, left: bool) -> None:
+        """Counts an answer for its key, its account and the limits; the parts of `end_tap`."""
         meter = tap.get("meter")
-        if meter is not None and tap["usage"] is None:
+        if meter is not None:
+            if not left and (body := tap.get("wire")) is not None and body.short:
+                meter.cut()
+            meter.close()
             tap["usage"] = meter.usage
+            if meter.fault:
+                self.say_fault(meter.fault)
         if tap.get("job"):
             self.log_usage(tap)
         used = tap["usage"]
-        if used is None and meter is not None:
-            used = meter.used(tap.get("status"), left=left)
+        if meter is not None:
+            # The FrontDoor knows how its own ended, and asked the meter for its line.
+            used = (
+                tap.get("used") if tap.get("routed") else meter.used(tap.get("status"), left=left)
+            )
         if tap.get("account") and used is not None and not tap.get("routed"):
             self.count_for_account(tap["account"], used)
         if tap.get("key"):
@@ -2219,6 +2284,82 @@ class ModelGateService:
                 self.key_usage = counts(self.state_dir, self.log)
                 self.write_when_stopped()
             self.key_usage.add(tap["key"], used, tap["requests"])
+        if meter is not None and used is not None and self.keeps_rows():
+            self.charge(tap, used)
+
+    def charge(self, tap: dict[str, Any], used: dict[str, Any]) -> None:
+        """Writes the row of one request, or keeps it for a request of several answers.
+
+        Args:
+            tap: The answer's tap.
+            used: What it used: the report or an estimate.
+        """
+        meter, account = tap["meter"], tap.get("account")
+        least, over, node = 0, None, tap.get("node") or self.own_id()
+        # The FrontDoor's sessions have its name for the user, which a request without an account has too.
+        who = tap.get("who") or account
+        session, parent = (None, None) if who is None else self.session_of(tap, who)
+        if session is not None:
+            lengths = self.session_lengths()
+            estimated = used is not meter.usage
+            least = lengths.cached(who, session, parent, node, estimated=estimated)
+        counts = meter.charge(used, least)
+        if session is not None and meter.ended:  # else its node has only a part of it
+            over = (who, session, counts[0] + counts[1], node)
+        if tap.get("answers") is not None:
+            tap["answers"].append((counts, over))
+        else:
+            self.write_charge(account, [(counts, over)])
+
+    def write_charge(self, account: str | None, answers: list[Any]) -> None:
+        """Writes one row for all the engine's answers to one request.
+
+        Args:
+            account: The account's subject; None without a credential.
+            answers: The counts of each, and what its session's length is after it.
+        """
+        if not answers:
+            return
+        if self.usage_rows is None:
+            rows = self.load_key_usage("model_gate_raw_usage").ModelGateRawUsage
+            self.usage_rows = rows(self.state_dir, self.log)
+            self.write_when_stopped()
+        new, cached, output, estimated = zip(*(counts for counts, _ in answers), strict=True)
+        self.usage_rows.add(account, (sum(new), sum(cached), sum(output), any(estimated)))
+        over = answers[-1][1]
+        if over is not None:
+            self.session_lengths().completed(*over)
+
+    def end_answers(self, account: str | None, answers: list[Any]) -> None:
+        """Counts a request of several answers once it is over; a fault in here stops nothing."""
+        try:
+            self.write_charge(account, answers)
+        except Exception as error:  # noqa: BLE001 - as in `end_tap`
+            self.say_fault(f"{type(error).__name__}: {error}")
+
+    def own_id(self) -> str:
+        """This machine's node id, by which the FrontDoor knows its own engine too."""
+        return str((self.read_json(Path(self.state_dir) / NODE_FILE) or {}).get("node_id"))
+
+    def session_of(self, tap: dict[str, Any], who: str) -> tuple[str | None, str | None]:
+        """The session of a request and the one it was forked from, by the FrontDoor's names."""
+        keys = self.front_door_part("session_key")
+        headers = {
+            name.decode("latin-1"): value.decode("latin-1") for name, value in tap["headers"]
+        }
+        named = (headers, tap["meter"].names, who)
+        return keys.named_session_key(*named), keys.parent_session_key(*named)
+
+    def session_lengths(self) -> Any:  # noqa: ANN401 - a `SessionLengths`, loaded with the first
+        """How long each session's history is; the FrontDoor forgets in it what a node dropped."""
+        if self.lengths is None:
+            self.lengths = self.front_door_part("session_lengths").SessionLengths()
+        return self.lengths
+
+    def front_door_part(self, name: str) -> Any:  # noqa: ANN401 - a module, loaded on first use
+        """A module of the FrontDoor that needs no node."""
+        nodes = self.load_key_usage("model_gate_nodes").ModelGateNodes
+        return nodes.imported(f"dreamference.node.group_endpoint.{name}")
 
     def count_for_account(self, account: str, usage: dict[str, Any]) -> None:
         """Writes an account's tokens where Admin's usage adds them up.
@@ -2230,20 +2371,22 @@ class ModelGateService:
             usage: The answer's report, or the estimate of one that ended before it.
         """
         if self.account_usage is None:
-            nodes = self.load_key_usage("model_gate_nodes").ModelGateNodes
-            logs = nodes.imported("dreamference.node.group_endpoint.routing_log")
+            logs = self.front_door_part("routing_log")
             self.account_usage = logs.RoutingLog(Path(self.state_dir), name=logs.DIRECT_NAME)
         self.account_usage.count(account, usage)
 
     def write_when_stopped(self) -> None:
-        """Has the keys' counts written at `docker stop`, whose signal does to the gate what it did."""
+        """Has the counts written at `docker stop`, whose signal does to the gate what it did."""
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return  # a tap ended after the loop stopped: no signal is left to wait for
 
         async def write() -> None:
-            await self.key_usage.close()
+            if self.key_usage is not None:
+                await self.key_usage.close()
+            if self.usage_rows is not None:
+                await self.usage_rows.flush()
             loop.remove_signal_handler(signal.SIGTERM)
             os.kill(os.getpid(), signal.SIGTERM)
 
@@ -4068,6 +4211,8 @@ class ModelGateService:
             target = head.split(b" ", 2)[1].decode("latin-1")
             await self.respond_models(writer, (method, target), listing)
             return None
+        if method == POST and path in METERED_PATHS:
+            KEY_METER.set(self.key_meter(path, None))  # until its body is read, if it is
         for_node = self.nodes is not None and self.nodes.takes(method, path, framing)
         if listing is None and not guarded and not compat:
             return self.rewrite_head(head), None, None
@@ -4131,8 +4276,7 @@ class ModelGateService:
             )[1]
         else:
             if path.startswith("/v1/"):
-                module = self.openai()
-                known = module is None or not module.ModelGateOpenai.unserved(path)
+                known = path in ENGINE_PATHS or path.startswith(gate_adapters.MODELS_PATH + "/")
             else:
                 known = (path.rstrip("/") or path) in ENGINE_ROUTES
             if known:
@@ -4404,6 +4548,8 @@ class ModelGateService:
                 self.nodes.close()
             if self.key_usage is not None:
                 await self.key_usage.close()
+            if self.usage_rows is not None:
+                await self.usage_rows.flush()
 
 
 def _address(text: str) -> tuple[str, int]:

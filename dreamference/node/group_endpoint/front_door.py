@@ -44,6 +44,7 @@ from dreamference.node.group_endpoint.pool_state import PoolState
 from dreamference.node.group_endpoint.report_reader import KeysFor, ReportReader
 from dreamference.node.group_endpoint.routing_log import RoutingLog
 from dreamference.node.group_endpoint.session_key import session_group
+from dreamference.node.group_endpoint.session_lengths import SessionLengths
 from dreamference.node.group_endpoint.waited_out import WaitedOut
 
 LOG: Final[logging.Logger] = logging.getLogger(__name__)
@@ -118,6 +119,10 @@ class FrontDoor:
     def has_nodes(self) -> bool:
         """Whether the cluster has nodes."""
         return bool(self._listed)
+
+    def remember(self, lengths: SessionLengths) -> None:
+        """Forget in the gate's lengths of the sessions what a node says that it dropped (UL-6)."""
+        self._placement.lengths = lengths
 
     def hand_keys(self, keys_for: KeysFor) -> None:
         """Send each node the signing keys of the thinking blocks that it lacks, from now on."""

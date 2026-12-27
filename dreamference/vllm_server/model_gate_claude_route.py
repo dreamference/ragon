@@ -145,6 +145,9 @@ class ClaudeCall:
     keyed: bool = False  # refused without a credential, whatever its path
     stream: Any = None  # the `ModelGateClaudeStream` of a streamed answer
     streaming: bool = False  # its head and first event are sent
+    answers: list[Any] = field(default_factory=list)  # what each answer of the engine used
+    failed: bool = False  # it ended in an error, so nobody pays for it
+    gone: bool = False  # its client left
 
 
 class ModelGateClaudeRoute:
@@ -192,6 +195,7 @@ class ModelGateClaudeRoute:
             if body is None:
                 return  # The client left, or has its whole stream.
         except ClaudeError as error:
+            call.failed = True
             call.status = call.status if call.status != HTTP_OK else claude.STATUS[error.kind]
             body = Claude.error_body(error, call.request_id)
             passing = error.kind in claude.PASSING
@@ -200,6 +204,9 @@ class ModelGateClaudeRoute:
                 extra.append(("retry-after", claude.RETRY_AFTER_S))
             if not call.body_read:
                 await self.drain(call)
+        finally:
+            if call.gone or not call.failed:
+                self.gate.end_answers(call.subject, call.answers)
         extra += self.answer_headers(call)
         reason = REASONS.get(call.status, "Error")
         head_only = call.method == HEAD
@@ -716,20 +723,26 @@ class ModelGateClaudeRoute:
         Leaving it closes the connection, which ends a request that still runs, and logs the usage.
         """
         tap = self.gate.answer_tap(POST, CHAT_PATH, call.headers, wire.partition(b"\r\n\r\n")[2])
-        async with self.connected(call, wire, tap) as reader:
-            if tap is not None and call.counted:
-                tap["requests"] = 0  # A later answer of the engine for the same request.
-            call.counted = True
-            left = False
-            try:
+        if tap is not None:
+            # One request of the person, however often the engine is asked: one row at its end.
+            tap["answers"] = call.answers
+            _, _, tap["headers"] = self.gate.parse_head(wire.partition(b"\r\n\r\n")[0] + CRLF * 2)
+        entered = left = False
+        try:
+            async with self.connected(call, wire, tap) as reader:
+                if tap is not None and call.counted:
+                    tap["requests"] = 0  # A later answer of the engine for the same request.
+                call.counted = entered = True
                 yield reader, tap
-            except asyncio.CancelledError:
-                left = True
-                raise
-            finally:
+        except asyncio.CancelledError:
+            left = True
+            raise
+        finally:
+            # Once the connection is closed: by then the FrontDoor knows how its answer ended.
+            if entered:
                 if tap is not None and call.user not in ("", NO_USER):
                     tap["user"] = call.user
-                self.gate.end_tap(tap, left=left)
+                self.gate.end_tap(tap, left=left or call.gone)
 
     @contextlib.asynccontextmanager
     async def connected(
@@ -802,9 +815,10 @@ class ModelGateClaudeRoute:
                     raise asyncio.IncompleteReadError(b"", left)
             if not piece:
                 return
-            if tap is not None:
-                self.gate.feed_usage(tap, piece)
-                if tap.get("meter") is not None:
+            if tap is not None and not tap.get("routed"):  # else the FrontDoor's client read it
+                if tap.get("meter") is None:
+                    self.gate.feed_usage(tap, piece)
+                else:
                     tap["meter"].feed(piece)
             yield piece
 
@@ -876,6 +890,7 @@ class ModelGateClaudeRoute:
 
     async def fail(self, call: ClaudeCall, error: Any) -> None:  # noqa: ANN401 - a ClaudeError
         """Ends a stream with an error; one that has not started is refused as any request is."""
+        call.failed = True
         if not call.streaming:
             raise error
         with contextlib.suppress(OSError):  # The client may be what broke.
@@ -964,8 +979,13 @@ class ModelGateClaudeRoute:
             lines += [f"{name}: {value}" for name, value in self.answer_headers(call)]
             head = ("\r\n".join(lines) + "\r\n\r\n").encode("latin-1")
             data = head + ClaudeStream.encode(call.stream.start()) + data
-        call.writer.write(data)
-        await call.writer.drain()
+        try:
+            call.writer.write(data)
+            await call.writer.drain()
+        except OSError:
+            # One who leaves while the error of a failed request is written still owes nothing.
+            call.gone = call.gone or not call.failed
+            raise
 
     # -- documents -----------------------------------------------------------------------------
 

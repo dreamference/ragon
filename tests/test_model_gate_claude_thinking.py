@@ -454,13 +454,13 @@ def test_a_route_the_node_lacks_is_refused_in_the_apis_shape(gate, path):
     status, headers, body = gate.call("POST", path, {}, OLD)
     assert (status, body["error"]["type"]) == (404, "not_found_error")
     assert path in body["error"]["message"] and headers["x-should-retry"] == "false"
-    # Another client's request for that path goes on to the engine as before.
-    assert gate.call("POST", path, {})[2] == {"error": {"message": "no route"}}
+    # Another client's request for that path gets the other API's refusal.
+    assert gate.call("POST", path, {})[2]["error"]["code"] == "unknown_url"
 
 
 @pytest.mark.parametrize("path", [COUNT, "/v1/files"])
 def test_with_the_switch_off_the_routes_are_not_there(gate, path):
     gate.switch(False)
     status, headers, body = gate.call("POST", path, ASK, OLD)
-    assert (status, body) == (404, {"error": {"message": "no route"}})
+    assert (status, body["error"]["code"]) == (404, "unknown_url")
     assert "x-should-retry" not in headers
