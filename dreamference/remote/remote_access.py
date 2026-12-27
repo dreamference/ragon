@@ -312,7 +312,7 @@ class RemoteAccess:
             )
             return None, 1
         existing = RemoteSettings.read()
-        cls._judge_records()
+        cls._judge_records(existing)
         if (
             existing
             and existing["dns_name"] != dns_name
@@ -341,8 +341,11 @@ class RemoteAccess:
         return run, 0
 
     @staticmethod
-    def _judge_records() -> None:
-        """Reads what the stages of `setup` make when it is absent, before anything changes.
+    def _judge_records(existing: dict[str, Any] | None) -> None:
+        """Reads what the stages of `setup` keep, or make when it is absent, before anything changes.
+
+        Args:
+            existing: `remote.json`, or None.
 
         Raises:
             RemoteRecordError: One of them is there and cannot be used. A new one in its place would
@@ -350,6 +353,7 @@ class RemoteAccess:
         """
         from dreamference.remote.remote_public_record import RemotePublicRecord
 
+        RemoteHooks.refuse_unusable(existing)
         RemotePublicRecord.read()
         for secret in ("relay-secret", "store-key", "admin-token"):
             RemoteSettings.read_private(secret)

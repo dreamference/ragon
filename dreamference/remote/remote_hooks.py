@@ -50,6 +50,7 @@ from dreamference.remote.remote_box import (
 from dreamference.remote.remote_public_certificate import RemotePublicCertificate
 from dreamference.remote.remote_public_record import RemotePublicRecord
 from dreamference.remote.remote_public_route_error import PublicRouteError
+from dreamference.remote.remote_record import RemoteRecord
 from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
 from dreamference.remote.remote_settings import (
@@ -71,6 +72,7 @@ RECORD_KEY: Final[str] = "hooks_name"
 # `--pem` and `--pfx` bundles.
 LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
 SETTINGS_FILE: Final[str] = "hooks.json"
+RECORD_TYPES: Final[tuple[str, ...]] = ("A", "AAAA", "CAA")  # what a hooks name has in the DNS
 LOCK_FILE: Final[str] = "hooks.lock"
 SETTINGS_KEYS: Final[frozenset[str]] = frozenset({"enabled", "name", "port"})
 SETTINGS_LIMIT: Final[int] = 4096  # bytes; the listener reads no more (ragon-rs/chat/src/hooks.rs)
@@ -570,13 +572,61 @@ class RemoteHooks:
         """Why the record cannot say whether a name is open; None when it can or there is none."""
         if record is None:
             return None
-        for key, kind in ((RECORD_KEY, str), (JOURNAL, dict)):
-            if not isinstance(record.get(key), kind | None):
-                return f"{key} in remote.json is malformed"
-        if not isinstance((record.get(JOURNAL) or {}).get("name"), str | None):
-            return f"{JOURNAL}.name in remote.json is malformed"
-        if cls._open_without_name(record) and not cls._recorded_name(record):
-            return f"{JOURNAL} in remote.json says open without a name"
+        path = RemoteSettings.path("remote.json")
+        name = record.get(RECORD_KEY, "")
+        if not isinstance(name, str):
+            return f"{RECORD_KEY} in {path} is malformed"
+        if JOURNAL not in record:
+            return None
+        field = cls._cleanup_fault(record[JOURNAL])
+        return f"{JOURNAL}{field} in {path} is malformed or missing" if field is not None else None
+
+    @staticmethod
+    def _cleanup_fault(journal: object) -> str | None:
+        """The part of a cleanup record that `off` cannot go by ("" for all of it), or None.
+
+        `valid_cleanup` in the native programs refuses the same ones.
+        """
+        if not isinstance(journal, dict):
+            return ""
+        for key in ("name", "marker"):
+            text = journal.get(key)
+            if not isinstance(text, str) or not text.strip():
+                return f".{key}"
+        if not isinstance(journal.get("active", False), bool):
+            return ".active"
+        removed = journal.get("removed")
+        sound = isinstance(removed, dict) and all(
+            isinstance(item, dict) and item.get("type") in RECORD_TYPES for item in removed.values()
+        )
+        return None if sound else ".removed"
+
+    @classmethod
+    def refuse_unusable(cls, record: dict[str, Any] | None) -> None:
+        """`remote setup`'s check of what it keeps of a hooks name, before anything changes.
+
+        Args:
+            record: `remote.json`, or None.
+
+        Raises:
+            RemoteRecordError: The record, or the switch of a recorded name, is there and cannot be
+                used.
+        """
+        fault = cls._record_fault(record)
+        if fault is None and record and record.get(RECORD_KEY):
+            fault = cls._switch_fault()
+            if fault:
+                fault += "; `ragon-admin remote hooks off` closes the name"
+        if fault:
+            raise RemoteRecordError(fault)
+
+    @staticmethod
+    def _switch_fault() -> str | None:
+        """Why the listener's switch cannot be used; None when it can or there is none."""
+        try:
+            RemoteRecord.json_object(RemoteSettings.path(SETTINGS_FILE))
+        except RemoteRecordError as error:
+            return str(error)
         return None
 
     @staticmethod
@@ -597,17 +647,18 @@ class RemoteHooks:
             record: `remote.json`.
 
         Returns:
-            bool: True when the cleanup record or the listener's switch says closed. A record without
-            either (written by an earlier version) counts as open.
+            bool: True when the cleanup record or the listener's switch says closed, or the switch is
+            there and cannot be used. A record without either (written by an earlier version) counts
+            as open.
         """
         journal = record.get(JOURNAL)
         if journal is not None and not journal.get("active"):
             return True
         try:
-            settings = json.loads(RemoteSettings.path(SETTINGS_FILE).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return False
-        return isinstance(settings, dict) and settings.get("enabled") is not True
+            settings = RemoteRecord.json_object(RemoteSettings.path(SETTINGS_FILE))
+        except RemoteRecordError:
+            return True
+        return settings is not None and settings.get("enabled") is not True
 
     @staticmethod
     def reopen_hint(record: dict[str, Any]) -> str:
@@ -654,12 +705,10 @@ class RemoteHooks:
             box: The box this run deployed (`dns_name`, optional `ssh`).
             name: The hooks name the rerun was to keep.
         """
-        readable = True
-        try:
-            record = RemoteSettings.read() or {}
-        except RemoteRecordError as error:
-            _say(f"❌ {error}.")
-            record, readable = {}, False
+        found, fault = cls._read()
+        if fault:
+            _say(f"❌ {fault}.")
+        record = found if found and not fault else {}
         if record.get(JOURNAL):
             record[JOURNAL]["active"] = False
             # A full disk must not keep the steps below from closing what they can.
@@ -674,7 +723,7 @@ class RemoteHooks:
         left = [
             part
             for part, closed in (
-                ("remote.json was not marked", readable),
+                ("remote.json was not marked", not fault),
                 ("the listener was not switched off", listener_closed),
                 ("the box did not confirm its rule is gone", box_closed),
                 ("the plain tunnel was not restored", tunnel_closed),
@@ -814,6 +863,9 @@ class RemoteHooks:
         if record is None:
             _say("Remote access is not set up (ragon-admin remote setup).")
             return 1
+        fault = cls._record_fault(record)
+        if fault:
+            raise RemoteRecordError(fault)
         dns_name = record["dns_name"]
         name = (name or cls.default_name(dns_name)).strip(".").lower()
         held = record.get(RECORD_KEY)
@@ -972,7 +1024,7 @@ class RemoteHooks:
             return False
         lists = [
             RemoteRelayCertificate._records(zone, name, kind, HooksCertificate)
-            for kind in ("A", "AAAA", "CAA")
+            for kind in RECORD_TYPES
         ]
         held = [item for records in lists for item in records or []]
         if held:
@@ -1069,6 +1121,7 @@ class RemoteHooks:
         """
         (record, fault), switch = cls._read(), cls._switch()
         name = record.get(RECORD_KEY) if record and not fault else None
+        fault = fault or cls._switch_fault()
         if fault is None and not switch.closed and (not name or switch.other(name)):
             held = f"is for {switch.name!a}" if switch.name else "does not say closed"
             fault = f"hooks.json {held}, remote.json has {name or 'no hooks name'}"
@@ -1107,7 +1160,11 @@ class RemoteHooks:
             again by itself; nothing restarts and nothing goes to the box.
         """
         with cls.lock():
-            current_record = RemoteSettings.read() or {}
+            found, fault = cls._read()
+            if fault:
+                _say(f"❌ {fault}.")
+                return False
+            current_record = found or {}
             if current_record.get(RECORD_KEY) and not current_record.get(JOURNAL):
                 _say(f"❌ {current_record[RECORD_KEY]}: {cls.reopen_hint(current_record)}.")
             if current_record.get(RECORD_KEY) != record.get(RECORD_KEY) or not (
