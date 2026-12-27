@@ -25,7 +25,7 @@ import { createElement as h } from "react";
 import { createRoot } from "react-dom/client";
 import { TraceOverview } from "../src/admin/pages/traces/TracesPage";
 import { parseOverview } from "../src/admin/pages/traces/traces";
-createRoot(document.getElementById("root")!).render(h("main", { className: "admin-shell" },
+createRoot(document.getElementById("root")!).render(h("main", { style: { padding: 24, maxWidth: 760 } },
   h(TraceOverview, { overview: parseOverview(${JSON.stringify(overview)}), open: () => {} })));
 `);
 let server, browser;
