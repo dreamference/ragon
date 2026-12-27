@@ -2,18 +2,31 @@
 //! writes or deletes. It runs beside the writer: a segment removed meanwhile is skipped, and so is
 //! a last line that is still being written. Expired segments are not shown, also when the writer
 //! has not removed them yet. What it gives out is made of [`Record`]s, so it cannot carry text.
+//!
+//! The store is in two folders: `otlp/`, with a batch of records as OTLP JSON on each line, and `traces/`
+//! of the writer before it, with one record on each line. `traces/` is read until 0.9.14, when none of it
+//! can be left.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
-use std::path::Path;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, ErrorKind, Read};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
 
 use super::context::hex;
-use super::storage::{COUNTERS_FILE, read_counters, segments};
-use super::{Limits, Outcome, RECORD_MAX_BYTES, Record, instrument};
+use super::otlp::decode_line;
+use super::storage::{COUNTERS_FILE, read_counters};
+use super::{Limits, Outcome, Record, instrument};
+
+/// The folder of the segments with OTLP lines.
+pub const FOLDER: &str = "otlp";
+/// How the names of its segments begin: those of spans and those of events.
+pub const SIGNALS: [&str; 2] = ["traces", "logs"];
+const OLD_FOLDER: &str = "traces";
+/// The longest line, with its newline: the store's queue closes a batch at 60 KiB.
+const LINE_MAX_BYTES: u64 = 60 * 1024 + 1;
 
 /// Traces listed, the newest first.
 pub const LIST_MAX: usize = 100;
@@ -33,32 +46,91 @@ const ENTRIES: [&str; 5] = [
 const ENGINE: &str = "engine.request";
 const QUEUE: &str = "gate.route";
 
+/// One file of the store, `<signal>-<ms>-<number>.jsonl` in `otlp/` and `<ms>-<number>.jsonl` in `traces/`.
+/// Their order is the order in which they were begun.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Segment {
+    /// The writer's clock when the segment was begun.
+    pub first_ms: u64,
+    pub number: u64,
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+impl Segment {
+    fn find(entry: &fs::DirEntry, folder: &str) -> Option<Segment> {
+        let name = entry.file_name().into_string().ok()?;
+        let mut stem = name.strip_suffix(".jsonl")?;
+        if folder == FOLDER {
+            let (signal, rest) = stem.split_once('-')?;
+            stem = SIGNALS.contains(&signal).then_some(rest)?;
+        }
+        let (first, number) = stem.split_once('-')?;
+        Some(Segment {
+            first_ms: first.parse().ok()?,
+            number: number.parse().ok()?,
+            path: entry.path(),
+            bytes: entry.metadata().ok().filter(fs::Metadata::is_file)?.len(),
+        })
+    }
+
+    /// Gives the records of the whole lines within the first `most` bytes to `take`, and gives back how
+    /// long those lines are. A line that is not the writer's is skipped.
+    pub fn read(&self, most: u64, mut take: impl FnMut(Record)) -> u64 {
+        let Ok(file) = File::open(&self.path) else {
+            return 0;
+        };
+        let old = self
+            .path
+            .parent()
+            .is_some_and(|dir| dir.ends_with(OLD_FOLDER));
+        let mut file = BufReader::new(file.take(most));
+        let (mut line, mut read) = (Vec::new(), 0);
+        loop {
+            line.clear();
+            match file
+                .by_ref()
+                .take(LINE_MAX_BYTES)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(1..) if line.ends_with(b"\n") => {}
+                // The end, a line still being written, or a file that is not the writer's.
+                _ => return read,
+            }
+            read += line.len() as u64;
+            if old {
+                Record::from_json(&line).into_iter().for_each(&mut take);
+            } else {
+                decode_line(&line).into_iter().flatten().for_each(&mut take);
+            }
+        }
+    }
+}
+
+/// The segments of the store in `dir`, the oldest first; none when there is no store.
+pub fn segments(dir: &Path) -> io::Result<Vec<Segment>> {
+    let mut found = Vec::new();
+    for folder in [FOLDER, OLD_FOLDER] {
+        match fs::read_dir(dir.join(folder)) {
+            Ok(entries) => {
+                found.extend(entries.filter_map(|entry| Segment::find(&entry.ok()?, folder)));
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 /// Gives every unexpired record of the store in `dir` to `take`, oldest segment first.
 fn each(dir: &Path, limits: Limits, now_ms: u64, mut take: impl FnMut(Record)) {
     let age = u64::try_from(limits.max_age.as_millis()).unwrap_or(u64::MAX);
     let cutoff = now_ms.saturating_sub(age);
     let mut left = limits.trace_bytes;
-    for (first_ms, path) in segments(dir) {
-        if first_ms <= cutoff {
-            continue;
-        }
-        let Ok(file) = File::open(path) else {
-            continue;
-        };
-        let mut file = BufReader::new(file.take(left));
-        let mut line = Vec::new();
-        loop {
-            line.clear();
-            let most = RECORD_MAX_BYTES as u64 + 1;
-            match file.by_ref().take(most).read_until(b'\n', &mut line) {
-                Ok(1..) if line.ends_with(b"\n") => {}
-                // The end, a line still being written, or a file that is not the writer's.
-                _ => break,
-            }
-            left = left.saturating_sub(line.len() as u64);
-            if let Some(record) = Record::from_json(&line) {
-                take(record);
-            }
+    for segment in segments(dir).unwrap_or_default() {
+        if segment.first_ms > cutoff {
+            left -= segment.read(left, &mut take);
         }
     }
 }

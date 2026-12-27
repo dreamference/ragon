@@ -279,13 +279,6 @@ fn list(traces: &Path) -> io::Result<Vec<Segment>> {
     Ok(found)
 }
 
-/// The segments of the store in `dir` for a reader: the time of the first record in milliseconds
-/// and the file, oldest first. None when there is no store.
-pub(super) fn segments(dir: &Path) -> Vec<(u64, PathBuf)> {
-    let found = list(&dir.join(TRACES)).unwrap_or_default();
-    found.iter().map(|s| (s.first_ms, s.path(dir))).collect()
-}
-
 pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
     let text = fs::read(path).unwrap_or_default();
     let saved: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
