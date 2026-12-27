@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none
+# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none hosted=true
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 source "$RUN_REPO/runs/ci-result.bash" || exit 1
