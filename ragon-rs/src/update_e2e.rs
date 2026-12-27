@@ -1414,6 +1414,23 @@ mod through_the_record {
         tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(update_release_from(source))
     }
 
+    /// Tracker #2454: on a machine that keeps its previous version, `VERSION` names the version that starts.
+    #[test]
+    fn version_names_the_version_that_starts_after_an_update_and_a_rollback() {
+        let node = Node::installed();
+        let version = node.at("share/ragon/VERSION");
+        std::fs::write(&version, format!("v{OLD}\n")).unwrap();
+        let record = format!("{}\nfile\taa\tVERSION\n", crate::install_record::HEADER);
+        std::fs::write(version.with_file_name(crate::install_record::NAME), record).unwrap();
+        node.adopt();
+        node.update_to(CANDIDATE).expect("the candidate installs");
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), format!("v{}\n", node.starts()));
+        assert_eq!(node.starts(), CANDIDATE);
+        assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]).0, 0);
+        assert_eq!(node.starts(), OLD);
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), format!("v{OLD}\n"));
+    }
+
     /// A sidecar that is described but whose program is gone is not a whole one (#3731).
     #[test]
     fn a_windows_node_in_the_copy_gets_the_sidecar_program_its_release_has() {

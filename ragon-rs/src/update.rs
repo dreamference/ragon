@@ -4718,6 +4718,39 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Tracker #2919: at install.sh's own place `VERSION` is Ragon's, also beside a file at the record's name that
+    /// is a link or another package's. That file is neither used nor changed.
+    #[cfg(unix)]
+    #[test]
+    async fn an_update_names_the_version_at_its_own_place_beside_a_record_that_is_not_its_own() {
+        use crate::install_record;
+        for link in [false, true] {
+            for (text, now) in [("v0.9.11\n", "v0.9.12\n"), ("another package 4.2\n", "another package 4.2\n")] {
+                let root = install_scratch("own-place");
+                let bin = root.join("dreamference/ragon/bin");
+                std::fs::create_dir_all(&bin).unwrap();
+                let (version, record) = (bin.with_file_name("VERSION"), bin.with_file_name(install_record::NAME));
+                std::fs::write(&version, text).unwrap();
+                let elsewhere = root.join("elsewhere");
+                let theirs = format!("{}\nfile\taa\tbin/ragon\n", install_record::HEADER);
+                std::fs::write(&elsewhere, &theirs).unwrap();
+                if link {
+                    std::os::unix::fs::symlink(&elsewhere, &record).unwrap();
+                } else {
+                    std::fs::write(&record, "another package's\n").unwrap();
+                }
+                record_version(&bin, "0.9.12");
+                assert_eq!(std::fs::read_to_string(&version).unwrap(), now, "link: {link}");
+                assert_eq!(std::fs::symlink_metadata(&record).unwrap().is_symlink(), link);
+                assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), theirs);
+                if !link {
+                    assert_eq!(std::fs::read_to_string(&record).unwrap(), "another package's\n");
+                }
+                let _ = std::fs::remove_dir_all(&root);
+            }
+        }
+    }
+
     /// #2726: a link at the record's name is no record of this folder, so another package's `VERSION` stays.
     #[cfg(unix)]
     #[test]
