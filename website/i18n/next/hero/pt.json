@@ -1,4 +1,5 @@
 {
+  "hero.api_support": "O suporte da API varia conforme o endpoint e o campo.",
   "hero.title": "Ao nível da Anthropic e da OpenAI no seu próprio hardware.",
   "hero.lede": "Por predefinição, nenhuma telemetria sai da máquina.",
   "hero.install": "Instalar",
