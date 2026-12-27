@@ -68,7 +68,7 @@ MAC_CHAIN = StageLayout(
     layers=("0-15", "16-31", "32-47"),
     repo="local-inference-lab/Qwen3.8-Flash-Next-NVFP4",
     revision="c7905098299b9db92f4fa6814759be6e609632f7",
-    manifest=None,
+    manifest="d0569835fab6199c8011627bab50d10c86f54b020bab2272d5974646fb2573ae",
     environment=(("RAGON_ADVISOR_MAC_CHAIN", "1"),),
     text_only=False,
 )
