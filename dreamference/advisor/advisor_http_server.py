@@ -19,22 +19,16 @@ class AdvisorHttpServer:
         ready: Callable[[], bool],
         port: int = DEFAULT_PORT,
         model: str = PAIR.model,
-        refusal: Callable[[], str] | None = None,
     ) -> None:
         """Binds the loopback port (0 picks a free one).
 
-        `ready` is the state that `/v1/models` gives, and `model` the name it gives. `refusal`
-        is for a pair with drafts: why no question may be asked now, or "". The generator asks it again
-        before each start, and a stream has its headers only once the stage generates. Without it,
-        nobody is asked and the headers leave at once.
+        `ready` is the state that `/v1/models` gives, and `model` the name it gives.
         """
         self.generator = generator
-        generator.refusal = refusal
         self.httpd = ThreadingHTTPServer((HOST, port), AdvisorHttpHandler)
         self.httpd.generator = generator  # type: ignore[attr-defined]
         self.httpd.model = model  # type: ignore[attr-defined]
         self.httpd.ready = ready  # type: ignore[attr-defined]
-        self.httpd.refusal = refusal  # type: ignore[attr-defined]
         self.httpd.busy = threading.Lock()  # type: ignore[attr-defined]
 
     @property

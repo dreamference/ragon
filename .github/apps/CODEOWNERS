@@ -303,6 +303,7 @@
 /tests/windows/node-proof.ps1                    @dreamference/quality
 /tests/windows/night-service-proof.ps1           @dreamference/quality
 /tests/windows/web-page-native.ps1               @dreamference/quality
+/runs/3741.ps1                                   @dreamference/quality
 /.github/workflows/windows-node-proof.yml       @dreamference/quality
 /tests/test_windows_node_proof_workflow.py      @dreamference/quality
 /setup.py                                       @dreamference/release
@@ -1854,10 +1855,3 @@
 /scripts/qa/windows_drafter_artifact.py @dreamference/quality
 /scripts/qa/windows_drafter_trial.sh @dreamference/quality
 /tests/test_windows_drafter_artifact.py @dreamference/quality
-/runs/4684.sh                                  @dreamference/release
-/runs/2856.sh @dreamference/quality
-/runs/3347.sh @dreamference/quality
-
-/runs/ @dreamference/release
-
-/runs/test-common.bash @dreamference/release
