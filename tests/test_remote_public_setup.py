@@ -19,6 +19,9 @@ from dreamference.remote.remote_public_route import (
 )
 from dreamference.remote.remote_public_route_record import PublicRouteRecord
 from dreamference.remote.remote_public_setup import RemotePublicSetup
+from dreamference.remote.remote_public_web_enable import PublicWebEnable
+from dreamference.remote.remote_public_web_settings import PublicWebSettings
+from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_settings import BOX_PUBLIC_KEYS, RemoteSettings
 from dreamference.remote.remote_tunnel import RemoteTunnel
 from tests.test_remote_public_route import linux_box_userland
@@ -201,12 +204,85 @@ def test_remote_remove_waits_for_the_public_route(box, monkeypatch, capsys):
     assert RemoteSettings.read() is not None
 
 
-@pytest.mark.parametrize(
-    "text", ["{", "[]", '{"box": "b"}', '{"box": "b.example", "public_name": "x", "box_log": true}']
-)
-def test_an_unusable_record_is_no_route(box, text):
-    RemoteSettings.write_private("public-route.json", text)
+UNUSABLE = {
+    "cut-off": '{"box": "box.exa',
+    "wrong-type": "[]",
+    "field-missing": '{"box": "box.example.org"}',
+    "name-invalid": '{"box": "b.example", "public_name": "x", "box_log": true}',
+    "flag-is-text": '{"box": "box.example.org", "public_name": "home.example.net", "box_log": "no"}',
+    "nan": '{"box": "box.example.org", "public_name": "home.example.net", "box_log": NaN}',
+    "infinity": '{"box": "box.example.org", "public_name": "home.example.net", "box_log": Infinity}',
+    "empty": "",
+    "no-right": None,
+}
+
+
+@pytest.fixture(params=UNUSABLE)
+def broken_route(request, box):
+    """A public route that is set up on the box, then its record on the node breaks."""
+    if UNUSABLE[request.param] is None and (not hasattr(os, "geteuid") or os.geteuid() == 0):
+        pytest.skip("root, and a Windows account, read a file whose mode denies it")
+    _remote()
+    assert RemotePublicSetup.setup(NAME, yes=True) == 0
+    path = RemoteSettings.path("public-route.json")
+    if UNUSABLE[request.param] is None:
+        path.chmod(0)
+    else:
+        path.write_text(UNUSABLE[request.param], encoding="utf-8")
+    box.uploads.clear()
+    box.scripts.clear()
+    return path
+
+
+def test_an_unusable_route_record_is_said_not_ignored(broken_route, box, monkeypatch, capsys):
+    """Setup, hooks and the page's own commands stop before the box is written without its route."""
+    monkeypatch.setattr(RemoteAccess, "_node_id", classmethod(lambda cls: "0123456789ab"))
+    monkeypatch.setattr(
+        RemoteBox, "relay_binary", classmethod(lambda cls, arch: pytest.fail("deployed"))
+    )
+    before = broken_route.stat().st_mtime_ns
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert str(broken_route) in capsys.readouterr().out
+    assert RemotePublicSetup.setup(NAME, yes=True) == 1
+    assert str(broken_route) in capsys.readouterr().out
+    assert PublicWebEnable().enable() == 1
+    assert str(broken_route) in capsys.readouterr().out
+    assert not RemoteHooks.update_box(RemoteSettings.read(), None)
+    assert box.uploads == box.scripts == [] and broken_route.stat().st_mtime_ns == before
+
+
+def test_remote_remove_names_the_unusable_route_and_the_way_out(broken_route, monkeypatch, capsys):
+    monkeypatch.setattr(RemoteBox, "remove", classmethod(lambda cls, *a, **k: pytest.fail("ran")))
+    assert RemoteAccess.remove(purge=True, yes=True) == 1
+    said = capsys.readouterr().out
+    assert str(broken_route) in said and "web public remove --box-gone" in said
+    assert broken_route.exists() and RemoteSettings.read() is not None
+
+
+def test_the_page_can_be_closed_over_an_unusable_route_record(
+    broken_route, box, monkeypatch, capsys
+):
+    closed = []
+    monkeypatch.setattr(PublicWebSettings, "recorded_on", lambda self: True)
+    monkeypatch.setattr(PublicWebSwitch, "disable", lambda self: closed.append("page") or 0)
+    assert RemotePublicSetup.remove(yes=True) == 1
+    said = capsys.readouterr().out
+    assert closed == ["page"] and str(broken_route) in said and "--box-gone" in said
+    assert broken_route.exists() and box.uploads == box.scripts == []
+    assert RemotePublicSetup.remove(yes=True, box_gone=True) == 0
+    assert not broken_route.exists() and "✅" in capsys.readouterr().out
+    assert not RemotePublicRoute.route_secret_path().exists()
     assert RemotePublicRecord.read() is None
+
+
+def test_the_route_is_taken_off_while_remote_json_cannot_be_used(box, capsys):
+    _remote()
+    assert RemotePublicSetup.setup(NAME, yes=True) == 0
+    RemoteSettings.write_private("remote.json", '{"dns_name": "box')
+    assert RemotePublicSetup.remove(yes=True) == 1
+    said = capsys.readouterr().out
+    assert str(RemoteSettings.path("remote.json")) in said and "was not restored" in said
+    assert RemotePublicRecord.read() is None, "the route itself is gone"
 
 
 def test_the_commands_reach_the_box(box):

@@ -1516,3 +1516,14 @@ def test_off_without_cleanup_record_does_not_take_an_unread_dns_list_for_an_empt
 
     monkeypatch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(cloudflare))
     assert RemoteHooks.off() == 1 and _record()["hooks_name"] == HOOKS
+
+
+def test_off_does_not_confirm_a_switchs_name_while_the_route_record_is_unusable(world, capsys):
+    """The other name may be the public page's: only a usable record of the route can say."""
+    RemoteSettings.write_private(
+        "hooks.json", json.dumps({"enabled": True, "name": "p.example.org"})
+    )
+    RemoteSettings.write_private("public-route.json", "{")
+    assert RemoteHooks.off() == 1
+    said = capsys.readouterr().out
+    assert "public-route.json" in said and _listener() is None
