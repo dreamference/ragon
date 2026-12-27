@@ -111,7 +111,9 @@ def call(front, method="GET", path="/v1/models", body=None, context=None):
     """One call as the primary makes it: status and answer."""
     context = context or ClusterTls.primary_client_context()
     with (
-        contextlib.closing(http.client.HTTPSConnection("127.0.0.1", front.port, timeout=10)) as link,
+        contextlib.closing(
+            http.client.HTTPSConnection("127.0.0.1", front.port, timeout=10)
+        ) as link,
         socket.create_connection(("127.0.0.1", front.port), timeout=10) as plain,
     ):
         link.sock = context.wrap_socket(plain, server_hostname=ClusterTls.node_name(OTHER))
