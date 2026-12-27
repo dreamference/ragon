@@ -182,6 +182,28 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_words_are_available_and_mail_policy_names_are_reserved() {
+        for name in ["dragon", "paragon", "snapdragon", "tarragon"] {
+            assert_eq!(check_name(name), Ok(()), "{name}");
+        }
+        for name in ["mtasts", "mt-a-sts", "my-ra-gon", "ragonupdate"] {
+            assert_eq!(check_name(name), Err(NameError::Reserved), "{name}");
+        }
+    }
+
+    #[test]
+    fn documentation_and_relay_prefixes_are_unavailable() {
+        for network in [[192, 0, 2], [198, 51, 100], [203, 0, 113], [192, 88, 99]] {
+            let [a, b, c] = network;
+            for host in [0, 1, 255] {
+                let address = Ipv4Addr::new(a, b, c, host);
+                assert!(check_address(&address.to_string()).is_err());
+                assert!(check_address(&address.to_ipv6_mapped().to_string()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn ipv4_protocol_and_benchmark_blocks_are_refused() {
         for octets in [[192, 0, 0, 9], [198, 18, 0, 0], [198, 19, 255, 255]] {
             let ip = Ipv4Addr::from(octets);

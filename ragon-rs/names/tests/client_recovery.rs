@@ -99,6 +99,20 @@ fn a_claim_whose_answer_was_lost_is_recovered_by_the_same_key_and_blocks_other_c
 }
 
 #[test]
+fn lost_claim_update_and_release_work_in_the_same_second() {
+    let (wire, zone) = Wire::new();
+    let dir = tmp("same-second");
+    let node = node(&dir, &wire);
+    wire.set(Mode::LostAnswer);
+    assert!(node.claim_with("alpha", A1, NOW, |_| Ok(())).is_err());
+    wire.set(Mode::Pass);
+    node.claim_with("alpha", A1, NOW, |_| Ok(())).unwrap();
+    node.update(A2, NOW).unwrap();
+    node.release(NOW).unwrap();
+    assert!(zone.names().is_empty());
+}
+
+#[test]
 fn a_pending_claim_is_given_up_by_a_release_and_another_name_can_be_claimed() {
     // The service took the claim and the answer was lost: giving it up frees the name there too.
     let (w, z) = Wire::new();
@@ -205,6 +219,8 @@ fn a_record_without_its_service_is_dropped_only_by_the_service_that_has_the_name
 #[test]
 fn one_service_has_one_address_however_it_is_written() {
     let same = |a: &str, b: &str| ragon_names::http::service_address(a).unwrap() == ragon_names::http::service_address(b).unwrap();
+    let expanded = std::net::Ipv6Addr::LOCALHOST.segments().map(|n| format!("{n:04x}")).join(":");
+    assert!(same(&format!("https://[{expanded}]"), &format!("https://[{}]", std::net::Ipv6Addr::LOCALHOST)));
     assert!(same("https://Names.Example", "https://names.example:443/"));
     assert!(!same("https://names.example", "https://names.example:8443"));
     assert!(!same("https://names.example", "https://other.example"));

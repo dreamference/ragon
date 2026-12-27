@@ -300,6 +300,20 @@ fn run_name(args: &[&str]) -> (i32, String) {
 }
 
 #[test]
+fn standalone_name_uses_userprofile_and_refuses_extra_words() {
+    let dir = tmp("profile");
+    let invoke = |words: &[&str]| Command::new(env!("CARGO_BIN_EXE_ragon-name"))
+        .args(["--airgapped", "off", "--service", "https://names.example"])
+        .args(words).env_remove("HOME").env("USERPROFILE", &dir).output().unwrap();
+    let result = invoke(&["release"]);
+    assert!(String::from_utf8_lossy(&result.stderr).contains("holds no name"));
+    for words in [vec!["release", "extra"], vec!["update", "--address", "unused", "extra"], vec!["claim", "alpha", "--address", "unused", "extra"]] {
+        let result = invoke(&words);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("usage:"), "{words:?}");
+    }
+}
+
+#[test]
 fn the_air_gap_refusal_comes_before_any_socket_is_opened() {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     l.set_nonblocking(true).unwrap();
