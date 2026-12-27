@@ -1742,3 +1742,4 @@
 /ragon-rs/delegate/tests/commands.rs  @dreamference/agent
 /tests/test_site_privacy_sent_exceptions.py   @dreamference/docs
 /runs/2856.sh @dreamference/quality
+/runs/3347.sh @dreamference/quality
