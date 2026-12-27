@@ -1394,9 +1394,23 @@ def test_the_task_tests_run_in_git_bash_not_the_wsl_launcher_in_system32(tmp_pat
         GitBash.executable()
 
 
+def test_the_sandboxed_test_run_names_gits_bash_not_a_bare_bash(tmp_path, monkeypatch):
+    """#3958: Windows looks for a bare `bash` in System32 first, where it is the WSL launcher."""
+    git_bash = tmp_path / "Git" / "bin" / "bash.exe"
+    git_bash.parent.mkdir(parents=True)
+    git_bash.write_text("")
+    git_exe = tmp_path / "Git" / "cmd" / "git.exe"
+    git_exe.parent.mkdir()
+    git_exe.write_text("")
+    found = {"bash": "C:\\Windows\\System32\\bash.exe", "git": str(git_exe)}
+    monkeypatch.setattr("dreamference.git_bash.shutil", SimpleNamespace(which=found.get))
+    command, _ = NightShiftTaskRun.sandboxed_test_command("ragon", "bash -c true", "off", None)
+    assert command[command.index("--") + 1 :] == [str(git_bash), "-c", "bash -c true"]
+
+
 @pytest.mark.parametrize("sandboxed", [True, False])
 def test_with_only_the_wsl_launcher_a_night_tasks_tests_do_not_start(setup, monkeypatch, sandboxed):
-    """#3873: the runner itself starts no launcher; what it gives to `ragon sandbox` is unchanged."""
+    """#3873, #3958: neither the runner nor `ragon sandbox` is given the WSL launcher."""
     monkeypatch.delenv("DREAMFERENCE_RAGON_AIRGAPPED", raising=False)
     monkeypatch.setenv("FAKE_RAGON_MODE", "change")
     found = {"bash": "C:\\Windows\\System32\\bash.exe"}
@@ -1407,8 +1421,8 @@ def test_with_only_the_wsl_launcher_a_night_tasks_tests_do_not_start(setup, monk
     run = NightShiftTaskRun(setup["night"], record, settings, setup["ragon"], time.time() + 60)
     assert run.run() == "done"
     result = NightShiftQueue.read(setup["night"], record["id"])["result"]
-    assert result["test_result"] == ("passed" if sandboxed else "untested")
-    assert ("Git for Windows" in result["test_source"]) is not sandboxed
+    assert result["test_result"] == "untested"
+    assert "Git for Windows" in result["test_source"]
 
 
 def test_the_stand_in_sandbox_takes_gits_bash_not_the_wsl_launcher(tmp_path, monkeypatch):
