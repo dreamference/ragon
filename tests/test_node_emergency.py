@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.accounts.accounts_migrate import AccountsMigrate
+from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.backups import AdminBackups
 from dreamference.advisor.serve_only import AdvisorServeOnly
 from dreamference.advisor.state import AdvisorState
@@ -32,6 +33,7 @@ from dreamference.node.emergency import (
     parse_primary_url,
     restart_argv,
 )
+from dreamference.node.node_identity import NodeIdentity
 
 NOW = 1_800_000_000
 MODEL_PORT = 8123
@@ -404,6 +406,8 @@ def test_a_skipped_member_backup_on_another_share_leaves_no_destination_behind(
 
 def test_become_primary_is_node_primary_self_with_its_lines_kept_off_the_json(monkeypatch, capsys):
     calls: list[argparse.Namespace] = []
+    NodeIdentity.ensure()
+    AccountsStore()
 
     def fake_run_primary(args: argparse.Namespace) -> int:
         calls.append(args)

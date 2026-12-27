@@ -549,7 +549,8 @@ class AccountsService:
         finally:
             stop_feedback.set()
             httpd.server_close()
-        return 0
+        # A closed writer is a failure: systemd starts the service again, which follows a new role.
+        return 1 if isinstance(httpd, AccountsParallelServer) and httpd.writer_refusal else 0
 
 
 if __name__ == "__main__":
