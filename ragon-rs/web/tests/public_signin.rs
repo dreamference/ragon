@@ -2269,6 +2269,15 @@ async fn the_journal_keeps_a_token_until_the_primary_confirms_it_and_follows_a_r
 }
 
 #[tokio::test]
+async fn a_node_that_never_served_the_page_gets_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig();
+    r.svc.keep_in(&dir.path().join("web-public"), dir.path().join("log")).unwrap();
+    r.svc.drain_revocations().await;
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
 async fn a_second_web_server_never_takes_the_journal_of_the_one_that_serves() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("web-public");
