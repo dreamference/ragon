@@ -23,6 +23,9 @@ pub use child::{Child, State};
 pub use files::FileWriter;
 pub use queue::{Batch, Full, Queue};
 pub use ragon_log::telemetry::Limits;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub use receiver::peer_allowed;
 
 use std::ffi::OsString;
 use std::fmt::Display;

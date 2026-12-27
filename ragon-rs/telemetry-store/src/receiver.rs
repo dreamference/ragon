@@ -343,3 +343,14 @@ mod unix {
         }
     }
 }
+
+/// Whether kernel credentials permit this peer on the component's endpoint.
+#[cfg(target_os = "linux")]
+pub fn peer_allowed(
+    _store_uid: u32,
+    _peer_uid: Option<u32>,
+    _component: &str,
+    _engine_peer_root: bool,
+) -> bool {
+    todo!("peer UID policy")
+}
