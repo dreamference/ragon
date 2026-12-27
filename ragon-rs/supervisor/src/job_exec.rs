@@ -910,6 +910,58 @@ mod tests {
     }
 
     #[test]
+    fn unsaved_result_survives_runner_cleanup() {
+        use crate::job_runner::{InProcessSpawner, Runner};
+
+        let root = std::env::temp_dir().join(format!("rsj-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work");
+        let store = Store::new(root.join("jobs"));
+        let repo = store.repo_path("demo").unwrap();
+        std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
+        let checked = |args: &[&str]| {
+            let out = git(args);
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            out.stdout.trim().to_owned()
+        };
+        let work = path_str(&work);
+        checked(&["init", "-q", &work]);
+        checked(&["-C", &work, "-c", "user.name=Tests", "-c", "user.email=tests@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", "fixture"]);
+        let commit = checked(&["-C", &work, "rev-parse", "HEAD"]);
+        checked(&["clone", "-q", "--bare", &work, &path_str(&repo)]);
+        let id = "20261227-0000-001";
+        let request = crate::json::parse(&format!(r#"{{"id":"{id}","repo":"demo","commit":"{commit}",
+            "setup":"git init -q sub","command":["git","config","--file","result.txt","result.value","saved"],"memory":"1G","airgapped":"off"}}"#)).unwrap();
+        store.submit(&request, &Default::default(), &now()).unwrap();
+        let spawner = InProcessSpawner {
+            store: store.clone(),
+            sandbox: Sandbox::None,
+            permit: std::sync::Arc::new(|| Permit::new(Some(Box::new(|| Ok(false))))),
+        };
+        let mut runner = Runner::new(store.clone(), spawner, Vec::new(), Sandbox::None);
+        runner.level = Some(Box::new(|| Ok(false)));
+        runner.tick();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !runner.active_ids().is_empty() {
+            assert!(Instant::now() < deadline, "job did not finish");
+            std::thread::sleep(Duration::from_millis(25));
+            runner.tick();
+        }
+        let record = store.read(id).unwrap();
+        assert_eq!(record.get("exit_code").and_then(Value::as_u64), Some(0), "{record:?}");
+        assert_eq!(jobs::status_of(&record), "failed", "{record:?}");
+        let tree = store.job_dir(id).unwrap().join(TREE_DIR);
+        let note = record.get("note").and_then(Value::as_str).unwrap();
+        assert!(note.contains("git add failed") && note.contains(&path_str(&tree)), "{note}");
+        assert!(std::fs::read_to_string(tree.join("result.txt")).unwrap().contains("saved"));
+        assert_ne!(result_code(&record), 0);
+        assert!(!store.mark_fetched(id, &now()).unwrap());
+        assert_eq!(crate::job_cli::list_entry(&record).get("result_unsaved"), Some(&Value::Bool(true)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn prune_removes_only_expired_finished_jobs() {
         let root = std::env::temp_dir().join(format!("rsj-prune-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
