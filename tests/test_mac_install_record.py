@@ -650,7 +650,11 @@ def test_putting_a_record_in_place_keeps_the_group_of_the_record_it_replaces(tmp
         pytest.skip("the user has no second group to hand the record to")
     old = tmp_path / "install-record"
     old.write_text("old\n", encoding="utf-8")
-    os.chown(old, -1, other[0])
+    try:
+        os.chown(old, -1, other[0])
+    except OSError as error:
+        # In a sandbox with its own user namespace the second groups have no number.
+        pytest.skip(f"no file can be handed to the user's second group here: {error}")
     _run_put(old, "new\n")
     assert old.stat().st_gid == other[0]
 
