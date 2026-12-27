@@ -45,6 +45,8 @@ def machine(monkeypatch):
         ForgeService, "advertise", classmethod(lambda cls, role: seen["advertised"].append(role))
     )
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
+    monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
     monkeypatch.setattr(
         ForgeContainer,
         "forgejo",
