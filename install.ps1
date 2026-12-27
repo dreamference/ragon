@@ -50,8 +50,9 @@ After "Add to my cluster", or with [features] node_pairing_v2 = true in the user
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
-At its end a node install says in one report what the node needs of this PC (the graphics memory and the
-page file for the Advisor) and asks once. A yes to the memory restarts this PC once and closes the
+At its end a node install says in one report what the node needs of this PC (its network marked Private
+with a firewall rule for the model server, the same for a cable network of later, the graphics memory and
+the page file for the Advisor) and asks once. A yes to the memory restarts this PC once and closes the
 programs that are open. Without somebody to ask it changes nothing and says what is missing; -HostSetup
 is the yes to all of it, the restart too.
 
@@ -306,7 +307,7 @@ $NodeInstallStepTexts = @(
     "place the client's programs and the engine, closed to users, and add the node's folder to the machine PATH",
     "create the job account and the ragon-node service, apply the state folder's access table",
     "add the job account's block to sshd's configuration, start the service, wait for it to be healthy",
-    "say what the node needs of this PC (graphics memory and page file for the Advisor), ask once, and only after a yes (or with -HostSetup) set it; new memory restarts this PC once"
+    "say what the node needs of this PC (its network marked Private with a firewall rule, graphics memory and page file for the Advisor), ask once, and only after a yes (or with -HostSetup) set it; new memory restarts this PC once"
 )
 
 # The ssh daemon's block for the job account (the text nw-pairing hands over): its own key file,
