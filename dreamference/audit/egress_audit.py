@@ -850,8 +850,19 @@ class EgressAudit:
         except OSError:
             return False
 
+    @classmethod
+    def _supervised_node_dir(cls) -> Path | None:
+        return cls._supervised_node()[0]
+
     @staticmethod
-    def _supervised_node_dir() -> Path | None:
+    def _supervised_node() -> tuple[Path | None, Path | None]:
+        """This machine's supervised node: its data folder and its supervisor's state folder.
+
+        Returns:
+            tuple[Path | None, Path | None]: Two None without a node; the second alone is None when it
+            is not known which service the node is.
+        """
+        from dreamference.chat.node_state_folder import NodeStateFolder
         from dreamference.chat.telegram_bridge_sidecar import (
             DEFAULT_WINDOWS_PROGRAM_DATA,
             WINDOWS_PLATFORM_PREFIX,
@@ -860,27 +871,31 @@ class EgressAudit:
 
         raw = os.environ.get("RAGON_NODE_DIR", "").strip()
         if raw:
-            return Path(raw)
+            return Path(raw), NodeStateFolder.find(Path(raw), supervised=True)
         # Whatever CODEX_HOME says (`ragon` exports it to what it runs): the node's bridge sends
         # from this machine either way.
         if sys.platform.startswith(WINDOWS_PLATFORM_PREFIX):
             program_data = os.environ.get("PROGRAMDATA") or DEFAULT_WINDOWS_PROGRAM_DATA
             candidate = Path(program_data) / "Ragon"
+            state = NodeStateFolder.find(candidate, supervised=False)
+            if state is not None and state.parent != candidate:
+                return state.parent, state
             # A folder this account may not look into is a node too.
             probe = TelegramBridgeSidecar.node_probe
             if (
                 probe(candidate / "node-id") is not False
-                or probe(candidate / "node", directory=True) is not False
+                or probe(state or candidate / "node", directory=True) is not False
             ):
-                return candidate
-        return None
+                return candidate, state
+        return None, None
 
     @classmethod
     def unreadable_node_line(cls) -> str | None:
         """Say that a supervised node is here and its exceptions could not be read.
 
         Returns:
-            str | None: The line; None without a node or when this account may look into it.
+            str | None: The line; None without a node, or when this account may look into it and its
+            supervisor's state is there or no bridge has a token.
         """
         from dreamference.chat.telegram_bridge_sidecar import (
             SIDECAR_ID,
@@ -888,10 +903,10 @@ class EgressAudit:
             TelegramBridgeSidecar,
         )
 
-        node_dir = cls._supervised_node_dir()
+        node_dir, known = cls._supervised_node()
         if node_dir is None:
             return None
-        state_dir = node_dir / "node"
+        state_dir = known or node_dir / "node"
         refused = TelegramBridgeSidecar.first_refused(
             [
                 node_dir,
@@ -902,12 +917,27 @@ class EgressAudit:
                 *(state_dir / name for name in SUPERVISOR_STATE_FILES),
             ]
         )
-        if refused is None:
+        if refused is not None:
+            return (
+                f"Not checked: a Ragon node is installed in {node_dir} and this account may not read "
+                f"{refused}, so whether its Telegram bridge runs is not known. Run the audit as an administrator."
+            )
+        if not TelegramBridgeSidecar.has_configured_token(
+            node_dir / SIDECAR_ID, (node_dir, Path.home())
+        ):
             return None
-        return (
-            f"Not checked: a Ragon node is installed in {node_dir} and this account may not read "
-            f"{refused}, so whether its Telegram bridge runs is not known. Run the audit as an administrator."
-        )
+        if known is None:
+            return (
+                f"Not checked: a Ragon node is installed in {node_dir} and it is not known which of this "
+                "machine's services it is, so whether its Telegram bridge runs is not known. "
+                "Run the audit as an administrator."
+            )
+        if not state_dir.is_dir():
+            return (
+                f"Not checked: a Ragon node has its data in {node_dir} and a Telegram bot's token, and its "
+                f"supervisor's folder {state_dir} is not there, so whether its bridge runs is not known."
+            )
+        return None
 
     @classmethod
     def telegram_configured(cls, include_node: bool = True) -> bool:
@@ -946,13 +976,16 @@ class EgressAudit:
         """
         from dreamference.chat.telegram_bridge_sidecar import SIDECAR_ID, TelegramBridgeSidecar
 
-        node_dir = cls._supervised_node_dir()
+        node_dir, state = cls._supervised_node()
         if node_dir is None:
             return False
         data_dir = node_dir / SIDECAR_ID
+        # Not known which service: a bridge that runs beside the usual folder still counts, and
+        # `unreadable_node_line` says that the rest is not known.
+        state_dir = state or node_dir / "node"
         return TelegramBridgeSidecar.has_configured_token(
             data_dir, (node_dir, Path.home())
-        ) and bool(TelegramBridgeSidecar.sidecar_running_in_state(node_dir / "node", SIDECAR_ID))
+        ) and bool(TelegramBridgeSidecar.sidecar_running_in_state(state_dir, SIDECAR_ID))
 
     @classmethod
     def _chat_file(cls, name: str) -> dict[str, Any]:
