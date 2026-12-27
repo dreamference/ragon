@@ -4,12 +4,15 @@ import asyncio
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from test_model_gate import _quiet_start
 
+from dreamference.hardware.model_matrix_registry import MODELS_RELEASE_URL
 from dreamference.node.cluster_tls import NODE_FILE, TRUST_FILE, ClusterTls
 from dreamference.node.node_settings import EVERY_INTERFACE, LOOPBACK, NodeSettings
+from dreamference.remote.remote_settings import ACME_PRODUCTION, CLIENT_URL, CLOUDFLARE_API
 from dreamference.vllm_server.model_gate_auth import AUTH_FILE, ModelGateAuth
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
@@ -607,3 +610,31 @@ def test_the_install_and_nodes_pages_name_the_mac_memory_exceptions():
 
 def test_the_node_docs_name_the_model_sign_in_setting():
     assert "auth_enforce = true" in _text("reference/privacy.md")
+
+
+def _network_rows() -> list[str]:
+    section = _text("reference/privacy.md").split("## What reaches the network, and when", 1)[1]
+    return [line for line in section.split("\n## ", 1)[0].splitlines() if line.startswith("| ")]
+
+
+def test_the_download_row_names_github_for_the_release_hosted_model_files():
+    """The drafter and the sparse head are release assets, not Hugging Face files (tracker #2276)."""
+    assert urlsplit(MODELS_RELEASE_URL).hostname == "github.com"
+    (row,) = [r for r in _network_rows() if "download a model" in r]
+    for words in ("Hugging Face", "GitHub", "drafter", "sparse head"):
+        assert words in row, row
+
+
+def test_the_table_lists_what_remote_access_contacts():
+    """The relay box over SSH, NetBird's download, and for public certificates the CA and the DNS
+    provider with the node's DNS names (tracker #2276)."""
+    rows = _network_rows()
+    (relay,) = [r for r in rows if "remote access" in r.lower() and "relay box" in r]
+    assert urlsplit(CLIENT_URL).hostname == "github.com"
+    for words in ("SSH", "encrypted end to end", "NetBird", "Docker Hub", "GitHub"):
+        assert words in relay, relay
+    assert urlsplit(ACME_PRODUCTION).hostname.endswith("letsencrypt.org")
+    assert urlsplit(CLOUDFLARE_API).hostname == "api.cloudflare.com"
+    (certificate,) = [r for r in rows if "certificate" in r]
+    for words in ("Let's Encrypt", "Cloudflare", "DNS names", "certificate logs", "lego"):
+        assert words in certificate, certificate

@@ -435,3 +435,32 @@ def test_readme_maker_plates_embed_the_official_files() -> None:
         data = plate.read_text(encoding="utf-8").split(";base64,")[1].split('"')[0]
         assert base64.b64decode(data) == (WEBSITE / mark["file"]).read_bytes(), mark["id"]
         assert hashlib.sha256(base64.b64decode(data)).hexdigest() == mark["sha256"], mark["id"]
+
+
+def _package_licence() -> str:
+    setup = (WEBSITE.parent / "setup.py").read_text(encoding="utf-8")
+    (licence,) = re.findall(r'^\s*license="([^"]+)",$', setup, re.M)
+    return licence
+
+
+def test_every_stated_licence_is_the_one_of_the_package() -> None:
+    """Where a version of the licence is stated it is the package's, "or later" included (#2924)."""
+    licence = _package_licence()
+    wrong = []
+    for path in sorted((WEBSITE / "i18n").rglob("*.json")):
+        for key, text in json.loads(path.read_text(encoding="utf-8")).items():
+            if key == "comparison.ragon.licence" and text != licence:
+                wrong.append(f"{path.relative_to(WEBSITE)} {key}: {text}")
+            elif key in ("companies.page_trust_licence", "companies.page_a_free"):
+                if licence not in text:
+                    wrong.append(f"{path.relative_to(WEBSITE)} {key}")
+            elif key in ("footer.trademark", "footer.p02") and f"GNU {licence}" not in text:
+                wrong.append(f"{path.relative_to(WEBSITE)} {key}")
+    short = re.compile(r"AGPL-3\.0(?!-or-later)|AGPL v3")
+    pages = [WEBSITE.parent / "README.md", *WEBSITE.rglob("*.html")]
+    wrong += [
+        str(page.relative_to(WEBSITE.parent))
+        for page in pages
+        if short.search(page.read_text(encoding="utf-8"))
+    ]
+    assert not wrong, wrong

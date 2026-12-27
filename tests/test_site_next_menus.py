@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 import importlib.util
 import json
+import os
 import re
 import sys
 from collections.abc import Iterator
@@ -224,5 +225,21 @@ def test_phone_menu_shows_the_groups_inside_the_opened_menu(chrome: Any, base: s
           return {n: items.length, wide: items.some(a => a.getBoundingClientRect().right > innerWidth + 1), scroll: document.documentElement.scrollWidth > innerWidth};
         })()""")
         assert fits == {"n": 11, "wide": False, "scroll": False}
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("language", sorted(p.stem for p in (WEBSITE / "i18n").glob("*.json")))
+def test_phone_menu_does_not_scroll_sideways(chrome: Any, base: str, language: str) -> None:
+    """At 390 px the front page stays 390 px wide with the menu closed and open (#2553)."""
+    page = Page(chrome, base + ("" if language == "en" else f"{language}/"), (390, 844))
+    widths = "[document.documentElement.scrollWidth, innerWidth]"
+    try:
+        assert page.js(widths) == [390, 390], "closed"
+        page.click_selector(".top-menu-toggle")
+        assert page.js("document.querySelector('.top').classList.contains('is-open')")
+        if shots := os.environ.get("MENU_SHOTS"):
+            page.shot(Path(shots) / f"menu-{language}.png")
+        assert page.js(widths) == [390, 390], "open"
     finally:
         page.close()
