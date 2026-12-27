@@ -81,17 +81,17 @@ const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message
 const thread = (id: string, cwd: string) => ({ id, preview: id, cwd, createdAt: 1, updatedAt: 1, name: id, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
 
 /** The window on the repo, with the app-server stood in for; the worktree settings are what Settings writes into config.toml. */
-async function open(keep: number) {
+async function open(keep: number, worktreeRoot = checkouts) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
-      case "thread/list": return { data: [thread("thread-0", repo)], nextCursor: null };
+      case "thread/list": return { data: [thread("thread-0", repo), ...started.map((entry) => thread(entry.id, entry.cwd))], nextCursor: null };
       case "thread/start": {
         const id = `thread-${started.length + 1}`;
         started.push({ id, cwd: String(params.cwd) });
         return { thread: thread(id, String(params.cwd)) };
       }
       case "turn/start": return { turn: { id: "turn-1", items: [], status: "inProgress", error: null } };
-      case "config/read": return { config: { desktop: { "git-worktree-root": checkouts, "worktree-keep-count": keep, "worktree-auto-cleanup-enabled": true } } };
+      case "config/read": return { config: { desktop: { "git-worktree-root": worktreeRoot, "worktree-keep-count": keep, "worktree-auto-cleanup-enabled": true } } };
       case "permissionProfile/list": case "model/list": case "collaborationMode/list": return { data: [] };
       case "configRequirements/read": return { requirements: null };
       case "fs/readDirectory": return { entries: [] };
@@ -271,4 +271,26 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => host.textContent?.includes("lib is a git repository of its own"), "the window says why it stays");
     expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
   });
+
+  it.each(["the worktree root changed", "the source folder is gone"] as const)(
+    "Archive still archives a worktree chat after %s (#4773)",
+    async (what) => {
+      await open(5);
+      const own = await chat("Worktree", "one", repo);
+      const id = started[0].id;
+      if (what === "the worktree root changed") {
+        act(() => root.unmount());
+        await settled();
+        root = createRoot(host);
+        const other = path.join(dir, "other-checkouts");
+        fs.mkdirSync(other);
+        await open(5, other);
+      } else {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+      await archived(id);
+      await until(() => !host.querySelector(`[data-thread-id="${id}"]`), `${id} leaves the sidebar`);
+      expect(fs.existsSync(path.join(own, "a.txt"))).toBe(true);
+    },
+  );
 });
