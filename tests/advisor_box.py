@@ -25,6 +25,7 @@ RUN = {  # what the program says of a run beside its build
     "chunk": 512,
     "stop": [2],
 }
+PLAIN = "[features]\nadvisor_drafts = false\nadvisor_8bit_weights = false\n"
 NODES = ("a" * 32, "b" * 32)
 OPTIONS = [  # the engine's `ragon-glm53-pair` at b11663e0, without `--draft`
     "--check-render", "--ckpt", "--efforts", "--force", "--layers", "--link-key", "--link-peers",
@@ -52,7 +53,7 @@ os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 # seconds later, as the program does that frees its memory; with `silent` it does not end by itself and gives its
 # reason only when it is stopped. `says` is a line it writes before its load; with `ends` it then ends.
 # The one of a pair refuses an option it does not have, as the program does, and adds its command to `argv.jsonl`. With
-# `no_draft` it is a build before `--draft`; with `short` a start with drafts finds too little memory, with
+# `no_draft` it is a build before `--draft`, with `no_weights` one before `--weights`; with `short` a start with drafts finds too little memory, with
 # `short_plain` any start. One that has
 # enough says what it plans to hold before it loads anything, as the program does. `judges_at` and `loads_at` name a
 # file: a start with drafts waits for it before it judges the memory, and any start of stage 0 waits for it in its load.
@@ -71,13 +72,18 @@ if a[0].endswith("ragon-mac-stage"):
 box = json.load(open(os.path.expanduser("~/box.json")))
 if a[0].endswith("ragon-glm53-pair"):
     known = {options!r} + ([] if box.get("no_draft") else ["--draft"])
+    if box.get("no_weights"):
+        known.remove("--weights")
     if "--help" in a:
-        print("usage: ragon-glm53-pair", *known)
+        print("usage: ragon-glm53-pair", *(o + " bf16|w8" if o == "--weights" else o for o in known))
         sys.exit(0)
     for option in a[1:]:
         if option.startswith("--") and option not in known:
             print("ragon-glm53-pair: unknown option", option, file=sys.stderr)
             sys.exit(64)
+    form = value("--weights") if "--weights" in a else "bf16"
+    if form not in ("bf16", "w8"):
+        sys.exit(64)
     with open(os.path.expanduser("~/argv.jsonl"), "a") as commands:
         commands.write(json.dumps(a) + "\\n")
     while "--draft" in a and "judges_at" in box and not os.path.exists(box["judges_at"]):
@@ -85,7 +91,8 @@ if a[0].endswith("ragon-glm53-pair"):
     if box.get("short") and "--draft" in a or box.get("short_plain"):
         print({short!r}, file=sys.stderr)
         sys.exit(75)
-    print("stage", value("--stage") + ": plans 97.79 GiB (4 conversations, bf16 weights)", file=sys.stderr, flush=True)
+    plan = "stage {{}}: plans 97.79 GiB (4 conversations, {{}} weights)"
+    print(plan.format(value("--stage"), form), file=sys.stderr, flush=True)
 if "says" in box:
     print(box["says"], file=sys.stderr, flush=True)
 if box.get("ends"):
@@ -165,16 +172,17 @@ def _hold(held: ExitStack, port: int) -> int:
 def held_ports() -> Iterator[dict[str, int]]:
     """The ports of a pair, kept from every other program until the test ends.
 
-    A pair with drafts has its stage link on the port after `link`. Linux gives that one to outgoing
-    connections (`bind` to port 0 gets the odd ports, `connect` the even ones), and a connection that is
-    over still keeps a listener off its port for 60 s. So all three are bound here and never listened on:
-    a server that sets SO_REUSEADDR, as every one of a box does, may still listen there.
+    A pair with drafts or 8-bit weights has its stage link on one of the three ports after `link`. Linux
+    gives every other one to outgoing connections (`bind` to port 0 gets the odd ports, `connect` the even
+    ones), and a connection that is over still keeps a listener off its port for 60 s. So all five are
+    bound here and never listened on: a server that sets SO_REUSEADDR, as every one of a box does, may
+    still listen there.
     """
     while True:
         with ExitStack() as held:
             link = _hold(held, 0)
-            # when the port after it is taken, both close here and the next two are tried
-            if link < 65535 and _hold(held, link + 1):
+            # when a port after it is taken, all close here and the next four are tried
+            if link < 65533 and all(_hold(held, link + after) for after in (1, 2, 3)):
                 yield {"link": link, "front": _hold(held, 0)}
                 return
 
@@ -223,6 +231,9 @@ class AdvisorBox:
             short=SHORT,
         )
         self.program.write_text(program + ("# another build\n" if other == "build" else ""))
+        settings = self.home / "ragon.toml"
+        if not settings.exists():  # what a test does not name does not follow the product's default
+            settings.write_text(PLAIN)
         ssh = self.home / "bin" / "ssh"
         box = str(self.home / "box.json")
         ssh.write_text(SSH.format(python=python, config=box, box=__file__, tag=tag))

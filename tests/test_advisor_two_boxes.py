@@ -39,7 +39,7 @@ def boxes(tmp_path: Path):
 
 def test_the_ports_of_a_pair_are_for_its_own_servers_only() -> None:
     with held_ports() as ports:
-        for port in (ports["link"], ports["link"] + 1, ports["front"]) * 2:  # set up twice
+        for port in (*range(ports["link"], ports["link"] + 4), ports["front"]) * 2:  # set up twice
             with socket.socket() as another, pytest.raises(OSError, match="in use"):
                 another.bind(("127.0.0.1", port))
             server = socket.create_server(("localhost", port))
@@ -48,7 +48,7 @@ def test_the_ports_of_a_pair_are_for_its_own_servers_only() -> None:
 
 
 def test_ports_that_did_not_fit_are_given_back_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Four times the port after the drawn one is taken; the test then holds its three ports and no more."""
+    """Four times the port after the drawn one is taken; the test then holds its five ports and no more."""
     with contextlib.ExitStack() as taken:
         tries: list[int] = []
         while len(tries) < 4:
@@ -68,7 +68,7 @@ def test_ports_that_did_not_fit_are_given_back_at_once(monkeypatch: pytest.Monke
         with held_ports() as ports:
             assert next(drawn, None) is None
             assert ports["link"] not in tries
-            assert len(list(Path("/dev/fd").iterdir())) == before + 3
+            assert len(list(Path("/dev/fd").iterdir())) == before + 5
         assert len(list(Path("/dev/fd").iterdir())) == before
 
 

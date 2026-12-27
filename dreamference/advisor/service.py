@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Final
 
-from dreamference.advisor.draft_check import SWITCH, DraftCheck
+from dreamference.advisor.draft_check import SWITCH as DRAFTS_SWITCH
 from dreamference.advisor.env import AdvisorEnv
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST
 from dreamference.advisor.installed_stage import InstalledStage
@@ -33,6 +33,7 @@ from dreamference.advisor.native_model_server import NATIVE_SERVER, NativeModelS
 from dreamference.advisor.native_node import WINDOWS_LATER
 from dreamference.advisor.optional_output import OptionalOutput
 from dreamference.advisor.own_stage import OwnStage
+from dreamference.advisor.pair_settings import WEIGHTS_SWITCH, PairSettings
 from dreamference.advisor.process_engine import LINK_PORT
 from dreamference.advisor.registered_stage import RegisteredStage
 from dreamference.advisor.serve_only import RECORD_HERE, UNREADABLE, AdvisorServeOnly
@@ -121,9 +122,9 @@ CUT_OFF: Final = (
     f"A setup was cut off here, or one still runs. If none runs, `{REMOVE_HINT}` starts again what it "
     "stopped."
 )
-NOT_FOR_DRAFTS: Final = f"{SWITCH} is on, but it is for two DGX Spark only: no drafts here."
-DRAFTS_KEPT: Final = (
-    f"{SWITCH} is {{now}} now; the pair keeps its drafts until the setup has run again on both."
+NOT_HERE: Final = "{switch} is on, but it is for two DGX Spark only: no {what} here."
+KEPT: Final = (
+    "{switch} is {now} now; the pair keeps its {what} until the setup has run again on both."
 )
 READINGS: Final = 2  # a service that was restarted or replaced during a reading is read once more
 STEP_ERRORS = (RuntimeError, OSError, subprocess.SubprocessError)
@@ -280,6 +281,8 @@ class AdvisorService:
             return f"The Advisor is not available on this box: {missing}."
         if self.env.draft and (why := self.env.engine.cannot_draft(None, 0)):
             return why
+        if self.env.weights and (why := self.env.engine.cannot_hold_8bit()):
+            return why
         return RECORD_HERE if AdvisorServeOnly.holds_record() else ""
 
     def _desktop_agreed(self) -> bool:
@@ -359,7 +362,7 @@ class AdvisorService:
             return 1
         if not self._unchanged():  # the steps above took their time
             return 1
-        state.draft = self.env.draft
+        state.draft, state.weights = self.env.draft, self.env.weights
         if state.draft and (why := self.env.engine.cannot_draft(self.store.dir, state.half or 0)):
             self.say(f"❌ {why} Nothing was switched.")
             return 1
@@ -383,14 +386,22 @@ class AdvisorService:
         if state.machines:
             return self._chain_set_up(state, done)
         self.say(f"✅ Advisor is {done}.")
-        if state.draft:
-            self.say(f"Drafts are {self._drafts(state.draft)}. The other half needs {SWITCH} too.")
+        self._say_needed(state)
         self.say(PAIR_NOTE if self.env.out_of_preview else PREVIEW_NOTE)
         return 0
 
+    def _say_needed(self, state: AdvisorState) -> None:
+        """Says which switches the other half needs too."""
+        if state.draft:
+            on = PairSettings.drafts(state.draft)
+            self.say(f"Drafts are {on}. The other half needs {DRAFTS_SWITCH} too.")
+        if state.weights:
+            form = PairSettings.weights(state.weights)
+            self.say(f"The weights are {form}. The other half needs {WEIGHTS_SWITCH} too.")
+
     def _chain_set_up(self, state: AdvisorState, done: str) -> int:
         """Says what this machine's setup achieved: only stage 0, the last one, can see the whole."""
-        self._say_not_for_drafts()
+        self._say_not_here()
         if state.half:
             self.say(f"✅ This machine is {done}. The Advisor needs the other stages too.")
             return 0
@@ -437,7 +448,7 @@ class AdvisorService:
             self._text_only(state, on=True)
         state.write(root)  # the engine reads the peer from here
         AdvisorServeOnly(root, self.say).turn_off(state)  # the model needs their memory
-        self._load(half, judge=bool(state.draft) and half == 0)  # half 1 loads with its drafts now
+        self._load(half, judge=bool(state.draft) and half == 0)  # half 1 loads now, as it is set up
         state.url, state.ca_file = engine.endpoint()
         LinkBinding.write(root, state.peer, state.url, state.ca_file)
         state.installed = True
@@ -570,7 +581,7 @@ class AdvisorService:
             text_only = None  # status must not need systemctl
         self.say(f"{self._pair_title}: half {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}{lost and f': {lost}'}")
-        self._say_drafts(state, healthy)
+        self._say_settings(state, healthy)
         whole = self._say_files(state)
         self.say(
             f"text-only: {'unknown (systemctl did not answer)' if text_only is None else 'yes' if text_only else 'no'}"
@@ -578,23 +589,26 @@ class AdvisorService:
         self._say_services()
         return 0 if healthy and whole else 1
 
-    @staticmethod
-    def _drafts(draft: int) -> str:
-        return f"on ({draft} tokens a step)" if draft else "off"
-
-    def _say_drafts(self, state: AdvisorState, healthy: bool) -> None:
-        """Says whether this half drafts, what the switch would change, and whether the halves differ."""
-        self.say(f"drafts: {self._drafts(state.draft)}")
+    def _say_settings(self, state: AdvisorState, healthy: bool) -> None:
+        """Says this half's drafts and weights, what a switch would change, and whether the halves differ."""
+        self.say(f"drafts: {PairSettings.drafts(state.draft)}")
         if state.draft != self.env.draft:
-            self.say(DRAFTS_KEPT.format(now="on" if self.env.draft else "off"))
+            now = "on" if self.env.draft else "off"
+            self.say(KEPT.format(switch=DRAFTS_SWITCH, now=now, what="drafts"))
+        self.say(f"weights: {PairSettings.weights(state.weights)}")
+        if state.weights != self.env.weights:
+            now = "on" if self.env.weights else "off"
+            self.say(KEPT.format(switch=WEIGHTS_SWITCH, now=now, what="weights"))
         other = None if healthy else self.env.engine.stages().get(1 - (state.half or 0))
-        if differ := DraftCheck.difference(state.draft, other, state.peer):
+        if differ := PairSettings.difference(state, other):
             self.say(differ)
 
-    def _say_not_for_drafts(self) -> None:
-        """Says so when the switch is on where nothing can draft."""
+    def _say_not_here(self) -> None:
+        """Says so when a switch is on where only two DGX Spark have what it is for."""
         if self.env.drafts and not self.env.draft:
-            self.say(NOT_FOR_DRAFTS)
+            self.say(NOT_HERE.format(switch=DRAFTS_SWITCH, what="drafts"))
+        if self.env.eight_bit and not self.env.weights:
+            self.say(NOT_HERE.format(switch=WEIGHTS_SWITCH, what="8-bit weights"))
 
     def _say_services(self) -> None:
         """Says which other services of this machine are off, and which run all the same."""
@@ -613,7 +627,7 @@ class AdvisorService:
         layout = state.layout()
         self.say(f"Advisor (Preview): {layout.called(state.half)}, link {state.link}")
         self._say_stages(state)
-        self._say_not_for_drafts()
+        self._say_not_here()
         healthy = self.env.engine.healthy()
         self.say(f"engine: {'answering' if healthy else 'NOT answering'}")
         whole = self._say_files(state)
@@ -799,7 +813,7 @@ class AdvisorService:
             if self._start_windows_stage(manager, state, peer_key, registered, keep=keep):
                 return False
         self.say(f"✅ Advisor is set up (half {half}, link {link}).")
-        self._say_not_for_drafts()
+        self._say_not_here()
         self.say(PREVIEW_NOTE)
         return True
 
@@ -1255,7 +1269,7 @@ class AdvisorService:
         if state.installed:
             self.say(f"Advisor (Preview): stage {state.half}, peer {state.peer}, link {state.link}")
         self.say(f"Windows service: {'running' if running else 'unavailable'}.")
-        self._say_not_for_drafts()
+        self._say_not_here()
         half, (health, why) = state.half or 0, said
         serves = health in SERVES[half]
         self.say(f"Stage {half} on this box: {self._health(health, why, half)}.")

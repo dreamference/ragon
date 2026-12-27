@@ -4,13 +4,16 @@ import json
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, replace
 
+from dreamference.advisor.stage_layout import EIGHT_BIT
+
 
 @dataclass(frozen=True)
 class StageRecord:
-    """The engine program's SHA-256, the pinned manifest's digest, the layers of each stage, the drafts.
+    """The engine program's SHA-256, the pinned manifest's digest, the layers of each stage, the drafts, the weights.
 
-    `draft` is the drafted tokens a step. A stage says it only when it drafts: a program of before the
-    drafts takes the record of one that does not, and refuses the other.
+    `draft` is the drafted tokens a step, and `weights` the form of the weights ("" for 16-bit). A stage
+    says each only when it is on: a program of before that setting takes the record of one without it,
+    and refuses the other.
     """
 
     half: int
@@ -18,12 +21,14 @@ class StageRecord:
     manifest: str
     split: str
     draft: int = 0
+    weights: str = ""
 
     def to_json(self) -> str:
         """The record as one line, for the other box."""
         said = asdict(self)
-        if not self.draft:
-            del said["draft"]
+        for setting in ("draft", "weights"):
+            if not said[setting]:
+                del said[setting]
         return json.dumps(said)
 
     @classmethod
@@ -37,10 +42,10 @@ class StageRecord:
         texts = (record.build, record.manifest, record.split)
         named = all(isinstance(text, str) and text for text in texts)
         whole = type(record.half) is int and type(record.draft) is int
-        return record if named and whole else None
+        return record if named and whole and record.weights in ("", EIGHT_BIT) else None
 
     def matches(self, other: "StageRecord") -> bool:
-        """Whether the two are of one setup: the same program, model, split and drafts."""
+        """Whether the two are of one setup: the same program, model, split, drafts and weights."""
         return replace(self, half=other.half) == other
 
     @staticmethod

@@ -16,11 +16,14 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.draft_admission import DraftAdmission
-from dreamference.advisor.draft_check import DRAFT, WITHOUT, DraftCheck
+from dreamference.advisor.draft_check import DRAFT, OFFERED, OLD_PROGRAM, WITHOUT, DraftCheck
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.mac_processes import MACOS, MacProcesses
+from dreamference.advisor.pair_settings import OFFERED as WEIGHTS_OFFERED
+from dreamference.advisor.pair_settings import OLD_PROGRAM as NO_EIGHT_BIT
+from dreamference.advisor.pair_settings import WEIGHTS, PairSettings
 from dreamference.advisor.stage_hello import StageHello
 from dreamference.advisor.stage_log import NO_MEMORY, StageLog
 from dreamference.advisor.stage_record import StageRecord
@@ -94,7 +97,7 @@ class ProcessAdvisorEngine:
         self._alive = alive or self._pid_alive
         self._identity = identity or self._start_identity
         self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
-        self.link_port = LINK_PORT  # the port of the stage link without drafts; replaceable
+        self.link_port = LINK_PORT  # of a pair with neither drafts nor 8-bit weights; replaceable
         self.start_wait_s = START_WAIT_S  # how long a stage may load; replaceable
         # Whether stage 0 calls all stages ready, asked by the others, and what the other machines'
         # stages run; both replaceable, "no" and nothing until they are set.
@@ -116,8 +119,13 @@ class ProcessAdvisorEngine:
 
     def cannot_draft(self, model_dir: Path | None, half: int) -> str:
         """Why this box cannot draft, or ""; without `model_dir` only the program is asked."""
-        check = DraftCheck(self.binary, self.layout)
-        return check.model_refusal(model_dir, half) if model_dir else check.program_refusal()
+        if model_dir:
+            return DraftCheck(self.layout).model_refusal(model_dir, half)
+        return "" if PairSettings.program_offers(self.binary, OFFERED) else OLD_PROGRAM
+
+    def cannot_hold_8bit(self) -> str:
+        """Why the program here cannot hold its weights at 8 bits, or ""."""
+        return "" if PairSettings.program_offers(self.binary, WEIGHTS_OFFERED) else NO_EIGHT_BIT
 
     def _spawn_detached(self, argv: list[str], log: Path) -> int:
         """Starts the process behind its gate; `_release` lets it run."""
@@ -206,14 +214,11 @@ class ProcessAdvisorEngine:
         return done.stdout.strip() or None
 
     def _stage_port(self) -> int:
-        """The port of the stage link: a setup with drafts has the next one.
-
-        So two halves that differ in drafts never connect, whatever each knew of the other before.
-        """
-        return self.link_port + bool(AdvisorState.read(self.root).draft)
+        """The port of the stage link of the recorded setup."""
+        return PairSettings.link_port(self.link_port, AdvisorState.read(self.root))
 
     def argv(self, model_dir: Path, half: int) -> list[str]:
-        """The stage command of `half`, with the drafts that its setup recorded.
+        """The stage command of `half`, with the drafts and the weights that its setup recorded.
 
         Raises:
             RuntimeError: The link key files are missing, or the next stage has no address.
@@ -234,8 +239,9 @@ class ProcessAdvisorEngine:
                 raise RuntimeError("the peer is not on the network")
             argv += [PEER, f"{address}:{self._stage_port()}"]
             argv += ["--up-wait", str(NEXT_WAIT_S)] if last > 1 else []
-        if draft := AdvisorState.read(self.root).draft:
-            argv += [DRAFT, str(draft)]
+        state = AdvisorState.read(self.root)
+        argv += [DRAFT, str(state.draft)] if state.draft else []
+        argv += [WEIGHTS, state.weights] if state.weights else []
         argv += ["--link-key", str(key), "--link-peers", str(peers)]
         return [*argv, "--next-link-peers", str(behind)] if 0 < half < last else argv
 
