@@ -192,6 +192,44 @@ describe.skipIf(windows)("a start on Windows", () => {
     expect(server.running).toBe(false);
   }, 20_000);
 
+  // ragon-tracker#4174: only a script's command line ends at a line break.
+  it("hands a program an argument of two lines", async () => {
+    startProgram(tool, ["one\ntwo"], { cwd: dir, stdio: "ignore" });
+    await until(() => holder.told().length === 1);
+    expect(holder.told()[0]).toMatchObject({ program: tool, script: "", line: expect.stringContaining("one\ntwo") });
+  }, 20_000);
+
+  // ragon-tracker#4163: the shell of `ragon.cmd` may end, or be ended, and leave the server it started.
+  it("ends what a script's shell left running, before the app server starts again and when it gives up", async () => {
+    const log = path.join(dir, "servers");
+    const shell = shellStandIn(dir, "ragon", `const fs = require("fs");
+const child = require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify("setInterval(() => {}, 1000)")}], { stdio: "inherit" });
+fs.appendFileSync(${JSON.stringify(log)}, child.pid + "\\n");
+setTimeout(() => process.exit(3), 100);
+`);
+    runningHolder(dir, { job: true });
+    const servers = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(Number) : []);
+    const runs = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+    const exits: (number | null)[] = [];
+    let left: number[] = [];
+    const server = new ChildProcess({ file: shell.script, args: [] }, {
+      ...quiet, exit: (code) => exits.push(code), restarting: () => { left = servers(); },
+    }, { restart: { max: 1, delayMs: 1000, maxDelayMs: 1000 } });
+    try {
+      server.start();
+      await until(() => left.length === 1);
+      expect(exits).toEqual([3]);
+      await until(() => servers().length === 2);
+      expect(runs(left[0]), "the first server still runs beside the second").toBe(false);
+      await until(() => exits.length === 2);
+      expect(exits).toEqual([3, 3]);
+      await vi.waitFor(() => expect(servers().filter(runs), "servers left running").toEqual([]), { timeout: 5000 });
+    } finally {
+      await server.stop();
+      for (const pid of servers()) try { process.kill(pid, "SIGKILL"); } catch { /* Ended. */ }
+    }
+  }, 60_000);
+
   it("hands git what it reads, and gives its answer back", async () => {
     nodeScript(bin, "git.exe", 'if (process.argv.includes("config")) process.exit(0);\nlet n = ""; process.stdin.on("data", (d) => { n += d; }).on("end", () => process.stdout.write("read " + n));\n');
     expect(await git(dir, ["apply"], "a patch é")).toBe("read a patch é");
@@ -245,9 +283,20 @@ it("is asked of Node in one place", () => {
   expect(starters.sort()).toEqual(["desktop/electron/src/automations.ts", "desktop/electron/src/git.ts", "desktop/electron/src/office.ts", "desktop/shared/leader.ts", "desktop/shared/server.ts"]);
 });
 
+/** Linux: the programs whose working folder is `folder`. */
+const worksIn = (folder: string) => fs.readdirSync("/proc").filter((pid) => {
+  try {
+    return /^\d+$/.test(pid) && fs.readlinkSync(`/proc/${pid}/cwd`) === folder;
+  } catch {
+    return false;
+  }
+});
+
 it("says so where an editor does not start, on every system", async () => {
   await expect(launch(path.join(dir, "gone"), [], dir)).rejects.toMatchObject({ code: "ENOENT" });
-  await expect(launch(process.execPath, ["-e", "0"], dir)).resolves.toBeUndefined();
+  await expect(launch(process.execPath, ["-e", "require('fs').writeFileSync('pid', String(process.pid))"], dir)).resolves.toBeUndefined();
+  // Nobody waits for an editor. Windows removes no folder that a program still works in (ragon-tracker#4341).
+  if (process.platform === "linux") expect(worksIn(dir)).toEqual([]);
 }, 30_000);
 
 // Windows itself: the holder's script is changed only to do something at one of its moments.
@@ -484,6 +533,30 @@ describe.runIf(windows)("a start on Windows itself", () => {
       if (fs.existsSync(left)) try { process.kill(Number(fs.readFileSync(left, "utf8"))); } catch { /* Ended. */ }
     }
   }, 60_000);
+
+  it("ends what a script's shell left running before the app server starts again (ragon-tracker#4163)", async () => {
+    const log = path.join(dir, "servers");
+    const script = path.join(dir, "ragon.cmd");
+    fs.writeFileSync(path.join(dir, "server.cjs"), `require("fs").appendFileSync(${JSON.stringify(log)}, process.pid + "\\n"); setInterval(() => {}, 1000);\n`);
+    // `start /b` does not wait: the shell ends while the server runs.
+    fs.writeFileSync(script, `@start "" /b "${process.execPath}" "%~dp0server.cjs"\r\n@"${systemProgram("ping.exe")}" -n 3 127.0.0.1 >nul\r\n@exit /b 3\r\n`);
+    const servers = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").split("\n").slice(0, -1).map(Number) : []);
+    const runs = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
+    const exits: (number | null)[] = [];
+    const server = new ChildProcess({ file: script, args: [] }, { line: () => undefined, stderr: () => undefined, exit: (code) => exits.push(code) },
+      { restart: { max: 1, delayMs: 1000, maxDelayMs: 1000 } });
+    try {
+      server.start();
+      await until(() => servers().length === 2);
+      expect(exits).toEqual([3]);
+      expect(runs(servers()[0])).toBe(false);
+      await until(() => exits.length === 2);
+      await vi.waitFor(() => expect(servers().filter(runs)).toEqual([]), { timeout: 5000 });
+    } finally {
+      await server.stop();
+      for (const pid of servers()) try { process.kill(pid, "SIGKILL"); } catch { /* Ended. */ }
+    }
+  }, 90_000);
 
   it("starts what outlives the app, and stays with it no longer than its start", async () => {
     const [js, log] = [path.join(dir, "editor.js"), path.join(dir, "log")];

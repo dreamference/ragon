@@ -64,8 +64,10 @@ export interface Told { program: string; line: string; hold: string; window: str
 /**
  * Linux and macOS: a stand-in for the holder that does run what it is told, as the real one does, and tells of it.
  * The program's arguments must need no quotes. `root` is the `SystemRoot` it is found under.
+ * With `job`, what "tree" holds ends with the holder, all that it started, unless the holder let it go: as in the
+ * real one's job, here a process group of its own and a program that waits for the holder's end.
  */
-export function runningHolder(dir: string): { root: string; told: () => Told[] } {
+export function runningHolder(dir: string, { job = false } = {}): { root: string; told: () => Told[] } {
   const root = path.join(dir, "Windows");
   const log = path.join(dir, "told");
   fs.mkdirSync(`${root}\\System32`, { recursive: true });
@@ -82,7 +84,8 @@ let said = "";
 let told = false;
 // The caller may let go before the program's end is heard here: the real one reads that afterwards.
 let [over, freed] = [false, false];
-const leave = (word) => { fs.writeSync(5, word + "\\n"); process.exit(0); };
+const freedMark = ${JSON.stringify(log)} + ".freed-" + process.pid;
+const leave = (word) => { if (${job}) fs.writeFileSync(freedMark, ""); fs.writeSync(5, word + "\\n"); process.exit(0); };
 const free = () => { freed = true; if (over) leave("released"); };
 process.stdin.on("end", free).on("data", (part) => {
   if (told) return free();
@@ -95,7 +98,12 @@ process.stdin.on("end", free).on("data", (part) => {
   const env = Object.fromEntries(environment.split("\\0").filter(Boolean).map((entry) => [entry.slice(0, entry.indexOf("=")), entry.slice(entry.indexOf("=") + 1)]));
   const stdio = [input === "given" ? 6 : "ignore", 3, 4];
   fs.writeSync(5, "starting\\n");
-  const child = require("child_process").spawn(program, script ? [line] : line.split(" ").slice(1), { cwd, env, stdio });
+  const held = ${job} && hold === "tree";
+  const child = require("child_process").spawn(program, script ? [line] : line.split(" ").slice(1), { cwd, env, stdio, detached: held });
+  if (held && child.pid) {
+    const end = "process.stdin.resume().on('end', () => { if (!require('fs').existsSync(process.argv[1])) try { process.kill(-process.argv[2], 'SIGKILL'); } catch {} })";
+    require("child_process").spawn(process.execPath, ["-e", end, freedMark, String(child.pid)], { stdio: ["pipe", "ignore", "ignore"], detached: true });
+  }
   for (const which of new Set(stdio)) if (which !== "ignore") fs.closeSync(which);
   child.on("error", () => leave("failed 2"));
   child.on("spawn", () => { fs.writeSync(5, "started " + child.pid + "\\n"); if (hold === "free" && !script) leave("released"); });

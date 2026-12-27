@@ -565,4 +565,55 @@ process.stdin.on("data", (chunk) => {
       else process.env.RAGON_BIN = savedBin;
     }
   }, 45_000);
+
+  // ragon-tracker#1168: a send asks `ragon` things first, and the server's program may end meanwhile.
+  it("says that the server is not running where its program ends while a send waits", async () => {
+    const dir = scratch("server-ends-in-send");
+    const at = (name: string) => path.join(dir, name);
+    const ragonPath = nodeScript(dir, "ragon", `const fs = require("fs");
+const args = process.argv.slice(2);
+const at = (name) => ${JSON.stringify(dir)} + "/" + name;
+if (args[0] === "app-server") {
+  setInterval(() => { if (fs.existsSync(at("end"))) process.exit(0); }, 20);
+  process.stdin.on("data", (part) => {
+    fs.appendFileSync(at("read"), part);
+    if (String(part).includes('"initialize"')) process.stdout.write(JSON.stringify({ id: 1, result: { userAgent: "ragon" } }) + "\\n");
+  });
+} else if (args[0] === "airgapped") {
+  fs.writeFileSync(at("asked"), "");
+  const timer = setInterval(() => {
+    if (!fs.existsSync(at("answer"))) return;
+    clearInterval(timer);
+    process.stdout.write('{"level":"off","tier":"default","source":"stub","invalid":[]}\\n');
+  }, 20);
+}
+`);
+    const delivered: ForView[] = [];
+    const server = new AppServer(dir, { deliver: (message) => delivered.push(message), busyChanged: () => undefined });
+    const savedHome = process.env.CODEX_HOME;
+    const savedBin = process.env.RAGON_BIN;
+    process.env.CODEX_HOME = dir;
+    process.env.RAGON_BIN = ragonPath;
+    try {
+      server.start();
+      await server.send({ id: 1, method: "initialize", params: {} });
+      await until(() => delivered.some((m) => m.channel === "work://message"));
+      await server.send({ method: "initialized" });
+
+      const sent = server.send({ id: 2, method: "thread/start", params: { cwd: dir } }).then(() => "sent", (error: Error) => error.message);
+      await until(() => fs.existsSync(at("asked")));
+      fs.writeFileSync(at("end"), "");
+      await until(() => !server.running);
+      fs.writeFileSync(at("answer"), "");
+      expect(await sent).toBe("the agent's server is not running");
+      expect(fs.readFileSync(at("read"), "utf8")).not.toContain("thread/start");
+    } finally {
+      fs.writeFileSync(at("answer"), "");
+      await server.stop();
+      if (savedHome === undefined) delete process.env.CODEX_HOME;
+      else process.env.CODEX_HOME = savedHome;
+      if (savedBin === undefined) delete process.env.RAGON_BIN;
+      else process.env.RAGON_BIN = savedBin;
+    }
+  }, 45_000);
 });

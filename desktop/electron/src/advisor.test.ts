@@ -55,6 +55,18 @@ describe("/advisor <question>", () => {
   });
 });
 
+// ragon-tracker#4174: a script cannot be given a line break, and `/advisor` answers with a line, whatever happens.
+it("says why a question of two lines cannot go to a ragon that is a script", async () => {
+  const real = Object.getOwnPropertyDescriptor(process, "platform")!;
+  Object.defineProperty(process, "platform", { ...real, value: "win32" });
+  try {
+    const answer = await advise("C:\\tools\\ragon.cmd", "one\ntwo", NO_CHAT, 5000);
+    expect(answer).toEqual({ ok: false, reason: expect.stringContaining("line break") });
+  } finally {
+    Object.defineProperty(process, "platform", real);
+  }
+});
+
 describe.skipIf(process.platform === "win32")("through a real process", () => {
   const script = (body: string): string => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "advisor-"));

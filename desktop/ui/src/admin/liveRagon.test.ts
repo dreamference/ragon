@@ -6,7 +6,7 @@ import path from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { checkoutKey, findRagon } from "./liveRagon";
+import { checkoutKey, checkoutPython, findRagon } from "./liveRagon";
 
 const NAME = process.platform === "win32" ? "ragon.exe" : "ragon";
 let root = "";
@@ -43,8 +43,31 @@ describe("the ragon a live test runs", () => {
     expect(findRagon({ PATH: path.dirname(mine) }, () => null)).toBeNull();
   });
 
-  // Only a checkout with its Git directory can tell its key; an exported tree skips every installed build.
-  it.runIf(fs.existsSync(path.resolve(__dirname, "../../../../.git")))("reads this checkout's build key", () => {
+  // ragon-tracker#3026: the scripts need Python 3.11, and the `python3` on PATH may be older than the checkout's own.
+  it.skipIf(process.platform === "win32")("asks the checkout's own Python, then the one on PATH, and none before 3.11", () => {
+    const python = (file: string, version: string) => {
+      const at = path.join(root, file);
+      fs.mkdirSync(path.dirname(at), { recursive: true });
+      // It only tells its version.
+      fs.writeFileSync(at, `#!/bin/sh\n[ "$1" = -c ] && case "$2" in *version_info*) echo ${version};; esac\n`, { mode: 0o755 });
+      return at;
+    };
+    const old = python("old/python3", "3 9");
+    const usual = python("usual/python3", "3 12");
+    const bare = path.join(root, "bare");
+    const own = path.join(root, "checkout");
+    fs.mkdirSync(bare, { recursive: true });
+    const venv = python("checkout/.venv/bin/python", "3 11");
+    expect(checkoutPython(own, { PATH: path.dirname(old) })).toBe(venv);
+    expect(checkoutPython(bare, { PATH: path.dirname(old) })).toBeNull();
+    expect(checkoutPython(bare, { PATH: "" })).toBeNull();
+    expect(checkoutPython(bare, { PATH: path.dirname(usual) })).toBe("python3");
+    python("checkout/.venv/bin/python", "3 10");
+    expect(checkoutPython(own, { PATH: path.dirname(usual) })).toBe("python3");
+  });
+
+  // Only a checkout with its Git directory can tell its key, and only with a Python its scripts run on.
+  it.runIf(fs.existsSync(path.resolve(__dirname, "../../../../.git")) && checkoutPython())("reads this checkout's build key", () => {
     expect(checkoutKey()).toMatch(/^[0-9a-f]{12}-[0-9a-f]{12}$/);
   });
 });

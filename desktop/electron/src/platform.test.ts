@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { command, fullName, pathKey, programFile, programOnPath, realPath, resolvedPath, samePath, slashed, taskShell, withPathFirst } from "./platform";
-import { commandShell, systemProgram } from "../../shared/programs";
+import { commandShell, quoteForCmd, systemProgram, unquoteForCmd } from "../../shared/programs";
 import { skipWithoutLinks } from "./symlink-support";
 
 let dir = "";
@@ -49,6 +49,57 @@ describe("paths", () => {
   });
 });
 
+/**
+ * What cmd.exe makes of a command line, by its documented rules: the line ends at a line break, `%NAME%` is replaced
+ * wherever it stands, and `& | < > ^` work outside quotes, where a quote only switches between the two.
+ */
+function throughCmd(line: string, variables: Record<string, string>): string {
+  let read = "";
+  const first = line.split(/[\r\n]/)[0];
+  for (let i = 0; i < first.length; i++) {
+    const end = first[i] === "%" ? first.indexOf("%", i + 1) : -1;
+    const value = end > i ? variables[first.slice(i + 1, end)] : undefined;
+    read += value ?? first[i];
+    if (value !== undefined) i = end;
+  }
+  let quoted = false;
+  for (const char of read) {
+    if (char === '"') quoted = !quoted;
+    else if (!quoted && "&|<>^".includes(char)) throw new Error(`cmd.exe acts on ${char} in ${read}`);
+  }
+  return read;
+}
+
+/**
+ * The arguments a Windows program reads in a command line, by the documented rules of its C runtime: 2n backslashes
+ * before a quote are n and the quote opens or closes, 2n+1 are n and a quote; `""` between quotes is one quote.
+ */
+function programArguments(line: string): string[] {
+  const args: string[] = [];
+  let i = 0;
+  for (;;) {
+    while (line[i] === " " || line[i] === "\t") i++;
+    if (i >= line.length) return args;
+    let arg = "";
+    let quoted = false;
+    for (; i < line.length && (quoted || (line[i] !== " " && line[i] !== "\t")); i++) {
+      let slashes = 0;
+      while (line[i] === "\\") [slashes, i] = [slashes + 1, i + 1];
+      if (line[i] !== '"') {
+        arg += "\\".repeat(slashes);
+        i--;
+        if (!slashes) arg += line[++i];
+        continue;
+      }
+      arg += "\\".repeat(Math.floor(slashes / 2));
+      if (slashes % 2) arg += '"';
+      else if (quoted && line[i + 1] === '"') [arg, i] = [`${arg}"`, i + 1];
+      else quoted = !quoted;
+    }
+    args.push(arg);
+  }
+}
+
 describe("command", () => {
   it("leaves a normal program alone", () => {
     expect(command("tool.exe", ["a b"], "win32")).toEqual({ file: "tool.exe", args: ["a b"], shell: false });
@@ -64,6 +115,30 @@ describe("command", () => {
     expect(command("run.bat", [], "win32").shell).toBe(true);
     // No name stands between two percent signs (timed.test.ts runs it on Windows).
     expect(command("run.bat", ["%OS%"], "win32").args).toEqual(['"%%cd:~,%OS%%cd:~,%"']);
+  });
+
+  // ragon-tracker#4174: what a script hands on (`%*`) reaches the program behind it as it was given.
+  it.each([
+    [["C:\\my work\\", "next"]],
+    [["C:\\my work\\\\", "next"]],
+    [['say "hi"', "next"]],
+    [['a\\"b c', "next"]],
+    [['a\\\\"b & c', "next"]],
+    [['\\"', '"', '""', "\\"]],
+    [["", "a b", ""]],
+    [["%OS%", "100%", "%%OS%%", "%cd:~,%"]],
+    [["a&b", "a|b", "<a>", "a^b", '"&calc&"', '\\"&calc&"']],
+    [["plain", "--name=x,y", "C:\\a\\b.txt", "é ü"]],
+  ])("gives a script's program its arguments back: %j", (args) => {
+    const line = command("run.cmd", args, "win32").args.join(" ");
+    expect(programArguments(throughCmd(line, { OS: "Windows_NT", "cd:~,": "" }))).toEqual(args);
+    for (const arg of args) expect(unquoteForCmd(quoteForCmd(arg))).toBe(arg);
+  });
+
+  it.each(["one\ntwo", "one\r\ntwo", "one\r", "\n"])("refuses a line break in a script's argument, which ends cmd.exe's line: %j", (arg) => {
+    expect(() => command("run.cmd", ["x", arg], "win32")).toThrow(expect.objectContaining({ code: "ERR_INVALID_ARG_VALUE", message: expect.stringContaining("line break") }));
+    expect(command("run.exe", [arg], "win32").args).toEqual([arg]);
+    expect(command("run.cmd", [arg], "linux").args).toEqual([arg]);
   });
 });
 
