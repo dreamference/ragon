@@ -45,6 +45,9 @@ pub const CLIENT_ID: &str = "ragon-web";
 const VERIFIED_FOR: Duration = Duration::from_secs(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+/// A company callback waits for its turn behind three others, each with 12 seconds for the provider
+/// (`accounts_parallel_server.py` `MAX_CALLBACKS`, `accounts_enterprise_http.py` `BUDGET_S`).
+const CALLBACK_TIMEOUT: Duration = Duration::from_secs(55);
 const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 
 /// Who a verified token belongs to.
@@ -314,7 +317,18 @@ pub fn form_encode(fields: &[(&str, &str)]) -> String {
 
 /// One HTTP request to the service at `addr`; the status and the JSON body (Null when empty).
 pub async fn call(addr: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<(&str, &str)>) -> Result<(u16, Value), String> {
-    let (status, body, _) = exchange(addr, method, path, headers, body).await?;
+    call_within(ANSWER_TIMEOUT, addr, method, path, headers, body).await
+}
+
+async fn call_within(
+    limit: Duration,
+    addr: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<(&str, &str)>,
+) -> Result<(u16, Value), String> {
+    let (status, body, _) = exchange_within(limit, addr, method, path, headers, body).await?;
     Ok((status, body))
 }
 
@@ -345,6 +359,17 @@ fn retry_seconds(value: &str) -> Option<String> {
 
 /// One request to the service, with a bounded HTTP response and any retry delay.
 async fn exchange(
+    addr: &str,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: Option<(&str, &str)>,
+) -> Result<(u16, Value, Option<String>), String> {
+    exchange_within(ANSWER_TIMEOUT, addr, method, path, headers, body).await
+}
+
+async fn exchange_within(
+    limit: Duration,
     addr: &str,
     method: &str,
     path: &str,
@@ -403,7 +428,7 @@ async fn exchange(
             .and_then(retry_seconds);
         Some((parts.status.as_u16(), body, retry))
     };
-    match tokio::time::timeout(ANSWER_TIMEOUT, sent).await {
+    match tokio::time::timeout(limit, sent).await {
         Ok(Some(reply)) => Ok(reply),
         _ => Err("the accounts service did not answer".to_string()),
     }
@@ -474,7 +499,8 @@ impl Login {
         let path = format!("/internal/enterprise/{step}");
         let mut headers = vec![("X-Ragon-Peer", peer)];
         headers.extend(bearer.map(|bearer| ("Authorization", bearer)));
-        call(&self.addr, "POST", &path, &headers, Some(("application/json", &body.to_string()))).await
+        let limit = if step == "callback" { CALLBACK_TIMEOUT } else { ANSWER_TIMEOUT };
+        call_within(limit, &self.addr, "POST", &path, &headers, Some(("application/json", &body.to_string()))).await
     }
 
     /// A step of the page behind an invite or reset link (`invite.rs`), counted by `peer` and

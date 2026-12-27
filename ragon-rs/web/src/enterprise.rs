@@ -176,6 +176,14 @@ async fn callback(
         }
     }
     let answer = server.login.enterprise("callback", &Value::Object(fields), &peer(&server, &extensions, &headers), None).await;
+    // Too many sign-ins wait for the provider: nothing was used up, so the cookie stays and the same
+    // address works again.
+    if let Ok((503, refused)) = &answer
+        && refused["error"]["code"].as_str() == Some("provider_busy")
+    {
+        let wait = "Company sign-in is busy. Wait a moment and reload this page.";
+        return page(StatusCode::SERVICE_UNAVAILABLE, result_page("Sign-in is busy", wait));
+    }
     let Ok((200, answer)) = answer else {
         return page(StatusCode::BAD_GATEWAY, result_page("Sign-in failed", "The accounts service did not answer."));
     };
