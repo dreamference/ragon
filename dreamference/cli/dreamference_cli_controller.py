@@ -2095,6 +2095,8 @@ class DreamferenceCLIController:
         from dreamference.remote.remote_access import RemoteAccess
 
         facts = RemoteAccess.summary()
+        if facts.get("unusable"):
+            return f"❌ {facts['unusable']}"
         if not facts.get("set_up"):
             return ""
         if facts.get("box_only"):
