@@ -3009,10 +3009,14 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (sideStarting.current) return;
     sideStarting.current = true;
     const parent = selected.thread;
+    const of = keeping.now;
     try {
       const started = await client.request("thread/start", sideChatParams(parent, servedModel) as unknown as ParamsOf<"thread/start">);
-      // Its chat was left before it opened: it is let go of, as one that is left later is (tracker #4036).
-      if (stateRef.current.selected !== parent.id) return void client.request("thread/unsubscribe", { threadId: started.thread.id }).catch(() => {});
+      await keeping.settled();
+      // A late side chat belongs to the selected chat and account that asked for it.
+      if (stateRef.current.selected !== parent.id || keeping.whose(of, parent.id) !== "here") {
+        return void client.request("thread/unsubscribe", { threadId: started.thread.id }).catch(() => {});
+      }
       // In the window's state, so its turns stream into the pane, but never the thread in front.
       dispatch({ type: "notification", notification: { method: "thread/started", params: { thread: started.thread } } as ServerNotification });
       setSide({ id: started.thread.id, parent, title: parent.name || parent.preview || "thread", recap: threadContext(selected), asked: false, keeping: false });

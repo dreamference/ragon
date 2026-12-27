@@ -38,9 +38,9 @@ export ELECTRON_SKIP_BINARY_DOWNLOAD=1
 (cd "$fixture/desktop/ui" && npm ci --no-audit --no-fund)
 # All are run whatever the first one says, and any failing fails this.
 rc=0
-# The large file's tests of these items by name: each fails without the change. None found is a failure too.
+# Run the named regressions and the standalone-chat guard from the large file.
 picked='#3949|#4122|#4036|a message sent while the permanent worktree is being made|a permanent worktree clicked with a chat open'
-picked="$picked|header clicked with a chat open|leaves the named project|never knew an account|refused late are back|a listed message is hidden while"
+picked="$picked|header clicked with a chat open|leaves the named project|never knew an account|refused late are back|a listed message is hidden while|discards a side chat that opens after an account change"
 (cd "$fixture/desktop/ui" && NO_COLOR=1 npx vitest run src/appWorktrees.test.tsx -t "$picked" > "$fixture/window.log" 2>&1) || rc=1
 tail -n 40 "$fixture/window.log"
 grep -Eq '^ *Tests +1[0-9] passed' "$fixture/window.log" || rc=1
