@@ -4,6 +4,7 @@ A scripted agent drives the unit tests. The release-binary test explicitly opts 
 the real launcher against CI's loopback model double. Every test owns its queue and repository.
 """
 
+import errno
 import json
 import os
 import re
@@ -18,7 +19,7 @@ import textwrap
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from threading import Thread
+from threading import Barrier, Event, Lock, Thread, get_ident
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -4367,3 +4368,180 @@ def test_test_timeout_stops_a_task_s_test_run_and_says_so(setup, tmp_path, monke
         assert not finished.exists()
     finally:
         stop.touch()
+
+
+def _synchronize_report_opens(monkeypatch, reports_dir: Path):
+    """Pause two concurrent report writers right before opening the same absent candidate file."""
+    real_open = Path.open
+    barrier = Barrier(2, timeout=10)
+    lock = Lock()
+    synced: set[int] = set()
+
+    def synchronized_open(self: Path, *args, **kwargs):
+        if self.parent != reports_dir:
+            return real_open(self, *args, **kwargs)
+        wait_here = False
+        tid = get_ident()
+        with lock:
+            if tid not in synced and not self.exists():
+                synced.add(tid)
+                wait_here = True
+        if wait_here:
+            barrier.wait()
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", synchronized_open)
+    return real_open
+
+
+def _install_overlapping_remote_seams(monkeypatch, elsewhere: dict) -> tuple[Event, Event]:
+    """Install remote and compaction seams so Run 2 runs while Run 1 waits outside runner.lock."""
+    from dreamference.night_shift import NightShiftRemote
+
+    first_outside_lock = Event()
+    release_first = Event()
+    counts = {"handoff": 0, "collect": 0, "audit": 0}
+
+    def hand_off(cls, night_dir, pending, notes):
+        counts["handoff"] += 1
+        notes.append(f"spark-2: run-{counts['handoff']} hand-off note")
+        return []
+
+    def collect(cls, night_dir, sent, end, notes, wait):
+        if not wait:
+            return
+        counts["collect"] += 1
+        which = counts["collect"]
+        notes.append(f"spark-2: run-{which} collect note")
+        if which == 1:
+            first_outside_lock.set()
+            assert release_first.wait(timeout=10)
+        else:
+            release_first.set()
+
+    def audit(cls, night_dir, settings):
+        counts["audit"] += 1
+        return [f"run-{counts['audit']} compaction audit note."]
+
+    monkeypatch.setattr(NightShiftRemote, "sent_tasks", classmethod(lambda cls, nd: [elsewhere]))
+    monkeypatch.setattr(NightShiftRemote, "hand_off", classmethod(hand_off))
+    monkeypatch.setattr(NightShiftRemote, "collect", classmethod(collect))
+    monkeypatch.setattr(NightShiftRunner, "audit_compactions", classmethod(audit))
+    return first_outside_lock, release_first
+
+
+def _run_overlapping_night(setup) -> int:
+    return NightShiftRunner.run(
+        minutes=5,
+        idle_minutes=0,
+        night_dir=setup["night"],
+        ragon_bin=setup["ragon"],
+        vllm_host="http://x",
+        settings=NightShiftSettings({}),
+    )
+
+
+def test_overlapping_runs_preserve_both_morning_reports(setup, fake_host, monkeypatch):
+    fixed_start = datetime(2026, 12, 27, 3, 0).astimezone()
+    t0 = time.monotonic()
+
+    class AdvancingSameDayDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            current = fixed_start + timedelta(seconds=time.monotonic() - t0)
+            return current if tz is None else current.astimezone(tz)
+
+    monkeypatch.setattr(night_shift_runner, "datetime", AdvancingSameDayDatetime)
+    queue(setup["night"], setup["repo"])
+    FakeHost.model = None
+    elsewhere = {
+        "id": "20261227-0100-a99",
+        "repo": str(setup["repo"]),
+        "task": "Remote audit",
+        "status": "sent",
+        "on": "spark-2",
+    }
+    first_outside_lock, _ = _install_overlapping_remote_seams(monkeypatch, elsewhere)
+    _synchronize_report_opens(monkeypatch, setup["night"] / "reports")
+
+    codes: list[int] = []
+    first = Thread(target=lambda: codes.append(_run_overlapping_night(setup)))
+    first.start()
+    assert first_outside_lock.wait(timeout=10)
+    FakeHost.model = ("m", 262144)
+    FakeHost.heavy = ["codex build"]
+    second = Thread(target=lambda: codes.append(_run_overlapping_night(setup)))
+    second.start()
+    first.join(timeout=15)
+    second.join(timeout=15)
+
+    assert sorted(codes) == [0, 0]
+    reports = sorted((setup["night"] / "reports").glob("*.md"))
+    assert [path.name for path in reports] == ["2026-12-27-2.md", "2026-12-27.md"]
+    texts = [path.read_text(encoding="utf-8") for path in reports]
+    first_report = next(text for text in texts if "run-1 collect note" in text)
+    second_report = next(text for text in texts if "run-2 collect note" in text)
+    assert "the model server at http://x is not answering" in first_report
+    assert "spark-2: run-1 hand-off note" in first_report
+    assert "run-1 compaction audit note." in first_report
+    assert "run-2" not in first_report
+    assert "codex build" in second_report
+    assert "spark-2: run-2 hand-off note" in second_report
+    assert "run-2 compaction audit note." in second_report
+    assert "run-1" not in second_report
+
+
+def test_concurrent_numbered_report_writes_preserve_utf8_and_propagate_disk_errors(
+    tmp_path, monkeypatch
+):
+    started = datetime(2026, 12, 27, 4, 0).astimezone()
+    reports_dir = tmp_path / "reports"
+    first = NightShiftReport.write(tmp_path, started, "first ✓ — report\n")
+    assert first == reports_dir / "2026-12-27.md"
+
+    real_open = _synchronize_report_opens(monkeypatch, reports_dir)
+    written: list[Path] = []
+    lock = Lock()
+
+    def write_one(body: str) -> None:
+        path = NightShiftReport.write(tmp_path, started, body)
+        with lock:
+            written.append(path)
+
+    threads = [
+        Thread(target=write_one, args=("second — café\n",)),
+        Thread(target=write_one, args=("third — naïve\n",)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=15)
+
+    assert {path.name for path in written} == {"2026-12-27-2.md", "2026-12-27-3.md"}
+    assert {path.read_bytes() for path in written} == {
+        "second — café\n".encode(),
+        "third — naïve\n".encode(),
+    }
+    assert first.read_text(encoding="utf-8") == "first ✓ — report\n"
+
+    def full_after_open(self: Path, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+
+        class FailingHandle:
+            def __enter__(self):
+                handle.__enter__()
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                return handle.__exit__(exc_type, exc, tb)
+
+            def write(self, _data: str) -> int:
+                raise OSError(errno.ENOSPC, "No space left on device")
+
+        return FailingHandle()
+
+    monkeypatch.setattr(Path, "open", full_after_open)
+    with pytest.raises(OSError) as exc_info:
+        NightShiftReport.write(tmp_path, started, "fourth — full disk\n")
+    assert exc_info.value.errno == errno.ENOSPC
+    assert not (reports_dir / "2026-12-27-4.md").exists()
