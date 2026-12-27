@@ -2,8 +2,8 @@
 # Build isolated advisors from the engine pinned by the product. Production builds never read this kit.
 # build ENGINE NEW_DIR
 # kernels BUILD_DIR NEW_DIR   (needs a GPU, no weights; exit 6: a packed kernel is wrong, so measure nothing with it)
-# plan BUILD_DIR BITS CHECKPOINT NEW_DIR
-# run BUILD_DIR BITS CHECKPOINT OUT_DIR MAX_SECONDS   (exit 4: answers are left; repeat the command to go on)
+# plan BUILD_DIR BITS WEIGHTS CHECKPOINT NEW_DIR   (WEIGHTS: bf16, or w8 for the engine's 8-bit form of the other matrices)
+# run BUILD_DIR BITS WEIGHTS CHECKPOINT OUT_DIR MAX_SECONDS   (exit 4: answers are left; repeat the command to go on)
 # grade BUILD_DIR BITS CHECKPOINT BASELINE_JSONL CANDIDATE_JSONL NEW_DIR
 set -euo pipefail
 kit=$(cd "$(dirname "$0")" && pwd)
@@ -47,15 +47,15 @@ case ${1:-} in
     echo "Every packed kernel equals the stock kernel on the rounded weights."
     ;;
   plan|run)
-    [[ $3 =~ ^[234]$ ]]
-    if [[ $1 == plan ]]; then [[ $# == 5 ]]; else [[ $# == 6 && $6 =~ ^[1-9][0-9]*$ ]]; fi
+    [[ $3 =~ ^[234]$ && $4 =~ ^(bf16|w8)$ ]]
+    if [[ $1 == plan ]]; then [[ $# == 6 ]]; else [[ $# == 7 && $7 =~ ^[1-9][0-9]*$ ]]; fi
     root=$(realpath "$2")
     bin="$root/$3/ragon-glm53-pair"
-    ckpt=$(realpath "$4")
+    ckpt=$(realpath "$5")
     # A run goes on in its own folder; the binary refuses answers of another build, checkpoint or budget (exit 5).
-    if [[ $1 == plan ]]; then mkdir -- "$5"; else mkdir -p -- "$5"; fi
-    out=$(realpath "$5")
-    args=(--ckpt "$ckpt" --stage 0 --layers 0-44 --weights bf16 --max-chunk 512 --max-context 65536)
+    if [[ $1 == plan ]]; then mkdir -- "$6"; else mkdir -p -- "$6"; fi
+    out=$(realpath "$6")
+    args=(--ckpt "$ckpt" --stage 0 --layers 0-44 --weights "$4" --max-chunk 512 --max-context 65536)
     # The native plan includes the session, scratch and load peak. Its exit 75 is a refused fit.
     sha256sum "$bin" > "$out/build.sha256"
     awk '/^(MemTotal|MemAvailable):/' /proc/meminfo > "$out/memory-kib.txt"
@@ -66,7 +66,7 @@ case ${1:-} in
     if [[ $1 == run ]]; then
       "$bin" "${args[@]}" --prompts "$root/source/tests/glm53/ref/prompts.jsonl" \
         --tokenizer "$ckpt/tokenizer.json" --efforts low,high --out "$out/answers.jsonl" \
-        --max-seconds "$6" >> "$out/decode.log" 2>&1
+        --max-seconds "$7" >> "$out/decode.log" 2>&1
     fi
     ;;
   grade)

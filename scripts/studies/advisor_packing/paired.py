@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 BF16 = "bf16"
+W8 = "w8"
 CHUNK = 512
 SPLIT = 24
 LAYERS = 45
@@ -82,15 +83,18 @@ def compare(
         raise ValueError("repeat the baseline with [features] advisor_windows_pair off")
     if not control["ckpt"] or {"force", "draft", "reuse_mb"}.intersection(control):
         raise ValueError("baseline must identify a plain target-only checkpoint run")
-    topology = {"cut", "build"}
-    if {k: v for k, v in control.items() if k not in topology} != {
-        k: v for k, v in trial.items() if k not in topology
+    if trial["weights"] not in {BF16, W8}:
+        raise ValueError("candidate keeps its other matrices in BF16 or in the engine's 8-bit form")
+    changed = {"cut", "build", "weights"}
+    if {k: v for k, v in control.items() if k not in changed} != {
+        k: v for k, v in trial.items() if k not in changed
     }:
         raise ValueError("checkpoint or decode settings differ between arms")
     sys.stdout.write(
-        "effort | identical token sequences | pair tok/s | candidate tok/s | candidate boxes\n"
+        "effort | identical token sequences | pair tok/s | candidate tok/s | candidate boxes | candidate matrices\n"
     )
     all_identical = True
+    layout = f"{1 if trial['cut'] == LAYERS else 2} | {trial['weights']}"
     for effort in ("low", "high"):
         keys = [key for key in prompts if key[1] == effort]
         same = sum(base[key][0] == test[key][0] for key in keys)
@@ -100,9 +104,7 @@ def compare(
             steps = sum(len(arm[key][0]) - 1 for key in keys)
             elapsed = sum(arm[key][1] for key in keys if len(arm[key][0]) > 1)
             speeds.append(f"{1000 * steps / elapsed:.3f}" if steps else "n/a")
-        sys.stdout.write(
-            f"{effort} | {same}/{len(keys)} | {speeds[0]} | {speeds[1]} | {1 if trial['cut'] == LAYERS else 2}\n"
-        )
+        sys.stdout.write(f"{effort} | {same}/{len(keys)} | {speeds[0]} | {speeds[1]} | {layout}\n")
 
     return all_identical
 
