@@ -132,10 +132,11 @@ def docker_sessions(env, monkeypatch):
             )
         assert cmd[1] == "rm"
         for cid, item in list(containers.items()):
-            if cmd[-1] in (name, cid):
-                if item.state != "running" or "-f" in cmd or "--force" in cmd:
-                    del containers[cid]
-                    return SimpleNamespace(returncode=0)
+            if cmd[-1] in (name, cid) and (
+                item.state != "running" or "-f" in cmd or "--force" in cmd
+            ):
+                del containers[cid]
+                return SimpleNamespace(returncode=0)
         return SimpleNamespace(returncode=1)
 
     def launch(cmd):
