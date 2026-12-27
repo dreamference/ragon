@@ -419,8 +419,8 @@ class ForgeBackup:
     def _send_to_one_node(cls, folder: Path) -> tuple[list[str], str]:
         """Send a set to the chosen node, or choose the first paired node that stores it.
 
-        A chosen node stays chosen while it is down. It is replaced only when it became an advisor
-        machine, which never stores a set.
+        A chosen node stays chosen while it is down. It is replaced only when it can never store a
+        set again: it left the fleet, or it became an advisor machine.
 
         Args:
             folder: The set.
@@ -434,14 +434,13 @@ class ForgeBackup:
         _, chosen = cls.configured_destination()
         if chosen:
             record = next((item for item in paired if item["node"] == chosen), None)
-            if record is None:
-                return [], NODE_UNPAIRED
-            name = record.get("name") or chosen
-            if cls.send(folder, record):
-                return [name], ""
-            if not cls.refused_as_advisor:
-                return [], NOT_CONFIRMED
-            print(f"⚠️  {name} is an advisor machine now; the backup goes to another node.")
+            if record is not None:
+                name = record.get("name") or chosen
+                if cls.send(folder, record):
+                    return [name], ""
+                if not cls.refused_as_advisor:
+                    return [], NOT_CONFIRMED
+                print(f"⚠️  {name} is an advisor machine now; the backup goes to another node.")
             ForgeSettings.secret_path(BACKUP_DESTINATION).unlink(missing_ok=True)
         advisors_only = True
         for record in paired:
@@ -457,6 +456,8 @@ class ForgeBackup:
 
     @classmethod
     def _run_locked(cls) -> int:
+        from dreamference.node.node_pairing import NodePairing
+
         try:
             folder = cls.take()
         except TAKE_FAULTS as fault:
@@ -465,7 +466,7 @@ class ForgeBackup:
         if folder is None:
             cls.write_status({"ok": False, "error": DUMP_FAILED})
             return 1
-        target, record = cls.destination()
+        target, _ = cls.destination()
         _, warning = cls.destination_warning()
         if warning:
             print(f"⚠️  {warning}")
@@ -474,7 +475,7 @@ class ForgeBackup:
         try:
             if target is not None:
                 cls.copy_to_folder(folder, target)
-            elif record is not None:
+            elif NodePairing.paired():
                 sent, error = cls._send_to_one_node(folder)
             else:
                 error = warning or NO_DESTINATION
