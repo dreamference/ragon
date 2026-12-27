@@ -70,7 +70,7 @@ def span(number: int) -> tuple[str, bytes]:
     if outcome == "timeout":
         attributes.append(attribute("error_kind", "unavailable"))
     if number % 5 == 0:
-        attributes += [attribute("bytes", 2**64 - 1 - number), attribute("attempt", number + 1)]
+        attributes += [attribute("bytes", 2**63 - 1 - number), attribute("attempt", number + 1)]
     if number % 2:
         attributes.append(attribute("exportable", True))
     record = {
@@ -272,7 +272,10 @@ def load(program: str, folder: Path) -> dict[str, Any]:
         messages = [(span if number % 2 else event)(number + 6 * n) for n in range(200)]
         messages = [m for m in messages if m[0] == messages[0][0]]
         while time.monotonic() < end:
-            store.send(messages)
+            try:
+                store.send(messages)
+            except OSError:  # refused: the connections before this one are not all closed yet
+                continue
             sent[number] += len(messages)
 
     threads = [threading.Thread(target=flood, args=(n,)) for n in range(24)]
