@@ -278,7 +278,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// The keys `ragon update` trusts: the compiled-in ones, plus a stand-in release's test keys in a
+/// The keys `ragon update` and `ragon ide install` trust: the compiled-in ones, plus a stand-in release's test keys in a
 /// `standin-release` test build when `RAGON_STANDIN_RELEASE_KEYS` names a key file.
 pub fn trusted_keys() -> anyhow::Result<Vec<[u8; 32]>> {
     #[cfg(feature = "standin-release")]
@@ -292,7 +292,13 @@ pub fn trusted_keys() -> anyhow::Result<Vec<[u8; 32]>> {
         .transpose()?;
     #[cfg(not(feature = "standin-release"))]
     let standin: Option<String> = None;
-    with_standin(TRUSTED_KEYS, standin.as_deref())
+    let keys = with_standin(TRUSTED_KEYS, standin.as_deref());
+    #[cfg(test)]
+    let keys = keys.map(|mut keys| {
+        testing::TEST_KEYS.with(|own| keys.extend(own.borrow().iter()));
+        keys
+    });
+    keys
 }
 
 /// The keys of `compiled`, then those of a stand-in key file.

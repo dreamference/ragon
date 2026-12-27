@@ -618,11 +618,11 @@ fn test_before_version() {
     }
 }
 
-/// Release metadata for the updater and sibling repair. The installer has its own API setting.
+/// Release metadata for the updater, sibling repair and `ragon ide install`. The installer has its own API setting.
 /// Always `GITHUB_API` in a release build; in a `standin-release` build, a loopback
 /// `http://127.0.0.1:<port>/` named by `STANDIN_API_ENV`. The token is still sent to `GITHUB_API`
 /// only (`sends_token`), never to the stand-in.
-fn api_base() -> String {
+pub(crate) fn api_base() -> String {
     #[cfg(test)]
     if let Some(base) = TEST_RELEASE_API.with(|base| base.borrow().clone()) {
         return base;
