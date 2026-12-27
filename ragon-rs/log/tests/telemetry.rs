@@ -424,7 +424,7 @@ mod sender_wire {
         ] {
             let case = case_for(case_name);
             let mut input = case["record"].clone();
-            input["ts"] = u64::MAX.into();
+            input["ts"] = i64::MAX.into();
             let component = input["component"].as_str().unwrap();
             let mut expected = case["payload"].clone();
             let leaf = if time_field == "startTimeUnixNano" {
@@ -432,9 +432,11 @@ mod sender_wire {
             } else {
                 &mut expected["resourceLogs"][0]["scopeLogs"][0]["logRecords"][0]
             };
-            leaf[time_field] = u64::MAX.to_string().into();
+            leaf[time_field] = i64::MAX.to_string().into();
             if time_field == "startTimeUnixNano" {
-                leaf["endTimeUnixNano"] = u64::MAX.to_string().into();
+                // A time has no sign in OTLP, so an end may lie beyond the largest of its other numbers.
+                let end = i64::MAX as u64 + input["duration_ns"].as_u64().unwrap();
+                leaf["endTimeUnixNano"] = end.to_string().into();
             }
             let p = place();
             let listener = listen(&p, component);
@@ -455,6 +457,24 @@ mod sender_wire {
             );
             drop(producer);
             assert_eq!(wire.read(&mut [0]).unwrap(), 0, "unexpected trailing data");
+        }
+    }
+
+    #[test]
+    fn the_rust_producer_sends_the_largest_otlp_number_for_a_larger_one() {
+        let vectors = vectors();
+        let cases = vectors["clamped"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let component = case["record"]["component"].as_str().unwrap();
+            let p = place();
+            let listener = listen(&p, component);
+            let producer = Producer::start(true, component, &p.dir).unwrap();
+            let record = Record::from_json(case["record"].to_string().as_bytes()).unwrap();
+            assert!(producer.emit(&record));
+            assert!(producer.flush(Duration::from_secs(3)));
+            let mut wire = accept(&listener, || {});
+            assert_eq!(frame(&mut wire), case["payload"], "{}", case["name"]);
         }
     }
 
