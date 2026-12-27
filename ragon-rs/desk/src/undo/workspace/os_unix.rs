@@ -195,6 +195,13 @@ pub(super) fn unlink(dir: &File, name: &OsStr) -> io::Result<()> {
     Ok(unlinkat(dir, name, AtFlags::empty())?)
 }
 
+/// Removes one of several names of a file and says what the file is then.
+pub(super) fn unlink_shared(dir: &File, name: &OsStr, _: Stamp) -> io::Result<Stamp> {
+    let file = open_file(dir, name)?;
+    unlink(dir, name)?;
+    stat(&file)
+}
+
 pub(super) fn remove_dir(dir: &File, name: &OsStr) -> io::Result<()> {
     Ok(unlinkat(dir, name, AtFlags::REMOVEDIR)?)
 }

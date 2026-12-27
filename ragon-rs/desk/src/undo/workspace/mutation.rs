@@ -450,14 +450,8 @@ impl Mutation {
                     "cannot discard a special entry".into(),
                 ));
             }
-            let alias = if actual.kind() == FileType::RegularFile && actual.links > 1 {
-                Some(os::open_file(&self.stage, name.as_ref())?)
-            } else {
-                None
-            };
-            os::unlink(&self.stage, name.as_ref())?;
-            if let Some(file) = alias {
-                let next = Stamp::for_file(&file)?;
+            if actual.kind() == FileType::RegularFile && actual.links > 1 {
+                let next = os::unlink_shared(&self.stage, name.as_ref(), actual)?;
                 if !next.same_renamed_leaf(Stamp {
                     links: actual.links - 1,
                     ..actual
@@ -465,6 +459,8 @@ impl Mutation {
                     return Err(changed());
                 }
                 self.aliases.insert((next.dev, next.ino), next);
+            } else {
+                os::unlink(&self.stage, name.as_ref())?;
             }
         }
         Ok(())

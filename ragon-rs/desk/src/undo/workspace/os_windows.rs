@@ -24,7 +24,7 @@ use windows_sys::Wdk::Storage::FileSystem::{
 use windows_sys::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES,
     ERROR_NOT_SUPPORTED, ERROR_SHARING_VIOLATION, GENERIC_ALL, GENERIC_EXECUTE, GENERIC_READ,
-    GENERIC_WRITE, HANDLE, LocalFree, PSID, RtlNtStatusToDosError,
+    GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, LocalFree, PSID, RtlNtStatusToDosError,
     UNICODE_STRING,
 };
 use windows_sys::Win32::Security::Authorization::{
@@ -45,11 +45,12 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_ATTRIBUTE_TAG_INFO, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
-    FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
+    ExtendedFileIdType, FILE_ID_128, FILE_ID_DESCRIPTOR, FILE_ID_DESCRIPTOR_0, FILE_ID_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
     FILE_STANDARD_INFO, FILE_TRAVERSE, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
     FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdInfo, FileRemoteProtocolInfo,
-    FileStandardInfo, GetFileInformationByHandleEx, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, READ_CONTROL,
+    FileStandardInfo, GetFileInformationByHandleEx, OpenFileById, MAXIMUM_REPARSE_DATA_BUFFER_SIZE, READ_CONTROL,
     SYNCHRONIZE, WRITE_DAC,
 };
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
@@ -639,6 +640,30 @@ pub(super) fn unlink(dir: &File, name: &OsStr) -> Result<()> {
         }
         remove(&found)
     })
+}
+
+/// Removes one of several names of a file and says what the file is then. While a handle that was
+/// opened by the removed name lives, NTFS still counts the name, so the file is found by its number.
+pub(super) fn unlink_shared(dir: &File, name: &OsStr, file: Stamp) -> Result<Stamp> {
+    unlink(dir, name)?;
+    let id = FILE_ID_DESCRIPTOR {
+        dwSize: size_of::<FILE_ID_DESCRIPTOR>() as u32,
+        Type: ExtendedFileIdType,
+        Anonymous: FILE_ID_DESCRIPTOR_0 {
+            ExtendedFileId: FILE_ID_128 {
+                Identifier: file.ino.to_le_bytes(),
+            },
+        },
+    };
+    let how = FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT;
+    // SAFETY: `dir` only names the volume, and the new handle has one owner.
+    unsafe {
+        let found = OpenFileById(raw(dir), &id, FILE_READ_ATTRIBUTES, SHARED, null(), how);
+        if found == INVALID_HANDLE_VALUE {
+            return Err(Error::last_os_error());
+        }
+        stat(&File::from_raw_handle(found as *mut c_void))
+    }
 }
 
 /// Removes an empty folder.
