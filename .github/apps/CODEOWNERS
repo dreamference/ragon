@@ -1866,3 +1866,4 @@
 /tests/test_node_service_file_lock.py @dreamference/nodes
 /tests/test_web_wire_json_visitors.py @dreamference/security
 /desktop/ui/src/AppCommandFailure.test.tsx            @dreamference/desktop
+/tests/test_forge_restore.py                     @dreamference/quality
