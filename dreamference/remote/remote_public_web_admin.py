@@ -1,11 +1,14 @@
 """Read certificate status and run scheduled renewal and expiry notices (PW3)."""
 
+import heapq
+import itertools
 import json
+import operator
 import os
 import re
 import stat
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any, Final
 
@@ -25,7 +28,9 @@ OUTCOME_FAILED: Final[str] = "failed"
 DAY_SECONDS: Final = 86_400
 LOGIN_ROUTE: Final = "/auth/login"
 ERROR_STATUS: Final = 400
-LOG_NAME: Final = re.compile(r"access-(0|[1-9][0-9]{0,11})(?:\.older|\.recent)?\.jsonl")
+LOG_NAME: Final = re.compile(
+    r"access-(0|[1-9][0-9]{0,11})(?:\.failed|(?:\.counts-(?:[01][0-9]|2[0-3]))?\.(?:older|recent))?\.jsonl"
+)
 POSIX: Final = "posix"
 
 
@@ -97,6 +102,16 @@ class PublicWebAdmin:
         return sorted(days)
 
     @classmethod
+    def _ordered_events(
+        cls, root: int | Path, since: int, read: Callable[[str], Iterator[dict[str, Any]]]
+    ) -> Iterator[dict[str, Any]]:
+        # Open at most one day's segments at once.
+        for _, entries in itertools.groupby(cls._log_days(root, since), key=operator.itemgetter(0)):
+            yield from heapq.merge(
+                *(read(name) for _, name in entries), key=operator.itemgetter("time")
+            )
+
+    @classmethod
     def _windows_events(cls, folder: Path, since: int) -> Iterator[dict[str, Any]]:
         from dreamference.node.service_key import is_private_path
 
@@ -106,7 +121,8 @@ class PublicWebAdmin:
         attributes = getattr(folder.lstat(), "st_file_attributes", reparse_point)
         if attributes & reparse_point or not is_private_path(folder):
             raise OSError("the access log directory is not private")
-        for _, name in cls._log_days(folder, since):
+
+        def read(name: str) -> Iterator[dict[str, Any]]:
             path = folder / name
             with path.open(encoding="utf-8") as lines:
                 info = os.fstat(lines.fileno())
@@ -118,6 +134,8 @@ class PublicWebAdmin:
                 ):
                     raise OSError("the access log is not a private regular file")
                 yield from cls._dated_events(lines, since)
+
+        yield from cls._ordered_events(folder, since, read)
 
     @staticmethod
     def _dated_events(lines: Iterator[str], since: int) -> Iterator[dict[str, Any]]:
@@ -144,19 +162,26 @@ class PublicWebAdmin:
             metadata = os.fstat(root)
             if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
                 raise OSError("the access log directory is not private")
-            for _, name in cls._log_days(root, since):
+
+            def read(name: str) -> Iterator[dict[str, Any]]:
                 try:
                     yield from cls._read_events(root, name, since)
                 except FileNotFoundError:
-                    continue  # Retention may have removed this day since enumeration.
+                    return  # Retention may have removed this day since enumeration.
+
+            yield from cls._ordered_events(root, since, read)
         finally:
             os.close(root)
+
+    @staticmethod
+    def _failed(event: dict[str, Any]) -> bool:
+        return event.get("reason") == "RefusedSummary" or event.get("status", 0) >= ERROR_STATUS
 
     def log(self, *, failures: bool) -> int:
         """Show the node's rotated access records, oldest first."""
         try:
             for event in self._events():
-                if not failures or event.get("status", 0) >= ERROR_STATUS:
+                if not failures or self._failed(event):
                     print(json.dumps(event, ensure_ascii=True))
         except (OSError, ValueError, TypeError) as error:
             print(f"Could not read the public access log: {error}")
@@ -170,7 +195,7 @@ class PublicWebAdmin:
             for event in self._events(now - DAY_SECONDS):
                 if event["time"] > now:
                     continue
-                if event.get("route") == LOGIN_ROUTE and event.get("status", 0) >= ERROR_STATUS:
+                if event.get("route") == LOGIN_ROUTE and self._failed(event):
                     failed += int(event.get("count", 1))
                 locked += event.get("lockout") is True
         except (OSError, ValueError, TypeError) as error:
