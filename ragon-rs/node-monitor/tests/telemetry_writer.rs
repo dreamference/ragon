@@ -126,8 +126,13 @@ fn an_engines_spans_reach_the_file_exactly_while_telemetry_is_on() {
     switch(home.path(), "[features]\ntelemetry = true\n");
     wait_for("no fresh writer", || UnixStream::connect(&socket).is_ok());
     let on_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
-    send(&socket, &[&SPAN.replace("0af7651916cd43dd8448eb211c80319c", on_id)]);
-    wait_for("fresh writer did not persist its control", || stored(&telemetry).contains(on_id));
+    send(
+        &socket,
+        &[&SPAN.replace("0af7651916cd43dd8448eb211c80319c", on_id)],
+    );
+    wait_for("fresh writer did not persist its control", || {
+        stored(&telemetry).contains(on_id)
+    });
     switch(home.path(), "[features]\ntelemetry = false\n");
     wait_for("fresh writer did not stop", || !socket.exists());
     assert!(!stored(&telemetry).contains(off_id));
@@ -193,7 +198,6 @@ fn writer_waits_at(file: &Path) -> File {
     }
 }
 
-
 #[test]
 fn off_stops_a_blocked_counter_read_before_expiry_or_a_second_read() {
     let home = tempfile::tempdir_in("/tmp").unwrap();
@@ -221,7 +225,11 @@ fn off_stops_a_blocked_counter_read_before_expiry_or_a_second_read() {
     };
     // SAFETY: polled refers to one live descriptor for the whole call.
     assert_eq!(unsafe { libc::poll(&mut polled, 1, 0) }, 1);
-    assert_ne!(polled.revents & libc::POLLERR, 0, "old reader is still live");
+    assert_ne!(
+        polled.revents & libc::POLLERR,
+        0,
+        "old reader is still live"
+    );
     drop(held);
     std::fs::remove_file(&counters).unwrap();
     manager.hears_three_rounds("old start ended");
@@ -246,4 +254,86 @@ fn a_busy_listener_refuses_the_whole_start_and_keeps_its_owner() {
     drop(UnixStream::connect(&path).unwrap());
     busy.set_nonblocking(true).unwrap();
     assert!(busy.accept().is_ok());
+}
+
+/// Hold the publication of the final listener, after engine.sock can already queue peers.
+#[test]
+fn an_off_record_queued_at_a_held_start_never_reaches_the_fresh_writer() {
+    const HOLD: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static void gate(const char *path) {
+    if (path && !strcmp(path, getenv("LAST_ENDPOINT"))) {
+        int fd = open(getenv("PUBLISH_GATE"), O_RDONLY);
+        if (fd >= 0) { char ch; (void)read(fd, &ch, 1); close(fd); }
+    }
+}
+int link(const char *src, const char *dst) {
+    int (*next)(const char *,const char *) = dlsym(RTLD_NEXT,"link");
+    gate(dst); return next(src,dst);
+}
+int linkat(int sd,const char *src,int dd,const char *dst,int flags) {
+    int (*next)(int,const char *,int,const char *,int) = dlsym(RTLD_NEXT,"linkat");
+    gate(dst); return next(sd,src,dd,dst,flags);
+}
+"#;
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let dir = home.path().join(".local/state/dreamference/logs/telemetry");
+    let source = home.path().join("hold.c");
+    let library = home.path().join("hold.so");
+    std::fs::write(&source, HOLD).unwrap();
+    assert!(
+        Command::new("cc")
+            .args(["-shared", "-fPIC", "-o"])
+            .args([&library, &source])
+            .arg("-ldl")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let gate = home.path().join("gate");
+    hang(&gate);
+    let notify = home.path().join("notify");
+    let manager = ServiceManager::listen(&notify);
+    switch(home.path(), "[features]\ntelemetry = true\n");
+    let _monitor = start_with(
+        home.path(),
+        Some(&notify),
+        &[
+            ("LD_PRELOAD", &library),
+            ("PUBLISH_GATE", &gate),
+            ("LAST_ENDPOINT", &dir.join("sglang.sock")),
+        ],
+    );
+    let held = writer_waits_at(&gate);
+    let engine = dir.join("engine.sock");
+    let mut previous = UnixStream::connect(&engine).unwrap();
+    switch(home.path(), "[features]\ntelemetry = false\n");
+    manager.hears_three_rounds("off while publishing");
+    let frame = [&(SPAN.len() as u32).to_be_bytes()[..], SPAN.as_bytes()].concat();
+    let _ = previous.write_all(&frame);
+    if let Ok(mut late) = UnixStream::connect(&engine) {
+        let _ = late.write_all(&frame);
+    }
+    assert!(!engine.exists(), "old listener remains published");
+    // A fresh start may pass the pathname while the old FIFO's open descriptor stays held.
+    std::fs::remove_file(&gate).unwrap();
+    switch(home.path(), "[features]\ntelemetry = true\n");
+    wait_for("fresh endpoints", || dir.join("sglang.sock").exists());
+    drop(held);
+    let on_id = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+    send(
+        &engine,
+        &[&SPAN.replace("0af7651916cd43dd8448eb211c80319c", on_id)],
+    );
+    wait_for("post-ON control was not stored", || {
+        stored(&dir).contains(on_id)
+    });
+    switch(home.path(), "[features]\ntelemetry = false\n");
+    manager.hears_three_rounds("fresh writer stopped");
+    assert!(!stored(&dir).contains("0af7651916cd43dd8448eb211c80319c"));
 }
