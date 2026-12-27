@@ -1868,3 +1868,4 @@
 /desktop/ui/src/AppCommandFailure.test.tsx            @dreamference/desktop
 /tests/test_forge_restore.py                     @dreamference/quality
 /tests/test_forge_backup_target.py               @dreamference/quality
+/tests/test_forge_disk.py                        @dreamference/quality
