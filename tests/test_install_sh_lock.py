@@ -240,3 +240,76 @@ exec /usr/bin/mv "$@"
             sum_ = hashlib.sha256(path.read_bytes()).hexdigest()
             assert f"file\t{sum_}\t{path.relative_to(shared)}" in record
     assert (tmp_path / "venv/bin/ragon-admin").exists()
+
+
+@pytest.fixture
+def without(tmp_path, monkeypatch):
+    """A `PATH` with everything this machine has but the named programs."""
+
+    def path(*missing):
+        tools = tmp_path / "tools"
+        tools.mkdir()
+        for program in {*Path("/usr/bin").iterdir(), *Path("/bin").iterdir()}:
+            if not program.name.startswith(missing) and not (tools / program.name).is_symlink():
+                (tools / program.name).symlink_to(program)
+        home = tmp_path / "home"
+        return f"{home / 'fakebin'}:{tools}"
+
+    return path
+
+
+@pytest.mark.parametrize("role", ["client", "node"])
+def test_a_machine_with_nothing_to_lock_with_is_told_before_the_download(
+    tmp_path,
+    release_server,
+    shared,
+    without,
+    role,
+):
+    """#2617: without a lock two installs could take each other's files away, and nobody said so."""
+    server = release_server(node_release())
+    path = without("flock", "perl", "lockf")
+    env = {"PATH": path, "RAGON_VENV": str(tmp_path / "venv")}
+    result = install(tmp_path, server, "--no-model", "--no-app", role=role, **env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "flock" in result.stderr and "util-linux" in result.stderr
+    assert "Nothing was downloaded or installed" in result.stderr
+    assert server.requests == []
+    assert files(shared) == {} and not (tmp_path / "venv").exists()
+
+
+def test_perl_takes_the_locks_where_there_is_no_flock(
+    tmp_path,
+    release_server,
+    shared,
+    without,
+    monkeypatch,
+):
+    """As on a Mac: the same lock, so whoever holds it by another program is seen."""
+    if not Path("/usr/bin/perl").exists():
+        pytest.skip("no perl here")
+    monkeypatch.setitem(base.FAKE_TOOLS, "sleep", ":")
+    venv = tmp_path / "venv"
+    venv.mkdir()
+    env = {"PATH": without("flock"), "RAGON_VENV": str(venv)}
+    options = ("--no-advertise", "--no-host-setup", "--no-model", "--no-app")
+
+    def run():
+        return install(tmp_path, release_server(node_release()), *options, role="node", **env)
+
+    for lock, said in [
+        (shared / "bin/.install.lock", BUSY),
+        (venv, f"another install is at work in {venv}"),
+    ]:
+        file = os.open(lock, os.O_RDONLY) if lock.is_dir() else held(lock)
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            result = run()
+            assert result.returncode == 1, result.stdout + result.stderr
+            assert said in result.stderr
+            assert list(venv.iterdir()) == []
+        finally:
+            os.close(file)
+    result = run()
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (venv / "bin/ragon-admin").exists()
