@@ -251,6 +251,9 @@ CURRENCY_SIGN: Final[str] = "Sc"
 APART: Final[frozenset[str]] = frozenset({"\u2014", "/"})
 
 
+# The units of memory, from which an English page states a lower bound in words.
+MEMORY: Final[tuple[str, ...]] = ("GB", "GiB")
+
 # The languages that may group the digits above a thousand in pairs.
 PAIRED: Final[frozenset[str]] = frozenset({"bn", "hi", "mr", "te", "ur"})
 
@@ -287,14 +290,16 @@ class Figure(NamedTuple):
     letters: str
     units: frozenset[str]
     after: str
+    # The text gives it as a lower bound of memory in words.
+    floor: bool = False
 
     def means(self, other: Figure) -> bool:
         """Return True when a translated figure can be read as this one, with all that stands on it."""
         return (
             self.values <= other.values
             and self.units <= other.units
-            and (self.before, self.name, self.letters, self.after)
-            == (other.before, other.name, other.letters, other.after)
+            and (self.before, self.name, self.letters) == (other.before, other.name, other.letters)
+            and (self.after == other.after or (self.floor and (self.after, other.after) == ("", "+")))
         )
 
 
@@ -438,6 +443,15 @@ def figures(text: str, style: Style, pattern: re.Pattern[str]) -> list[Figure]:
         unit = UNIT.match(text, one.end("figure"))
         start, end = one.start(), unit.end() if unit else one.end()
         letters = "" if unit else letters
+        # "48 GB or more" and "from 32 GB", which a translation may write with a plus.
+        floor = (
+            unit is not None
+            and unit[1] in MEMORY
+            and (
+                text[end:].startswith(" or more")
+                or (text[: one.start()].endswith("from ") and not text[end:].startswith(" to "))
+            )
+        )
         if not unit and not name and (unit := SIZE_FIRST.search(text[:start])):
             start = unit.start()
         found.append(
@@ -450,6 +464,7 @@ def figures(text: str, style: Style, pattern: re.Pattern[str]) -> list[Figure]:
                     {UNITS[unit[1]], *([""] if unit[1] == UNSURE else [])} if unit else {""}
                 ),
                 after=after(text[end:]),
+                floor=floor,
             )
         )
     return found
