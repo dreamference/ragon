@@ -50,11 +50,13 @@ fn it_names_the_version_that_runs_after_every_change() {
     // As a person or an old installer may have left it: the undo gives these bytes back.
     let first = N.to_string();
     fs::write(&version, &first).unwrap();
+    // A mode that no umask gives a new file: the file that replaces this one has to take it over.
+    fs::set_permissions(&version, fs::Permissions::from_mode(0o640)).unwrap();
     machine.set_up();
     assert_eq!(machine.update(true, N1).unwrap(), Outcome::Done);
     assert_eq!(text(&version), format!("v{N1}\n"));
     let mode = fs::metadata(&version).unwrap().permissions().mode();
-    assert_eq!(mode & 0o777, 0o644);
+    assert_eq!(mode & 0o777, 0o640);
     machine.update(true, N2).unwrap();
     assert_eq!(text(&version), format!("v{N2}\n"));
     machine.rollback().unwrap();
