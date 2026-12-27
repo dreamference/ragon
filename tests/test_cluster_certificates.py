@@ -21,10 +21,12 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
 
+from dreamference.node import node_certificate
 from dreamference.node.cluster_authority import ClusterAuthority, ClusterAuthorityError
 from dreamference.node.cluster_certificate_timer import TIMER_UNIT, ClusterCertificateTimer
 from dreamference.node.cluster_tls import ClusterTls, ClusterTlsError
@@ -528,12 +530,22 @@ def test_a_pairing_that_stops_at_its_success_message_leaves_the_node_marked_as_n
     assert DoorNodeList.read()["new"] == [NODE, OTHER]
 
 
+@pytest.fixture
+def retry_pauses(monkeypatch):
+    """The pauses a fresh pairing asked for; recorded, so that no time passes."""
+    pauses: list[float] = []
+    clock = SimpleNamespace(sleep=pauses.append, time=time.time)
+    monkeypatch.setattr(node_certificate, "time", clock)
+    return pauses
+
+
 def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(
-    nodes, authority, pairing_key, capsys
+    nodes, authority, pairing_key, retry_pauses, capsys
 ):
     authority.script.write_text("echo 'sudo: a password is required' >&2; exit 1\n")
     session = Session(answer(out=f"{NODE}\nspark-1\n"))
     assert NodePairing.pair_over_session(session) is not None
+    assert retry_pauses == [10, 30, 60]
     out = capsys.readouterr().out
     assert "no cluster certificate" in out
     assert "sudo ragon-admin host root-helper install" in out
@@ -543,13 +555,14 @@ def test_pairing_without_the_root_helper_still_pairs_and_says_what_is_missing(
 
 
 def test_a_node_that_cannot_write_its_certificates_is_repaired_by_renew(
-    nodes, primary, pairing_key, capsys
+    nodes, primary, pairing_key, retry_pauses, capsys
 ):
     folder = nodes[NODE].folder
     folder.parent.mkdir(parents=True, exist_ok=True)
     folder.write_text("in the way")
     session = Session(answer(out=f"{NODE}\nspark-1\n"))
     assert NodePairing.pair_over_session(session) is not None
+    assert retry_pauses == [10, 30, 60]
     assert "no cluster certificate" in capsys.readouterr().out
     folder.unlink()
     assert NodeCertificate.run(renew=True, replace_primary=False) == 0
