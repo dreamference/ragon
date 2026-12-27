@@ -412,3 +412,38 @@ fn a_model_list_over_the_byte_limit_gives_no_judge() {
     }
     std::fs::remove_dir_all(logs).unwrap();
 }
+
+/// The Python runner writes its report outside `runner.lock`, so two writers may look for a free
+/// name at the same moment: each keeps its own report.
+#[test]
+fn reports_written_at_once_are_all_kept() {
+    const WRITERS: usize = 8;
+    let root = scratch("reports-at-once");
+    let started = chrono::Local::now();
+    for round in 0..50 {
+        let night = root.join(round.to_string());
+        let together = std::sync::Barrier::new(WRITERS);
+        let written: Vec<(String, PathBuf)> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..WRITERS)
+                .map(|n| {
+                    let (night, together) = (&night, &together);
+                    scope.spawn(move || {
+                        let id = format!("task-{n}-of-this-run");
+                        let tasks = [json!({ "id": id, "status": "no-change", "task": "t", "repo": "/r" })];
+                        together.wait();
+                        (id, write_report(night, started, &tasks).unwrap())
+                    })
+                })
+                .collect();
+            threads.into_iter().map(|thread| thread.join().unwrap()).collect()
+        });
+        let mut paths: Vec<&PathBuf> = written.iter().map(|(_, path)| path).collect();
+        paths.sort();
+        paths.dedup();
+        assert_eq!(paths.len(), WRITERS, "round {round}: two runs were given one report");
+        for (id, path) in &written {
+            assert!(std::fs::read_to_string(path).unwrap().contains(id.as_str()), "round {round}: {id} lost its report");
+        }
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
