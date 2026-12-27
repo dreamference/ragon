@@ -4,14 +4,24 @@ Use Ragon in your editor to start chats, review changes and respond to approvals
 
 ## Install and open Ragon
 
+No package of the extension comes with Ragon yet, so `ragon ide install` alone finds nothing to install. Until a release carries one, build the package from Ragon's source with Node.js and pass it to the command.
+
 1. [Install Ragon](get-started/installation.md) on the machine running the editor. Use VS Code 1.96 or later, or a compatible build.
-2. With the editor installed, run this in a terminal:
+2. In a copy of Ragon's source, build the package:
 
    ```bash
-   ragon ide install
+   npm --prefix desktop/ui ci --ignore-scripts
+   npm --prefix ide/vscode ci --ignore-scripts
+   npm --prefix ide/vscode run package
    ```
 
-3. Open the **Ragon** view in the editor sidebar and sign in with your Ragon account when prompted. Open a folder and send your first message. Try “Find where this project loads its settings.”
+3. With the editor installed, pass it the `.vsix` file this wrote:
+
+   ```bash
+   ragon ide install --vsix <file>
+   ```
+
+4. Open the **Ragon** view in the editor sidebar and sign in with your Ragon account when prompted. Open a folder and send your first message. Try “Find where this project loads its settings.”
 
 ## Work in the editor
 
@@ -36,7 +46,7 @@ To be asked before every edit, choose **Read only** in the message box. When Rag
 
 ## Install offline
 
-Download the `ragon-vscode-<version>.vsix` from the [release page](https://github.com/dreamference/ragon/releases) on a connected computer and copy it to the editor machine. In the editor, run **Extensions: Install from VSIX…** and select that file. Editor-store distribution is planned.
+Releases carry no package yet. Build the `.vsix` on a connected computer as described above and copy it to the editor machine. In the editor, run **Extensions: Install from VSIX…** and select that file. Editor-store distribution is planned.
 
 The **Extensions** view shows the number the editor stores use, not the Ragon release, because they take three parts only. Release X.Y.Z shows as X.Y.((Z + 1) × 1000): Ragon 0.9.12 shows as 0.9.13000. A patch release X.Y.Z.P shows as X.Y.((Z + 1) × 1000 + P + 1): Ragon 0.9.12.1 shows as 0.9.13002.
 
