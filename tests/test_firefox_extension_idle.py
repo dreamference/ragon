@@ -47,9 +47,10 @@ MISSING = [name for name in ("firefox", "geckodriver") if shutil.which(name) is 
 
 @pytest.fixture(autouse=True)
 def _needs_firefox(request: pytest.FixtureRequest):
-    # The driver test brings its own stand-in geckodriver.
-    if MISSING and request.node.originalname != (
-        "test_geckodriver_waits_for_status_and_retries_a_taken_port"
+    # The driver test and the snap test bring their own stand-ins.
+    if MISSING and request.node.originalname not in (
+        "test_geckodriver_waits_for_status_and_retries_a_taken_port",
+        "test_only_a_snap_launcher_that_cannot_start_skips",
     ):
         if os.environ.get("RAGON_REQUIRE_FIREFOX") == "1":
             pytest.fail(f"not installed: {', '.join(MISSING)}")
@@ -344,6 +345,42 @@ def _without(tmp_path: Path, name: str) -> Path:
     assert len(kept) == len(lines) - 1
     page.write_text("".join(kept))
     return build_ff.build(tmp_path / f"zip-{name}", root)[0]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="snap launchers are Linux programs")
+@pytest.mark.parametrize(
+    ("launcher", "outcome"),
+    [
+        (
+            "echo 'snap-confine is packaged without necessary permissions and cannot continue'; "
+            "exit 1",
+            "1 skipped",
+        ),
+        ('[ "$1" = --version ] && exit 0; echo broken; exit 1', "1 failed"),
+    ],
+    ids=["snap-cannot-start", "starts-then-fails"],
+)
+def test_only_a_snap_launcher_that_cannot_start_skips(tmp_path, launcher, outcome):
+    """Under the build runner a snap's launcher is refused; any other failure stays one."""
+    for name in ("firefox", "geckodriver"):
+        stand_in = tmp_path / name
+        stand_in.write_text(f"#!/bin/sh\n{launcher}\n", encoding="utf-8")
+        stand_in.chmod(0o755)
+    test = f"{__file__}::test_a_paired_firefox_stays_paired_while_no_command_comes"
+    env = {**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    env.pop("RAGON_REQUIRE_FIREFOX", None)
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", test, "-q", "-rs", "-p", "no:cacheprovider"],
+        cwd=REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=300,
+    )
+    assert outcome in run.stdout, run.stdout[-2000:]
+    if outcome == "1 skipped":
+        assert "snap launcher cannot start" in run.stdout, run.stdout[-2000:]
 
 
 def test_a_paired_firefox_stays_paired_while_no_command_comes(tmp_path):
