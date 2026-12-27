@@ -1,0 +1,158 @@
+# Public Actions receipts. Job specifications use job-name|step-name|step-name.
+# Optional workflow source checks use path[#job[#step]]|literal; these must hold at the CI SHA.
+# Exit 75 without a receipt means the hosted evidence is unavailable or incomplete.
+check_ci() {
+    local rc
+    rc=0
+    python3 - "$fixture" "$RUN_EVIDENCE" "$@" <<'PYTHON' || rc=$?
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+fixture, evidence, workflow, fix, *requirements = sys.argv[1:]
+source_checks = []
+if "--source" in requirements:
+    boundary = requirements.index("--source")
+    jobs, source_checks = requirements[:boundary], requirements[boundary + 1:]
+else:
+    jobs = requirements
+
+repo = "dreamference/ragon"
+branch = "next/0.9.12"
+api = f"https://api.github.com/repos/{repo}/actions"
+sha = re.compile(r"[0-9a-f]{40}")
+git_dir = Path(fixture) / "release.git"
+env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+
+
+def pending(message):
+    print(f"Hosted evidence pending: {message}")
+    sys.exit(75)
+
+
+def get(endpoint, filename):
+    reply = subprocess.check_output(
+        ["curl", "-q", "--fail", "--silent", "--show-error", "--max-time", "20",
+         "--header", "Accept: application/vnd.github+json", api + endpoint],
+        timeout=25,
+    )
+    (Path(evidence) / filename).write_bytes(reply)
+    return json.loads(reply)
+
+
+def git(*args, check=True):
+    return subprocess.run(
+        ["git", "-c", "credential.helper=", "--git-dir", str(git_dir), *args],
+        env=env, text=True, stdout=subprocess.PIPE, check=check, timeout=120,
+    )
+
+
+def ancestor(older, newer):
+    rc = git("merge-base", "--is-ancestor", older, newer, check=False).returncode
+    if rc not in (0, 1):
+        pending("release ancestry could not be established")
+    return rc == 0
+
+
+def check_run():
+    if not sha.fullmatch(fix) or not re.fullmatch(r"[a-z0-9-]+\.yml", workflow) or not jobs:
+        sys.exit("Invalid hosted proof configuration")
+    runs = get(f"/workflows/{workflow}/runs?branch=next%2F0.9.12&per_page=30", "workflow-runs.json")
+    candidates = [
+        run for run in runs["workflow_runs"]
+        if run["head_branch"] == branch
+        and run["head_repository"]["full_name"] == repo
+        and run["event"] in ("push", "workflow_dispatch")
+        and sha.fullmatch(run["head_sha"])
+    ]
+    if not candidates:
+        pending("no release-branch run found")
+
+    # The placer supplies a source archive without .git. Fetch commit history
+    # without blobs or trees. This uses Git transport, separate from the API limit.
+    git("init", "--bare", "--quiet")
+    git("remote", "add", "origin", f"https://github.com/{repo}.git")
+    git("config", "remote.origin.promisor", "true")
+    git("config", "remote.origin.partialclonefilter", "tree:0")
+    git("fetch", "--quiet", "--no-tags", "--filter=tree:0", "origin",
+        f"refs/heads/{branch}:refs/heads/release")
+    release = "refs/heads/release"
+    if not ancestor(fix, release):
+        pending("the named fix is outside the release branch")
+    for run in candidates:
+        head = run["head_sha"]
+        if git("cat-file", "-e", f"{head}^{{commit}}", check=False).returncode == 0:
+            if ancestor(head, release) and ancestor(fix, head):
+                break
+    else:
+        pending("no listed release-branch run contains the named fix")
+
+    if run["status"] != "completed":
+        pending("the newest qualifying run is still in progress")
+    if git("log", "--format=%B", "--ancestry-path", f"{fix}..{head}",
+           "--fixed-strings", f"--grep=This reverts commit {fix}").stdout.strip():
+        pending("the CI SHA includes a revert of the named fix")
+    sources = {}
+    for source in source_checks:
+        location, literal = source.split("|", 1)
+        path, *sections = location.split("#")
+        if path not in sources:
+            sources[path] = git("show", f"{head}:{path}").stdout
+        content = sources[path]
+        if sections:
+            job_pattern = rf"^  {re.escape(sections[0])}:[^\n]*$(.*?)(?=^  [\w-]+:|\Z)"
+            job = re.search(job_pattern, content, re.MULTILINE | re.DOTALL)
+            content = job[1] if job else ""
+        if len(sections) == 2:
+            step_pattern = rf"^      - name: {re.escape(sections[1])}\n(.*?)(?=^      - |\Z)"
+            step = re.search(step_pattern, content, re.MULTILINE | re.DOTALL)
+            content = step[1] if step else ""
+        if literal not in content:
+            pending(f"the CI SHA lacks the required gate in {location}")
+
+    run_id = int(run["id"])
+    attempt = int(run["run_attempt"])
+    response = get(f"/runs/{run_id}/attempts/{attempt}/jobs?per_page=100", "jobs.json")
+    if response["total_count"] > len(response["jobs"]):
+        pending("the run exceeds the single jobs page")
+    incomplete = []
+    for spec in jobs:
+        name, *steps = spec.split("|")
+        matches = [job for job in response["jobs"] if job["name"] == name]
+        if len(matches) != 1:
+            incomplete.append(f"expected exactly one job named {name}")
+            continue
+        job = matches[0]
+        if (job["head_sha"] != head or job["run_id"] != run_id
+                or job["run_attempt"] != attempt or job["status"] != "completed"):
+            incomplete.append(f"{name} has no completed job for this SHA and attempt")
+            continue
+        print(f"{job['conclusion']} {job['html_url']} ({head}, attempt {attempt})")
+        if job["conclusion"] in ("failure", "timed_out"):
+            sys.exit(1)
+        if job["conclusion"] != "success":
+            incomplete.append(f"{name} did not run successfully")
+            continue
+        for step in steps:
+            if [item["conclusion"] for item in job["steps"] if item["name"] == step] != ["success"]:
+                incomplete.append(f"required step did not pass: {step}")
+    if incomplete:
+        pending("; ".join(incomplete))
+
+
+try:
+    check_run()
+except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    pending(f"could not validate the public evidence ({type(error).__name__})")
+PYTHON
+    if [[ $rc == 75 ]]; then
+        rm -rf -- "$fixture" || return 1
+        trap - EXIT
+        exit 75
+    fi
+    return "$rc"
+}
