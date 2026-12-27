@@ -409,6 +409,27 @@ pub async fn start_on(
     airgap_check: Duration,
     reload_every: Duration,
 ) -> Result<Option<Running>, StartError> {
+    let signin = front.signin.clone();
+    let started = serve_on(home, front, tls_addr, http_addr, airgap_on, airgap_check, reload_every).await;
+    // A page that is off (`disable` restarts the server) still owes the primary the revocation of
+    // the sessions it ended (PW-30, PW-31).
+    if !matches!(started, Ok(Some(_)))
+        && let Some(signin) = signin
+    {
+        tokio::spawn(async move { signin.drain_revocations().await });
+    }
+    started
+}
+
+async fn serve_on(
+    home: &Path,
+    front: Front,
+    tls_addr: SocketAddr,
+    http_addr: SocketAddr,
+    airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
+    airgap_check: Duration,
+    reload_every: Duration,
+) -> Result<Option<Running>, StartError> {
     let path = home.join(SETTINGS);
     if read_settings(&path)?.is_none() {
         return Ok(None);
@@ -427,6 +448,7 @@ pub async fn start_on(
     }
     let permit = permit?;
     let Front { router: front, signin, server } = front;
+    let closing = signin.clone();
     let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging, front);
     let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
     let secret = RouteSecret::new(read_credential(home)?).map_err(|e| e.to_string())?;
@@ -553,6 +575,10 @@ pub async fn start_on(
                 tripped.store(true, Ordering::Release);
                 eprintln!("/airgapped is on: the public page is closed");
                 let _ = stop.send(true);
+                // PW-55: every internet session ends, and its token is revoked.
+                if let Some(signin) = closing.clone() {
+                    tokio::spawn(async move { signin.end_all().await });
+                }
                 if let Err(error) = record_off(&path, &recorded) {
                     eprintln!("the public page is closed but could not be recorded as off ({error}); retrying, the restart permission is spent");
                     if let Ok(mut slot) = unrecorded.lock() {

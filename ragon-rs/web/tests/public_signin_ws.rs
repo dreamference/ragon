@@ -1115,3 +1115,24 @@ async fn a_look_from_between_two_queued_turns_gives_nothing_back() {
     places.idle(&look(&*places, queued));
     assert!(places.take("c", false).is_some());
 }
+
+#[tokio::test]
+async fn full_access_and_never_ask_from_the_internet_are_written_to_the_access_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("log");
+    let env = build_env("log", public_session::Config::default(), 60_000, Some(logs.clone())).await;
+    let (id, _, csrf) = env.session("ann");
+    let mut tab = env.tab(&id, &csrf).await.unwrap();
+    let read = || {
+        let files = std::fs::read_dir(&logs).into_iter().flatten().flatten();
+        files.map(|file| std::fs::read_to_string(file.path()).unwrap_or_default()).collect::<String>()
+    };
+    asked(&mut tab, "turn/start", json!({ "threadId": "th-1", "input": [] })).await;
+    assert!(!read().contains(r#""action":""#), "{}", read());
+    asked(&mut tab, "turn/start", json!({ "threadId": "th-2", "input": [], "approvalPolicy": "never", "sandboxPolicy": { "type": "dangerFullAccess" } })).await;
+    let text = read();
+    let rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for choice in ["full-access", "never-ask"] {
+        assert!(rows.iter().any(|row| row["route"] == "/ws" && row["account"] == "ann" && row["action"] == choice), "{choice}: {text}");
+    }
+}
