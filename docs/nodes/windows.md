@@ -63,7 +63,13 @@ If the graphics driver does not let Ragon set the graphics memory, nothing chang
 
 It also changes nothing, and gives the reason, when the PC has less than 128 GB of memory, the system drive has too little free space or is protected by BitLocker, or a value cannot be read. `ragon server status` says after the restart whether both values hold.
 
-The old values are in `Ragon-Node-Settings\memory.json` in the Program Files folder and stay there when you uninstall the node.
+The old values are in `Ragon-Node-Settings\memory.json` in the Program Files folder.
+
+## Uninstall puts the settings back {#settings-back}
+
+`install.ps1 -Role node -Uninstall` puts back what the set-up changed: the networks' marks, the firewall rules, the scheduled task, and last the graphics memory and the page file. A value that you changed since stays as it is, and the uninstall says so. The graphics memory needs a restart, so that part has its own question, or add `-HostSetup` to the command to allow it. If you say no, the old values stay in `Ragon-Node-Settings`, together with the program that can put them back later; the uninstall prints the command.
+
+To put everything back without uninstalling, run `ragon server setup --restore` in PowerShell as administrator. With `--plan` it only says what would go back.
 
 ## SSH for pairing
 
