@@ -1,6 +1,13 @@
 """Read certificate status and run scheduled renewal and expiry notices (PW3)."""
 
-from typing import Final
+import json
+import os
+import re
+import stat
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any, Final
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
@@ -14,6 +21,12 @@ from dreamference.remote.remote_public_web_timer import PublicWebTimer
 EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
 OUTCOME_FAILED: Final[str] = "failed"
+
+DAY_SECONDS: Final = 86_400
+LOGIN_ROUTE: Final = "/auth/login"
+ERROR_STATUS: Final = 400
+LOG_NAME: Final = re.compile(r"access-(0|[1-9][0-9]{0,11})\.jsonl")
+POSIX: Final = "posix"
 
 
 class PublicWebAdmin:
@@ -42,10 +55,135 @@ class PublicWebAdmin:
             print(f"The public page is off: {error}")
             return None
 
+    @staticmethod
+    def _read_events(root: int, name: str, since: int) -> Iterator[dict[str, Any]]:
+        # Match the native writer while it appends a row or updates a repetition count.
+        import fcntl
+
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, dir_fd=root), encoding="utf-8") as lines:
+            metadata = os.fstat(lines.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_mode & 0o077
+                or metadata.st_nlink != 1
+                or metadata.st_uid != os.geteuid()
+            ):
+                raise OSError("the access log is not a private regular file")
+            while True:
+                fcntl.flock(lines, fcntl.LOCK_SH)
+                try:
+                    line = lines.readline()
+                finally:
+                    fcntl.flock(lines, fcntl.LOCK_UN)
+                if not line:
+                    return
+                event = json.loads(line)
+                if (
+                    isinstance(event, dict)
+                    and isinstance(event.get("time"), int)
+                    and event["time"] >= since
+                ):
+                    yield event
+
+    @staticmethod
+    def _log_days(root: int | Path, since: int) -> list[tuple[int, str]]:
+        days = []
+        with os.scandir(root) as entries:
+            for entry in entries:
+                match = LOG_NAME.fullmatch(entry.name)
+                if match and (day := int(match[1])) >= since // DAY_SECONDS:
+                    days.append((day, entry.name))
+        return sorted(days)
+
+    @classmethod
+    def _windows_events(cls, folder: Path, since: int) -> Iterator[dict[str, Any]]:
+        from dreamference.node.service_key import is_private_path
+
+        if not folder.exists():
+            return
+        if (
+            folder.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or not is_private_path(folder)
+        ):
+            raise OSError("the access log directory is not private")
+        for _, name in cls._log_days(folder, since):
+            path = folder / name
+            with path.open(encoding="utf-8") as lines:
+                info = os.fstat(lines.fileno())
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_nlink != 1
+                    or not os.path.samestat(info, path.lstat())
+                    or not is_private_path(path)
+                ):
+                    raise OSError("the access log is not a private regular file")
+                yield from cls._dated_events(lines, since)
+
+    @staticmethod
+    def _dated_events(lines: Iterator[str], since: int) -> Iterator[dict[str, Any]]:
+        for line in lines:
+            event = json.loads(line)
+            if (
+                isinstance(event, dict)
+                and isinstance(event.get("time"), int)
+                and event["time"] >= since
+            ):
+                yield event
+
+    @classmethod
+    def _events(cls, since: int = 0) -> Iterator[dict[str, Any]]:
+        folder = Path.home() / ".local/state/dreamference/web-public"
+        if os.name != POSIX:
+            yield from cls._windows_events(folder, since)
+            return
+        try:
+            root = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            return
+        try:
+            metadata = os.fstat(root)
+            if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
+                raise OSError("the access log directory is not private")
+            for _, name in cls._log_days(root, since):
+                try:
+                    yield from cls._read_events(root, name, since)
+                except FileNotFoundError:
+                    continue  # Retention may have removed this day since enumeration.
+        finally:
+            os.close(root)
+
+    def log(self, *, failures: bool) -> int:
+        """Show the node's rotated access records, oldest first."""
+        try:
+            for event in self._events():
+                if not failures or event.get("status", 0) >= ERROR_STATUS:
+                    print(json.dumps(event, ensure_ascii=True))
+        except (OSError, ValueError, TypeError) as error:
+            print(f"Could not read the public access log: {error}")
+            return EXIT_FAILED
+        return EXIT_OK
+
+    def _show_counts(self) -> None:
+        failed = locked = 0
+        try:
+            now = int(time.time())
+            for event in self._events(now - DAY_SECONDS):
+                if event["time"] > now:
+                    continue
+                if event.get("route") == LOGIN_ROUTE and event.get("status", 0) >= ERROR_STATUS:
+                    failed += int(event.get("count", 1))
+                locked += event.get("lockout") is True
+        except (OSError, ValueError, TypeError) as error:
+            print(f"Could not read the public access log: {error}")
+        else:
+            print(f"Last 24 hours: {failed} failed sign-ins, {locked} lockouts")
+
     def status(self) -> int:
         """Prints the lines of the page's certificate, "expired" first, then the setting and the timer."""
         if self.switch.close_if_airgapped():
             return EXIT_OK
+        self._show_counts()
         current = self._current()
         if current is None:
             if self.switch.tunnel.enabled():
