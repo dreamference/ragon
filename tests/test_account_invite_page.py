@@ -221,9 +221,11 @@ def test_the_password_and_name_rules_are_those_of_an_account(node):
     assert _code(node.redeem(token, username="no spaces")) == "bad_name"
     AccountsEnterpriseStore(node.store).set_state("mode", "optional")
     answer = node.redeem(token, "short", "bea")
-    assert _code(answer) == "password_refused" and "12 characters" in json.dumps(answer[2])
+    # The page explains the company's rule only while it is in force (tracker #3924).
+    assert _code(answer) == "password_policy" and "12 characters" in json.dumps(answer[2])
+    assert _code(node.redeem(token, "", "bea")) == "password_policy"
     reset = node.reset()
-    assert _code(node.redeem(reset, "short")) == "password_refused"
+    assert _code(node.redeem(reset, "short")) == "password_policy"
     # A refused password uses up neither link.
     assert node.redeem(token, username="bea")[0] == 200
     assert node.redeem(reset)[0] == 200
