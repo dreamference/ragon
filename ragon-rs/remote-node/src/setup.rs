@@ -39,6 +39,7 @@ use crate::confine::Confined;
 use crate::control_plane::{self, render_config, Command, ServerConfig};
 use crate::management::{self, Refused, Transport};
 use crate::paths::RemoteDirs;
+use crate::record_fault;
 
 /// The private files of the stage, in the state folder (the Linux names).
 pub const RELAY_SECRET: &str = "relay-secret";
@@ -107,23 +108,11 @@ fn refused(why: impl Into<String>) -> Refused {
     Refused(why.into())
 }
 
-/// A private file's text, trimmed; None when it is absent or empty (`RemoteSettings.read_private`).
-pub fn read_private(dirs: &RemoteDirs, name: &str) -> Option<String> {
-    let text = std::fs::read_to_string(dirs.state.join(name)).ok()?;
-    let text = text.trim();
-    (!text.is_empty()).then(|| text.to_string())
-}
-
-/// A secret that cannot be remade (the relay secret, the store key) as [`read_private`] reads it,
-/// except that a file which is there but cannot be read (not UTF-8, no access, a sharing
-/// violation) is an error, never "absent": reading it as absent would make a new one over it, and
-/// a new store key leaves the store unreadable.
-fn read_kept(dirs: &RemoteDirs, name: &str) -> Result<Option<String>, Refused> {
-    match std::fs::read_to_string(dirs.state.join(name)) {
-        Ok(text) => Ok(Some(text.trim().to_string()).filter(|text| !text.is_empty())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(refused(format!("Cannot read {name} in {}: {e}; it is not replaced, because a new one would lose what the old one protects", dirs.state.display()))),
-    }
+/// A secret that cannot be remade (the relay secret, the store key): None when there is no such
+/// file. One that is there but cannot be read or is empty is an error, never "absent": a new one
+/// would be made over it, and a new store key leaves the store unreadable.
+pub fn read_kept(dirs: &RemoteDirs, name: &str) -> Result<Option<String>, Refused> {
+    record_fault::secret(&dirs.state.join(name)).map_err(|why| refused(format!("{why}; it is not replaced, because a new one would lose what the old one protects")))
 }
 
 /// Writes a private file whole: a new temporary file beside it (0600 on Unix from its creation),
@@ -279,7 +268,9 @@ pub fn control_plane(
 
 /// Set up before: the kept token renewed, or kept as it is when renewal fails.
 fn renew(stage: &Stage<'_>, transport: &mut impl Transport) -> Result<String, Refused> {
-    let Some(token) = read_private(stage.dirs, ADMIN_TOKEN) else {
+    let kept = record_fault::secret(&stage.dirs.state.join(ADMIN_TOKEN))
+        .map_err(|why| refused(format!("{why}. Restore it from a copy; `ragon node remote remove --purge` starts over")))?;
+    let Some(token) = kept else {
         return Err(refused(
             "No management token: the control plane was set up before, and its token is lost. `ragon node remote remove --purge` starts over",
         ));

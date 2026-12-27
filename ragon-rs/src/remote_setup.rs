@@ -332,7 +332,7 @@ fn deploy_box(
     let (certificate, key) = setup_run::relay_files(dirs, &run.dns_name, relay_name, (node_ca.0.to_path_buf(), node_ca.1.to_path_buf()));
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("Cannot read {}: {e}", p.display()));
     let (certificate, key) = (read(&certificate)?, read(&key)?);
-    let secret = stage::read_private(dirs, stage::RELAY_SECRET).ok_or("The relay's secret is missing.")?;
+    let secret = stage::read_kept(dirs, stage::RELAY_SECRET).map_err(|e| e.0)?.ok_or("The relay's secret is missing.")?;
     let root = Some(ragon_safegit::programs::system_root());
     let keygen = tunnel_key::ssh_keygen_program(cfg!(windows), root.as_deref());
     let mut run_tool = |argv: &[String]| {

@@ -305,7 +305,7 @@ fn the_setup_stage_makes_the_owner_once_and_a_rerun_renews_the_token_on_the_real
     // The first setup: the owner on the confined first start, then the supervised start.
     let token = setup::control_plane(&stage, &mut api, &mut children, confine::prove).unwrap_or_else(|e| panic!("{}", show(&e.0)));
     assert_eq!(children.starts, ["supervised", "first", "supervised"]);
-    assert_eq!(setup::read_private(&dirs, setup::ADMIN_TOKEN).as_deref(), Some(token.as_str()));
+    assert_eq!(setup::read_kept(&dirs, setup::ADMIN_TOKEN).unwrap().as_deref(), Some(token.as_str()));
     assert!(management::first_setup(&mut api, &confine::prove(&install.join(program_name(false))).unwrap(), "ragon-x", "Pw-1aA!-pw-1aA!").is_err(), "the owner is made once");
     let user = management::owner_id(&mut api, &token).unwrap_or_else(|e| panic!("{}", show(&e.0)));
     assert!(!management::setup_key(&mut api, &token, "laptop", 10, false).unwrap().is_empty());
