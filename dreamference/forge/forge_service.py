@@ -265,10 +265,9 @@ class ForgeService:
         Returns:
             str | None: The host name it gives itself, or None unless it answers with its own id.
         """
-        from dreamference.forge.forge_serve import PLAN
         from dreamference.node.node_pairing import NodePairing
 
-        answer = NodePairing.run(record, PLAN, timeout=ASK_TIMEOUT_S)
+        answer = NodePairing.run(record, "forge-mirror-plan", timeout=ASK_TIMEOUT_S)
         try:
             plan = json.loads(answer.stdout) if answer.returncode == 0 else None
         except ValueError:
