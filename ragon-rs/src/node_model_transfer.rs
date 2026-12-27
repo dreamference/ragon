@@ -92,6 +92,25 @@ fn paired_record(dir: &std::path::Path, peer: &str) -> Result<serde_json::Value>
     }
 }
 
+/// Where the paired node of `record` is reached: what the network `found` for its id, else what
+/// the record says.
+fn address_of(
+    record: &serde_json::Value,
+    _resolves: impl Fn(&str) -> bool,
+    found: impl FnOnce() -> Option<String>,
+) -> Option<String> {
+    found()
+        .or_else(|| record["address"].as_str().map(str::to_owned))
+        .or_else(|| record["name"].as_str().map(str::to_owned))
+}
+
+fn resolves(name: &str) -> bool {
+    use std::net::ToSocketAddrs;
+    (name, 22)
+        .to_socket_addrs()
+        .is_ok_and(|mut found| found.next().is_some())
+}
+
 /// Makes the `ssh` commands to a paired node: one request each, and whether it has input. A pairing of an
 /// older release is checked first.
 fn connect(
@@ -139,19 +158,19 @@ fn send(peer: &str, key: &str) -> Result<()> {
         node: id.into(),
         ..Default::default()
     };
-    let addr = MdnsBrowser
-        .browse(Some(&wanted))
-        .into_iter()
-        .find(|a| a.node.node == id)
-        .map(|a| a.node.address)
-        .or_else(|| {
-            ragon_node_locator::remembered()
-                .filter(|n| n.node == id)
-                .map(|n| n.address)
-        })
-        .or_else(|| record["address"].as_str().map(str::to_owned))
-        .or_else(|| record["name"].as_str().map(str::to_owned))
-        .ok_or("no address for paired node")?;
+    let addr = address_of(&record, resolves, || {
+        MdnsBrowser
+            .browse(Some(&wanted))
+            .into_iter()
+            .find(|a| a.node.node == id)
+            .map(|a| a.node.address)
+            .or_else(|| {
+                ragon_node_locator::remembered()
+                    .filter(|n| n.node == id)
+                    .map(|n| n.address)
+            })
+    })
+    .ok_or("no address for paired node")?;
     let ssh = connect(&home, &record, id, user, port, &addr)?;
     let probe = ssh(format!("model-sync-version {key}"), false)
         .stdin(Stdio::null())
@@ -289,6 +308,18 @@ mod tests {
             save(&record);
             assert!(paired_record(&dir, "spark").is_err() && paired_record(&dir, id).is_err(), "{mark}");
         }
+    }
+
+    /// #948: a node paired over remote access has no address, only its name on the overlay.
+    #[test]
+    fn a_node_paired_over_remote_access_is_reached_at_its_overlay_name() {
+        let record = serde_json::json!({"name": "spark", "overlay_name": "spark.overlay.invalid"});
+        let at = |resolves: bool, found: Option<&str>| address_of(&record, |_| resolves, || found.map(str::to_owned));
+        assert_eq!(at(true, None).as_deref(), Some("spark.overlay.invalid"));
+        // An overlay name that does not resolve here does not take the host name's place.
+        assert_eq!(at(false, None).as_deref(), Some("spark"));
+        // What the network answers for the node's id still comes first.
+        assert_eq!(at(true, Some("found.invalid")).as_deref(), Some("found.invalid"));
     }
 
     /// #1871: the first request of a copy is the question who the node is.
