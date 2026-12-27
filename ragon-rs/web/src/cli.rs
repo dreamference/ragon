@@ -2344,7 +2344,7 @@ fn phone_lines(state: &Path, port: u16, health: Option<&Value>) -> String {
     let reach = match health {
         None => "The Ragon web server is not running: start it with `ragon web start --lan`.".to_string(),
         Some(health) if health.get("lan").and_then(Value::as_bool) != Some(true) => {
-            "The Ragon web server answers on this machine only: `ragon web start --lan` opens it to the phone.".to_string()
+            format!("Port {port} answers on this machine only. On a node configured to serve the Web UI over HTTPS, the phone can reach it on port 443. To open port {port} to the phone, run `ragon web start --lan`.")
         }
         Some(_) => "On the phone, open /phone at the address of your Web UI and sign in with your Ragon account.".to_string(),
     };
