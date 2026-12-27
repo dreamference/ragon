@@ -50,7 +50,7 @@ class ForgeCommand:
         """
         parser = subparsers.add_parser(
             "forge",
-            help="The node's Forgejo forge: status, on/off, move, promote, "
+            help="The node's Forgejo forge: status, on/off, restore on another node, "
             "backups, keys, the GitHub mirror",
         )
         commands = parser.add_subparsers(dest="forge_command")
@@ -235,6 +235,7 @@ class ForgeCommand:
             int: The exit code.
         """
         from dreamference.forge.forge_backup import ForgeBackup
+        from dreamference.forge.forge_backup_question import ForgeBackupQuestion
         from dreamference.forge.forge_service import ForgeService
 
         folder = getattr(args, "backup_dir", None)
@@ -245,6 +246,8 @@ class ForgeCommand:
             except (OSError, RuntimeError, ValueError) as error:
                 print(f"❌ {error}")
                 return 1
+        else:
+            ForgeBackupQuestion.ask()
         if getattr(args, "record", None) is not None:
             return ForgeService.on(record=(args.record, args.record_name))
         return ForgeService.on()

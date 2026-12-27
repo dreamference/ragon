@@ -603,21 +603,10 @@ class ForgeMove:
         Returns:
             int: 0 when this node is the record with every ref of the set.
         """
-        from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
         from dreamference.forge.forge_first_node import ForgeFirstNode
 
-        if name and not cls.names_this_node(name):
-            print("❌ Run `ragon-admin forge promote` on that node itself.")
-            return 1
-        if AdvisorServeOnly.on():
-            print(f"❌ Nothing was restored: {NO_FORGE}.")
-            return 1
-        folder = ForgeBackup.latest()
+        folder = cls._set_to_restore(name)
         if folder is None:
-            print(
-                "❌ This node holds no backup set to restore. Run `ragon-admin forge promote` on "
-                "the node that holds the nightly backup."
-            )
             return 1
         known = ForgeFirstNode.known(folder)
         label, answering = ForgeFirstNode.look(known)
@@ -645,6 +634,33 @@ class ForgeMove:
         if warning:
             print(f"⚠️  {warning}")
         return 0
+
+    @classmethod
+    def _set_to_restore(cls, name: str | None) -> Path | None:
+        """Find the set `promote` restores, or say why this machine restores none.
+
+        Args:
+            name: The node the operator named.
+
+        Returns:
+            Path | None: The newest set here, or None after saying why not.
+        """
+        from dreamference.advisor.serve_only import NO_FORGE, AdvisorServeOnly
+
+        if name and not cls.names_this_node(name):
+            print("❌ Run `ragon-admin forge promote` on that node itself.")
+            return None
+        if AdvisorServeOnly.on():
+            print(f"❌ Nothing was restored: {NO_FORGE}.")
+            return None
+        folder = ForgeBackup.latest()
+        if folder is None:
+            print(
+                "❌ This node holds no backup set to restore. Run `ragon-admin forge promote` on "
+                "the node that holds the nightly backup."
+            )
+            return None
+        return folder
 
     @classmethod
     def _confirmed(cls, name: str, first: str) -> bool:
