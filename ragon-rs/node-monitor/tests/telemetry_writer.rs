@@ -62,7 +62,8 @@ fn stored(telemetry: &Path) -> String {
 
 #[test]
 fn an_engines_spans_reach_the_file_exactly_while_telemetry_is_on() {
-    let home = tempfile::tempdir().unwrap();
+    // Not below $TMPDIR, which may be long: the path of a Unix socket has at most 107 bytes.
+    let home = tempfile::tempdir_in("/tmp").unwrap();
     let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
     let socket = telemetry.join("engine.sock");
     let _monitor = monitor(home.path());
