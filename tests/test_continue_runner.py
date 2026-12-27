@@ -46,7 +46,10 @@ def test_existing_user_keys_survive_and_models_are_replaced(runner, tmp_path):
     user_file.write_text(
         json.dumps({"models": [{"title": "old"}], "userKey": 42}), encoding="utf-8"
     )
+    user_file.chmod(0o600)
+    original_mode = user_file.stat().st_mode
     runner.ensure_continue_config()
+    assert user_file.stat().st_mode == original_mode
     data = json.loads(user_file.read_text(encoding="utf-8"))
     assert data["userKey"] == 42
     assert len(data["models"]) == 1
