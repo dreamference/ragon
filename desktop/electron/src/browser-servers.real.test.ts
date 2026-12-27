@@ -174,6 +174,25 @@ describe.skipIf(!ragon)("the browser mention with several app-servers in one hom
     expect(await offered(second, work, "@Browser after a third start")).toBe(DRIVES);
   }), 180_000);
 
+  it.skipIf(!DRIVES)("clears a stale instance with a live window's PID and keeps the browser mention", () => inHome(true, async (work) => {
+    const home = process.env.CODEX_HOME!;
+    const ended = "a".repeat(32);
+    fs.writeFileSync(path.join(home, ".env"), `RAGON_APP_SERVER_INSTANCE=${ended}\nCODEX_RAGON_APP_SERVER_INSTANCE=${ended}\n`);
+    const window = await desktop();
+    const dir = path.join(home, "browser");
+    const records = fs.readdirSync(dir).filter((name) => name.startsWith("app-server."));
+    expect(records).toHaveLength(1);
+    const live = JSON.parse(fs.readFileSync(path.join(dir, records[0]), "utf8"));
+    expect(live.instance).toMatch(/^[a-f0-9]{32}$/);
+    expect(live.instance).not.toBe(ended);
+    const stale = path.join(dir, `app-server.${live.pid}.${ended}.json`);
+    fs.writeFileSync(stale, JSON.stringify({ ...live, instance: ended }), { flag: "wx" });
+
+    await editor();
+    expect(fs.existsSync(stale)).toBe(false);
+    expect(await offered(window, work, "@Browser after same-PID cleanup")).toBe(true);
+  }), 180_000);
+
   it("is there in both windows when both start at once", () => inHome(true, async (work) => {
     const both = await Promise.all([desktop(), desktop()]);
     for (const [at, window] of both.entries()) {
