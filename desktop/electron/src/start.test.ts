@@ -1,5 +1,5 @@
 // Every program of ours on Windows is started by the holder, which hands the system exactly that file (ragon-tracker#4181).
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -16,7 +16,7 @@ import { list as listPrs } from "./prs";
 import { sshConfigDump } from "./ssh-connections";
 import { SshProject } from "./ssh-project";
 import { Tasks } from "./tasks";
-import { nodeScript, runningHolder, shellStandIn } from "./test-ragon";
+import { nodeScript, runningHolder, shellStandIn, startedByCmd } from "./test-ragon";
 
 // What Node itself is asked to start; a native test may change the holder's script.
 // The holder built ahead (#4181) counts as the holder, and has no script to change: a changed one is not started.
@@ -134,7 +134,23 @@ describe.skipIf(windows)("a start on Windows", () => {
     await launch(shell.script, ["a b"], dir);
     const cmd = systemProgram("cmd.exe");
     expect(holder.told()).toMatchObject([{ program: cmd, script: shell.script, hold: "tree" }, { program: cmd, script: shell.script, hold: "free" }]);
-    expect(holder.told()[1].line).toBe(`${cmd} /d /v:off /s /c ""${shell.script}" "a b""`);
+    expect(holder.told()[1].line).toBe(`${cmd} /d /e:on /v:off /s /c ""${shell.script}" "a b""`);
+  }, 20_000);
+
+  // ragon-tracker#4174: a person may have command extensions switched off, and then `%cd:~,%` is no empty part.
+  it("switches cmd.exe's command extensions on itself, so a script is given its percent signs", async () => {
+    const shell = shellStandIn(dir, "tool", "");
+    const args = ["100%", "%OS%", "a %PATH% b", "%cd:~,%"];
+    // Quoted where the holder is told, and quoted by the app before it starts the script.
+    await launch(shell.script, args, dir);
+    const run = command(shell.script, args);
+    await new Promise((done) => execTimed(run.file, run.args, { timeout: 10_000, shell: run.shell }, done));
+    const lines = holder.told().map((told) => told.line);
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(startedByCmd(line, false)).toEqual(args);
+      expect(startedByCmd(line.replace(" /e:on", ""), false)).not.toEqual(args);
+    }
   }, 20_000);
 
   // cmd.exe reads its command line by rules of its own: after `/s /c` it takes off the quotes around the rest, nothing else.
@@ -326,6 +342,28 @@ describe.runIf(windows)("a start on Windows itself", () => {
     await new Promise((resolve) => setTimeout(resolve, 300));
     return said;
   };
+  // It changes this user's own command processor setting and puts it back, so it runs only where asked for
+  // (runs/4955.sh, by itself): another cmd.exe started meanwhile reads the same setting.
+  it.runIf(process.env.RAGON_TEST_CMD_SETTING === "1")("gives a .cmd its percent signs where the person has command extensions switched off (ragon-tracker#4174)", async () => {
+    const reg = systemProgram("reg.exe");
+    const setting = ["HKCU\\Software\\Microsoft\\Command Processor", "/v", "EnableExtensions"];
+    const before = /EnableExtensions\s+(REG_\w+)\s+(\S+)/.exec(spawnSync(reg, ["query", ...setting], { encoding: "utf8" }).stdout);
+    const set = (type: string, value: string) => execFileSync(reg, ["add", ...setting, "/t", type, "/d", value, "/f"]);
+    const script = nodeScript(dir, "ragon", "process.stdout.write(JSON.stringify(process.argv.slice(2)));\n");
+    const args = ["100%", "%", "%OS%", "a %PATH% b", "%cd:~,%"];
+    set("REG_DWORD", "0");
+    try {
+      // The setting is in force: a shell started without the switch leaves the text as it stands.
+      expect(execFileSync(systemProgram("cmd.exe"), ["/d", "/c", "echo", "%cd:~,%"], { encoding: "utf8" }).trim()).toBe("%cd:~,%");
+      const run = command(script, args);
+      const said = await new Promise<unknown[]>((resolve) =>
+        execTimed(run.file, run.args, { timeout: 30_000, shell: run.shell, windowsHide: true }, (error, stdout) => resolve([error, stdout])));
+      expect(said).toEqual([null, JSON.stringify(args)]);
+    } finally {
+      if (before) set(before[1], before[2]);
+      else execFileSync(reg, ["delete", ...setting, "/f"]);
+    }
+  }, 60_000);
   const BEFORE = "List<IntPtr> pins = new List<IntPtr>();";
   const HANDOFF = "if (!CreateProcessW";
   const at = (moment: string, act: string) => {

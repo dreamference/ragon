@@ -816,7 +816,7 @@ describe.runIf(process.platform === "win32")("the time limit of a call to a real
     const said = await new Promise<unknown[]>((resolve) =>
       execTimed(run.file, run.args, { timeout: 30_000, shell: run.shell, windowsHide: true }, (error, stdout) => resolve([error, stdout])));
     expect(said).toEqual([null, JSON.stringify(args)]);
-    // As every other call of a .cmd: Node's own shell.
+    // Node's own shell reads the same quoting where command extensions are on. The app never starts a .cmd by it.
     expect(execFileSync(run.file, run.args, { shell: true, encoding: "utf8" })).toBe(JSON.stringify(args));
   }, 40_000);
 });

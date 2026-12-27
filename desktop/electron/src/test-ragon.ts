@@ -147,3 +147,67 @@ export function shellStandIn(dir: string, name: string, source: string): { scrip
     },
   };
 }
+
+/**
+ * What cmd.exe makes of a command line, by its documented rules: the line ends at a line break, `%NAME%` is replaced
+ * wherever it stands, `%cd:~,%` stands for
+ * nothing only with command extensions on, and `& | < > ^` work outside quotes, where a quote only switches between the two.
+ */
+export function throughCmd(line: string, extensions: boolean): string {
+  // The empty part of `%cd%` is a way of writing that cmd.exe knows with its command extensions on only.
+  const variables: Record<string, string> = { OS: "Windows_NT", ...(extensions ? { "cd:~,": "" } : {}) };
+  let read = "";
+  const first = line.split(/[\r\n]/)[0];
+  for (let i = 0; i < first.length; i++) {
+    const end = first[i] === "%" ? first.indexOf("%", i + 1) : -1;
+    const value = end > i ? variables[first.slice(i + 1, end)] : undefined;
+    read += value ?? first[i];
+    if (value !== undefined) i = end;
+  }
+  let quoted = false;
+  for (const char of read) {
+    if (char === '"') quoted = !quoted;
+    else if (!quoted && "&|<>^".includes(char)) throw new Error(`cmd.exe acts on ${char} in ${read}`);
+  }
+  return read;
+}
+
+/**
+ * The arguments a Windows program reads in a command line, by the documented rules of its C runtime: 2n backslashes
+ * before a quote are n and the quote opens or closes, 2n+1 are n and a quote; `""` between quotes is one quote.
+ */
+export function programArguments(line: string): string[] {
+  const args: string[] = [];
+  let i = 0;
+  for (;;) {
+    while (line[i] === " " || line[i] === "\t") i++;
+    if (i >= line.length) return args;
+    let arg = "";
+    let quoted = false;
+    for (; i < line.length && (quoted || (line[i] !== " " && line[i] !== "\t")); i++) {
+      let slashes = 0;
+      while (line[i] === "\\") [slashes, i] = [slashes + 1, i + 1];
+      if (line[i] !== '"') {
+        arg += "\\".repeat(slashes);
+        i--;
+        if (!slashes) arg += line[++i];
+        continue;
+      }
+      arg += "\\".repeat(Math.floor(slashes / 2));
+      if (slashes % 2) arg += '"';
+      else if (quoted && line[i + 1] === '"') [arg, i] = [`${arg}"`, i + 1];
+      else quoted = !quoted;
+    }
+    args.push(arg);
+  }
+}
+
+/**
+ * The arguments the program behind a script is given where cmd.exe is started with `line`, on a computer whose own
+ * setting has command extensions `ambient`: an `/e:on` or `/e:off` on the line decides instead of it.
+ */
+export function startedByCmd(line: string, ambient: boolean): string[] {
+  const [, switches, command] = /^(?:"[^"]*"|\S+) ((?:\/\S+ )*?)\/c "(.*)"$/s.exec(line)!;
+  const said = /\/e:(on|off) /i.exec(switches)?.[1].toLowerCase();
+  return programArguments(throughCmd(command, said ? said === "on" : ambient)).slice(1);
+}
