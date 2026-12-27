@@ -3,10 +3,15 @@
 import hashlib
 import json
 import os
+import re
+import shutil
 import socket
+import ssl
 import subprocess
-import sys
+from http.server import ThreadingHTTPServer
 from pathlib import Path
+from queue import Queue
+from threading import Thread
 
 import pytest
 
@@ -15,8 +20,10 @@ from tests.test_service_port_conflicts import (
     DEADLINE,
     LOCAL,
     REMEDY,
-    MissingAdvice,
-    StillServing,
+    MissingAdviceError,
+    StillServingError,
+    accepting,
+    certificate,
     pair,
 )
 
@@ -45,21 +52,21 @@ def result(command, port, tmp_path, companion=None):
         try:
             output, _ = child.communicate(timeout=DEADLINE)
         except subprocess.TimeoutExpired:
-            serving = False
-            if companion is not None:
-                with socket.socket() as probe:
-                    probe.settimeout(1)
-                    serving = probe.connect_ex((LOCAL, companion)) == 0
+            serving = companion is not None and accepting(companion)
             child.kill()
             output, _ = child.communicate(timeout=DEADLINE)
             assert str(port) in output and "in use" in output.lower(), output
-            raise StillServing(
+            if companion is not None:
+                assert serving, output
+            raise StillServingError(
                 f"port {port} refused, companion accepting={serving}: {output}"
             ) from None
     assert child.returncode > 0, (child.returncode, output)
-    assert any(word in output.lower() for word in ("in use", "not free", "taken", "addrinuse")), (
-        output
-    )
+    assert re.search(
+        r"in use|not free|taken|addrinuse|cannot bind loopback speech port", output, re.I
+    ), output
+    assert not list(tmp_path.rglob("*.pid")), output
+    assert not list(tmp_path.rglob("*.sock")), output
     if companion is not None:
         with socket.socket() as probe:
             probe.bind((LOCAL, companion))
@@ -67,8 +74,8 @@ def result(command, port, tmp_path, companion=None):
 
 
 def advice(output, port):
-    if str(port) not in output or not REMEDY.search(output):
-        raise MissingAdvice(output)
+    if not re.search(rf"\b{port}\b", output) or not REMEDY.search(output):
+        raise MissingAdviceError(output)
 
 
 @pytest.mark.parametrize("service", ["names", "search", "watch", "native-advisor"])
@@ -121,14 +128,14 @@ def test_native_listener_conflict(tmp_path, built_example, service):
         output = result(command, port, tmp_path)
         if service == "native-advisor":
             assert not (tmp_path / "engine-started").exists()
-            assert "stopped" in (tmp_path / "pair/state.json").read_text()
+            assert json.loads((tmp_path / "pair/state.json").read_text())["state"] == "stopped"
         advice(output, port)
 
 
 @pytest.mark.parametrize("held", ["model", "link"])
-def test_native_doors_unwind_together(held, nodes, built_example, tmp_path):
+def test_native_doors_unwind_together(held, request, built_example, tmp_path):
     binary = executable("RAGON_CLUSTER_NODE", built_example)
-    node = nodes[NODE]
+    node = request.getfixturevalue("nodes")[NODE]
     assert node.certify() == ""
     (node.folder / "paired").touch()
     with pair(1) as (first, second):
@@ -138,3 +145,143 @@ def test_native_doors_unwind_together(held, nodes, built_example, tmp_path):
         companion.close()
         cmd = [binary, str(node.kept), "doors", str(model), str(link), "1", "fixture", "build"]
         advice(result(cmd, port, tmp_path, free), port)
+
+
+def chat_command(service, binary, port, home):
+    data = home / "chat"
+    data.mkdir()
+    if service == "telegram":
+        return [binary, "chat", "telegram", "serve", "--port", port, "--data-dir", data]
+    if service in {"matrix-bridge", "matrix-homeserver"}:
+        kind = service.removeprefix("matrix-")
+        args = [binary, "chat", "serve", "--matrix-node", kind, port, data, home / "state"]
+        if kind == "homeserver":
+            args.append(home / "unused-homeserver")
+        return args
+    assert service == "chat-hooks"
+    remote = home / ".config/dreamference/remote"
+    remote.mkdir(parents=True)
+    certificate(home)
+    (remote / "hooks.json").write_text(json.dumps({"enabled": True, "port": int(port)}))
+    shutil.copyfile(home / "tls/server.pem", remote / "hooks_cert.pem")
+    shutil.copyfile(home / "tls/server.key", remote / "hooks_key.pem")
+    secret = remote / "hooks_secret"
+    secret.write_text("a" * 43)
+    secret.chmod(0o600)
+    return [binary, "chat", "serve"]
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        "web",
+        "web-lan",
+        "telegram",
+        "matrix-bridge",
+        "matrix-homeserver",
+        "chat-hooks",
+        "signal",
+        "image-search",
+        "voice",
+    ],
+)
+def test_native_sidecar_conflict(service, tmp_path, built_example):
+    standalone = {
+        "signal": "RAGON_SIGNAL_BINARY",
+        "image-search": "RAGON_IMAGE_SEARCH_BINARY",
+        "voice": "RAGON_VOICE_BINARY",
+    }
+    binary = executable(standalone.get(service, "RAGON_TEST_BIN"), built_example)
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        number = str(port)
+        if service.startswith("web"):
+            command = [binary, "web", "serve", "--port", number]
+            if service == "web-lan":
+                command.append("--lan")
+        elif service == "signal":
+            command = [binary, "sidecar", "--state", tmp_path, "--port", number]
+        elif service == "image-search":
+            command = [binary, "serve", "--port", number, "--home", tmp_path]
+        elif service == "voice":
+            command = [binary, "--port", number, "--data", tmp_path, "--device", "cpu"]
+        else:
+            command = chat_command(service, binary, number, tmp_path)
+        advice(result(command, port, tmp_path), port)
+
+
+@pytest.mark.parametrize("held", ["public", "tunnel"])
+def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
+    binary = executable("RAGON_KAKAO_RELAY_BINARY", built_example)
+    certificate(tmp_path)
+    with pair(1) as (public, tunnel):
+        first, second = public.getsockname()[1], tunnel.getsockname()[1]
+        holder, companion = (public, tunnel) if held == "public" else (tunnel, public)
+        occupied, free = holder.getsockname()[1], companion.getsockname()[1]
+        companion.close()
+        settings = tmp_path / "relay.conf"
+        settings.write_text(
+            f'domain = "relay.example.test"\npublic_listen = "{LOCAL}:{first}"\n'
+            f'tunnel_listen = "{LOCAL}:{second}"\ncert = "{tmp_path / "tls/server.pem"}"\n'
+            f'key = "{tmp_path / "tls/server.key"}"\nstate = "{tmp_path / "registry"}"\n'
+            "[features]\nmessenger_groups = true\n"
+        )
+        advice(result([binary, str(settings)], occupied, tmp_path, free), occupied)
+
+
+@pytest.mark.own_lan_address
+def test_matrix_sidecar_health_conflict(tmp_path, built_example, request):
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+    from tests.conftest import own_lan_address, reach_own_lan_address
+    from tests.test_messenger_round_trip import BOT, MessengerEndpoint
+
+    binary = executable("RAGON_TEST_BIN", built_example)
+    # This legacy CLI accepts only a unicast interface outside loopback. Its homeserver
+    # stand-in must be on this machine so the fixture never sends its credential elsewhere.
+    overlay = own_lan_address()
+    if not overlay:
+        pytest.skip("standalone Matrix sidecar needs a local non-loopback interface")
+    name = "matrix.example.test"
+    tls = ModelGateTls.ensure(tmp_path / "tls", [name])
+    with (
+        ThreadingHTTPServer((overlay, 0), MessengerEndpoint) as homeserver,
+        socket.socket() as holder,
+    ):
+        homeserver.inbox = Queue()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(tls / "server.pem", tls / "server.key")
+        homeserver.socket = context.wrap_socket(homeserver.socket, server_side=True)
+        client_port = homeserver.server_port
+        (tmp_path / "matrix.json").write_text(
+            json.dumps(
+                {
+                    "homeserver": f"https://{name}:{client_port}",
+                    "server_name": name,
+                    "ca_file": str(tls / "ca.pem"),
+                    "user_id": BOT,
+                    "access_token": "fixture",
+                }
+            )
+        )
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        server = Thread(target=homeserver.serve_forever)
+        server.start()
+        try:
+            with reach_own_lan_address(request, client_port):
+                command = [
+                    binary,
+                    "chat",
+                    "serve",
+                    "--matrix-sidecar",
+                    str(port),
+                    str(tmp_path),
+                    f"{overlay}:{client_port}",
+                ]
+                advice(result(command, port, tmp_path), port)
+        finally:
+            homeserver.shutdown()
+            server.join(timeout=DEADLINE)
