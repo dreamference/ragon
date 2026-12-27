@@ -280,6 +280,22 @@ mod tests {
             assert!(write("caf\u{65}\u{301}").contains("\\u{301}"));
             assert_ne!(write("\u{3b1}b"), write("ab"));
         }
+        // A name is one piece between spaces: digits, `_` and `.` do not part a Cyrillic letter from the
+        // Latin ones beside it, a word made only of letters that pass for Latin ones is such a letter,
+        // Latin goes beyond U+024F, and Cyrillic and Greek pass for one another.
+        for (made, plain) in [
+            ("\u{430}.txt", "a.txt"),
+            ("user_\u{430}.txt", "user_a.txt"),
+            ("v2\u{430}.txt", "v2a.txt"),
+            ("\u{440}\u{430}\u{443}.txt", "pay.txt"),
+            ("\u{1e05}\u{430}d", "\u{1e05}ad"),
+            ("\u{441}\u{3bf}\u{43c}", "\u{441}\u{43e}\u{43c}"),
+        ] {
+            for write in [visible, literal, field, marked] {
+                assert_ne!(write(made), write(plain));
+                assert!(write(made).contains("\\u{4") || write(made).contains("\\u{3"), "{}", write(made));
+            }
+        }
         // A word of one script, and plain accented letters, stay as they are.
         for plain in ["\u{43f}\u{440}\u{438}\u{43c}\u{435}\u{440}.txt", "\u{3b1}\u{3b2}\u{3b3}", "caf\u{e9} na\u{ef}ve", "a \u{430} b"] {
             assert_eq!(literal(plain), plain);
