@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# est_minutes=45
+# Update, VERSION, delegate and installer safety (package #4926): #1905, #2919 with #2454, #2615, #2703,
+# #2617, #2704, #3731, #2725, #2976.
+# The tests of the committed head, in a copy of it. PARTS picks some: python crates launcher.
+# Needs: PYTHON with the repository's dev extras; for the other parts Rust and CODEX, a checkout of the
+# pinned Codex commit (default: the codex submodule). WORK keeps the build between runs; JOBS bounds it.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit 1
+head=$(git rev-parse HEAD) || exit 1
+pin=$(git ls-tree HEAD codex | awk '{ print $3 }')
+codex=${CODEX:-$PWD/codex}
+python=${PYTHON:-python3}
+parts=${PARTS:-python crates launcher}
+temporary=$(mktemp -d) || exit 1
+trap 'rm -rf "$temporary"' EXIT
+work=${WORK:-$temporary/work}
+tree=$work/tree
+export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
+export CARGO_BUILD_JOBS=${JOBS:-8} PYTHONPATH=$tree
+mkdir -p "$work/home/.local/bin" || exit 1
+export HOME=$work/home
+rm -rf "$tree" && mkdir "$tree" && git archive HEAD | tar -x -m -C "$tree" || exit 1
+result=PASS
+
+# check NAME EXPECTED COMMAND...: the command succeeds, and exactly EXPECTED tests passed.
+check() {
+    local name=$1 expected=$2 passed code=0
+    shift 2
+    "$@" > "$temporary/out" 2>&1 || code=$?
+    passed=$(sed -nE 's/^(test result: ok\. |=* *)?([0-9]+) passed.*/\2/p' "$temporary/out" |
+        awk '{ n += $1 } END { print n + 0 }')
+    if [ "$code" = 0 ] && [ "$passed" = "$expected" ]; then
+        echo "ok   $name: $passed tests"
+    else
+        echo "FAIL $name: exit $code, $passed passed, expected $expected"
+        grep -E '^(test .*FAILED|FAILED |ERROR |error|SKIPPED )' "$temporary/out" | head -n 40
+        tail -n "${TAIL:-60}" "$temporary/out"
+        result=FAIL
+    fi
+}
+pytests() { (cd "$tree" && "$python" -m pytest -q -rs -p no:cacheprovider "$@"); }
+# A crate by itself: without the launcher's manifest above it, which only the exported workspace can read.
+crate() {
+    local folder=$1
+    shift
+    rm -rf "$work/crates" && cp -R "$tree/ragon-rs" "$work/crates" && rm "$work/crates/Cargo.toml" || return
+    (cd "$work/crates/$folder" && cargo test --target-dir "$work/target-$folder" --no-fail-fast "$@")
+}
+# The launcher in the exported Codex workspace, without the web page and the programs beside it.
+export_workspace() {
+    (cd "$tree" && "$python" - "$work/export") <<'PY'
+import sys
+
+from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+sys.exit(not CodexBrandedBuilder.prepare_source(sys.argv[1]))
+PY
+}
+launcher() {
+    (cd "$tree" && "$python" - "$work/export" "$work/target" "$@") <<'PY'
+import os
+import subprocess
+import sys
+
+from dreamference.runner.codex_branded_builder import RELEASE_PROFILE_OVERRIDES, CodexBrandedBuilder
+
+export, target, *filters = sys.argv[1:]
+v8 = CodexBrandedBuilder.fetch_rusty_v8(export)
+if not v8:
+    sys.exit("no V8")
+command = ["cargo", "test", "--release", "-p", "ragon-launcher", "--lib", "--target-dir", target, "--", *filters]
+environment = {**os.environ, **v8, **RELEASE_PROFILE_OVERRIDES}
+sys.exit(subprocess.run(command, cwd=f"{export}/codex-rs", env=environment, check=False).returncode)
+PY
+}
+
+for part in $parts; do
+    case $part in
+    python)
+        check "#2615 install.sh writes through no link" 14 pytests tests/test_install_sh_links.py \
+            tests/test_install_sh_venv_folder.py::test_a_link_at_the_name_that_marks_a_folder_as_ours_is_refused
+        check "#2703 and #2617 the locks of install.sh" 10 pytests tests/test_install_sh_lock.py
+        ;;
+    crates)
+        check "#2454 VERSION names the version that runs" 5 crate update-rollback --test version_file
+        check "#3731 the archive's own list stays in the tree" 1 crate node-package --lib -- \
+            the_tree_keeps_the_archives_own_list
+        ;;
+    launcher)
+        rmdir "$tree/codex" 2>/dev/null
+        ln -sfn "$codex" "$tree/codex"
+        if [ "$(git -C "$codex" rev-parse HEAD)" != "$pin" ] || ! export_workspace; then
+            echo "FAIL no exported workspace; CODEX must be at $pin"
+            result=FAIL
+            continue
+        fi
+        check "#1905 the delegate" 2 launcher \
+            an_update_with_nothing_due_brings_a_delegate_that_is_missing_or_was_left_behind \
+            a_delegate_that_the_lists_and_the_release_do_not_agree_on_ends_the_update
+        check "#2919 and #2454 VERSION" 2 launcher \
+            an_update_names_the_version_at_its_own_place_beside_a_record_that_is_not_its_own \
+            version_names_the_version_that_starts_after_an_update_and_a_rollback
+        check "#2704 a launcher that never answers" 1 launcher \
+            a_launcher_that_never_says_its_version_does_not_hold_up_the_update
+        check "#3731 a sidecar that is gone" 1 launcher \
+            a_node_that_lost_a_whole_sidecar_or_a_part_of_one_is_due_for_the_archive_again
+        check "#2725 a folder beside bin that cannot be written" 1 launcher \
+            an_update_that_cannot_write_beside_bin_keeps_a_version_that_the_uninstall_knows
+        # The record's lines are counted also where the temporary folder's own name holds the word.
+        mkdir -p "$temporary/folders"
+        TMPDIR=$temporary/folders check "#2976 a temporary folder called folders" 1 launcher \
+            an_update_of_a_node_without_an_install_record_begins_one
+        ;;
+    esac
+done
+
+printf 'RUN-RESULT issue=4926 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)-$(uname -m)" "$head"
+[ "$result" = PASS ]
