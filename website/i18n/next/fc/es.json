@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "No se pudo leer la memoria de este equipo; por ahora puede usar Ragon como cliente de un nodo.",
   "fc.client_os": "El motor de Mac necesita macOS {min_os} o posterior; este Mac tiene macOS {os_version}. Tras actualizarlo ejecutará Ragon como nodo.",
   "fc.client_chip": "El servidor de modelos de Ragon aún no funciona en este chip; este equipo puede usar Ragon como cliente de un nodo.",
-  "fc.client_chip_m3": "Un nodo Mac necesita un chip Apple M3 o posterior; este Mac puede usar Ragon como cliente de un nodo.",
+  "fc.client_chip_m2": "Un nodo Mac necesita un chip Apple M2 o posterior; este Mac puede usar Ragon como cliente de un nodo.",
   "fc.client_chip_generation": "Ragon aún no se ha verificado en esta generación de chips ({chip}); por ahora puede usar Ragon como cliente de un nodo.",
   "fc.next_node": "Instale el nodo mediante install.sh --role node (en Windows, install.ps1 -Role node).",
   "fc.next_client": "Instale el cliente mediante install.sh (o install.ps1 en Windows) y conéctese a un nodo de su red.",

@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "Memori mesin ini tidak dapat dibaca; sementara waktu mesin ini dapat memakai Ragon sebagai klien suatu node.",
   "fc.client_os": "Mesin Mac memerlukan macOS {min_os} atau lebih baru; Mac ini menjalankan macOS {os_version}. Setelah pembaruan, perangkat akan menjalankan Ragon sebagai node.",
   "fc.client_chip": "Server model Ragon belum berjalan di chip ini; mesin ini dapat memakai Ragon sebagai klien suatu node.",
-  "fc.client_chip_m3": "Node Mac memerlukan chip Apple M3 atau yang lebih baru; Mac ini dapat memakai Ragon sebagai klien suatu node.",
+  "fc.client_chip_m2": "Node Mac memerlukan chip Apple M2 atau yang lebih baru; Mac ini dapat memakai Ragon sebagai klien suatu node.",
   "fc.client_chip_generation": "Ragon belum diperiksa pada generasi chip ini ({chip}); sementara waktu perangkat dapat memakai Ragon sebagai klien suatu node.",
   "fc.next_node": "Pasang node melalui install.sh --role node (di Windows, install.ps1 -Role node).",
   "fc.next_client": "Pasang klien melalui install.sh (atau install.ps1 di Windows) lalu hubungkan ke node di jaringan setempat.",

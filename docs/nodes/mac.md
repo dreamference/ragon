@@ -20,9 +20,9 @@ Then run `ragon` on another computer on your network; it finds the Mac. To use a
 
 | Item | Requirement |
 | --- | --- |
-| Chip | **M5 Max** or **M5 Pro** for full speed. **M3** or **M4** with at least 48 GB also works, slower ([Older Macs](#slower-mode)). M1 and M2 Macs can only be clients |
+| Chip | **M5 Max** or **M5 Pro** for full speed. **M2**, **M3** and **M4** with at least 48 GB also work, slower ([Older Macs](#slower-mode)). M1 Macs can only be clients |
 | Memory | **64 GB** (entry tier) or **128 GB** (full tier) |
-| 48 GB Macs (M3 or later) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
+| 48 GB Macs (M2 or later) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
 | macOS | 27.2 or newer |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning: expect one short conversation at a time, and refused requests while other apps use memory |
 
@@ -72,7 +72,7 @@ How fast it is: [Mac node speed](mac-speed.md).
 
 ## Older Macs {#slower-mode}
 
-A Mac node needs an Apple M3 or later chip: the engine does not start on M1 or M2. On M3 and M4 the engine runs its slower path, because those chips lack the matrix units its fast path uses (this has not been measured): the same model and the same weights, with answers coming more slowly than on an M5. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
+A Mac node needs an Apple M2 or later chip: M1 Macs can connect as clients. M2, M3 and M4 Macs run the same model and weights on the slower engine path. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
 
 The node runs in one of four modes, set when it is installed:
 
@@ -97,7 +97,7 @@ What you see:
 - **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: the node's Mac is older Apple silicon, so conversations are limited to 64K tokens of context and answers come more slowly than on an M5.` (the cap is the engine's reported `max_model_len`, else `context_length`, in its `/model_info`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
 - **`ragon web` and the desktop app** show the same label beside the node's name ("Older-Mac mode: 64K context", with ", one conversation at a time" in the `slower` modes; the full sentence on hover), from the file the launcher leaves once it has asked the node (the app reads it after the server has answered, and drops the last start's label first); nothing is shown on a node that does not report it.
 
-No quality figure is claimed for M3 and M4 Macs.
+No quality figure is claimed for M2, M3 and M4 Macs.
 
 ## Troubleshooting {#troubleshooting}
 

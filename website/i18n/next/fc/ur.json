@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "اس مشین کی میموری پڑھی نہیں جا سکی؛ فی الحال یہ کسی نوڈ کے کلائنٹ کے طور پر Ragon استعمال کر سکتی ہے۔",
   "fc.client_os": "Mac انجن کو macOS {min_os} یا بعد کا ورژن درکار ہے؛ اس Mac پر macOS {os_version} موجود ہے۔ اپ ڈیٹ کے بعد یہ نوڈ کے طور پر Ragon چلائے گا۔",
   "fc.client_chip": "Ragon کا ماڈل سرور ابھی اس چپ پر نہیں چلتا؛ یہ مشین کسی نوڈ کے کلائنٹ کے طور پر Ragon استعمال کر سکتی ہے۔",
-  "fc.client_chip_m3": "Mac نوڈ کے لیے Apple M3 یا اس کے بعد کی چپ درکار ہے؛ یہ Mac کسی نوڈ کے کلائنٹ کے طور پر Ragon استعمال کر سکتا ہے۔",
+  "fc.client_chip_m2": "Mac نوڈ کے لیے Apple M2 یا اس کے بعد کی چپ درکار ہے؛ یہ Mac کسی نوڈ کے کلائنٹ کے طور پر Ragon استعمال کر سکتا ہے۔",
   "fc.client_chip_generation": "اس چپ نسل ({chip}) پر ابھی Ragon کی جانچ نہیں ہوئی؛ فی الحال یہ کسی نوڈ کے کلائنٹ کے طور پر Ragon استعمال کر سکتی ہے۔",
   "fc.next_node": "install.sh --role node کے ذریعے نوڈ انسٹال کریں (Windows پر، install.ps1 -Role node)۔",
   "fc.next_client": "install.sh (یا Windows پر install.ps1) کے ذریعے کلائنٹ انسٹال کریں اور اپنے نیٹ ورک کے کسی نوڈ سے جڑیں۔",

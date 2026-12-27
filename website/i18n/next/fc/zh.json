@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "无法读取这台机器的内存容量；目前它可作为节点的客户端使用 Ragon。",
   "fc.client_os": "Mac 引擎需要 macOS {min_os} 或更高版本；这台 Mac 当前为 macOS {os_version}。系统更新后即可作为节点运行 Ragon。",
   "fc.client_chip": "Ragon 的模型服务器尚未支持此芯片；这台机器可作为节点的客户端使用 Ragon。",
-  "fc.client_chip_m3": "Mac 节点需要 Apple M3 或更新的芯片；这台 Mac 可作为节点的客户端使用 Ragon。",
+  "fc.client_chip_m2": "Mac 节点需要 Apple M2 或更新的芯片；这台 Mac 可作为节点的客户端使用 Ragon。",
   "fc.client_chip_generation": "Ragon 尚未在此代芯片（{chip}）上完成验证；目前它可作为节点的客户端使用 Ragon。",
   "fc.next_node": "使用 install.sh --role node 安装节点（Windows 上使用 install.ps1 -Role node）。",
   "fc.next_client": "使用 install.sh（Windows 上使用 install.ps1）安装客户端，并连接到局域网中的节点。",

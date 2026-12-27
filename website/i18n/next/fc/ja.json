@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "このマシンのメモリ容量を読み取れませんでした。当面はノードのクライアントとして Ragon を利用できます。",
   "fc.client_os": "Mac エンジンには macOS {min_os} 以降が必要です（現在のバージョンは macOS {os_version}）。アップデート後にノードとして Ragon を実行できます。",
   "fc.client_chip": "Ragon のモデルサーバーはまだこのチップに対応していません。このマシンはノードのクライアントとして Ragon を利用できます。",
-  "fc.client_chip_m3": "Mac ノードには Apple M3 以降のチップが必要です。この Mac はノードのクライアントとして Ragon を利用できます。",
+  "fc.client_chip_m2": "Mac ノードには Apple M2 以降のチップが必要です。この Mac はノードのクライアントとして Ragon を利用できます。",
   "fc.client_chip_generation": "このチップ世代（{chip}）ではまだ Ragon の動作検証が完了していません。当面はノードのクライアントとして Ragon を利用できます。",
   "fc.next_node": "install.sh --role node でノードをインストールしてください（Windows では install.ps1 -Role node）。",
   "fc.next_client": "install.sh（Windows では install.ps1）でクライアントをインストールし、ネットワーク上のノードに接続してください。",

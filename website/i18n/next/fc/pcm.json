@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "E no fit read di memory wey dis machine get; for now e fit use Ragon as client for one node.",
   "fc.client_os": "Di Mac engine need macOS {min_os} abi newer one; dis Mac get macOS {os_version}. Once you update am, e go run Ragon as node.",
   "fc.client_chip": "Ragon model server never dey run for dis chip; dis machine fit use Ragon as client for one node.",
-  "fc.client_chip_m3": "Mac node need Apple M3 chip or newer; dis Mac fit use Ragon as client for one node.",
+  "fc.client_chip_m2": "Mac node need Apple M2 chip or newer; dis Mac fit use Ragon as client for one node.",
   "fc.client_chip_generation": "Dem never check Ragon for dis chip generation ({chip}); for now e fit use Ragon as client for one node.",
   "fc.next_node": "Install di node wit install.sh --role node (for Windows, install.ps1 -Role node).",
   "fc.next_client": "Install di client wit install.sh (abi install.ps1 for Windows) make you connect am to node wey dey your network.",

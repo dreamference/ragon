@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "The memory of this machine could not be read; for now it can use Ragon as a client of a node.",
   "fc.client_os": "The Mac engine needs macOS {min_os} or later; this Mac has macOS {os_version}. After an update it runs Ragon as a node.",
   "fc.client_chip": "Ragon's model server does not run on this chip yet; this machine can use Ragon as a client of a node.",
-  "fc.client_chip_m3": "A Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node.",
+  "fc.client_chip_m2": "A Mac node needs an Apple M2 or later chip; this Mac can use Ragon as a client of a node.",
   "fc.client_chip_generation": "Ragon has not yet been checked on this chip generation ({chip}); for now it can use Ragon as a client of a node.",
   "fc.next_node": "Install the node with install.sh --role node (on Windows, install.ps1 -Role node).",
   "fc.next_client": "Install the client with install.sh (or install.ps1 on Windows) and connect to a node on your network.",
