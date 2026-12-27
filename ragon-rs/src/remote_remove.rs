@@ -412,8 +412,25 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
             if let Some(path) = &record {
                 left.push(format!("{} (kept: it says which DNS records the hooks name displaced; delete it once they are right)", path.display()));
             }
+            // The profile switch is outside the node folders. Remove it before its record so
+            // setup can start again, and keep the record for a retry if the switch cannot go.
+            let mut keep = record;
+            if found.record.is_some() && found.unusable.is_none() && found.hooks.is_none() {
+                for path in switches.iter().filter(|path| !path.starts_with(&dirs.state)) {
+                    let result = record_fault::closed_switch(path, true).and_then(|closed| {
+                        if closed {
+                            std::fs::remove_file(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                        }
+                        Ok(())
+                    });
+                    if let Err(why) = result {
+                        left.push(format!("profile listener switch ({why}); retained {}", dirs.record().display()));
+                        keep = Some(dirs.record());
+                    }
+                }
+            }
             for dir in [&dirs.server, &dirs.state] {
-                if let Err(why) = clear_contents(dir, record.as_deref()) {
+                if let Err(why) = clear_contents(dir, keep.as_deref()) {
                     left.push(format!("the remote folder's contents ({why})"));
                 }
             }

@@ -54,7 +54,7 @@ impl Records {
         let hooks = record
             .as_ref()
             .and_then(hooks_fault)
-            .or_else(|| switches.iter().find_map(|path| switch_fault(path, there)));
+            .or_else(|| switches.iter().find_map(|path| closed_switch(path, there).err()));
         Records { record, unusable, hooks }
     }
 
@@ -165,19 +165,17 @@ fn hooks_fault(record: &Value) -> Option<String> {
     None
 }
 
-fn switch_fault(path: &Path, there: bool) -> Option<String> {
-    let switch = match read(path) {
-        Ok(None) => return None,
-        Ok(Some(Value::Object(pairs))) => Value::Object(pairs),
-        Ok(Some(_)) => return Some(format!("{} is not a JSON object", path.display())),
-        Err(why) => return Some(why),
-    };
+/// A missing switch returns false. An existing switch must be explicitly closed and
+/// accompanied by its record before native setup or removal may proceed.
+pub fn closed_switch(path: &Path, record_present: bool) -> Result<bool, String> {
+    let Some(switch) = read(path)? else { return Ok(false) };
     let file = path.display();
+    let switch = switch.as_object().ok_or_else(|| format!("{file} is not a JSON object"))?;
     match switch.get("enabled") {
-        Some(Value::Bool(false)) if there => None,
-        Some(Value::Bool(false)) => Some(format!("{file} is there and remote.json is missing")),
-        Some(Value::Bool(true)) => Some(format!("{file} says that a hooks name is open")),
-        _ => Some(format!("enabled in {file} is malformed")),
+        Some(Value::Bool(false)) if record_present => Ok(true),
+        Some(Value::Bool(false)) => Err(format!("{file} is there and remote.json is missing")),
+        Some(Value::Bool(true)) => Err(format!("{file} says that a hooks name is open")),
+        _ => Err(format!("enabled in {file} is malformed")),
     }
 }
 
