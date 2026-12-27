@@ -1,9 +1,12 @@
 package ai.dreamference.ragon.ide
 
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class ChildProcessTest {
@@ -94,4 +97,36 @@ class ChildProcessTest {
         Thread.sleep(300)
         assertEquals(listOf<Int?>(null), ev.exits.toList())
     }
+
+    /**
+     * A script stands where `ragon` is configured (a `.cmd` on Windows): what it started is ended with it. `script`
+     * prints the number of the program it starts, which would otherwise run for ten minutes.
+     */
+    private fun endsWhatItStarted(script: String, end: (ChildProcess) -> Unit) {
+        val lines = LinkedBlockingQueue<String>()
+        val ev = object : ChildEvents {
+            override fun line(line: String, generation: Int) { lines.add(line) }
+            override fun stderr(line: String) {}
+            override fun exit(code: Int?) {}
+        }
+        val c = ChildProcess(listOf("sh", "-c", script), ev)
+        var started: ProcessHandle? = null
+        try {
+            c.start()
+            val pid = assertNotNull(lines.poll(20, TimeUnit.SECONDS), "the number of what was started").trim().toLong()
+            started = ProcessHandle.of(pid).orElse(null)
+            val handle = assertNotNull(started)
+            end(c)
+            handle.onExit().get(20, TimeUnit.SECONDS)
+        } finally {
+            c.stop()
+            started?.destroyForcibly()
+        }
+    }
+
+    @Test fun stopEndsWhatTheChildStarted() = endsWhatItStarted("sleep 600 & echo \$!; wait") { it.stop() }
+
+    /** More than 32 MiB without a newline: the plug-in ends the child, and with it what the child started. */
+    @Test fun theFrameLimitEndsWhatTheChildStarted() =
+        endsWhatItStarted("sleep 600 & echo \$!; head -c 40000000 /dev/zero; wait") {}
 }
