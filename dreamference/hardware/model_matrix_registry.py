@@ -473,9 +473,7 @@ QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "7014eb5d68c24d7551055a6594c162b21624be
 # `--kv-pages` when the recipe's `kv_pages` is on; "paging-switch" (`--no-kv-pages`) and "fair-pairing"
 # (`--fair-pairing`, the scheduler's pairing switch), which an engine without them exits 2 on;
 # "lora-adapters" (`--lora-library`, `--lora-paths`, the load and unload routes); "telemetry"
-# (`--telemetry ENDPOINT`, one span for each request), given while `[features] telemetry` is on. An
-# image may list "telemetry" only after tracker #1800: until then the telemetry writer refuses the
-# spans of an engine that runs as root in its container.
+# (`--telemetry ENDPOINT`, one span for each request), given while `[features] telemetry` is on.
 QWEN38_RAGON_ENGINE_FEATURES: Final[tuple[str, ...]] = (
     "kv-pages",
     "sparse-head",

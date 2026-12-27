@@ -12,7 +12,7 @@ tests that name the old commit (tests/test_ragon_serve_engine.py) are updated by
 `--platform strix-halo-linux` moves the HIP image's own constants: QWEN38_RAGON_HIP_IMAGE (the
 ragon-serve-hip digest), QWEN38_RAGON_HIP_ENGINE_COMMIT (a published commit with the image's source tree)
 and QWEN38_RAGON_HIP_TELEMETRY (whether --features names telemetry); the other features stay the GB10
-pin's. Name telemetry only after tracker #1800. `--check` validates the arguments and prints the diff without
+pin's. `--check` validates the arguments and prints the diff without
 writing. Never runs Docker or the network.
 """
 
