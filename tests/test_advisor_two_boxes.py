@@ -1,6 +1,7 @@
 """The two halves together: the shipped commands of two boxes, joined by the stage link and the pair ssh."""
 
 import contextlib
+import errno
 import json
 import os
 import signal
@@ -69,6 +70,23 @@ def test_ports_that_did_not_fit_are_given_back_at_once(monkeypatch: pytest.Monke
             assert ports["link"] not in tries
             assert len(list(Path("/dev/fd").iterdir())) == before + 3
         assert len(list(Path("/dev/fd").iterdir())) == before
+
+
+def test_a_system_without_a_free_port_is_an_error_and_not_port_0(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Full(socket.socket):
+        def bind(self, address: tuple[str, int]) -> None:
+            if address[1] == 0 and len(drawn) == 1:
+                raise OSError(errno.EADDRINUSE, "Address already in use")
+            super().bind(address)
+            if address[1] == 0:
+                drawn.append(self.getsockname()[1])
+
+    drawn: list[int] = []
+    monkeypatch.setattr(socket, "socket", Full)
+    with pytest.raises(OSError, match="in use"), held_ports():
+        pass
 
 
 def _wait_free(port: int) -> None:
