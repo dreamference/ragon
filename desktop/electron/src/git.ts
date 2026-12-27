@@ -11,7 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { startProgram } from "../../shared/leader";
-import { runProgram } from "../../shared/server";
+import { runProgram, runProgramBytes } from "../../shared/server";
 import { programOnPath } from "./platform";
 import * as userFs from "./userfs";
 
@@ -217,6 +217,99 @@ export function git(cwd: string, args: string[], input?: string, timeoutMs = 60_
   }));
 }
 
+/** Runs `git args` in `cwd` keeping stdout and stdin as raw bytes (for diffs and patches with non-UTF-8 files). */
+export function gitBytes(cwd: string, args: string[], input?: Uint8Array, timeoutMs = 60_000, extraEnv: Record<string, string> = {}): Promise<Buffer> {
+  const missing = gitToolsMissing();
+  if (missing) return Promise.reject(new GitError(missing));
+  return driverOverrides(cwd).then((drivers) => new Promise<Buffer>((resolve, reject) => {
+    const program = gitProgram();
+    if (!program) return reject(new GitError(NO_GIT));
+    runProgramBytes(program, hardenedArgs(args, drivers), { cwd, env: { ...gitEnv(), ...extraEnv }, maxBuffer: MAX_OUTPUT, timeout: timeoutMs, input }, (error, stdout, stderr) => {
+      if (error) {
+        const tooBig = (error as { code?: string }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+        reject(new GitError(tooBig ? "the output is too large to show here" : error.killed ? cutOff(args, timeoutMs) : String(stderr || error.message).trim()));
+      } else resolve(stdout);
+    });
+  }));
+}
+
+const RAW_BYTE_BASE = 0xf700;
+
+/** Length of a well-formed UTF-8 character at `at` outside the escape range U+F780..U+F7FF, or 0 when `bytes[at]` must be escaped. */
+function utf8Step(bytes: Uint8Array, at: number): number {
+  const b0 = bytes[at];
+  if (b0 < 0x80) return 1;
+  const left = bytes.length - at;
+  if (b0 >= 0xc2 && b0 <= 0xdf) {
+    return left >= 2 && (bytes[at + 1] & 0xc0) === 0x80 ? 2 : 0;
+  }
+  if (b0 >= 0xe0 && b0 <= 0xef) {
+    if (left < 3) return 0;
+    const b1 = bytes[at + 1];
+    const b2 = bytes[at + 2];
+    if ((b2 & 0xc0) !== 0x80) return 0;
+    if (b0 === 0xe0) return b1 >= 0xa0 && b1 <= 0xbf ? 3 : 0;
+    if (b0 === 0xed) return b1 >= 0x80 && b1 <= 0x9f ? 3 : 0;
+    if (b0 === 0xef && (b1 === 0x9e || b1 === 0x9f)) return 0;
+    return (b1 & 0xc0) === 0x80 ? 3 : 0;
+  }
+  if (b0 >= 0xf0 && b0 <= 0xf4) {
+    if (left < 4) return 0;
+    const b1 = bytes[at + 1];
+    if ((bytes[at + 2] & 0xc0) !== 0x80 || (bytes[at + 3] & 0xc0) !== 0x80) return 0;
+    if (b0 === 0xf0) return b1 >= 0x90 && b1 <= 0xbf ? 4 : 0;
+    if (b0 === 0xf4) return b1 >= 0x80 && b1 <= 0x8f ? 4 : 0;
+    return (b1 & 0xc0) === 0x80 ? 4 : 0;
+  }
+  return 0;
+}
+
+/** Decodes `git diff` output without replacing non-UTF-8 bytes (0x80..0xFF) with U+FFFD: escaped into U+F780..U+F7FF. */
+export function decodeDiffBytes(bytes: Uint8Array): string {
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let out = "";
+  let runStart = 0;
+  let i = 0;
+  while (i < buf.length) {
+    const step = utf8Step(buf, i);
+    if (step > 0) {
+      i += step;
+    } else {
+      if (i > runStart) out += buf.toString("utf8", runStart, i);
+      out += String.fromCharCode(RAW_BYTE_BASE + buf[i]);
+      i += 1;
+      runStart = i;
+    }
+  }
+  if (runStart === 0) return buf.toString("utf8");
+  if (runStart < buf.length) out += buf.toString("utf8", runStart, buf.length);
+  return out;
+}
+
+/** Restores the exact raw bytes of a patch string produced from `decodeDiffBytes` (or plain UTF-8 text). */
+export function encodeDiffBytes(text: string): Buffer {
+  if (!/[\uf780-\uf7ff]/.test(text)) return Buffer.from(text, "utf8");
+  const parts: Buffer[] = [];
+  let runStart = 0;
+  let i = 0;
+  while (i < text.length) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xf780 && code <= 0xf7ff) {
+      if (i > runStart) parts.push(Buffer.from(text.slice(runStart, i), "utf8"));
+      const rawStart = i;
+      while (i < text.length && text.charCodeAt(i) >= 0xf780 && text.charCodeAt(i) <= 0xf7ff) i += 1;
+      const raw = Buffer.allocUnsafe(i - rawStart);
+      for (let j = rawStart; j < i; j++) raw[j - rawStart] = text.charCodeAt(j) - RAW_BYTE_BASE;
+      parts.push(raw);
+      runStart = i;
+    } else {
+      i += 1;
+    }
+  }
+  if (runStart < text.length) parts.push(Buffer.from(text.slice(runStart), "utf8"));
+  return Buffer.concat(parts);
+}
+
 /** The repository `root` really is: absolute, and git's own top level for it. */
 export async function checkRoot(root: unknown): Promise<string> {
   if (typeof root !== "string" || !path.isAbsolute(root)) throw new GitError("a repository is named by its absolute path");
@@ -395,8 +488,8 @@ function diffNoIndex(root: string, file: string): Promise<string> {
     void driverOverrides(root).then((drivers) => {
       const program = gitProgram();
       if (!program) return resolve("");
-      runProgram(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT },
-        (_error, stdout) => resolve(stdout));
+      runProgramBytes(program, hardenedArgs(["diff", ...DIFF_FLAGS, "--no-index", "--", "/dev/null", file], drivers), { cwd: root, env: gitEnv(), maxBuffer: MAX_OUTPUT },
+        (_error, stdout) => resolve(decodeDiffBytes(stdout)));
     });
   });
 }
@@ -412,7 +505,7 @@ export interface DiffAnswer {
 export async function diff(root: string, scope: Scope, commit?: string | null): Promise<DiffAnswer> {
   switch (scope) {
     case "unstaged": {
-      const tracked = await git(root, ["diff", ...DIFF_FLAGS]);
+      const tracked = decodeDiffBytes(await gitBytes(root, ["diff", ...DIFF_FLAGS]));
       const untracked = (await status(root)).files.filter((file) => file.unstaged === "?").slice(0, 200);
       const added: string[] = [];
       for (const file of untracked) {
@@ -424,16 +517,16 @@ export async function diff(root: string, scope: Scope, commit?: string | null): 
       return { scope, diff: tracked + added.join(""), against: "the index" };
     }
     case "staged":
-      return { scope, diff: await git(root, ["diff", "--cached", ...DIFF_FLAGS]), against: "HEAD" };
+      return { scope, diff: decodeDiffBytes(await gitBytes(root, ["diff", "--cached", ...DIFF_FLAGS])), against: "HEAD" };
     case "commit": {
       const sha = typeof commit === "string" && /^[0-9a-fA-F]{4,64}$/.test(commit) ? commit : "HEAD";
-      return { scope, diff: await git(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"]), against: sha };
+      return { scope, diff: decodeDiffBytes(await gitBytes(root, ["show", "--format=", ...DIFF_FLAGS, sha, "--"])), against: sha };
     }
     case "branch": {
       const base = await baseBranch(root);
       if (!base) return { scope, diff: "", against: null };
       const mergeBase = (await git(root, ["merge-base", base, "HEAD"])).trim();
-      return { scope, diff: await git(root, ["diff", ...DIFF_FLAGS, mergeBase]), against: base };
+      return { scope, diff: decodeDiffBytes(await gitBytes(root, ["diff", ...DIFF_FLAGS, mergeBase])), against: base };
     }
   }
 }
@@ -490,13 +583,15 @@ export function patchPaths(patch: string): string[] {
 export async function apply(root: string, patch: unknown, options: { cached?: boolean; reverse?: boolean; index?: boolean; zeroContext?: boolean }): Promise<void> {
   if (typeof patch !== "string" || !patch.includes("@@") || patch.length > MAX_OUTPUT) throw new GitError("not a patch");
   for (const file of patchPaths(patch)) insidePath(root, file);
+  const raw = encodeDiffBytes(patch);
+  if (raw.length > MAX_OUTPUT) throw new GitError("not a patch");
   const args = ["apply", "--whitespace=nowarn", "--recount"];
   if (options.cached) args.push("--cached");
   else if (options.index) args.push("--index");
   if (options.reverse) args.push("--reverse");
   // An edit in the review pane whose change starts or ends at its hunk's edge (desktop/ui/src/diff.ts `zeroContext`).
   if (options.zeroContext) args.push("--unidiff-zero");
-  await git(root, [...args, "-"], patch);
+  await gitBytes(root, [...args, "-"], raw);
 }
 
 /** Commits what is staged, or everything first when `all` is set; resolves with the new commit's sha. */

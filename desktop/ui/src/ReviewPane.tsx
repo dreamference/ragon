@@ -318,10 +318,12 @@ export function ReviewPane(props: ReviewPaneProps) {
     if (event.ctrlKey || event.metaKey) open(file, line.newNo ?? line.oldNo);
   };
 
+  const shownLine = (text: string) => text.replace(/[\uf780-\uf7ff]/g, "\ufffd");
+
   const startComment = (file: FileDiff, line: DiffLine) => {
     const number = line.newNo ?? line.oldNo;
     if (number === null) return;
-    setDraft({ path: file.path, line: number, side: line.newNo === null ? "old" : "new", quote: line.text, text: "" });
+    setDraft({ path: file.path, line: number, side: line.newNo === null ? "old" : "new", quote: shownLine(line.text), text: "" });
   };
 
   const lineCells = (file: FileDiff, line: DiffLine | null, side: "both" | "left" | "right") => {
@@ -333,7 +335,7 @@ export function ReviewPane(props: ReviewPaneProps) {
         {side === "both" ? <td className="ln">{line.newNo ?? ""}</td> : null}
         <td className={`code ${line.kind}`} onClick={(event) => onLineClick(event, file, line)} title={`${keyLabel("Ctrl+click")} to open the file at this line`}>
           {line.kind !== "note" ? <button className="add-comment" aria-label="Comment on this line" onClick={(event) => { event.stopPropagation(); startComment(file, line); }}>+</button> : null}
-          <span className="sign">{sign}</span>{line.text}
+          <span className="sign">{sign}</span>{shownLine(line.text)}
         </td>
       </>
     );

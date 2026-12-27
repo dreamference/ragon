@@ -76,7 +76,7 @@ export interface TimedOptions {
   /** Windows: the time the holder has for the start; `timeout` then counts from there. */
   startTime?: number;
   /** Written to the program's input, which then ends. */
-  input?: string;
+  input?: string | Uint8Array;
   /** A sentence that names what to look at where the command may have run without its result. */
   look?: string;
 }
@@ -119,8 +119,28 @@ export function execTimed(
   options: TimedOptions,
   callback: (error: TimedError | null, stdout: string, stderr: string) => void,
 ): void {
+  execTimedInternal(file, args, options, false, (error, stdout, stderr) => callback(error, stdout as string, stderr));
+}
+
+export function execTimedBytes(
+  file: string,
+  args: readonly string[],
+  options: TimedOptions,
+  callback: (error: TimedError | null, stdout: Buffer, stderr: string) => void,
+): void {
+  execTimedInternal(file, args, options, true, (error, stdout, stderr) => callback(error, stdout as Buffer, stderr));
+}
+
+function execTimedInternal(
+  file: string,
+  args: readonly string[],
+  options: TimedOptions,
+  rawStdout: boolean,
+  callback: (error: TimedError | null, stdout: string | Buffer, stderr: string) => void,
+): void {
   const { timeout, startTime = 0, input, maxBuffer = 1 << 20, stdin = "pipe", look = "Look at what it was meant to change.", shell, cwd, env } = options;
   const out = { stdout: "", stderr: "" };
+  const stdoutChunks: Buffer[] = [];
   let endAll = (): void => undefined;
   let running = false;
   let failure: RunError | null = null;
@@ -130,7 +150,7 @@ export function execTimed(
     if (answered) return;
     answered = true;
     clearTimeout(timer);
-    callback(error, out.stdout, out.stderr);
+    callback(error, rawStdout ? Buffer.concat(stdoutChunks) : out.stdout, out.stderr);
   };
   /** The error of a run we ended ourselves, with what is known of the command by then. */
   const cut = (error: RunError, ran: "no" | "maybe") => {
@@ -193,7 +213,7 @@ export function execTimed(
       outputs.stderr.destroy();
     };
     let open = 2;
-    for (const name of ["stdout", "stderr"] as const) {
+    const collectText = (name: "stdout" | "stderr") => {
       let bytes = 0;
       outputs[name].setEncoding("utf8").on("data", (chunk: string) => {
         const room = maxBuffer - bytes;
@@ -205,7 +225,23 @@ export function execTimed(
       }).on("end", () => {
         if (--open === 0 && !failure) release();
       });
+    };
+    if (rawStdout) {
+      let bytes = 0;
+      outputs.stdout.on("data", (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, "utf8");
+        const room = maxBuffer - bytes;
+        bytes += buf.length;
+        if (bytes <= maxBuffer) return void stdoutChunks.push(buf);
+        if (room > 0) stdoutChunks.push(buf.subarray(0, room));
+        giveUp(Object.assign(new RangeError("stdout maxBuffer length exceeded"), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" }));
+      }).on("end", () => {
+        if (--open === 0 && !failure) release();
+      });
+    } else {
+      collectText("stdout");
     }
+    collectText("stderr");
     child.once("error", (error: RunError) => {
       running = false;
       // Node also says so where it cannot end the child: only one without a process id did not start.
@@ -233,7 +269,7 @@ export interface RunOptions {
   env?: NodeJS.ProcessEnv;
   timeout?: number;
   maxBuffer: number;
-  input?: string;
+  input?: string | Uint8Array;
 }
 
 /** Longer than anybody waits, and within what a timer takes. */
@@ -245,6 +281,21 @@ export function runProgram(file: string, args: readonly string[], options: RunOp
   if (process.platform === "win32") return execTimed(file, args, { ...rest, input, shell: false, timeout: timeout || NO_LIMIT, startTime: HOLDER_MS }, callback);
   const child = execFile(file, args, { ...rest, timeout, encoding: "utf8" }, callback);
   // The program may exit before it reads it all: its answer comes above; EPIPE here would crash the app.
+  child.stdin?.on("error", () => undefined);
+  if (input !== undefined) child.stdin?.end(input);
+}
+
+/** Like `runProgram`, keeping `stdout` as raw bytes so non-UTF-8 data is not decoded with replacement characters. */
+export function runProgramBytes(file: string, args: readonly string[], options: RunOptions, callback: (error: TimedError | null, stdout: Buffer, stderr: string) => void): void {
+  const { input, timeout, ...rest } = options;
+  if (process.platform === "win32") return execTimedBytes(file, args, { ...rest, input, shell: false, timeout: timeout || NO_LIMIT, startTime: HOLDER_MS }, callback);
+  const child = execFile(file, args, { ...rest, timeout, encoding: "buffer" }, (error, stdout, stderr) => {
+    callback(
+      error,
+      Buffer.isBuffer(stdout) ? stdout : Buffer.from(stdout ?? "", "utf8"),
+      Buffer.isBuffer(stderr) ? stderr.toString("utf8") : String(stderr ?? ""),
+    );
+  });
   child.stdin?.on("error", () => undefined);
   if (input !== undefined) child.stdin?.end(input);
 }

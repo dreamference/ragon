@@ -14,7 +14,7 @@ import crypto from "node:crypto";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
-import { GitError, git } from "./git";
+import { GitError, git, gitBytes } from "./git";
 import * as userFs from "./userfs";
 
 export interface ManagedWorktree {
@@ -130,8 +130,8 @@ const gitWith = (cwd: string, env: Record<string, string>, args: string[]) => gi
 
 /** Applies `snapshotSha`'s changes against its parent to `checkout`'s work tree (the index untouched). */
 async function applySnapshot(checkout: string, snapshotSha: string): Promise<void> {
-  const patch = await git(checkout, ["diff", "--binary", `${snapshotSha}^`, snapshotSha]);
-  if (patch.trim()) await git(checkout, ["apply", "--binary", "--whitespace=nowarn", "-"], patch);
+  const patch = await gitBytes(checkout, ["diff", "--binary", `${snapshotSha}^`, snapshotSha]);
+  if (patch.some((byte) => byte > 0x20)) await gitBytes(checkout, ["apply", "--binary", "--whitespace=nowarn", "-"], patch);
 }
 
 export interface CreateOptions {
