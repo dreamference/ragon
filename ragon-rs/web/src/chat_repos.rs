@@ -8924,6 +8924,178 @@ mod tests {
         assert!(records.iter().any(|r| r.repo == "org/gamma"));
     }
 
+    /// The home of a node with `org/first` opened by chat `c1`, and `org/second` in its forge.
+    async fn node_with_a_checkout(s: &Scratch) -> (Arc<Server>, String, Value) {
+        let entries: Vec<Value> = ["org/first", "org/second"]
+            .iter()
+            .map(|name| {
+                json!({
+                    "full_name": name,
+                    "default_branch": "main",
+                    "updated_at": "2015-10-20T10:00:00Z",
+                    "private": false,
+                    "archived": false,
+                    "mirror": false,
+                    "permissions": { "pull": true, "push": true, "admin": true },
+                    "clone_url": format!("file://{}", make_bare_repo(&s.dir, name).display()),
+                })
+            })
+            .collect();
+        let (forge_url, _forge_handle) = start_fake_forge(Value::Array(entries)).await;
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+        let request = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1" });
+        let (st, first, body) = post_json(&server, &cookie, "/api/repos/open", request).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        (server, cookie, first)
+    }
+
+    /// The worktrees of `org/second` under the node's checkout root.
+    fn second_worktrees(server: &Server) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(root_dir(&server.config.codex_home).join("org/second")) else {
+            return Vec::new();
+        };
+        entries.map(|e| e.unwrap().path()).filter(|p| !p.ends_with("base.git")).collect()
+    }
+
+    /// Damaged forms of the index `good`: not text, not JSON, cut short, no list, one bad record.
+    fn damaged_indexes(good: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        let mut one_bad: Value = serde_json::from_slice(good).unwrap();
+        let mut bad = one_bad[0].clone();
+        bad.as_object_mut().unwrap().remove("base");
+        one_bad.as_array_mut().unwrap().push(bad);
+        vec![
+            ("not text", [good, b"\xff"].concat()),
+            ("empty", Vec::new()),
+            ("cut short", good[..good.len() / 2].to_vec()),
+            ("no list", b"{}".to_vec()),
+            ("one bad record", serde_json::to_vec(&one_bad).unwrap()),
+        ]
+    }
+
+    /// Bug #4791: opening a repository saved its own record over an index it could not read.
+    #[tokio::test]
+    async fn an_index_that_cannot_be_read_is_never_saved_over_by_an_open() {
+        let s = scratch("index-damaged");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let again = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1", "thread": first["thread"] });
+        for (what, bytes) in damaged_indexes(&good) {
+            std::fs::write(&index, &bytes).unwrap();
+            for request in [&second, &again] {
+                let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", request.clone()).await;
+                assert_eq!(std::fs::read(&index).unwrap(), bytes, "{what}: the index was saved over");
+                assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{what}: {body}");
+                assert!(body.contains("chat-repos/index.json"), "{what}: {body}");
+            }
+            assert_eq!(second_worktrees(&server), Vec::<PathBuf>::new(), "{what}");
+        }
+        std::fs::write(&index, &good).unwrap();
+        for request in [second, again] {
+            let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", request).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+        }
+        assert_eq!(load_index(&server.config.codex_home).len(), 2);
+    }
+
+    /// The steps of bug #4791: the read permission is gone, the folder can still be written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_index_without_read_permission_keeps_its_checkouts() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = scratch("index-unreadable");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&index).is_ok() {
+            return; // root reads it all the same
+        }
+        let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second).await;
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&index).unwrap(), good, "the index was saved over");
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        let again = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1", "thread": first["thread"] });
+        let (st, reopened, body) = post_json(&server, &cookie, "/api/repos/open", again).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(reopened["cwd"], first["cwd"]);
+    }
+
+    /// A probe that damages the index when the request runs this git command: after the request's
+    /// first read of the index and before the one it saves back.
+    struct DamagingProbe(PathBuf, &'static str);
+
+    impl HostProbe for DamagingProbe {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(500 * GB)
+        }
+
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+
+        fn git_timeout(&self, subcommand: &str) -> Duration {
+            if subcommand == self.1 {
+                std::fs::write(&self.0, b"\xff").unwrap();
+            }
+            Duration::from_secs(60)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_index_damaged_during_an_open_is_kept_and_the_new_worktree_removed() {
+        let s = scratch("index-damaged-late");
+        let (server, cookie, _) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        server.chat_repos.set_probe(Arc::new(DamagingProbe(index.clone(), "clone")));
+        let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second).await;
+        assert_eq!(std::fs::read(&index).unwrap(), b"\xff", "the index was saved over");
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(second_worktrees(&server), Vec::<PathBuf>::new());
+        let base_git = root_dir(&server.config.codex_home).join("org/second/base.git");
+        assert_eq!(git_stdout(&base_git, &["branch", "--list", "phone/*"]).trim(), "");
+    }
+
+    #[tokio::test]
+    async fn an_index_damaged_during_a_switch_to_main_is_kept() {
+        let s = scratch("index-damaged-main");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let index = index_path(&server.config.codex_home);
+        let thread = first["thread"].as_str().unwrap();
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        server.chat_repos.set_probe(Arc::new(DamagingProbe(index.clone(), "checkout")));
+        let request = json!({ "thread": thread, "confirm": nonce });
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/main", request).await;
+        assert_eq!(std::fs::read(&index).unwrap(), b"\xff", "the index was saved over");
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    }
+
+    #[test]
+    fn a_thread_is_not_recorded_over_an_index_with_a_record_that_cannot_be_read() {
+        let s = scratch("index-record-thread");
+        let home = s.dir.join("home");
+        let checkout = root_dir(&home).join("org/first/signal-deadbeef");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let good = json!({
+            "thread": "deadbeef", "repo": "org/first", "bridge": "signal", "chat": "c1", "device": "owner",
+            "dir": checkout.to_string_lossy(), "branch": "phone/deadbeef", "base": "main", "app_threads": [],
+            "read_only": false, "created": 1, "last_used": 1,
+        });
+        let good = serde_json::to_vec(&json!([good])).unwrap();
+        for (what, bytes) in damaged_indexes(&good) {
+            std::fs::write(index_path(&home), &bytes).unwrap();
+            assert!(record_app_thread(&home, &checkout, "thr-1").is_err(), "{what}");
+            assert_eq!(std::fs::read(index_path(&home)).unwrap(), bytes, "{what}");
+        }
+        std::fs::remove_file(index_path(&home)).unwrap();
+        assert!(!record_app_thread(&home, &checkout, "thr-1").unwrap(), "no index yet");
+    }
+
     #[tokio::test]
     async fn repo_main_uses_default_branch_refuses_other_worktree_and_push_rechecks_allow_main() {
         let s = scratch("main-default-branch");
