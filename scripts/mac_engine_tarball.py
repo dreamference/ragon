@@ -19,11 +19,14 @@ Run on a Mac with the engine's build dependencies (cmake, nlohmann-json, pcre2, 
 
     mac_engine_tarball.py build --engine-src ENGINE_CHECKOUT --sidecars SIDECARS --version 0.9.10 --out DIR
     mac_engine_tarball.py pack --serve BUILT_RAGON_SERVE --sidecars SIDECARS --version 0.9.10 --out DIR
+    mac_engine_tarball.py sign DIR/ragon-engine-macos-arm64-0.9.10.tar.gz
     mac_engine_tarball.py verify DIR/ragon-engine-macos-arm64-0.9.10.tar.gz
 
 `build` configures and builds the `ragon-serve` target with RAGON_BACKEND=metal, then packs;
 `pack` takes a serve already built; both write the tarball and `<tarball>.sha256` (its SHA256SUMS
-line) to --out and verify the result. `verify` unpacks into a temporary directory and checks the
+line) to --out and verify the result. `sign` signs every program and library of a packed tarball with
+the Developer ID and writes it back; it starts nothing of the tarball, so the release's signing job
+runs no built program beside the identity (mac-engine.yml). `verify` unpacks into a temporary directory and checks the
 members, that nothing loads from outside macOS and the bundle, and every signature. The pure parts
 (otool parsing, the rewrite plan, the member and sums checks) are tested on Linux in
 tests/test_mac_engine_tarball.py.
@@ -372,30 +375,64 @@ def check_dependency(name: str, dep: str, path: Path, rpaths: list[str], root: P
         raise SystemExit(f"{name} loads {dep}, which resolves outside the tarball")
 
 
-def verify(tarball: Path, sums_text: str | None = None) -> None:
-    """Unpacks into a temporary directory and checks it as install.sh and dyld will."""
-    if sums_text is not None:
-        check_sums(tarball, sums_text)
+def unpack(tarball: Path, folder: Path) -> list[str]:
+    """Checks the members and unpacks them into `folder`; returns their names."""
     with tarfile.open(tarball) as tar:
         names = tar.getnames()
         check_members(names)
-        with tempfile.TemporaryDirectory(prefix="ragon-engine-verify-") as tmp:
-            try:
-                tar.extractall(tmp, filter="data")
-            except (
-                TypeError
-            ):  # Python before 3.12 (and its backports): the members are checked above
-                tar.extractall(tmp)
-            root = Path(tmp)
-            roots = (str(root), os.path.realpath(root))
-            for name in names:
-                path = root / name
-                if not path.is_file() or not is_macho(path):
-                    continue
-                rpaths = otool_rpaths(path)
-                for dep in otool_deps(path):
-                    check_dependency(name, dep, path, rpaths, root)
-                run(["codesign", "--verify", "--strict", str(path)])
+        for member in tar.getmembers():
+            if not (member.isfile() or member.isdir()):
+                raise SystemExit(f"{member.name}: a link or special file, which install.sh refuses")
+        try:
+            tar.extractall(folder, filter="data")
+        except TypeError:  # Python before 3.12 (and its backports): the members are checked above
+            tar.extractall(folder)
+    return names
+
+
+def sign(tarball: Path, identity: str, keychain: str | None = None) -> None:
+    """Signs the programs and libraries of a packed tarball in place, and writes its new sums line.
+
+    Nothing of the tarball is started here: `verify` does that, in a job without the identity.
+    """
+    if identity == "-":
+        raise SystemExit("sign needs a Developer ID identity (MAC_SIGN_IDENTITY or --identity)")
+    with tempfile.TemporaryDirectory(prefix="ragon-engine-sign-", dir=tarball.parent) as tmp:
+        stage = Path(tmp) / "stage"
+        stage.mkdir()
+        unpack(tarball, stage)
+        for target in [stage / SERVE, *sorted((stage / LIB_DIR).glob("*"))]:
+            run(codesign_cmd(target, identity, keychain))
+        sign_sidecars(stage, identity, keychain)
+        signed = Path(tmp) / tarball.name
+        check_members(pack(stage, signed))
+        verify(signed, start=False)
+        signed.replace(tarball)
+    line = sums_line(tarball)
+    tarball.with_name(f"{tarball.name}.sha256").write_text(line)
+    print(line, end="")
+
+
+def verify(tarball: Path, sums_text: str | None = None, start: bool = True) -> None:
+    """Unpacks into a temporary directory and checks it as install.sh and dyld will.
+
+    Without `start` only the files are read: their libraries and their signatures.
+    """
+    if sums_text is not None:
+        check_sums(tarball, sums_text)
+    with tempfile.TemporaryDirectory(prefix="ragon-engine-verify-") as tmp:
+        root = Path(tmp)
+        names = unpack(tarball, root)
+        roots = (str(root), os.path.realpath(root))
+        for name in names:
+            path = root / name
+            if not path.is_file() or not is_macho(path):
+                continue
+            rpaths = otool_rpaths(path)
+            for dep in otool_deps(path):
+                check_dependency(name, dep, path, rpaths, root)
+            run(["codesign", "--verify", "--strict", str(path)])
+        if start:
             # dyld itself: the serve's --help loads every library and exits.
             env = dict(os.environ, DYLD_PRINT_LIBRARIES="1")
             out = subprocess.run(
@@ -411,7 +448,8 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
                 raise SystemExit(
                     f"the serve loaded libraries from outside the bundle: {outside[:3]}"
                 )
-    print(f"verified {tarball.name}: {len(names)} members, self-contained, signed")
+    started = "" if start else "; not started"
+    print(f"verified {tarball.name}: {len(names)} members, self-contained, signed{started}")
 
 
 def build(engine_src: Path, build_dir: Path, jobs: int) -> Path:
@@ -480,6 +518,9 @@ def main(argv: list[str] | None = None) -> int:
         )
         s.add_argument("--version", required=True)
         s.add_argument("--out", type=Path, required=True)
+    g = sub.add_parser("sign", help="sign a packed tarball in place with the Developer ID")
+    g.add_argument("tarball", type=Path)
+    for s in (b, p, g):
         s.add_argument(
             "--identity",
             default=os.environ.get("MAC_SIGN_IDENTITY", "-"),
@@ -493,6 +534,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "verify":
         sums = args.sums or args.tarball.with_name(args.tarball.name + ".sha256")
         verify(args.tarball, sums.read_text() if sums.exists() else None)
+        return 0
+    if args.cmd == "sign":
+        sign(args.tarball, args.identity, args.keychain)
         return 0
     asset_name(args.version)
     if args.cmd == "build":
