@@ -22,7 +22,7 @@ id=$(printf '%s' "$line" | sed 's/.*"id":"\([^"]*\)".*/\1/')
 echo '{"id":"'"$id"'","result":{"userAgent":"stand-in"}}'
 read -r line
 echo '{"method":"thread/started","params":{"thread":{"id":"t1","cwd":"'"$here"'/project"}}}'
-echo '{"method":"item/started","params":{"threadId":"t1","turnId":"u1","item":{"type":"fileChange","id":"i1","status":"inProgress","changes":[{"path":"a.txt","kind":{"type":"update"},"diff":"@@ -1,2 +1,2 @@\n a\n-b\n+B\n"}]}}}'
+printf '%s\n' '{"method":"item/started","params":{"threadId":"t1","turnId":"u1","item":{"type":"fileChange","id":"i1","status":"inProgress","changes":[{"path":"a.txt","kind":{"type":"update"},"diff":"@@ -1,2 +1,2 @@\n a\n-b\n+B\n"}]}}}'
 echo '{"id":7,"method":"item/fileChange/requestApproval","params":{"threadId":"t1","turnId":"u1","itemId":"i1"}}'
 cat > "$here/sent"
 BRIDGE
