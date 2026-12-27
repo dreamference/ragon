@@ -34,6 +34,7 @@ pub struct UploadParams {
 #[derive(Clone)]
 pub struct HubClient {
     base: String,
+    node: Option<String>,
     secret: String,
     http: reqwest::Client,
 }
@@ -147,11 +148,20 @@ impl HubClient {
     }
 
     pub fn with_endpoint(endpoint: &HubEndpoint, secret: &str) -> Result<Self, String> {
-        Ok(Self { base: endpoint.base().to_string(), secret: secret.to_string(), http: endpoint.client(Duration::from_secs(60))? })
+        Ok(Self {
+            base: endpoint.base().to_string(),
+            node: endpoint.tls.as_ref().and_then(|(_, _, trust)| trust.node.clone()),
+            secret: secret.to_string(),
+            http: endpoint.client(Duration::from_secs(60))?,
+        })
     }
 
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    pub fn node(&self) -> Option<&str> {
+        self.node.as_deref()
     }
 
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {

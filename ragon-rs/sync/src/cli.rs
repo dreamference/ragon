@@ -513,7 +513,7 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
                 Ok(client) => hub = Some(client),
                 Err(err) => {
                     let report = agent::Report { errors: vec![err.clone()], ..agent::Report::default() };
-                    agent.write_status("", &report, 0);
+                    agent.write_status("", None, &report, 0);
                     if once {
                         eprintln!("{err}");
                         return 1;
@@ -530,7 +530,7 @@ async fn run_agent(environment: &Environment, once: bool) -> i32 {
         if let Some(client) = &hub {
             let report = agent.cycle(client).await;
             let pending = agent.pending(&crate::scan::scan(&environment.codex_home));
-            agent.write_status(client.base(), &report, pending);
+            agent.write_status(client.base(), client.node(), &report, pending);
             if report.errors.iter().any(|error| error.contains("could not reach the hub")) {
                 failures += 1;
                 if failures >= 5 {
