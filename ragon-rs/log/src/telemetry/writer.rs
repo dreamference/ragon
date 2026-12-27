@@ -49,8 +49,8 @@ impl Writer {
     }
 
     /// As [`Writer::start`], for a switch that may go off while a slow disk holds the start: `wanted` is
-    /// asked before each endpoint is made, when the store is open. `Ok(None)` once it says no; the store
-    /// stays and no endpoint does.
+    /// asked after each step that can wait for the disk, before the next one. `Ok(None)` once it says no:
+    /// what the store has on the disk stays, the endpoints made so far are removed and none was served.
     pub fn start_while(wanted: impl Fn() -> bool, dir: &Path) -> Result<Option<Writer>, String> {
         Self::open(&wanted, dir, Limits::default())
     }
@@ -73,6 +73,9 @@ impl Writer {
     ) -> Result<Option<Writer>, String> {
         let failed = |e: io::Error| format!("telemetry in {}: {e}", dir.display());
         ipc::private_dir(dir).map_err(failed)?;
+        if !wanted() {
+            return Ok(None);
+        }
         let lock = OpenOptions::new()
             .create(true)
             // Windows refuses to lock a file opened only for append.
@@ -92,15 +95,25 @@ impl Writer {
         }
         // Before the store and the endpoints, so it is freed after them on every way out.
         let lock = WriterLock(lock);
+        if !wanted() {
+            return Ok(None);
+        }
         let store = Store::open(dir, limits, now_ms()).map_err(failed)?;
-        let mut endpoints = Vec::new();
+        let at =
+            |component, e: io::Error| failed(io::Error::new(e.kind(), format!("{component}: {e}")));
+        // All of them first, so that nothing but the question stands before the first is made.
         for component in components() {
-            // Each one is made on the disk, so each may have waited for it.
+            ipc::remove_dead(dir, component).map_err(|e| at(component, e))?;
             if !wanted() {
                 return Ok(None);
             }
-            let listener = ipc::Listener::bind(dir, component)
-                .map_err(|e| failed(io::Error::new(e.kind(), format!("{component}: {e}"))))?;
+        }
+        let mut endpoints = Vec::new();
+        for component in components() {
+            let made = ipc::Listener::bind(dir, component, wanted);
+            let Some(listener) = made.map_err(|e| at(component, e))? else {
+                return Ok(None);
+            };
             endpoints.push(Endpoint {
                 component,
                 listener,

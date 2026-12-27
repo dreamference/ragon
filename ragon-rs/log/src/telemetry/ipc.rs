@@ -7,9 +7,9 @@
 //! Both sides never block the writer: accept and read say `WouldBlock`.
 
 #[cfg(unix)]
-pub(super) use unix::{Conn, Listener, connect, private_dir};
+pub(super) use unix::{Conn, Listener, connect, private_dir, remove_dead};
 #[cfg(windows)]
-pub(super) use windows::{Conn, Listener, connect, only_this_account, private_dir};
+pub(super) use windows::{Conn, Listener, connect, only_this_account, private_dir, remove_dead};
 
 #[cfg(unix)]
 mod unix {
@@ -81,6 +81,15 @@ mod unix {
         dir.join(format!("{component}.sock"))
     }
 
+    /// Removes the socket a dead writer left; the caller holds the writer's lock, so no other is alive.
+    pub fn remove_dead(dir: &Path, component: &str) -> io::Result<()> {
+        let path = socket(dir, component);
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
+            fs::remove_file(&path)?;
+        }
+        Ok(())
+    }
+
     pub struct Listener {
         inner: UnixListener,
         path: PathBuf,
@@ -91,13 +100,20 @@ mod unix {
     }
 
     impl Listener {
-        /// The caller holds the writer's lock, so a socket already there is a dead writer's.
-        pub fn bind(dir: &Path, component: &str) -> io::Result<Listener> {
+        /// Makes the endpoint, after [`remove_dead`]. Each step may wait for the disk, so `wanted` is
+        /// asked after each; `None` once it says no, with the endpoint removed. A `bind` that is already
+        /// in the kernel by then still makes its endpoint, for as long as it takes to remove it.
+        pub fn bind(
+            dir: &Path,
+            component: &str,
+            wanted: &dyn Fn() -> bool,
+        ) -> io::Result<Option<Listener>> {
             let path = socket(dir, component);
-            if fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_socket()) {
-                fs::remove_file(&path)?;
-            }
             let inner = UnixListener::bind(&path)?;
+            if !wanted() {
+                fs::remove_file(&path)?;
+                return Ok(None);
+            }
             let made = fs::symlink_metadata(&path)?;
             let listener = Listener {
                 inner,
@@ -106,9 +122,12 @@ mod unix {
                 allowed: own_uid(),
                 takes_root: cfg!(target_os = "linux") && component == RUNS_AS_ROOT,
             };
+            if !wanted() {
+                return Ok(None);
+            }
             fs::set_permissions(&listener.path, Permissions::from_mode(0o600))?;
             listener.inner.set_nonblocking(true)?;
-            Ok(listener)
+            Ok(wanted().then_some(listener))
         }
 
         /// The next peer, `None` when nobody waits, `PermissionDenied` for another account's.
@@ -167,7 +186,7 @@ mod unix {
             let home = tempfile::tempdir().unwrap();
             let dir = home.path().join("telemetry");
             private_dir(&dir).unwrap();
-            let mut listener = Listener::bind(&dir, "web").unwrap();
+            let mut listener = Listener::bind(&dir, "web", &|| true).unwrap().unwrap();
             let mode = |p: &Path| fs::metadata(p).unwrap().mode() & 0o777;
             assert_eq!((mode(&dir), mode(&dir.join("web.sock"))), (0o700, 0o600));
 
@@ -183,10 +202,16 @@ mod unix {
         fn an_endpoint_that_ends_removes_its_own_socket_and_nothing_that_took_its_place() {
             let home = tempfile::tempdir().unwrap();
             let path = socket(home.path(), "web");
-            drop(Listener::bind(home.path(), "web").unwrap());
+            drop(
+                Listener::bind(home.path(), "web", &|| true)
+                    .unwrap()
+                    .unwrap(),
+            );
             assert!(!path.exists());
 
-            let listener = Listener::bind(home.path(), "web").unwrap();
+            let listener = Listener::bind(home.path(), "web", &|| true)
+                .unwrap()
+                .unwrap();
             fs::remove_file(&path).unwrap();
             fs::write(&path, "another's").unwrap();
             drop(listener);
@@ -202,7 +227,7 @@ mod unix {
             // The writer's own account is not root here, also when the test itself runs as root.
             let (own, other) = (1000, 1001);
             for component in super::super::super::record::components() {
-                let mut listener = Listener::bind(&dir, component).unwrap();
+                let mut listener = Listener::bind(&dir, component, &|| true).unwrap().unwrap();
                 listener.allow_only(own);
                 let engine = cfg!(target_os = "linux") && component == "engine";
                 assert!(listener.admits(own), "{component}");
@@ -431,6 +456,11 @@ mod windows {
         Ok(true)
     }
 
+    /// A pipe ends with its process: a dead writer leaves none.
+    pub fn remove_dead(_dir: &Path, _component: &str) -> io::Result<()> {
+        Ok(())
+    }
+
     pub struct Listener {
         name: Vec<u16>,
         sid: String,
@@ -438,10 +468,15 @@ mod windows {
     }
 
     impl Listener {
-        pub fn bind(dir: &Path, component: &str) -> io::Result<Listener> {
+        /// `None` when `wanted` says no after the pipe is made; it is closed then.
+        pub fn bind(
+            dir: &Path,
+            component: &str,
+            wanted: &dyn Fn() -> bool,
+        ) -> io::Result<Option<Listener>> {
             let (name, sid) = (wide(&pipe(dir, component)), own_sid()?);
             let waiting = Self::instance(&name, &sid, FILE_FLAG_FIRST_PIPE_INSTANCE)?;
-            Ok(Listener { name, sid, waiting })
+            Ok(wanted().then_some(Listener { name, sid, waiting }))
         }
 
         /// One instance of the pipe: this account and nobody else, no remote client.
