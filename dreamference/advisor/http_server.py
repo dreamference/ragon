@@ -10,9 +10,9 @@ from pathlib import Path
 
 from dreamference.advisor.advisor_http_server import AdvisorHttpServer
 from dreamference.advisor.advisor_link_server import AdvisorLinkServer
-from dreamference.advisor.draft_check import DRAFT
 from dreamference.advisor.http_constants import DEFAULT_PORT
 from dreamference.advisor.pair_readiness import PairReadiness
+from dreamference.advisor.pair_settings import PairSettings
 from dreamference.advisor.stage_generator import StageGenerator
 from dreamference.advisor.start_memory import ZONEINFO, StartMemory
 from dreamference.advisor.state import AdvisorState
@@ -36,7 +36,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         memory = StartMemory(root, args.zoneinfo)
         pair, model = PairReadiness.of(stage_argv, root), AdvisorState.read(root).layout().model
         generator = StageGenerator(stage_argv, Path(args.ckpt), scratch=scratch, memory=memory)
-        refusal = pair.refusal if DRAFT in stage_argv else None
+        refusal = pair.refusal if PairSettings.in_command(stage_argv) else None
         front = AdvisorHttpServer(generator, pair.ready, args.port, model, refusal)
         AdvisorLinkServer.follow(front.httpd, root, front.port + NODE_LINK_PORT_OFFSET)
         front.serve_forever()

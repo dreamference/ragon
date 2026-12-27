@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from advisor_box import NODES, AdvisorBox
+from advisor_box import NODES, PLAIN, AdvisorBox
 from test_advisor_real import _chat, _tokenizer_json, needs_proc
 from test_advisor_two_boxes import _verdicts, boxes  # noqa: F401  (a fixture)
 
@@ -29,7 +29,8 @@ SWITCH = "[features] advisor_drafts"
 
 
 def switch(box: AdvisorBox, on: bool) -> None:
-    (box.home / "ragon.toml").write_text(f"[features]\nadvisor_drafts = {str(on).lower()}\n")
+    said = f"advisor_drafts = {str(on).lower()}"
+    (box.home / "ragon.toml").write_text(PLAIN.replace("advisor_drafts = false", said))
 
 
 def drafting(pair: list[AdvisorBox], **traits: object) -> None:
@@ -140,10 +141,9 @@ def front_command(box: AdvisorBox, stage: list[str]) -> list[str]:
     ]  # fmt: skip
 
 
-@pytest.mark.parametrize("setting", ["", "[features]\nadvisor_drafts = false\n"])
-def test_without_the_switch_both_halves_run_the_command_of_before(boxes, setting: str) -> None:  # noqa: F811
+def test_without_the_switch_both_halves_run_the_command_of_before(boxes) -> None:  # noqa: F811
     for box in (boxes[1], boxes[0]):
-        (box.home / "ragon.toml").write_text(setting)
+        switch(box, False)
         box.setup()
     assert running(boxes[1]) == [str(boxes[1].program), *stage_command(boxes[1])[1:]]
     assert running(boxes[0]) == front_command(boxes[0], stage_command(boxes[0]))

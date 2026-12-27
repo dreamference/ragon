@@ -22,6 +22,10 @@ class StubAdvisorEngine:
         """The stub drafts."""
         return ""
 
+    def cannot_hold_8bit(self) -> str:
+        """The stub knows every form."""
+        return ""
+
     def load(self, model_dir: Path, half: int) -> None:
         """Records the half."""
         self.loaded_half = half

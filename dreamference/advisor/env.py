@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Final
 
 from dreamference.advisor.engine import AdvisorEngine
 from dreamference.advisor.link_keys import LinkKeys
@@ -11,6 +12,9 @@ from dreamference.advisor.model_source import ModelSource
 from dreamference.advisor.stage_layout import PAIR, StageLayout
 from dreamference.advisor.system import HostSystem
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
+
+# What `advisor_drafts` and `advisor_8bit_weights` are while the settings file does not name them.
+FAST_PAIR: Final[bool] = False
 
 
 @dataclass
@@ -32,9 +36,19 @@ class AdvisorEnv:
     layout: StageLayout = PAIR
     own_names: Callable[[], set[str]] = set  # what this machine may be called in `--machines`
     chain: "AdvisorEnv | None" = None  # for three stages; None while `advisor_mac_chain` is off
-    drafts: bool = False  # `[features] advisor_drafts`
+    # `[features] advisor_drafts` and `advisor_8bit_weights`; None: the settings file does not name it.
+    drafts: bool | None = False
+    eight_bit: bool | None = False
 
     @property
     def draft(self) -> int:
         """The tokens a step that a setup made now drafts: the one place that decides it."""
-        return self.layout.drafts if self.drafts and not self.windows else 0
+        return self.layout.drafts if self._on(self.drafts) else 0
+
+    @property
+    def weights(self) -> str:
+        """The form in which a setup made now holds the weights: the one place that decides it."""
+        return self.layout.weights if self._on(self.eight_bit) else ""
+
+    def _on(self, switch: bool | None) -> bool:
+        return (FAST_PAIR if switch is None else switch) and not self.windows

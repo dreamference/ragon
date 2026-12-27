@@ -17,7 +17,8 @@ from typing import IO, TYPE_CHECKING, Final
 from dreamference.advisor.draft_check import DRAFT, WITHOUT
 from dreamference.advisor.generation_error import LOW_MEMORY, GenerationError
 from dreamference.advisor.http_constants import MAX_BODY, RUN_TIMEOUT_S
-from dreamference.advisor.stage_log import NO_MEMORY
+from dreamference.advisor.pair_settings import PairSettings
+from dreamference.advisor.stage_log import CLOSE_OTHERS, NO_MEMORY
 from dreamference.advisor.start_memory import StartMemory
 
 if TYPE_CHECKING:
@@ -56,7 +57,7 @@ class StageGenerator:
         self._decode = decode or self._decode_ids
         self.scratch = scratch
         self.memory = memory
-        # With drafts, why no stage may start now, or ""; the front sets it.
+        # With drafts or 8-bit weights, why no stage may start now, or ""; the front sets it.
         self.refusal: Callable[[], str] | None = None
 
     def _give_back(self) -> str:
@@ -173,17 +174,18 @@ class StageGenerator:
 
     @staticmethod
     def _failure(argv: Sequence[str], code: int, held_back: str) -> GenerationError:
-        """The error of a stage program that ended with `code`; with drafts it tells when memory was short."""
+        """The error of a stage program that ended with `code`; with a pair setting it tells when memory was short."""
         failed, reason = f"the stage program exited {code}", None
-        if code == LOW_MEMORY_EXIT and DRAFT in argv:
-            failed, reason = f"{failed}: {NO_MEMORY} for its drafts. {WITHOUT}", LOW_MEMORY
+        if code == LOW_MEMORY_EXIT and PairSettings.in_command(argv):
+            more = f" for its drafts. {WITHOUT}" if DRAFT in argv else f". {CLOSE_OTHERS}"
+            failed, reason = f"{failed}: {NO_MEMORY}{more}", LOW_MEMORY
         return GenerationError(f"{failed}. {held_back}" if held_back else failed, reason=reason)
 
     @staticmethod
-    def _drafts_did_not_fit(argv: Sequence[str], process: subprocess.Popen) -> bool:
-        """Whether the program ended because memory was short for its drafts."""
+    def _did_not_fit(argv: Sequence[str], process: subprocess.Popen) -> bool:
+        """Whether a program with drafts or 8-bit weights ended because memory was short."""
         with suppress(subprocess.TimeoutExpired):
-            return DRAFT in argv and process.wait(EXIT_S) == LOW_MEMORY_EXIT
+            return PairSettings.in_command(argv) and process.wait(EXIT_S) == LOW_MEMORY_EXIT
         return False
 
     def _stream_command(
@@ -214,7 +216,7 @@ class StageGenerator:
                 answer = self._answer_ids(tokenizer, chain(first, ids))
                 yield from filter(None, (decoder.step(tokenizer, token) for token in answer))
             except GenerationError as error:
-                if error.reason is None and self._drafts_did_not_fit(argv, process):
+                if error.reason is None and self._did_not_fit(argv, process):
                     raise self._failure(argv, LOW_MEMORY_EXIT, held_back) from error
                 raise
             if process.wait():
@@ -253,8 +255,8 @@ class StageGenerator:
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
             if not lines:
                 raise GenerationError("the stage program wrote no answer")
-            if DRAFT not in argv:
+            if not PairSettings.in_command(argv):
                 return self._decode(self.ckpt, json.loads(lines[-1])["ids"])
-            with out.open("rb") as records:  # with drafts, only what a stream would take
+            with out.open("rb") as records:  # only what a stream would take
                 ids = list(self._ids(self._stage_lines(records), max_tokens))
             return self._decode(self.ckpt, ids)
