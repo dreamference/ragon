@@ -517,10 +517,10 @@ async fn locate(host: &str) -> anyhow::Result<(PathBuf, Target)> {
 }
 
 /// The CA file the session trusts: the primary's pin, bundled with the gate's when they differ.
-fn session_ca(plan: Option<crate::remote_attach::Plan>, via_gate: bool) -> std::io::Result<Option<PathBuf>> {
+fn session_ca(plan: Option<&crate::remote_attach::Plan>, via_gate: bool) -> std::io::Result<Option<PathBuf>> {
     let Some(plan) = plan else { return Ok(None) };
     if via_gate {
-        return Ok(Some(plan.pin.ca_path));
+        return Ok(Some(plan.pin.ca_path.clone()));
     }
     let gate_ca = std::env::var_os(crate::auth::CA_ENV).and_then(|path| std::fs::read_to_string(path).ok());
     let bundle = plan.pin.ca_path.with_file_name(BUNDLE_FILE);
@@ -529,7 +529,7 @@ fn session_ca(plan: Option<crate::remote_attach::Plan>, via_gate: bool) -> std::
 }
 
 /// The CA and the token handed to Codex, in this process's environment only.
-fn hand_over(ca: Option<&Path>, token: Option<(&'static str, String)>) {
+pub(crate) fn hand_over(_plan: Option<&crate::remote_attach::Plan>, ca: Option<&Path>, token: Option<(&'static str, String)>) {
     // SAFETY: on the launcher's start-up path, before the Codex session spawns threads of its own,
     // as `auth::start` does for the same variables.
     unsafe {
@@ -540,6 +540,15 @@ fn hand_over(ca: Option<&Path>, token: Option<(&'static str, String)>) {
             std::env::set_var(name, value);
         }
     }
+}
+
+/// How Codex's own connection of a remote session checks the server at `address` (patch 0044).
+///
+/// # Errors
+/// The authority handed to Codex cannot be read.
+pub fn dial_tls(_address: &str) -> std::io::Result<Option<tokio_tungstenite::Connector>> {
+    let given = codex_http_client::maybe_build_rustls_client_config_with_custom_ca().map_err(std::io::Error::other)?;
+    Ok(given.map(tokio_tungstenite::Connector::Rustls))
 }
 
 /// Says where the primary at `base` runs the session; nothing when it does not say.
@@ -587,9 +596,9 @@ pub async fn fill(args: Vec<OsString>, bare: &Bare, host: &str) -> anyhow::Resul
         };
         say_place(&client, &session.http_url(), token).await?;
     }
-    let ca = session_ca(plan, target.via_gate)?;
+    let ca = session_ca(plan.as_ref(), target.via_gate)?;
     let args = replace(args, &target.address).map_err(anyhow::Error::msg)?;
-    hand_over(ca.as_deref(), token);
+    hand_over(plan.as_ref(), ca.as_deref(), token);
     Ok(args)
 }
 
@@ -634,8 +643,8 @@ async fn try_reconnect(address: &str, host: &str) -> anyhow::Result<()> {
     } else {
         None
     };
-    let ca = session_ca(plan, target.via_gate)?;
-    hand_over(ca.as_deref(), token);
+    let ca = session_ca(plan.as_ref(), target.via_gate)?;
+    hand_over(plan.as_ref(), ca.as_deref(), token);
     Ok(())
 }
 
@@ -826,9 +835,9 @@ mod tests {
         let (_, target) = runtime.block_on(locate(&gate)).unwrap();
         assert_eq!(target, Target { primary: "fixture-id".into(), address: "wss://fixture.local:443/".into(), via_gate: false });
         let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, &target.primary, &target.address, Some("-"), None).unwrap();
-        let ca = session_ca(Some(plan), target.via_gate).unwrap();
+        let ca = session_ca(Some(&plan), target.via_gate).unwrap();
         assert!(ca.as_ref().unwrap().ends_with(BUNDLE_FILE));
-        hand_over(ca.as_deref(), None);
+        hand_over(Some(&plan), ca.as_deref(), None);
         assert_eq!(users(), ["username=someone"], "beside the remote session");
         // By its id, not only by the first authority of that file.
         assert_eq!(crate::proxy::trust_at(&gate).and_then(|trust| trust.node).as_deref(), Some("secondary-id"));
