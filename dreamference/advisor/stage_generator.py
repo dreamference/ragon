@@ -253,4 +253,8 @@ class StageGenerator:
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
             if not lines:
                 raise GenerationError("the stage program wrote no answer")
-            return self._decode(self.ckpt, json.loads(lines[-1])["ids"])
+            if DRAFT not in argv:
+                return self._decode(self.ckpt, json.loads(lines[-1])["ids"])
+            with out.open("rb") as records:  # with drafts, only what a stream would take
+                ids = list(self._ids(self._stage_lines(records), max_tokens))
+            return self._decode(self.ckpt, ids)

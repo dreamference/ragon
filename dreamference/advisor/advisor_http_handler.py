@@ -90,15 +90,6 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             # EOF without [DONE] signals failure; the HTTP headers were already sent.
             return
 
-    def _whole(self, messages: list[dict], max_tokens: int) -> str:
-        """The whole answer; with drafts, a record without token ids is an error like one that is cut off."""
-        try:
-            return self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
-        except (KeyError, TypeError) as error:
-            if not self.server.refusal:  # type: ignore[attr-defined]
-                raise
-            raise ValueError("the stage program wrote no token ids") from error
-
     def _refusal(self) -> str:
         """Why a pair with drafts takes no question now, or ""."""
         refusal = self.server.refusal  # type: ignore[attr-defined]
@@ -137,7 +128,7 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             if streaming:
                 self._stream(messages, max_tokens)
                 return
-            text = self._whole(messages, max_tokens)
+            text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
         except told as error:
             with suppress(OSError):  # the client may have left, and so ended it
                 self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))
