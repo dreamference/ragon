@@ -6,10 +6,14 @@ attaches at the primary like a client; its break and mend stop and start the sec
 app-server. The same driver runs on the two nodes from `scripts/router_proof/run.sh`.
 """
 
+import ast
 import asyncio
 import contextlib
 import importlib.util
 import json
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import test_model_gate_placement as tgp
@@ -17,7 +21,6 @@ from test_model_gate_placement import ALICE, TEXT, cluster, run
 from test_model_gate_router_wiring import RpcAppServer
 from test_model_gate_session_ws import frame
 
-from dreamference.vllm_server import model_gate as mg
 from dreamference.vllm_server import model_gate_placement as mgp
 from dreamference.vllm_server.model_gate_service import ModelGateService
 
@@ -236,19 +239,46 @@ def test_a_hook_is_a_shell_command_and_reports_its_exit():
     assert proof.shell_hook(None) is None
 
 
-def test_run_sh_stages_every_module_the_gate_itself_stages():
-    """A staged proof gate starts only with all of its sibling modules beside it."""
-    script = Path(__file__).resolve().parents[1] / "scripts" / "router_proof" / "run.sh"
+def test_run_sh_stages_every_module_the_gate_imports(tmp_path):
+    """A staged proof gate starts, and every sibling the gate can import is beside it."""
+    repo = Path(__file__).resolve().parents[1]
+    server = repo / "dreamference" / "vllm_server"
+    script = repo / "scripts" / "router_proof" / "run.sh"
     line = next(x for x in script.read_text().splitlines() if x.startswith("GATE_FILES="))
-    staged = {f"model_gate_{name}.py" for name in line.split("=", 1)[1].strip('"').split()}
-    sources = [
-        value
-        for name, value in vars(mg).items()
-        if name.endswith("_SOURCE") and isinstance(value, Path)
-    ]
-    expected = {path.name for path in [*sources, *mg.CONTROL_SOURCES]}
-    expected = {name for name in expected if name.startswith("model_gate_")}
-    assert staged == expected
+    staged = {f"model_gate_{name}" for name in line.split("=", 1)[1].strip('"').split()}
+
+    modules = {path.stem for path in server.glob("model_gate_*.py")}
+    needed: set[str] = set()
+    todo = ["model_gate_service"]
+    while todo:
+        name = todo.pop()
+        if name in needed:
+            continue
+        needed.add(name)
+        for node in ast.walk(ast.parse((server / f"{name}.py").read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Import):
+                named = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                named = [node.module or "", *(alias.name for alias in node.names)]
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                named = [node.value]  # `import_module("...")` and a lazy loader's module name
+            else:
+                continue
+            todo += [leaf for x in named if (leaf := x.rsplit(".", 1)[-1]) in modules]
+    assert sorted(needed - staged) == [], "GATE_FILES misses modules the gate imports"
+
+    for name in staged:
+        shutil.copy(server / f"{name}.py", tmp_path)
+    start = subprocess.run(
+        [sys.executable, "-I", "-c",
+         "import sys; sys.path.insert(0, '.'); import model_gate_service"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert start.returncode == 0, start.stderr[-800:]
 
 
 def test_run_sh_leaves_the_nodes_alone_when_its_preflight_fails(tmp_path):
