@@ -3142,6 +3142,22 @@ describe("worktrees", { timeout: 120_000 }, () => {
       "signs in from somewhere else": () => accountIs(as("bob")),
       "is replaced by a node without accounts": () => accountIs(noAccounts),
     };
+    it("discards a side chat that opens after an account change", async () => {
+      account(as("ann"));
+      await open(4);
+      await openChat();
+      await settle();
+      const start = heldAnswer("thread/start");
+      await sendNow("/side");
+      await start.asked();
+      await accountIs(as("bob"));
+      await start.make();
+      await until(() => started.length === 1, "the side chat is started");
+      await settle();
+      expect(host.querySelector(".side-chat")).toBeNull();
+      expect(requests.filter((request) => request.method === "thread/unsubscribe").map((request) => request.params.threadId)).toEqual([started[0].id]);
+    });
+
     const rows = () => [...host.querySelectorAll('[aria-label="Messages that were not sent"] .queued')];
     const newChat = () => click(host.querySelector(".new-thread-button"), "New chat");
     const newQuestion = async () => { await follow({ page: "ask" }); await press("n"); };
