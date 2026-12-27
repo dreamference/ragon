@@ -10,9 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from dreamference.remote import RemoteSettings
+from dreamference.node.node_settings import NodeSettings
+from dreamference.remote import RemoteAccess, RemoteHooks, RemoteSettings
+from dreamference.remote.remote_public_setup import RemotePublicSetup
+from tests.test_remote_hooks import BOX, HOOKS, setup_world, world  # noqa: F401 - fixtures
 
-BOX = "remote.example.org"
 NODE_ID = "0123456789abcdef"
 OVERLAY = f"ragon-{NODE_ID}.netbird.selfhosted"
 RECORD = {
@@ -57,6 +59,13 @@ def _held(path: Path) -> bytes:
     """A file's bytes, whatever its mode says."""
     path.chmod(0o600)
     return path.read_bytes()
+
+
+def _files() -> dict[str, tuple[int, int]]:
+    """Every file of remote access with its size and time of change; the lock file is no record."""
+    folder = RemoteSettings.folder()
+    found = {str(path.relative_to(folder)): path.stat() for path in folder.rglob("*")}
+    return {n: (s.st_size, s.st_mtime_ns) for n, s in found.items() if n != "hooks.lock"}
 
 
 def _names_it(said: str, name: str, case: str) -> bool:
@@ -168,3 +177,108 @@ def test_the_status_row_names_the_unusable_record(case):
     assert DreamferenceCLIController._remote_access_status() == ""
     _break("remote.json", case)
     assert _names_it(DreamferenceCLIController._remote_access_status(), "remote.json", case)
+
+
+# -- the commands: said and refused, nothing changed (tracker #3974, #3904) ----------------------------
+
+COMMANDS = {
+    "setup": lambda: RemoteAccess.setup(BOX, yes=True),
+    "setup --box-only": lambda: RemoteAccess.setup(BOX, yes=True, box_only=True),
+    "status": RemoteAccess.status,
+    "certificate issue": RemoteAccess.certificate_issue,
+    "certificate renew": RemoteAccess.certificate_renew,
+    "certificate relay": RemoteAccess.certificate_relay,
+    "certificate relay-off": RemoteAccess.certificate_relay_off,
+    "certificate off": RemoteAccess.certificate_off,
+    "peers": RemoteAccess.peers,
+    "revoke": lambda: RemoteAccess.revoke("laptop"),
+    "code": RemoteAccess.code,
+    "bundle": lambda: RemoteAccess.bundle_file(str(Path.home() / "client.tgz")),
+    "hooks on": RemoteHooks.on,
+    "hooks off": RemoteHooks.off,
+    "hooks status": RemoteHooks.status,
+    "web public setup": lambda: RemotePublicSetup.setup("page.example.org", yes=True),
+}
+
+
+@pytest.mark.parametrize("case", CASES)
+@pytest.mark.parametrize("command", COMMANDS)
+def test_a_command_names_the_unusable_record_and_changes_nothing(
+    setup_world,  # noqa: F811
+    monkeypatch,
+    capsys,
+    command,
+    case,
+):
+    monkeypatch.setattr(NodeSettings, "public_web", classmethod(lambda cls: True))
+    _break("remote.json", case)
+    before = _files()
+    assert COMMANDS[command]() == 1
+    said = capsys.readouterr().out
+    assert _names_it(said, "remote.json", case) and "not set up" not in said
+    assert setup_world.events == [] and _files() == before
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_hooks_off_closes_the_listener_over_an_unusable_record(world, capsys, case):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    text = RemoteSettings.path("remote.json").read_text(encoding="utf-8")
+    _break("remote.json", case, text)
+    before = _files()["remote.json"]
+    assert RemoteHooks.off() == 1
+    assert _names_it(capsys.readouterr().out, "remote.json", case)
+    switch = json.loads(RemoteSettings.path("hooks.json").read_text(encoding="utf-8"))
+    assert switch["enabled"] is None and _files()["remote.json"] == before
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_a_renewal_that_loses_the_record_on_the_way_fails(world, monkeypatch, capsys, case):  # noqa: F811
+    """The record breaks between the first read and the hooks part: no closed name is made of that."""
+    assert RemoteHooks.on() == 0
+    renew = RemoteHooks.renew
+
+    def breaking(record):
+        _break("remote.json", case)
+        return renew(record)
+
+    monkeypatch.setattr(RemoteHooks, "renew", breaking)
+    capsys.readouterr()
+    assert RemoteAccess.certificate_renew() == 1
+    assert _names_it(capsys.readouterr().out, "remote.json", case)
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_a_failed_reopening_closes_the_name_over_an_unusable_record(world, capsys, case):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    box = dict(RemoteSettings.read())
+    _break("remote.json", case)
+    before = _files()["remote.json"]
+    RemoteHooks.rollback_reopen(box, HOOKS)
+    said = capsys.readouterr().out
+    assert _names_it(said, "remote.json", case) and "remote hooks off" in said
+    assert world.unit_hooks[-1] is False
+    assert RemoteHooks.stays_closed({}), "the listener's switch says off"
+    assert _files()["remote.json"] == before
+
+
+def test_the_certificate_inventory_calls_an_unusable_record_unavailable(node_id):
+    from dreamference.remote.remote_certificate_inventory import RemoteCertificateInventory
+
+    def states():
+        rows = RemoteCertificateInventory.read()
+        return {row["state"] for row in rows if row.get("reason", "").startswith("remote_")}
+
+    assert states() == {"not_configured"}
+    _break("remote.json", "cut-off")
+    assert states() == {"unavailable"}
+
+
+def test_a_record_keeps_the_spelling_of_its_numbers():
+    """What an earlier version keeps (tracker #4261) stays usable."""
+    text = json.dumps(RECORD)[:-1] + ', "later": [1e400, 1.2300e+02, -0]}'
+    RemoteSettings.write_private("remote.json", text)
+    record = RemoteSettings.read()
+    RemoteSettings.write(record)
+    assert "[1e400,1.2300e+02,-0]" in _held(RemoteSettings.path("remote.json")).decode().replace(
+        " ", ""
+    ).replace("\n", "")
