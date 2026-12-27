@@ -584,6 +584,7 @@ mod tests {
     #[test]
     fn bug_2958_retention_keeps_the_exact_thirty_day_boundary() {
         let dir = dir("admin-retention");
+        std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(ADMIN_LOG);
         let cut = NOW / 1000 - ADMIN_KEEP_SECS;
         let old = json!({"at":cut - 1,"change":"disallow","group":"g2","user":""});

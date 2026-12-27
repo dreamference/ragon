@@ -1178,6 +1178,44 @@ async fn bug_2958_daemon_purges_old_group_admin_log_rows() {
     assert_eq!(std::fs::read_to_string(&admin).unwrap(), keep);
 }
 
+/// The sweep the daemon loop runs after startup. A directory in the log's place makes the startup
+/// purge fail, so the loop's own retry, a minute later, is the only thing that can drop the old row.
+/// This takes a minute of real time: retention goes by the wall clock.
+#[tokio::test]
+async fn bug_2958_the_running_daemon_sweeps_the_group_admin_log_again() {
+    const DAYS_30: u64 = 30 * 24 * 60 * 60;
+    let (seen, _receiver) = tokio::sync::mpsc::unbounded_channel();
+    let port = fake_ragon_web(seen, "strangers").await;
+    let bridge = group_bridge(port, &[group_message("visitor", "g1", "question", true, now_ms())]);
+    // The daemon's task does not run before this test first yields.
+    let admin = bridge.state.join("group-admin.log");
+    std::fs::remove_file(&admin).unwrap();
+    std::fs::create_dir(&admin).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while sent_texts(&bridge.log).is_empty() {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the daemon must start and answer a tag");
+
+    let cutoff = now_ms() / 1000 - DAYS_30;
+    let old = json!({"at":cutoff - 60,"change":"disallow","group":"g2","user":""});
+    // Still inside the thirty days when the retry comes.
+    let keep = format!("{}\n", json!({"at":cutoff + 600,"change":"allow","group":"g1","user":""}));
+    std::fs::remove_dir(&admin).unwrap();
+    std::fs::write(&admin, format!("{old}\n{keep}")).unwrap();
+
+    let swept = tokio::time::timeout(Duration::from_secs(90), async {
+        while std::fs::read_to_string(&admin).unwrap() != keep {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+    bridge.daemon.abort();
+    assert!(swept.is_ok(), "the running daemon never purged the old row");
+}
+
 /// GR-9 and GR-10: with the switch on, a stranger's tag is answered on a link of its own, and
 /// neither the bridge's link nor the turn of a named member who says "do it" holds what it asked.
 #[tokio::test]
