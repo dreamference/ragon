@@ -21,8 +21,8 @@ preview() {
         command -v xvfb-run >/dev/null || { echo "no display and no xvfb-run"; return 1; }
         screen=(xvfb-run -a)
     fi
-    cd "$root/desktop/electron" && npm run package &&
-        ELECTRON_DISABLE_SANDBOX=1 ${screen[@]+"${screen[@]}"} npm run e2e -- settings-page -g "Clear empties"
+    in_electron npm run package &&
+        in_electron env ELECTRON_DISABLE_SANDBOX=1 ${screen[@]+"${screen[@]}"} npm run e2e -- settings-page -g "Clear empties"
 }
 launcher() {
     export CARGO_HOME=${CARGO_HOME:-$HOME/.cargo} RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}
@@ -52,7 +52,7 @@ step "main process types" in_electron npm run typecheck
 step "page tests" in_ui npx vitest run src/AppDesktopWords.test.tsx src/AppDesktopWordsWeb.test.tsx \
     src/desktopWords.test.tsx src/output.test.ts src/composer.test.ts src/settingsLanguage.test.tsx src/PetView.test.tsx
 step "package description" in_electron npx vitest run src/deb-maker.test.ts
-step "preview data is cleared (Electron)" eval "(preview)"
+step "preview data is cleared (Electron)" preview
 step "launcher tests" launcher
 
 echo "RUN-RESULT issue=4954 result=$result platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m) head=$(git rev-parse HEAD) needs=none"
