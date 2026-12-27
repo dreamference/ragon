@@ -1,7 +1,8 @@
 //! The private endpoints (OBSERVABILITY O1): one per component, for the writer's own account only.
 //!
 //! Unix: `<component>.sock`, mode 0600, in a directory of mode 0700, and the peer's uid is read from
-//! the kernel. Windows: a named pipe whose DACL names this account only, that refuses remote clients
+//! the kernel. On Linux the engine's endpoint also takes root: the engine runs as root in its container.
+//! Windows: a named pipe whose DACL names this account only, that refuses remote clients
 //! and whose client's SID is read from its token. A peer that cannot be verified is refused.
 //! Both sides never block the writer: accept and read say `WouldBlock`.
 
@@ -21,6 +22,11 @@ mod unix {
 
     /// A writer that takes nothing for this long is given up; the producer's queue fills meanwhile.
     const STALLED: Duration = Duration::from_secs(1);
+
+    const ROOT: u32 = 0;
+    /// The one component that may be another account: a Linux node starts the engine's container without
+    /// `--user`. Root reads every file of this account anyway, so letting it in gives it nothing more.
+    const RUNS_AS_ROOT: &str = "engine";
 
     fn own_uid() -> u32 {
         // SAFETY: no arguments, cannot fail.
@@ -79,6 +85,7 @@ mod unix {
         inner: UnixListener,
         path: PathBuf,
         allowed: u32,
+        takes_root: bool,
     }
 
     impl Listener {
@@ -93,6 +100,7 @@ mod unix {
                 inner,
                 path,
                 allowed: own_uid(),
+                takes_root: cfg!(target_os = "linux") && component == RUNS_AS_ROOT,
             };
             fs::set_permissions(&listener.path, Permissions::from_mode(0o600))?;
             listener.inner.set_nonblocking(true)?;
@@ -114,7 +122,7 @@ mod unix {
         }
 
         fn admits(&self, uid: u32) -> bool {
-            uid == self.allowed
+            uid == self.allowed || (self.takes_root && uid == ROOT)
         }
 
         #[cfg(test)]
