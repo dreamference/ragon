@@ -108,6 +108,7 @@ def test_t4_every_wired_action_with_no_inputs_matches_the_parser_defaults():
             expected = vars(parser.parse_args([*action.split("."), *switches]))
         except SystemExit:
             continue  # the parser itself needs an argument the catalogue marks optional
+        expected.update(dict.fromkeys(ALWAYS_ON.get(action, ()), True))
         assert vars(AdminRunner.build_namespace(action, {})) == expected, action
         checked += 1
     assert checked > 10
@@ -2592,6 +2593,7 @@ def test_forge_mirror_projection_password_gate_and_platform_refusals(tmp_path, m
     ForgePhone.write_token("phone-token-secret-888")
     received = ForgeBackup.received_dir() / "forge-20261204-063000"
     received.mkdir(parents=True)
+    (received / "manifest.json").write_text('{"refs": {}}', encoding="utf-8")
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-b"))
     monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeRepositories, "all", classmethod(lambda cls: []))
