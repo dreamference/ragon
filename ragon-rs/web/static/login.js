@@ -274,6 +274,7 @@
   // "already exists."; the name in the text is the one typed here, never the service's words.
   function signInRefusal(body, create) {
     var why = refused(body);
+    if (why.code === "wrong_account") return UI.wrongAccount;
     if (why.code === "password_change_required") return t("access.js.newPasswordNeeded", "Choose a new password to sign in.");
     if (!create || why.code === "invalid_grant") return t("access.js.signInFailed", "Sign in failed.");
     if (why.code !== "invalid_request") return t("access.js.createFailed", "The account could not be created.");
