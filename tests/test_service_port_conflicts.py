@@ -5,12 +5,14 @@ import json
 import os
 import re
 import runpy
+import shutil
 import socket
 import struct
 import subprocess
 import sys
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -19,7 +21,9 @@ from dreamference.config.ports import NODE_LINK_PORT_OFFSET
 
 LOCAL = socket.gethostbyname("localhost")
 DEADLINE = 10
-REMEDY = re.compile(r"\b(choose|select|free|stop|release|change|specify|retry|try|instead|ss|lsof)\b", re.I)
+REMEDY = re.compile(
+    r"\b(choose|select|free|stop|release|change|specify|retry|try|instead|ss|lsof)\b", re.I
+)
 
 
 class MissingAdvice(AssertionError):
@@ -51,16 +55,54 @@ def run_child(service, port, front, span):
 
     sys.addaudithook(record)
     if service.startswith("advisor"):
-        stage = ["stage", "--peer", f"localhost:{port}", "--link-key", "key", "--link-peers", "peers"]
-        module("dreamference.advisor.http_server", "--stage-argv", json.dumps(stage),
-               "--ckpt", root, "--root", root, "--port", front)
+        stage = [
+            "stage",
+            "--peer",
+            f"localhost:{port}",
+            "--link-key",
+            "key",
+            "--link-peers",
+            "peers",
+        ]
+        module(
+            "dreamference.advisor.http_server",
+            "--stage-argv",
+            json.dumps(stage),
+            "--ckpt",
+            root,
+            "--root",
+            root,
+            "--port",
+            front,
+        )
     elif service.startswith("gate"):
-        options = ["--link", f"{LOCAL}:{port}", "--cluster-tls", tls] if service == "gate-link" else []
-        module("dreamference.vllm_server.model_gate_service", "--listen", f"{LOCAL}:{front}",
-               "--upstream", f"{LOCAL}:1", "--state", root, *options)
+        options = (
+            ["--link", f"{LOCAL}:{port}", "--cluster-tls", tls] if service == "gate-link" else []
+        )
+        module(
+            "dreamference.vllm_server.model_gate_service",
+            "--listen",
+            f"{LOCAL}:{front}",
+            "--upstream",
+            f"{LOCAL}:1",
+            "--state",
+            root,
+            *options,
+        )
     elif service.startswith("accounts"):
-        extra = ["--secondary", "--primary-url", "https://localhost"] if service == "accounts-secondary" else []
-        module("dreamference.accounts.accounts_service", "--port", port, "--store", root / "accounts.db", *extra)
+        extra = (
+            ["--secondary", "--primary-url", "https://localhost"]
+            if service == "accounts-secondary"
+            else []
+        )
+        module(
+            "dreamference.accounts.accounts_service",
+            "--port",
+            port,
+            "--store",
+            root / "accounts.db",
+            *extra,
+        )
     elif service == "diffusion":
         from dreamference.vllm_server import diffusion_openai_service as diffusion
 
@@ -124,7 +166,9 @@ def certificate(home):
     folder = ModelGateTls.ensure(home / "tls", ["localhost"])
     dest = home / ".local/share/dreamference/cluster-tls"
     dest.mkdir(parents=True)
-    (dest / "node.pem").write_bytes((folder / "server.key").read_bytes() + (folder / "server.pem").read_bytes())
+    (dest / "node.pem").write_bytes(
+        (folder / "server.key").read_bytes() + (folder / "server.pem").read_bytes()
+    )
     (dest / "trust.pem").write_bytes((folder / "ca.pem").read_bytes())
 
 
@@ -133,11 +177,31 @@ def check_service(tmp_path, service, occupied, front, span=0):
     home.mkdir()
     if service in {"advisor-link", "gate-link"}:
         certificate(home)
-    env = dict(os.environ, HOME=str(home), PYTHONPATH=str(Path(__file__).resolve().parents[1]),
-               RAGON_DATA_DIR=str(home / "images"), HF_HUB_OFFLINE="1")
-    cmd = [sys.executable, "-m", "tests.test_service_port_conflicts", service, str(occupied), str(front), str(span)]
-    with subprocess.Popen(cmd, cwd=tmp_path, env=env, stdout=subprocess.PIPE,
-                          stderr=subprocess.STDOUT, text=True, start_new_session=True) as child:
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        RAGON_DATA_DIR=str(home / "images"),
+        HF_HUB_OFFLINE="1",
+    )
+    cmd = [
+        sys.executable,
+        "-m",
+        "tests.test_service_port_conflicts",
+        service,
+        str(occupied),
+        str(front),
+        str(span),
+    ]
+    with subprocess.Popen(
+        cmd,
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    ) as child:
         expired = False
         try:
             output, _ = child.communicate(timeout=DEADLINE)
@@ -159,18 +223,43 @@ def check_service(tmp_path, service, occupied, front, span=0):
     assert not list(tmp_path.rglob("*.sock")), output
     if Path("/proc/self/stat").exists():
         assert not Path(f"/proc/{child.pid}").exists()
-        # A detached serving child in this process group would survive its parent.
-        with pytest.raises(ProcessLookupError):
-            os.killpg(child.pid, 0)
-    conflict = re.search(r"in use|unavailable|cannot (bind|listen)|could not (bind|listen)|no .*port|no .*address", output, re.I)
-    if not conflict or (not span and not re.search(rf"\b{occupied}\b", output)) or not REMEDY.search(output):
-        raise MissingAdvice(f"{service} failed on port {target} without recovery instructions: {output}")
+        for entry in Path("/proc").glob("[0-9]*/stat"):
+            try:
+                fields = entry.read_bytes().rsplit(b")", 1)[1].split()
+            except (FileNotFoundError, ProcessLookupError, PermissionError):
+                continue
+            assert int(fields[3]) != child.pid, f"startup left a process in session {child.pid}"
+    output = "\n".join(line for line in output.splitlines() if not line.startswith(" "))
+    conflict = re.search(
+        r"in use|unavailable|cannot (bind|listen)|could not (bind|listen)|no .*port|no .*address",
+        output,
+        re.I,
+    )
+    if (
+        not conflict
+        or (not span and not re.search(rf"\b{occupied}\b", output))
+        or not REMEDY.search(output)
+    ):
+        raise MissingAdvice(
+            f"{service} failed on port {target} without recovery instructions: {output}"
+        )
 
 
-@pytest.mark.parametrize("service", [
-    "advisor", "gate", "accounts", "accounts-secondary", "diffusion", "gmail",
-    "images", "embedding", "speech", "siglip",
-])
+@pytest.mark.parametrize(
+    "service",
+    [
+        "advisor",
+        "gate",
+        "accounts",
+        "accounts-secondary",
+        "diffusion",
+        "gmail",
+        "images",
+        "embedding",
+        "speech",
+        "siglip",
+    ],
+)
 def test_occupied_service_port(tmp_path, service):
     with socket.socket() as holder:
         holder.bind((LOCAL, 0))
@@ -210,3 +299,200 @@ def test_auto_port_exhaustion(tmp_path, service):
 
 if __name__ == "__main__":
     run_child(sys.argv[1], *map(int, sys.argv[2:]))
+
+
+def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
+    """Use systemd's real socket activator for the unit, with no system manager changes."""
+    import pwd
+
+    from dreamference.cli.host_root_helper_cmds import HostRootHelperCommand
+    from dreamference.node import cluster_door_setup as door
+
+    activate = shutil.which("systemd-socket-activate")
+    if activate is None:
+        pytest.skip("systemd socket activation requires systemd")
+    calls = []
+    units = tmp_path / "units"
+    units.mkdir()
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        monkeypatch.setattr(door, "DOOR_PORT", port)
+        monkeypatch.setattr(door.ClusterDoorSetup, "unit_dir", units)
+        monkeypatch.setattr(HostRootHelperCommand, "install", staticmethod(lambda: 0))
+        monkeypatch.setenv("SUDO_USER", "fixture")
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        monkeypatch.setattr(pwd, "getpwnam", lambda _: SimpleNamespace(pw_dir=os.environ["HOME"]))
+
+        def systemctl(*words):
+            calls.append(words)
+            if words == ("start", door.SOCKET_UNIT):
+                unit = (units / door.SOCKET_UNIT).read_text()
+                listen = re.search(r"^ListenStream=(.+)$", unit, re.M)[1]
+                return subprocess.run(
+                    [
+                        activate,
+                        "--listen",
+                        listen,
+                        sys.executable,
+                        "-m",
+                        "dreamference.node.cluster_door",
+                    ],
+                    timeout=DEADLINE,
+                    capture_output=True,
+                    text=True,
+                )
+            return subprocess.CompletedProcess(words, 0, "inactive", "")
+
+        monkeypatch.setattr(door.ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+        assert door.ClusterDoorSetup.install_as_root() == 1
+        output = capsys.readouterr().out
+        assert str(port) in output and "shows what holds" in output
+        assert ("start", door.SOCKET_UNIT) in calls
+        assert all(words[0] not in {"enable", "restart"} for words in calls)
+        assert not list(units.iterdir())
+
+
+def test_advisor_setup_with_occupied_cluster_link(box):
+    from dreamference.advisor.state import AdvisorState
+
+    one = box()
+    certificate(Path.home())
+    with pair(NODE_LINK_PORT_OFFSET) as (first, link):
+        front = first.getsockname()[1]
+        first.close()
+        one.engine.port = front
+        one.engine.start_wait_s = DEADLINE
+        status = one.service.setup(0, "peer")
+        assert status != 0, (
+            f"setup returned success while port {link.getsockname()[1]} was occupied"
+        )
+        assert not AdvisorState.read(one.root).installed
+        assert one.engine._pid() is None
+        assert str(link.getsockname()[1]) in "\n".join(one.lines)
+        with socket.socket() as reclaimed:
+            reclaimed.bind((LOCAL, front))
+
+
+def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
+    """Run the actual gate entry point in place of its container, with weights offline."""
+    from dreamference.vllm_server import model_gate
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_model_gate import _quiet_start
+
+    run = subprocess.run
+    start, remove = ModelGate.__dict__["start"], ModelGate.__dict__["remove"]
+    manager = VLLMServerManager()
+    _quiet_start(monkeypatch, manager, gate_starts=False)
+    monkeypatch.setattr(ModelGate, "start", start)
+    monkeypatch.setattr(ModelGate, "remove", remove)
+    monkeypatch.setattr(ModelGate, "stage_tls", classmethod(lambda cls: None))
+    monkeypatch.setattr(ModelGate, "app_server_launcher", classmethod(lambda cls: None))
+    monkeypatch.setattr(model_gate, "START_WAIT_S", 0.1)
+    containers = set()
+    log = ""
+    engine_started = False
+
+    def docker(command, **_):
+        nonlocal log, engine_started
+        if command[:2] == ["docker", "run"] and "--listen" in command:
+            name = command[command.index("--name") + 1]
+            containers.add(name)
+            listen = command[command.index("--listen") + 1]
+            child = run(
+                [
+                    sys.executable,
+                    "-m",
+                    "dreamference.vllm_server.model_gate_service",
+                    "--listen",
+                    listen,
+                    "--upstream",
+                    f"{LOCAL}:1",
+                    "--state",
+                    str(tmp_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=DEADLINE,
+            )
+            assert child.returncode != 0 and "in use" in child.stderr.lower(), child.stderr
+            log = child.stderr
+        elif command[:2] == ["docker", "run"]:
+            engine_started = True
+        elif command[:3] == ["docker", "rm", "-f"]:
+            containers.discard(command[3])
+        return subprocess.CompletedProcess(
+            command, 0, log if command[:2] == ["docker", "logs"] else "", ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        try:
+            manager.start_server(model="qwen3.8-27b-nvfp4-dflash2", port=port, background=False)
+        except SystemExit as error:
+            assert error.code != 0
+        assert log, "did not reach the real gate bind"
+        assert not engine_started, "server start launched an engine after the gate lost its port"
+        assert not containers
+        assert str(port) in capsys.readouterr().out
+
+
+def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
+    """Detached container launch succeeds before its application tries to listen."""
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_DIFFUSION_MODEL_ALIAS,
+        DEFAULT_MODEL_ALIAS,
+    )
+    from dreamference.vllm_server import DiffusionServerManager
+
+    run = subprocess.run
+    containers = set()
+    log = ""
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+
+        def docker(command, **_):
+            nonlocal log
+            if command[:2] == ["docker", "run"]:
+                containers.add(command[command.index("--name") + 1])
+                assert f"DREAMFERENCE_DIFFUSION_PORT={port}" in command
+                child = run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "tests.test_service_port_conflicts",
+                        "diffusion",
+                        str(port),
+                        str(port),
+                        "0",
+                    ],
+                    cwd=tmp_path,
+                    env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])),
+                    capture_output=True,
+                    text=True,
+                    timeout=DEADLINE,
+                )
+                assert child.returncode != 0 and "in use" in child.stderr.lower(), child.stderr
+                log = child.stderr
+            elif command[:3] == ["docker", "rm", "-f"]:
+                containers.discard(command[3])
+            return subprocess.CompletedProcess(
+                command, 0, log if command[:2] == ["docker", "logs"] else "", ""
+            )
+
+        monkeypatch.setattr(subprocess, "run", docker)
+        manager = DiffusionServerManager(host=f"http://localhost:{port}")
+        ok = manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port)
+        assert log, "did not reach the real diffusion bind"
+        assert not ok and not containers, "manager reported startup or left the container behind"
+        assert str(port) in capsys.readouterr().out
+
+
+from tests.test_advisor_real import box  # noqa: E402,F401 - shared real setup fixture
