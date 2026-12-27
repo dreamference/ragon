@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=none platform=mac scope=platform-specific kit=none
+# est_minutes=15 needs=screen platform=mac scope=platform-specific kit=none
 # covers: Native macOS title-bar request routing and offered answers. Windows requires its own run.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
 export TMPDIR=/tmp
-start_run 3965 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+start_run 3965 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=screen' || exit 1
 
 copy_source ide/vscode desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors
 cd "$fixture/source/desktop/ui"
