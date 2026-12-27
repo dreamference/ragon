@@ -62,6 +62,17 @@ class AdapterTrainRun:
         """
         return Path("~/.local/share/dreamference/adapters/train").expanduser()
 
+    @classmethod
+    def trainers(cls) -> list[str]:
+        """The trainers that the person already consented to for some run.
+
+        Returns:
+            list[str]: `ssh://<host>` addresses, sorted.
+        """
+        folders = cls.root().iterdir() if cls.root().is_dir() else ()
+        states = (cls(item.name).state() for item in folders if RUN_NAME.match(item.name))
+        return sorted({f"ssh://{host}" for state in states for host in state["consented"]})
+
     @property
     def directory(self) -> Path:
         """The run's own directory.

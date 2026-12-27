@@ -1,4 +1,5 @@
 {
+  "hero.api_support": "Mức hỗ trợ API tùy thuộc vào điểm cuối và trường dữ liệu.",
   "hero.title": "Sánh ngang Anthropic và OpenAI trên phần cứng của chính bạn.",
   "hero.lede": "Theo mặc định, không có telemetry nào rời khỏi máy.",
   "hero.install": "Cài đặt",

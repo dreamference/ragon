@@ -5,7 +5,7 @@ use crate::node_pairing;
 use ragon_model_transfer::{HELLO, Source};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -101,7 +101,7 @@ fn connect(
     user: &str,
     port: u16,
     addr: &str,
-) -> Result<impl Fn(String, bool) -> Command> {
+) -> Result<impl Fn(String, bool) -> ragon_safegit::programs::Given> {
     crate::node_records::check_old_pairing(home, id, record.as_object().ok_or("invalid pairing record")?, addr)?;
     let options = node_pairing::ssh_options(
         &node_pairing::key_path(home),
@@ -111,7 +111,7 @@ fn connect(
     );
     let target = format!("{user}@{addr}");
     Ok(move |op: String, has_input: bool| {
-        let mut cmd = Command::new("ssh");
+        let mut cmd = ragon_safegit::programs::start("ssh");
         cmd.args(&options);
         if !has_input {
             cmd.arg("-n");

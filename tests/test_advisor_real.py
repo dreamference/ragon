@@ -240,26 +240,29 @@ def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
 
 @needs_proc
 def test_engine_reports_a_dead_start(root: Path) -> None:
-    stage = _stage(root / "stage", "import sys\nsys.exit('refused: 12 GB of memory is free')")
+    stage = _stage(
+        root / "stage", "import sys\nsys.exit('ragon-glm53-pair: cannot open config.json')"
+    )
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     (root / "engine.log").write_text("a line of an earlier start\n")
-    with pytest.raises(RuntimeError, match="stopped at start: refused: 12 GB of memory is free"):
+    with pytest.raises(RuntimeError, match="at start: check that the model files are present"):
         engine.load(Path("/m"), 1)
     assert not (root / "engine.pid").exists()
 
 
 @needs_proc
 def test_a_dead_start_reads_only_the_end_of_a_long_log(root: Path) -> None:
-    stage = _stage(root / "stage", "import sys\nprint('x' * (32 << 20))\nsys.exit('refused')")
+    code = "import sys\nprint('x' * (32 << 20))\nsys.exit('ragon-glm53-pair: refused')"
+    stage = _stage(root / "stage", code)
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=str(stage))
     tracemalloc.start()
     try:
-        with pytest.raises(RuntimeError, match="stopped at start: refused"):
+        with pytest.raises(RuntimeError, match="stopped at start: the reason is in the log"):
             engine.load(Path("/m"), 1)
         peak = tracemalloc.get_traced_memory()[1]
     finally:
         tracemalloc.stop()
-    assert peak < 4 << 20, f"{peak >> 20} MB for a message of 200 characters"
+    assert peak < 4 << 20, f"{peak >> 20} MB to describe a stage refusal"
 
 
 def test_a_pack_listed_without_sizes_still_needs_its_space(tmp_path: Path) -> None:
@@ -735,7 +738,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     monkeypatch.setattr(
         subprocess,
         "run",
-        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0),  # ssh-keygen -R
+        lambda argv, **kwargs: subprocess.CompletedProcess(argv, 0, "", ""),
     )
     auth = NodeServe.authorized_keys()
     auth.parent.mkdir(parents=True, exist_ok=True)
@@ -1282,7 +1285,7 @@ def test_setup_fails_when_its_front_cannot_listen(box) -> None:
     with socket.create_server(("127.0.0.1", 0)) as taken:
         one.engine.port = taken.getsockname()[1]
         assert one.service.setup(0, "peer") == 1
-        assert any("Address already in use" in line for line in one.lines), one.lines
+        assert any("the listening port is already in use" in line for line in one.lines), one.lines
         assert not any("is set up" in line for line in one.lines)
         assert not AdvisorState.read(one.root).installed
         assert one.service.status() == 3
@@ -1453,23 +1456,58 @@ def test_a_purge_between_the_fetch_and_the_start_fails_the_setup(box) -> None:
     assert one.service.setup(0, "peer") == 0, one.lines
 
 
-def test_a_purge_during_the_download_ends_it(box, engine_stage, monkeypatch) -> None:
+def _refuse_open_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Gives POSIX the rule of Windows: no file that is open is deleted, nor the folder it is in."""
+    unlink, held = os.unlink, set()
+    fdopen = os.fdopen
+
+    def opened(fd: int, *args: object, **kwargs: object):
+        handle = fdopen(fd, *args, **kwargs)
+        held.add(handle)
+        return handle
+
+    def refused(path, *args: object, dir_fd: int | None = None, **kwargs: object) -> None:
+        there = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
+        if any(not one.closed and os.path.samestat(os.fstat(one.fileno()), there) for one in held):
+            raise PermissionError(13, "the file is open", str(path))
+        unlink(path, *args, dir_fd=dir_fd, **kwargs)
+
+    monkeypatch.setattr(os, "fdopen", opened)
+    monkeypatch.setattr(os, "unlink", refused)
+
+
+@pytest.mark.parametrize("nth", [1, 2], ids=["first file", "later file"])
+@pytest.mark.parametrize("system", ["this system", "open files stay"])
+def test_a_purge_during_the_download_ends_it(
+    box, engine_stage, monkeypatch, nth: int, system: str
+) -> None:
     one = box()
     # The download ends before a stage would start, so no stage program has to run here.
     monkeypatch.setattr(one.engine, "unavailable", lambda: "")
+    if stays := system == "open files stay" and sys.platform != "win32":
+        _refuse_open_files(monkeypatch)
     source = one.service.env.source
-    opened, served = source.open, []
+    opened, served, removed, loads = source.open, [], [], []
+    load = one.engine.load
+    monkeypatch.setattr(one.engine, "load", lambda *args: loads.append(args) or load(*args))
 
     def purged_midway(name: str):
         served.append(name)
-        if len(served) == 2:
-            assert one.service.remove(purge=True) == 0
+        if len(served) == nth:
+            removed.append(one.service.remove(purge=True))
         return opened(name)
 
     source.open = purged_midway
     assert one.service.setup(0, "peer") == 1, one.lines
-    assert len(served) == 2  # no hours of download for a model that cannot be complete
-    assert one.service.status() == 3 and one.engine._pid() is None
+    # Windows deletes no open file: the one being written outlasts the purge, which says so (#3866).
+    assert removed == [1 if stays or sys.platform == "win32" else 0], one.lines
+    # The setup deletes what it held open: that one purge is enough.
+    assert not one.service.store.dir.exists()
+    assert any("deleted or changed" in line for line in one.lines), one.lines
+    assert len(served) == nth  # no hours of download for a model that cannot be complete
+    assert loads == [] and one.service.status() == 3 and one.engine._pid() is None
+    assert one.service.remove(purge=True) == 0, one.lines
+    assert not one.service.store.dir.exists()
 
 
 @needs_proc
@@ -1702,6 +1740,8 @@ else:
         prefix = ["\ninternal {scratch}\n", "</think>", "\n\nadvice"]
         tokenizer.add_tokens(["<think>", *prefix])
         first = [tokenizer.token_to_id(piece) for piece in prefix]
+        if thinking == "unclosed":
+            first = first[:1]
     ids = [*first, 2]
     if stop:
         tokenizer.add_special_tokens([stop])
@@ -1723,7 +1763,7 @@ else:
         thread.start()
         connection = HTTPConnection("localhost", server.port, timeout=5)
 
-        def ask(stream, content="hi"):
+        def ask(stream, content="hi", status=200):
             connection.request(
                 "POST",
                 "/v1/chat/completions",
@@ -1731,7 +1771,7 @@ else:
                 {"Content-Type": "application/json"},
             )
             response = connection.getresponse()
-            assert response.status == 200
+            assert response.status == status
             return response
 
         try:
@@ -1835,3 +1875,17 @@ def test_advisor_token_stream_keeps_only_the_answer(streaming_pair):
 
     with ask(False) as response:
         assert json.load(response)["choices"][0]["message"]["content"].strip() == "advice given"
+
+
+@pytest.mark.parametrize("streaming_pair", [("unclosed", None)], indirect=True)
+@pytest.mark.parametrize("stream", [False, True])
+def test_finished_stage_with_unclosed_reasoning_reports_only_its_reason(streaming_pair, stream):
+    ask, _, _ = streaming_pair
+    expected = {"error": "incomplete advisor reasoning span", "reason": "incomplete_reasoning"}
+    with ask(stream, "legacy", status=200 if stream else 503) as response:
+        if stream:
+            event = response.read().decode().strip()
+            assert event.startswith("data: ")
+            assert json.loads(event[6:]) == expected
+        else:
+            assert json.load(response) == expected

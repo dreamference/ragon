@@ -94,4 +94,23 @@ else process.stdout.write("Airgapped: " + (args[2] || "off") + " (user config)\\
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  // Tracker #4629: a default that is refused or not saved ends with exit 1 and its reason on stdout. A
+  // warning on stderr beside it (Codex prints one for a home in the temporary folder) is not the reason.
+  it("rejects a default the launcher did not save with the reason it printed, not a warning beside it", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-airgapped-test-"));
+    try {
+      const refused = nodeScript(dir, "ragon", `process.stderr.write("WARNING: proceeding, even though we could not create PATH aliases\\n");
+process.stdout.write("Could not update config.toml: invalid array\\n");
+process.exit(1);
+`);
+      await expect(setDefault(refused, "off")).rejects.toThrow(/^Could not update config\.toml: invalid array$/);
+      const quiet = nodeScript(dir, "quiet", `process.stderr.write("no write access\\n");
+process.exit(2);
+`);
+      await expect(setDefault(quiet, "off")).rejects.toThrow(/^no write access$/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -306,6 +306,15 @@ impl Login {
         call(&self.addr, "POST", &path, &headers, Some(("application/json", &body.to_string()))).await
     }
 
+    /// A step of the page behind an invite or reset link (`invite.rs`), counted by `peer` and
+    /// answered with the `Retry-After` of a limit.
+    pub async fn invite(&self, step: &str, body: &Value, peer: &str) -> Result<(u16, Value, Option<String>), String> {
+        let path = format!("/internal/invite/{step}");
+        let raw = exchange(&self.addr, "POST", &path, &[(crate::account::RELAY_HEADER, peer)], Some(("application/json", &body.to_string()))).await?;
+        let (status, body) = crate::sidecars::parse_response(&raw)?;
+        Ok((status, serde_json::from_slice(&body).unwrap_or(Value::Null), retry_after(&raw)))
+    }
+
     /// A browser's own grant: the service counts wrong passwords by `peer`, the browser's
     /// address (`X-Ragon-Peer`), and a limited answer comes back with its `Retry-After`.
     pub async fn token_from(&self, peer: &str, fields: &[(&str, &str)]) -> Result<(u16, Value, Option<String>), String> {

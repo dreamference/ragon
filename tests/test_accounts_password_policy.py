@@ -126,7 +126,7 @@ def test_invite_redemption_and_reset_completion_apply_the_policy(tmp_path):
     secret = started["once"].split("=", 1)[1]
     with pytest.raises(AccountsError, match="at least 12"):
         invites.redeem_reset(secret, "fresh")
-    assert invites.redeem_reset(secret, GOOD) == {"username": "ann"}
+    assert invites.redeem_reset(secret, GOOD)["username"] == "ann"
 
 
 def test_an_admin_set_temporary_password_meets_the_policy(tmp_path):

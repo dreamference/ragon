@@ -328,7 +328,7 @@ fn prepare(work: &Path, host: &str) -> std::io::Result<()> {
     std::fs::write(repo.join("README.md"), "A throwaway repository for `ragon audit egress`.\n")?;
     let git = ["-c", "user.name=audit", "-c", "user.email=audit@localhost", "-c", "commit.gpgsign=false"];
     for step in [&["init", "-q"][..], &["add", "-A"], &["commit", "-qm", "audit"]] {
-        let _ = std::process::Command::new("git").args(git).args(step).current_dir(&repo).output();
+        let _ = ragon_safegit::programs::start("git").args(git).args(step).current_dir(&repo).output();
     }
     let host = toml::Value::String(host.to_string());
     std::fs::write(work.join("config.toml"), format!("vllm_host = {host}\ncode_index_enabled = false\n"))

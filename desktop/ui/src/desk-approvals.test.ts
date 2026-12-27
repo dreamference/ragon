@@ -2,10 +2,14 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
+import type { Seen } from "./approval-scope";
 import { DeskApprovalCard } from "./DeskView";
-import { deskFeatures, fileChangePaths, isInside, plainApproval, readCommand, shellWords, unwrapShell, UNDO_NOTE } from "./desk-approvals";
+import { deskFeatures, fileChangePaths, isInside, plainApproval as plainCard, readCommand, shellWords, unwrapShell, UNDO_NOTE } from "./desk-approvals";
 
 const ROOT = "/home/u/Documents/Ragon/budget";
+/** The card as the window makes it: with what it knows of the item, here a change of each file. */
+const plainApproval = (method: string, params: unknown, root: string, files: readonly string[] = [], airgappedOn = false, options: Parameters<typeof plainCard>[5] = {}) =>
+  plainCard(method, params, root, files, airgappedOn, { item: { files: (files.length ? files : ["a.txt"]).map((file) => `Change ${file}`) }, ...options });
 const cmd = (command: string, extra: Record<string, unknown> = {}) => plainApproval("item/commandExecution/requestApproval", { command, cwd: ROOT, ...extra }, ROOT)!;
 
 describe("the Desk work switch", () => {
@@ -76,7 +80,7 @@ describe("a command approval in plain words", () => {
     expect(view.details).toContainEqual({ label: "Wants to write in", value: "/home/u/Downloads" });
   });
   it("says what an unknown command is for from its reason, and names the network", () => {
-    const view = cmd("curl https://example.org", { reason: "fetch the exchange rate", networkApprovalContext: { host: "example.org" } });
+    const view = cmd("curl https://example.org", { reason: "fetch the exchange rate", networkApprovalContext: { host: "example.org", protocol: "https" } });
     expect(view.sentence).toBe("Ragon wants to run a command: fetch the exchange rate. It also wants to reach the network (example.org).");
     expect(view.undoNote).toBeNull();
     expect(view.details).toContainEqual({ label: "Network", value: "example.org" });
@@ -94,7 +98,7 @@ describe("a command approval in plain words", () => {
   });
   it("says airgapped is on when a command wants the network", () => {
     expect(cmd("curl x.org", { networkApprovalContext: { host: "x.org", protocol: "https" } }).sentence).not.toContain("Airgapped");
-    expect(plainApproval("item/commandExecution/requestApproval", { command: "curl x.org", cwd: ROOT, networkApprovalContext: { host: "x.org" } }, ROOT, [], true)!.sentence).toContain("Airgapped is on: allowing lets it reach the network.");
+    expect(plainApproval("item/commandExecution/requestApproval", { command: "curl x.org", cwd: ROOT, networkApprovalContext: { host: "x.org", protocol: "https" } }, ROOT, [], true)!.sentence).toContain("Airgapped is on: allowing lets it reach the network.");
   });
   it("says write-over for a redirect inside the folder", () => {
     expect(cmd("echo done > notes.txt").sentence).toBe("Ragon wants to write over “notes.txt”.");
@@ -148,22 +152,28 @@ describe("a file-change approval in plain words", () => {
     expect(inside.details).toContainEqual({ label: "Files", value: `${ROOT}/report.docx\nnotes.txt` });
   });
   it("finds the paths of the item the request is about", () => {
-    const turns = [{ items: [{ type: "fileChange", id: "i1", changes: [{ path: "a.txt" }, { path: "b.txt" }] }, { type: "fileChange", id: "i2", changes: [{ path: "c" }] }] }];
-    expect(fileChangePaths(turns, { itemId: "i1" })).toEqual(["a.txt", "b.txt"]);
-    expect(fileChangePaths(turns, { itemId: "nope" })).toEqual([]);
-    expect(fileChangePaths(turns, {})).toEqual([]);
+    const seen = (item: Seen["item"]): Seen => ({ method: "item/fileChange/requestApproval", params: {}, item });
+    expect(fileChangePaths(seen({ changes: [{ path: "a.txt", kind: { type: "add" } }, { path: "b.txt", kind: { type: "update", move_path: "c.txt" } }] }))).toEqual(["a.txt", "b.txt", "c.txt"]);
+    for (const none of [seen(null), seen({ command: "ls" }), null]) expect(fileChangePaths(none)).toEqual([]);
   });
 });
 
 describe("the card", () => {
   const html = (command: string) => renderToStaticMarkup(createElement(DeskApprovalCard, { view: cmd(command), onAnswer: () => {} }));
-  it("shows the sentence and the buttons, and hides the command until Show details", () => {
+  it("shows the sentence, the command and the buttons, and the rest behind Show details", () => {
     const markup = html("rm -f budget.xlsx");
     expect(markup).toContain("Ragon wants to delete");
     expect(markup).toContain(UNDO_NOTE);
     expect(markup).toContain("Show details");
+    expect(markup).toContain("<dd>rm -f budget.xlsx</dd>");
     expect(markup).not.toContain("<pre>rm -f budget.xlsx</pre>");
+    expect(markup).not.toContain("Folder it runs in");
     for (const label of ["Allow", "Allow for this task", "Don&#x27;t allow"]) expect(markup).toContain(`>${label}</button>`);
+  });
+  it("shows the wider permissions, the host and another folder without Show details", () => {
+    const view = cmd("ls", { cwd: "/srv/other", networkApprovalContext: { host: "files.example", protocol: "https" }, additionalPermissions: { network: null, fileSystem: { read: ["/srv/in"], write: null } } });
+    const markup = renderToStaticMarkup(createElement(DeskApprovalCard, { view, onAnswer: () => {} }));
+    for (const word of ["/srv/other", "files.example (https)", "May read", "/srv/in"]) expect(markup).toContain(word);
   });
 });
 
@@ -239,10 +249,12 @@ describe("a command line cannot make the card say less than it does", () => {
     expect(change.sentence).toContain("/etc/hosts");
   });
   it("reads the paths in fileSystem.entries too", () => {
-    const view = cmd("python3 x.py", { additionalPermissions: { fileSystem: { read: null, write: null, entries: [{ path: { type: "path", path: "/etc/x" }, access: "write" }, { path: { type: "glob_pattern", pattern: "/var/**" }, access: "read" }, { path: { type: "special", value: {} }, access: "write" }] } } });
+    const view = cmd("python3 x.py", { additionalPermissions: { fileSystem: { read: null, write: null, entries: [{ path: { type: "path", path: "/etc/x" }, access: "write" }, { path: { type: "glob_pattern", pattern: "/var/**" }, access: "read" }, { path: { type: "special", value: { kind: "tmpdir" } }, access: "write" }] } } });
     expect(view.sentence).toContain("/etc/x");
     expect(view.details).toContainEqual({ label: "Wants to write in", value: "/etc/x\n~a special place" });
     expect(view.undoNote).toBeNull();
+    // A place that cannot be named is not offered here: the developer card says what it cannot show.
+    expect(plainApproval("item/commandExecution/requestApproval", { command: "ls", additionalPermissions: { fileSystem: { read: null, write: null, entries: [{ path: { type: "special", value: {} }, access: "write" }] } } }, ROOT)).toBeNull();
   });
   it("leaves a request with no answerable decision to the developer card", () => {
     expect(plainApproval("item/commandExecution/requestApproval", { command: "ls", availableDecisions: [] }, ROOT)).toBeNull();
@@ -266,5 +278,19 @@ describe("a command line cannot make the card say less than it does", () => {
     }
     for (const path of ["{a,b}", "a!b", "\"a", "'a"]) expect(isInside(ROOT, path)).toBe(false);
     expect(cmd("echo hi > \"a.txt\"").undoNote).not.toBeNull();
+  });
+  it("keeps the wider permissions, the host and another folder on the card, and leaves an unknown field to the developer card", () => {
+    const run = (params: Record<string, unknown>) => plainApproval("item/commandExecution/requestApproval", { command: "ls", cwd: ROOT, ...params }, ROOT);
+    const command = { label: "Command", value: "ls" };
+    expect(run({})!.scope).toEqual([command]);
+    expect(run({ cwd: "/srv" })!.scope).toEqual([command, { label: "In folder", value: "/srv" }]);
+    expect(run({ additionalPermissions: { network: null, fileSystem: { read: ["/srv/in"], write: null } } })!.scope).toEqual([command, { label: "May read", value: "/srv/in" }]);
+    expect(plainApproval("item/fileChange/requestApproval", { grantRoot: "/srv" }, ROOT, ["a.ts"])!.scope).toEqual([{ label: "Files", value: "Change a.ts" }, { label: "Write anywhere under, until this session ends", value: "/srv" }]);
+    expect(run({ deviceAccess: ["usb"] })).toBeNull();
+    // Nor does the plain card take a change whose files are not known.
+    expect(plainCard("item/fileChange/requestApproval", { grantRoot: "/srv" }, ROOT, ["a.ts"])).toBeNull();
+    expect(plainCard("item/fileChange/requestApproval", {}, ROOT, ["a.ts"], false, { item: { files: [] } })).toBeNull();
+    // Nor one whose step is not in progress: the developer card says why it offers no Allow.
+    for (const state of ["over", "unreadable"]) expect(plainCard("item/commandExecution/requestApproval", { command: "ls", cwd: ROOT }, ROOT, [], false, { item: { files: [], state } as never })).toBeNull();
   });
 });

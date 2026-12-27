@@ -1,0 +1,16 @@
+diff --git a/codex-rs/http-client/src/transport.rs b/codex-rs/http-client/src/transport.rs
+--- a/codex-rs/http-client/src/transport.rs
++++ b/codex-rs/http-client/src/transport.rs
+@@ -162,9 +162,10 @@ impl ReqwestTransport {
+ 
+ fn request_body_for_trace(req: &Request) -> String {
+     match req.body.as_ref() {
+-        Some(RequestBody::Json(body)) => body.to_string(),
++        // Ragon: the size, never the body, which holds the prompt.
++        Some(RequestBody::Json(body)) => format!("<json body: {} bytes>", body.to_string().len()),
+         Some(RequestBody::EncodedJson(body)) => {
+-            String::from_utf8_lossy(body.trace_bytes()).into_owned()
++            format!("<json body: {} bytes>", body.trace_bytes().len())
+         }
+         Some(RequestBody::Raw(body)) => format!("<raw body: {} bytes>", body.len()),
+         None => String::new(),

@@ -426,8 +426,8 @@ How to read the tables: one row per action. **Inputs** use the kinds of §4.2; f
 | `node.fetch` | `job pick:node.jobs` | the outputs as a download through the primary | read | yes | — | — | 1 |
 | `node.sync-model` | `name pick:node.list`, `model pick:model.list` | bytes copied | change | yes | — | — | 1 |
 | `node.power-cycle` | `name pick:node.list`, `offSeconds int:5..300`, `waitMinutes int:1..60`, `force bool` | off at, back at, or "did not come back" | risky (`force` makes it danger) | yes | — | — | 1 |
-| `node.power-config.plug` | `plug name`, `host pick:power.plugs`, `kind` (the parser's choices), `channel int:0..7`, `generation int:1..3` | the stored plug | change | — | — | — | 1 |
-| `node.power-config.node` | `name pick:node.list`, `plug pick:power.plugs`, `via pick:node.list?` | the stored mapping | change | — | — | — | 1 |
+| `node.power-config.plug` | `plug name`, `host hostname`, `kind` (the parser's choices), `channel int:0..7`, `generation int:1..3` | the stored plug | change | — | — | — | 1 |
+| `node.power-config.node` | `name pick:node.list`, `plug id`, `via pick:node.list?` | the stored mapping | change | — | — | — | 1 |
 | `node.power-config.show` | — | plugs and mappings | read | — | — | — | 1 |
 | `node.provision` | — | the manual step, built from the page's choices: `ragon-admin node provision <hosts or --all> [--model M] [--role R] [--restart] [--os-update] …` | — | — | manual (§6.4) | yes | 1 |
 | `node.prepare` | — | the manual step `sudo ragon-admin node prepare` | — | — | manual | — | 1 |
@@ -659,7 +659,6 @@ These lists fill `pick:` fields. Each is a read on the target node, answered by 
 | `index.dirs` | the folders already indexed or offered for indexing |
 | `monitor.items` | the monitored items `monitor` knows |
 | `node.user.keys` | the API keys of one account (ids and names, never the keys) |
-| `power.plugs` | the configured power plugs |
 | `signal.instances` | the configured `ragon-signal` instances |
 | `signal.untrusted` | the contacts whose safety number changed |
 | `swe-bench.files` | the hook, rule and prompt files in the node's SWE-bench folder |

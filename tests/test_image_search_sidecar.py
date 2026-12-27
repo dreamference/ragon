@@ -97,10 +97,11 @@ class FakeDocker:
 @pytest.fixture(autouse=True)
 def real_starts(monkeypatch):
     # conftest stubs both starts for `server start`'s sake; these tests exercise them.
-    from conftest import REAL_IMAGE_SEARCH_START, REAL_SPEECH_START
+    from conftest import REAL_IMAGE_SEARCH_START, REAL_SPEECH_FETCH, REAL_SPEECH_START
 
     monkeypatch.setattr(ImageSearchSidecar, "start", REAL_IMAGE_SEARCH_START)
     monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    monkeypatch.setattr(SpeechSidecar, "_fetch_model_in_background", REAL_SPEECH_FETCH)
     # Not air-gapped, and no probe of the speech volume: the Docker calls are counted below.
     monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
     monkeypatch.setattr(SpeechSidecar, "weights_in_volume", classmethod(lambda cls: False))
@@ -425,8 +426,10 @@ def test_images_mcp_runs_before_anything_that_could_print(monkeypatch, capsys):
 def test_server_start_starts_each_only_on_a_node_without_one(monkeypatch, sidecar):
     from dreamference.node.node_identity import NodeIdentity
 
-    calls = []
+    calls, fetches = [], []
     monkeypatch.setattr(sidecar, "start", classmethod(lambda cls, *a, **k: calls.append(k) or True))
+    fetch = classmethod(lambda cls: fetches.append(existing) or True)
+    monkeypatch.setattr(SpeechSidecar, "_fetch_model_in_background", fetch)
     ensure = (
         (lambda: sidecar.ensure_on_node("http://localhost:8000", "m"))
         if sidecar is ImageSearchSidecar
@@ -438,6 +441,8 @@ def test_server_start_starts_each_only_on_a_node_without_one(monkeypatch, sideca
     for existing in ("running", "exited"):
         monkeypatch.setattr(sidecar, "state", classmethod(lambda cls, *a: existing))  # noqa: B023
         assert ensure() is None
+    # A speech server that runs is asked to look whether it has its model (tracker #1384).
+    assert fetches == (["running"] if sidecar is SpeechSidecar else [])
     monkeypatch.setattr(sidecar, "state", classmethod(lambda cls, *a: ""))
     assert ensure() is True
     # Never waits: no health check for image search (and no SigLIP), the model download detached.

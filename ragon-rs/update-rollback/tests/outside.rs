@@ -2,8 +2,12 @@
 
 mod support;
 
+#[cfg(unix)]
+use ragon_update_rollback::open_owned_file;
 use ragon_update_rollback::{before_update, ignored, only_administrators_write};
 use std::fs;
+#[cfg(unix)]
+use std::path::Path;
 use support::{Machine, N1};
 
 fn refused(machine: &Machine) -> String {
@@ -100,12 +104,12 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
     let root = tempfile::tempdir().unwrap();
     let machine = Machine::open_at(&root.path().canonicalize().unwrap());
     let layout = &machine.layout;
-    assert_eq!(ignored(layout, only_administrators_write), None);
+    assert_eq!(ignored(layout, only_administrators_write), Ok(None));
     fs::create_dir_all(&layout.state).unwrap();
     fs::write(layout.record(), "x").unwrap();
-    let why = ignored(layout, only_administrators_write).unwrap();
+    let why = ignored(layout, only_administrators_write).unwrap().unwrap();
     assert!(why.contains("without administrator rights"), "{why}");
-    assert_eq!(ignored(layout, |_| Ok(())), None);
+    assert_eq!(ignored(layout, |_| Ok(())), Ok(None));
     // A user's own record in a folder that was closed later.
     let why = ignored(layout, |path| {
         if path.ends_with("record.json") {
@@ -114,7 +118,25 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
             Ok(())
         }
     });
-    assert_eq!(why, Some("the record".into()));
+    assert_eq!(why, Ok(Some("the record".into())));
+    // Tracker #1867: all but the file beside the record is an administrator's. That is an installation, and
+    // what its record means is not known.
+    let more = |path: &std::path::Path| {
+        if path.ends_with("record-more.json") {
+            Err("the file beside it".into())
+        } else {
+            Ok(())
+        }
+    };
+    assert_eq!(ignored(layout, more), Ok(None), "there is no such file");
+    fs::write(layout.record_more(), "[]").unwrap();
+    assert_eq!(ignored(layout, more), Err("the file beside it".into()));
+    // A folder of a user is still nobody's installation.
+    let nobody = |_: &std::path::Path| Err("the folder".into());
+    assert_eq!(ignored(layout, nobody), Ok(Some("the folder".into())));
+    fs::remove_file(layout.record()).unwrap();
+    assert_eq!(ignored(layout, more), Ok(None), "without a record");
+    fs::remove_file(layout.record_more()).unwrap();
     // Tracker #2497: programs are started from the other folder, with or without a state folder.
     let generations = |path: &std::path::Path| {
         if path.ends_with("generations") {
@@ -125,13 +147,20 @@ fn a_folder_or_a_record_that_a_user_can_write_is_ignored() {
     };
     assert_eq!(
         ignored(layout, generations),
-        None,
+        Ok(None),
         "there is no such folder"
     );
     fs::create_dir_all(&layout.generations).unwrap();
-    assert_eq!(ignored(layout, generations), Some("the generations".into()));
+    assert_eq!(
+        ignored(layout, generations),
+        Ok(Some("the generations".into()))
+    );
     fs::remove_dir_all(&layout.state).unwrap();
-    assert!(ignored(layout, only_administrators_write).is_some());
+    assert!(
+        ignored(layout, only_administrators_write)
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// Tracker #1327: a sandbox on Linux is a user namespace, where root's folders show the overflow owner.
@@ -185,7 +214,11 @@ fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
     let layout = &machine.layout;
     fs::create_dir_all(&layout.state).unwrap();
     fs::write(layout.record(), "x").unwrap();
-    assert!(ignored(layout, only_administrators_write).is_some());
+    assert!(
+        ignored(layout, only_administrators_write)
+            .unwrap()
+            .is_some()
+    );
     let icacls = |rights: &[&str]| {
         std::process::Command::new("icacls")
             .arg(root.path())
@@ -199,7 +232,7 @@ fn a_new_folder_in_program_data_is_ignored_until_an_administrator_closes_it() {
     if icacls(&["/setowner", "*S-1-5-32-544", "/T"])
         && icacls(&["/inheritance:r", "/grant:r", administrators])
     {
-        assert_eq!(ignored(layout, only_administrators_write), None);
+        assert_eq!(ignored(layout, only_administrators_write), Ok(None));
         assert!(refused(&machine).contains("cannot be read"));
     }
 }
@@ -262,4 +295,97 @@ fn a_folder_of_root_that_an_access_list_opens_is_not_closed() {
         chmod(&["+a", "everyone deny delete", folder]);
         assert_eq!(only_administrators_write(&itself), Ok(()));
     }
+}
+
+/// What an update with root's rights reads and writes in a folder that may be a user's. The owner that
+/// counts beside root is this test's user.
+#[cfg(unix)]
+#[test]
+fn a_file_is_opened_only_where_nobody_else_can_have_put_it() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    let top = tempfile::tempdir().unwrap();
+    let top = top.path().canonicalize().unwrap();
+    let mode =
+        |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let folder = top.join("folder");
+    let file = folder.join("file");
+    std::fs::create_dir(&folder).unwrap();
+    fs::write(&file, "text").unwrap();
+    for (path, closed) in [(&top, 0o755), (&folder, 0o755), (&file, 0o644)] {
+        mode(path, closed);
+    }
+    let me = fs::metadata(&file).unwrap().uid();
+    let opens = |path: &Path| open_owned_file(path, me, false).is_ok();
+    assert!(opens(&file) && open_owned_file(&file, me, true).is_ok());
+    if me != 0 {
+        assert!(
+            open_owned_file(&file, me + 1, false).is_err(),
+            "somebody else's"
+        );
+    }
+
+    // Others may add to `top` as to `/tmp`; they cannot move the folder in it. The file's own folder is closed.
+    for (path, open, counts) in [
+        (&top, 0o1777, true),
+        (&top, 0o777, false),
+        (&top, 0o775, false),
+        (&folder, 0o1777, false),
+        (&folder, 0o775, false),
+        (&file, 0o666, false),
+        (&file, 0o664, false),
+        (&file, 0o1666, false),
+    ] {
+        let before = fs::metadata(path).unwrap().mode() & 0o7777;
+        mode(path, open);
+        assert_eq!(opens(&file), counts, "{} {open:o}", path.display());
+        mode(path, before);
+        assert!(opens(&file));
+    }
+
+    symlink(&folder, top.join("link")).unwrap();
+    symlink(&file, folder.join("link")).unwrap();
+    std::fs::create_dir(folder.join("inside")).unwrap();
+    let pipe = folder.join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    for other in [
+        top.join("link/file"),
+        folder.join("link"),
+        folder.join("inside"),
+        folder.join("inside/../file"),
+        folder.join("gone"),
+        pipe,
+        "file".into(),
+    ] {
+        assert!(!opens(&other), "{}", other.display());
+        assert!(open_owned_file(&other, me, true).is_err());
+    }
+    // A folder that cannot be looked into says nothing about the file, which is a no.
+    mode(&folder, 0o000);
+    if fs::metadata(&file).is_err() {
+        assert!(!opens(&file));
+    }
+    mode(&folder, 0o755);
+
+    #[cfg(target_os = "macos")]
+    for path in [&top, &folder, &file] {
+        let chmod = |arguments: &[&str]| {
+            let mut command = std::process::Command::new("/bin/chmod");
+            assert!(
+                command
+                    .args(arguments)
+                    .arg(path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        chmod(&["+a", "everyone allow write"]);
+        assert!(!opens(&file), "{}", path.display());
+        chmod(&["-N"]);
+        chmod(&["+a", "everyone deny delete"]);
+        assert!(opens(&file), "{}", path.display());
+        chmod(&["-N"]);
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), "text");
 }

@@ -494,6 +494,114 @@ mod registered {
         assert_eq!(query.status.code(), Some(1060), "the service is still registered");
     }
 
+    #[test]
+    #[ignore = "makes and removes a Windows service: needs an administrator"]
+    fn a_stop_request_is_bound_to_the_observed_service_process() {
+        use std::cell::Cell;
+        use std::num::NonZeroU32;
+        use ragon_supervisor::beside::{Ended, Manager, Opened, Query, Registration, stop_process};
+        use ragon_supervisor::job_service::Installed;
+        use ragon_supervisor::windows_service::Sc;
+
+        #[derive(Clone, Copy)]
+        enum Reply {
+            Native,
+            Confirmed,
+            Pending,
+        }
+        // Record the actual replacement independently of the status returned with the control.
+        struct Exchange<'a> {
+            service: Sc,
+            setup: &'a Setup,
+            exchange: bool,
+            replacement: Cell<u32>,
+            reply: Cell<Option<u32>>,
+            mode: Reply,
+            intended: NonZeroU32,
+        }
+        impl Opened for Exchange<'_> {
+            fn registration(&self) -> std::io::Result<Registration> {
+                self.service.registration()
+            }
+            fn query(&self) -> std::io::Result<Query> {
+                self.service.query()
+            }
+            fn stop(&self) -> std::io::Result<Option<Query>> {
+                if self.exchange {
+                    self.setup.ok("stop", false);
+                    self.setup.ok("start", false);
+                }
+                wait_until(30, "an identified worker before control", || {
+                    self.service.query().unwrap().process().and_then(NonZeroU32::new).is_some()
+                });
+                let observed = self.service.query()?;
+                self.replacement.set(observed.process().and_then(NonZeroU32::new).unwrap().get());
+                let Some(native) = self.service.stop()? else { panic!("worker was running") };
+                // Exercise both evidence cases even on a system where the real reply is always pending.
+                // All cases dispatch the real stop and use the real service handle for recovery.
+                let status = match self.mode {
+                    Reply::Native => native,
+                    Reply::Confirmed => observed,
+                    Reply::Pending => Query { state: "stop_pending", pid: self.intended.get() },
+                };
+                // Independent oracle for the Windows status contract.
+                let known = matches!(status.state, "running" | "paused" | "pause_pending" | "continue_pending") && status.pid != 0;
+                self.reply.set(known.then_some(status.pid));
+                Ok(Some(status))
+            }
+            fn start(&self) -> std::io::Result<()> {
+                self.service.start()
+            }
+        }
+
+        let setup = Setup::new("observed", |s| {
+            let _ = s.run("uninstall", false);
+        });
+        setup.ok("install", true);
+        let service = || Installed.open(&setup.name).unwrap().unwrap();
+        let runs = || Installed.process(&setup.name).unwrap().and_then(NonZeroU32::new);
+        for (exchange, mode) in [(true, Reply::Native), (true, Reply::Confirmed), (true, Reply::Pending), (false, Reply::Native)] {
+            setup.ok("start", false);
+            wait_until(30, "the intended worker running", || runs().is_some());
+            let pid = runs().unwrap();
+            let other = NonZeroU32::new(std::process::id()).unwrap();
+            assert_ne!(pid, other);
+            assert!(matches!(stop_process(&service(), other, &|| Ok(())).unwrap(), Ended::Meant));
+            assert_eq!(runs(), Some(pid));
+
+            let exchanged = Exchange {
+                service: service(),
+                setup: &setup,
+                exchange,
+                replacement: Cell::new(0),
+                reply: Cell::new(None),
+                mode,
+                intended: pid,
+            };
+            let ended = stop_process(&exchanged, pid, &|| Ok(())).unwrap();
+            let newer = exchanged.replacement.get();
+            assert_ne!(newer, 0);
+            assert_eq!(newer != pid.get(), exchange);
+            if let Some(named) = exchanged.reply.get() {
+                assert_eq!(named, newer);
+                if exchange {
+                    assert!(matches!(ended, Ended::Newer(n, Ok(())) if n == newer), "{ended:?}");
+                    wait_until(30, "the newer worker running again", || runs().is_some());
+                    let again = runs().unwrap();
+                    assert!(again != pid && again.get() != newer);
+                    setup.ok("stop", false);
+                } else {
+                    assert!(matches!(ended, Ended::Meant), "{ended:?}");
+                    assert!(runs().is_none());
+                }
+            } else {
+                assert!(matches!(ended, Ended::Unknown), "{ended:?}");
+                assert!(runs().is_none());
+            }
+            setup.gone();
+        }
+    }
+
     /// Gives everyone all rights to what an open handle leads to.
     fn admit_everyone(held: &std::fs::File) {
         use std::os::windows::io::AsRawHandle;
@@ -696,6 +804,89 @@ mod registered {
         assert!(said.contains("made"), "{said}");
         assert_eq!((jobs::status_of(&record), record.get("branch").and_then(Value::as_str).is_some()), ("done", true), "{}", record.to_json());
 
+        // Tracker #3657: the level Admin sets counts for the very next job, before the node's service
+        // looks again, though the job service may not read it.
+        let policy = path(r"web\.config\dreamference\config.toml");
+        std::fs::create_dir_all(Path::new(&policy).parent().unwrap()).unwrap();
+        for (level, status) in [("on", "refused"), ("off", "done")] {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let (record, _) = job(&["whoami"]);
+            assert_eq!(jobs::status_of(&record), status, "at {level}: {}", record.to_json());
+        }
+        // The process of a job asks the node's service itself. Its keeper does not know this second
+        // folder, so what is refused here is refused by that question, also for a record that
+        // already says `running`.
+        let own = path("own");
+        std::fs::create_dir_all(Path::new(&own).join("repos")).unwrap();
+        ok("git", &["clone", "-q", "--bare", &work, &path(r"own\repos\demo.git")]);
+        let by_hand = Store::new(&own);
+        let service = job_service::name(&setup.name);
+        let cases = [("on", "queued", "refused"), ("on", "running", "refused"), ("off", "queued", "done"), ("off", "running", "done")];
+        for (n, (level, from, status)) in cases.into_iter().enumerate() {
+            std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+            let id = format!("20261226-0600-{n:03x}");
+            let request = Value::Object(vec![
+                ("id".into(), Value::str(id.as_str())),
+                ("repo".into(), Value::str("demo")),
+                ("commit".into(), Value::str(commit.as_str())),
+                ("command".into(), Value::Array(vec![Value::str("whoami")])),
+                ("memory".into(), Value::str("1G")),
+            ]);
+            by_hand.submit(&request, &Default::default(), &ragon_supervisor::job_exec::now()).unwrap();
+            by_hand.update(&id, |record| record.set("status", Value::str(from))).unwrap();
+            let from_now = std::time::Instant::now();
+            let out = tool(&setup.supervisor().display().to_string(), &["server", "job", "exec", "--jobs-dir", &own, "--service", &service, &id]);
+            println!("{from} at {level}: {:?}", from_now.elapsed());
+            let record = by_hand.read(&id).unwrap();
+            assert_eq!(jobs::status_of(&record), status, "{from} at {level}: {out:?} {}", record.to_json());
+            let note = record.get("note").and_then(Value::as_str).unwrap_or_default();
+            assert_eq!(note == job_service::not_started(), level == "on", "{note}");
+        }
+        // The keeper starts the job service again, and a job that runs ends when the level changes.
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+        let set_on = policy.clone();
+        let running = jobs_dir.clone();
+        let switch = std::thread::spawn(move || {
+            let begun = || {
+                let folders = std::fs::read_dir(&running).unwrap().flatten();
+                folders.filter_map(|folder| std::fs::read_to_string(folder.path().join(jobs::OUTPUT_LOG)).ok()).any(|said| said.contains("child "))
+            };
+            wait_until(60, "the long job", begun);
+            std::fs::write(&set_on, "ragon_airgapped = \"on\"\n").unwrap();
+        });
+        let from_now = std::time::Instant::now();
+        let (record, _) = job(&[&standin, "spawn", "300000"]);
+        println!("a running job ended {:?} after it was sent", from_now.elapsed());
+        switch.join().unwrap();
+        assert_eq!(jobs::status_of(&record), "failed", "{}", record.to_json());
+        std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
+
+        // Tracker #4391: the registration becomes another program's while a job runs. The runner is ended
+        // by its process and records nothing, so the node's service says how the job ended.
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+        let own_line = ragon_supervisor::windows_service::command_line(&service).unwrap().unwrap();
+        let runner = ragon_supervisor::windows_service::query(&service).unwrap().unwrap().pid;
+        let (running, taken) = (Store::new(&jobs_dir), service.clone());
+        let take = std::thread::spawn(move || {
+            let begun = |record: &Value| {
+                let said = running.job_dir(jobs::id_of(record)).map(|dir| std::fs::read_to_string(dir.join(jobs::OUTPUT_LOG)).unwrap_or_default());
+                jobs::status_of(record) == "running" && said.is_ok_and(|said| said.contains("child "))
+            };
+            wait_until(50, "the job of the runner that is taken away", || running.records().iter().any(begun));
+            let out = Command::new("sc.exe").args(["config", &taken, "binPath=", r"C:\Windows\System32\cmd.exe /c exit"]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        });
+        let (record, _) = job(&[&standin, "spawn", "300000"]);
+        take.join().unwrap();
+        assert_eq!(jobs::status_of(&record), "failed", "{}", record.to_json());
+        assert!(record.get("note").and_then(Value::as_str).unwrap_or_default().contains("stopped without a result"), "{}", record.to_json());
+        assert_ne!(ragon_supervisor::windows_service::query(&service).unwrap().unwrap().pid, runner, "the runner goes on");
+        ok("sc.exe", &["config", &service, "binPath=", &own_line]);
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+
         // A node from before the job service, started by the service manager: no job runs.
         let job_service = job_service::name(&setup.name);
         setup.ok("stop", false);
@@ -718,6 +909,105 @@ mod registered {
         for name in [&setup.name, &job_service] {
             assert_eq!(tool("sc.exe", &["query", name]).status.code(), Some(1060), "{name} is still registered");
         }
+    }
+
+    /// Tracker #1441. A Night Shift task's commands run as the account of a service of their own, which
+    /// Windows refuses the keys of the node's service and lets work in the night's folders. The drill
+    /// binary has no Night Shift, so the service is given a command that reads as its account.
+    #[test]
+    #[ignore = "makes and removes three Windows services: needs an administrator"]
+    fn a_night_task_of_the_service_reads_none_of_its_keys() {
+        let setup = Setup::new("nightkeys", |s| {
+            let _ = s.run("uninstall", false);
+            clear(s);
+        });
+        let path = |name: &str| setup.root.join(name).display().to_string();
+        let night = format!("{}-night", setup.name);
+        let account = format!("*{}", ragon_supervisor::model_inbox::service_sid(&setup.name));
+        let icacls = |args: &[&str]| {
+            let out = Command::new("icacls").args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stdout));
+        };
+        let standin = path("standin.exe");
+        std::fs::copy(env!("CARGO_BIN_EXE_ragon-job-standin"), &standin).unwrap();
+        // A node of an earlier version: a task's files, closed to the account of the node's service.
+        // icacls knows that account only while a service of the name is there.
+        assert!(sc(&["create", &setup.name, "binPath=", r"C:\Windows\System32\cmd.exe /c exit", "start=", "demand"]).status.success());
+        for dir in ["web", "jobs", r"night\homes"] {
+            std::fs::create_dir_all(setup.root.join(dir)).unwrap();
+        }
+        for (dir, file) in [("web", r"web\server.key"), (r"night\homes", r"night\homes\session")] {
+            icacls(&[&path(dir), "/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)(F)", "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)", "/grant:r", &format!("{account}:(OI)(CI)(F)")]);
+            std::fs::write(path(file), "secret").unwrap();
+        }
+        assert!(sc(&["delete", &setup.name]).status.success());
+        let mut words = setup.words("install", true);
+        let engine_at = words.iter().position(|w| w == "--").unwrap();
+        words.splice(engine_at..engine_at, ["--jobs-dir".to_string(), path("jobs")]);
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+        // Whether the service's account may read a file, asked under that account: the exit code of the
+        // stand-in, as a service's cmd.exe hands its children no output.
+        let asked = |file: &str| {
+            let said = path(r"jobs\night-inbox\said.txt");
+            let _ = std::fs::remove_file(&said);
+            let line = String::from_utf8_lossy(&sc(&["qc", &night]).stdout).to_lowercase();
+            assert!(line.contains(&format!(r"nt service\{night}").to_lowercase()), "the night's tasks have no account of their own: {line}");
+            let command = format!(r#"C:\Windows\System32\cmd.exe /d /v /c ""{standin}" read "{file}" & echo exit !errorlevel! > "{said}"""#);
+            assert!(sc(&["config", &night, "binPath=", &command]).status.success());
+            // cmd.exe is no service, so the start fails; the command has run by then.
+            let _ = sc(&["start", &night]);
+            wait_until(30, "the answer of the night's account", || std::fs::read_to_string(&said).is_ok_and(|text| text.starts_with("exit ")));
+            match std::fs::read_to_string(&said).unwrap().trim() {
+                "exit 0" => true,
+                "exit 1" => false,
+                other => panic!("the stand-in did not run: {other}"),
+            }
+        };
+        let made = String::from_utf8_lossy(&sc(&["qc", &night]).stdout).to_string();
+        let key = path(r"web\server.key");
+        assert!(std::path::Path::new(&key).is_file());
+        assert!(!asked(&key), "a Night Shift task reads the key of the node's service");
+        let session = path(r"night\homes\session");
+        assert!(asked(&session), "a task's own files stayed closed to it");
+
+        // The service of a node from before it: the start that ends every update makes it.
+        assert!(sc(&["delete", &night]).status.success());
+        setup.ok("start", false);
+        assert_eq!(String::from_utf8_lossy(&sc(&["qc", &night]).stdout), made);
+
+        // A node that an earlier version uninstalled leaves it behind; the installer then resets the folders.
+        let _ = sc(&["stop", &setup.name]);
+        let stopped = |service: &str| String::from_utf8_lossy(&sc(&["query", service]).stdout).contains("STOPPED");
+        wait_until(60, "the end of the node's service", || stopped(&setup.name) && stopped(&night));
+        assert!(sc(&["delete", &setup.name]).status.success());
+        for dir in ["night", "jobs"] {
+            icacls(&[&path(dir), "/reset", "/T", "/Q"]);
+        }
+        let install = Command::new(setup.supervisor()).args(&words).output().unwrap();
+        assert!(install.status.success(), "{}", String::from_utf8_lossy(&install.stderr));
+        assert!(asked(&session), "a service left behind has no right to its folders");
+
+        // A link that a task left in the place of a folder leads the administrator's grant nowhere.
+        assert!(sc(&["delete", &night]).status.success());
+        let (logs, web) = (path(r"night\logs"), path("web"));
+        std::fs::remove_dir_all(&logs).unwrap();
+        assert!(Command::new("cmd").args(["/d", "/c", "mklink", "/J", &logs, &web]).output().unwrap().status.success());
+        let rights = || String::from_utf8_lossy(&Command::new("icacls").arg(&web).output().unwrap().stdout).to_string();
+        let before = rights();
+        let out = setup.run("start", false);
+        let said = String::from_utf8_lossy(&out.stderr).to_string();
+        assert!(said.contains("is a link"), "{said}");
+        assert_eq!(rights(), before, "the grant followed the link");
+        assert_eq!(sc(&["query", &night]).status.code(), Some(1060), "{night} was made without its folders");
+        std::fs::remove_dir(&logs).unwrap();
+
+        setup.ok("start", false);
+        let said = setup.ok("uninstall", false);
+        assert_eq!(sc(&["query", &night]).status.code(), Some(1060), "{night} is still registered");
+        // Windows may hold the profile of a service that just ran; the uninstall then says how it goes.
+        let told = said.lines().any(|line| line.contains("stays") && line.contains(&format!(r"\{night} ")));
+        assert_ne!(profiles(&setup).contains(&own_profile(&night)), !told, "{said}");
     }
 
     /// Tracker #1463: a service that another program made under the job service's name is neither
@@ -780,10 +1070,10 @@ mod registered {
 
     /// Takes the drill's services and profiles away.
     fn clear(setup: &Setup) {
-        for service in [setup.name.clone(), format!("{}-jobs", setup.name), format!("{}-other", setup.name)] {
+        for service in [setup.name.clone(), format!("{}-jobs", setup.name), format!("{}-night", setup.name), format!("{}-other", setup.name)] {
             let _ = sc(&["stop", &service]);
             let _ = sc(&["delete", &service]);
-            let _ = powershell(setup, &format!(r"Get-CimInstance Win32_UserProfile | Where-Object LocalPath -eq $env:SystemRoot\ServiceProfiles\{service} | Remove-CimInstance"));
+            let _ = powershell(setup, &format!(r"Get-CimInstance Win32_UserProfile | Where-Object LocalPath -eq ($env:SystemRoot + '\ServiceProfiles\{service}') | Remove-CimInstance"));
         }
     }
 
@@ -1806,4 +2096,61 @@ fn a_model_copy_goes_in_place_and_the_engine_serves_again() {
     stop.store(true, Ordering::SeqCst);
     assert_eq!(runner.join().unwrap(), 0);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn server_start_refuses_a_half_even_before_it_finishes_loading() {
+    let dir = std::env::temp_dir().join(format!("ragon-advisor-start-{}", std::process::id()));
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    for half in [0, 1, 2] {
+        std::fs::write(advisor.join("state.json"), format!(r#"{{"installed":false,"half":{half}}}"#)).unwrap();
+        let reply = Command::new(SUPERVISOR)
+            .args(["server", "start", "--name", "unused-advisor-test", "--state-dir"])
+            .arg(dir.join("node")).env("HOME", &dir).env("USERPROFILE", &dir).output().unwrap();
+        assert_eq!(reply.status.code(), Some(1), "{}", String::from_utf8_lossy(&reply.stderr));
+        assert!(String::from_utf8_lossy(&reply.stderr).contains("ragon-admin advisor remove"));
+        assert!(!dir.join("node").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn direct_server_commands_preserve_the_advisor_recovery_record() {
+    let dir = state_dir("advisor-recovery");
+    let advisor = dir.join(".local/share/dreamference/advisor");
+    std::fs::create_dir_all(&advisor).unwrap();
+    let record = advisor.join("state.json");
+    let port = free_port();
+    let invoke = |operation| {
+        let mut command = server_command(&dir, port, &[operation, "--wait", "10"]);
+        command.env("HOME", &dir).env("USERPROFILE", &dir);
+        if operation == "start" {
+            command.args(engine_args(port, &[]));
+        }
+        command.output().unwrap()
+    };
+    for (half, pending) in [("null", false), ("0", true), ("0", false)] {
+        let stopping = if pending { r#"["native-model-server"]"# } else { "[]" };
+        let text = format!(r#"{{"half":{half},"services_off":["native-model-server"],"stopping":{stopping}}}"#);
+        std::fs::write(&record, &text).unwrap();
+        let reply = invoke("start");
+        if half == "null" {
+            assert!(reply.status.success(), "{}", String::from_utf8_lossy(&reply.stderr));
+            let again = invoke("start");
+            assert!(again.status.success());
+            assert!(String::from_utf8_lossy(&again.stdout).contains("already running"));
+        } else {
+            assert_eq!(reply.status.code(), Some(1));
+            assert!(String::from_utf8_lossy(&reply.stderr).contains("advisor remove"));
+        }
+        assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        for _ in 0..2 {
+            let stop = invoke("stop");
+            assert!(stop.status.success(), "{}", String::from_utf8_lossy(&stop.stderr));
+            assert!(String::from_utf8_lossy(&stop.stdout).contains("supervisor: stopped"));
+            assert_eq!(std::fs::read_to_string(&record).unwrap(), text);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

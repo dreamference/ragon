@@ -20,6 +20,7 @@ import type { TurnStatus } from "./protocol/v2/TurnStatus";
 
 import type { AdvisorProgress } from "./rpc";
 import { isAdvisorHook } from "./advisor";
+import { changeLines } from "./approval-scope";
 import { isAskThread } from "./ask";
 import { turnErrorText } from "./composer";
 import { isContextText, withoutContext } from "./projects";
@@ -367,7 +368,15 @@ function onNotification(state: WorkState, notification: ServerNotification): Wor
     case "item/started":
     case "item/completed": {
       const { threadId, turnId, item } = notification.params;
+      if (!turnId || !item) return state;
       return withThread(state, threadId, (view) => withPreview(withTurn(view, turnId, (turn) => upsertItem(turn, item)), item));
+    }
+    case "item/fileChange/patchUpdated": {
+      // The list replaces the item's own; one that cannot be read is no list for the transcript.
+      const { threadId, turnId, itemId, changes } = notification.params;
+      if (!turnId) return state;
+      return withThread(state, threadId, (view) => withTurn(view, turnId, (turn) =>
+        editItem(turn, itemId, (item) => (item.type === "fileChange" && changeLines(changes).length ? { ...item, changes } : item))));
     }
     case "item/agentMessage/delta": {
       const { threadId, turnId, itemId, delta } = notification.params;

@@ -170,7 +170,7 @@ struct Ticket {
     reach: super::Reach,
 }
 
-type BackupCommand = Arc<dyn Fn() -> tokio::process::Command + Send + Sync>;
+type BackupCommand = Arc<dyn Fn() -> std::io::Result<tokio::process::Command> + Send + Sync>;
 
 /// Bounded cache of `(user_id, job_id)` pairs whose inline `admin/job` log tail was audited.
 const AUDITED_LOG_CAP: usize = 4096;
@@ -212,13 +212,13 @@ impl Jobs {
     /// Connects an executable path for member backup detail reads in unit tests.
     pub fn set_backup_reader(&self, executable: PathBuf) {
         self.set_backup_command(Arc::new(move || {
-            let mut command = tokio::process::Command::new(&executable);
+            let mut command = tokio::process::Command::from(ragon_safegit::programs::given(&executable)?.into_program()?);
             command
                 .kill_on_drop(true)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null());
-            command
+            Ok(command)
         }));
     }
 
@@ -252,9 +252,10 @@ impl Jobs {
                 "job": id,
                 "admin": { "id": caller.user_id, "username": caller.username },
             });
+            let command = build_command().map_err(|_| JobError::Unreadable)?;
             return tokio::time::timeout(
                 Duration::from_secs(90),
-                read_backup(build_command(), id, &expected_node, request),
+                read_backup(command, id, &expected_node, request),
             )
             .await
             .map_err(|_| JobError::Unreadable)?;
@@ -665,7 +666,7 @@ pub async fn log_socket(server: &Arc<Server>, mut head: RequestParts, id: &str) 
     let admin = &server.admin;
     let reach = reach_of(server, &head);
     let Some((user_id, username, node)) = admin.jobs.redeem(given, id, reach, admin.clock.now()) else { return hidden() };
-    let caller = Caller { user_id, username, key: None, key_hash: String::new(), client: super::client_kind(&head.headers, false), reach, owner: false, ask: None };
+    let caller = Caller { user_id, username, key: None, key_hash: String::new(), client: super::client_kind(&head.headers, false), reach, loopback_peer: false, owner: false, ask: None };
     admin.write(&caller, Record { node: &node, action: "admin/log", inputs: json!({}), risk: "read", step_up: false, result: "ok".to_string(), job: Some(id) });
     let (board, poll, life, id) = (admin.jobs.board(), admin.jobs.poll(), admin.jobs.life(), id.to_string());
     upgrade.on_upgrade(move |socket| async move {

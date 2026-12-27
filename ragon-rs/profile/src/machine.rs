@@ -4,7 +4,6 @@
 //! at files of their own and never read the real machine.
 use serde::Serialize;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -87,7 +86,7 @@ pub fn read_sample(src: &Sources, t_s: f64) -> Sample {
         s.rss_kb = field_kb(&t, "VmRSS:");
     }
     if let Some(cmd) = &src.gpu_cmd
-        && let Ok(out) = Command::new(&cmd[0]).args(&cmd[1..]).output()
+        && let Ok(out) = ragon_safegit::programs::given(&cmd[0]).and_then(|mut command| command.args(&cmd[1..]).output())
         && out.status.success()
     {
         let text = String::from_utf8_lossy(&out.stdout);

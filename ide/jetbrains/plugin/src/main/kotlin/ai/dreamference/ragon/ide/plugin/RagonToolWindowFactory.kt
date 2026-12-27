@@ -154,7 +154,7 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
                     val row = JPanel(FlowLayout(FlowLayout.LEFT))
                     row.add(JBLabel(M.text("ragonChanged", "files" to record.changes.joinToString { it.path })))
                     val diff = JButton(M.text("openDiff"))
-                    diff.addActionListener { service.openDiff(coordinator, record.threadId, record.id) }
+                    diff.addActionListener { service.openDiff(coordinator, record.threadId, record.turnId, record.id) }
                     row.add(diff)
                     rows.add(row)
                 }
@@ -164,8 +164,8 @@ class RagonPanel(private val service: RagonProjectService) : JPanel(BorderLayout
     }
 
     private fun card(coordinator: ApprovalCoordinator, a: PendingApproval) = ApprovalCard(
-        a, JBTextArea(), { JBScrollPane(it) },
-        onDiff = { service.openDiff(coordinator, a.threadId, a.itemId) },
+        a, ::JBTextArea, { JBScrollPane(it) },
+        onDiff = { service.openDiff(coordinator, a.threadId, a.turnId, a.itemId) },
         onAnswer = { decision ->
             service.answerApproval(coordinator, a, decision)?.let { JOptionPane.showMessageDialog(this, it) }
             renderApprovals()

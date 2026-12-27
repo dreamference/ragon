@@ -888,8 +888,31 @@ async fn a_bearer_beside_a_device_cookie_keeps_the_devices_scope() {
     let refused = say(2, json!({ "type": "work/send", "message": { "id": 1, "method": "thread/start", "params": { "prompt": "ask" } } })).await;
     assert!(refused["error"].as_str().is_some_and(|error| error.contains("watch threads only")), "{refused}");
     auth::revoke_device(state, &id).unwrap();
-    let ended = say(3, json!({ "type": "work/airgapped" })).await;
-    assert!(ended["error"].as_str().is_some_and(|error| error.contains("revoked")), "{ended}");
+    // The server may meet the revocation in its own periodic look at the device before it reads this
+    // message, and then it ends the socket: a close with the message unread resets the connection, so the
+    // peer sees an end and no answer (bug #4285). Either end is right; an answer that allows the request is not.
+    let sent = socket.send(Message::text(json!({ "call": 3, "message": { "type": "work/airgapped" } }).to_string())).await;
+    let mut answered = None;
+    if sent.is_ok() {
+        loop {
+            match tokio::time::timeout(std::time::Duration::from_secs(10), socket.next()).await.expect("the socket neither answers nor ends") {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(answer) = serde_json::from_str::<Value>(&text)
+                        && answer["answer"] == 3
+                    {
+                        answered = Some(answer);
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+    if let Some(answer) = answered {
+        assert!(answer.get("result").is_none(), "a request after the revocation is allowed: {answer}");
+        assert!(answer["error"].as_str().is_some_and(|error| error.contains("revoked")), "{answer}");
+    }
     serving.abort();
     silent.abort();
 }

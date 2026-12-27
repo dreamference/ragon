@@ -10,8 +10,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::Engine as _;
-use ragon_remote_node::box_deploy::{self, SystemSsh};
+use ragon_remote_node::box_deploy::{self, Ssh, SystemSsh};
 use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
+use ragon_remote_node::record_fault;
 use ragon_remote_node::status::TUNNEL_SIDECAR;
 use ragon_remote_node::{ca, public_cert_task, switch};
 use ragon_supervisor::json::Value;
@@ -50,8 +51,8 @@ fn has_contents(dir: &Path) -> bool {
 }
 
 /// Deletes what a folder holds and keeps the folder itself (on Windows its access list is the
-/// installer's, made for the sidecar's own account).
-fn clear_contents(dir: &Path) -> Result<(), String> {
+/// installer's, made for the sidecar's own account). `keep` stays with it.
+fn clear_contents(dir: &Path, keep: Option<&Path>) -> Result<(), String> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -60,6 +61,9 @@ fn clear_contents(dir: &Path) -> Result<(), String> {
     for entry in entries {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
         let path = entry.path();
+        if keep == Some(path.as_path()) {
+            continue;
+        }
         // A link is removed as itself, never followed.
         let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
         let removed = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
@@ -205,10 +209,8 @@ fn still_trusted(check: &TrustCheck, print: &str) -> Result<bool, String> {
         TrustCheck::Anchor(path) => return Ok(path.exists()),
         TrustCheck::Certutil(argv) | TrustCheck::Keychain(argv) => argv,
     };
-    let out = std::process::Command::new(&argv[0])
-        .args(&argv[1..])
-        .stdin(std::process::Stdio::null())
-        .output()
+    let out = ragon_safegit::programs::given(&argv[0])
+        .and_then(|mut command| command.args(&argv[1..]).stdin(std::process::Stdio::null()).output())
         .map_err(|e| format!("{}: {e}", argv[0]))?;
     let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     trust_from(check, out.status.success(), &text, print)
@@ -217,8 +219,8 @@ fn still_trusted(check: &TrustCheck, print: &str) -> Result<bool, String> {
 /// The certificate's daily renewal: the scheduled task on Windows, the user timer elsewhere.
 fn remove_renewal() -> Result<(), String> {
     if cfg!(windows) {
-        let program = public_cert_task::schtasks(std::env::var_os("SystemRoot").map(PathBuf::from).as_deref());
-        let schtasks = |args: Vec<String>| std::process::Command::new(&program).args(args).output();
+        let program = public_cert_task::schtasks(Some(ragon_safegit::programs::system_root()).as_deref());
+        let schtasks = |args: Vec<String>| ragon_safegit::programs::given(&program).and_then(|mut command| command.args(args).output());
         let query = schtasks(public_cert_task::query_args()).map_err(|e| format!("schtasks: {e}"))?;
         let state = public_cert_task::task_state(query.status.code().unwrap_or(1), &String::from_utf8_lossy(&query.stdout));
         if state == "absent" {
@@ -228,7 +230,7 @@ fn remove_renewal() -> Result<(), String> {
         return deleted.status.success().then_some(()).ok_or_else(|| "schtasks /Delete failed".to_string());
     }
     // As on Linux: a timer that was never there is not an error.
-    let _ = std::process::Command::new("systemctl")
+    let _ = ragon_safegit::programs::start("systemctl")
         .args(["--user", "disable", "--now", "ragon-remote-certificate.timer"])
         .stdin(std::process::Stdio::null())
         .output();
@@ -247,13 +249,13 @@ fn leave(dirs: &RemoteDirs, node_id: Option<&str>, enrolled: bool) -> Result<(),
         .map(|client| client.path().to_string());
     let ca_file = ca::ca_certificate(dirs);
     let pem = std::fs::read(&ca_file).map_err(|e| format!("{}: {e}", ca_file.display()))?;
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let root = Some(ragon_safegit::programs::system_root());
     let tool = super::super::linux_tool();
     let (netbird_steps, untrust) = leave_steps(os, netbird.as_deref(), &ca_file, &pem, node_id, tool, root.as_deref())?;
     let (check, print) = trust_check(os, &ca_file, &pem, node_id, tool, root.as_deref())?;
     for step in netbird_steps.iter().filter(|_| enrolled) {
         println!("   {}", step.join(" "));
-        let _ = std::process::Command::new(&step[0]).args(&step[1..]).status();
+        let _ = ragon_safegit::programs::given(&step[0]).and_then(|mut command| command.args(&step[1..]).status());
     }
     if still_trusted(&check, &print)? {
         super::super::run_steps("🔐 The node's CA leaves this system's trust store", &untrust)?;
@@ -304,21 +306,55 @@ pub(super) fn unsupported_platform(os: &str) -> Option<String> {
     }
 }
 
+/// The machine that [`remove_here`] works on; the tests give one of their own.
+struct Machine<'a> {
+    dirs: &'a RemoteDirs,
+    switches: &'a [PathBuf],
+    /// The supervisor's state folder.
+    supervisor: PathBuf,
+    /// The ssh client, and what runs it.
+    program: PathBuf,
+    ssh: &'a mut dyn Ssh,
+    remove_renewal: &'a mut dyn FnMut() -> Result<(), String>,
+    /// [`leave`], given whether the node's peer joined.
+    leave: &'a mut dyn FnMut(bool) -> Result<(), String>,
+}
+
 pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
     if let Some(why) = unsupported_platform(std::env::consts::OS) {
         return Err((1, format!("❌ {why}")));
     }
     let dirs = RemoteDirs::here().ok_or_else(|| (1, "❌ Cannot find the node's folders.".to_string()))?;
-    // An unreadable record must not block a purge: what it would have named is left, and said so.
-    let record = super::setup::existing_record(&dirs).unwrap_or_else(|_| {
-        eprintln!("⚠️  remote.json is unreadable: the box is left as it is (`remote setup` names it again).");
-        None
-    });
-    if record.is_none() && !has_contents(&dirs.state) && !has_contents(&dirs.server) {
+    let switches = record_fault::switches(&dirs, cfg!(windows), |name| std::env::var_os(name));
+    let mut leave = |enrolled| {
+        let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
+        leave(&dirs, node_id.as_deref(), enrolled)
+    };
+    let machine = Machine {
+        dirs: &dirs,
+        switches: &switches,
+        supervisor: ragon_supervisor::cli::default_state_dir(),
+        program: super::setup::ssh_program(),
+        ssh: &mut SystemSsh,
+        remove_renewal: &mut remove_renewal,
+        leave: &mut leave,
+    };
+    remove_here(args, machine)
+}
+
+fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
+    let Machine { dirs, switches, supervisor: state, program, ssh, remove_renewal, leave } = machine;
+    // Judged before anything is asked or changed. A purge goes on, and says what it cannot undo.
+    let found = super::setup::records(dirs, switches);
+    if let Some(why) = found.refusal().filter(|_| !args.purge) {
+        return Err((1, format!("❌ {why}")));
+    }
+    let record = found.record.as_ref().filter(|_| found.unusable.is_none());
+    if record.is_none() && found.unusable.is_none() && found.hooks.is_none() && !has_contents(&dirs.state) && !has_contents(&dirs.server) {
         println!("Remote access is not set up.");
         return Ok(());
     }
-    let undo = undo(record.as_ref());
+    let undo = undo(record);
     let what = if args.purge {
         "the box's relay and haproxy, the tunnel, the control plane, the node's CA and every enrolment"
     } else {
@@ -331,7 +367,7 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
     let mut failed = false;
     if let Some(dns) = &undo.dns_name {
         let to = undo.ssh_to.as_deref().unwrap_or(dns);
-        match box_deploy::remove(&super::setup::ssh_program(), to, &mut SystemSsh) {
+        match box_deploy::remove(&program, to, ssh) {
             Ok(()) => println!("📦 The box's relay and haproxy are removed."),
             Err(why) => {
                 eprintln!("❌ {why}");
@@ -339,8 +375,13 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
             }
         }
     }
-    let state = ragon_supervisor::cli::default_state_dir();
     let mut left = Vec::new();
+    if let Some(why) = &found.unusable {
+        left.push(format!("the box's relay and haproxy, the overlay peer ({why})"));
+    }
+    if let Some(why) = &found.hooks {
+        left.push(format!("the hooks name: its rule on the box, its DNS records and certificate, the listener on this machine ({why})"));
+    }
     if let Err(why) = stop_sidecars(&state, &[TUNNEL_SIDECAR], STOP_WAIT) {
         left.push(format!("the tunnel ({why})"));
     }
@@ -355,11 +396,10 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
         let mut left_overlay = false;
         // The CA may be in the trust store whenever its file is here: a setup that failed after the
         // join trusted it leaves no peer in the record, and an unreadable record names nothing.
-        if must_leave(&undo, ca::ca_certificate(&dirs).is_file()) {
-            let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
-            if let Err(why) = leave(&dirs, node_id.as_deref(), undo.enrolled) {
+        if must_leave(&undo, ca::ca_certificate(dirs).is_file()) {
+            if let Err(why) = leave(undo.enrolled) {
                 // The CA file stays with the folders; its thumbprint is what the trust store knows it by.
-                let print = std::fs::read(ca::ca_certificate(&dirs)).ok().and_then(|pem| thumbprint(&pem));
+                let print = std::fs::read(ca::ca_certificate(dirs)).ok().and_then(|pem| thumbprint(&pem));
                 let print = print.map(|p| format!("; the CA's SHA-1 thumbprint is {p}")).unwrap_or_default();
                 left.push(format!("the node's own peer on the overlay and its CA in the trust store ({why}{print})"));
                 left_overlay = true;
@@ -367,9 +407,23 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
         }
         // The folders go only once nothing runs from them and the CA has left the trust store.
         if stopped.is_ok() && !left_overlay {
+            // The record of a hooks name stays: nothing else says what its DNS records were.
+            let record = found.names_hooks().then(|| dirs.record());
+            if let Some(path) = &record {
+                left.push(format!("{} (kept: it says which DNS records the hooks name displaced; delete it once they are right)", path.display()));
+            }
             for dir in [&dirs.server, &dirs.state] {
-                if let Err(why) = clear_contents(dir) {
+                if let Err(why) = clear_contents(dir, record.as_deref()) {
                     left.push(format!("the remote folder's contents ({why})"));
+                }
+            }
+            // A closed switch was sound beside its record only: left alone once the record is gone, it
+            // would stop the next setup. The profile's own lies outside the folders cleared above.
+            if found.unusable.is_none() && found.hooks.is_none() && !dirs.record().exists() {
+                for path in switches.iter().filter(|path| record_fault::closed_switch(path)) {
+                    if let Err(e) = std::fs::remove_file(path) {
+                        left.push(format!("{} (the closed listener switch: {e})", path.display()));
+                    }
                 }
             }
         } else {
@@ -394,4 +448,4 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
 
 #[cfg(test)]
 #[path = "remote_remove_tests.rs"]
-mod tests;
+pub(super) mod tests;

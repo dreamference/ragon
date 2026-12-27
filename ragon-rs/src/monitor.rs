@@ -4,8 +4,13 @@
 
 /// `ragon monitor …` from a shell or the timer. Returns the exit code.
 pub fn run_cli(args: &[String]) -> i32 {
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "ragon".to_string());
-    ragon_monitor::cli::run(args, &[exe, "monitor".to_string()])
+    match std::env::current_exe() {
+        Ok(exe) => ragon_monitor::cli::run(args, &[exe.to_string_lossy().into_owned(), "monitor".to_string()]),
+        Err(error) => {
+            eprintln!("ragon monitor: this program's own path is unknown: {error}");
+            1
+        }
+    }
 }
 
 #[cfg(test)]

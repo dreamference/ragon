@@ -23,6 +23,7 @@ use hmac::Mac;
 use ragon_remote_node::cluster_certificate;
 use ragon_remote_node::node_account::{InstalledNode, NodeFiles};
 use ragon_remote_node::primary_pin::named_in;
+use ragon_safegit::programs::Given;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -286,7 +287,7 @@ fn restrict(path: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn restrict(path: &Path) -> std::io::Result<()> {
     let sid = ragon_supervisor::windows_service::current_user_sid()?;
-    let status = Command::new("icacls")
+    let status = Command::new(ragon_safegit::programs::system("icacls.exe"))
         .arg(path)
         .args(["/inheritance:r", "/grant:r"])
         .arg(format!("*{sid}:F"))
@@ -543,7 +544,7 @@ pub fn ensure_key(key: &Path) -> Option<String> {
         for stale in [key, public.as_path()] {
             let _ = std::fs::remove_file(stale);
         }
-        let ok = Command::new("ssh-keygen")
+        let ok = ragon_safegit::programs::start("ssh-keygen")
             .args(["-q", "-t", "ed25519", "-N", "", "-C", KEY_COMMENT, "-f"])
             .arg(key)
             .stdout(Stdio::null())
@@ -591,12 +592,21 @@ pub fn forced_command(exe: &str, tag: &str) -> Result<String, String> {
     Ok(format!("{exe} node serve-job --key {tag}"))
 }
 
-/// The node's own forced command: this executable, `node serve-job --key <tag>`.
+/// The node's own forced command: this executable by its full path, `node serve-job --key <tag>`. sshd's
+/// login shell would look any other name up again, so without that path no key is authorised.
 fn serve_command(tag: &str) -> String {
-    let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "ragon".into());
+    serve_command_of(std::env::current_exe(), tag)
+}
+
+fn serve_command_of(own: std::io::Result<PathBuf>, tag: &str) -> String {
+    let exe = own.map_err(|e| format!("Ragon cannot tell which program it is ({e}), so no key is authorised."));
+    let exe = exe.and_then(|exe| match ragon_safegit::programs::is_full(&exe) {
+        true => Ok(exe.display().to_string()),
+        false => Err(format!("{} is not the full path of Ragon, so no key is authorised.", exe.display())),
+    });
     // An unusable path gives a line `authorized_line` refuses (it ends in a backslash), never a
     // command that runs something else.
-    forced_command(&exe, tag).unwrap_or_else(|e| {
+    exe.and_then(|exe| forced_command(&exe, tag)).unwrap_or_else(|e| {
         eprintln!("{e}");
         "\\".into()
     })
@@ -872,8 +882,8 @@ pub fn run_serve_job(args: &[String]) -> i32 {
 fn serve_advisor(words: &[String], tag: &str) -> i32 {
     use ragon_supervisor::advisor_answers;
 
-    let (now, mut out, mut err) = (std::time::SystemTime::now(), std::io::stdout(), std::io::stderr());
-    advisor_answers::folder().and_then(|folder| advisor_answers::serve(&folder, words, tag, now, &mut out, &mut err)).unwrap_or_else(|| {
+    let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    advisor_answers::folder().and_then(|folder| advisor_answers::serve(&folder, words, tag, &advisor_answers::since_boot, &mut out, &mut err)).unwrap_or_else(|| {
         eprintln!("{REFUSAL}");
         2
     })
@@ -1208,7 +1218,7 @@ fn parse_node_answer(text: &str) -> Option<(String, String)> {
 
 /// Sends the key and checks that the node answers through it. The attempt is on record from before the
 /// key is sent until the node has given it back, however either of them ends.
-fn authorize_and_confirm(mut attempt: Attempt<'_>, public: &str, login: impl FnOnce() -> Command) -> std::io::Result<bool> {
+fn authorize_and_confirm(mut attempt: Attempt<'_>, public: &str, login: impl FnOnce() -> Given) -> std::io::Result<bool> {
     if let Err(error) = attempt.records.publish_provisional(&mut attempt.record) {
         if attempt.earlier.is_none() {
             let _ = attempt.records.drop_pairing(attempt.record["node"].as_str().unwrap_or_default());
@@ -1233,7 +1243,7 @@ fn authorize_and_confirm(mut attempt: Attempt<'_>, public: &str, login: impl FnO
 
 /// Runs the login that authorises the key. What it says is passed on as it comes, and read: whether the
 /// node may have the key depends on it. ssh asks for the password on the terminal itself.
-fn send_key(mut login: Command, public: &str) -> Reply {
+fn send_key(mut login: Given, public: &str) -> Reply {
     let mut child = match login.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
         Ok(child) => child,
         // Nothing was sent.
@@ -1271,7 +1281,7 @@ fn passed_on(mut pipe: impl std::io::Read + Send + 'static, mut shown: impl std:
 
 /// Asks the node behind `target` (`user@host`) for one operation, over the pairing key.
 pub(crate) fn ask(home: &Path, target: &str, node: &str, port: u16, request: &str, timeout: std::time::Duration) -> Reply {
-    let output = Command::new("ssh")
+    let output = ragon_safegit::programs::start("ssh")
         .args(ssh_options(&key_path(home), &nodes_dir(home).join("known_hosts"), node, port))
         .arg("-n")
         .arg(target)
@@ -1322,7 +1332,7 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
     let mut found: Option<(String, String, &'static str)> = None;
     for (id_command, authorize_command) in PAIR_REMOTE_COMMANDS {
         let ask_id = |own_connection: &[&str]| {
-            let mut login = Command::new("ssh");
+            let mut login = ragon_safegit::programs::start("ssh");
             login.args(own_connection).args(login_options(&known, PENDING_ALIAS, port, "accept-new"));
             login.arg("-n").arg(target).arg(id_command).stderr(Stdio::null()).output()
         };
@@ -1369,7 +1379,7 @@ pub fn run_pair(target: &str, port: u16) -> i32 {
                 ask: &|request, timeout| ask(&home, target, id, port, request, timeout),
             };
             authorize_and_confirm(attempt, &public, || {
-                let mut login = Command::new("ssh");
+                let mut login = ragon_safegit::programs::start("ssh");
                 login.args(login_options(&known, &host_alias(id), port, "yes")).arg(target).arg(authorize_command);
                 login
             })
@@ -2003,6 +2013,25 @@ mod tests {
         for bad in [&["serve-job"][..], &["serve-job", "--key"], &["serve-job", "--key", "x"], &["serve-job", "--key", tag, "info"], &["id", "--key", tag]] {
             assert_eq!(serve_key(&words(bad)), None, "{bad:?}");
         }
+    }
+
+    /// sshd's login shell would look a bare or relative name up again: no such line is ever written.
+    #[test]
+    fn no_key_is_authorised_while_this_programs_full_path_is_unknown() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("authorized_keys");
+        let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJ1Yh0n7lC0m5p4xkq7m7u0yJwT2dJb5m6m2m1m0m9m8 peer";
+        let unknown = || Err(std::io::Error::from(std::io::ErrorKind::NotFound));
+        for (case, own) in [("unknown", unknown as fn() -> std::io::Result<PathBuf>), ("bare", || Ok("ragon".into())), ("relative", || Ok("bin/ragon".into()))] {
+            std::fs::write(&path, "ssh-ed25519 AAAA mine\n").unwrap();
+            let refused = authorize(&path, key, &|tag| serve_command_of(own(), tag));
+            assert!(refused.is_err(), "{case}: {refused:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "ssh-ed25519 AAAA mine\n", "{case}");
+        }
+        let own = folder.path().join("ragon");
+        let expected = format!("command=\"{} node serve-job --key", own.display());
+        authorize(&path, key, &|tag| serve_command_of(Ok(own.clone()), tag)).unwrap();
+        assert!(std::fs::read_to_string(&path).unwrap().contains(&expected));
     }
 
     #[test]

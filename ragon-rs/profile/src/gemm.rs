@@ -8,7 +8,6 @@
 use crate::output;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 pub const DEFAULT_ROWS: [u32; 5] = [1, 16, 32, 48, 64];
 const BENCH: &str = "ragon-stream-tests";
@@ -82,13 +81,9 @@ pub fn table(r: &Value) -> String {
 
 fn find_bench(given: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = given {
-        return p.is_file().then(|| p.to_path_buf());
+        return ragon_safegit::programs::chosen(p.as_os_str(), Path::new(".")).ok().filter(|p| p.is_file());
     }
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .map(|d| d.join(BENCH))
-        .find(|p| p.is_file())
+    ragon_safegit::programs::find(BENCH).ok()
 }
 
 pub fn run(args: &[String]) -> i32 {
@@ -147,10 +142,8 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     let started = chrono::Utc::now();
-    let run = Command::new(&bench)
-        .arg("--bench-groups")
-        .env("RAGON_BENCH_MS", ms.to_string())
-        .output();
+    let run = ragon_safegit::programs::given(&bench)
+        .and_then(|mut bench| bench.arg("--bench-groups").env("RAGON_BENCH_MS", ms.to_string()).output());
     let text = match run {
         Ok(o) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
         Ok(o) => {

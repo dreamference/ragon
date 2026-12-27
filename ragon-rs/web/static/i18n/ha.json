@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} a kan {host} tana neman shiga da asusunka na Ragon.",
   "access.js.authorizeApp": "{app} tana neman shiga da asusunka na Ragon.",
   "access.js.allowNamed": "Ba {app} izini",
-  "access.js.wrongAccount": "Wannan ragon web na wani asusu daban ne."
+  "access.js.wrongAccount": "Wannan ragon web na wani asusu daban ne.",
+  "access.invite.pageTitle": "Zaɓi kalmar sirrinka - Ragon",
+  "access.invite.heading": "Zaɓi kalmar sirrinka",
+  "access.invite.inviteIntro": "Zaɓi suna da kalmar sirri don asusunka a wannan node.",
+  "access.invite.resetIntro": "Zaɓi sabuwar kalmar sirri don asusunka. Zaman da ka buɗe za su ƙare.",
+  "access.invite.codeIntro": "Shigar da lambar gayyatarka, ko buɗe hanyar haɗin da aka ba ka.",
+  "access.invite.repeat": "Maimaita kalmar sirri",
+  "access.invite.save": "Saita kalmar sirri",
+  "access.invite.next": "Ci gaba",
+  "access.invite.notEncrypted": "Wannan adireshin ba a ɓoye shi ba, don haka ba za a iya saita kalmar sirri a nan ba. Nemi sabuwar hanya daga mai gudanarwa.",
+  "access.js.inviteInvalid": "Wannan hanyar haɗi ko lamba ba ta aiki, an riga an yi amfani da ita ko lokacinta ya ƙare. Nemi sabuwa.",
+  "access.js.inviteLimited": "An yi ƙoƙari da yawa. Jira ƴan mintuna ka sake gwadawa.",
+  "access.js.inviteName": "Suna yana da haruffa, lambobi, ɗigo, layin ƙasa ko karan ɗori 1 zuwa 32.",
+  "access.js.invitePassword": "Ba za a iya amfani da wannan kalmar sirri ba. Yi amfani da haruffa 12 zuwa 256, kada ta zama sananniya.",
+  "access.js.inviteMismatch": "Kalmomin sirrin biyu ba iri ɗaya ba ne.",
+  "access.js.inviteCompany": "Shiga da asusun kamfaninka maimakon haka.",
+  "access.js.inviteDone": "An saita kalmar sirrinka. Shiga a matsayin {name}.",
+  "access.js.inviteElsewhere": "An saita kalmar sirrinka. Shiga a matsayin {name} a manhajar Ragon ko da ragon login a na'urarka."
 }

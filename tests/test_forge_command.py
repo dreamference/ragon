@@ -234,6 +234,8 @@ def test_each_repository_line_names_its_kind_archive_anonymity_destination_and_p
             "private": False,
             "archived": True,
             "mirror": True,
+            "original_url": "http://forge-record:3200/o/a.git",
+            "mirror_interval": "10m0s",
             "mirror_updated": "not a time",
         },
     ]
@@ -248,6 +250,28 @@ def test_each_repository_line_names_its_kind_archive_anonymity_destination_and_p
     assert ForgeCommand.repository_lines() == [
         "  o/a: shared, archived, anonymity full, → gh/a, pulled never",
         "  o/b: private, anonymity full",
+    ]
+
+
+def test_a_half_made_mirror_is_named_and_not_shown_as_pulled(monkeypatch):
+    half_made = {
+        "full_name": "o/r",
+        "private": False,
+        "mirror": True,
+        "original_url": "http://forge-record:3200/o/r.git",
+        "empty": True,
+        "size": 0,
+        "mirror_interval": "",
+        "mirror_updated": "0001-01-01T00:00:00Z",
+    }
+    monkeypatch.setattr(ForgeRepositories, "all", classmethod(lambda cls: [half_made]))
+    monkeypatch.setattr(
+        ForgeRepositories,
+        "settings",
+        classmethod(lambda cls, name: {"scope": "off", "github": None}),
+    )
+    assert ForgeCommand.repository_lines() == [
+        "  o/r: shared, anonymity off, not a working mirror (`forge mirrors sync` on the record)"
     ]
 
 

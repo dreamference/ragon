@@ -155,6 +155,9 @@ def assemble(
     copy_tree(forge / "forge" / "LICENSES", notices / "forge")
     copy(forge / "forge" / "SOURCE.txt", notices / "forge" / "SOURCE.txt")
     copy_tree(programs, bin_dir)
+    for required in ("ragon-admin.exe", "advisor-runtime/python312.dll"):
+        if not (bin_dir / required).is_file():
+            raise SystemExit(f"Advisor setup needs bin/{required}")
     if not (bin_dir / GPU_LIBRARY).is_file():
         raise SystemExit(f"image-search needs bin/{GPU_LIBRARY}")
     for name in RUNTIME:

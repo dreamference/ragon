@@ -48,6 +48,8 @@ fs.appendFileSync(${JSON.stringify(path.join(home, "runs.jsonl"))}, JSON.stringi
 if (process.argv.includes("app-server")) fs.writeFileSync(${JSON.stringify(path.join(home, "server.pid"))}, String(process.pid));
 if (process.argv[2] === "airgapped") { console.log('{"level":"off","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
+// A node without accounts, as the launcher says it: the app acts only once it is confirmed who is in (tracker #4645).
+if (process.argv[2] === "login" && process.argv[3] === "status") { console.log('{"lang":"en","text":{},"reachable":true,"accounts":false,"setup":false,"local":true,"node":"stub-node","primary":"stub-node","primaryId":"stub-node-id","signedIn":false,"user":null,"role":null,"apiKey":false,"error":null}'); process.exit(0); }
 const log = ${JSON.stringify(path.join(home, "received.jsonl"))};
 const rl = require("readline").createInterface({ input: process.stdin });
 let started = null;

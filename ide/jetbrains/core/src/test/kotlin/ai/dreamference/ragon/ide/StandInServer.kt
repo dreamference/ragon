@@ -46,7 +46,8 @@ object StandInServer {
                         Thread.sleep(1_000)
                     }
                     val info = Json.asObject(Json.asObject(message["params"])?.get("clientInfo"))
-                    println(Json.stringify(obj("id" to id, "result" to obj("userAgent" to "stand-in", "echoedClient" to info?.get("name")))))
+                    println(Json.stringify(obj("id" to id, "result" to obj("userAgent" to "stand-in", "echoedClient" to info?.get("name"),
+                        "echoedCapabilities" to Json.asObject(message["params"])?.get("capabilities")))))
                 }
                 message["method"] == "initialized" -> println(Json.stringify(obj("method" to "stand-in/initialized-seen", "params" to obj())))
                 message["method"] == "feedback/upload" -> println(Json.stringify(obj(FAILED to "the Ragon UI does not send feedback/upload", "id" to id)))

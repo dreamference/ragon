@@ -16,7 +16,7 @@ use super::hop::{self, Hop};
 use super::jobs::{BUNDLE_CAP, BundleDownload, BundleError};
 
 use super::{
-    Boxed, DurableReceipt, Fleet, JobBoard, JobError, LogChunk, NodeInfo, Receipt, RunAnswer,
+    Boxed, ChoicesError, DurableReceipt, Fleet, JobBoard, JobError, LogChunk, NodeInfo, Receipt, RunAnswer,
     RunRequest, Runner,
 };
 use crate::policy::AdminCatalogue;
@@ -79,18 +79,22 @@ fn process_home(is_windows: bool) -> Option<PathBuf> {
     }
 }
 
+/// The `ragon-admin` to run. One that the user named is that file or an error with its name: another
+/// installation never stands in for it.
 pub(super) fn resolve_admin_executable_for(
     home: &Path,
     launcher: &Path,
     env_override: Option<&OsStr>,
     path_env: Option<&OsStr>,
     is_windows: bool,
-) -> PathBuf {
+) -> std::io::Result<PathBuf> {
     if let Some(raw) = env_override.filter(|v| !v.is_empty()) {
-        let explicit = PathBuf::from(raw);
-        if explicit.is_file() {
-            return explicit;
+        let explicit = ragon_safegit::programs::chosen(raw, Path::new("."))?;
+        if !explicit.is_file() {
+            let why = format!("RAGON_ADMIN_BIN names {}, which is no file", raw.to_string_lossy());
+            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, why));
         }
+        return Ok(explicit);
     }
     let names: &[&str] = if is_windows {
         &["ragon-admin.exe", "ragon-admin.cmd", "ragon-admin"]
@@ -125,7 +129,7 @@ pub(super) fn resolve_admin_executable_for(
         for name in names {
             let candidate = dir.join(name);
             if candidate.is_file() {
-                return candidate;
+                return Ok(candidate);
             }
         }
     }
@@ -140,19 +144,20 @@ pub(super) fn resolve_admin_executable_for(
         } else {
             std::env::split_paths(raw_path).collect()
         };
-        for dir in path_dirs {
+        // An entry that names no full folder is read in the working folder, which may be a project.
+        for dir in path_dirs.into_iter().filter(|dir| ragon_safegit::programs::is_full(dir) || (is_windows && !cfg!(windows))) {
             for name in names {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
-                    return candidate;
+                    return Ok(candidate);
                 }
             }
         }
     }
-    home.join(".local/bin").join(names[0])
+    Ok(home.join(".local/bin").join(names[0]))
 }
 
-pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> PathBuf {
+pub(crate) fn resolve_admin_executable(home: &Path, launcher: &Path) -> std::io::Result<PathBuf> {
     let is_windows = cfg!(windows);
     let use_ambient = process_home(is_windows).as_deref() == Some(home);
     let env_override = use_ambient
@@ -193,8 +198,14 @@ pub fn install(server: &Server, home: &Path) {
     server
         .admin
         .jobs
-        .set_backup_command(Arc::new(move || reader.command(reader.executable())));
-    let emergency = Arc::new(super::emergency::AdminCommand { home: runtime.home.clone(), executable: runtime.executable() });
+        .set_backup_command(Arc::new(move || reader.command()));
+    let emergency: Arc<dyn super::emergency::Emergency> = match runtime.executable() {
+        Ok(executable) => Arc::new(super::emergency::AdminCommand { home: runtime.home.clone(), executable }),
+        Err(error) => {
+            eprintln!("Admin mode does not start ragon-admin: {error}");
+            Arc::new(super::emergency::NoEmergency)
+        }
+    };
     server.admin.set_parts(move |parts| {
         parts.emergency = emergency;
         parts.fleet = runtime.clone();
@@ -366,25 +377,30 @@ impl Runner for LocalRuntime {
         })
     }
 
-    fn choices(&self, node: String, list: String) -> Boxed<Option<Vec<String>>> {
+    fn read_choices(&self, node: String, list: String, admin: (String, String)) -> Boxed<Result<Option<Vec<String>>, ChoicesError>> {
         let runtime = self.clone();
         Box::pin(async move {
-            if runtime.ready().ok()?.id != node {
-                return None;
-            }
-            let payload = json!({"op": "choices", "list": list});
-            let result = match runtime.read_worker.query(&payload, RESPONSE_CAP).await {
-                Ok(answer) => answer,
-                Err(super::warm_worker::WarmError::LegacyOneshot) => {
-                    runtime.exec_json(payload, RESPONSE_CAP).await.ok()?
+            let unread = || ChoicesError::Failed(super::text::say(super::text::NOT_READY, &[]));
+            let result = if runtime.ready().map_err(|_| unread())?.id == node {
+                let payload = json!({"op": "choices", "list": list});
+                match runtime.read_worker.query(&payload, RESPONSE_CAP).await {
+                    Ok(answer) => answer,
+                    Err(super::warm_worker::WarmError::LegacyOneshot) => {
+                        runtime.exec_json(payload, RESPONSE_CAP).await.map_err(|_| unread())?
+                    }
+                    Err(_) => return Err(unread()),
                 }
-                Err(_) => return None,
+            } else {
+                runtime.member_choices(node, list, admin).await?
             };
-            if result["ok"] != true {
-                return None;
-            }
-            let items = result["fields"]["items"].as_array()?;
-            Some(items.iter().filter_map(|item| item["id"].as_str().map(str::to_owned)).collect())
+            let items = result["fields"]["items"].as_array().filter(|_| result["ok"] == true);
+            let Some(items) = items else {
+                let said = result["summary"].as_str().filter(|text| !text.trim().is_empty());
+                return Err(said.map_or_else(unread, |text| ChoicesError::Failed(text.to_owned())));
+            };
+            // One row without its value, and what the node offers is not known.
+            let values: Option<Vec<String>> = items.iter().map(|item| item["id"].as_str().map(str::to_owned)).collect();
+            values.map(Some).ok_or_else(unread)
         })
     }
 
@@ -678,6 +694,39 @@ impl JobBoard for LocalRuntime {
 }
 
 impl LocalRuntime {
+    /// A paired member's own `choices` answer, over the signed hop that carries its reads.
+    async fn member_choices(&self, node: String, list: String, (admin_id, admin_name): (String, String)) -> Result<Value, ChoicesError> {
+        if !self.is_primary() {
+            return Err(ChoicesError::Failed(super::text::say(super::text::NOT_READY, &[])));
+        }
+        let Some(_place) = place(&self.member_reads).await else {
+            return Err(ChoicesError::Busy);
+        };
+        let runtime = Arc::new(self.clone());
+        let names_runtime = runtime.clone();
+        let answer = Hop {
+            signer: runtime.clone(),
+            clock: runtime.clone(),
+            resolver: runtime.clone(),
+            transport: runtime,
+            ticket: None,
+            names: Arc::new(move |id| names_runtime.member(id).map_or_else(|| id.into(), |node| node.name)),
+        }
+        .run(RunRequest {
+            node, action: "choices".into(), inputs: json!({ "list": list }), risk: "read".into(), job: false,
+            step_up: false, request_key: String::new(), admin_id, admin_name,
+        })
+        .await;
+        match answer {
+            RunAnswer::Done { result } => Ok(result),
+            RunAnswer::Failed { reason } => Err(ChoicesError::Failed(reason)),
+            RunAnswer::Busy => Err(ChoicesError::Busy),
+            RunAnswer::Started { .. } | RunAnswer::Unavailable => {
+                Err(ChoicesError::Failed(super::text::say(super::text::NOT_READY, &[])))
+            }
+        }
+    }
+
     fn config(&self) -> PathBuf {
         self.home.join(".config/dreamference")
     }
@@ -759,13 +808,14 @@ impl LocalRuntime {
         })
     }
 
-    fn executable(&self) -> PathBuf {
+    fn executable(&self) -> std::io::Result<PathBuf> {
         (self.resolver)()
     }
 
     async fn control(&self, payload: Value) -> Result<Value, ()> {
         let mut child = self
-            .command(self.executable())
+            .command()
+            .map_err(|_| ())?
             .args(["node", "admin-hop"])
             .spawn()
             .map_err(|_| ())?;
@@ -774,8 +824,13 @@ impl LocalRuntime {
         serde_json::from_str(output.lines().last().ok_or(())?).map_err(|_| ())
     }
 
-    fn command(&self, program: impl AsRef<Path>) -> Command {
-        let mut command = Command::new(program.as_ref());
+    /// `ragon-admin`, ready to start.
+    fn command(&self) -> std::io::Result<Command> {
+        self.command_of(self.executable()?)
+    }
+
+    fn command_of(&self, program: impl AsRef<OsStr>) -> std::io::Result<Command> {
+        let mut command = Command::from(ragon_safegit::programs::given(program)?.into_program()?);
         command
             .current_dir(&self.home)
             .env("HOME", &self.home)
@@ -786,7 +841,7 @@ impl LocalRuntime {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        command
+        Ok(command)
     }
 
     fn finish_short_result(result: Value) -> RunAnswer {
@@ -827,7 +882,7 @@ impl LocalRuntime {
             }
         }
         let payload = payload.to_string();
-        let Ok(mut child) = self.command(self.executable()).arg("admin-exec").spawn() else {
+        let Ok(mut child) = self.command().and_then(|mut command| command.arg("admin-exec").spawn()) else {
             return RunAnswer::Unavailable;
         };
         let collect = async {
@@ -895,7 +950,8 @@ impl LocalRuntime {
 
     async fn exec_json(&self, payload: Value, cap: u64) -> Result<Value, ()> {
         let mut child = self
-            .command(self.executable())
+            .command()
+            .map_err(|_| ())?
             .arg("admin-exec")
             .spawn()
             .map_err(|_| ())?;
@@ -910,7 +966,7 @@ impl LocalRuntime {
 
     fn ready(&self) -> Result<NodeInfo, JobError> {
         let local = self.local_node().ok_or(JobError::Unavailable)?;
-        if !self.owns_local() || !self.executable().is_file() {
+        if !self.owns_local() || !self.executable().is_ok_and(|admin| admin.is_file()) {
             return Err(JobError::Unavailable);
         }
         Ok(local)
@@ -1100,7 +1156,8 @@ impl LocalRuntime {
         let command = serde_json::from_str::<Vec<String>>(address).map_err(|_| ())?;
         let (program, args) = command.split_first().ok_or(())?;
         let mut child = self
-            .command(program)
+            .command_of(program)
+            .map_err(|_| ())?
             .args(args)
             .arg(operation)
             .spawn()
@@ -1819,7 +1876,8 @@ impl hop::Transport for LocalRuntime {
             let command = command?;
             let (program, args) = command.split_first().ok_or(())?;
             let mut child = runtime
-                .command(program)
+                .command_of(program)
+                .map_err(|_| ())?
                 .args(args)
                 .arg(operation)
                 .spawn()
@@ -2132,6 +2190,94 @@ esac
         result.unwrap();
     }
 
+    /// The page's pick for a paired member asks that member, signed like every other read of it
+    /// (tracker #4273): the list was always empty there.
+    #[tokio::test]
+    async fn a_pick_for_a_member_is_answered_by_that_member() {
+        let home = std::env::temp_dir().join(format!("ragon-admin-picks-{}", rand::random::<u64>()));
+        let (config, bin) = (home.join(".config/dreamference"), home.join(".local/bin"));
+        std::fs::create_dir_all(config.join("nodes")).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let primary = "11111111-1111-4111-8111-111111111111";
+        let member = "22222222-2222-4222-8222-222222222222";
+        std::fs::write(config.join("node-id"), primary).unwrap();
+        std::fs::write(config.join("node-advertise.json"), r#"{"name":"Primary","auth":"primary"}"#).unwrap();
+        std::fs::write(
+            config.join(format!("nodes/{member}.json")),
+            json!({"node": member, "name": "Attic", "user": "sample"}).to_string(),
+        )
+        .unwrap();
+        let (admin, ssh) = (bin.join("ragon-admin"), bin.join("fixture-ssh"));
+        std::fs::write(&admin, format!(r#"#!/bin/sh
+request={SORTED_REQUEST}
+case "$request" in
+  *'"op":"choices"'*) printf '%s\n' '{{"ok":true,"fields":{{"list":"model.list","items":[{{"id":"org/here","label":"org/here"}}]}}}}' ;;
+  *'"op":"resolve"'*) printf '%s\n' '["{ssh}"]' ;;
+  *'"act":"choices"'*'"name":"root"'*'"op":"admin-action"'*'"sub":"u1"'*'"op":"sign"'*) printf '%s\n' '"fixture-signature"' ;;
+  *) exit 1 ;;
+esac
+"#, ssh = ssh.display())).unwrap();
+        std::fs::write(&ssh, format!(r#"#!/bin/sh
+request={SORTED_REQUEST}
+[ "$1" = admin-action ] || exit 2
+case "$request" in
+  '{{"action":"choices",'*'"inputs":{{"list":"model.list"}}'*'"token":"fixture-signature"'*)
+    printf '%s\n' '{{"ok":true,"fields":{{"list":"model.list","items":[{{"id":"org/there","label":"org/there"}},{{"id":"plain","label":"plain"}}]}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"node.jobs"}}'*)
+    printf '%s\n' '{{"ok":false,"refused":"update_node","summary":"This node runs 0.9.11; update it to use this page."}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"adapter.list"}}'*) printf '%s\n' '{{"ok":true,"fields":{{}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"node.services"}}'*) printf '%s\n' '{{"ok":true,"fields":{{"items":[]}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"index.dirs"}}'*)
+    printf '%s\n' '{{"ok":true,"fields":{{"items":[{{"id":"one"}},{{"label":"two"}}]}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"swe-bench.runs"}}'*) printf '%s\n' '{{"ok":true,"fields":{{"items":[{{"id":7}}]}}}}' ;;
+  '{{"action":"choices",'*'"inputs":{{"list":"swe-bench.files"}}'*) printf '%s\n' '{{"ok":true,"fields":{{"items":["one"]}}}}' ;;
+  *) exit 3 ;;
+esac
+"#)).unwrap();
+        for script in [&admin, &ssh] {
+            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let server = Server::new(Config::for_test(&home, home.join("ragon"), 3100)).unwrap();
+        install(&server, &home);
+        let caller = super::super::Caller {
+            user_id: "u1".into(), username: "root".into(), key: None, key_hash: String::new(), client: "web",
+            reach: super::super::Reach::Node, loopback_peer: false, owner: false, ask: None,
+        };
+        let headers = axum::http::HeaderMap::new();
+        let pick = async |node: &str, list: &str| {
+            let picker = super::super::Picker { node: node.into(), list: list.into() };
+            let response = super::super::pick(&server, &caller, &headers, picker).await;
+            let status = response.status().as_u16();
+            let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            (status, serde_json::from_slice::<Value>(&body).unwrap())
+        };
+        assert_eq!(pick(primary, "model.list").await, (200, json!({ "items": ["org/here"] })));
+        assert_eq!(pick(member, "model.list").await, (200, json!({ "items": ["org/there", "plain"] })));
+        // A list that did not come is no empty list: the page gets the member's own words.
+        let (status, body) = pick(member, "node.jobs").await;
+        assert_eq!(status, 502, "{body}");
+        assert_eq!(body["error"], "This node runs 0.9.11; update it to use this page.");
+        // Read and empty is a list; one row that cannot be read makes the whole answer unread.
+        assert_eq!(pick(member, "node.services").await, (200, json!({ "items": [] })));
+        for list in ["adapter.list", "remote.peers", "index.dirs", "swe-bench.runs", "swe-bench.files"] {
+            let (status, body) = pick(member, list).await;
+            assert_eq!(status, 502, "{list}: {body}");
+            assert!(body["error"].as_str().is_some_and(|text| !text.is_empty()) && body.get("items").is_none(), "{list}: {body}");
+        }
+        // A picked value with a `/` is one the member itself offered, or it is refused.
+        let catalogue = &server.policy.admin_actions;
+        let lists = async |node: &str| {
+            let inputs = json!({ "modelName": "org/there" });
+            super::super::lists_for_slashes(&server, node, "main-model.set", &inputs, &caller, &headers, false).await.unwrap()
+        };
+        let inputs = json!({ "modelName": "org/there" });
+        assert!(catalogue.vet_inputs("main-model.set", &inputs, &lists(member).await).is_ok());
+        assert!(catalogue.vet_inputs("main-model.set", &inputs, &lists(primary).await).is_err());
+        std::fs::remove_file(&ssh).unwrap();
+        assert!(catalogue.vet_inputs("main-model.set", &inputs, &lists(member).await).is_err());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
     #[tokio::test]
     async fn a_start_and_a_cancel_go_through_while_reads_hold_every_member_place() {
         let home = std::env::temp_dir().join(format!("ragon-admin-places-{}", rand::random::<u64>()));
@@ -2397,7 +2543,7 @@ sys.exit(2)
         let win_launcher = root.join("win-app/ragon.exe");
         std::fs::create_dir_all(&win_home).unwrap();
         let fallback_win =
-            resolve_admin_executable_for(&win_home, &win_launcher, None, None, true);
+            resolve_admin_executable_for(&win_home, &win_launcher, None, None, true).unwrap();
         assert_eq!(fallback_win, win_home.join(".local/bin/ragon-admin.exe"));
         assert!(!fallback_win.is_file());
 
@@ -2416,7 +2562,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             cmd_bin
         );
         let exe_on_path = win_path_b.join("ragon-admin.exe");
@@ -2428,7 +2574,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             cmd_bin
         );
         let exe_in_first = win_path_a.join("ragon-admin.exe");
@@ -2440,7 +2586,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             exe_in_first
         );
 
@@ -2455,7 +2601,7 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             win_sibling
         );
 
@@ -2470,12 +2616,14 @@ sys.exit(2)
                 None,
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             win_appdata
         );
 
         // Explicit RAGON_ADMIN_BIN override wins over all locations.
         let win_override = root.join("override-ragon-admin.exe");
+        let missing = resolve_admin_executable_for(&win_home, &win_launcher, Some(win_override.as_os_str()), Some(OsStr::new(&joined_win_path)), true).unwrap_err();
+        assert!(missing.to_string().contains(win_override.to_str().unwrap()), "nothing else is taken for it: {missing}");
         std::fs::write(&win_override, "mz").unwrap();
         assert_eq!(
             resolve_admin_executable_for(
@@ -2484,7 +2632,7 @@ sys.exit(2)
                 Some(win_override.as_os_str()),
                 Some(OsStr::new(&joined_win_path)),
                 true
-            ),
+            ).unwrap(),
             win_override
         );
 
@@ -2503,7 +2651,7 @@ sys.exit(2)
                 None,
                 Some(mac_path_dir.as_os_str()),
                 false
-            ),
+            ).unwrap(),
             mac_brew
         );
 
@@ -2518,7 +2666,7 @@ sys.exit(2)
                 None,
                 Some(mac_path_dir.as_os_str()),
                 false
-            ),
+            ).unwrap(),
             mac_app_support
         );
 
@@ -2532,11 +2680,28 @@ sys.exit(2)
                 None,
                 Some(mac_path_dir.as_os_str()),
                 false
-            ),
+            ).unwrap(),
             mac_share_venv
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// What the user named, and only that: another installation never stands in for it.
+    #[test]
+    fn an_override_that_leads_to_no_file_is_refused_by_its_name() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let installed = home.join(".local/bin/ragon-admin");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, "#!/bin/sh\n").unwrap();
+        let named = root.path().join("chosen/ragon-admin.exe");
+        for windows in [false, true] {
+            for value in [named.as_os_str(), OsStr::new("no-such-ragon-admin")] {
+                let answer = format!("{:?}", resolve_admin_executable_for(&home, &root.path().join("ragon"), Some(value), None, windows));
+                assert!(answer.starts_with("Err(") && answer.contains(value.to_str().unwrap()), "windows {windows}, {value:?}: {answer}");
+            }
+        }
     }
 
     #[tokio::test]

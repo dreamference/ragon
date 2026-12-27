@@ -271,6 +271,14 @@ class AdminClusterIndexActions:
         )
 
     @classmethod
+    def index_folder(cls, picked: str) -> Path | None:
+        """The folder behind an ID of `index_dirs`, or None when no registered folder has it."""
+        for root in cls._registered_context_roots():
+            if sha256(os.fsencode(root)).hexdigest() == picked:
+                return root if root.is_dir() else None
+        return None
+
+    @classmethod
     def _memory_budget_mb(cls) -> int:
         cfg = ConfigPathResolver.user_path()
         raw = (

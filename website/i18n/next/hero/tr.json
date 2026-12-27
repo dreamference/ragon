@@ -1,4 +1,5 @@
 {
+  "hero.api_support": "API desteği uç noktaya ve alana göre değişir.",
   "hero.title": "Kendi donanımınızda Anthropic ve OpenAI ile aynı seviyede.",
   "hero.lede": "Varsayılan olarak hiçbir telemetri makineden çıkmaz.",
   "hero.install": "Kur",

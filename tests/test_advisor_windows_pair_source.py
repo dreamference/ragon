@@ -3,6 +3,7 @@
 import hashlib
 import json
 import shutil
+import sys
 from collections.abc import Iterable
 from pathlib import Path
 from types import SimpleNamespace
@@ -256,6 +257,23 @@ def test_a_computer_that_packs_other_bytes_is_refused_at_the_first_file(pair, mo
     assert pair.scm.image is None
 
 
+def test_a_computer_that_cannot_pack_is_refused_before_any_download(pair, monkeypatch, capsys):
+    """Trackers #3150 and #3659: no packed half is published, so without PyTorch there is none."""
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert setup(pair) == 1
+    said = capsys.readouterr().out
+    assert "PyTorch does not load" in said and "no packed half is published" in said
+    assert "Nothing was switched" in said
+    assert pair.checkpoint.served == [] and held(pair) == {}
+    assert pair.scm.image is None
+
+
+def test_a_half_that_is_already_packed_needs_no_pytorch(pair, monkeypatch):
+    assert setup(pair) == 0
+    monkeypatch.setitem(sys.modules, "torch", None)
+    assert setup(pair) == 0
+
+
 def test_a_checkpoint_that_is_not_the_pinned_one_is_not_packed(pair, capsys):
     (pair.checkpoint.folder / "part-0.safetensors").write_bytes(b"another model")
     assert setup(pair) == 1
@@ -272,6 +290,19 @@ def test_a_purge_deletes_a_checkpoint_file_that_a_cut_off_setup_left(pair, monke
     assert any("part-0" in name for name in held(pair))
     assert AdvisorService(pair.env).remove(purge=True) == 0
     assert not (pair.env.root / "model").exists()
+
+
+@pytest.mark.parametrize("name", ["personal.txt", "part-1.safetensors"])
+def test_packing_refuses_to_retire_an_unverified_checkpoint_file(pair, name, capsys):
+    cache = pair.env.root / "model" / "checkpoint" / "model"
+    cache.mkdir(parents=True)
+    other = cache / name
+    other.write_bytes(b"keep these bytes")
+
+    assert setup(pair) == 1
+    assert str(other) in capsys.readouterr().out
+    assert other.read_bytes() == b"keep these bytes"
+    assert not pair.scm.image and not pair.scm.grants and not pair.scm.running
 
 
 def test_the_build_pins_the_packed_halves_on_windows(monkeypatch, tmp_path):

@@ -47,7 +47,6 @@ use std::io::BufRead;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -153,14 +152,14 @@ impl Host {
     /// Whether the instance's unit runs (`systemctl is-active`). A scratch root has no units.
     pub fn unit_active(&self, instance: &Instance) -> bool {
         self.root == Path::new("/")
-            && Command::new("systemctl").args(["is-active", "--quiet", &instance.unit_name()]).status().map(|s| s.success()).unwrap_or(false)
+            && ragon_safegit::programs::start("systemctl").args(["is-active", "--quiet", &instance.unit_name()]).status().map(|s| s.success()).unwrap_or(false)
     }
 
     /// Whether the instance's unit stopped because Signal refused this device (exit 78, a
     /// configuration hold: it is not restarted and is not a crash). A scratch root has no units.
     pub fn unit_unlinked(&self, instance: &Instance) -> bool {
         self.root == Path::new("/")
-            && Command::new("systemctl")
+            && ragon_safegit::programs::start("systemctl")
                 .args(["show", "--property=ExecMainStatus", "--value", &instance.unit_name()])
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim() == unit::UNLINKED_EXIT.to_string())
@@ -762,7 +761,7 @@ fn run_bind(args: &[String]) -> i32 {
 }
 
 fn systemctl(args: &[&str]) -> i32 {
-    let status = Command::new("sudo").arg("systemctl").args(args).status();
+    let status = ragon_safegit::programs::start("sudo").arg("systemctl").args(args).status();
     status.map(|s| s.code().unwrap_or(1)).unwrap_or(1)
 }
 
@@ -857,7 +856,7 @@ pub fn status_line(instance: &Instance, status: Option<&serde_json::Value>, acti
 
 /// Runs one command and returns its combined output; prints it as it would appear.
 fn run_command(command: &[String], stdin: Option<&str>) -> Result<String, String> {
-    let mut child = Command::new(&command[0])
+    let mut child = ragon_safegit::programs::given(&command[0]).map_err(|err| format!("{}: {err}", command[0]))?
         .args(&command[1..])
         .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::inherit() })
         .stdout(Stdio::piped())
@@ -1021,7 +1020,7 @@ fn run_setup(args: &[String], invocation: &Invocation) -> i32 {
     let account_exists = host.account_exists(&instance.account());
     let java_present = setup::java_home().join("bin/java").exists();
     let signal_cli_present = setup::signal_cli_program().exists() && (arch != "aarch64" || setup::native_dir().join("libsignal_jni.so").exists());
-    let qrencode_present = Command::new("sh").args(["-c", "command -v qrencode"]).stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
+    let qrencode_present = ragon_safegit::programs::start("sh").args(["-c", "command -v qrencode"]).stdout(Stdio::null()).status().map(|s| s.success()).unwrap_or(false);
     // The bridges already here run from the installed binary: it is replaced only when it differs.
     let others: Vec<Instance> = host.instances();
     let installed = setup::installed_bridge(&host.path(unit::BRIDGE_PATH), &bridge);
@@ -1243,7 +1242,7 @@ pub(crate) fn account_binding_with(program: &Path, number: &str, parent: &Path) 
         return Err(());
     }
     let file = dir.join("binding.json");
-    let status = Command::new(program).args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status();
+    let status = ragon_safegit::programs::given(program).and_then(|mut command| command.args(["pair", "signal", "--identity", number, "--out"]).arg(&file).status());
     let text = std::fs::read_to_string(&file).ok();
     let _ = std::fs::remove_dir_all(&dir);
     let code = status.ok().and_then(|s| s.code());
@@ -1303,7 +1302,7 @@ fn register(instance: &Instance, arch: &str, number: &str, voice: bool) -> bool 
 fn link(instance: &Instance, arch: &str, node: &str) -> Option<(String, Option<String>, Option<u64>)> {
     let name = instance.link_name(node);
     let command = setup::signal_cli_bare(instance, arch, &["link", "-n", &name]);
-    let mut child = match Command::new(&command[0]).args(&command[1..]).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn() {
+    let mut child = match ragon_safegit::programs::given(&command[0]).and_then(|mut start| start.args(&command[1..]).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()) {
         Ok(child) => child,
         Err(err) => {
             eprintln!("❌ Could not start signal-cli: {err}");
@@ -1315,7 +1314,7 @@ fn link(instance: &Instance, arch: &str, node: &str) -> Option<(String, Option<S
     for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
         if line.starts_with("sgnl://") {
             println!("\nOn your phone: Signal → Settings → Linked devices → Link new device, and scan:\n");
-            let shown = Command::new("qrencode").args(["-t", "ANSIUTF8", "-m", "2", &line]).status().map(|s| s.success()).unwrap_or(false);
+            let shown = ragon_safegit::programs::start("qrencode").args(["-t", "ANSIUTF8", "-m", "2", &line]).status().map(|s| s.success()).unwrap_or(false);
             if !shown {
                 println!("(qrencode is not installed; make a QR code of this link with any tool:)");
             }
@@ -1435,7 +1434,7 @@ fn run_trust(instance: &Instance) -> i32 {
     if systemctl(&["stop", &unit_name]) != 0 {
         return 1;
     }
-    let status = Command::new("sudo")
+    let status = ragon_safegit::programs::start("sudo")
         .args(["-u", &instance.account(), unit::BRIDGE_PATH, "trust-owner", "--state", &instance.state_dir()])
         .status()
         .map(|s| s.code().unwrap_or(1))
@@ -1466,7 +1465,7 @@ fn run_delivery(args: &[String], host: &Host) -> i32 {
         eprintln!("❌ {err}");
         return 1;
     }
-    let mut command = Command::new("sudo");
+    let mut command = ragon_safegit::programs::start("sudo");
     command.args(["-u", &instance.account(), unit::BRIDGE_PATH, "delivery-set", "--state", &instance.state_dir()]);
     let Some(value) = value else {
         return command.status().map(|s| s.code().unwrap_or(1)).unwrap_or(1);
@@ -1563,7 +1562,7 @@ fn run_group(args: &[String], host: &Host, input: &mut impl BufRead) -> i32 {
         eprintln!("\nNot allowed: nothing was changed.");
         return 1;
     }
-    let mut command = Command::new("sudo");
+    let mut command = ragon_safegit::programs::start("sudo");
     command.args(["-u", &instance.account(), unit::BRIDGE_PATH, "group-set", "--state", &instance.state_dir(), change]);
     command.args(rest);
     if let Some(label) = flag(args, "--label") {

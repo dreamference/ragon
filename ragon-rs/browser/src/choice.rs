@@ -194,7 +194,7 @@ impl Seams {
 /// Starts the user's browser the normal way: the same command the person would use, no
 /// switches, so nothing opens a debugging port by itself (§5.2).
 fn start_user_browser(browser: &str) -> io::Result<()> {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let mut command;
     #[cfg(target_os = "macos")]
     {
@@ -202,7 +202,7 @@ fn start_user_browser(browser: &str) -> io::Result<()> {
             "Brave" => "Brave Browser",
             other => other.split(" (").next().unwrap_or(other),
         };
-        command = Command::new("open");
+        command = ragon_safegit::programs::start("open");
         command.arg("-a").arg(app);
     }
     #[cfg(not(target_os = "macos"))]
@@ -217,16 +217,16 @@ fn start_user_browser(browser: &str) -> io::Result<()> {
         };
         command = match browser {
             "Google Chrome (flatpak)" => {
-                let mut flatpak = Command::new("flatpak");
+                let mut flatpak = ragon_safegit::programs::start("flatpak");
                 flatpak.args(["run", "com.google.Chrome"]);
                 flatpak
             }
             "Chromium (flatpak)" => {
-                let mut flatpak = Command::new("flatpak");
+                let mut flatpak = ragon_safegit::programs::start("flatpak");
                 flatpak.args(["run", "org.chromium.Chromium"]);
                 flatpak
             }
-            _ => Command::new(program),
+            _ => ragon_safegit::programs::start(program),
         };
     }
     command

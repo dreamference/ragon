@@ -27,15 +27,28 @@ diff --git a/codex-rs/tui/src/bottom_pane/status_line_style.rs b/codex-rs/tui/sr
 diff --git a/codex-rs/tui/src/chatwidget/slash_dispatch.rs b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 --- a/codex-rs/tui/src/chatwidget/slash_dispatch.rs
 +++ b/codex-rs/tui/src/chatwidget/slash_dispatch.rs
-@@ -545,2 +545,3 @@
-             SlashCommand::Adapter => { let (l, m) = ragon_launcher::adapter::command(self.thread_id, self.current_model(), ""); self.add_plain_history_lines(l.into_iter().map(ratatui::text::Line::from).collect()); if let Some(m) = m { self.app_event_tx.send(AppEvent::UpdateModel(m)); } }
-+            SlashCommand::Whoami | SlashCommand::Password | SlashCommand::Apikey | SlashCommand::Sessions | SlashCommand::Users | SlashCommand::DeleteAccount => { let l = ragon_launcher::auth::slash::command(cmd.command(), ""); self.add_plain_history_lines(l.into_iter().map(ratatui::text::Line::from).collect()); }
-             SlashCommand::DebugConfig => {
-@@ -780,2 +781,3 @@
-             SlashCommand::Adapter => { let (l, m) = ragon_launcher::adapter::command(self.thread_id, self.current_model(), trimmed); self.add_plain_history_lines(l.into_iter().map(ratatui::text::Line::from).collect()); if let Some(m) = m { self.app_event_tx.send(AppEvent::UpdateModel(m)); } }
-+            SlashCommand::Whoami | SlashCommand::Password | SlashCommand::Apikey | SlashCommand::Sessions | SlashCommand::Users | SlashCommand::DeleteAccount => { let l = ragon_launcher::auth::slash::command(cmd.command(), trimmed); self.add_plain_history_lines(l.into_iter().map(ratatui::text::Line::from).collect()); }
+@@ -548,2 +548,3 @@
+             }
++            SlashCommand::Whoami | SlashCommand::Password | SlashCommand::Apikey | SlashCommand::Sessions | SlashCommand::Users | SlashCommand::DeleteAccount => self.add_plain_history_lines(ragon_launcher::auth::slash::command(cmd.command(), "").into_iter().map(Into::into).collect()),
+             SlashCommand::Title => {
+@@ -684,2 +685,3 @@
+ 
++        let typed = self.bottom_pane.composer_text();
+         let Some((prepared_args, prepared_elements)) =
+@@ -689,2 +691,3 @@
+         };
++        let prepared_args = ragon_launcher::auth::slash::as_typed(cmd.command(), &typed, prepared_args);
+         self.dispatch_prepared_command_with_args(
+@@ -781,2 +784,3 @@
              SlashCommand::Cd => self.request_working_directory_change(trimmed),
-@@ -1282,2 +1284,3 @@
++            SlashCommand::Whoami | SlashCommand::Password | SlashCommand::Apikey | SlashCommand::Sessions | SlashCommand::Users | SlashCommand::DeleteAccount => self.add_plain_history_lines(ragon_launcher::auth::slash::command(cmd.command(), &args).into_iter().map(Into::into).collect()),
+             SlashCommand::Pwd => {
+@@ -1154,3 +1158,3 @@
+             PreparedSlashCommandArgs {
+-                args: trimmed_rest.to_string(),
++                args: ragon_launcher::auth::slash::as_typed(cmd.command(), "", trimmed_rest.to_string()),
+                 text_elements: args_elements,
+@@ -1282,2 +1286,3 @@
              | SlashCommand::Adapter
 +            | SlashCommand::Whoami | SlashCommand::Password | SlashCommand::Apikey | SlashCommand::Sessions | SlashCommand::Users | SlashCommand::DeleteAccount
              | SlashCommand::Pets => QueueDrain::Stop,

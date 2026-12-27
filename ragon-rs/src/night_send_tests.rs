@@ -4,6 +4,8 @@
 
 use super::*;
 use std::cell::RefCell;
+#[cfg(unix)]
+use std::process::Command;
 
 const ID: &str = "20261214-0900-abc";
 const BASE: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -657,7 +659,7 @@ fn an_older_pairing_is_asked_who_it_is_before_its_first_request_and_push() {
     old.says(r#"{"node": "99999999-2222-4333-8444-555555555555"}"#, "");
     let (root, node) = (scratch("older"), Record { user: "anna".into(), ..record() });
     let real = Real { addresses: found(&node) };
-    assert!(ragon_safegit::command(&root, &["init", "--quiet"]).status().unwrap().success());
+    assert!(ragon_safegit::command(&root, &["init", "--quiet"]).unwrap().status().unwrap().success());
     let pushed = real.git(&root, &["ls-remote".into(), git_url(&node, "node.invalid", "repo")], Some(&node));
     assert_ne!(pushed.code, 0);
     assert_eq!(old.asked(), ["info"], "{}", pushed.stderr);

@@ -81,10 +81,8 @@ fn probe_now() -> Sandbox {
 
 /// The `bwrap` Codex's sandbox runs: the first on PATH, as its own lookup takes it.
 pub fn find_bwrap() -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join("bwrap"))
-        .find(|candidate| candidate.is_file())
+    ragon_safegit::programs::find("bwrap")
+        .ok()
         .map(|found| std::fs::canonicalize(&found).unwrap_or(found))
 }
 
@@ -92,17 +90,18 @@ pub fn find_bwrap() -> Option<PathBuf> {
 /// and reads the outcome. Any complaint from bwrap about so small a sandbox is a refusal.
 #[cfg(not(test))]
 fn probe(bwrap: &Path) -> Sandbox {
-    use std::process::Command;
     use std::process::Stdio;
     use std::time::Duration;
     use std::time::Instant;
 
-    let child = Command::new(bwrap)
-        .args(["--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn();
+    let child = ragon_safegit::programs::given(bwrap).and_then(|mut command| {
+        command
+            .args(["--unshare-user", "--unshare-net", "--ro-bind", "/", "/", "/bin/true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+    });
     let Ok(mut child) = child else {
         return Sandbox::Unknown;
     };
@@ -147,9 +146,7 @@ pub fn host_now(bwrap: &Path) -> Host {
     let restricted = std::fs::read_to_string(USERNS_SYSCTL)
         .ok()
         .map(|value| value.trim() == "1");
-    let admin = std::env::var_os("PATH").is_some_and(|path| {
-        std::env::split_paths(&path).any(|dir| dir.join("ragon-admin").is_file())
-    });
+    let admin = ragon_safegit::programs::find("ragon-admin").is_ok();
     Host {
         restricted,
         profiles: profiles_attaching(Path::new(APPARMOR_DIR), bwrap),
@@ -561,6 +558,17 @@ pub(crate) mod tests {
         fake(None);
         assert!(lines[0].starts_with("Airgapped not changed: /usr/bin/bwrap is refused"), "{lines:?}");
         assert_eq!(lines.last().map(String::as_str), Some("Then restart ragon."));
+    }
+
+    // Tracker #4629: from a shell that refusal ends with exit 1, so a script does not take it for
+    // an air gap that is on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_default_on_exits_1_from_the_shell() {
+        fake(Some(refused()));
+        let code = crate::airgapped::run_cli(&["default".to_string(), "on".to_string()]);
+        fake(None);
+        assert_eq!(code, 1);
     }
 
     #[test]

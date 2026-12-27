@@ -3,6 +3,12 @@
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| "ragon-monitor".to_string());
-    std::process::exit(ragon_monitor::cli::run(&args, &[exe]));
+    let code = match std::env::current_exe() {
+        Ok(exe) => ragon_monitor::cli::run(&args, &[exe.to_string_lossy().into_owned()]),
+        Err(error) => {
+            eprintln!("ragon-monitor: this program's own path is unknown: {error}");
+            1
+        }
+    };
+    std::process::exit(code);
 }

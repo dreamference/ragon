@@ -1,9 +1,12 @@
-import { spawn } from "node:child_process";
+import type { ChildProcessByStdio } from "node:child_process";
 import { constants } from "node:fs";
 import { glob, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import type { Readable } from "node:stream";
+import { HOLDER_MS, startProgram } from "../../shared/leader";
 import type { SshConnection } from "../../shared/ssh-connection";
+import { programOnPath } from "./platform";
 import type { Prefs } from "./prefs";
 
 const SSH_G_TIMEOUT_MS = 2_000;
@@ -20,7 +23,9 @@ export type SshDumpLimits = { timeoutMs?: number; maxBytes?: number; settleMs?: 
 export function sshConfigDump(args: string[], cwd: string, limits: SshDumpLimits = {}): Promise<string> {
   const { timeoutMs = SSH_G_TIMEOUT_MS, maxBytes = SSH_G_MAX_BYTES, settleMs = SSH_G_SETTLE_MS } = limits;
   return new Promise((resolve, reject) => {
-    const child = spawn("ssh", args, { cwd, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const ssh = programOnPath("ssh");
+    if (!ssh) return reject(Object.assign(new Error("ssh is not on PATH"), { code: "ENOENT" }));
+    const child = startProgram(ssh, args, { cwd, stdio: ["ignore", "pipe", "pipe"] }) as ChildProcessByStdio<null, Readable, Readable>;
     const chunks: Buffer[] = [];
     let size = 0;
     let failure: Error | null = null;
@@ -43,7 +48,14 @@ export function sshConfigDump(args: string[], cwd: string, limits: SshDumpLimits
       try { child.kill("SIGKILL"); } catch { /* already gone */ }
       bound = setTimeout(() => settle(error), settleMs);
     };
-    const timer = setTimeout(() => abort(new Error("ssh -G timed out")), timeoutMs);
+    const limit = (ms: number) => setTimeout(() => abort(new Error("ssh -G timed out")), ms);
+    // From its own start on, which takes the holder's time on Windows.
+    let timer = limit(process.platform === "win32" ? HOLDER_MS : timeoutMs);
+    if (process.platform === "win32") child.once("spawn", () => {
+      if (failure || settled) return;
+      clearTimeout(timer);
+      timer = limit(timeoutMs);
+    });
     child.stdout.on("data", (chunk: Buffer) => {
       if (failure) return;
       size += chunk.length;

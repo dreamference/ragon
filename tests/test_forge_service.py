@@ -113,6 +113,7 @@ def finished_setup(monkeypatch):
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-a"))
     monkeypatch.setattr(ForgeBind, "advertised_addresses", classmethod(lambda cls: []))
@@ -280,6 +281,7 @@ def test_the_record_syncs_its_mirrors_once_an_hour(tick, monkeypatch):
 
 
 def test_setup_keeps_the_sign_in_source(finished_setup, monkeypatch):
+    ForgeSettings.update_state(role="record")
     monkeypatch.setattr(ForgeService, "decide_role", classmethod(lambda cls: "record"))
     assert ForgeService.setup()
     assert finished_setup.get("oauth") == 1

@@ -8,9 +8,9 @@
 // thread is recognised later: a thread with one is resumed and forked in its folder, whatever the
 // page asks for, and attachments for it land there. No Electron here, so this tests on its own.
 
-import { execFileSync, spawn } from "node:child_process";
 import { command } from "./platform";
-import { endChild } from "../../shared/server";
+import { readProgram } from "../../shared/leader";
+import { execTimed, ONLY_READS } from "../../shared/server";
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -122,7 +122,7 @@ function ownedEntry(entry: fs.BigIntStats): boolean {
 }
 
 /** Read one regular launcher file, using the checked descriptor through EOF. */
-function readBrowserNote(home: string, name: "first-run.json" | "switchable.json"): Buffer | null {
+function readBrowserNote(home: string, name: string): Buffer | null {
   const parent = path.join(home, "browser");
   const file = path.join(parent, name);
   const stat = (entry: string) => fs.lstatSync(entry, { bigint: true });
@@ -163,28 +163,40 @@ function readBrowserNote(home: string, name: "first-run.json" | "switchable.json
   }
 }
 
+/** One app-server this app started: its process id, and the name the app gave it, as another container's server can have the same id. */
+export interface ServerInstance {
+  pid: number;
+  instance: string;
+}
+
+/** The file name of a server's record. */
+export function serverRecordName({ pid, instance }: ServerInstance): string {
+  return `app-server.${pid}.${instance}.json`;
+}
+
 /**
- * Whether the launcher left its note that browser use is off only in the user's settings, so one
- * thread may switch it on: `$CODEX_HOME/browser/switchable.json`, a regular private file owned by
- * the user (never a link or replaced entry).
+ * What this app-server says of browser use: its own record,
+ * `$CODEX_HOME/browser/app-server.<pid>.<instance>.json`, a regular private file owned by the user (never
+ * a link or replaced entry) that names the same process and instance. Every live server of the home has its own, so what
+ * other windows and the editor start or end changes nothing here. No such record: the composer has no
+ * `@Browser` and no thread may switch the browser on.
  */
-export function browserSwitchableIn(home: string, pid: number | undefined): boolean {
-  if (pid === undefined) return false;
-  const marker = readBrowserNote(home, "switchable.json");
-  if (!marker) return false;
+export function browserStatusIn(home: string, server: ServerInstance | null): { switchable: boolean | null; firstRun: unknown } {
+  const none = { switchable: null, firstRun: null };
+  const record = server && readBrowserNote(home, serverRecordName(server));
+  if (!server || !record) return none;
   try {
-    const note = JSON.parse(marker.toString("utf8")) as { pid?: number; switchable?: boolean } | null;
-    return note?.pid === pid && note.switchable === true;
+    const said = JSON.parse(record.toString("utf8")) as { pid?: unknown; instance?: unknown; switchable?: unknown; firstRun?: unknown } | null;
+    if (said?.pid !== server.pid || said?.instance !== server.instance || typeof said?.switchable !== "boolean") return none;
+    return { switchable: said.switchable, firstRun: said.firstRun ?? null };
   } catch {
-    return false;
+    return none;
   }
 }
 
-export function browserStatusIn(home: string, pid?: number) {
-  return {
-    dataBase64: readBrowserNote(home, "first-run.json")?.toString("base64") ?? null,
-    switchable: browserSwitchableIn(home, pid),
-  };
+/** Whether browser use is off only in the user's settings, so one thread may switch it on. */
+export function browserSwitchableIn(home: string, server: ServerInstance | null): boolean {
+  return browserStatusIn(home, server).switchable === true;
 }
 
 /** The policy's view of the Ask folders while one message is vetted, with the prompt composed beforehand. */
@@ -282,7 +294,7 @@ export function windowsProgramData(): string {
   if (cachedProgramData !== undefined) return cachedProgramData;
   let found = "C:\\ProgramData";
   try {
-    const out = execFileSync("C:\\Windows\\System32\\reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", "/v", "ProgramData"], { encoding: "utf8", windowsHide: true, timeout: 3000 });
+    const out = readProgram("C:\\Windows\\System32\\reg.exe", ["query", "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList", "/v", "ProgramData"], { timeout: 3000 });
     const value = /ProgramData\s+REG_(?:EXPAND_)?SZ\s+(.+)/.exec(out)?.[1]?.trim().replace(/^%SystemDrive%/i, "C:");
     if (value && path.win32.isAbsolute(value)) found = value;
   } catch {
@@ -412,29 +424,16 @@ export function ideVersionCheckEnabled(codexHome: string): boolean {
  * The system prompt a session under `name` receives: `ragon prompt show <name> --composed`, run in
  * the Ask root with the app-server's own environment, as `ragon web` runs it.
  */
-export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS, killTree?: (pid: number) => boolean): Promise<string> {
+export function composePrompt(ragon: string, name: string, cwd: string, env: NodeJS.ProcessEnv, timeoutMs = COMPOSE_TIMEOUT_MS): Promise<string> {
   privateDir(cwd);
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["prompt", "show", name, "--composed"]);
-    const child = spawn(run.file, run.args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], shell: run.shell, windowsHide: true });
-    let stdout = "";
-    let stderr = "";
-    const timer = setTimeout(() => {
-      endChild(child, run.shell, killTree);
-      reject(new Error(`composing the ${name} prompt took too long`));
-    }, timeoutMs);
-    // Decoded as a stream: a character split between two reads stays whole.
-    child.stdout.setEncoding("utf8");
-    child.stderr.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => (stdout += chunk));
-    child.stderr.on("data", (chunk: string) => (stderr += chunk));
-    child.once("error", (error) => {
-      clearTimeout(timer);
-      reject(new Error(`could not run ${ragon}: ${error.message}`));
-    });
-    child.once("close", (code) => {
-      clearTimeout(timer);
-      if (code !== 0 || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
+    const options = { cwd, env, timeout: timeoutMs, shell: run.shell, windowsHide: true, stdin: "ignore", maxBuffer: Infinity, look: ONLY_READS } as const;
+    execTimed(run.file, run.args, options, (error, stdout, stderr) => {
+      if (error?.killed) reject(new Error(`composing the ${name} prompt took too long`));
+      else if (error?.ran === "maybe" || error?.ran === "yes") reject(new Error(`the ${name} prompt could not be composed: ${error.message}`));
+      else if (typeof error?.code === "string") reject(new Error(`could not run ${ragon}: ${error.message}`));
+      else if (error || stdout.trim() === "") reject(new Error(`the ${name} prompt could not be composed: ${stderr.trim()}`));
       else resolve(stdout);
     });
   });

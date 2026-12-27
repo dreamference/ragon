@@ -94,7 +94,7 @@ fn slice_properties(memory_max: u64, cpus: usize) -> Vec<String> {
 }
 
 fn systemctl(args: &[&str]) -> Result<()> {
-    let status = Command::new("systemctl")
+    let status = ragon_safegit::programs::start("systemctl")
         .arg("--user")
         .args(args)
         .stdin(Stdio::null())
@@ -182,7 +182,8 @@ impl Host for SystemdHost {
 
     fn start_scope(&self, unit: &str, cap: u64, argv: &[String], log: &Path) -> Result<Child> {
         let log = File::create(log)?;
-        Command::new("systemd-run")
+        let mut command = ragon_safegit::programs::start("systemd-run").into_program()?;
+        command
             .args(["--user", "--scope", "--quiet", "--collect"])
             .arg(format!("--unit={unit}"))
             .arg(format!("--slice={SLICE}"))
@@ -194,6 +195,11 @@ impl Host for SystemdHost {
                 "--",
             ])
             .args(argv)
+            // The words of `argv` are looked up again: never in the folder this runs in.
+            .env(
+                "PATH",
+                ragon_safegit::programs::full_path_only(std::env::var_os("PATH").as_deref()),
+            )
             .stdin(Stdio::null())
             .stdout(log.try_clone()?)
             .stderr(log)

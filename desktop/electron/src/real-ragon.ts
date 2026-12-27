@@ -5,10 +5,10 @@
 // for airgapped.real.test.ts alone (it guarantees a launcher: RAGON_REAL_BIN plus `test -x`);
 // elsewhere (windows, mac, windows-qa) these tests can still skip. Not a test itself.
 
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { readProgram } from "../../shared/leader";
 
 const INITIAL_HOME = os.homedir();
 
@@ -79,9 +79,31 @@ export function docsRuntimeInstalled(ragonDocs: string): boolean {
   );
 }
 
+/**
+ * Whether `ragonDocs` can index here: `ragon-admin docs setup` installed what it loads, and its workers
+ * can run under bubblewrap in memory-capped scopes of the user's systemd. The program that ships has no
+ * way round either. Fails closed when `RAGON_REAL_DOCS=1`.
+ */
+export function docsIndexes(ragonDocs: string): boolean {
+  if (!docsRuntimeInstalled(ragonDocs)) {
+    if (requireRealDocs()) throw new Error("RAGON_REAL_DOCS=1 but PDFium, ONNX Runtime or the embedding model is not installed (ragon-admin docs setup)");
+    return false;
+  }
+  const scope = ["--user", "--scope", "--quiet", "--collect", "--", "bwrap", "--unshare-net", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"];
+  try {
+    readProgram("systemd-run", scope, { timeout: 30_000 });
+    return true;
+  } catch (error) {
+    if (requireRealDocs()) {
+      throw new Error(`RAGON_REAL_DOCS=1 but ragon-docs cannot run its workers here (bwrap in a systemd user scope): ${(error as Error).message}`);
+    }
+  }
+  return false;
+}
+
 /** The real launcher's version line; shows in a failing run which build was tested. */
 export function realVersion(ragon: string): string {
-  return execFileSync(ragon, ["--version"], { encoding: "utf8", timeout: 10_000, shell: process.platform === "win32" }).trim();
+  return readProgram(ragon, ["--version"], { timeout: 10_000 }).trim();
 }
 
 /**
@@ -166,8 +188,6 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
     "DREAMFERENCE_CONFIG_PATH",
     "DREAMFERENCE_RAGON_NODE",
     "RAGON_DOCS_BIN",
-    "RAGON_DOCS_TEST_HOST",
-    "RAGON_DOCS_TEST_EMBEDDER",
   ];
   const saved = names.map((name) => [name, process.env[name]] as const);
   try {
@@ -184,18 +204,15 @@ export async function withCleanHome<T>(body: (home: string) => Promise<T>): Prom
       if (value === undefined) delete process.env[name];
       else process.env[name] = value;
     }
-    fs.rmSync(home, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
 }
 
-/** Runs `body` in a scratch home wired to the real `ragonDocs` binary without user-systemd/bwrap host side effects. */
+/** Runs `body` in a scratch home wired to the real `ragonDocs` binary, which indexes as it ships: see `docsIndexes`. */
 export async function withCleanDocsHome<T>(ragonDocs: string, body: (home: string, codexHome: string) => Promise<T>): Promise<T> {
-  const hasRuntime = docsRuntimeInstalled(ragonDocs);
   return withCleanHome(async (home) => {
     const codexHome = process.env.CODEX_HOME!;
     process.env.RAGON_DOCS_BIN = ragonDocs;
-    process.env.RAGON_DOCS_TEST_HOST = "direct";
-    if (!hasRuntime) process.env.RAGON_DOCS_TEST_EMBEDDER = "1";
     return body(home, codexHome);
   });
 }

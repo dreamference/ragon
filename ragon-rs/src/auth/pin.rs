@@ -580,7 +580,7 @@ pub fn windows_acl_args(file: &Path, user: &str) -> Vec<String> {
 pub fn restrict_to_current_user(file: &Path) {
     #[cfg(windows)]
     if let Ok(user) = std::env::var("USERNAME") {
-        let _ = std::process::Command::new("icacls").args(windows_acl_args(file, &user)).output();
+        let _ = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).args(windows_acl_args(file, &user)).output();
     }
     #[cfg(not(windows))]
     let _ = file;
@@ -677,7 +677,7 @@ fn import_certificate(pem: &str, _node_id: &str) -> anyhow::Result<()> {
 fn import_certificate(pem: &str, node_id: &str) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME").map(PathBuf::from).context("HOME is not set")?;
     import_by_command(std::env::consts::OS, &home, pem, node_id, &mut |program, args| {
-        let mut command = std::process::Command::new(program);
+        let mut command = ragon_safegit::programs::given(program)?.into_program()?;
         command.args(args);
         run_with_input(command, pem, std::io::pipe()?, cfg!(target_os = "macos"))
     })

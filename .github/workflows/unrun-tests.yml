@@ -61,8 +61,12 @@ jobs:
         continue-on-error: true
         # The hosted runner has 16 GB and 4 cores: the defaults (6 compile jobs, 24G) overrun it.
         run: |
-          # Ubuntu 24.04 blocks the unprivileged user namespaces its sandbox and Chromium tests make.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          # The suite's sandbox tests make unprivileged user namespaces: a profile for each program,
+          # the rule left on (tracker #4269). With no system bwrap the suite would use its bundled
+          # one, which has no profile.
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          bash scripts/ci/userns_profiles.sh bwrap unshare
           ragon-admin codex test --jobs 2 --test-threads 4 --memory-max 14G
       # b-node-04, tracker #35: a node job in a bubblewrap worktree (skips without user namespaces).
       - name: b-node-04 ragon-admin node run through serve-job (tracker 35)
@@ -71,10 +75,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          bash scripts/ci/userns_profiles.sh bwrap
           python -m pytest tests/test_node_run_through_serve_job.py -q -rs
       # Trackers 721 and 739: a session against a scripted loopback model (/airgapped, the digest).
-      # It needs the user namespaces the step above allows.
+      # It needs the profiles the steps above load.
       - name: built ragon against a stand-in model (trackers 721, 739)
         id: stand-in-session
         continue-on-error: true
@@ -155,6 +159,16 @@ jobs:
           cd desktop/electron
           npm ci
           test -x "$RAGON_DIR/ragon-docs"
+          # The index runs its workers under bubblewrap in scopes of a systemd user manager.
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends bubblewrap systemd dbus-user-session
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' 'profile ragon-bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '}' | sudo tee /etc/apparmor.d/ragon-bwrap > /dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/ragon-bwrap
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-net true
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl start "user@$(id -u).service"
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           RAGON_DOCS_BIN="$RAGON_DIR/ragon-docs" RAGON_REAL_BIN="$RAGON_BIN" RAGON_REAL_DOCS=1 npx vitest run src/real-ragon.test.ts
       # b-desktop-14, tracker #24: Settings > Node list against `ragon node list --json`.
       - name: b-desktop-14 desktop node discovery against the real ragon (tracker 24)
@@ -251,35 +265,6 @@ jobs:
         continue-on-error: true
         working-directory: ide/jetbrains
         run: ./gradlew :core:test --no-daemon
-      - name: Name the red steps in the run summary
-        if: always()
-        working-directory: ${{ github.workspace }}
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          JOB_STATUS: ${{ job.status }}
-        run: python3 scripts/name_red_steps.py
-
-  # a-engine-01, tracker #8: the engine's ctest needs CUDA, HIP or Metal, so it runs only where the
-  # repository variable ENGINE_CI_RUNNER names such a runner (a JSON runs-on value); unset, the job
-  # is skipped and the row stays "cannot run on hosted runners".
-  engine-device-ctest:
-    name: Engine device ctest (non-blocking, needs ENGINE_CI_RUNNER)
-    if: ${{ vars.ENGINE_CI_RUNNER != '' }}
-    runs-on: ${{ fromJSON(vars.ENGINE_CI_RUNNER) }}
-    continue-on-error: true
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          submodules: false
-      - name: a-engine-01 build the pinned engine and run ctest (tracker 8)
-        id: a-engine-01
-        continue-on-error: true
-        run: |
-          git submodule update --init ragon-engine
-          cmake -S ragon-engine -B "$RUNNER_TEMP/engine-build" -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$RUNNER_TEMP/engine-build" -j 8
-          ctest --test-dir "$RUNNER_TEMP/engine-build" --output-on-failure
       - name: Name the red steps in the run summary
         if: always()
         working-directory: ${{ github.workspace }}

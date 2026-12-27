@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} for {host} dey ask to login wit your Ragon account.",
   "access.js.authorizeApp": "{app} dey ask to login wit your Ragon account.",
   "access.js.allowNamed": "Allow {app}",
-  "access.js.wrongAccount": "Dis ragon web na for anoda account."
+  "access.js.wrongAccount": "Dis ragon web na for anoda account.",
+  "access.invite.pageTitle": "Choose password for your account - Ragon",
+  "access.invite.heading": "Choose password for your account",
+  "access.invite.inviteIntro": "Choose name and password for your account for dis node.",
+  "access.invite.resetIntro": "Choose new password for your account. All your open session go end.",
+  "access.invite.codeIntro": "Put di code of your invite, or open di link wey dem give you.",
+  "access.invite.repeat": "Put di password again",
+  "access.invite.save": "Set password",
+  "access.invite.next": "Continue",
+  "access.invite.notEncrypted": "Dis address no dey encrypted, so you no fit set password for here. Ask one administrator for new link.",
+  "access.js.inviteInvalid": "Dis link or code no correct, person don use am or e don expire. Ask for new one.",
+  "access.js.inviteLimited": "You don try too much. Wait small minutes, then try again.",
+  "access.js.inviteName": "Name fit get 1 to 32 letters, numbers, dots, underscores or hyphens.",
+  "access.js.invitePassword": "You no fit use dat password. Use 12 to 256 characters, and no use common password.",
+  "access.js.inviteMismatch": "Di two passwords no be di same.",
+  "access.js.inviteCompany": "Use your company account do login instead.",
+  "access.js.inviteDone": "Your password don set. Do login as {name}.",
+  "access.js.inviteElsewhere": "Your password don set. Do login as {name} inside di Ragon app or with ragon login for your own device."
 }

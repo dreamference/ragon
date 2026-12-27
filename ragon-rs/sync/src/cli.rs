@@ -131,7 +131,7 @@ fn host_name() -> String {
     let from_file = std::fs::read_to_string("/etc/hostname").ok().map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
     from_file
         .or_else(|| {
-            std::process::Command::new("hostname")
+            ragon_safegit::programs::start("hostname")
                 .output()
                 .ok()
                 .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -213,7 +213,7 @@ pub fn unit_text(ragon: &Path) -> String {
 }
 
 fn systemctl(args: &[&str]) -> Result<(), String> {
-    let status = std::process::Command::new("systemctl")
+    let status = ragon_safegit::programs::start("systemctl")
         .arg("--user")
         .args(args)
         .status()
@@ -363,7 +363,7 @@ fn status(environment: &Environment, as_json: bool) -> i32 {
     let device = DeviceFile::load(codex_home);
     let last: Option<Value> = std::fs::read_to_string(agent::status_path(codex_home)).ok().and_then(|text| serde_json::from_str(&text).ok());
     let unit = cfg!(target_os = "linux")
-        && std::process::Command::new("systemctl")
+        && ragon_safegit::programs::start("systemctl")
             .args(["--user", "is-active", "--quiet", UNIT_NAME])
             .status()
             .is_ok_and(|status| status.success());

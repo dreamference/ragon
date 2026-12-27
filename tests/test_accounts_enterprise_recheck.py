@@ -21,12 +21,14 @@ from test_accounts_enterprise import Node
 from dreamference.accounts.accounts_enterprise_admin import AccountsEnterpriseAdmin
 from dreamference.accounts.accounts_enterprise_assignment import EnterpriseAssignment
 from dreamference.accounts.accounts_enterprise_error import EnterpriseError
+from dreamference.accounts.accounts_enterprise_link_admin import AccountsEnterpriseLinkAdmin
 from dreamference.accounts.accounts_enterprise_links import AccountsEnterpriseLinks
 from dreamference.accounts.accounts_enterprise_recheck import (
     AccountsEnterpriseRecheck,
 )
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.lifecycle import AccountLifecycle
 
 DAY = 86400.0
 HOUR = 3600.0
@@ -438,6 +440,159 @@ def test_local_removal_revokes_for_good_and_a_restore_revives_nothing(rig):
         == 0
     )
     assert rig.flow.links.link_for_user(uid) is None
+    assert not rig.key_ok("alice")
+
+
+def uid(rig, name="alice"):
+    return rig.people[name]["user"]["user_id"]
+
+
+def live(rig, name="alice") -> tuple[int, int]:
+    """The person's unrevoked keys and bindings, whether refused now or not."""
+    keys = rig.db.execute(
+        "SELECT COUNT(*) FROM keys WHERE user_id = ? AND revoked IS NULL", (uid(rig, name),)
+    ).fetchone()[0]
+    bindings = rig.db.execute(
+        "SELECT COUNT(*) FROM bindings WHERE user_id = ?", (uid(rig, name),)
+    ).fetchone()[0]
+    return keys, bindings
+
+
+def lift(rig, monkeypatch, name="alice") -> int:
+    """`sso lift-suspension <name> --admin root`, on the test's clock, with the right password."""
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    parser = argparse.ArgumentParser()
+    AccountsEnterpriseAdmin.add_parser(parser.add_subparsers(dest="node_command"))
+    args = parser.parse_args(["sso", "lift-suspension", name, "--admin", "root"])
+    return AccountsEnterpriseLinkAdmin.do_lift_suspension(args, rig.state)
+
+
+# The limit's states: how long after the refusal, whether the timer ran since, what comes back.
+LIMIT = [
+    (0, False, True),
+    (30 * DAY - 1, False, True),
+    (30 * DAY - 1, True, True),
+    (30 * DAY, False, True),
+    (30 * DAY, True, True),
+    (30 * DAY + 1, False, False),
+    (30 * DAY + 1, True, False),
+    (400 * DAY, False, False),
+]
+
+
+def test_admin_lift_reports_the_credentials_left_by_an_advancing_clock(rig, monkeypatch, capsys):
+    suspended(rig)
+    deadline = rig.link("alice")["suspended"] + 30 * DAY
+    readings = iter((deadline, deadline + 1))
+    monkeypatch.setattr(rig.state, "clock", lambda: next(readings, deadline + 1))
+
+    assert lift(rig, monkeypatch) == 0
+
+    said = capsys.readouterr().out
+    assert rig.link("alice")["suspended"] is None
+    assert "Their keys and bindings work again." in said
+    assert rig.key_ok("alice") and rig.binding_ok("alice")
+
+
+@pytest.mark.parametrize(("after", "ticked", "back"), LIMIT)
+def test_an_admins_lift_brings_back_only_what_the_limit_left(
+    rig, monkeypatch, capsys, after, ticked, back
+):
+    suspended(rig)
+    rig.clock.now = rig.link("alice")["suspended"] + after
+    if ticked:
+        rig.recheck.finish_suspensions(rig.clock.now)
+
+    assert lift(rig, monkeypatch) == 0
+
+    said = capsys.readouterr().out
+    assert rig.link("alice")["suspended"] is None
+    assert not rig.store.provider_suspended(uid(rig))
+    assert (rig.key_ok("alice"), rig.binding_ok("alice")) == (back, back)
+    assert (live(rig) != (0, 0)) is back
+    assert ("were revoked" in said) is not back
+    # The neighbours are nobody's business, and what is made afterwards is good.
+    assert rig.key_ok("bob") and rig.binding_ok("bob")
+    fresh = rig.store.mint_key("alice", "fresh")
+    rig.recheck.finish_suspensions(rig.clock.now)
+    assert rig.store.verify_key(fresh) is not None
+
+
+@pytest.mark.parametrize(("after", "ticked", "back"), LIMIT)
+def test_a_company_sign_in_brings_back_only_within_the_limit(rig, after, ticked, back):
+    suspended(rig)
+    rig.clock.now = rig.link("alice")["suspended"] + after
+    if ticked:
+        rig.recheck.finish_suspensions(rig.clock.now)
+    if back:
+        assert rig.flow.links.signed_in(ISSUER, "sub-alice")["username"] == "alice"
+    else:
+        with pytest.raises(EnterpriseError, match="suspended"):
+            rig.flow.links.signed_in(ISSUER, "sub-alice")
+        assert rig.store.provider_suspended(uid(rig))
+    assert (rig.key_ok("alice"), rig.binding_ok("alice")) == (back, back)
+
+
+@pytest.mark.parametrize(("after", "ticked", "back"), LIMIT)
+@pytest.mark.parametrize("way", ["unlink", "link"])
+def test_another_way_out_of_a_suspension_keeps_the_limit(rig, way, after, ticked, back):
+    # A local admin still signs in with the password, so this person reaches both by themselves.
+    for name in ("alice", "bob", "carol", "dave"):
+        rig.person(name, "admin" if name == "alice" else "user")
+    rig.provider.refused.add("sub-alice")
+    rig.round()
+    token, session_id = rig.store.open_session("alice", "ragon-web", "Browser")
+    rig.clock.now = rig.link("alice")["suspended"] + after
+    if ticked:
+        rig.recheck.finish_suspensions(rig.clock.now)
+
+    if way == "unlink":
+        rig.flow.links.unlink(uid(rig))
+    else:
+        with rig.db:
+            rig.db.execute("UPDATE enterprise_links SET review = 1 WHERE user_id = ?", (uid(rig),))
+        request = {"user_id": uid(rig), "session_id": session_id}
+        rig.flow.links.link(request, {"iss": ISSUER, "sub": "sub-alice"}, "")
+
+    assert rig.store.refresh_token_valid(token)
+    assert not rig.store.provider_suspended(uid(rig))
+    assert (rig.key_ok("alice"), rig.binding_ok("alice")) == (back, back)
+
+
+@pytest.mark.parametrize(
+    ("removed", "restored", "back"), [(1, 29, 1), (1, 30, 1), (2, 31, 0), (31, 32, 0)]
+)
+def test_a_removal_and_a_restore_do_not_revive_an_overdue_binding(rig, removed, restored, back):
+    suspended(rig)
+    since = rig.link("alice")["suspended"]
+    lifecycle = AccountLifecycle(rig.store, clock=rig.clock)
+    rig.clock.now = since + removed * DAY
+    lifecycle.remove("alice", "root")
+    rig.clock.now = since + restored * DAY
+
+    lifecycle.restore("alice", "root")
+
+    assert live(rig) == (0, back)
+
+
+def test_the_timer_does_not_revoke_what_a_lift_beside_it_gave_back(rig, monkeypatch):
+    """The timer read the overdue person, an admin lifted, the person made a new key."""
+    suspended(rig)
+    rig.clock.now += 31 * DAY
+    links = rig.recheck.links
+    writing = links.writing
+    fresh = []
+
+    def lifted_first():
+        monkeypatch.setattr(links, "writing", writing)
+        assert lift(rig, monkeypatch) == 0
+        fresh.append(rig.store.mint_key("alice", "fresh"))
+        return writing()
+
+    monkeypatch.setattr(links, "writing", lifted_first)
+    rig.recheck.finish_suspensions(rig.clock.now)
+
+    assert rig.store.verify_key(fresh[0]) is not None
     assert not rig.key_ok("alice")
 
 

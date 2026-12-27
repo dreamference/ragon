@@ -4,7 +4,7 @@
 // store rules directly under `$CODEX_HOME/automations/` and `$CODEX_HOME/ragon-automations/` so a
 // Linux client running `ragon-automations.service` without `ragon web` works identically.
 
-import { execFile, spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import type http from "node:http";
@@ -14,6 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import type { TLSSocket } from "node:tls";
 import { stringify as stringifyToml } from "smol-toml";
+import { execTimed, ONLY_READS } from "../../shared/server";
 import { requirementsFileFault } from "./ask";
 import { command } from "./platform";
 import { parseToml } from "./toml";
@@ -1441,7 +1442,8 @@ export function machineRequirements(ragon: () => string | null, env: NodeJS.Proc
       if (!program) return resolve(undefined);
       const run = command(program, ["automations", "doctor", "--json"]);
       // It exits with 1 when it reports an issue: only what it printed tells an answer from none.
-      execFile(run.file, run.args, { env: { ...env, CODEX_HOME: codexHome }, timeout: 10_000, shell: run.shell, windowsHide: true }, (_error, stdout) => {
+      execTimed(run.file, run.args, { env: { ...env, CODEX_HOME: codexHome }, timeout: 10_000, shell: run.shell, windowsHide: true, stdin: "ignore", look: ONLY_READS }, (error, stdout) => {
+        if (error?.ran || error?.killed) return resolve(undefined);
         try {
           const report = JSON.parse(String(stdout)) as { automations_enabled: unknown; issues: string[] };
           if (typeof report.automations_enabled !== "boolean") return resolve(undefined);

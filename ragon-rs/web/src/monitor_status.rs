@@ -44,7 +44,8 @@ impl Cache {
 }
 
 pub(crate) async fn run(program: &Path, args: &[&str]) -> Result<Value, String> {
-    let mut child = Command::new(program)
+    let start = ragon_safegit::programs::given(program).and_then(|start| start.into_program());
+    let mut child = Command::from(start.map_err(|e| format!("the monitor did not start: {}", e.kind()))?)
         .args(args)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())

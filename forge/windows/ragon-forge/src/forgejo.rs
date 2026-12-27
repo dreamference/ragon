@@ -50,9 +50,8 @@ impl Forgejo {
         for (k, v) in &self.env {
             cmd.env(k, v);
         }
-        let old = std::env::var_os("PATH").unwrap_or_default();
         let mut dirs: Vec<PathBuf> = self.path_prefix.clone();
-        dirs.extend(std::env::split_paths(&old));
+        dirs.extend(ragon_safegit::programs::folders(std::env::var_os("PATH").as_deref()));
         if let Ok(joined) = std::env::join_paths(dirs) {
             cmd.env("PATH", joined);
         }

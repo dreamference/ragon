@@ -22,6 +22,7 @@ name = "ragon-forge"
 path = "src/main.rs"
 
 [dependencies]
+ragon-safegit = { path = "../../../ragon-rs/safegit" }
 base64 = "0.22"
 fancy-regex = "0.14"
 flate2 = "1"

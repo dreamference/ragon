@@ -5,15 +5,15 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 
 // Passes every call through, and notes how each child was started.
 const started = vi.hoisted(() => [] as { file: string; args: readonly string[]; options: { stdio?: unknown }; child: import("node:child_process").ChildProcess }[]);
-vi.mock("node:child_process", async (importOriginal) => {
-  const real = await importOriginal<typeof import("node:child_process")>();
+vi.mock("../../shared/leader", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../../shared/leader")>();
   return {
     ...real,
-    spawn: ((file: string, args: string[], options: { stdio?: unknown }) => {
-      const child = real.spawn(file, args, options as never);
+    startProgram: ((file, args, options = {}) => {
+      const child = real.startProgram(file, args, options);
       started.push({ file, args, options, child });
       return child;
-    }) as typeof real.spawn,
+    }) as typeof real.startProgram,
   };
 });
 import type { Prefs } from "./prefs";
@@ -139,6 +139,15 @@ describe("sshConfigDump", () => {
     await expect(sshConfigDump(["-G"], home, { timeoutMs: NO_TIME_LIMIT_MS })).rejects.toThrow(/exited with 3/);
   });
 
+  test.skipIf(!hasShell)("ssh is started by its full place on PATH, never a relative one", async () => {
+    const home = fakeSsh("echo hostname x");
+    const place = path.join(process.env.PATH!.split(path.delimiter)[0], "ssh");
+    vi.stubEnv("PATH", ["", ".", process.env.PATH].join(path.delimiter));
+    started.length = 0;
+    await sshConfigDump(["-G"], home, { timeoutMs: NO_TIME_LIMIT_MS });
+    expect(started[0].file).toBe(place);
+  });
+
   test("a missing ssh rejects with ENOENT", async () => {
     const empty = fs.mkdtempSync(path.join(os.tmpdir(), "ssh-none-"));
     folders.push(empty);
@@ -152,9 +161,18 @@ describe("sshConfigDump", () => {
     fs.mkdirSync(path.join(home, ".ssh"));
     fs.writeFileSync(path.join(home, ".ssh", "config"), "Host Slow\n    HostName slow.example.invalid\n");
     const prefs = { read: () => ({ sshConnections: {} }), write: () => undefined } as unknown as Prefs;
-    const before = fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"));
-    const listed = await new SshConnections(home, prefs).list();
-    expect(listed).toEqual([{ alias: "Slow", enabled: false, endpoint: null }]);
-    expect(fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"))).toEqual(before);
+    // A temporary folder of this run's own: another run on the machine makes and removes
+    // ragon-ssh- folders in the shared one at any time (#4275).
+    const shared = os.tmpdir();
+    const own = fs.mkdtempSync(path.join(shared, "ssh-own-tmp-"));
+    folders.push(own);
+    for (const name of ["TMPDIR", "TEMP", "TMP"]) vi.stubEnv(name, own);
+    const made = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith("ragon-ssh-"));
+    const listing = new SshConnections(home, prefs).list();
+    await vi.waitFor(() => expect(made()).toHaveLength(1));
+    // Such a run's folder, appearing while this one lists.
+    folders.push(fs.mkdtempSync(path.join(shared, "ragon-ssh-")));
+    expect(await listing).toEqual([{ alias: "Slow", enabled: false, endpoint: null }]);
+    expect(made()).toEqual([]);
   }, 15_000);
 });

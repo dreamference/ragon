@@ -16,6 +16,8 @@ import pytest
 
 from dreamference.accounts.accounts_migrate import AccountsMigrate
 from dreamference.admin.backups import AdminBackups
+from dreamference.advisor.serve_only import AdvisorServeOnly
+from dreamference.advisor.state import AdvisorState
 from dreamference.cli.emergency_cmds import EmergencyCommand
 from dreamference.node import emergency as emergency_module
 from dreamference.node.emergency import (
@@ -250,6 +252,19 @@ def test_restart_stops_the_server_then_starts_it_on_the_configured_port(tmp_path
         "server stop --port 8123",
         "server start --port 8123",
     ]
+
+
+def test_an_advisor_machine_is_not_restarted(tmp_path):
+    """`server stop` would take the model gate down, and the start after it is refused there."""
+    emergency, seen = make(tmp_path)
+    AdvisorServeOnly.home().mkdir(parents=True)
+    AdvisorState(half=0, peer="peer-a", installed=True).write(AdvisorServeOnly.home())
+    code = emergency.mint(euid=0)
+    answer = emergency.answer("restart", json.dumps({"code": code}))
+    assert not answer["ok"] and "`ragon-admin advisor remove`" in answer["error"]
+    assert seen["spawned"] == []
+    actions = emergency.status()["actions"]
+    assert not actions["restart"]["available"] and actions["promote"]["available"]
 
 
 def test_a_restart_that_cannot_start_answers_with_an_error_not_a_crash(tmp_path):
@@ -521,3 +536,16 @@ def test_the_page_keeps_the_promote_result_and_disables_its_forms(tmp_path):
 @pytest.mark.parametrize("port", ["²", "٣", "\uff18\uff10\uff18\uff10"])
 def test_a_primary_url_with_a_non_ascii_port_is_refused_not_a_crash(port):
     assert parse_primary_url(f"https://primary.lan:{port}") is None
+
+
+def test_the_module_is_imported_on_its_own():
+    """In a fresh interpreter: here `ragon-admin` is loaded, which hides a circle (tracker #2405)."""
+    done = subprocess.run(
+        [sys.executable, "-c", "import dreamference.node.emergency"],
+        cwd=Path(emergency_module.__file__).parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert done.returncode == 0, done.stderr

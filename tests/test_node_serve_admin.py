@@ -1376,3 +1376,94 @@ def test_member_inline_receipt_answers_past_the_lock_and_holds_its_request_id(
     assert _answer(retry) == kept
     changed = _envelope("labs.set", {**inputs, "on": False}, nonce="n-changed", request_key=key)
     assert _answer(changed)["refused"] == "intent_changed"
+
+
+@pytest.fixture
+def member_runner(member, monkeypatch, tmp_path):
+    """The member's own `ragon-admin admin-exec`, as the hop starts it."""
+    import os
+
+    child = tmp_path / "ragon-admin"
+    child.write_text(
+        f"#!{sys.executable}\n"
+        "import sys\n"
+        "from dreamference.admin.runner import AdminRunner\n"
+        "assert sys.argv[1:] == ['admin-exec']\n"
+        "sys.exit(AdminRunner.main())\n",
+        encoding="utf-8",
+    )
+    child.chmod(0o700)
+    repo = str(Path(__file__).resolve().parents[1])
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([repo, os.environ.get("PYTHONPATH", "")]))
+    monkeypatch.setattr(Serve, "admin_executable", staticmethod(lambda: str(child)))
+    monkeypatch.setattr(Hop, "hop_run", classmethod(REAL_HOP_RUN))
+    monkeypatch.setattr(Hop, "_busy_holder", classmethod(lambda cls: Hop.hop_refused("busy_now")))
+
+
+def test_a_member_answers_its_own_pick_list_over_the_signed_hop(member_runner):
+    """The primary's web server asks for a member's choices; the member's own runner answers (#4273)."""
+    (Path.home() / ".cache/huggingface/hub/models--org--big").mkdir(parents=True)
+
+    answer = _answer(_envelope("choices", {"list": "model.list"}, nonce="models"))
+    assert answer["ok"] is True, answer
+    assert "org/big" in [item["id"] for item in answer["fields"]["items"]]
+
+    for number, inputs in enumerate([{}, {"list": 7}, {"list": "model.list", "op": "job.start"}]):
+        refused = _answer(_envelope("choices", inputs, nonce=f"bad-{number}"))
+        assert refused["ok"] is False, inputs
+    changed = _envelope("choices", {"list": "model.list"}, nonce="changed")
+    changed["inputs"] = {"list": "node.jobs"}
+    assert _answer(changed)["refused"] == "changed"
+    # A pick list is read inline; it is never a job.
+    start = _envelope("choices", {"list": "model.list"}, nonce="job", op="admin-job.start")
+    assert _answer(start, verb="start")["ok"] is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no unreadable folders by mode")
+@pytest.mark.parametrize(
+    "folder", [".local/share/dreamference/models", ".cache/huggingface/hub"], ids=["own", "hub"]
+)
+def test_a_model_folder_that_a_member_cannot_read_is_no_empty_list(member_runner, folder):
+    """An empty folder is a list without models; one that cannot be listed is an error (#4273)."""
+    models = Path.home() / folder
+    models.mkdir(parents=True)
+    empty = _answer(_envelope("choices", {"list": "model.list"}, nonce="empty"))
+    assert (empty["ok"], empty["fields"]["items"]) == (True, []), empty
+
+    (models / "models--org--big").mkdir()
+    models.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            list(models.iterdir())
+        unread = _answer(_envelope("choices", {"list": "model.list"}, nonce="unread"))
+        shown = _answer(_envelope("model.list", {}, nonce="shown"))
+    finally:
+        models.chmod(0o700)
+    for answer in (unread, shown):
+        assert answer["ok"] is False and not answer["fields"], answer
+        assert f"~/{folder}" in answer["summary"] and "Permission denied" in answer["summary"]
+
+
+@pytest.mark.parametrize("folder", [".local/share/dreamference/models", ".cache/huggingface/hub"])
+def test_a_file_in_place_of_member_inventory_refuses_the_read(member_runner, folder):
+    """Both the choices and the page must report the member's unreadable inventory."""
+    models = Path.home() / folder
+    models.parent.mkdir(parents=True, exist_ok=True)
+    models.write_text("not a directory", encoding="utf-8")
+    for action, inputs in (("choices", {"list": "model.list"}), ("model.list", {})):
+        answer = _answer(_envelope(action, inputs, nonce=action))
+        assert answer["ok"] is False and not answer["fields"], answer
+        assert folder in answer["summary"]
+
+
+def test_a_forge_that_does_not_answer_a_member_is_no_empty_list(member_runner):
+    """A node without a Forge has no repositories; one whose Forge is silent says so (#4273)."""
+    from dreamference.forge.forge_settings import ROLE_RECORD, ForgeSettings
+
+    for number, name in enumerate(["forge.repos", "forge.local-repos"]):
+        ForgeSettings.state_path().unlink(missing_ok=True)
+        none = _answer(_envelope("choices", {"list": name}, nonce=f"none-{number}"))
+        assert (none["ok"], none["fields"]["items"]) == (True, []), none
+        ForgeSettings.update_state(role=ROLE_RECORD)
+        unread = _answer(_envelope("choices", {"list": name}, nonce=f"silent-{number}"))
+        assert unread["ok"] is False and "Forge" in unread["summary"], unread

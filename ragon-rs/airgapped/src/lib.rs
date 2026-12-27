@@ -714,24 +714,60 @@ fn windows_runtime_dir_from(local_app_data: Option<std::ffi::OsString>) -> Optio
 
 #[cfg(not(windows))]
 fn runtime_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from)
-        && dir.is_absolute()
-        && dir.is_dir()
-    {
-        return Some(dir);
-    }
+    configured_runtime_dir()
+        .filter(|dir| dir.is_dir())
+        .or_else(|| login_runtime_dir().filter(|dir| dir.is_dir()))
+}
+
+/// The folder that the environment names.
+#[cfg(not(windows))]
+fn configured_runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())
+}
+
+/// The folder that a login makes.
+#[cfg(not(windows))]
+fn login_runtime_dir() -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::fs::MetadataExt;
-        let dir = PathBuf::from(format!(
-            "/run/user/{}",
-            std::fs::metadata("/proc/self").ok()?.uid()
-        ));
-        if dir.is_dir() {
-            return Some(dir);
+        #[cfg(test)]
+        if let Some(path) = tests::LOGIN_RUNTIME.with(|value| value.borrow().clone()) {
+            return path;
         }
+        use std::os::unix::fs::MetadataExt;
+        let uid = std::fs::metadata("/proc/self").ok()?.uid();
+        Some(PathBuf::from(format!("/run/user/{uid}")))
     }
+    #[cfg(not(target_os = "linux"))]
     None
+}
+
+/// What [`runtime_dir`] leaves out when it finds none.
+#[derive(Debug)]
+enum RuntimeDir {
+    There(PathBuf),
+    /// No place is named here: none can hold a seal.
+    Nowhere,
+    /// The environment names a place, or a login has one, that cannot be looked at. What came and went
+    /// there does not show.
+    NotKnown,
+}
+
+/// [`runtime_dir`] for who has to know what it did not find.
+#[cfg(windows)]
+fn known_runtime_dir() -> RuntimeDir {
+    // Every account has `LOCALAPPDATA`; where it was taken away, the seals are somewhere else.
+    runtime_dir().map_or(RuntimeDir::NotKnown, RuntimeDir::There)
+}
+
+/// [`runtime_dir`] for who has to know what it did not find.
+#[cfg(not(windows))]
+fn known_runtime_dir() -> RuntimeDir {
+    match configured_runtime_dir().or_else(login_runtime_dir) {
+        Some(dir) if dir.is_dir() => RuntimeDir::There(dir),
+        None if !cfg!(target_os = "linux") => RuntimeDir::Nowhere,
+        _ => RuntimeDir::NotKnown,
+    }
 }
 
 /// Where seals are kept, if there is a place for them a sandboxed command cannot write: the
@@ -753,14 +789,15 @@ pub fn seal_file(id: &str) -> Option<PathBuf> {
 /// wherever this process works: [`seal_dir`] judges by the working directory where seals may be
 /// written, and Codex's sandbox helper runs in each command's own folder, which the model
 /// chooses, so a command started in `/` would not have seen the seal `ragon` wrote. A seal only
-/// ever tightens the level, so one is honoured wherever it could have come from.
+/// ever tightens the level, so one is honoured wherever it could have come from, and one that cannot
+/// be read counts too.
 pub fn sealed(ids: &[&str]) -> bool {
     let Some(seals) = runtime_dir().map(|dir| dir.join(SEAL_DIR)) else {
         return false;
     };
     ids.iter()
         .filter(|id| seal_file_name(id))
-        .any(|id| seals.join(id).is_file())
+        .any(|id| read_file(&seals.join(id)).is_some())
 }
 
 /// Whether a seal written by process `pid` holds a session at `on`. A seal's content is its
@@ -894,16 +931,32 @@ pub fn resolve_guarded_read(
 }
 
 /// Reads a tier's file: `None` when it does not exist, its text, or why it could not be read.
+/// A link that leads to nothing, in the file's place or on the way to it, is not a missing file:
+/// somebody put a setting there, and it cannot be read.
 pub fn read_file(path: &Path) -> Option<FileRead> {
-    file_tier(std::fs::read_to_string(path))
+    file_tier(path, std::fs::read_to_string(path))
 }
 
-fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
+fn file_tier(path: &Path, result: std::io::Result<String>) -> Option<FileRead> {
     match result {
         Ok(text) => Some(Ok(text)),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (!is_missing(path))
+            .then(|| Err("something on the way to it is no folder, or a link to nothing".into())),
         Err(err) => Some(Err(err.to_string())),
     }
+}
+
+/// Whether nothing is at `path`: the nearest thing on the way to it is a folder. Windows says "not
+/// found" also where a file is in a folder's place.
+fn is_missing(path: &Path) -> bool {
+    for (above, part) in path.ancestors().enumerate() {
+        match part.symlink_metadata() {
+            Ok(_) => return above > 0 && part.is_dir(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
 /// Maximum bytes read from any one automation configuration tier.
@@ -911,7 +964,7 @@ fn file_tier(result: std::io::Result<String>) -> Option<FileRead> {
 pub const AUTOMATION_CONFIG_LIMIT: usize = 256 * 1024;
 
 /// Reads one tier without blocking on a pipe or device. A link is followed, as every other reader
-/// of these files does, but a link to nothing is an unreadable tier here.
+/// of these files does.
 #[cfg(feature = "automation-reader")]
 fn read_automation_file(path: &Path) -> Option<FileRead> {
     use std::io::{Error, Read};
@@ -928,15 +981,7 @@ fn read_automation_file(path: &Path) -> Option<FileRead> {
             use std::os::windows::fs::OpenOptionsExt;
             options.security_qos_flags(0); // SECURITY_ANONYMOUS
         }
-        let file = options.open(path).map_err(|err| {
-            // A link to nothing, here or on the way here, is not a tier that is absent.
-            let dangling = |part: &Path| part.is_symlink() && !part.exists();
-            if err.kind() == std::io::ErrorKind::NotFound && path.ancestors().any(dangling) {
-                Error::other("automation configuration is a dangling link")
-            } else {
-                err
-            }
-        })?;
+        let file = options.open(path)?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(Error::other(
@@ -953,7 +998,7 @@ fn read_automation_file(path: &Path) -> Option<FileRead> {
         }
         Ok(text)
     };
-    file_tier(read())
+    file_tier(path, read())
 }
 
 /// A scheduled run has no interactive session tier. An invalid environment value and an
@@ -1034,25 +1079,308 @@ fn resolve_in_with(
     )
 }
 
+/// Whether a node is air-gapped: its programs share this one answer. `on` wins over `off` wherever it
+/// is said: in the environment, in the files of the account that asks, and in the file that Admin
+/// writes under `admins_home`, where that is another folder than the account's own. A file that cannot
+/// be read counts as `on`.
+pub fn node_airgapped(admins_home: Option<&Path>) -> bool {
+    let environment = std::env::var_os(ENV_VAR).map(|value| value.to_string_lossy().into_owned());
+    let admins = admins_home.map(user_config_in);
+    let on = |file: &Path| {
+        read_file(file).is_some_and(|text| resolve_read(None, None, &[(file.to_path_buf(), text)]).level == Level::On)
+    };
+    [environment, None].into_iter().any(|said| resolve_with(&[], said).level == Level::On)
+        || admins.is_some_and(|file| on(&file))
+}
+
 /// Whether a session that works in `cwd` must have no network.
 pub fn sealed_at(ids: &[&str], cwd: &Path) -> bool {
     resolve_in(ids, std::env::var(ENV_VAR).ok(), cwd).level == Level::On
 }
 
-/// The state of one file of the level: when it was written, its size and, where there is one, its
-/// inode; `None` for a file that is not there.
-type FileState = Option<(std::time::SystemTime, u64, u64)>;
+/// What tells a file or a folder from another one and from itself after a change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FileState {
+    written: std::time::SystemTime,
+    /// The system's own time of the last change, a rename and a new `written` included, since the
+    /// Unix epoch. No program can set it back.
+    changed: std::time::Duration,
+    len: u64,
+    /// The disk and the number there; `None` on a file system without one.
+    id: Option<(u64, u128)>,
+}
 
-fn file_states(files: impl IntoIterator<Item = PathBuf>) -> Vec<FileState> {
-    let state = |file: PathBuf| {
-        let meta = std::fs::metadata(file).ok()?;
-        #[cfg(unix)]
-        let id = std::os::unix::fs::MetadataExt::ino(&meta);
-        #[cfg(not(unix))]
-        let id = 0;
-        Some((meta.modified().ok()?, meta.len(), id))
+impl FileState {
+    /// `Ok(None)` for a file that is not there.
+    fn of(path: &Path) -> std::io::Result<Option<FileState>> {
+        match Self::read(path) {
+            Ok(state) => Ok(Some(state)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn read(path: &Path) -> std::io::Result<Self> {
+        let meta = std::fs::metadata(path)?;
+        let (changed, id) = changed_and_id(path, &meta)?;
+        Ok(FileState {
+            written: std::time::UNIX_EPOCH
+                + step(
+                    meta.modified()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default(),
+                ),
+            changed: step(changed),
+            len: meta.len(),
+            id,
+        })
+    }
+
+    /// Whether a folder above a watched one is the one it was and was not moved meanwhile. What comes
+    /// and goes in it says nothing about the policy, and changes both times at once; a rename of the
+    /// folder changes `changed` alone, and shows unless something came or went in it afterwards.
+    fn stayed(&self, before: &FileState) -> bool {
+        let entries_changed = || {
+            self.written != before.written
+                && self
+                    .written
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|written| written == self.changed)
+        };
+        self.id == before.id && (self.changed == before.changed || entries_changed())
+    }
+}
+
+/// How long [`Open::now`] waits for a file system's clock to go on. No proof of anything: a clock that
+/// has not moved by then leaves the session not open.
+const CLOCK_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// A time as the file system keeps it. Only a test makes its steps longer, as some disks have them.
+fn step(time: std::time::Duration) -> std::time::Duration {
+    #[cfg(test)]
+    if let Some(step) = tests::CLOCK_STEP.with(std::cell::Cell::get) {
+        return std::time::Duration::from_secs(time.as_secs() / step * step);
+    }
+    time
+}
+
+/// The time that a change in the disk `disk` gets now, as that disk keeps it: of a file made for the
+/// question. On Linux it is one without a name in one of `folders`, which leaves nothing behind; else
+/// a named sample in an unwatched directory on that disk. If the usual scratch directories and
+/// volume root are unavailable, a writable workspace can host a dedicated observation directory.
+/// Creating that directory precedes the baseline. Subsequent samples change only its contents.
+fn clock_of(
+    disk: u64,
+    folders: &[(PathBuf, u64)],
+    watched: &[Option<(u64, u128)>],
+    sessions: &[PathBuf],
+) -> Option<std::time::Duration> {
+    let on_disk = folders.iter().filter(|(_, of)| *of == disk);
+    if let Some(now) = on_disk.into_iter().find_map(|(folder, _)| nameless(folder, disk)) {
+        return Some(now);
+    }
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let is_a_root = |folder: &&PathBuf| FileState::of(folder).ok().flatten().is_some_and(|state| is_root(folder, &state));
+    let roots = folders.iter().filter(|(_, of)| *of == disk).map(|(folder, _)| folder).filter(is_a_root).cloned();
+    let workspaces = sessions.iter().filter_map(|workspace| {
+        if FileState::of(workspace).ok()??.id?.0 != disk {
+            return None;
+        }
+        let folder = workspace.join(".ragon-clock");
+        match std::fs::create_dir(&folder) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
+            Err(_) => return None,
+        }
+        // A pre-existing file or redirect is not our observation directory.
+        let meta = std::fs::symlink_metadata(&folder).ok()?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if meta.file_attributes() & 0x400 != 0 { // FILE_ATTRIBUTE_REPARSE_POINT
+                return None;
+            }
+        }
+        meta.is_dir().then_some(folder)
+    });
+    clock_folders(sessions).into_iter().chain(roots).chain(workspaces).find_map(|folder| {
+        let id = FileState::of(&folder).ok()??.id?;
+        if id.0 != disk || watched.contains(&Some(id)) {
+            return None;
+        }
+        let count = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = folder.join(format!(".ragon-clock-{}-{count}", std::process::id()));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.read(true).custom_flags(0x0400_0000); // FILE_FLAG_DELETE_ON_CLOSE
+        }
+        let file = options.open(&path).ok()?;
+        #[cfg(not(windows))]
+        std::fs::remove_file(&path).ok()?;
+        // Read the file we created, even if a directory entry changes meanwhile.
+        #[cfg(windows)]
+        let FileState { changed, id, .. } = windows_state(&file).ok()?;
+        #[cfg(not(windows))]
+        let (changed, id) = changed_and_id(&path, &file.metadata().ok()?).ok()?;
+        (id?.0 == disk).then(|| step(changed))
+    })
+}
+
+/// The folder of [`clock_of`] in this program's own ones, for nothing else: those are above the levels
+/// and the seals, so what comes and goes right in them is a change of what is looked at.
+const CLOCK_DIR: &str = "airgapped-time";
+
+/// Folders where a file may come and go: this program's, those for passing files, and what git keeps
+/// of the repositories that the session works in.
+fn clock_folders(sessions: &[PathBuf]) -> Vec<PathBuf> {
+    let own = runtime_dir().into_iter().chain(codex_home()).map(|folder| folder.join(CLOCK_DIR));
+    let mut folders: Vec<PathBuf> = own.filter(|folder| std::fs::create_dir_all(folder).is_ok()).collect();
+    folders.push(std::env::temp_dir());
+    if cfg!(unix) {
+        folders.push(PathBuf::from("/var/tmp"));
+    }
+    let above = sessions.iter().flat_map(|folder| folder.ancestors());
+    folders.extend(above.map(|folder| folder.join(".git")).filter(|git| git.is_dir()));
+    folders.iter().filter_map(|folder| std::fs::canonicalize(folder).ok()).collect()
+}
+
+/// The time of a new file without a name in `folder`.
+#[cfg(target_os = "linux")]
+fn nameless(folder: &Path, disk: u64) -> Option<std::time::Duration> {
+    // As the systems and disks that have none.
+    #[cfg(test)]
+    if tests::NAMED_ONLY.with(std::cell::Cell::get) {
+        return None;
+    }
+    use std::os::unix::fs::OpenOptionsExt;
+    const O_DIRECTORY: i32 = if cfg!(any(target_arch = "aarch64", target_arch = "arm")) {
+        0o40_000
+    } else {
+        0o200_000
     };
-    files.into_iter().map(state).collect()
+    const O_TMPFILE: i32 = 0o20_000_000 | O_DIRECTORY;
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .mode(0o600)
+        .custom_flags(O_TMPFILE)
+        .open(folder)
+        .ok()?;
+    let (changed, id) = changed_and_id(folder, &file.metadata().ok()?).ok()?;
+    (id?.0 == disk).then_some(step(changed))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn nameless(_: &Path, _: u64) -> Option<std::time::Duration> {
+    None
+}
+
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)]
+fn changed_and_id(
+    _: &Path,
+    meta: &std::fs::Metadata,
+) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
+    use std::os::unix::fs::MetadataExt;
+    let seconds = std::time::Duration::from_secs(meta.ctime().try_into().unwrap_or(0));
+    let changed =
+        seconds + std::time::Duration::from_nanos(meta.ctime_nsec().try_into().unwrap_or(0));
+    Ok((changed, Some((meta.dev(), meta.ino().into()))))
+}
+
+/// Read the Windows file identity and both timestamps through an open handle.
+#[cfg(windows)]
+impl FileState {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_READ_ATTRIBUTES: u32 = 0x80;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(FILE_READ_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        windows_state(&file)
+    }
+}
+
+#[cfg(windows)]
+fn windows_state(file: &std::fs::File) -> std::io::Result<FileState> {
+    use std::os::windows::io::AsRawHandle;
+    #[repr(C)]
+    #[derive(Default)]
+    struct BasicInfo {
+        created: i64,
+        accessed: i64,
+        written: i64,
+        changed: i64,
+        attributes: u32,
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct IdInfo {
+        disk: u64,
+        id: [u8; 16],
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileInformationByHandleEx(
+            file: *mut std::ffi::c_void,
+            class: i32,
+            info: *mut std::ffi::c_void,
+            size: u32,
+        ) -> i32;
+    }
+    const FILE_BASIC_INFO: i32 = 0;
+    const FILE_ID_INFO: i32 = 18;
+    /// 100 ns steps between 1601 and the Unix epoch.
+    const EPOCH: i64 = 116_444_736_000_000_000;
+    let mut basic = BasicInfo::default();
+    // SAFETY: the handle is open, and the structure is the one of this class, with its size.
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_BASIC_INFO,
+            (&raw mut basic).cast(),
+            size_of::<BasicInfo>() as u32,
+        )
+    };
+    if read == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let mut id = IdInfo::default();
+    // SAFETY: as above.
+    let known = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FILE_ID_INFO,
+            (&raw mut id).cast(),
+            size_of::<IdInfo>() as u32,
+        )
+    } != 0;
+    // A sibling may come or go between pathname and handle queries. Compare the
+    // write and change times from the same FILE_BASIC_INFO observation.
+    let since_epoch = |ticks: i64| {
+        let steps = u64::try_from(ticks.saturating_sub(EPOCH)).unwrap_or(0);
+        step(std::time::Duration::from_secs(steps / 10_000_000)
+            + std::time::Duration::from_nanos(steps % 10_000_000 * 100))
+    };
+    Ok(FileState {
+        written: std::time::UNIX_EPOCH + since_epoch(basic.written),
+        changed: since_epoch(basic.changed),
+        len: file.metadata()?.len(),
+        id: known.then(|| (id.disk, u128::from_le_bytes(id.id))),
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn changed_and_id(
+    _: &Path,
+    _: &std::fs::Metadata,
+) -> std::io::Result<(std::time::Duration, Option<(u64, u128)>)> {
+    Err(std::io::ErrorKind::Unsupported.into())
 }
 
 /// The folders in which a change can make `file` another file or none: the one that holds it, or the
@@ -1114,9 +1442,57 @@ fn watched(file: &Path) -> Option<Vec<PathBuf>> {
 pub struct Open {
     ids: Vec<String>,
     folders: Vec<PathBuf>,
-    states: Vec<FileState>,
-    /// Of the folders with the configuration files, the projects' own and the user-level one.
+    seen: Seen,
+}
+
+/// The files of the level and what is around them, at one moment.
+#[derive(Clone, Debug, Default)]
+struct Seen {
+    /// Of the files themselves; `None` for one that is not there.
+    files: Vec<Option<FileState>>,
+    /// Of the folders in which a file of the level can come and go.
     around: Vec<FileState>,
+    /// Of the folders above those.
+    above: Vec<FileState>,
+}
+
+/// The folders of a [`Seen`], in its order.
+#[derive(Debug, Default)]
+struct Places {
+    around: Vec<PathBuf>,
+    above: Vec<PathBuf>,
+}
+
+impl Seen {
+    fn stayed(&self, before: &Seen) -> bool {
+        self.files == before.files
+            && self.around == before.around
+            && self.above.len() == before.above.len()
+            && std::iter::zip(&self.above, &before.above).all(|(now, then)| now.stayed(then))
+    }
+
+    /// Whether every change from now on shows in the times: each of them is older than what its own
+    /// disk's clock said, in `clocks`, before this look. Not of a folder above that is the root of a
+    /// disk: no system moves one.
+    fn is_settled(&self, places: &Places, clocks: &[(u64, std::time::Duration)]) -> bool {
+        let older = |state: &FileState| {
+            let clock = |disk: u64| clocks.iter().find(|(of, _)| *of == disk);
+            let clock = state.id.and_then(|(disk, _)| clock(disk));
+            clock.is_some_and(|(_, now)| state.changed < *now)
+        };
+        let mut above = std::iter::zip(&self.above, &places.above);
+        self.files.iter().flatten().chain(&self.around).all(older)
+            && above.all(|(state, folder)| older(state) || is_root(folder, state))
+    }
+}
+
+/// Whether `folder`, whose state is `state`, is the root of a disk.
+fn is_root(folder: &Path, state: &FileState) -> bool {
+    let Some(parent) = folder.parent() else {
+        return true;
+    };
+    let above = FileState::of(parent).ok().flatten().and_then(|parent| parent.id);
+    matches!((above, state.id), (Some((above, _)), Some((own, _))) if above != own)
 }
 
 impl Open {
@@ -1127,37 +1503,88 @@ impl Open {
         let mut open = Open {
             ids: ids.iter().map(ToString::to_string).collect(),
             folders: folders.iter().map(|folder| folder.to_path_buf()).chain([here]).collect(),
-            states: Vec::new(),
-            around: Vec::new(),
+            seen: Seen::default(),
         };
+        // The folders that are made when they are first needed: one that is there from now on shows
+        // what came and went in it, and that it was away itself.
+        for (file, made_on_demand) in open.files()? {
+            if made_on_demand {
+                std::fs::create_dir_all(file.parent()?).ok()?;
+            }
+        }
         // Before the level is read, so that a change in between shows at the next look.
-        open.around = open.folder_states();
-        open.states = file_states(open.files());
-        (open.around.iter().all(Option::is_some) && open.is_off()).then_some(open)
+        open.seen = open.settled()?;
+        open.is_off().then_some(open)
+    }
+
+    /// A look whose times are all in the past of their disks' clocks. `None` when a disk does not say
+    /// its time, or its clock stands still.
+    fn settled(&self) -> Option<Seen> {
+        let until = std::time::Instant::now() + CLOCK_WAIT;
+        let (mut seen, mut places) = self.look()?;
+        loop {
+            let around = std::iter::zip(&places.around, &seen.around);
+            let folders: Vec<(PathBuf, u64)> = around
+                .chain(std::iter::zip(&places.above, &seen.above))
+                .filter_map(|(folder, state)| Some((folder.clone(), state.id?.0)))
+                .collect();
+            let disks: std::collections::BTreeSet<u64> = folders.iter().map(|(_, disk)| *disk).collect();
+            // A folder above has to be older than the clock too, unless it is a root.
+            let above = std::iter::zip(&seen.above, &places.above).filter(|(state, folder)| !is_root(folder, state));
+            let watched: Vec<_> = seen.around.iter().chain(above.map(|(state, _)| state)).map(|state| state.id).collect();
+            let clock = |disk| Some((disk, clock_of(disk, &folders, &watched, &self.folders)?));
+            let clocks: Vec<_> = disks.into_iter().filter_map(clock).collect();
+            (seen, places) = self.look()?;
+            if seen.is_settled(&places, &clocks) {
+                return Some(seen);
+            }
+            if std::time::Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     pub fn still(&self) -> bool {
-        file_states(self.files()) == self.states
-            && self.folder_states() == self.around
-            && self.is_off()
+        self.look().is_some_and(|(seen, _)| seen.stayed(&self.seen)) && self.is_off()
     }
 
-    fn folder_states(&self) -> Vec<FileState> {
-        let configs = self.folders.iter().flat_map(|folder| config_files(folder));
-        let states = |file: PathBuf| watched(&file).map_or(vec![None], file_states);
-        configs.flat_map(states).collect()
+    /// `None` when something cannot be looked at.
+    fn look(&self) -> Option<(Seen, Places)> {
+        let (mut seen, mut places) = (Seen::default(), Places::default());
+        let mut above = std::collections::BTreeSet::new();
+        for (file, _) in self.files()? {
+            seen.files.push(FileState::of(&file).ok()?);
+            for folder in watched(&file)? {
+                seen.around.push(FileState::of(&folder).ok()??);
+                above.extend(folder.ancestors().skip(1).map(Path::to_path_buf));
+                places.around.push(folder);
+            }
+        }
+        for folder in above {
+            seen.above.push(FileState::of(&folder).ok()??);
+            places.above.push(folder);
+        }
+        Some((seen, places))
     }
 
-    fn files(&self) -> Vec<PathBuf> {
+    /// The files of the level, and whether the folder of each is made when it is first needed. `None`
+    /// when it is not known where one of them would be.
+    fn files(&self) -> Option<Vec<(PathBuf, bool)>> {
         let sessions = self.ids.iter().filter_map(|id| session_file(id));
-        let seals = runtime_dir().map(|dir| dir.join(SEAL_DIR));
+        let seals = match known_runtime_dir() {
+            RuntimeDir::There(dir) => Some(dir.join(SEAL_DIR)),
+            RuntimeDir::Nowhere => None,
+            RuntimeDir::NotKnown => return None,
+        };
         let seals = self
             .ids
             .iter()
             .filter(|id| seal_file_name(id))
             .filter_map(|id| Some(seals.as_ref()?.join(id)));
         let configs = self.folders.iter().flat_map(|folder| config_files(folder));
-        sessions.chain(seals).chain(configs).collect()
+        let on_demand = sessions.chain(seals).map(|file| (file, true));
+        Some(on_demand.chain(configs.map(|file| (file, false))).collect())
     }
 
     fn is_off(&self) -> bool {
@@ -1500,6 +1927,16 @@ pub fn private_ip(ip: IpAddr) -> bool {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// How many seconds a step of the disks' clocks has in this test (`step`).
+        pub(super) static CLOCK_STEP: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+        /// Whether this test does without files that have no name (`nameless`).
+        pub(super) static NAMED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        #[cfg(target_os = "linux")]
+        pub(super) static LOGIN_RUNTIME: std::cell::RefCell<Option<Option<PathBuf>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
     #[test]
     fn a_folder_that_was_air_gapped_in_between_is_not_open_any_more() {
         let dir = std::env::temp_dir().join(format!("ragon-open-{}", std::process::id()));
@@ -1604,17 +2041,23 @@ mod tests {
         std::fs::rename(&aside, &file).unwrap();
         assert!(!open.still(), "it was on before the old file came back");
 
-        // The file is a link: what it names comes and goes in a folder of its own.
+        // The file is a link: what it names changes in a folder of its own.
         #[cfg(unix)]
         {
-            let kept = home.join("kept");
-            std::fs::create_dir_all(&kept).unwrap();
-            std::fs::remove_file(&file).unwrap();
+            let kept = home.join("kept/policy.toml");
+            std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+            std::fs::rename(&file, &kept).unwrap();
             std::os::unix::fs::symlink("../../kept/policy.toml", &file).unwrap();
             let open = now();
-            std::fs::write(kept.join("policy.toml"), on).unwrap();
+            std::fs::rename(&kept, &aside).unwrap();
+            std::fs::write(&kept, on).unwrap();
             assert!(!open.still());
-            std::fs::remove_file(kept.join("policy.toml")).unwrap();
+            std::fs::remove_file(&kept).unwrap();
+            assert!(!open.still(), "it is gone, and the link leads to nothing");
+            tick();
+            let look = Open::now(&["thread-of-no-session"], &[&home.join("work")]);
+            assert!(look.is_none(), "what it says cannot be read");
+            std::fs::rename(&aside, &kept).unwrap();
             assert!(!open.still(), "it was on in between, behind the link");
         }
         now();
@@ -1654,11 +2097,462 @@ mod tests {
             .unwrap();
         let _ = std::fs::remove_dir_all(&home);
         let said = String::from_utf8_lossy(&output.stdout);
+        println!("{said}");
         assert!(
             output.status.success() && said.contains("user policy probe done"),
             "{said}{}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    /// Run by the tests below in a child process, as [`user_policy_probe`] is: a policy that was there
+    /// for a while and left no trace in the times that a program may set.
+    #[test]
+    fn hidden_change_probe() {
+        use std::fs::{create_dir_all, remove_file, rename, write};
+        let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
+            return;
+        };
+        let file = user_config_file().unwrap();
+        assert!(file.starts_with(&home), "never the caller's own settings");
+        let folder = file.parent().unwrap();
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(20));
+        let id = "thread-of-this-probe";
+        let now = || {
+            tick();
+            let open = Open::now(&[id], &[&home.join("work")]);
+            let open = open.expect("nothing here is air-gapped");
+            assert!(open.still());
+            tick();
+            open
+        };
+        let on = "ragon_airgapped = \"on\"\n";
+        create_dir_all(folder).unwrap();
+        // `place` is away for a while, and a folder with a policy is there.
+        let moved = |place: &Path, policy: &Path| {
+            let (aside, other) = (home.join("aside"), home.join("other"));
+            let inside = other.join(policy);
+            create_dir_all(inside.parent().unwrap()).unwrap();
+            write(&inside, on).unwrap();
+            let open = now();
+            rename(place, &aside).unwrap();
+            rename(&other, place).unwrap();
+            assert!(!open.still());
+            rename(place, &other).unwrap();
+            rename(&aside, place).unwrap();
+            assert!(
+                !open.still(),
+                "it was on in between, in another plain folder"
+            );
+        };
+        // A file that is there for a while, in a folder that is there before and after.
+        let came_and_went = |file: &Path, text: &str| {
+            create_dir_all(file.parent().unwrap()).unwrap();
+            let open = now();
+            write(file, text).unwrap();
+            assert!(!open.still());
+            remove_file(file).unwrap();
+            assert!(!open.still(), "it was on in between");
+        };
+        match std::env::var("RAGON_AIRGAPPED_PROBE_CASE")
+            .unwrap()
+            .as_str()
+        {
+            "folder" => moved(folder, Path::new("config.toml")),
+            "above" => {
+                let above = folder.parent().unwrap();
+                moved(above, file.strip_prefix(above).unwrap());
+            }
+            "session" => came_and_went(&session_file(id).unwrap(), "on"),
+            "seal" => came_and_went(&runtime_dir().unwrap().join(SEAL_DIR).join(id), "1"),
+            "first" => {
+                // The first level of any session makes the folder too, and nothing takes it away.
+                let session = session_file(id).unwrap();
+                let open = now();
+                create_dir_all(session.parent().unwrap()).unwrap();
+                write(&session, "on").unwrap();
+                assert!(!open.still());
+                remove_file(&session).unwrap();
+                assert!(!open.still(), "it was on in between, in a new folder");
+            }
+            "lifetime" => {
+                // The whole life of the folder of the levels, from none to none.
+                let session = session_file(id).unwrap();
+                let folder = session.parent().unwrap();
+                assert!(!folder.exists());
+                let open = now();
+                create_dir_all(folder).unwrap();
+                write(&session, "on").unwrap();
+                std::fs::remove_dir_all(folder).unwrap();
+                assert!(!open.still(), "it was on in between, and nothing is left of it");
+                create_dir_all(folder).unwrap();
+                assert!(!open.still(), "an empty folder is no proof");
+            }
+            "no-folder" => {
+                // Where the folder of the levels cannot be made, nothing shows what came and went.
+                write(codex_home().unwrap(), "").unwrap();
+                assert!(Open::now(&[id], &[&home.join("work")]).is_none());
+            }
+            #[cfg(target_os = "linux")]
+            "login-runtime" => {
+                // This child runs only this probe. Keep the system login directory untouched.
+                unsafe { std::env::remove_var("XDG_RUNTIME_DIR") };
+                let login = home.join("login");
+                LOGIN_RUNTIME.set(Some(Some(login.clone())));
+                let look = || Open::now(&[id], &[&home.join("work")]);
+                assert!(look().is_none(), "absent login directory");
+                create_dir_all(&login).unwrap();
+                let ordinary = look().expect("ordinary login");
+                assert!(ordinary.still());
+                std::fs::remove_dir_all(&login).unwrap();
+                assert!(!ordinary.still());
+                LOGIN_RUNTIME.set(Some(None));
+                assert!(look().is_none(), "unknown login directory");
+            }
+            #[cfg(not(windows))]
+            "runtime" => {
+                // The folder of the seals itself is away at both looks.
+                let runtime = runtime_dir().unwrap();
+                assert!(runtime.starts_with(&home), "never the caller's own");
+                assert!(now().still(), "an ordinary session");
+                std::fs::remove_dir_all(&runtime).unwrap();
+                let open = Open::now(&[id], &[&home.join("work")]);
+                let seals = runtime.join(SEAL_DIR);
+                create_dir_all(&seals).unwrap();
+                write(seals.join(id), "1").unwrap();
+                std::fs::remove_dir_all(&runtime).unwrap();
+                assert!(!open.is_some_and(|open| open.still()), "it was on in between, and nothing is left of it");
+                // Something else in its place, and the same between two looks.
+                write(&runtime, "").unwrap();
+                assert!(Open::now(&[id], &[&home.join("work")]).is_none());
+                remove_file(&runtime).unwrap();
+                create_dir_all(&runtime).unwrap();
+                let open = now();
+                std::fs::remove_dir_all(&runtime).unwrap();
+                assert!(!open.still());
+            }
+            #[cfg(windows)]
+            "runtime" => {
+                assert!(now().still(), "an ordinary session");
+                let runtime = runtime_dir().unwrap();
+                assert!(runtime.starts_with(&home), "never the caller's own");
+                std::fs::remove_dir_all(&runtime).unwrap();
+                write(&runtime, "").unwrap();
+                assert!(Open::now(&[id], &[&home.join("work")]).is_none(), "it cannot be made");
+            }
+            case @ ("second-disk" | "protected-root") => {
+                NAMED_ONLY.set(true);
+                let second = second_disk();
+                let work = second.join(format!("ragon-second-{}", std::process::id()));
+                let disk = |at: &Path| FileState::of(at).unwrap().unwrap().id.unwrap().0;
+                assert_ne!(disk(&second), disk(&home), "{} is no second disk", second.display());
+                if case == "protected-root" {
+                    let root = second.ancestors().find(|p| {
+                        is_root(p, &FileState::of(p).unwrap().unwrap())
+                    }).unwrap();
+                    let probe = root.join(format!(".ragon-write-test-{}", std::process::id()));
+                    match std::fs::File::create_new(&probe) {
+                        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => (),
+                        Ok(file) => {
+                            drop(file);
+                            remove_file(probe).unwrap();
+                            panic!("fixture requires a volume root protected from writes");
+                        }
+                        Err(e) => panic!("checking volume permissions: {e}"),
+                    }
+                }
+                let policy = work.join("dreamference.toml");
+                create_dir_all(&work).unwrap();
+                let look = || Open::now(&[id], &[&work]);
+                let names = || std::fs::read_dir(&second).unwrap().flatten().map(|e| e.file_name()).collect::<Vec<_>>();
+                // The folder is new, and so is every time in it.
+                let opened = look();
+                // A second session there does not end the first.
+                let both = look().is_some() && opened.as_ref().is_some_and(Open::still);
+                write(&policy, on).unwrap();
+                remove_file(&policy).unwrap();
+                let still = opened.as_ref().is_some_and(Open::still);
+                let left = names().iter().any(|name| name.to_string_lossy().contains("ragon-clock"));
+                let scratch = work.join(".ragon-clock");
+                if scratch.exists() {
+                    assert!(std::fs::read_dir(scratch).unwrap().next().is_none(), "clock file left in workspace");
+                }
+                std::fs::remove_dir_all(&work).unwrap();
+                assert!(opened.is_some(), "an ordinary folder on a second disk");
+                assert!(both);
+                assert!(!still, "it was on in between");
+                assert!(!left, "a file was left in {}", second.display());
+            }
+            "coarse" => {
+                // A disk whose clock goes in long steps: a change after the look gets the time that
+                // is there already.
+                CLOCK_STEP.set(Some(1 << 40));
+                let open = Open::now(&[id], &[&home.join("work")]);
+                write(&file, on).unwrap();
+                remove_file(&file).unwrap();
+                assert!(
+                    !open.is_some_and(|open| open.still()),
+                    "it was on in between, in the same step of the clock"
+                );
+                CLOCK_STEP.set(None);
+                assert!(Open::now(&[id], &[&home.join("work")]).is_some());
+            }
+            "ordinary" | "ordinary-named" => {
+                NAMED_ONLY.set(std::env::var("RAGON_AIRGAPPED_PROBE_CASE").unwrap() == "ordinary-named");
+                // What a turn of an ordinary node waits for it, and that it is open right after
+                // something changed in each of these folders.
+                let mut took = Vec::new();
+                for round in 0..200 {
+                    write(folder.join("note"), format!("{round}")).unwrap();
+                    write(home.join("work").join("note"), "").unwrap();
+                    let from = std::time::Instant::now();
+                    let open = Open::now(&[id], &[&home.join("work")]);
+                    took.push(from.elapsed());
+                    assert!(open.expect("nothing is air-gapped").still());
+                }
+                took.sort();
+                println!("right after a change: median {:?}, longest {:?}", took[100], took[199]);
+                tick();
+                let from = std::time::Instant::now();
+                for _ in 0..200 {
+                    assert!(Open::now(&[id], &[&home.join("work")]).is_some());
+                }
+                println!("else: mean {:?}", from.elapsed() / 200);
+                let left = |at: &Path| {
+                    let names = std::fs::read_dir(at).unwrap().flatten().map(|e| e.file_name());
+                    names.filter(|name| name.to_string_lossy().contains("clock")).count()
+                };
+                for at in [home.join("work"), codex_home().unwrap(), runtime_dir().unwrap()] {
+                    assert_eq!(left(&at), 0, "{}", at.display());
+                }
+            }
+            "busy" => {
+                // What else happens beside these folders does not keep a turn on this machine.
+                let open = now();
+                write(home.join("note"), "").unwrap();
+                write(folder.parent().unwrap().join("note"), "").unwrap();
+                create_dir_all(codex_home().unwrap().join("sessions")).unwrap();
+                write(runtime_dir().unwrap().join("socket"), "").unwrap();
+                assert!(open.still(), "no policy changed");
+            }
+            #[cfg(windows)]
+            "busy-ancestor" => {
+                let open = now();
+                let note = home.join("unrelated");
+                let worker = std::thread::spawn(move || {
+                    for _ in 0..2000 {
+                        write(&note, "").unwrap();
+                        remove_file(&note).unwrap();
+                    }
+                });
+                let mut stayed = true;
+                while !worker.is_finished() {
+                    stayed &= open.still();
+                }
+                worker.join().unwrap();
+                assert!(stayed && open.still(), "only a sibling entry changed");
+            }
+            "file-times" => {
+                write(&file, "ragon_airgapped = \"off\"\n").unwrap();
+                let open = now();
+                let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+                for level in ["ragon_airgapped = \"on\" \n", "ragon_airgapped = \"off\"\n"] {
+                    write(&file, level).unwrap();
+                }
+                let writer = std::fs::File::options().write(true).open(&file).unwrap();
+                writer.set_modified(before).unwrap();
+                assert!(
+                    !open.still(),
+                    "it was on in between, and its time was set back"
+                );
+            }
+            #[cfg(unix)]
+            "folder-times" => {
+                let open = now();
+                let before = std::fs::metadata(folder).unwrap().modified().unwrap();
+                write(&file, on).unwrap();
+                remove_file(&file).unwrap();
+                let writer = std::fs::File::open(folder).unwrap();
+                writer.set_modified(before).unwrap();
+                assert!(
+                    !open.still(),
+                    "it was on in between, and its time was set back"
+                );
+            }
+            "at-once" => {
+                // Without a pause: the look and the change may fall into one tick of the clock that
+                // the times are taken from.
+                for round in 0..200 {
+                    write(folder.join("note"), "").unwrap();
+                    let open = Open::now(&[id], &[&home.join("work")]).unwrap();
+                    write(&file, on).unwrap();
+                    remove_file(&file).unwrap();
+                    assert!(!open.still(), "it was on in between, round {round}");
+                }
+            }
+            case => panic!("{case}"),
+        }
+        println!("user policy probe done");
+    }
+
+    /// #2599: a folder that was moved keeps the time of its last change.
+    #[test]
+    fn a_plain_policy_folder_that_moved_and_returned_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "folder");
+    }
+
+    #[test]
+    fn a_folder_above_the_policy_that_moved_and_returned_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "above");
+    }
+
+    /// #2620: only the folders of the configuration files were watched.
+    #[test]
+    fn a_session_level_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "session");
+    }
+
+    #[test]
+    fn a_seal_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "seal");
+    }
+
+    #[test]
+    fn the_first_session_level_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "first");
+    }
+
+    #[test]
+    fn a_folder_of_levels_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "lifetime");
+    }
+
+    #[test]
+    fn without_a_folder_for_the_levels_it_is_never_open() {
+        in_a_home_of_its_own("hidden_change_probe", "no-folder");
+    }
+
+    /// A folder on another disk than the home folder's, with no repository in it: memory on Linux,
+    /// elsewhere the one that `RAGON_TEST_SECOND_DISK` names.
+    fn second_disk() -> PathBuf {
+        let named = std::env::var_os("RAGON_TEST_SECOND_DISK").map(PathBuf::from);
+        let named = named.or_else(|| cfg!(target_os = "linux").then(|| PathBuf::from("/dev/shm")));
+        std::fs::canonicalize(named.expect("RAGON_TEST_SECOND_DISK names the folder")).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn login_runtime_must_be_observable() {
+        in_a_home_of_its_own("hidden_change_probe", "login-runtime");
+    }
+
+    #[test]
+    #[ignore = "set RAGON_TEST_SECOND_DISK to a writable directory on a second volume with a protected root"]
+    fn writable_workspace_on_a_volume_with_a_protected_root() {
+        in_a_home_of_its_own("hidden_change_probe", "protected-root");
+    }
+
+    /// #2620: where the seals are is named, and it is not there.
+    #[test]
+    fn a_runtime_folder_that_is_not_there_is_never_open() {
+        in_a_home_of_its_own("hidden_change_probe", "runtime");
+    }
+
+    /// #2622: without files that have no name, the root of the disk tells the disk's time.
+    #[test]
+    #[cfg_attr(not(target_os = "linux"), ignore = "needs a second disk: RAGON_TEST_SECOND_DISK")]
+    fn a_folder_on_a_second_disk_is_open_and_a_policy_that_came_and_went_there_ends_it() {
+        in_a_home_of_its_own("hidden_change_probe", "second-disk");
+    }
+
+    /// #3657: the one answer of a node's programs, in a process of its own.
+    #[test]
+    fn node_probe() {
+        let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
+            return;
+        };
+        let (own, admin) = (user_config_file().unwrap(), user_config_in(&home.join("admin")));
+        assert!(own.starts_with(&home), "never the caller's own settings");
+        // SAFETY: this process runs this one test.
+        let environment = |level: Option<&str>| unsafe {
+            match level {
+                Some(level) => std::env::set_var(ENV_VAR, level),
+                None => std::env::remove_var(ENV_VAR),
+            }
+        };
+        let levels = [None, Some("off"), Some("on")];
+        for n in 0..27 {
+            let (said, mine, admins) = (levels[n / 9], levels[n / 3 % 3], levels[n % 3]);
+            environment(said);
+            for (file, level) in [(&own, mine), (&admin, admins)] {
+                let _ = std::fs::remove_file(file);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                if let Some(level) = level {
+                    std::fs::write(file, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
+                }
+            }
+            let on = [said, mine, admins].contains(&Some("on"));
+            assert_eq!(node_airgapped(Some(&home.join("admin"))), on, "{said:?} {mine:?} {admins:?}");
+            assert_eq!(node_airgapped(None), [said, mine].contains(&Some("on")), "{said:?} {mine:?}");
+        }
+        environment(Some("off"));
+        std::fs::remove_file(&own).unwrap();
+        std::fs::write(&admin, "ragon_airgapped = \"\n").unwrap();
+        assert!(node_airgapped(Some(&home.join("admin"))), "not TOML");
+        std::fs::remove_file(&admin).unwrap();
+        std::fs::create_dir(&admin).unwrap();
+        assert!(node_airgapped(Some(&home.join("admin"))), "not a file");
+        println!("user policy probe done");
+    }
+
+    #[test]
+    fn on_wins_over_off_wherever_a_node_is_told_its_level() {
+        in_a_home_of_its_own("node_probe", "node");
+    }
+
+    /// #2622: how long the steps of a disk's clock are is asked of the disk.
+    #[test]
+    fn a_policy_that_came_and_went_in_one_step_of_the_clock_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "coarse");
+    }
+
+    #[test]
+    fn an_ordinary_session_is_open_and_does_not_wait_long() {
+        in_a_home_of_its_own("hidden_change_probe", "ordinary");
+    }
+
+    /// #2622: the same where every file has a name, as on macOS and Windows.
+    #[test]
+    fn an_ordinary_session_is_open_where_every_file_has_a_name() {
+        in_a_home_of_its_own("hidden_change_probe", "ordinary-named");
+    }
+
+    #[test]
+    fn a_change_beside_the_policy_folders_leaves_open() {
+        in_a_home_of_its_own("hidden_change_probe", "busy");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unrelated_entries_changing_in_an_ancestor_leave_the_turn_open() {
+        in_a_home_of_its_own("hidden_change_probe", "busy-ancestor");
+    }
+
+    /// #2622: a program may set the time of the last write, not that of the last change.
+    #[test]
+    fn a_policy_file_whose_time_was_set_back_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "file-times");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_policy_folder_whose_time_was_set_back_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "folder-times");
+    }
+
+    #[test]
+    fn a_policy_that_came_and_went_right_after_the_look_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "at-once");
     }
 
     /// Run by the tests below in a child process, as [`user_policy_probe`] is: the folder of the
@@ -1708,10 +2602,12 @@ mod tests {
                 symlink("../deep/sub", folder).unwrap();
                 symlink("../kept/policy.toml", &file).unwrap();
                 let policy = home.join("deep/kept/policy.toml");
+                assert!(look().is_none(), "the file it names is not there");
+                write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
                 let open = now();
                 write(&policy, on).unwrap();
                 assert!(!open.still());
-                remove_file(&policy).unwrap();
+                write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
                 assert!(!open.still(), "it was on in between, behind both links");
             }
             "moves" => {
@@ -2230,6 +3126,74 @@ mod tests {
             (Level::On, Source::ConfigFile(binary))
         );
         assert_eq!(resolved.invalid.len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A folder that is a link to `target`: a junction on Windows, which needs no right to make.
+    fn link_folder(target: &Path, at: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, at).unwrap();
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/c", "mklink", "/J"])
+                .args([at, target])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn a_link_to_nothing_on_the_way_to_a_tier_is_a_tier_that_cannot_be_read() {
+        let dir =
+            std::env::temp_dir().join(format!("ragon-airgapped-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = dir.join("real");
+        std::fs::create_dir_all(real.join("inner")).unwrap();
+        std::fs::write(
+            real.join("inner/config.toml"),
+            "ragon_airgapped = \"off\"\n",
+        )
+        .unwrap();
+        link_folder(&real, &dir.join("folder"));
+        let through = dir.join("folder/inner/config.toml");
+        assert!(
+            matches!(read_file(&through), Some(Ok(_))),
+            "a link that leads somewhere"
+        );
+        assert_eq!(read_file(&dir.join("folder/inner/absent.toml")), None);
+
+        std::fs::remove_dir_all(&real).unwrap();
+        std::fs::write(dir.join("file"), "").unwrap();
+        #[cfg_attr(not(unix), allow(unused_mut))]
+        let mut unread = vec![
+            dir.join("file/config.toml"),
+            through,
+            dir.join("folder/config.toml"),
+            dir.join("folder"),
+        ];
+        #[cfg(unix)]
+        {
+            let file = dir.join("config.toml");
+            std::os::unix::fs::symlink(dir.join("gone.toml"), &file).unwrap();
+            unread.push(file);
+            // A link to a link to nothing, and one that leads to itself.
+            std::os::unix::fs::symlink(dir.join("config.toml"), dir.join("second")).unwrap();
+            unread.push(dir.join("second"));
+            std::os::unix::fs::symlink(dir.join("itself"), dir.join("itself")).unwrap();
+            unread.push(dir.join("itself/config.toml"));
+        }
+        for path in unread {
+            let read = read_file(&path).unwrap_or_else(|| panic!("{} is no tier", path.display()));
+            assert!(read.is_err(), "{}: {read:?}", path.display());
+            let resolved = resolve_read(None, None, &[(path.clone(), read)]);
+            assert_eq!(
+                (resolved.level, resolved.source),
+                (Level::On, Source::ConfigFile(path))
+            );
+            assert_eq!(resolved.invalid.len(), 1);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 

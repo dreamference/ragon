@@ -8,12 +8,36 @@ import { codexHome } from "../../../desktop/electron/src/bridge";
 import { parseToml } from "../../../desktop/electron/src/toml";
 import { applyForwardChange, applyReverseChange, fullTextRange, moveTargetOf, type FileUpdateChange } from "./diff-patch";
 import { fillText, stringsFor, type Strings } from "./strings";
+import { fileNamed } from "./answers";
 import type { ApprovalSession } from "./approvals";
 
 export const BEFORE_SCHEME = "ragon-before";
 export const PROPOSED_SCHEME = "ragon-proposed";
 export const OPEN_DIFF_COMMAND = "ragon.openNativeDiff";
 export const UNDO_TURN_COMMAND = "ragon.undoTurnChanges";
+
+/** The system whose paths a session reads, and how it gets at the files they name. */
+export interface DiffSystem {
+  windows: boolean;
+  path: path.PlatformPath;
+  lstat(file: string): fs.BigIntStats;
+  /** The path as the disk spells it, with every link followed. */
+  realpath(file: string): string;
+  exists(file: string): boolean;
+  open(file: string, flags: number): number;
+}
+
+export function diffSystem(platform: NodeJS.Platform): DiffSystem {
+  const windows = platform === "win32";
+  return {
+    windows,
+    path: windows ? path.win32 : path.posix,
+    lstat: (file) => fs.lstatSync(file, { bigint: true }),
+    realpath: (file) => fs.realpathSync.native(file),
+    exists: (file) => fs.existsSync(file),
+    open: (file, flags) => fs.openSync(file, flags),
+  };
+}
 
 const MAX_FILES = 32;
 const MAX_TURNS = 8;
@@ -51,40 +75,40 @@ export function diffPathKey(file: string): string {
   return file.replace(/^[A-Z](?=:\\)/, (drive) => drive.toLowerCase());
 }
 
-function canonicalSpelling(file: string): boolean {
-  return diffPathKey(fs.realpathSync.native(file)) === diffPathKey(file);
+function canonicalSpelling(on: DiffSystem, file: string): boolean {
+  return diffPathKey(on.realpath(file)) === diffPathKey(file);
 }
 
-function directoryIdentity(dir: string): string | null {
+function directoryIdentity(on: DiffSystem, dir: string): string | null {
   try {
-    const stat = fs.lstatSync(dir, { bigint: true });
-    if (!stat.isDirectory() || !canonicalSpelling(dir)) return null;
+    const stat = on.lstat(dir);
+    if (!stat.isDirectory() || !canonicalSpelling(on, dir)) return null;
     return [stat.dev, stat.ino, stat.birthtimeNs].join(":");
   } catch {
     return null;
   }
 }
 
-function snapshot(root: string, file: string): FileState | undefined {
+function snapshot(on: DiffSystem, root: string, file: string): FileState | undefined {
   try {
-    if (!canonicalSpelling(root)) return undefined;
+    if (!canonicalSpelling(on, root)) return undefined;
     let current = diffPathKey(root);
-    const parts = path.relative(root, file).split(path.sep);
+    const parts = on.path.relative(root, file).split(on.path.sep);
     for (const part of parts) {
-      current = path.join(current, part);
+      current = on.path.join(current, part);
       let stat: fs.BigIntStats;
       try {
-        stat = fs.lstatSync(current, { bigint: true });
+        stat = on.lstat(current);
       } catch (error) {
         return (error as NodeJS.ErrnoException).code === "ENOENT" && current === file ? null : undefined;
       }
-      if (!canonicalSpelling(current) || stat.isSymbolicLink()) return undefined;
+      if (!canonicalSpelling(on, current) || stat.isSymbolicLink()) return undefined;
       if (current !== file) {
         if (!stat.isDirectory()) return undefined;
         continue;
       }
       if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(MAX_TEXT)) return undefined;
-      const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const fd = on.open(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       try {
         if (statIdentity(fs.fstatSync(fd, { bigint: true })) !== statIdentity(stat)) return undefined;
         const buffer = Buffer.alloc(Number(stat.size) + 1);
@@ -112,24 +136,23 @@ function mixesLineEndings(text: string): boolean {
   return text.includes("\r\n") && /(?:^|[^\r])\n/.test(text);
 }
 
-function relativeInside(root: string, file: string): string | null {
-  const relative = path.relative(root, file);
-  if (relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
+function relativeInside(on: DiffSystem, root: string, file: string): string | null {
+  const relative = on.path.relative(root, file);
+  if (relative === ".." || relative.startsWith(`..${on.path.sep}`) || on.path.isAbsolute(relative)) return null;
   return relative;
 }
 
-function resolveFile(root: string, cwd: string, raw: string): string | null {
+function resolveFile(on: DiffSystem, root: string, cwd: string, raw: string): string | null {
   if (!raw || /[\x00-\x1f]/.test(raw)) return null;
   // Reject traversal and editor/Windows aliases before path.resolve can erase them.
   const parts = raw.split(/[\\/]/);
   if (parts.some((part) => part === ".." || /^\.git[. ]*$/i.test(part))) return null;
-  if (process.platform === "win32") {
-    const tail = raw.slice(path.parse(raw).root.length);
-    if (raw.startsWith("\\\\") || tail.split(/[\\/]/).some((part) =>
-      /[:<>|?*"]|[. ]$|^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i.test(part))) return null;
-  }
-  const file = diffPathKey(path.resolve(cwd, raw));
-  return relativeInside(root, file) && !file.split(path.sep).some((part) => /^\.git[. ]*$/i.test(part)) ? file : null;
+  // Its diffs take neither a share nor a step in place, which an approval may.
+  if (on.windows && (raw.startsWith("\\\\") || parts.includes("."))) return null;
+  const named = fileNamed(raw, cwd, on.windows);
+  if (named === null) return null;
+  const file = diffPathKey(named);
+  return relativeInside(on, root, file) && !file.split(on.path.sep).some((part) => /^\.git[. ]*$/i.test(part)) ? file : null;
 }
 
 function parseChanges(raw: unknown): FileUpdateChange[] | null {
@@ -172,16 +195,16 @@ interface Turn {
 }
 
 /** The agent's rule for the names in a turn's diff: the nearest folder with `.git`, else the working folder. */
-function diffRootOf(cwd: string): string {
-  for (let dir = cwd; ; dir = path.dirname(dir)) {
-    if (fs.existsSync(path.join(dir, ".git"))) return dir;
-    if (path.dirname(dir) === dir) return cwd;
+function diffRootOf(on: DiffSystem, cwd: string): string {
+  for (let dir = cwd; ; dir = on.path.dirname(dir)) {
+    if (on.exists(on.path.join(dir, ".git"))) return dir;
+    if (on.path.dirname(dir) === dir) return cwd;
   }
 }
 
-function isAbsent(file: string): boolean {
+function isAbsent(on: DiffSystem, file: string): boolean {
   try {
-    fs.lstatSync(file);
+    on.lstat(file);
     return false;
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT";
@@ -225,11 +248,11 @@ interface ResolvedChange {
   order: number;
 }
 
-function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "lineEndings" | null {
+function reverseGroup(on: DiffSystem, root: string, changes: ResolvedChange[]): ReverseGroup | "lineEndings" | null {
   const after = new Map<string, FileState>();
   const before = new Map<string, { text: string; origin: string | null } | null>();
   for (const file of new Set(changes.flatMap(({ source, target }) => [source, target]))) {
-    const state = snapshot(root, file);
+    const state = snapshot(on, root, file);
     if (state === undefined) return null;
     after.set(file, state);
     before.set(file, state && { text: state.text, origin: file });
@@ -268,10 +291,10 @@ function reverseGroup(root: string, changes: ResolvedChange[]): ReverseGroup | "
  * The files a group added or moved onto that are not known to be new, with the reason. An "add" and a
  * move do not say that they replaced a file, so undoing one would delete that file or lose it.
  */
-function notKnownNew(turn: Turn, headers: ReadonlyMap<string, string>, group: ResolvedChange[], strings: Strings): Map<string, string> {
+function notKnownNew(on: DiffSystem, turn: Turn, headers: ReadonlyMap<string, string>, group: ResolvedChange[], strings: Strings): Map<string, string> {
   const name = (file: string) => {
-    const relative = relativeInside(turn.diffRoot, file);
-    return relative === null ? null : relative.split(path.sep).join("/");
+    const relative = relativeInside(on, turn.diffRoot, file);
+    return relative === null ? null : relative.split(on.path.sep).join("/");
   };
   const touched = new Set<string>();
   const found = new Map<string, string>();
@@ -296,15 +319,15 @@ function notKnownNew(turn: Turn, headers: ReadonlyMap<string, string>, group: Re
   return found;
 }
 
-function captureCompleted(root: string, turn: Turn, strings: Strings): Completed {
+function captureCompleted(on: DiffSystem, root: string, turn: Turn, strings: Strings): Completed {
   const groups: ResolvedChange[][] = [];
   const skipped: UndoSkip[] = [];
   const badPaths = new Set<string>();
   let order = 0;
   for (const { changes, done } of turn.items.values()) {
     for (const change of changes) {
-      const source = resolveFile(root, turn.cwd, change.path);
-      const target = resolveFile(root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
+      const source = resolveFile(on, root, turn.cwd, change.path);
+      const target = resolveFile(on, root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
       if (!done || !source || !target) {
         skipped.push({
           path: change.path,
@@ -331,15 +354,15 @@ function captureCompleted(root: string, turn: Turn, strings: Strings): Completed
   const headers = diffHeaders(turn.diff);
   for (const group of groups) {
     group.sort((a, b) => a.order - b.order);
-    const unknown = notKnownNew(turn, headers, group, strings);
+    const unknown = notKnownNew(on, turn, headers, group, strings);
     if (unknown.size) {
-      skipped.push(...[...unknown].map(([file, reason]) => ({ path: path.relative(root, file), reason })));
+      skipped.push(...[...unknown].map(([file, reason]) => ({ path: on.path.relative(root, file), reason })));
       skipped.push(...group.filter(({ source }) => !unknown.has(source))
         .map(({ change }) => ({ path: change.path, reason: strings.nativeUndoLinked })));
       continue;
     }
     const plan = group.some(({ source, target }) => badPaths.has(source) || badPaths.has(target))
-      ? null : reverseGroup(root, group);
+      ? null : reverseGroup(on, root, group);
     if (plan && plan !== "lineEndings") reversible.push(plan);
     else {
       const reason = plan === "lineEndings" ? strings.nativeUndoLineEndings : strings.nativeUndoUnverified;
@@ -372,8 +395,9 @@ export class DiffSession {
     private readonly isEditorRoot: () => boolean,
     private readonly placeOf: (thread: string) => string | null,
     private readonly documents: DiffDocuments,
+    private readonly on: DiffSystem,
   ) {
-    this.rootIdentity = directoryIdentity(root);
+    this.rootIdentity = directoryIdentity(on, root);
   }
 
   get generation(): number {
@@ -381,7 +405,7 @@ export class DiffSession {
   }
 
   private activeRoot(): boolean {
-    return this.rootIdentity !== null && this.isEditorRoot() && directoryIdentity(this.root) === this.rootIdentity;
+    return this.rootIdentity !== null && this.isEditorRoot() && directoryIdentity(this.on, this.root) === this.rootIdentity;
   }
 
   receive(payload: unknown): void {
@@ -394,11 +418,11 @@ export class DiffSession {
     if (typeof id !== "string") return;
     const key = JSON.stringify([thread, id]);
     if (frame.method === "turn/started") {
-      const cwd = this.placeOf(thread);
-      if (!cwd || !path.isAbsolute(cwd) || relativeInside(this.root, path.resolve(cwd)) === null) return;
+      const cwd = fileNamed(this.placeOf(thread) ?? "", null, this.on.windows);
+      if (cwd === null || relativeInside(this.on, this.root, cwd) === null) return;
       if (this.turns.size >= MAX_TURNS) return;
       this.turns.set(key, {
-        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(diffPathKey(path.resolve(cwd))), diff: "", absent: new Set(),
+        id, cwd, items: new Map(), invalid: false, diffRoot: diffRootOf(this.on, diffPathKey(cwd)), diff: "", absent: new Set(),
       });
       return;
     }
@@ -408,7 +432,7 @@ export class DiffSession {
       this.turns.delete(key);
       this.documents.detach(key, this);
       if (info?.status === "completed" && !turn.invalid && turn.items.size) {
-        this.completed = captureCompleted(this.root, turn, this.documents.strings);
+        this.completed = captureCompleted(this.on, this.root, turn, this.documents.strings);
       }
       return;
     }
@@ -424,6 +448,10 @@ export class DiffSession {
     const changes = parseChanges(patch ? params.changes : item?.changes);
     if (typeof itemId !== "string" || !changes) {
       if (done) turn.invalid = true;
+      // The newest change cannot be shown: a diff of an older one must not pass for it.
+      if (typeof itemId === "string" && !turn.items.get(itemId)?.done && turn.items.delete(itemId)) {
+        this.documents.update(this, key);
+      }
       return;
     }
     const previous = turn.items.get(itemId);
@@ -447,8 +475,8 @@ export class DiffSession {
     for (const change of changes) {
       const move = moveTargetOf(change.kind);
       if (change.kind.type !== "add" && move === null) continue;
-      const file = resolveFile(this.root, turn.cwd, move ?? change.path);
-      if (file && isAbsent(file)) turn.absent.add(file);
+      const file = resolveFile(this.on, this.root, turn.cwd, move ?? change.path);
+      if (file && isAbsent(this.on, file)) turn.absent.add(file);
     }
   }
 
@@ -460,14 +488,14 @@ export class DiffSession {
       for (const [id, item] of turn.items) {
         if (item.done) continue;
         for (const change of item.changes) {
-          const file = resolveFile(this.root, turn.cwd, change.path);
-          const target = resolveFile(this.root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
-          if (!file || !target || (target !== file && snapshot(this.root, target) !== null)) continue;
-          const state = snapshot(this.root, file);
+          const file = resolveFile(this.on, this.root, turn.cwd, change.path);
+          const target = resolveFile(this.on, this.root, turn.cwd, moveTargetOf(change.kind) ?? change.path);
+          if (!file || !target || (target !== file && snapshot(this.on, this.root, target) !== null)) continue;
+          const state = snapshot(this.on, this.root, file);
           if (state === undefined || (change.kind.type === "add" && state !== null)) continue;
           const after = applyForwardChange(state?.text ?? null, change);
           if (after.ok && after.content.length <= MAX_TEXT) views.push({
-            label: path.relative(this.root, target), file,
+            label: this.on.path.relative(this.root, target), file,
             before: state?.text ?? "", after: after.content, turn: key, proposal: JSON.stringify([key, id, file]),
           });
         }
@@ -478,7 +506,7 @@ export class DiffSession {
       for (const file of group.files) {
         if (!this.matches(file.path, file.after)) continue;
         views.push({
-          label: path.relative(this.root, file.path), file: file.path,
+          label: this.on.path.relative(this.root, file.path), file: file.path,
           before: file.before ?? "", after: file.after?.text ?? "", turn: this.completed!.id,
         });
       }
@@ -505,7 +533,7 @@ export class DiffSession {
           if (!blocked && moved.has(file.path)) continue;
           const outcome = blocked ?? await this.undoFile(turn, file);
           if (typeof outcome === "string") {
-            skipped.push({ path: path.relative(this.root, file.path), reason: outcome });
+            skipped.push({ path: this.on.path.relative(this.root, file.path), reason: outcome });
           } else {
             attempted = true;
             failed ||= !outcome;
@@ -572,7 +600,7 @@ export class DiffSession {
     if (moved) {
       const back = await this.applyFile((edit) => edit.renameFile(vscode.Uri.file(moved.path), uri, { overwrite: false }),
         () => this.textOf(file) === moved.after.text && this.textOf(moved.path) === null);
-      const now = snapshot(this.root, file);
+      const now = snapshot(this.on, this.root, file);
       if (!back || !now || now.text === before || before === null) return back;
       // The file has its name back. An edit that is skipped now leaves the undo half done: a failure.
       return await this.editFile(turn, file, before, now) === true;
@@ -589,7 +617,7 @@ export class DiffSession {
 
   /** The text on disk, null for no file, undefined for a path that is not safe to read. */
   private textOf(file: string): string | null | undefined {
-    const state = snapshot(this.root, file);
+    const state = snapshot(this.on, this.root, file);
     return state && state.text;
   }
 
@@ -638,7 +666,7 @@ export class DiffSession {
   }
 
   private matches(file: string, after: FileState): boolean {
-    const now = snapshot(this.root, file);
+    const now = snapshot(this.on, this.root, file);
     return now !== undefined && now?.identity === after?.identity && now?.text === after?.text;
   }
 }
@@ -668,6 +696,15 @@ function tabSides(tab: vscode.Tab | undefined): vscode.Uri[] {
   return sides.filter((uri) => uri !== undefined);
 }
 
+/** What VS Code calls the diff of several files: its address names no request, and no tab says which address it has. */
+const MULTI_DIFF_SCHEME = "multi-diff-editor";
+
+/** The diffs of several files that are in view, anybody's: a button above one of them could be above any of them. */
+function multiDiffsInView(): vscode.Tab[] {
+  return vscode.window.tabGroups.all.map((group) => group.activeTab)
+    .filter((tab) => tab !== undefined && Array.isArray((tab.input as { textDiffs?: unknown } | undefined)?.textDiffs)) as vscode.Tab[];
+}
+
 export class DiffDocuments implements vscode.Disposable {
   private readonly emitters = {
     [BEFORE_SCHEME]: new vscode.EventEmitter<vscode.Uri>(),
@@ -676,6 +713,8 @@ export class DiffDocuments implements vscode.Disposable {
   private readonly contents = new Map<string, VirtualDocument>();
   private readonly opened = new Map<DiffSession, Map<string, [VirtualDocument, VirtualDocument]>>();
   readonly sessions = new Set<DiffSession>();
+  /** What the editor was last told: no diff has an Accept. */
+  private offered = "[[],false,false]";
   private readonly registrations: vscode.Disposable[];
 
   constructor(private readonly locale: () => string | undefined = () => vscode.env?.language) {
@@ -743,10 +782,30 @@ export class DiffDocuments implements vscode.Disposable {
     }
   }
 
-  /** The one item the given diff, or the active tab, proposes; null when it is none, several or out of date. */
+  /** The sides of the diff a command is for: the one it was pressed above, or without one the active tab. */
+  private sidesFor(uri: unknown): vscode.Uri[] {
+    if (uri === undefined) return tabSides(vscode.window.tabGroups.activeTabGroup.activeTab);
+    if (!(uri instanceof vscode.Uri)) return [];
+    if (uri.scheme === PROPOSED_SCHEME) return [uri];
+    const several = uri.scheme === MULTI_DIFF_SCHEME ? multiDiffsInView() : [];
+    return several.length === 1 ? tabSides(several[0]) : [];
+  }
+
+  /** The one item the given diff, or the active tab, proposes; null when it is none, several, out of date or not to be told. */
   shown(uri?: unknown): ShownProposal | null {
-    const given = uri instanceof vscode.Uri && uri.scheme === PROPOSED_SCHEME ? [uri] : null;
-    const uris = given ?? tabSides(vscode.window.tabGroups.activeTabGroup.activeTab);
+    const shown = this.proposalIn(this.sidesFor(uri));
+    if (!shown || this.current(shown)) return shown;
+    this.update(shown.session, shown.turn);
+    return null;
+  }
+
+  /** The one item these sides propose, or null; an open diff that is out of date is left as it is. */
+  shownIn(uris: readonly vscode.Uri[]): ShownProposal | null {
+    const shown = this.proposalIn(uris);
+    return shown && this.current(shown) ? shown : null;
+  }
+
+  private proposalIn(uris: readonly vscode.Uri[]): ShownProposal | null {
     const sides = uris.map((side) => this.contents.get(side.toString()));
     const owner = sides[0]?.owner;
     if (!owner) return null;
@@ -757,10 +816,7 @@ export class DiffDocuments implements vscode.Disposable {
       if (!side || !entry || side.owner?.session !== session || side.owner.turn !== turn || side.owner.item !== item) return null;
       files.push((JSON.parse(entry[0]) as [string, string, string])[2]);
     }
-    const shown = { session, turn, item, files, sides: sides as VirtualDocument[], texts: sides.map((side) => side!.text) };
-    if (this.current(shown)) return shown;
-    this.update(session, turn);
-    return null;
+    return { session, turn, item, files, sides: sides as VirtualDocument[], texts: sides.map((side) => side!.text) };
   }
 
   /** Whether the diff still shows what applying the change to the files on disk would give. */
@@ -779,7 +835,32 @@ export class DiffDocuments implements vscode.Disposable {
     }
   }
 
-  /** Closes the diffs of an answered item, but no diff that also shows another change. */
+  /** Tells the editor which open diffs have an Accept that the waiting request takes. */
+  offerAccept(): void {
+    const waiting = [...this.sessions].some((session) => session.approvals?.waiting);
+    const offers = (tab: vscode.Tab | undefined): boolean => {
+      const shown = waiting ? this.shownIn(tabSides(tab)) : null;
+      return shown?.session.approvals?.offersAccept(shown) ?? false;
+    };
+    const diffs = vscode.window.tabGroups.all.flatMap((group) => group.tabs)
+      .filter((tab) => tabSides(tab).length === 1 && offers(tab)).map((tab) => tabSides(tab)[0].toString());
+    // For the palette, which answers for the active tab.
+    const active = offers(vscode.window.tabGroups.activeTabGroup.activeTab);
+    // The title bar of a diff of several files: this key holds for all of them, so there may be one only.
+    const several = multiDiffsInView();
+    const multi = several.length === 1 && offers(several[0]);
+    const now = JSON.stringify([diffs, active, multi]);
+    if (now === this.offered) return;
+    this.offered = now;
+    void vscode.commands.executeCommand("setContext", "ragon.acceptableDiffs", diffs);
+    void vscode.commands.executeCommand("setContext", "ragon.activeDiffAcceptable", active);
+    void vscode.commands.executeCommand("setContext", "ragon.multiDiffAcceptable", multi);
+  }
+
+  /**
+   * The request about an item has ended: closes its diffs, but no diff that also shows another change. One that
+   * stays open, or a button kept from before, answers no later request; that takes a diff opened anew.
+   */
   close(approvals: ApprovalSession, turn: string, item: string): void {
     const tabs = vscode.window.tabGroups.all.flatMap((group) => group.tabs).filter((tab) => {
       const sides = tabSides(tab);
@@ -788,6 +869,9 @@ export class DiffDocuments implements vscode.Disposable {
         return owner?.session.approvals === approvals && owner.turn === turn && owner.item === item;
       });
     });
+    for (const doc of this.contents.values()) {
+      if (doc.owner?.session.approvals === approvals && doc.owner.turn === turn && doc.owner.item === item) delete doc.owner;
+    }
     if (tabs.length) void Promise.resolve(vscode.window.tabGroups.close(tabs, true)).catch(() => undefined);
   }
 

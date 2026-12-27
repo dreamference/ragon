@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // Settings › Appearance, "Theme file" (test gap #3183): a theme written to a file and read back, in the whole
 // window. Stood in for are the main process, which keeps the preferences, and the browser's end of a download.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -31,6 +32,7 @@ function bridge() {
         return undefined;
       }
       switch (message.type) {
+        case "account/state": return ACCOUNT_FREE_NODE;
         case "work/start": return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
         case "work/target": return { cwd: "/work/project", thread: null };
         case "prefs/read": return structuredClone(kept);

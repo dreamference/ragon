@@ -6,7 +6,6 @@
 //! is not yet built.
 
 use std::path::PathBuf;
-use std::process::Command;
 
 pub const USAGE: &str = "\
 Usage: ragon automations <command> [options]
@@ -48,7 +47,7 @@ pub fn binary() -> Option<PathBuf> {
     if let Some(override_path) = std::env::var_os("RAGON_AUTOMATIONS_BIN")
         && !override_path.is_empty()
     {
-        let path = PathBuf::from(override_path);
+        let path = ragon_safegit::programs::chosen(&override_path, std::path::Path::new(".")).ok()?;
         return ragon_automations_sched::host::runner_is_executable(&path).then_some(path);
     }
     let name = if cfg!(windows) { "ragon-automations.exe" } else { "ragon-automations" };
@@ -117,7 +116,7 @@ pub fn run_cli(args: &[String]) -> i32 {
         eprintln!("ragon automations: `ragon-automations` is not installed beside `ragon`.");
         return 1;
     };
-    match Command::new(&program).args(args).status() {
+    match ragon_safegit::programs::given(&program).and_then(|mut command| command.args(args).status()) {
         Ok(status) => status.code().unwrap_or(1),
         Err(err) => {
             eprintln!("ragon automations: could not run `{}`: {err}", program.display());

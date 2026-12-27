@@ -7,6 +7,7 @@ import { POLICY, vetDesktopAccount } from "../../shared/policy";
 import type { AdminSignInResult, AdminState } from "./admin-connection";
 import { accountState, signOut, trustPrimary, type AccountState } from "./account";
 import type { CompanyLogin, CompanyStart } from "./company-login";
+import { noRagon } from "./bridge";
 
 export interface AccountIpc {
   server: Requester;
@@ -27,7 +28,7 @@ export async function accountMessage(message: AccountMessage, ipc: AccountIpc): 
   switch (message.type) {
     case "account/state": {
       const ragon = ipc.ragon();
-      if (!ragon) throw new Error("ragon is not installed");
+      if (!ragon) throw new Error(noRagon());
       return accountState(ragon, ipc.locale());
     }
     case "account/signIn":

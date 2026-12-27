@@ -50,18 +50,18 @@ impl Entries<'_> {
     pub fn guard(&self) -> Result<()> {
         for found in self.unguarded()? {
             let saved = self.saved(&found.label);
-            fs::create_dir_all(self.services()).map_err(|error| at(&self.services(), error))?;
+            files::make_folder(&self.services()).map_err(|error| at(&self.services(), error))?;
             files::atomic_write(&saved, found.text.as_bytes())
                 .map_err(|error| at(&saved, error))?;
             let lock = lock_file(&self.layout.state, &found.label);
-            files::open_lock(&lock).map_err(|error| at(&lock, error))?;
             // Only the account of the service may take its lock. An agent runs as whoever signs in.
             let account = value(&found.text, "UserName");
             let agent = found
                 .path
                 .parent()
                 .is_some_and(|folder| folder.ends_with("LaunchAgents"));
-            os::lock_belongs_to(&lock, account.as_deref(), agent)
+            files::open_to_give(&lock)
+                .and_then(|file| os::lock_belongs_to(&file, account.as_deref(), agent))
                 .map_err(|error| at(&lock, error))?;
             files::atomic_write(&found.path, found.guarded.as_bytes())
                 .map_err(|error| at(&found.path, error))?;
@@ -510,4 +510,36 @@ fn escape(text: &str) -> String {
         .fold(text.to_string(), |text, (code, sign)| {
             text.replace(sign, code)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lock_with_another_name_is_given_to_no_definition() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+            install_lock: root.path().join("install.lock"),
+            reserve_bytes: 0,
+            old: vec![crate::Old::new(root.path().join("old"), "client")],
+        };
+        let folder = root.path().join("LaunchDaemons");
+        fs::create_dir_all(&folder).unwrap();
+        let text = format!(
+            "<plist version=\"1.0\">\n<dict>\n<key>Label</key>\n<string>x</string>\n{ARRAY}\n\
+             <array>\n<string>{}</string>\n</array>\n</dict>\n</plist>\n",
+            root.path().join("old/ragon").display()
+        );
+        fs::write(folder.join("x.plist"), text).unwrap();
+        let entries = Entries {
+            layout: &layout,
+            rescue: &root.path().join("ragon-rescue"),
+            folders: &[folder],
+        };
+        let lock = lock_file(&layout.state, "x");
+        files::only_one_name_is_given(&lock, || entries.guard());
+    }
 }

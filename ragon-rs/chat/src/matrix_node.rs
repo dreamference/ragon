@@ -338,7 +338,7 @@ async fn service(
 ) -> io::Result<i32> {
     match &args.service {
         Service::Homeserver(program) => {
-            let mut child = Command::new(program)
+            let mut child = Command::from(ragon_safegit::programs::given(program)?.into_program()?)
                 .kill_on_drop(true)
                 .env("TUWUNEL_ADDRESS", current.ip.to_string())
                 .env("TUWUNEL_SERVER_NAME", &current.name)

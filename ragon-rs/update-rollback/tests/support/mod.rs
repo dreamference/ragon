@@ -13,6 +13,9 @@ pub const N: &str = "0.9.12";
 pub const N1: &str = "0.9.13";
 pub const N2: &str = "0.9.14";
 
+/// A state, and what happens while a record with it is written.
+pub type Meanwhile = (State, fn(&mut Machine));
+
 pub struct Machine {
     pub root: PathBuf,
     pub layout: Layout,
@@ -23,6 +26,8 @@ pub struct Machine {
     pub stores: std::result::Result<BTreeMap<String, String>, String>,
     /// The format of `accounts.db` once the services have stopped, if it changes until then.
     pub store_after_stop: Option<String>,
+    /// A file that is damaged once the services have stopped, when everything was looked at already.
+    pub damaged_after_stop: Option<PathBuf>,
     pub job: Option<String>,
     pub guards: std::result::Result<(), String>,
     /// Whether every start asks the record, and whether the old paths are closed.
@@ -32,11 +37,19 @@ pub struct Machine {
     pub no_rules: Option<String>,
     pub fence: std::result::Result<(), String>,
     pub can_set_up: std::result::Result<(), String>,
+    /// How the path ends that somebody other than an administrator can write.
+    pub theirs: Option<&'static str>,
     pub boots: u32,
-    /// The clock; `None` when it cannot be trusted.
+    /// The boot cannot be told from another one.
+    pub nameless: bool,
+    /// The clock that people see, in seconds. It can be set.
     pub now: Option<u64>,
-    /// The clock moves on by this while a record with this state is written.
-    pub slow: Option<(State, u64)>,
+    /// The clock that counts suspend and that nobody can set, in milliseconds since the last start.
+    pub elapsed: Option<u64>,
+    /// What happens while a record with this state is written.
+    pub meanwhile: Option<Meanwhile>,
+    /// What happens just before the copy is checked.
+    pub before_check: Option<fn(&Self)>,
     /// The versions run without a model.
     pub no_model: bool,
     pub sick: BTreeSet<String>,
@@ -70,12 +83,18 @@ pub fn stores() -> BTreeMap<String, Vec<String>> {
 impl Machine {
     /// Version N, installed at the old paths and set up for rollback by the product.
     pub fn new(root: &Path) -> Self {
+        let mut machine = Self::before_set_up(root);
+        machine.set_up();
+        machine
+    }
+
+    /// Version N, installed at the old paths.
+    pub fn before_set_up(root: &Path) -> Self {
         let mut machine = Self::open_at(root);
         for old in &machine.layout.old {
             fs::create_dir_all(old.path.parent().unwrap()).unwrap();
         }
         machine.install_old(N);
-        machine.set_up();
         machine
     }
 
@@ -178,13 +197,18 @@ impl Machine {
                 .into(),
             stores: Ok(BTreeMap::from([("accounts.db".into(), "7".into())])),
             store_after_stop: None,
+            damaged_after_stop: None,
             job: None,
             guards: Ok(()),
             fence: Ok(()),
             can_set_up: Ok(()),
-            boots: 1,
+            theirs: None,
+            boots: fs::read_to_string(root.join("boots")).map_or(1, |boots| boots.parse().unwrap()),
+            nameless: false,
             now: Some(1_000_000),
-            slow: None,
+            elapsed: Some(40_000),
+            meanwhile: None,
+            before_check: None,
             no_model: false,
             sick: BTreeSet::new(),
             running: None,
@@ -198,8 +222,20 @@ impl Machine {
     }
 
     pub fn restart(&mut self) {
-        self.boots += 1;
         self.boot();
+    }
+
+    /// Time goes by, on both clocks.
+    pub fn pass(&mut self, ms: u64) {
+        self.now = self.now.map(|now| now + ms / 1000);
+        self.elapsed = self.elapsed.map(|elapsed| elapsed + ms);
+    }
+
+    /// `ms` milliseconds after the installed version was committed, on both clocks.
+    pub fn at_age(&mut self, ms: u64) {
+        let record = self.record();
+        self.now = Some(record.activated + ms / 1000);
+        self.elapsed = Some(record.since.unwrap().ms + ms);
     }
 
     /// An updater from before rollback, which knows no record and stops after `files` files. As the
@@ -212,6 +248,13 @@ impl Machine {
             write_program(&self.old_program(name), name, version);
         }
         Ok(())
+    }
+
+    /// The same, but it had the files open before the paths were closed, so that does not stop it.
+    pub fn surviving_writer(&mut self, version: &str, files: usize) {
+        let closed = std::mem::replace(&mut self.closed, false);
+        self.old_updater(version, files).unwrap();
+        self.closed = closed;
     }
 
     /// Where a program was before the first generation.
@@ -271,10 +314,19 @@ impl Machine {
     }
 
     pub fn update(&mut self, enabled: bool, version: &str) -> Result<Outcome> {
+        let service = self.root.join(format!("new-in-{version}.service"));
+        self.update_with_service(enabled, version, service)
+    }
+
+    pub fn update_with_service(
+        &mut self,
+        enabled: bool,
+        version: &str,
+        service: PathBuf,
+    ) -> Result<Outcome> {
         let source = self.unpack(version);
         let launch = self.launch(version);
         let bridge = self.root.join("bridge.json");
-        let service = self.root.join(format!("new-in-{version}.service"));
         let layout = self.layout.clone();
         Engine {
             layout: &layout,
@@ -364,23 +416,53 @@ impl Machine {
         Record::read(&self.layout).unwrap().unwrap()
     }
 
-    /// Power returns: whatever ran is gone, and the services start through their entries.
+    /// The programs of one version: services do not start with a launcher of one and a runtime of
+    /// another.
+    fn whole(&self, path: impl Fn(&str) -> PathBuf) -> Option<String> {
+        let mut found = self
+            .programs
+            .iter()
+            .map(|name| version_of(&path(name)).ok());
+        let first = found.next()??;
+        found
+            .all(|other| other.as_ref() == Some(&first))
+            .then_some(first)
+    }
+
+    /// The version at the old paths, if it is a whole one.
+    pub fn whole_old(&self) -> Option<String> {
+        self.whole(|name| self.old_program(name))
+    }
+
+    /// The version in this generation, if it is a whole one.
+    pub fn whole_generation(&self, id: &str) -> Option<String> {
+        let folder = self.layout.generation(id);
+        self.whole(|name| folder.join(name))
+    }
+
+    /// Power returns: this is another boot, whatever ran is gone, and the services start through their
+    /// entries.
     pub fn boot(&mut self) {
+        self.boots += 1;
+        fs::write(self.root.join("boots"), self.boots.to_string()).unwrap();
+        self.elapsed = Some(40_000);
+        self.start_through_entries();
+    }
+
+    fn start_through_entries(&mut self) {
         self.running = None;
         self.open = false;
-        let first = &self.programs[0];
-        let program = if self.guarded {
-            entry(&self.layout).map(|entry| match entry {
-                Entry::Old => self.old_program(first),
-                Entry::Generation(folder) => folder.join(first),
-            })
+        let entry = if self.guarded {
+            entry(&self.layout)
         } else {
-            Ok(self.old_program(first))
+            Ok(Entry::Old)
         };
-        if let Ok(program) = program {
-            self.running = version_of(&program).ok();
-            self.open = self.running.is_some();
-        }
+        self.running = match entry {
+            Ok(Entry::Old) => self.whole_old(),
+            Ok(Entry::Generation(folder)) => self.whole(|name| folder.join(name)),
+            Err(_) => None,
+        };
+        self.open = self.running.is_some();
     }
 
     /// Every file of the machine with its content, except empty lock files.
@@ -409,7 +491,7 @@ impl Machine {
         }
         for item in fs::read_dir(&self.root).unwrap() {
             let path = item.unwrap().path();
-            let marker = [".install.lock", "guarded", "closed"];
+            let marker = [".install.lock", "guarded", "closed", "boots"];
             if path.is_file() && !marker.iter().any(|name| path.ends_with(name)) {
                 found.insert(path.clone(), fs::read(&path).unwrap());
             }
@@ -596,8 +678,11 @@ impl Host for Machine {
     fn needs_administrator(&self) -> bool {
         true
     }
-    fn trusted(&self, _path: &Path) -> Result<()> {
-        Ok(())
+    fn trusted(&self, path: &Path) -> Result<()> {
+        match self.theirs {
+            Some(name) if path.ends_with(name) => Err(format!("a user can write {name}")),
+            _ => Ok(()),
+        }
     }
     fn guards(&self) -> Result<()> {
         assert!(self.guarded, "asked before the starts were guarded");
@@ -609,6 +694,12 @@ impl Host for Machine {
     /// `ragon-rescue` is the fixture under examples/ here; tests/rescue.rs has the real one.
     fn prepare_rescue(&mut self, _layout: &Layout) -> Result<()> {
         self.effect("rescue");
+        Ok(())
+    }
+    fn replace_rescue(&mut self, _folder: &Path) -> Result<()> {
+        self.effect("replace rescue");
+        assert!(self.running.is_none(), "a service still uses the program");
+        self.effect("replaced rescue");
         Ok(())
     }
     fn guard_starts(&mut self, on: bool) -> Result<()> {
@@ -658,10 +749,31 @@ impl Host for Machine {
             Err("the old paths are open".into())
         }
     }
+    fn one_version(&self, folder: &Path, version: &str) -> Result<()> {
+        assert!(
+            !folder.join("manifest.json").exists(),
+            "asked after the copy was sealed"
+        );
+        if let Some(happens) = self.before_check {
+            happens(self);
+        }
+        match self.whole(|name| folder.join(name)) {
+            Some(found) if found == version => Ok(()),
+            found => Err(format!(
+                "the installed programs are not all of version {version} ({found:?})"
+            )),
+        }
+    }
     fn now(&self) -> Option<u64> {
         self.now
     }
+    fn elapsed_ms(&self) -> Option<u64> {
+        self.elapsed
+    }
     fn boot(&self) -> Result<String> {
+        if self.nameless {
+            return Err("this boot has no name".into());
+        }
         Ok(self.boots.to_string())
     }
     fn image_present(&self, id: &str) -> bool {
@@ -685,6 +797,9 @@ impl Host for Machine {
         if let (Some(format), Ok(stores)) = (&self.store_after_stop, &mut self.stores) {
             stores.insert("accounts.db".into(), format.clone());
         }
+        if let Some(path) = self.damaged_after_stop.take() {
+            fs::write(path, "damaged").unwrap();
+        }
         self.effect("stopped");
         Ok(())
     }
@@ -696,11 +811,13 @@ impl Host for Machine {
             self.log
         );
         assert!(
-            entry(&self.layout).is_err(),
+            entry(&self.layout).is_ok_and(|entry| entry == Entry::Generation(folder.into()))
+                == (self.record().state == State::Fallback),
             "a guarded entry could start beside the check"
         );
-        let version =
-            version_of(&folder.join(&self.programs[0])).map_err(|error| error.to_string())?;
+        let version = self
+            .whole(|name| folder.join(name))
+            .ok_or("its programs are of two versions")?;
         assert_eq!(
             launch.arguments[1], version,
             "the launch record belongs to another version"
@@ -708,6 +825,20 @@ impl Host for Machine {
         self.log.push(format!("start {version}"));
         self.running = Some(version);
         self.effect("started");
+        Ok(())
+    }
+    fn start_old(&mut self) -> Result<()> {
+        self.effect("start old");
+        assert!(
+            self.running.is_none(),
+            "two versions at once: {:?}",
+            self.log
+        );
+        assert_eq!(entry(&self.layout), Ok(Entry::Old));
+        let version = self.whole_old().ok_or("its programs are of two versions")?;
+        self.log.push(format!("start old {version}"));
+        self.running = Some(version);
+        self.effect("started old");
         Ok(())
     }
     fn healthy(&mut self) -> bool {
@@ -727,8 +858,13 @@ impl Host for Machine {
     fn write_record(&mut self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         self.effect("record");
         atomic_write(path, bytes)?;
-        if let Some((_, delay)) = self.slow.filter(|(state, _)| self.record().state == *state) {
-            self.now = self.now.map(|now| now + delay);
+        if path != self.layout.record() {
+            self.effect("recorded more");
+            return Ok(());
+        }
+        let state = self.record().state;
+        if let Some((_, happens)) = self.meanwhile.filter(|(when, _)| *when == state) {
+            happens(self);
         }
         self.effect("recorded");
         Ok(())

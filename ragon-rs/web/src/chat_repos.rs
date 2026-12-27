@@ -286,7 +286,7 @@ pub fn statvfs_free_bytes(path: &Path) -> Result<u64, String> {
 }
 
 fn systemctl_swe_active() -> bool {
-    let mut child = match std::process::Command::new("systemctl")
+    let mut child = match ragon_safegit::programs::start("systemctl")
         .args(["--user", "list-units", "--state=active", "--no-legend", "ragon-swe-*"])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
@@ -1684,7 +1684,7 @@ pub fn count_porcelain_lines_sync(server: &Server, checkout_dir: &Path) -> u32 {
     // The agent can write the checkout's own git config and this runs outside the sandbox, so the
     // command is ragon_safegit's (every program-naming key pinned, the checkout's driver names
     // blanked, a hung git killed after ten seconds), run in a clean environment.
-    let mut cmd = ragon_safegit::command(checkout_dir, &["status", "--porcelain"]);
+    let Ok(mut cmd) = ragon_safegit::command(checkout_dir, &["status", "--porcelain"]) else { return 0 };
     cmd.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", path);
@@ -2281,7 +2281,7 @@ fn build_git_command(
         ensure_git_helpers_for_forge(&server.config.state_dir, &base_url).map_err(|e| e.to_string())?;
     let hooks_arg = format!("core.hooksPath={}", hooks_dir.display());
 
-    let mut cmd = Command::new("git");
+    let mut cmd = Command::from(ragon_safegit::programs::start("git").into_program().map_err(|e| e.to_string())?);
     cmd.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         cmd.env("PATH", path);

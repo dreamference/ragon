@@ -496,6 +496,18 @@ async fn forwarded_forms_carry_the_issuer_and_stay_unhandled() {
     assert_eq!(outcome.forward, Some(vec!["logout".to_string()]));
 }
 
+/// `sessions/..` is folded into the account itself, whose DELETE removes it (tracker #3634).
+#[test]
+async fn a_session_id_that_a_url_folds_is_never_sent() {
+    let (stub, home) = (stub(&[]), tempdir("sessions-dots"));
+    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
+    for id in ["..", ".", "../..", "7/..", "%2e%2e", ""] {
+        let (outcome, out) = run("sessions", &["--revoke", id], &stub, &home, "").await;
+        assert_ne!(outcome.code, 0, "{id:?}: {out}");
+    }
+    assert!(!stub.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE")));
+}
+
 #[test]
 async fn sessions_list_and_revoke_use_the_bearer() {
     let (stub, home) = (stub(&[]), tempdir("sessions"));
@@ -920,6 +932,26 @@ async fn status_json_draws_the_desktop_account_window() {
     assert!(!out.contains("right") && !doc.to_string().contains("right"), "no password in the document");
 }
 
+/// Two API keys give two marks, the same key the same one, and the document never holds the key: the
+/// desktop window compares the marks before it sends a project's text.
+#[test]
+async fn status_json_marks_the_api_key_without_telling_it() {
+    let (stub, home) = (stub(&[]), tempdir("status-json-key"));
+    let first = commands::status_json(&stub.gate, &home, Lang::En).await;
+    let id = first["primaryId"].as_str().expect("the primary's id").to_string();
+    let mut marks = Vec::new();
+    for key in ["sk-ragon-one", "sk-ragon-two", "sk-ragon-one"] {
+        let auth = json!({ "version": 2, "active": id, "entries": { id.as_str(): { "OPENAI_API_KEY": key } } });
+        std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+        let doc = commands::status_json(&stub.gate, &home, Lang::En).await;
+        assert_eq!(doc["apiKey"], json!(true));
+        assert!(!doc.to_string().contains(key), "the key is in the document");
+        marks.push(doc["apiKeyId"].as_str().expect("a mark").to_string());
+    }
+    assert_ne!(marks[0], marks[1]);
+    assert_eq!(marks[0], marks[2]);
+}
+
 /// A gate that does not answer still gives a document and status 0; the desktop app draws "not
 /// reachable" from it instead of failing.
 #[test]
@@ -936,12 +968,96 @@ async fn status_json_of_an_unreachable_gate_is_still_a_document() {
     assert_eq!(doc["lang"].as_str().map(str::len), Some(2));
 }
 
-/// A node without accounts (every route 404): `accounts` false, so the window shows nothing.
+/// An OpenAI-compatible server has no Ragon info route. Desktop may send once status confirms
+/// that the server answered without accounts (#4663).
 #[test]
 async fn status_json_of_a_node_without_accounts_says_so() {
+    use wiremock::{Mock, MockServer, ResponseTemplate, matchers::{method, path}};
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET")).and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": [{"id": "fixture"}]})))
+        .mount(&server).await;
+    Mock::given(method("POST")).and(path("/v1/responses"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server).await;
+    let stub = Stub { gate: server.uri(), seen: Arc::new(Mutex::new(Vec::new())) };
     let home = tempdir("status-json-off");
-    let doc = commands::status_json(&no_accounts_gate(), &home, Lang::En).await;
+    let (outcome, out) = run("login", &["status", "--json"], &stub, &home, "").await;
+    assert_eq!(outcome.code, 0, "{out}");
+    let doc: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(doc["reachable"], true, "the info route answered 404");
     assert_eq!((&doc["accounts"], &doc["setup"], &doc["signedIn"]), (&json!(false), &json!(false), &json!(false)));
+    assert_eq!((&doc["primaryId"], &doc["error"]), (&Value::Null, &Value::Null));
+}
+
+/// The 404 above confirms reachability only for an endpoint that was never known as Ragon's. A
+/// remembered HTTPS primary that answers 404 for its info route stays not reachable (#4663).
+#[test]
+async fn status_json_of_a_remembered_https_primary_answering_404_is_unreachable() {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut params = CertificateParams::new(Vec::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let key = KeyPair::generate().unwrap();
+    let ca = params.clone().self_signed(&key).unwrap().pem();
+    let authority = ca.clone();
+    let issuer = rcgen::Issuer::new(params, key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()]).unwrap().signed_by(&key, &issuer).unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![leaf.der().clone()], rustls::pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()).into())
+        .unwrap();
+    let tls = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gate = format!("https://{}", listener.local_addr().unwrap());
+    let gone = Arc::new(AtomicBool::new(false));
+    let not_found = Arc::new(AtomicUsize::new(0));
+    let (now_gone, answered) = (gone.clone(), not_found.clone());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let (tls, ca, gone, answered) = (tls.clone(), ca.clone(), now_gone.clone(), answered.clone());
+            tokio::spawn(async move {
+                let Ok(mut stream) = tls.accept(stream).await else { return };
+                let mut buf = vec![0u8; 16384];
+                let Ok(n) = stream.read(&mut buf).await else { return };
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let route = request.split_whitespace().nth(1).unwrap_or("");
+                let (status, body) = match route {
+                    "/ragon/v1/info" if !gone.load(Ordering::SeqCst) => {
+                        ("200 OK", json!({"node_id": "11111111-aaaa", "node_name": "box", "accounts": false}).to_string())
+                    }
+                    "/ragon/v1/ca.pem" if !gone.load(Ordering::SeqCst) => ("200 OK", ca),
+                    _ => ("404 Not Found", String::new()),
+                };
+                if route == "/ragon/v1/info" && status.starts_with("404") {
+                    answered.fetch_add(1, Ordering::SeqCst);
+                }
+                let reply = format!("HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(reply.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let home = tempdir("status-json-remembered-404");
+    // Pinned here, so no first contact puts the test's authority into the account's trust store
+    // (Windows and macOS keep it wherever HOME points).
+    auth::pin::meet(&home, "127.0.0.1", "11111111-aaaa", &authority).unwrap();
+    let first = commands::status_json(&gate, &home, Lang::En).await;
+    assert_eq!((&first["reachable"], &first["error"]), (&json!(true), &Value::Null), "the remembered primary answers: {first}");
+
+    gone.store(true, Ordering::SeqCst);
+    let doc = commands::status_json(&gate, &home, Lang::En).await;
+    // Two answers: the first contact's question and the one over the remembered certificate.
+    assert_eq!(not_found.load(Ordering::SeqCst), 2, "the 404 was received over the remembered certificate");
+    assert_eq!((&doc["reachable"], &doc["primaryId"], &doc["error"]), (&json!(false), &Value::Null, &Value::Null), "{doc}");
 }
 
 /// The desktop app's tests draw the window from `tests/fixtures/account-text.json`: the string

@@ -1,0 +1,99 @@
+diff --git a/codex-rs/app-server-protocol/src/protocol/thread_history.rs b/codex-rs/app-server-protocol/src/protocol/thread_history.rs
+--- a/codex-rs/app-server-protocol/src/protocol/thread_history.rs
++++ b/codex-rs/app-server-protocol/src/protocol/thread_history.rs
+@@ -4190,2 +4190,3 @@
+             EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
++                approval_id: String::new(),
+                 call_id: "patch-call".into(),
+diff --git a/codex-rs/app-server/src/bespoke_event_handling.rs b/codex-rs/app-server/src/bespoke_event_handling.rs
+--- a/codex-rs/app-server/src/bespoke_event_handling.rs
++++ b/codex-rs/app-server/src/bespoke_event_handling.rs
+@@ -641,4 +641,2 @@
+                 .await;
+-            let item_id = event.call_id.clone();
+-
+             let params = FileChangeRequestApprovalParams {
+@@ -646,3 +644,3 @@
+                 turn_id: event.turn_id.clone(),
+-                item_id: item_id.clone(),
++                item_id: event.call_id,
+                 started_at_ms: event.started_at_ms,
+@@ -656,3 +654,3 @@
+                 on_file_change_request_approval_response(
+-                    item_id,
++                    event.approval_id,
+                     pending_request_id,
+@@ -1918,3 +1916,3 @@
+ async fn on_file_change_request_approval_response(
+-    item_id: String,
++    approval_id: String,
+     pending_request_id: RequestId,
+@@ -1949,3 +1947,3 @@
+         .submit(Op::PatchApproval {
+-            id: item_id,
++            id: approval_id,
+             decision,
+diff --git a/codex-rs/core/src/session/mod.rs b/codex-rs/core/src/session/mod.rs
+--- a/codex-rs/core/src/session/mod.rs
++++ b/codex-rs/core/src/session/mod.rs
+@@ -2897,3 +2897,3 @@
+         let (tx_approve, rx_approve) = oneshot::channel();
+-        let approval_id = call_id.clone();
++        let approval_id = new_submission_id();
+         let prev_entry = {
+@@ -2903,3 +2903,7 @@
+                     let mut ts = at.turn_state.lock().await;
+-                    ts.insert_pending_approval(approval_id.clone(), tx_approve)
++                    ts.insert_pending_patch_approval(
++                        call_id.clone(),
++                        approval_id.clone(),
++                        tx_approve,
++                    )
+                 }
+@@ -2908,4 +2912,4 @@
+         };
+-        if prev_entry.is_some() {
+-            warn!("Overwriting existing pending approval for call_id: {approval_id}");
++        if let Some(_superseded) = prev_entry {
++            warn!("Overwriting existing pending approval for call_id: {call_id}");
+         }
+@@ -2913,2 +2917,3 @@
+         let event = EventMsg::ApplyPatchApprovalRequest(ApplyPatchApprovalRequestEvent {
++            approval_id,
+             call_id,
+diff --git a/codex-rs/core/src/state/turn.rs b/codex-rs/core/src/state/turn.rs
+--- a/codex-rs/core/src/state/turn.rs
++++ b/codex-rs/core/src/state/turn.rs
+@@ -90,2 +90,3 @@
+     pending_approvals: HashMap<String, oneshot::Sender<ReviewDecision>>,
++    patch_approval_ids: HashMap<String, String>,
+     pending_request_permissions: HashMap<String, PendingRequestPermissions>,
+@@ -129,2 +130,13 @@
+ 
++    pub(crate) fn insert_pending_patch_approval(
++        &mut self,
++        call_id: String,
++        approval_id: String,
++        tx: oneshot::Sender<ReviewDecision>,
++    ) -> Option<oneshot::Sender<ReviewDecision>> {
++        let prior_id = self.patch_approval_ids.insert(call_id, approval_id.clone());
++        self.insert_pending_approval(approval_id, tx);
++        prior_id.and_then(|id| self.remove_pending_approval(&id))
++    }
++
+     pub(crate) fn remove_pending_approval(
+@@ -138,2 +150,3 @@
+         self.pending_approvals.clear();
++        self.patch_approval_ids.clear();
+         self.pending_request_permissions.clear();
+diff --git a/codex-rs/protocol/src/approvals.rs b/codex-rs/protocol/src/approvals.rs
+--- a/codex-rs/protocol/src/approvals.rs
++++ b/codex-rs/protocol/src/approvals.rs
+@@ -471,2 +471,7 @@
+ pub struct ApplyPatchApprovalRequestEvent {
++    /// Identifies the in-process waiter independently of the displayed item.
++    #[serde(skip)]
++    #[schemars(skip)]
++    #[ts(skip)]
++    pub approval_id: String,
+     /// Responses API call id for the associated patch apply call, if available.

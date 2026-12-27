@@ -18,6 +18,7 @@ SETUP_ID: Final = re.compile(r"[0-9a-f]{32}")
 _OWN_NAME: Final = re.compile(rf"{DISPLAY_NAME} ({SETUP_ID.pattern})")
 SERVICE_ACCOUNT: Final = rf"NT SERVICE\{SERVICE_NAME}"
 _RUNNING: Final = "Running"
+_START: Final = re.compile(r"[0-9]+ ([0-9]+|-)")  # "-": the system did not say the time
 _SERVICE: Final = (
     f"$ErrorActionPreference = 'Stop'; $service = Get-Service -Name '{SERVICE_NAME}'; "
 )
@@ -31,6 +32,10 @@ _ENGINE: Final = Path("engine", "ragon-advisor-packed.exe")
 LINK_RULE: Final = "Ragon-Advisor-Link"
 _OWN: Final = "own"
 _WAIT: Final = "[TimeSpan]::FromSeconds(20)"
+_STARTED: Final = (  # at most five seconds: with the wait below less than `_run` allows
+    "for ($i = 0; $i -lt 25 -and $service.Status -eq 'StartPending'; $i++) "
+    "{ Start-Sleep -Milliseconds 200; $service.Refresh() }; "
+)
 _MISSING: Final = 1060
 _MAX_PATH: Final = 260
 _SERVICE_SID: Final = re.compile(r"\bS-1-5-80(?:-[0-9]+){5}\b")
@@ -303,13 +308,32 @@ class WindowsServiceManager:
         self._transition("start", "Start", _RUNNING)
 
     def stop(self) -> None:
-        """Stop the installed stage and wait until SCM reports it stopped."""
-        self._transition("stop", "Stop", "Stopped")
+        """Stop the installed stage and wait until SCM reports it stopped.
+
+        A service that is still starting takes no stop, so its start is waited for first.
+        """
+        self._transition("stop", "Stop", "Stopped", _STARTED)
 
     def restart(self) -> None:
         """Wait for stop to complete before starting the stage again."""
         self.stop()
         self.start()
+
+    def offers(self) -> bool:
+        """Whether this box has files that answer its paired nodes about the Advisor.
+
+        Raises:
+            PermissionError: Only an administrator can tell.
+        """
+        return self.has_folders((PAIR_FOLDER,))
+
+    def has_folders(self, folders: tuple[str, ...] = _FOLDERS) -> bool:
+        """Whether one of the folders that `withdraw` deletes is here.
+
+        Raises:
+            PermissionError: Only an administrator can tell.
+        """
+        return any((self.machine_path() / name).is_dir() for name in folders)
 
     def lost(self) -> bool:
         """Whether a stage was set up on this box whose service somebody else deleted since."""
@@ -374,18 +398,44 @@ class WindowsServiceManager:
             if (above / name).is_dir():
                 shutil.rmtree(above / name)
 
-    def healthy(self) -> bool:
-        """Report whether SCM currently sees the local stage running."""
-        result = self._powershell(
-            "check health of", _SERVICE + "[Console]::WriteLine($service.Status.ToString())"
-        )
-        return result.stdout.strip() == _RUNNING
+    @staticmethod
+    def since_boot() -> int:
+        """Milliseconds since the machine started, which nobody can correct as they can the wall clock."""
+        ticks = ctypes.WinDLL("kernel32").GetTickCount64  # type: ignore[attr-defined]
+        ticks.restype = ctypes.c_uint64
+        return int(ticks())
 
-    def _transition(self, operation: str, verb: str, target: str) -> None:
+    def running_start(self) -> str:
+        """Which start of the service runs, as `this_start` in advisor_stage.rs says it; "" for none.
+
+        It is the process id and the process's creation time in units of 100 ns. Windows gives the id
+        of a process that ended to a later one, but not with the same creation time. The system may
+        refuse that time to who is no administrator, who may not read the report either: the time is
+        then left out, so the service is known to run and no report counts.
+
+        Raises:
+            OSError: The service manager did not say.
+        """
+        result = self._powershell(
+            "check health of",
+            "$ErrorActionPreference = 'Stop'; $service = Get-CimInstance -ClassName Win32_Service "
+            f"-Filter 'Name=''{SERVICE_NAME}'''; "
+            f"if ($service.State -eq '{_RUNNING}') {{ "
+            "$process = Get-Process -Id $service.ProcessId -ErrorAction SilentlyContinue; "
+            "if ($process) { $began = try { $process.StartTime.ToFileTimeUtc() } catch { '-' }; "
+            "[Console]::WriteLine('{0} {1}', $process.Id, $began) } }",
+        )
+        said = result.stdout.strip()
+        if said and not _START.fullmatch(said):
+            raise OSError(f"Could not read the start of Windows service {SERVICE_NAME}.")
+        return said
+
+    def _transition(self, operation: str, verb: str, target: str, first: str = "") -> None:
         pending = f"{verb}Pending"
         self._powershell(
             operation,
             _SERVICE
+            + first
             + f"if ($service.Status -ne '{target}' -and $service.Status -ne '{pending}') "
             + f"{{ {verb}-Service -InputObject $service }}; "
             + f"$service.WaitForStatus('{target}', {_WAIT})",

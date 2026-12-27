@@ -13,14 +13,19 @@
 // Not on macOS: the Mac node runs no jobs yet (`server run` refuses `--jobs-dir` there).
 #![cfg(not(target_os = "macos"))]
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ragon_supervisor::beside::{Beside, Held, Manager, Opened, Query, Registration};
+use ragon_supervisor::cli::AirgapReader;
 use ragon_supervisor::job_exec::Sandbox;
 use ragon_supervisor::job_runner::{self, ProcessSpawner, Runner};
+use ragon_supervisor::job_service::{self, Work};
 use ragon_supervisor::jobs::{self, Store};
 use ragon_supervisor::json::{self, Value};
 
@@ -137,6 +142,7 @@ fn exec_runner(jobs: &Path) -> Runner<ProcessSpawner> {
     let mut runner =
         Runner::new(Store::new(jobs), ProcessSpawner, job_runner::exec_prefix(PathBuf::from(SUPERVISOR)), Sandbox::None);
     runner.grace = EXEC_GRACE;
+    runner.level = Some(Box::new(|| Ok(false)));
     runner.start();
     runner
 }
@@ -213,6 +219,125 @@ fn a_job_outlives_the_session_that_sent_it() {
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
 }
 
+/// The job service as a real process: the runner of this node, whose hard end takes its jobs with it, as
+/// its Job Object does on Windows.
+struct RealWorker {
+    jobs: PathBuf,
+    registered: Mutex<Option<Registration>>,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+struct RealService(Registration, Arc<Mutex<Option<Child>>>, PathBuf);
+
+fn child_pid(child: &Mutex<Option<Child>>) -> Option<u32> {
+    let mut child = child.lock().unwrap();
+    let child = child.as_mut()?;
+    child.try_wait().unwrap().is_none().then(|| child.id())
+}
+
+impl Opened for RealService {
+    fn registration(&self) -> io::Result<Registration> {
+        Ok(self.0.clone())
+    }
+    fn query(&self) -> io::Result<Query> {
+        Ok(child_pid(&self.1).map_or(Query { state: "stopped", pid: 0 }, |pid| Query { state: "running", pid }))
+    }
+    fn stop(&self) -> io::Result<Option<Query>> {
+        panic!("a service that is not this node's was sent a stop")
+    }
+    fn start(&self) -> io::Result<()> {
+        let mut command = Command::new(SUPERVISOR);
+        command.args(["server", "job", "runner", "--sandbox", "none", "--jobs-dir"]).arg(&self.2);
+        *self.1.lock().unwrap() = Some(command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?);
+        Ok(())
+    }
+}
+
+/// The processes that `pid` started, and theirs. Windows ends them itself.
+fn descendants(pid: u32) -> Vec<String> {
+    if cfg!(windows) { return Vec::new() }
+    let out = Command::new("ps").args(["-o", "pid=", "--ppid", &pid.to_string()]).output().unwrap();
+    let mut all = Vec::new();
+    for child in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+        all.push(child.to_string());
+        all.extend(descendants(child.parse().unwrap()));
+    }
+    all
+}
+
+impl Manager for RealWorker {
+    type Service = RealService;
+    fn registration(&self, _: &str) -> io::Result<Option<Registration>> {
+        self.registered.lock().unwrap().clone().map(Some).ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+    fn process(&self, _: &str) -> io::Result<Option<u32>> {
+        Ok(child_pid(&self.child))
+    }
+    fn created(&self, pid: u32) -> io::Result<u64> {
+        Ok(u64::from(pid))
+    }
+    fn stop_worker(&self, pid: u32, created: u64) -> io::Result<()> {
+        assert_eq!((Some(pid), created), (child_pid(&self.child), u64::from(pid)));
+        let jobs = descendants(pid);
+        let mut child = self.child.lock().unwrap().take().unwrap();
+        child.kill()?;
+        child.wait()?;
+        if !jobs.is_empty() {
+            Command::new("kill").arg("-9").args(jobs).status()?;
+        }
+        Ok(())
+    }
+    fn identified(&self, _: &str, _: Option<(u32, u64)>) {}
+    fn start(&self, _: &str) -> io::Result<()> {
+        unreachable!("the keeper starts the open service")
+    }
+    fn open(&self, service: &str) -> io::Result<Option<RealService>> {
+        Ok(self.registration(service)?.map(|found| RealService(found, self.child.clone(), self.jobs.clone())))
+    }
+    fn make(&self, _: &Beside) -> io::Result<()> {
+        unreachable!()
+    }
+    fn remove(&self, _: &str) -> io::Result<()> {
+        unreachable!()
+    }
+    fn guard(&self, _: &str) -> io::Result<()> {
+        unreachable!()
+    }
+}
+
+/// Tracker #4391: the job service becomes another program's, or nobody can read whose it is, while a
+/// job runs. The keeper ends the runner by its process, so the runner records nothing, and no other
+/// runner comes to settle it.
+#[test]
+fn a_running_job_gets_an_end_when_its_runner_is_ended_by_its_process() {
+    for (case, unreadable) in [("foreign", false), ("unreadable", true)] {
+        let (jobs, commit) = jobs_dir(&format!("ended-{case}"));
+        let program = std::env::temp_dir().join("ragon-node").join("ragon.exe");
+        let own = job_service::name("ragon-node");
+        let account = format!(r"NT SERVICE\{own}");
+        let line = job_service::command_line(Work::Jobs, "ragon-node", &program, &jobs);
+        let worker = RealWorker { jobs: jobs.clone(), registered: Mutex::new(Some(Registration { line, account: account.clone() })), child: Arc::default() };
+        let id = submit(&jobs, &request(&commit, &[STANDIN, "sleep", "300000"], &[]));
+        let mut held = Held::new(Work::Jobs, "ragon-node", program.display().to_string(), "ragon-rescue".into());
+        let off: AirgapReader = Arc::new(|| false);
+        let (stop, lines) = (AtomicBool::new(false), std::cell::RefCell::new(Vec::new()));
+        job_service::hold_with(&worker, &mut held, &own, &Store::new(&jobs), Some(&off), &stop, &|line| {
+            lines.borrow_mut().push(line.to_string());
+            if lines.borrow().len() > 1 {
+                return stop.store(true, Ordering::SeqCst);
+            }
+            // The runner that the keeper started has the job.
+            wait_until(60, "the job to run", || jobs::status_of(&record(&jobs, &id)) == "running");
+            *worker.registered.lock().unwrap() = (!unreadable).then(|| Registration { line: r"C:\other\svc.exe".into(), account: account.clone() });
+        });
+        assert_eq!(child_pid(&worker.child), None, "{case}: the runner goes on: {lines:?}");
+        let rec = record(&jobs, &id);
+        assert_eq!(text(&rec, "status"), "failed", "{case}: {} {lines:?}", rec.to_json());
+        assert!(text(&rec, "note").contains("stopped without a result") && !text(&rec, "finished").is_empty(), "{}", rec.to_json());
+        let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+    }
+}
+
 #[test]
 fn a_job_commits_its_changes_and_lanes_queue() {
     let (jobs, commit) = jobs_dir("lanes");
@@ -271,6 +396,7 @@ fn the_time_limit_stops_the_job_then_kills_what_does_not_stop() {
     // A job process that ignores the stop file is killed whole after the grace.
     let hung = submit(&jobs, &request(&commit, &["hung"], &[("time", "1s"), ("lane", "hard")]));
     let mut runner = Runner::new(Store::new(&jobs), ProcessSpawner, vec![STANDIN.into(), "hang".into()], Sandbox::None);
+    runner.level = Some(Box::new(|| Ok(false)));
     runner.grace = Duration::from_secs(2);
     let started = Instant::now();
     drive(&mut runner, 60, "the kill", |r| r.active_ids().is_empty());
@@ -322,6 +448,7 @@ fn the_memory_cap_stops_the_job_then_kills_what_does_not_stop() {
     let hung = submit(&jobs, &request(&commit, &["hog"], &[("memory", "128M"), ("lane", "hard")]));
     let mut runner =
         Runner::new(Store::new(&jobs), ProcessSpawner, vec![STANDIN.into(), "alloc".into(), "1024".into()], Sandbox::None);
+    runner.level = Some(Box::new(|| Ok(false)));
     runner.grace = Duration::from_secs(2);
     drive(&mut runner, 120, "the kill", |r| r.active_ids().is_empty());
     let rec = record(&jobs, &hung);
@@ -513,6 +640,135 @@ fn cancel_stops_the_whole_group_and_stays_cancelled() {
     assert_eq!(text(&record(&jobs, &id), "status"), "cancelled");
     wait_until(5, "the grandchild to exit", || !alive(child_pid));
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+/// Tracker #3657: the answer changes at one step of a job's start, or while it runs, and everything
+/// else stands still meanwhile. Whatever the step, the job is refused or stopped.
+#[test]
+fn a_job_that_starts_beside_the_switch_is_refused_or_stopped() {
+    use ragon_supervisor::job_runner::{InProcessSpawner, RunningJob, Spawner};
+    use ragon_supervisor::job_service::{NodeLevel, Permit};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    type Said = Result<bool, String>;
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Step {
+        Never,
+        BeforeTheQuestion,
+        BeforeTheClaim,
+        BeforeTheProcess,
+        AfterItsQuestion,
+        BesideTheCommand,
+        WhileItRuns,
+    }
+    struct Hooked<F: Fn() + Send>(InProcessSpawner, F);
+    impl<F: Fn() + Send> Spawner for Hooked<F> {
+        fn spawn(&self, argv: &[String], memory: u64, log: &Path) -> std::io::Result<Box<dyn RunningJob>> {
+            (self.1)();
+            self.0.spawn(argv, memory, log)
+        }
+    }
+
+    let (on, silent): (Said, Said) = (Ok(true), Err("no answer".into()));
+    let steps =
+        [Step::BeforeTheQuestion, Step::BeforeTheClaim, Step::BeforeTheProcess, Step::AfterItsQuestion, Step::BesideTheCommand, Step::WhileItRuns];
+    let mut cases = vec![(Step::Never, &on, false), (Step::WhileItRuns, &on, true)];
+    cases.extend(steps.iter().flat_map(|step| [(*step, &on, false), (*step, &silent, false)]));
+    // Every row is run, in a folder of its own that no other row's job keeps busy, so that a failure
+    // names all the steps it is about.
+    let mut failed = Vec::new();
+    for (row, (step, then, can_cut)) in cases.into_iter().enumerate() {
+        let what = format!("{step:?}, then {then:?}, can cut {can_cut}");
+        let test = std::panic::AssertUnwindSafe(|| {
+            let (jobs, commit) = jobs_dir(&format!("beside-{row}"));
+            let store = Store::new(&jobs);
+            let level: Arc<Mutex<Said>> = Arc::new(Mutex::new(Ok(false)));
+            let change = {
+                let (level, then) = (level.clone(), then.clone());
+                move || *level.lock().unwrap() = then.clone()
+            };
+            // Each question gets its answer, and only then does the level change.
+            let asked = |at: Option<u32>| -> NodeLevel {
+                let (level, change, count) = (level.clone(), change.clone(), AtomicU32::new(0));
+                Box::new(move || {
+                    let said = level.lock().unwrap().clone();
+                    if at == Some(count.fetch_add(1, Ordering::SeqCst)) {
+                        change();
+                    }
+                    said
+                })
+            };
+            let of_the_process = Mutex::new(Some(asked(match step {
+                Step::AfterItsQuestion => Some(0),
+                Step::BesideTheCommand => Some(1),
+                _ => None,
+            })));
+            let permit = move || {
+                let mut permit = Permit::new(of_the_process.lock().unwrap().take());
+                permit.can_cut = can_cut;
+                permit.wait = Duration::ZERO;
+                permit
+            };
+            let process = InProcessSpawner { store: store.clone(), sandbox: Sandbox::None, permit: Arc::new(permit) };
+            let at_spawn = change.clone();
+            let spawner = Hooked(process, move || {
+                if step == Step::BeforeTheProcess {
+                    at_spawn();
+                }
+            });
+            let mut runner = Runner::new(store.clone(), spawner, vec!["x".into()], Sandbox::None);
+            runner.level = Some(asked((step == Step::BeforeTheClaim).then_some(0)));
+            runner.level_wait = Duration::ZERO;
+
+            let command: &[&str] = if step == Step::Never { &[STANDIN, "print", "ran"] } else { &[STANDIN, "spawn", "60000"] };
+            let id = submit(&jobs, &request(&commit, command, &[("airgapped", "off")]));
+            let said = || std::fs::read_to_string(jobs.join(&id).join("output.log")).unwrap_or_default();
+            if step == Step::BeforeTheQuestion {
+                change();
+            }
+            let until = Instant::now() + Duration::from_secs(20);
+            while !jobs::is_final(jobs::status_of(&record(&jobs, &id))) {
+                assert!(Instant::now() < until, "{what}: still {}", record(&jobs, &id).to_json());
+                runner.tick();
+                if step == Step::WhileItRuns && said().contains("child ") {
+                    change();
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            while !runner.active_ids().is_empty() {
+                runner.tick();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let ended = record(&jobs, &id);
+            let started = !matches!(step, Step::BeforeTheQuestion | Step::BeforeTheClaim | Step::BeforeTheProcess);
+            let wanted = match step {
+                Step::Never => "done",
+                _ if started => "failed",
+                _ => "refused",
+            };
+            assert_eq!(text(&ended, "status"), wanted, "{what}: {}", ended.to_json());
+            if step == Step::Never {
+                assert!(said().contains("ran"), "{what}");
+                return;
+            }
+            assert!(text(&ended, "note").contains("air-gapped"), "{what}: {}", ended.to_json());
+            if !matches!(step, Step::BesideTheCommand | Step::WhileItRuns) {
+                assert!(!said().contains("child "), "{what}: its command was started");
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(pid) = said().lines().find_map(|line| line.strip_prefix("child ")?.trim().parse().ok()) {
+                wait_until(5, "what the command started to end", || !alive(pid));
+            }
+            let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+        });
+        let held = std::panic::catch_unwind(test).is_ok();
+        println!("row {what}: {}", if held { "as meant" } else { "FAILED" });
+        if !held {
+            failed.push(what);
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 #[cfg(unix)]

@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} auf {host} möchte sich mit Ihrem Ragon-Konto anmelden.",
   "access.js.authorizeApp": "{app} möchte sich mit Ihrem Ragon-Konto anmelden.",
   "access.js.allowNamed": "{app} erlauben",
-  "access.js.wrongAccount": "Dieses ragon web gehört zu einem anderen Konto."
+  "access.js.wrongAccount": "Dieses ragon web gehört zu einem anderen Konto.",
+  "access.invite.pageTitle": "Wählen Sie Ihr Passwort - Ragon",
+  "access.invite.heading": "Wählen Sie Ihr Passwort",
+  "access.invite.inviteIntro": "Wählen Sie einen Namen und ein Passwort für Ihr Konto auf diesem Knoten.",
+  "access.invite.resetIntro": "Wählen Sie ein neues Passwort für Ihr Konto. Ihre offenen Sitzungen werden beendet.",
+  "access.invite.codeIntro": "Geben Sie den Code Ihrer Einladung ein oder öffnen Sie den Link, den Sie erhalten haben.",
+  "access.invite.repeat": "Passwort wiederholen",
+  "access.invite.save": "Passwort festlegen",
+  "access.invite.next": "Weiter",
+  "access.invite.notEncrypted": "Diese Adresse ist nicht verschlüsselt, daher kann hier kein Passwort festgelegt werden. Bitten Sie einen Administrator um einen neuen Link.",
+  "access.js.inviteInvalid": "Dieser Link oder Code ist ungültig, wurde schon benutzt oder ist abgelaufen. Bitten Sie um einen neuen.",
+  "access.js.inviteLimited": "Zu viele Versuche. Warten Sie einige Minuten und versuchen Sie es erneut.",
+  "access.js.inviteName": "Ein Name hat 1 bis 32 Buchstaben, Ziffern, Punkte, Unterstriche oder Bindestriche.",
+  "access.js.invitePassword": "Dieses Passwort ist nicht zulässig. Verwenden Sie 12 bis 256 Zeichen und kein gängiges Passwort.",
+  "access.js.inviteMismatch": "Die beiden Passwörter stimmen nicht überein.",
+  "access.js.inviteCompany": "Melden Sie sich stattdessen mit Ihrem Firmenkonto an.",
+  "access.js.inviteDone": "Ihr Passwort ist festgelegt. Melden Sie sich als {name} an.",
+  "access.js.inviteElsewhere": "Ihr Passwort ist festgelegt. Melden Sie sich als {name} in der Ragon-App oder mit ragon login auf Ihrem eigenen Gerät an."
 }

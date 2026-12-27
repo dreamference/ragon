@@ -89,7 +89,7 @@ pub fn lan_categories(lines: &str) -> Vec<String> {
 /// interface left out.
 #[cfg(windows)]
 pub fn network_categories() -> Result<Vec<String>, String> {
-    let out = std::process::Command::new("powershell.exe")
+    let out = std::process::Command::new(ragon_safegit::programs::powershell())
         .args([
             "-NoProfile",
             "-NonInteractive",

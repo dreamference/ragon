@@ -6,7 +6,6 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
@@ -460,12 +459,12 @@ impl WatchRequest {
                     })?;
                 let argv = parse_and_check_allowlisted_command(raw_cmd)?;
                 let pattern = self.pattern.clone().filter(|s| !s.is_empty());
-                if self.regex {
-                    if let Some(ref p) = pattern {
-                        Regex::new(p).map_err(|e| {
-                            WatchError::InvalidArgument(format!("invalid regex pattern: {e}"))
-                        })?;
-                    }
+                if self.regex
+                    && let Some(ref p) = pattern
+                {
+                    Regex::new(p).map_err(|e| {
+                        WatchError::InvalidArgument(format!("invalid regex pattern: {e}"))
+                    })?;
                 }
                 let expected_exit = match (self.exit_code, &pattern) {
                     (Some(code), _) => Some(code),
@@ -663,12 +662,12 @@ impl Probe for SystemProbe {
     fn is_pid_alive(&mut self, pid: i32) -> bool {
         let proc_stat = PathBuf::from(format!("/proc/{pid}/stat"));
         if proc_stat.exists() {
-            if let Ok(contents) = std::fs::read_to_string(&proc_stat) {
-                if let Some(rparen) = contents.rfind(')') {
-                    let rest = contents[rparen + 1..].trim_start();
-                    if rest.starts_with('Z') {
-                        return false;
-                    }
+            if let Ok(contents) = std::fs::read_to_string(&proc_stat)
+                && let Some(rparen) = contents.rfind(')')
+            {
+                let rest = contents[rparen + 1..].trim_start();
+                if rest.starts_with('Z') {
+                    return false;
                 }
             }
             return true;
@@ -679,7 +678,7 @@ impl Probe for SystemProbe {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            Command::new("kill")
+            ragon_safegit::programs::start("kill")
                 .args(["-0", &pid.to_string()])
                 .output()
                 .map(|o| o.status.success())
@@ -756,10 +755,10 @@ impl Probe for SystemProbe {
             let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
             ragon_safegit::output(dir, &rest)
         } else {
-            let mut cmd = Command::new(prog);
+            let mut cmd = ragon_safegit::programs::given(prog).map_err(|e| format!("spawn {prog}: {e}"))?;
             cmd.args(args);
             if prog == "systemctl" {
-                crate::exec::fix_user_bus(&mut cmd);
+                cmd.configure(crate::exec::fix_user_bus);
             }
             cmd.output()
         }
@@ -2023,7 +2022,7 @@ mod tests {
         std::fs::write(&tool, format!("#!/bin/sh\necho ran >> '{}'\n", marker.display())).unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let git = |args: &[&str]| {
-            let ok = Command::new("git")
+            let ok = std::process::Command::new("git")
                 .arg("-C")
                 .arg(&repo)
                 .args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"])

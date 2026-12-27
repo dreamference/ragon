@@ -299,6 +299,18 @@ jobs:
           cargo test --release -p ragon-web-server --lib -- $button | Tee-Object -Variable lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($lib -notcontains "test cli::tests::$button ... ok") { throw "$button did not run" }
+      # The files of one user's sandbox setup and another's, between two real accounts that the tests make
+      # and take away: an administrator, so GitHub's runner only. Names and results are all it prints.
+      - name: Sandbox files of two accounts
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          $said = cargo test --release -p ragon-launcher --lib sandbox_share::two_accounts:: -- --ignored 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $said | Select-String '^(test |error)' | ForEach-Object { $_.Line }
+          if ($code -ne 0) { exit $code }
+          if (-not ($said -match "^test result: ok\. 4 passed")) { throw "not all four tests ran" }
       - name: Launcher tests
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -307,8 +319,14 @@ jobs:
           cargo test --release -p ragon-launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # `ragon server start|status|stop` and the restarts, the supervisor over its stand-in engine.
+          # Their folders are beside the checkout: the build leaves C: of GitHub's runner with less than
+          # the 10 GB that a node keeps free when it takes in a model (tracker #2268).
+          $temp = $env:TEMP, $env:TMP
+          $env:TEMP = $env:TMP = $env:RUNNER_TEMP
+          Get-PSDrive -PSProvider FileSystem | ForEach-Object { Write-Output "$($_.Name): $([math]::Round($_.Free / 1GB, 1)) GB free" }
           cargo test --release -p ragon-supervisor --test drills
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:TEMP, $env:TMP = $temp
           # Its unit tests, the Windows ones among them (the named pipe, the service, the state folder).
           cargo test --release -p ragon-supervisor --lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -424,6 +442,9 @@ jobs:
           # desk is its own workspace in the export (not a member), so it is named by manifest.
           $env:CARGO_TARGET_DIR = Join-Path $HOME ".cache/dreamference/ragon-codex/target-standalone"
           cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Undo moves the user's files: its private store and its junction checks run here (#1076).
+          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --lib -- undo snapshot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
@@ -608,31 +629,48 @@ jobs:
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
       # A second user's elevated setup (WINDOWS_ARM §23.4 W11): the sandbox accounts get new passwords,
-      # and every user set up before must get them too. A stand-in second profile holds a passwords
-      # file from before; after this user's setup it must hold the new one, and this user's sandbox runs.
+      # and every user set up before must get them too. A second account with a profile of its own holds
+      # the files from before; after this user's setup it must hold the new ones, and this user's sandbox
+      # runs.
       - name: Sandbox setup on a PC with two users
         if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
-          $mine = Join-Path $env:USERPROFILE ".ragon\.sandbox-secrets\sandbox_users.json"
-          $other = Join-Path (Split-Path $env:USERPROFILE) "ragon-ci-other\.ragon\.sandbox-secrets"
-          New-Item -ItemType Directory -Force $other | Out-Null
-          $otherFile = Join-Path $other "sandbox_users.json"
-          Copy-Item $mine $otherFile
-          $before = Get-Content -Raw $otherFile
-          $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-          $ErrorActionPreference = "Continue"
-          $out = & $ragon sandbox setup --elevated --user $user --codex-home (Join-Path $env:USERPROFILE ".ragon") 2>&1 | Out-String
-          Write-Host "setup: exit $LASTEXITCODE, $out"
-          $ErrorActionPreference = "Stop"
-          $after = Get-Content -Raw $otherFile
-          if ($after -eq $before) { throw "the other user's passwords file was not updated" }
-          if ($after -ne (Get-Content -Raw $mine)) { throw "the other user's passwords file differs from this user's" }
-          $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
-          if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
-          Remove-Item -Recurse -Force (Split-Path (Split-Path $other))
+          $home1 = Join-Path $env:USERPROFILE ".ragon"
+          $name = "ragon-ci-other"
+          $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString("N")) -AsPlainText -Force
+          $account = New-LocalUser -Name $name -Password $password
+          try {
+            Add-Type -Namespace RagonCi -Name Profiles -MemberDefinition '[DllImport("userenv.dll", CharSet = CharSet.Unicode)] public static extern int CreateProfile(string sid, string name, System.Text.StringBuilder path, uint length);'
+            $path = New-Object System.Text.StringBuilder 260
+            $made = [RagonCi.Profiles]::CreateProfile($account.SID.Value, $name, $path, 260)
+            if ($made -ne 0) { throw "no profile for the second account ($made)" }
+            $home2 = Join-Path $path.ToString() ".ragon"
+            $files = ".sandbox\setup_marker.json", ".sandbox-secrets\sandbox_users.json"
+            foreach ($file in $files) {
+              New-Item -ItemType Directory -Force (Split-Path (Join-Path $home2 $file)) | Out-Null
+              Copy-Item (Join-Path $home1 $file) (Join-Path $home2 $file)
+            }
+            $secrets = Join-Path $home2 $files[1]
+            $before = Get-Content -Raw $secrets
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $ErrorActionPreference = "Continue"
+            $out = & $ragon sandbox setup --elevated --user $user --codex-home $home1 2>&1 | Out-String
+            Write-Host "setup: exit $LASTEXITCODE, $out"
+            $ErrorActionPreference = "Stop"
+            $after = Get-Content -Raw $secrets
+            if ($after -eq $before) { throw "the other user's passwords file was not updated" }
+            if ($after -ne (Get-Content -Raw (Join-Path $home1 $files[1]))) { throw "the other user's passwords file differs from this user's" }
+            $rights = (Get-Acl $secrets).GetSecurityDescriptorSddlForm("Owner, Access")
+            if ($rights -ne "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$($account.SID.Value))") { throw "the other user's passwords file has other rights than its setup gives" }
+            $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
+            if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
+          } finally {
+            Get-CimInstance Win32_UserProfile -Filter "SID = '$($account.SID.Value)'" | Remove-CimInstance
+            Remove-LocalUser -Name $name
+          }
       # A saved automation through the installed ragon and its sandbox (#1350), then the server that runs
       # them at their time: `ragon web start` makes the task of the sign-in; `ragon uninstall`, below, takes
       # both away.
@@ -1045,6 +1083,11 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $pin = Get-Content -Raw .github/release-engine-windows.json | ConvertFrom-Json
+          $want = @{}
+          foreach ($p in $pin.files.PSObject.Properties) { $want[$p.Name.ToLowerInvariant()] = $p.Value.ToLowerInvariant() }
+          # Without this program no node can set the Advisor up. Only a dry run may still package the
+          # engine of a release that did not have it.
+          $advisor = 'ragon-advisor-packed.exe'
           # The pin names the release it was signed off for; a release or release candidate (0.9.10,
           # 0.9.10-rc.2) must match it. A dry run carries setup.py's X.Y.Z-dev.<run>, not the
           # release's number, so it packages the pinned engine under its own version and says so.
@@ -1052,14 +1095,11 @@ jobs:
           if ($env:RAGON_VERSION -match '-dev\.') {
             Write-Output "::notice::dry run $($env:RAGON_VERSION): packaging the engine pinned for $($pin.version)"
           } elseif ($pin.version -ne $base) {
-            Write-Output "::error::.github/release-engine-windows.json pins the engine of $($pin.version), not $base"
+            # Both faults at once: a new version number alone would not make such a pin complete.
+            $lacks = if ($want.ContainsKey($advisor)) { '' } else { ", and does not name $advisor, which a release needs" }
+            Write-Output "::error::.github/release-engine-windows.json pins the engine of $($pin.version), not $base$lacks"
             exit 1
           }
-          $want = @{}
-          foreach ($p in $pin.files.PSObject.Properties) { $want[$p.Name.ToLowerInvariant()] = $p.Value.ToLowerInvariant() }
-          # Without this program no node can set the Advisor up. Only a dry run may still package the
-          # engine of a release that did not have it.
-          $advisor = 'ragon-advisor-packed.exe'
           $older = $env:RAGON_VERSION -match '-dev\.' -and [version]$pin.version -lt [version]'0.9.12'
           $without = $older -and -not $want.ContainsKey($advisor)
           if ($without) {
@@ -1075,13 +1115,14 @@ jobs:
           }
           # The staged files: exactly the pinned ones, each with its pinned SHA-256.
           $staged = @(Get-ChildItem -LiteralPath $in -File)
+          $missing = @($pin.files.PSObject.Properties.Name | Where-Object { $staged.Name -notcontains $_ })
+          if ($missing) { Write-Output "::error::$in lacks $($missing -join ', '), which the pin names"; exit 1 }
           foreach ($f in $staged) {
             $key = $f.Name.ToLowerInvariant()
             if (-not $want.ContainsKey($key)) { Write-Output "::error::$in holds $($f.Name), which the pin does not name"; exit 1 }
             $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $f.FullName).Hash.ToLowerInvariant()
             if ($hash -ne $want[$key]) { Write-Output "::error::$($f.Name) is $hash, the pin is $($want[$key])"; exit 1 }
           }
-          if ($staged.Count -ne $want.Count) { Write-Output "::error::$in holds $($staged.Count) files, the pin names $($want.Count)"; exit 1 }
           $work = Join-Path $env:RUNNER_TEMP 'ragon-engine'
           if (Test-Path $work) { Remove-Item -Recurse -Force $work }
           & ./scripts/package_windows_engine.ps1 -BuildDir $in -Version $env:RAGON_VERSION `
@@ -1294,6 +1335,8 @@ jobs:
           & $makensis /V2 @finalize "/DVERSION=$env:RAGON_VERSION" "/DNUMERIC_VERSION=$numeric" "/DARCH=${{ matrix.arch }}" "/DSOURCE=$source" "/DOUTFILE=$out" desktop\electron\windows\installer.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
           ./release/sign-windows.ps1 -FilePath $out
+          # What the set-up of update rollback compares the installed app with (tracker #1979).
+          ./release/windows-app-files.ps1 -Folder $source -List "dist-desktop/ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files"
           Get-Item $out | Format-List Name, Length
       # Installed silently, as a user would get it; then the audit's session, hidden, from the installed
       # app: the window opens on Ask, its own `ragon app-server` starts (the bundled ragon.exe), and the
@@ -1310,6 +1353,7 @@ jobs:
           foreach ($name in "ragon", "codex-code-mode-host", "codex-windows-sandbox-setup", "codex-command-runner") {
             if (-not (Test-Path (Join-Path $installed "resources\$name.exe"))) { throw "the installed app has no $name.exe" }
           }
+          ./release/windows-app-files.ps1 -Verify -Folder $installed -List "dist-desktop/ragon-desktop-$env:RAGON_VERSION-windows-${{ matrix.arch }}.files"
           $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Ragon"
           if ((Get-ItemProperty $key).DisplayVersion -ne $env:RAGON_VERSION) { throw "the uninstall entry does not say $env:RAGON_VERSION" }
           $shortcut = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Ragon.lnk"
@@ -1406,7 +1450,9 @@ jobs:
         if: ${{ !cancelled() && steps.installer.outcome == 'success' }}
         with:
           name: desktop-windows-${{ matrix.arch }}
-          path: dist-desktop/Ragon-Setup-*.exe
+          path: |
+            dist-desktop/Ragon-Setup-*.exe
+            dist-desktop/ragon-desktop-*.files
           if-no-files-found: error
 
   # The node's supervisor over its stand-in engine, the ways Windows runs it: `server start`, the
@@ -1428,14 +1474,18 @@ jobs:
           cd ragon-rs/update-rollback
           # The examples are the programs that the tests start.
           cargo build --examples
+          # Everything that needs no service first: also what compares the installed programs (#1979).
+          cargo test --no-fail-fast
           cargo test --test services -- --include-ignored --nocapture | tee services.log
-          grep -q "^test result: ok. 9 passed" services.log
+          grep -q "^test result: ok. 11 passed" services.log
           cargo test --test windows_rollback -- --include-ignored --nocapture | tee rollback.log
-          grep -q "^test result: ok. 8 passed" rollback.log
+          grep -q "^test result: ok. 13 passed" rollback.log
           cargo test --test typed | tee typed.log
           grep -q "^test result: ok. 3 passed" typed.log
           cargo test --test firewall -- --include-ignored --nocapture | tee firewall.log
           grep -q "^test result: ok. 1 passed" firewall.log
+          cargo test --test state_folder -- --include-ignored --nocapture | tee folders.log
+          grep -q "^test result: ok. 1 passed" folders.log
       - name: A killed engine comes back under start, service and task
         shell: bash
         run: |
@@ -1446,6 +1496,8 @@ jobs:
             registered::a_service_brings_a_killed_engine_back_and_status_says_so \
             registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there \
             registered::a_job_of_the_service_reads_none_of_its_keys \
+            registered::a_night_task_of_the_service_reads_none_of_its_keys \
+            registered::a_stop_request_is_bound_to_the_observed_service_process \
             registered::a_service_of_another_program_with_the_job_services_name_is_left_alone \
             registered::an_uninstall_refuses_another_programs_service_and_leaves_its_profile \
             registered::an_uninstall_takes_its_own_accounts_profiles_and_no_other \

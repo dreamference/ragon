@@ -913,8 +913,11 @@ impl Poller {
 
     async fn pair(&mut self, chat_id: i64, user: i64, code: &str, paired: &[i64]) {
         if paired.contains(&user) {
-            self.reply(chat_id, "This Telegram account is already paired.").await;
-            return;
+            let home = self.home.clone().unwrap_or_else(|| crate::bindings::home_of(&self.dir));
+            if !(self.accounts && crate::bindings::forget_revoked(&self.dir, &home, "telegram", &user.to_string()).await) {
+                self.reply(chat_id, "This Telegram account is already paired.").await;
+                return;
+            }
         }
         if !self.accounts {
             self.pair_locally(chat_id, user, code).await;

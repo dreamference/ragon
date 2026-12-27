@@ -123,6 +123,8 @@ def ragon_home(root: Path, config: str = "") -> tuple[Path, Path, dict[str, str]
     Returns:
         The project folder, the Ragon home, and the whole child environment.
     """
+    # Codex looks a folder's trust up by its real path; on macOS /var is a link to /private/var.
+    root = root.resolve()
     home, project, codex_home = root / "home", root / "project", root / "home" / ".ragon"
     for folder in (home, project, codex_home):
         folder.mkdir(parents=True, exist_ok=True)

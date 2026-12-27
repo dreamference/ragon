@@ -30,6 +30,16 @@ describe("the application menu", () => {
     ]);
   });
 
+  it("asks the page to go full screen, and does not do it past the page (#4314)", () => {
+    const command = vi.fn();
+    const setFullScreen = vi.fn();
+    const view = menuTemplate({ openAsk: () => {}, openWork: () => {}, command }, KEYMAP.actions, "linux", true).find((item) => item.label === "View")!.submenu as Electron.MenuItemConstructorOptions[];
+    const window = { setFullScreen, isFullScreen: () => false } as unknown as Electron.BaseWindow;
+    view.find((item) => item.label === "Toggle Full Screen")!.click!({} as Electron.MenuItem, window, {} as Electron.KeyboardEvent);
+    expect(command.mock.calls.map((call) => call[0])).toEqual(["fullScreen"]);
+    expect(setFullScreen).not.toHaveBeenCalled();
+  });
+
   it("opens a menu under its name in the page's title row, at the window's zoom (tracker #972)", () => {
     const window = { webContents: { getZoomFactor: () => 1.25 } } as unknown as Electron.BrowserWindow;
     expect(showAppMenu(window, { name: "File", x: 100, y: 32 })).toBe(true);

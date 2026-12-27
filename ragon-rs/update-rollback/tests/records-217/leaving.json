@@ -1,0 +1,26 @@
+{
+  "format": 0,
+  "state": "leaving",
+  "installed": {
+    "id": "0.9.13",
+    "version": "0.9.13",
+    "manifest": "7a2746eb54c64db8b3385555c1152a20dbc167ca9677e9cf0d6c0eea15561b07"
+  },
+  "previous": {
+    "id": "0.9.12",
+    "version": "0.9.12",
+    "manifest": "ae0bc9ecf312eb42e64169aa3319dc444bcbd9b602740eda49b0d935007244aa"
+  },
+  "activated": 1766000000,
+  "operation": null,
+  "target": null,
+  "operation_id": "1798097886-79496",
+  "asked_by": "test",
+  "was_healthy": true,
+  "returning": false,
+  "retries": 0,
+  "result": "it was undone",
+  "leftovers": [],
+  "boot": null,
+  "watchdog": null
+}

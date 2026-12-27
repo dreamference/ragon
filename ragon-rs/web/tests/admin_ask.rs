@@ -772,6 +772,8 @@ async fn a_destructive_action_needs_the_typed_object_and_step_up_and_offers_the_
     // The object typed but no step-up: the ordinary step-up question, nothing ran, the review lives.
     let (status, body) = send(&env, &ask_run(N1, "node.user.remove", inputs.clone(), 2, &id, Some("ana"))).await;
     assert_eq!(status, StatusCode::PRECONDITION_REQUIRED, "{body}");
+    // Nothing was sent, so nothing "was not accepted" (#3734).
+    assert!(body.to_string().contains("Type your password to confirm.") && !body.to_string().contains("not accepted"), "{body}");
     let wrong = ask_run(N1, "node.user.remove", inputs.clone(), 3, &id, Some("ana")).with_step_up("bad");
     assert_eq!(send(&env, &wrong).await.0, StatusCode::FORBIDDEN);
     assert_eq!(runs(&env), 0);

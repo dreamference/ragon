@@ -1030,6 +1030,7 @@ dependencies = [
  "libc",
  "ragon-airgapped",
  "ragon-docs",
+ "ragon-safegit",
  "mail-parser",
  "ort",
  "pdfium-render",
@@ -1046,6 +1047,10 @@ dependencies = [
  "unicode-normalization",
  "zip",
 ]
+
+[[package]]
+name = "ragon-safegit"
+version = "0.1.0"
 
 [[package]]
 name = "linux-raw-sys"

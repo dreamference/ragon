@@ -876,7 +876,17 @@ impl Poller {
                 self.seen.pop_front();
             }
         }
-        let Some(admitted) = self.api.admitted(&self.dir, &message.from, self.accounts) else {
+        let mut admitted = self.api.admitted(&self.dir, &message.from, self.accounts);
+        // A code for a pairing that was revoked is redeemed as a first one is.
+        if self.accounts
+            && admitted.is_some()
+            && message.from == self.binder
+            && crate::bindings::pair_code(&message.text).is_some()
+            && crate::bindings::forget_revoked(&self.dir, &crate::bindings::home_of(&self.dir), "wechat", &message.from).await
+        {
+            admitted = None;
+        }
+        let Some(admitted) = admitted else {
             // iLink delivers only the binder's direct messages, but the check stays. Anyone else is
             // ignored without an answer; the binder of an accounts node may redeem a pairing code.
             if self.accounts && message.from == self.binder {
@@ -978,6 +988,7 @@ impl Poller {
     async fn unpaired(&mut self, message: &Incoming) {
         let Some(context) = message.context.clone() else { return };
         let text = message.text.trim();
+        let text = crate::bindings::pair_code(text).unwrap_or(text);
         if crate::bindings::looks_like_code(text) && self.wrong_codes < PAIRING_ATTEMPTS {
             let home = crate::bindings::home_of(&self.dir);
             match crate::bindings::pair(&self.dir, &home, "wechat", text, &message.from, &chat_key(&message.from)).await {

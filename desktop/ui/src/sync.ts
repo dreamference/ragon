@@ -8,6 +8,7 @@
 // Same-origin requests to `/api/sync/`, with the page's own cookie; no app-server method, so the
 // bridge policy is unchanged. The desktop app has no hub of its own and shows none of this yet.
 
+import { approvalScope, Asked, askedItem, mayAnswer, same, type ApprovalScope, type AskedItem, type Seen } from "./approval-scope";
 import { NODE_SILENT } from "./store";
 
 /** A thread as the hub lists it (ragon-rs/web/src/sync_store.rs `ThreadView::listed`). */
@@ -76,7 +77,7 @@ export interface SyncCommand {
 /** A command as the page sends it (sync_live.rs `Ask`). */
 export type SyncAsk =
   | { kind: "send"; thread: string; text: string; model?: string }
-  | { kind: "approve"; thread: string; request: unknown; decision: "accept" | "decline" }
+  | { kind: "approve"; thread: string; request: unknown; decision: "accept" | "decline"; shown?: true; seen?: Seen }
   | { kind: "stop"; thread: string }
   | { kind: "start"; device: string; cwd: string; text: string };
 
@@ -102,6 +103,8 @@ export interface LiveAnswer {
   running: boolean;
   turn: string | null;
   pending: WaitingRequest[];
+  /** The ids in `pending` whose device is known to send its requests whole; an older hub leaves it out. */
+  whole?: (number | string)[];
   queued: SyncCommand[];
   owner: string;
   owner_name: string;
@@ -180,9 +183,14 @@ export function sendAsk(thread: string, text: string, model = ""): SyncAsk {
   return model ? { kind: "send", thread, text, model } : { kind: "send", thread, text };
 }
 
-/** The answer to a waiting approval, naming it by its id exactly as the device sent it. */
-export function approveAsk(thread: string, request: WaitingRequest, decision: "accept" | "decline"): SyncAsk {
-  return { kind: "approve", thread, request: request.id, decision };
+/**
+ * The answer to a waiting approval, naming it by its id exactly as the device sent it. An approval
+ * also says that this page showed all of the request, and what that was (`seen`): the hub and the
+ * device take none without it, nor one for a request that is another by now. Only for what
+ * `approvalOf` lets the page approve.
+ */
+export function approveAsk(thread: string, request: WaitingRequest, decision: "accept" | "decline", seen?: Seen | null): SyncAsk {
+  return { kind: "approve", thread, request: request.id, decision, ...(decision === "accept" ? { shown: true as const, ...(seen ? { seen } : {}) } : {}) };
 }
 
 export function stopAsk(thread: string): SyncAsk {
@@ -277,9 +285,8 @@ export interface LiveView {
   /** The transcript's turn ends before the first live turn. */
   base: number;
   turns: LiveTurn[];
-  /** Files of each file change and the command of each command, by item id, for the approvals. */
-  changes: Record<string, string[]>;
-  commands: Record<string, string>;
+  /** The approvals waiting, as the thread's events tell them. */
+  asked: Asked;
   /** The last `error` notification's message. */
   error: string | null;
   /** Why Ragon stopped the last turn, and how to go on: the transcript does not have the line. */
@@ -295,7 +302,7 @@ export function turnEnds(transcript: SyncedItem[]): number {
 }
 
 export function emptyLive(transcript: SyncedItem[]): LiveView {
-  return { base: turnEnds(transcript), turns: [], changes: {}, commands: {}, error: null, stopped: null };
+  return { base: turnEnds(transcript), turns: [], asked: new Asked(), error: null, stopped: null };
 }
 
 const record = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? value as Record<string, unknown> : {});
@@ -348,8 +355,7 @@ function put(turn: LiveTurn, item: LiveItem): LiveTurn {
  */
 export function foldLive(view: LiveView, events: { message: LiveMessage }[], now = Date.now(), initial = false): LiveView {
   let { turns, base } = view;
-  const changes = { ...view.changes };
-  const commands = { ...view.commands };
+  const asked = view.asked.clone();
   let { error, stopped } = view;
   // The turn events go to: the last one, unless it finished (then a new one begins).
   const current = (): LiveTurn => {
@@ -362,6 +368,8 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
   const replace = (turn: LiveTurn) => { turns = [...turns.slice(0, -1), turn]; };
   for (const { message } of events) {
     const params = record(message.params);
+    // A message that was cut says nothing of the transcript, but it ends what was known of its item.
+    asked.take(message);
     if (params.truncated !== undefined) continue;
     const item = record(params.item);
     switch (message.method) {
@@ -372,8 +380,6 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
         break;
       case "item/started":
       case "item/completed": {
-        if (item.type === "fileChange") changes[text(item.id)] = (Array.isArray(item.changes) ? item.changes.map(record) : []).map((change) => text(change.path)).filter(Boolean);
-        if (item.type === "commandExecution") commands[text(item.id)] = text(item.command);
         const entry = itemOf(item);
         if (!entry) break;
         const turn = current();
@@ -412,7 +418,7 @@ export function foldLive(view: LiveView, events: { message: LiveMessage }[], now
     const running = turns.filter((turn) => turn.finishedAt === null);
     turns = running.length ? [running[running.length - 1]] : [];
   }
-  return { base, turns, changes, commands, error, stopped };
+  return { base, turns, asked, error, stopped };
 }
 
 /**
@@ -441,16 +447,33 @@ export function liveShown(view: LiveView, transcript: SyncedItem[]): { transcrip
   return { transcript: view.base === 0 ? [] : cut < 0 ? transcript : transcript.slice(0, cut + 1), live };
 }
 
-/** A waiting approval as the page shows it, or null for a question answered on the device itself. */
-export function approvalOf(request: WaitingRequest, view: LiveView): { kind: "command"; command: string; cwd: string; reason: string } | { kind: "files"; files: string[]; reason: string } | null {
+/** What a card says beside the command or the files, and whether it may offer Approve (`mayAnswer`). */
+type Scope = Pick<ApprovalScope, "reason" | "lines" | "unshown"> & Pick<AskedItem, "state"> & { accept: boolean };
+
+/**
+ * A waiting approval as the page shows it, or null for a question answered on the device itself.
+ * `complete`: the device is known to have sent all of the request (`LiveAnswer.whole`).
+ */
+export function approvalOf(request: WaitingRequest, view: LiveView, complete = false): ({ kind: "command"; command: string } & Scope) | ({ kind: "files"; files: string[] } & Scope) | null {
   if (!ANSWERABLE.includes(request.method)) return null;
   const params = record(request.params);
-  const reason = text(params.reason);
-  const itemId = text(params.itemId);
+  const item = askedItem(seenIn(request, view));
+  const { command, reason, lines, unshown } = approvalScope(request.method, params, item);
+  const accept = mayAnswer(request.method, params, item, { decision: "accept" }, complete);
+  const state = item.state ? { state: item.state } : {};
   if (request.method === "item/commandExecution/requestApproval") {
-    return { kind: "command", command: text(params.command) || view.commands[itemId] || "", cwd: text(params.cwd), reason };
+    return { kind: "command", command, reason, lines, unshown, accept, ...state };
   }
-  return { kind: "files", files: view.changes[itemId] ?? [], reason };
+  return { kind: "files", files: [...(item.files ?? [])], reason, lines, unshown, accept, ...state };
+}
+
+/**
+ * What the card of a waiting approval shows, as the device that answers is told it. Null when the
+ * thread's events do not have the request, as it stands: then what its item said at that point is not known.
+ */
+export function seenIn(request: WaitingRequest, view: LiveView): Seen | null {
+  const seen = view.asked.seen(request.id);
+  return seen?.method === request.method && same(seen.params, request.params) ? seen : null;
 }
 
 /** Other devices' threads, grouped by device in the order of each device's newest thread. */

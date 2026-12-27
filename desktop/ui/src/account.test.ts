@@ -9,10 +9,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  accountView, checkForm, dismissible, ENGLISH, isGate, refusalText, say, validUsername,
+  accountConfirmed, windowOwner, accountView, behindTheGate, checkForm, dismissible, gateShut, ENGLISH, isGate, refusalText, say, validUsername,
   type AccountState, type AccountView, type SignInAnswer,
 } from "./account";
 import { AccountChip, AccountGate, COMPANY_IDLE, endsThisLogin, pressCompany, pressSend, pressTrust, ReplacedDialog, wrapFocus, type FormStatus, type Submit } from "./AccountGate";
+import { webWindowOwner } from "./admin/transport";
 import gateSource from "./AccountGate.tsx?raw";
 import accountSource from "./account.ts?raw";
 import tableText from "../../../ragon-rs/tests/fixtures/account-text.json?raw";
@@ -24,7 +25,7 @@ const TABLES = JSON.parse(tableText) as Record<string, Record<string, string>>;
 const LANGS = ["en", "pt", "es", "de", "fr"];
 
 const state = (over: Partial<AccountState> = {}, lang = "en"): AccountState => ({
-  lang, text: TABLES[lang], reachable: true, accounts: true, setup: false, local: true, node: "main-box", primary: "main-box",
+  lang, text: TABLES[lang], reachable: true, accounts: true, setup: false, local: true, node: "main-box", primary: "main-box", primaryId: "node-1",
   signedIn: false, user: null, role: null, apiKey: false, error: null, ...over,
 });
 
@@ -51,6 +52,78 @@ describe("which face the window shows", () => {
     expect(faces.map(dismissible)).toEqual([false, false, true, true]);
     expect(isGate({ kind: "signedIn", user: "ann", role: null })).toBe(false);
     expect(isGate({ kind: "none" })).toBe(false);
+  });
+});
+
+describe("the one rule of the account gate (#4314)", () => {
+  it("is shut while nobody is signed in, and only a note opens by being put away", () => {
+    const rows: [AccountState | null, boolean[]][] = [
+      // In front; put away; in a pop-out.
+      [state(), [true, true, true]],
+      [state({ setup: true }), [true, true, true]],
+      [state({ setup: true, local: false }), [true, false, false]],
+      [state({ reachable: false, accounts: false, error: "x" }), [true, false, false]],
+      [state({ signedIn: true, user: "ann" }), [false, false, false]],
+      [state({ accounts: false }), [false, false, false]],
+      [null, [false, false, false]],
+    ];
+    for (const [account, shut] of rows) expect([gateShut(account, false, false), gateShut(account, true, false), gateShut(account, false, true)]).toEqual(shut);
+  });
+
+  it("lets reading and stopping through, and nothing that carries words or starts work", () => {
+    expect(["initialize", "thread/list", "thread/read", "config/read", "model/list", "thread/resume", "turn/interrupt"].filter((method) => !behindTheGate(method))).toEqual([]);
+    expect(["thread/start", "turn/start", "turn/steer", "thread/queue/add", "review/start", "thread/shellCommand", "command/exec", "project/create", "config/value/write", "some/newMethod"].filter(behindTheGate)).toEqual([]);
+  });
+
+  it("lets no method through for its name's ending", () => {
+    expect(["account/read", "mcpServer/resource/read", "some/new/read", "some/new/list", "thread/newThing/list", "/read", "/list"].filter(behindTheGate)).toEqual([]);
+    const used = ["app/list", "collaborationMode/list", "config/read", "configRequirements/read", "hooks/list", "mcpServerStatus/list", "model/list", "permissionProfile/list",
+      "plugin/list", "plugin/read", "project/list", "project/read", "skills/list", "thread/list", "thread/queue/list", "thread/read", "thread/turns/list"];
+    expect(used.filter((method) => !behindTheGate(method))).toEqual([]);
+  });
+
+  it("takes a complete reading for confirmed with or without the ids an owner is compared by (#4314)", () => {
+    const ann = state({ signedIn: true, user: "ann" });
+    const unnamed = { primaryId: undefined, apiKeyId: undefined };
+    const confirmed = [ann, state({ apiKey: true }), state({ accounts: false }), state({ setup: true })];
+    expect(confirmed.map((each) => accountConfirmed({ ...each, ...unnamed }))).toEqual([true, true, true, true]);
+    expect(confirmed.map((each) => windowOwner({ ...each, ...unnamed }))).toEqual([null, null, null, null]);
+    // Nobody signed in, a sign-in without its name, and what only a node that answers can say.
+    const open = [null, state(), state({ signedIn: true }), state({ signedIn: true, user: " " }), { ...ann, reachable: false }, { ...ann, error: "busy" }, { ...ann, replaced: { name: "x", certificate: "0f" } }];
+    expect(open.map(accountConfirmed)).toEqual(open.map(() => false));
+  });
+
+  it("names the account of the window, or says that it cannot be told", async () => {
+    const ann = state({ signedIn: true, user: "ann" });
+    expect(windowOwner(ann)).not.toBeNull();
+    expect(windowOwner({ ...ann, reachable: false })).toBeNull();
+    expect(windowOwner({ ...ann, primaryId: undefined })).toBeNull();
+    expect(new Set([ann, { ...ann, user: "bob" }, { ...ann, primaryId: "node-2" }, state({ accounts: false }), state({ setup: true }), state({ apiKey: true, apiKeyId: "0a" }), state({ apiKey: true, apiKeyId: "0b" })].map(windowOwner)).size).toBe(7);
+    // A browser keeps its sign-in itself: one that is kept and cannot be confirmed is nobody's.
+    const kept: { token: string | null } = { token: null };
+    vi.stubGlobal("localStorage", { getItem: () => kept.token });
+    const session = { accounts: true, local: false, signedIn: true, reachable: true, apiKey: false, role: "user", user: "ann" };
+    vi.stubGlobal("location", { origin: "null" });
+    expect(await webWindowOwner(session)).toBeNull();
+    vi.stubGlobal("location", { origin: "https://node.example" });
+    expect(await webWindowOwner({ ...session, user: "" })).toBeNull();
+    const [ann1, bob1] = await Promise.all([webWindowOwner(session), webWindowOwner({ ...session, user: "bob" })]);
+    expect([ann1 === null, bob1 === null, ann1 === bob1]).toEqual([false, false, false]);
+    expect([await webWindowOwner("refused"), await webWindowOwner(null)]).toEqual([null, null]);
+    kept.token = "session-token";
+    expect(await webWindowOwner(null)).toBeNull();
+    kept.token = null;
+    vi.stubGlobal("ragonDeviceSession", { check: async () => ({ token: "device-token", refused: false }) });
+    expect(await webWindowOwner(null)).toBeNull();
+    vi.stubGlobal("ragonDeviceSession", undefined);
+    kept.token = "sk-ragon-1";
+    const key1 = await webWindowOwner(null);
+    kept.token = "sk-ragon-2";
+    expect([key1 === null, (await webWindowOwner(null)) === key1]).toEqual([false, false]);
+    vi.unstubAllGlobals();
+    // Nobody signed in, a node that does not answer, a key without its mark, no node: none of them is an account.
+    expect([state(), state({ reachable: false, accounts: false }), state({ apiKey: true }), state({ accounts: false, node: null, primary: null, primaryId: undefined })].map(windowOwner)).toEqual([null, null, null, null]);
+    expect([null, state({ replaced: { name: "x", certificate: "0f" } }), state({ signedIn: true })].map(windowOwner)).toEqual([null, null, null]);
   });
 });
 

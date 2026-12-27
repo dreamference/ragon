@@ -15,6 +15,11 @@ use std::time::Duration;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(windows)]
+    if args.starts_with(&["--mode".into(), "drive".into()]) {
+        unread_stage(&args);
+        return;
+    }
     let mut port = 0u16;
     let mut host = "127.0.0.1".to_string();
     let mut pid_file = None;
@@ -141,4 +146,22 @@ fn handle(mut stream: TcpStream) -> bool {
     );
     let _ = stream.flush();
     exit
+}
+
+/// An Advisor engine that announces readiness but never consumes the question.
+#[cfg(windows)]
+fn unread_stage(args: &[String]) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+    let folder = args.windows(2).find(|pair| pair[0] == "--ckpt").expect("stage model directory");
+    println!(r#"{{"state":"up"}}"#);
+    let stdin = std::io::stdin();
+    let mut available = 0;
+    while available == 0 {
+        let ok = unsafe { PeekNamedPipe(stdin.as_raw_handle() as _, std::ptr::null_mut(), 0, std::ptr::null_mut(), &mut available, std::ptr::null_mut()) };
+        assert_ne!(ok, 0, "{}", std::io::Error::last_os_error());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::fs::write(std::path::Path::new(&folder[1]).join("unread.pid"), std::process::id().to_string()).unwrap();
+    std::thread::sleep(Duration::from_secs(60));
 }

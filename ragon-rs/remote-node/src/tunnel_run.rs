@@ -97,6 +97,14 @@ mod tests {
         assert_eq!(dns_name(r#"{"dns_name":"remote.example.org","ca_scope":"example.org"}"#).as_deref(), Some("remote.example.org"));
         assert_eq!(dns_name(r#"{"dns_name":""}"#), None);
         assert_eq!(dns_name(r#"{"ca_scope":"x"}"#), None);
+        for n in include_str!("../tests/fixtures/extension-numbers.txt").lines() {
+            let text = format!(r#"{{"dns_name":"remote.example.org","future":{n}}}"#);
+            assert_eq!(
+                dns_name(&text).as_deref(),
+                Some("remote.example.org"),
+                "{n}"
+            );
+        }
         assert_eq!(dns_name("not json"), None);
         for bad in ["-oProxyCommand=calc", "remote example.org", "remote.example.org\n", "a..b", "-x.example.org", "x_y.example.org"] {
             assert_eq!(dns_name(&format!(r#"{{"dns_name":"{bad}"}}"#)), None, "{bad}");

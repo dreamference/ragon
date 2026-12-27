@@ -32,7 +32,7 @@ def _setup(tmp_path):
 def test_invite_is_single_use_and_the_person_sets_the_password(tmp_path):
     store, inv, lines, _sent, _clock = _setup(tmp_path)
     made = inv.issue("root", "user")
-    assert made["link"].startswith("/invite?token=") and len(made["code"]) == 9
+    assert made["link"].startswith("/invite#token=") and len(made["code"]) == 9
     user = inv.redeem(made["link"].split("=", 1)[1], "ann", "her-own")
     assert user["role"] == "user"
     assert store.verify_password("ann", "her-own") is not None
@@ -109,7 +109,7 @@ def test_reset_goes_only_to_the_bound_chat_and_the_answer_holds_no_link(tmp_path
     assert not any(link[14:] in line for line in lines)
     assert not store.refresh_token_valid(token)
     assert inv.take_notices(store.user_by_name("ann")["user_id"])
-    assert inv.redeem_reset(link.split("=", 1)[1], "fresh") == {"username": "ann"}
+    assert inv.redeem_reset(link.split("=", 1)[1], "fresh")["username"] == "ann"
     assert store.verify_password("ann", "fresh") is not None
     with pytest.raises(AccountsError):
         inv.redeem_reset(link.split("=", 1)[1], "again")
@@ -156,7 +156,7 @@ def test_hand_over_only_without_a_bound_chat_with_audit_and_notice(tmp_path):
     store, inv, lines, _s, _c = _setup(tmp_path)
     store.create_user("bob", "old")
     answer = inv.reset("root", "bob", hand_over=True, step_up=True)
-    assert answer["once"].startswith("/invite?token=")
+    assert answer["once"].startswith("/invite#token=")
     assert answer["page"] == "Give this link to bob only; using it yourself is recorded."
     inv.redeem_reset(answer["once"].split("=", 1)[1], "new")
     assert [x for x in lines if "reset-issue" in x and "by=root" in x]

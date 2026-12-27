@@ -9,7 +9,9 @@ import argparse
 import io
 import json
 import os
+import re
 import subprocess
+import sys
 import tarfile
 import threading
 import urllib.parse
@@ -913,6 +915,301 @@ def _listener():
 
 def _hooks_records(world):
     return [{k: v for k, v in r.items() if k != "id"} for r in world.records if r["name"] == HOOKS]
+
+
+LATER = {
+    "future_option": {"values": [False, None, 0]},
+    "future_off": False,
+    "future_name": "café 😀",
+    "future_id": 9007199254740993,
+}  # a later version's fields
+
+
+@pytest.mark.parametrize("peer", [{}, {"node_peer": True, "peer_check_pending": True}])
+@pytest.mark.parametrize("box_only", [False, True])
+def test_setup_preserves_unknown_fields_only_for_the_same_box(setup_world, box_only, peer):
+    RemoteSettings.write({"dns_name": BOX, "box_only": not peer, **peer, **LATER})
+    assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+    record = _record()
+    assert {key: record.get(key) for key in LATER} == LATER
+    if not box_only:
+        assert record["node_peer"] is True
+        assert not {"box_only", "peer_check_pending"} & set(record), (
+            "this version's own are rebuilt"
+        )
+    assert RemoteAccess.setup(OTHER_BOX, yes=True, box_only=box_only) == 0
+    assert not set(LATER) & set(_record())
+
+
+def test_listener_rewrites_preserve_unknown_fields(world):
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_text(json.dumps({"enabled": False, **LATER}), encoding="utf-8")
+    assert RemoteHooks.on() == 0
+    opened = {"enabled": True, "name": HOOKS, "port": 3110, **LATER}
+    assert json.loads(switch.read_text(encoding="utf-8")) == opened
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False, **LATER}
+
+
+def test_the_rollback_of_a_rerun_preserves_the_listeners_unknown_fields(setup_world, monkeypatch):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    opened = json.loads(switch.read_text(encoding="utf-8"))
+    switch.write_bytes(_raw({**opened, **LATER}))
+    monkeypatch.setattr(
+        RemoteTunnel, "install", classmethod(lambda cls, dns_name, hooks=False: not hooks)
+    )
+    assert RemoteAccess.setup(BOX, yes=True) == 1
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False, **LATER}
+
+
+def _raw(fields):
+    """The switch as a writer that does not escape (the listener's own language) leaves it."""
+    return json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def _opened(**extra):
+    return {"enabled": True, "name": HOOKS, "port": 3110, **extra}
+
+
+def test_listener_rewrites_preserve_literal_utf_8(world):
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(_raw({"enabled": False, **LATER}))
+    assert "café 😀".encode() in switch.read_bytes()
+    assert RemoteHooks.on() == 0
+    assert json.loads(switch.read_bytes()) == _opened(**LATER)
+    switch.write_bytes(_raw(_opened(**LATER)))
+    assert RemoteHooks.write_node_files(HOOKS), "a renewal's copy"
+    assert json.loads(switch.read_bytes()) == _opened(**LATER)
+    switch.write_bytes(_raw(_opened(**LATER)))
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_bytes()) == {"enabled": False, **LATER}
+
+
+@pytest.mark.parametrize("letter", ["x", "é"])
+def test_the_switch_goes_on_up_to_the_listeners_limit_and_not_past_it(world, letter, caplog):
+    """The listener reads at most 4096 bytes (ragon-rs/chat/src/hooks.rs)."""
+    switch = RemoteSettings.path("hooks.json")
+    room = 4096 - len(_raw(_opened(future=""))) - 1  # the newline
+    fits = letter * (room // len(letter.encode())) + "x" * (room % len(letter.encode()))
+    switch.write_bytes(_raw({"enabled": False, "future": fits}))
+    assert RemoteHooks.on() == 0
+    assert switch.stat().st_size == 4096
+    assert json.loads(switch.read_bytes()) == _opened(future=fits)
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_bytes()) == {"enabled": False, "future": fits}
+
+    switch.write_bytes(_raw({"enabled": False, "future": fits + "x"}))
+    before = switch.read_bytes()
+    assert RemoteHooks.on() == 1
+    assert switch.read_bytes() == before, "nothing is changed when it cannot fit"
+    assert "4096" in caplog.text and "hooks.json" in caplog.text
+    for name in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+        assert not RemoteSettings.path(name).exists(), name
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_bytes()) == {"enabled": False, "future": fits + "x"}
+
+
+NUMBERS = (
+    (
+        Path(__file__).resolve().parents[1]
+        / "ragon-rs/remote-node/tests/fixtures/extension-numbers.txt"
+    )
+    .read_text()
+    .splitlines()
+)
+
+
+def _with_numbers(path, numbers):
+    fields = path.read_bytes().strip()[:-1]
+    extension = b'"future":{"values":[' + ",".join(numbers).encode() + b"]}"
+    path.write_bytes(fields + b"," + extension + b"}")
+
+
+def _assert_numbers(path, numbers):
+    written = path.read_bytes()
+    tokens = re.search(rb'"values"\s*:\s*\[([^\]]*)\]', written)
+    assert tokens, written
+    assert [part.strip().decode() for part in tokens[1].split(b",")] == numbers
+
+
+@pytest.fixture
+def numeric_record(setup_world):
+    path = RemoteSettings.path("remote.json")
+    numbers = [*NUMBERS, "-0", "1.2300e+02"]
+    _with_numbers(path, numbers)
+    return path, numbers
+
+
+def test_setup_does_not_replace_a_legacy_record_with_a_missing_record(setup_world):
+    # Earlier writers could put a nonstandard constant on disk when an exponent overflowed.
+    path = RemoteSettings.path("remote.json")
+    _with_numbers(path, ["Infinity", *NUMBERS])
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    _assert_numbers(path, ["Infinity", *NUMBERS])
+
+
+def test_setup_preserves_a_whole_number_beyond_the_interpreter_conversion_limit(setup_world):
+    path = RemoteSettings.path("remote.json")
+    number = "9" * 5000
+    _with_numbers(path, [number])
+    assert RemoteAccess.setup(BOX, yes=True) == 0
+    _assert_numbers(path, [number])
+
+
+def test_remote_writers_keep_number_text(numeric_record, setup_world):
+    for box_only in (True, False):
+        assert RemoteAccess.setup(BOX, yes=True, box_only=box_only) == 0
+        _assert_numbers(*numeric_record)
+
+
+def test_hooks_journal_writers_keep_number_text(numeric_record, setup_world):
+    setup_world.add(DISPLACED)
+    assert RemoteHooks.on() == 0
+    assert _record()["hooks_cleanup"]["removed"], (
+        "the certificate writer journaled a displaced record"
+    )
+    _assert_numbers(*numeric_record)
+    assert RemoteHooks.off() == 0
+    _assert_numbers(*numeric_record)
+
+
+def test_control_plane_writers_keep_number_text(numeric_record, monkeypatch):
+    monkeypatch.setattr(RemotePublicCertificate, "obtain", classmethod(lambda cls, *a, **kw: True))
+    monkeypatch.setattr(RemotePublicCertificate, "describe", classmethod(lambda cls, *a: None))
+    monkeypatch.setattr(RemotePublicCertificate, "due", classmethod(lambda cls, *a: False))
+    monkeypatch.setattr(RemotePublicCertificate, "serve", classmethod(lambda cls, *a: True))
+    RemoteSettings.write_private("certs/control-plane.crt", CERT_TEXT)
+    RemoteSettings.write_private("certs/control-plane.key", KEY_TEXT)
+    assert RemoteAccess.certificate_issue() == 0
+    _assert_numbers(*numeric_record)
+    assert RemoteAccess.certificate_off() == 0
+    _assert_numbers(*numeric_record)
+
+
+@pytest.mark.parametrize("verified", [False, True])
+def test_relay_writers_keep_number_text(numeric_record, monkeypatch, verified):
+    from dreamference.remote.remote_certificate_authority import RemoteCertificateAuthority
+    from dreamference.remote.remote_relay_certificate import RemoteRelayCertificate
+
+    cert, key = RemotePublicCertificate.files(RELAY)
+    cert.parent.mkdir(parents=True, exist_ok=True)
+    cert.write_text(CERT_TEXT)
+    key.write_text(KEY_TEXT)
+    monkeypatch.setattr(RemoteBox, "update_relay", classmethod(lambda cls, *a: True))
+    reply = "verified" if verified else "foreign"
+    monkeypatch.setattr(RemoteBox, "_handshake", classmethod(lambda cls, *a, **kw: reply))
+    assert RemoteRelayCertificate.push(_record(), RELAY) is verified
+    _assert_numbers(*numeric_record)
+    monkeypatch.setattr(
+        RemoteCertificateAuthority, "issue", classmethod(lambda cls, *a: (cert, key))
+    )
+    monkeypatch.setattr(
+        RemoteRelayCertificate, "_point_management", classmethod(lambda cls, *a: True)
+    )
+    assert RemoteRelayCertificate.off(_record())
+    _assert_numbers(*numeric_record)
+
+
+@pytest.mark.parametrize("number", [*NUMBERS, "-0", "1.2300e+02", "1" + "0" * 400])
+def test_listener_writers_keep_number_text(world, number, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    _with_numbers(switch, [number])
+    before = switch.read_bytes()
+    if number in {"1e400", "1" + "0" * 400}:
+        assert not RemoteHooks.write_node_files(HOOKS)
+        assert switch.read_bytes() == before and "hooks.json" in caplog.text
+    else:
+        assert RemoteHooks.write_node_files(HOOKS)
+        assert not RemoteHooks.stays_closed({})
+        _assert_numbers(switch, [number])
+    RemoteHooks.rollback_reopen(_record(), HOOKS)
+    _assert_numbers(switch, [number])
+    assert b'"enabled":false' in switch.read_bytes()
+    assert RemoteHooks.stays_closed({})
+    assert RemoteHooks.off() == 0
+    _assert_numbers(switch, [number])
+    assert RemoteHooks.stays_closed({})
+    assert b'"enabled":false' in switch.read_bytes()
+    for filename in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+        assert not RemoteSettings.path(filename).exists()
+
+
+@pytest.mark.parametrize(
+    "extension",
+    [
+        b'"future":{"$serde_json::private::Number":"1"}',
+        b'"future":[{"a":{"$serde_json::private::Number":"1e400"}}]',
+        b'"$serde_json::private::Number":"1"',
+    ],
+)
+def test_a_switch_the_listener_refuses_is_not_opened(world, extension, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(switch.read_bytes().strip()[:-1] + b"," + extension + b"}")
+    before = switch.read_bytes()
+    assert not RemoteHooks.write_node_files(HOOKS)
+    assert switch.read_bytes() == before and "hooks.json" in caplog.text
+
+
+@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("owned", [b"", b'"enabled":true,'])
+def test_a_switch_with_no_room_for_the_off_field_is_still_switched_off(world, rollback, owned):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    extension = b'"future":"' + b"x" * (4096 - len(owned) - len(b'{"future":""}')) + b'"'
+    switch.write_bytes(b"{" + owned + extension + b"}")
+    assert switch.stat().st_size == 4096
+    if rollback:
+        RemoteHooks.rollback_reopen(_record(), HOOKS)
+    else:
+        assert RemoteHooks.off() == 0
+        for filename in ("hooks_cert.pem", "hooks_key.pem", "hooks_secret"):
+            assert not RemoteSettings.path(filename).exists()
+    written = switch.read_bytes()
+    assert written == b"{" + extension + b"}"
+    assert len(written) <= 4096
+    assert RemoteHooks.stays_closed({}), "even without the cleanup journal"
+
+
+def test_the_switch_takes_the_deepest_nesting_the_listener_reads(world):
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(b'{"enabled":false,"future":' + b"[" * 126 + b"]" * 126 + b"}")
+    assert RemoteHooks.on() == 0
+    assert b"[" * 126 in switch.read_bytes()
+
+
+def test_setup_reads_a_literal_utf_8_record_whatever_the_locale(world):
+    """The Rust setup writes other characters as they are, in UTF-8."""
+    path = RemoteSettings.path("remote.json")
+    path.write_bytes(_raw({"dns_name": BOX, **LATER}))
+    code = "from dreamference.remote.remote_settings import RemoteSettings as S\nS.write(S.read())"
+    ascii_locale = {"LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+    ascii_locale["PYTHONPATH"] = str(Path(remote_settings.__file__).parents[2])  # this checkout
+    subprocess.run([sys.executable, "-c", code], check=True, env={**os.environ, **ascii_locale})
+    assert json.loads(path.read_bytes()) == {"dns_name": BOX, **LATER}
+
+
+# What the listener's reader (serde_json) refuses though Python's takes it.
+UNREADABLE = [
+    b'{"future": NaN}',
+    b'{"future": -Infinity}',
+    b'{"future": "\\ud800"}',
+    b'{"future": ' + b"[" * 127 + b"]" * 127 + b"}",
+    b'\xef\xbb\xbf{"enabled": true}',
+]
+
+
+@pytest.mark.parametrize("damaged", [b"{", b"[]", b"\xff", b"[" * 4000, b" " * 70000, *UNREADABLE])
+def test_a_damaged_listener_switch_refuses_on_and_never_stops_off(world, damaged, caplog):
+    assert RemoteHooks.on() == 0
+    switch = RemoteSettings.path("hooks.json")
+    switch.write_bytes(damaged)
+    assert RemoteHooks.write_node_files(HOOKS) is False
+    assert switch.read_bytes() == damaged and "hooks.json" in caplog.text
+    assert RemoteHooks.off() == 0
+    assert json.loads(switch.read_text(encoding="utf-8")) == {"enabled": False}
 
 
 @pytest.mark.parametrize("box_only", [False, True])

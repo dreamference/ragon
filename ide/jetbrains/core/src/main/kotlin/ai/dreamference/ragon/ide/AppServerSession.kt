@@ -168,7 +168,11 @@ class AppServerSession(
     private fun handshake(generation: Int): Map<String, Any?> {
         val answer = ask(
             "initialize",
-            linkedMapOf("clientInfo" to linkedMapOf("name" to client.name, "title" to client.title, "version" to client.version)),
+            linkedMapOf(
+                "clientInfo" to linkedMapOf("name" to client.name, "title" to client.title, "version" to client.version),
+                // Without it the app-server leaves `additionalPermissions` out of a command approval, and Accept grants them unseen.
+                "capabilities" to linkedMapOf("experimentalApi" to true),
+            ),
             generation,
         ).get()
         if (!isRefusal(answer) && answer["error"] == null) {

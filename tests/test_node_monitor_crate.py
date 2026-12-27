@@ -59,6 +59,7 @@ def test_the_crates_versions_are_the_codex_workspaces():
     deps = tomllib.loads((CRATE / "Cargo.toml").read_text(encoding="utf-8"))["dependencies"]
     assert deps.pop("ragon-monitor") == {"path": "../monitor"}
     assert deps.pop("ragon-log") == {"path": "../log"}
+    assert deps.pop("ragon-safegit") == {"path": "../safegit"}
     workspace = REPO / "codex" / "codex-rs" / "Cargo.toml"
     if not workspace.exists():  # the submodule is not checked out
         return

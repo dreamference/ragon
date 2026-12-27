@@ -31,9 +31,7 @@ impl Host {
                 _ => "linux",
             }
             .to_string(),
-            path: std::env::var_os("PATH")
-                .map(|path| std::env::split_paths(&path).collect())
-                .unwrap_or_default(),
+            path: ragon_safegit::programs::folders(std::env::var_os("PATH").as_deref()),
             env: std::env::vars_os().map(|(name, _)| name.to_string_lossy().into_owned()).collect(),
         }
     }

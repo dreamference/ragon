@@ -17,17 +17,20 @@ import pytest
 from advisor_box import AdvisorBox
 from advisor_stage_peer import public_line, read_key, write_key
 from test_advisor_command import FakeKeys, FakeProbe, FakeSource, FakeSystem, pinned
-from test_advisor_real import _chat, _free_port, fake_get, needs_proc
+from test_advisor_real import _chat, _free_port, _running, fake_get, needs_proc
 
 from dreamference.advisor import (
     AdvisorEnv,
     AdvisorState,
     HuggingFaceSource,
+    ManifestEntry,
+    ModelHashError,
+    ModelStore,
     ProcessAdvisorEngine,
     StubAdvisorEngine,
 )
 from dreamference.advisor.link_binding import LINK_FILES
-from dreamference.advisor.process_engine import NEXT_WAIT_S, START_WAIT_S
+from dreamference.advisor.process_engine import GIVE_UP_S, NEXT_WAIT_S
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.cli.advisor_command import CHAIN_USAGE, USAGE, AdvisorCommand
@@ -40,6 +43,13 @@ IDS = tuple(f"{letter * 8}-0000-4000-8000-000000000000" for letter in "abcd")
 ON = "[features]\nadvisor_mac_chain = true\n"
 OFF = "[features]\nadvisor_mac_chain = false\n"
 WITHOUT = "Sessions can continue without advice."
+not_windows = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows offers no chain of Macs: there setup takes no --machines, switch or not",
+)
+FOREIGN = (
+    "token=made-up-for-this-test"  # starts a line that is none of the stage program's messages
+)
 
 
 class ChainBox(AdvisorBox):
@@ -50,6 +60,7 @@ class ChainBox(AdvisorBox):
     def __init__(self, homes: list[Path], stage: int, ports: dict[str, int]) -> None:
         super().__init__(homes[stage], homes[max(stage - 1, 0)], stage, ports)
         self.homes = homes
+        self.limits: dict[str, float | str] = {}  # what this machine's box.json sets of the waits
 
     def config(self) -> dict:
         others = {
@@ -62,6 +73,7 @@ class ChainBox(AdvisorBox):
             "name": f"{NAMES[self.half]}.local",
             "address": f"127.0.0.{self.half + 1}",
             "others": others,
+            **self.limits,
         }
 
     def switch(self, text: str) -> None:
@@ -166,6 +178,106 @@ def test_a_stage_of_another_program_is_named_and_the_chain_is_not_healthy(minis)
     assert minis[0].run("status").returncode == 1
 
 
+def _failed_setup(box: ChainBox, **limits: float | str) -> str:
+    """What a setup said that failed under these limits; it left nothing of itself behind."""
+    box.limits = limits
+    box.write()
+    done = box.chain()
+    assert done.returncode == 1 and "Traceback" not in done.stdout + done.stderr, done.stderr
+    state = box.state()
+    assert (state.installed, state.half, state.machines) == (False, None, [])
+    assert not [name for name in (*LINK_FILES, "engine.pid") if (box.root / name).exists()]
+    assert _running(box.program) == []
+    assert "any earlier setup are as they were before" in done.stdout, done.stdout
+    # The message is copied into bug reports: it names no machine's address and no home folder.
+    assert not [text for text in (str(box.home), "127.0.0.") if text in done.stdout], done.stdout
+    assert "~/.local/share/dreamference/advisor/engine.log" in done.stdout, done.stdout
+    return done.stdout + done.stderr
+
+
+@needs_proc
+def test_a_stage_whose_load_took_long_still_says_that_the_next_one_is_not_there(minis) -> None:
+    """Setup's limit for the wait starts at the end of the load, and leaves the stage time to end."""
+    limits = {"start_wait_s": 5, "load_s": 2, "next_wait_s": 4, "give_up_s": 10}
+    said = _failed_setup(minis[1], **limits, free_s=2)
+    assert (
+        "the engine stopped at start: cannot reach stage 2. Check that it is running; see ~/"
+        in said
+    ), said
+    assert "did not listen" not in said
+
+
+@needs_proc
+@pytest.mark.parametrize("there", [False, True])
+def test_a_load_over_its_limit_is_called_that_and_the_next_stage_is_asked(
+    minis, there: bool
+) -> None:
+    """The program never comes to its wait for the next stage, so setup asks for that one itself."""
+    if there:
+        assert minis[2].chain().returncode == 0
+    limits = {"start_wait_s": 2, "load_s": 100, "next_wait_s": 1, "give_up_s": 1}
+    said = _failed_setup(minis[1], **limits, says=f"{FOREIGN} {minis[1].home} 127.0.0.3")
+    answer = "stage 2 answered" if there else "stage 2 does not answer"
+    assert f"within 2 s: by its log it was still loading, and {answer}; see ~/" in said, said
+    assert FOREIGN not in said and "The reason is in the log." in said, said
+
+
+@needs_proc
+def test_an_unrecognized_reason_at_start_stays_in_the_log(minis) -> None:
+    home = minis[1].home
+    said = _failed_setup(minis[1], ends=True, says=f"{FOREIGN} {home} 127.0.0.3:7611")
+    assert "the engine stopped at start: the reason is in the log; see ~/" in said, said
+    assert FOREIGN not in said
+    own = f"ragon-mac-stage: cannot read {home}/.ssh/key for 127.0.0.3:7611"
+    said = _failed_setup(minis[1], ends=True, says=own)
+    assert ".ssh/key" not in said
+    shown = "the reason is in the log; see ~/"
+    assert f"the engine stopped at start: {shown}" in said, said
+
+
+@needs_proc
+@pytest.mark.parametrize(
+    ("ends", "diagnostic"),
+    [
+        (True, "ragon-mac-stage: {}"),
+        (False, "ragon-mac-stage: {}"),
+        (True, "ragon-mac-stage: --up-wait takes a whole number above 0, not {}"),
+    ],
+    ids=["early-exit", "load-timeout", "rejected-argument"],
+)
+def test_stage_diagnostic_values_stay_in_the_log(minis, ends: bool, diagnostic: str) -> None:
+    marker = "made-up-private-stage-value"
+    box = minis[1]
+    said = _failed_setup(box, ends=ends, says=diagnostic.format(marker), start_wait_s=2, load_s=100)
+    assert diagnostic.format(marker) in (box.root / "engine.log").read_text()
+    assert marker not in said
+    assert "the reason is in the log" in said.lower()
+
+
+@needs_proc
+@pytest.mark.parametrize("ends", [True, False], ids=["early-exit", "load-timeout"])
+def test_setup_shows_how_to_enable_a_stage_that_refused(minis, ends: bool) -> None:
+    diagnostic = (
+        "ragon-mac-stage: refused: the Mac advisor chain is switched off "
+        "(RAGON_ADVISOR_MAC_CHAIN=1 turns it on)"
+    )
+    said = _failed_setup(minis[1], ends=ends, says=diagnostic, start_wait_s=2, load_s=100)
+    assert "Set RAGON_ADVISOR_MAC_CHAIN=1 to turn it on" in said
+    assert diagnostic not in said
+
+
+@needs_proc
+@pytest.mark.parametrize("stuck", [{"free_s": 100}, {"silent": True}], ids=["said", "silent"])
+def test_a_stage_that_does_not_end_after_its_wait_is_stopped_and_its_reason_shown(
+    minis, stuck: dict
+) -> None:
+    """Whether the program gave its reason before setup's limit or only while it was stopped."""
+    said = _failed_setup(minis[1], start_wait_s=12, next_wait_s=1, give_up_s=2, **stuck)
+    assert "within 3 s after its load: it listens only once stage 2 is there" in said, said
+    assert "Cannot reach stage 2. Check that it is running" in said, said
+
+
+@not_windows
 def test_a_fourth_mini_stays_a_plain_node(minis) -> None:
     done = minis[3].chain()
     assert done.returncode == 1
@@ -356,6 +468,15 @@ def test_the_switch_is_off_unless_the_settings_say_true(
     assert "--machines" not in capsys.readouterr().out
 
 
+def test_on_windows_the_switch_offers_no_chain_of_macs(tmp_path, monkeypatch) -> None:
+    """The three-Mac chain is a Mac preview: on Windows the switch changes nothing."""
+    config = tmp_path / "ragon.toml"
+    config.write_text(ON)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not AdvisorCommand.chain_enabled(str(config))
+
+
+@not_windows
 def test_with_the_switch_on_the_shipped_command_takes_three_machines(
     tmp_path, monkeypatch, capsys
 ) -> None:
@@ -436,8 +557,8 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
         (tmp_path / name).write_text("key")
     engine = ProcessAdvisorEngine(tmp_path, lambda: "10.0.0.9")
     engine.layout = MAC_CHAIN
-    link = ["--link-key", f"{tmp_path}/link.key", "--link-peers", f"{tmp_path}/link.peers"]
-    behind = ["--next-link-peers", f"{tmp_path}/link.next"]
+    link = ["--link-key", str(tmp_path / "link.key"), "--link-peers", str(tmp_path / "link.peers")]
+    behind = ["--next-link-peers", str(tmp_path / "link.next")]
     cuts, dial, listen = (
         ["--stage-cuts", "16,32"],
         ["--peer", "10.0.0.9:7611", "--up-wait", str(NEXT_WAIT_S)],
@@ -449,14 +570,33 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
         ["--layers", "32-47", *cuts, *listen, *link],
     ]
     for stage, words in enumerate(wanted):
-        start = ["ragon-mac-stage", "--ckpt", "/m", "--stage", str(stage)]
+        start = ["ragon-mac-stage", "--ckpt", str(Path("/m")), "--stage", str(stage)]
         assert engine.argv(Path("/m"), stage) == start + words
-    assert NEXT_WAIT_S < START_WAIT_S  # setup hears the program say which stage is not there
+    assert GIVE_UP_S > 0  # setup hears the program say which stage is not there
+
+
+def test_mac_setup_accepts_only_the_release_manifest(tmp_path, monkeypatch) -> None:
+    config = tmp_path / "ragon.toml"
+    config.write_text(ON)
+    chain = AdvisorCommand.default_env(str(config)).chain
+    assert chain is not None
+    recorded = Path(__file__).parent / "fixtures" / "advisor" / "mac_chain_manifest.json"
+    entries = [ManifestEntry(*row) for row in json.loads(recorded.read_text())]
+    monkeypatch.setattr(chain.source, "manifest", lambda: entries)
+    store = ModelStore(tmp_path, chain.manifest_sha256)
+    for stage, expected in enumerate((106_390_811_518, 76_174_380_282, 76_174_380_282)):
+        wanted = store.wanted(chain.source, stage)
+        assert sum(entry.size for entry in wanted) == expected
+        assert {"config.json", "generation_config.json", "tokenizer.json"} <= {
+            entry.name for entry in wanted
+        }
+    entries.pop()
+    with pytest.raises(ModelHashError, match="not the one pinned"):
+        store.wanted(chain.source, 0)
 
 
 def test_no_file_of_a_model_without_a_pinned_manifest_is_asked_for(env, capsys) -> None:
-    assert MAC_CHAIN.manifest is None and PAIR.manifest
-    env.chain.manifest_sha256 = MAC_CHAIN.manifest
+    env.chain.manifest_sha256 = None
     env.source.manifest = lambda: pytest.fail("the source was asked")
     assert _asked(env, "setup", "--machines", *NAMES[:3]) == 1
     assert "are not pinned in this build yet" in capsys.readouterr().out

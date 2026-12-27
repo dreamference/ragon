@@ -34,7 +34,7 @@ pytestmark = pytest.mark.skipif(
 )
 MIB = 1 << 20
 PAGE = os.sysconf("SC_PAGE_SIZE") if hasattr(os, "sysconf") else 4096
-REFUSAL = "refused: the stage plans 99891 MiB and must leave 10240 MiB available"
+REFUSAL = "ragon-glm53-pair: refused: the stage plans 99891 MiB and must leave 10240 MiB available"
 RATIO = "256\t256\t32\t0\t0\n"
 STAGE = """#!{python}
 import re, socket, sys, time
@@ -252,7 +252,9 @@ def test_a_raise_that_stays_is_named_with_a_way_out_that_needs_no_root(engine, k
     with pytest.raises(RuntimeError) as refused:
         engine.load(engine.root / "model", 1)
     said = str(refused.value)
-    assert "refused: the stage plans" in said  # the engine's own check still decides
+    assert (
+        "The stage needs 99891 MiB and must leave 10240 MiB free" in said
+    )  # the engine's own check still decides
     assert "still holds 4520 MiB of this machine's memory back" in said
     assert "A restart of the machine ends that" in said
     assert not any(word in said for word in ("sudo", "sysctl", "as root"))
@@ -570,7 +572,9 @@ def test_a_reserve_that_stays_is_named_with_a_way_out_that_needs_no_root(
     with pytest.raises(RuntimeError) as refused:
         engine.load(engine.root / "model", 1)
     said = str(refused.value)
-    assert "refused: the stage plans" in said  # the start went on, and the engine's check decided
+    assert (
+        "The stage needs 99891 MiB and must leave 10240 MiB free" in said
+    )  # the start went on, and the engine's check decided
     assert "still holds 4519 MiB of this machine's memory back" in said
     assert "a fixed reserve that kept an earlier raise" in said
     assert "A restart of the machine ends that" in said

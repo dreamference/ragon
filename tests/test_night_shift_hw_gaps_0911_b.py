@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import types
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -67,7 +67,11 @@ def test_stop_without_killpg_uses_taskkill_then_kills_the_process(monkeypatch) -
         wait=lambda timeout=None: events.append("wait"),
     )
     NightShiftIndex._stop(process)  # type: ignore[arg-type]
-    assert calls == [["taskkill", "/F", "/T", "/PID", "4242"]]
+    # By its full path: Windows looks for a bare name in the working folder first.
+    assert calls == [[index_module.TASKKILL, "/F", "/T", "/PID", "4242"]]
+    program = PureWindowsPath(index_module.TASKKILL)
+    assert program.is_absolute()
+    assert program.parts[-2:] == ("System32", "taskkill.exe")
     assert events == ["kill", "wait"]
 
 

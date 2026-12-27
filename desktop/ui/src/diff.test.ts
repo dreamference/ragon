@@ -127,6 +127,27 @@ describe("Revert's question", () => {
     expect(revertQuestion([{ diff: null, items: [{ type: "fileChange", status: "declined" }] }], 0)).toContain("it made no file changes this window knows of");
   });
 
+  it("says of an empty diff only what is true of edits that cancelled out and of edits that were not recorded", () => {
+    // The engine sends "" for both: after a net change of nothing, and when it lost track of an earlier diff.
+    const changed = { type: "fileChange", status: "completed" };
+    expect(revertQuestion([{ diff: "", items: [changed] }], 0)).toBe(
+      "Remove this turn from the chat; it edited files, but no change is recorded that could be undone here (the edits cancelled out, or they were not recorded), so files stay as they are? The conversation cannot be brought back from here.",
+    );
+  });
+
+  it("says the file changes of the later turns it removes are not undone", () => {
+    const changed = { type: "fileChange", status: "completed" };
+    const none = { diff: null, items: [said("a")] };
+    const stays = "File changes made by the turn after it are not undone.";
+    expect(revertQuestion([none, { diff: edit, items: [changed] }], 0)).toContain(stays);
+    expect(revertQuestion([none, { diff: null, items: [changed] }], 0)).toContain(stays);
+    expect(revertQuestion([none, { diff: edit, items: [] }], 0)).toContain(stays);
+    expect(revertQuestion([{ diff: edit, items: [changed] }, none, { diff: edit, items: [changed] }], 0)).toContain("File changes made by the 2 turns after it are not undone.");
+    // Nothing to say of a later turn that changed nothing, nor of an earlier one, which stays.
+    expect(revertQuestion([{ diff: edit, items: [changed] }, none, { diff: null, items: [{ type: "fileChange", status: "declined" }] }], 0)).not.toContain("File changes made by");
+    expect(revertQuestion([{ diff: edit, items: [changed] }, none], 1)).not.toContain("File changes made by");
+  });
+
   it("counts the later turns it removes, and their shell commands", () => {
     const turns = [{ diff: edit, items: [said("a")] }, { diff: null, items: [said("b")] }, { diff: null, items: [ran] }];
     const question = revertQuestion(turns, 0);

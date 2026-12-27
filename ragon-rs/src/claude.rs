@@ -14,7 +14,6 @@
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use anyhow::{Context, bail};
 use serde_json::{Map, Value, json};
@@ -57,7 +56,7 @@ const REMOVED: &[&str] = &[
 const INSTALLER: (&str, &[&str]) = ("bash", &["-c", "set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]);
 #[cfg(windows)]
 const INSTALLER: (&str, &[&str]) =
-    ("powershell", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"]);
+    ("powershell.exe", &["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "irm https://claude.ai/install.ps1 | iex"]);
 const BY_HAND: &str = if cfg!(windows) {
     "To install it by hand, run this in PowerShell: irm https://claude.ai/install.ps1 | iex"
 } else {
@@ -308,7 +307,8 @@ fn session_args(args: &[String], file: &Path) -> Vec<OsString> {
 }
 
 fn start(program: &Path, args: &[String], env: &[(&'static str, String)], file: &Path, gate: &str) -> anyhow::Result<i32> {
-    let mut command = Command::new(program);
+    let failed = |error: std::io::Error| anyhow::anyhow!("could not start {}: {error}", program.display());
+    let mut command = ragon_safegit::programs::given(program).map_err(failed)?;
     command.args(session_args(args, file));
     for name in REMOVED {
         command.env_remove(name);
@@ -320,11 +320,10 @@ fn start(program: &Path, args: &[String], env: &[(&'static str, String)], file: 
     let now = |name: &str| std::env::var(name).ok();
     let direct = crate::proxy::merged(now("NO_PROXY").as_deref(), now("no_proxy").as_deref(), &[gate.to_string()]);
     command.env("NO_PROXY", &direct).env("no_proxy", &direct);
-    let failed = |error: std::io::Error| anyhow::anyhow!("could not start {}: {error}", program.display());
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        Err(failed(command.exec()))
+        Err(failed(command.into_program().map_err(failed)?.exec()))
     }
     #[cfg(not(unix))]
     {
@@ -508,25 +507,11 @@ fn agreed(question: &str, input: &mut dyn BufRead, out: &mut dyn Write) -> anyho
 /// Claude Code on PATH, else where its installer puts it.
 fn find(path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) { &["claude.exe", "claude.cmd"] } else { &["claude"] };
-    let folders = path.map(|path| std::env::split_paths(path).collect::<Vec<_>>()).unwrap_or_default();
-    folders
+    ragon_safegit::programs::folders(path)
         .into_iter()
-        .filter(|folder| folder.is_absolute())
         .chain(home.map(|home| home.join(".local/bin")))
         .flat_map(|folder| names.iter().map(move |name| folder.join(name)))
-        .find(|file| runnable(file))
-}
-
-fn runnable(file: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(file).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        file.is_file()
-    }
+        .find(|file| ragon_safegit::programs::runnable(file))
 }
 
 fn found() -> Option<PathBuf> {
@@ -545,7 +530,7 @@ fn installed_or_offered(home: &Path) -> anyhow::Result<Option<PathBuf>> {
     if !wanted {
         return Ok(None);
     }
-    let status = Command::new(INSTALLER.0).args(INSTALLER.1).status().context("could not start the installer")?;
+    let status = ragon_safegit::programs::start(INSTALLER.0).args(INSTALLER.1).status().context("could not start the installer")?;
     if !status.success() {
         bail!("the installer failed. {BY_HAND}");
     }
@@ -736,7 +721,7 @@ mod tests {
         }
         #[cfg(unix)]
         {
-            let ran = Command::new("/bin/sh")
+            let ran = std::process::Command::new("/bin/sh")
                 .args(["-c", "eval \"$1\" && echo STARTED", "sh", shell_failure(Shell::Posix)])
                 .output()
                 .unwrap();

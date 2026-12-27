@@ -1,7 +1,8 @@
 // A model server for the real-app specs (real-app.e2e.ts, real-gate-approval.e2e.ts): `GET /v1/models`
 // names one model, `POST /v1/responses` streams one assistant message (or a scripted response item,
 // such as a shell tool call) and completes, and every request body is kept so a spec can see what
-// the real `ragon app-server` sent. The same wire as .github/scripts/stub_model_server.py.
+// the real `ragon app-server` sent. That wire is the one of .github/scripts/stub_model_server.py; on
+// top of it, `GET /ragon/v1/info` says a node without accounts, which the app reads before it sends.
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 
@@ -113,6 +114,9 @@ export async function startStub(answer: string | StubResponder, ownedBy = "ci", 
         const body = JSON.stringify({ version: version ?? null });
         res.writeHead(200, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) });
         res.end(body);
+      } else if (req.method === "GET" && path === "/ragon/v1/info") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ node_id: "stub-node", accounts: false }));
       } else if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));

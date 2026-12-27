@@ -6,7 +6,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { programOnPath } from "./platform";
+import { programIn, programOnPath } from "./platform";
 
 export interface EditorKind {
   id: string;
@@ -93,7 +93,7 @@ export function findEditors(home: string = os.homedir(), dataDirs: string[] = sy
       if (!program) continue;
       const kind = KINDS.find((entry) => entry.bins.includes(path.basename(program)));
       // A bare `Exec=code` is looked up as a bare name would be, by its absolute place on PATH.
-      const command = path.isAbsolute(program) ? program : onPath(program);
+      const command = onPath(program);
       if (kind && command) take(kind, command);
     }
   }
@@ -101,8 +101,8 @@ export function findEditors(home: string = os.homedir(), dataDirs: string[] = sy
   const toolbox = path.join(home, ".local", "share", "JetBrains", "Toolbox", "scripts");
   for (const kind of KINDS) {
     for (const bin of kind.bins) {
-      const script = path.join(toolbox, bin);
-      if (fs.existsSync(script)) take(kind, script);
+      const script = programIn(toolbox, bin);
+      if (script) take(kind, script);
       const command = onPath(bin);
       if (command) take(kind, command);
     }

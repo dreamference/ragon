@@ -68,6 +68,9 @@ div.item.tool { display: flex; align-items: center; gap: 6px; color: var(--muted
 .approval p { margin: 8px 0; color: var(--muted); }
 .approval .buttons { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
 .approval .warn { color: var(--danger); }
+.approval-scope { margin: 8px 0; }
+.approval-scope dt { color: var(--muted); font-size: 12px; }
+.approval-scope dd { margin: 0 0 6px; font-family: var(--font-code); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .question { display: flex; flex-direction: column; gap: 4px; margin: 6px 0; border: 0; padding: 0; min-width: 0; }
 .question legend { padding: 0; margin-bottom: 4px; }
 .question-option { display: flex; gap: 8px; align-items: flex-start; padding: 4px 0; cursor: pointer; }

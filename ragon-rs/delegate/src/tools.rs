@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::exec::{
-    NumStat, RunSpec, Runner, check_relative, git, linked_worktree, parse_numstat, repo_root,
-    sandbox_check, sandbox_env, sandboxed, status_entries, tail_of, under_submodule, venv_tool,
+    NumStat, RunSpec, Runner, Submodules, check_relative, git, linked_worktree, parse_numstat,
+    repo_root, sandbox_check, sandbox_env, sandboxed, status_entries, tail_of, venv_tool,
 };
+use crate::paths::{at, place, place_from, read_text};
 
 /// The closed list of test runners.
 pub const TEST_RUNNERS: &[&str] = &["pytest", "cargo", "npm"];
@@ -91,8 +92,74 @@ pub fn check_target(target: &str, what: &str) -> Result<(), String> {
     }
 }
 
+/// The names of the file or folder a test target names, relative to the worktree, for a runner
+/// that starts in `folder` of it: what stands before the `::` of a pytest node id, an npm
+/// pattern that is a path. Empty for a cargo filter or a bare npm pattern. Refused: a path that
+/// leaves the worktree, leads into `.git` or lies in a submodule.
+pub fn test_file(
+    worktree: &Path,
+    runner: &str,
+    target: &str,
+    folder: &str,
+) -> Result<Vec<String>, String> {
+    let mut paths = Vec::new();
+    match runner {
+        "pytest" => {
+            // pytest takes `@file` for a list of arguments.
+            if target.starts_with('@') {
+                return Err("target may not start with `@`".to_string());
+            }
+            let file = target.split("::").next().unwrap_or("");
+            // It ends the path at a parameter's `[` too.
+            paths.extend([file, file.split('[').next().unwrap_or("")]);
+        }
+        "npm" if target.contains(['/', '.']) => {
+            // `a.test.ts:12` names a line.
+            let mut file = target;
+            while let Some((path, line)) = file.rsplit_once(':')
+                && line.parse::<u32>().is_ok()
+            {
+                file = path;
+            }
+            paths.push(file);
+        }
+        _ => {}
+    }
+    paths.retain(|path| !path.is_empty());
+    let mut names: Vec<String> = Vec::new();
+    if paths.is_empty() {
+        return Ok(names);
+    }
+    let submodules = Submodules::of(worktree)?;
+    for path in paths {
+        let file = place_from(worktree, folder, path, "target")?;
+        if let Some(sub) = submodules.holding(&file) {
+            return Err(format!(
+                "target is inside the submodule {sub}; tests never run in a submodule"
+            ));
+        }
+        for name in file.names() {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// A test command, ready to run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestCommand {
+    pub argv: Vec<String>,
+    /// The folder it starts in.
+    pub dir: PathBuf,
+    pub worktree: PathBuf,
+    /// The names of the file it runs ([`test_file`]).
+    pub file: Vec<String>,
+}
+
 /// Validates a request and builds the command and its folder.
-pub fn test_command(req: &RunTestRequest) -> Result<(Vec<String>, PathBuf, PathBuf), String> {
+pub fn test_command(req: &RunTestRequest) -> Result<TestCommand, String> {
     if !TEST_RUNNERS.contains(&req.runner.as_str()) {
         return Err(format!(
             "unknown runner {:?}; the closed list is {}",
@@ -103,22 +170,24 @@ pub fn test_command(req: &RunTestRequest) -> Result<(Vec<String>, PathBuf, PathB
     check_target(&req.target, "target")?;
     let worktree = linked_worktree(&req.worktree)?;
     let mut dir = worktree.clone();
+    let mut folder = String::new();
     if let Some(cwd) = &req.cwd {
-        check_relative(cwd, "cwd")?;
-        dir = worktree
-            .join(cwd)
+        let place = place(&worktree, cwd, "cwd")?;
+        dir = at(&worktree, place.path())
             .canonicalize()
             .map_err(|e| format!("cwd {cwd} is not readable: {e}"))?;
         if !dir.starts_with(&worktree) || !dir.is_dir() {
             return Err("cwd must be a folder inside the worktree".to_string());
         }
-        if let Some(sub) = under_submodule(&worktree, cwd) {
+        if let Some(sub) = Submodules::of(&worktree)?.holding(&place) {
             return Err(format!("cwd is inside the submodule {sub}; tests never run in a submodule"));
         }
+        folder = place.path().to_string();
     }
     if req.package.is_some() && req.runner != "cargo" {
         return Err("`package` applies to cargo only".to_string());
     }
+    let file = test_file(&worktree, &req.runner, &req.target, &folder)?;
     let mut argv: Vec<String> = match req.runner.as_str() {
         "pytest" => vec![
             venv_tool(&worktree, "python"),
@@ -144,7 +213,12 @@ pub fn test_command(req: &RunTestRequest) -> Result<(Vec<String>, PathBuf, PathB
         _ => vec!["npm".into(), "test".into(), "--".into(), req.target.clone()],
     };
     argv.shrink_to_fit();
-    Ok((argv, dir, worktree))
+    Ok(TestCommand {
+        argv,
+        dir,
+        worktree,
+        file,
+    })
 }
 
 /// The runner's own summary line in an output, if any.
@@ -164,10 +238,35 @@ fn summary_line(output: &str) -> String {
 /// Runs one test with a timeout and returns a bounded tail. The test runs inside `ragon sandbox`
 /// (`ragon_bin`): a worktree's tests, `conftest.py` and build scripts are code the model may have
 /// written. `Err` when the sandbox does not start; the test then never runs.
-pub fn run_test(req: &RunTestRequest, runner: &dyn Runner, ragon_bin: &str) -> Result<RunTestResult, String> {
-    let (argv, dir, worktree) = test_command(req)?;
-    let timeout = req.timeout_s.unwrap_or(DEFAULT_TEST_TIMEOUT_S).clamp(1, MAX_TEST_TIMEOUT_S);
-    let lines = req.lines.unwrap_or(DEFAULT_TAIL_LINES).clamp(1, MAX_TAIL_LINES);
+pub fn run_test(
+    req: &RunTestRequest,
+    runner: &dyn Runner,
+    ragon_bin: &str,
+) -> Result<RunTestResult, String> {
+    run_test_in(req, runner, ragon_bin, false)
+}
+
+/// [`run_test`]; `disposable` when the worktree is a copy made for this one run.
+pub(crate) fn run_test_in(
+    req: &RunTestRequest,
+    runner: &dyn Runner,
+    ragon_bin: &str,
+    disposable: bool,
+) -> Result<RunTestResult, String> {
+    let TestCommand {
+        argv,
+        dir,
+        worktree,
+        ..
+    } = test_command(req)?;
+    let timeout = req
+        .timeout_s
+        .unwrap_or(DEFAULT_TEST_TIMEOUT_S)
+        .clamp(1, MAX_TEST_TIMEOUT_S);
+    let lines = req
+        .lines
+        .unwrap_or(DEFAULT_TAIL_LINES)
+        .clamp(1, MAX_TAIL_LINES);
     sandbox_check(runner, ragon_bin, &worktree)?;
     let spec = RunSpec {
         argv: sandboxed(ragon_bin, &worktree, &dir, &argv),
@@ -175,6 +274,7 @@ pub fn run_test(req: &RunTestRequest, runner: &dyn Runner, ragon_bin: &str) -> R
         env: sandbox_env(),
         timeout_s: timeout,
         batch: true,
+        disposable,
     };
     let out = runner.run(&spec)?;
     let (tail, truncated) = tail_of(&out.output, lines, MAX_TAIL_CHARS);
@@ -274,11 +374,12 @@ pub fn git_log(req: &GitLogRequest, runner: &dyn Runner) -> Result<GitLogResult,
     let mut notes = Vec::new();
     if let Some((s, e)) = range {
         // Read-back: the range must exist in the file as it is now.
-        let full = repo.join(&req.path).canonicalize().map_err(|e| format!("{}: {e}", req.path))?;
-        if !full.starts_with(&repo) {
-            return Err("`path` leaves the repository".to_string());
-        }
-        let lines = std::fs::read_to_string(&full).map_err(|er| format!("{}: {er}", req.path))?.lines().count();
+        let full = at(&repo, place(&repo, &req.path, "path")?.path());
+        let text = read_text(&full).map_err(|er| format!("{}: {er}", req.path))?;
+        let lines = text
+            .ok_or_else(|| format!("{}: no such file", req.path))?
+            .lines()
+            .count();
         if e > lines {
             return Err(format!("{} has {lines} lines; the range {s}-{e} is past the end", req.path));
         }
@@ -411,9 +512,24 @@ pub(crate) mod tests {
         let dir = std::env::temp_dir().join(format!("ragon-tools-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("crate")).unwrap();
-        std::fs::write(dir.join(".git"), "gitdir: /nowhere/.git/worktrees/x\n").unwrap();
+        own_git(&dir);
         std::fs::write(dir.join("f.txt"), "1\n2\n3\n").unwrap();
         dir
+    }
+
+    /// Makes `dir` the folder of a real repository whose `.git` is a file, as a linked worktree's.
+    fn own_git(dir: &Path) {
+        let git = dir.with_extension("git");
+        let _ = std::fs::remove_dir_all(&git);
+        let mut separate = std::ffi::OsString::from("--separate-git-dir=");
+        separate.push(git.display().to_string().replace(r"\\?\", ""));
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(separate)
+            .current_dir(dir)
+            .status()
+            .unwrap();
+        assert!(made.success() && dir.join(".git").is_file());
     }
 
     fn req(dir: &Path, runner: &str, target: &str) -> RunTestRequest {
@@ -591,5 +707,428 @@ pub(crate) mod tests {
         assert_eq!(res.branch, "feature");
         assert_eq!(res.files[0].path, "new.txt");
         assert_eq!(res.files[0].status, "?");
+    }
+
+    /// A link at `link` that leads to the folder `target` (a junction on Windows: it needs no right).
+    pub(crate) fn link_folder(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let plain = |p: &Path| p.display().to_string().replace(r"\\?\", "");
+            let made = std::process::Command::new("cmd")
+                .raw_arg(format!(
+                    r#"/d /c mklink /J "{}" "{}""#,
+                    plain(link),
+                    plain(target)
+                ))
+                .output()
+                .unwrap();
+            assert!(made.status.success(), "{made:?}");
+        }
+    }
+
+    /// The short name Windows keeps for `path`, if the drive keeps them.
+    #[cfg(windows)]
+    pub(crate) fn short_name_of(path: &Path) -> Option<String> {
+        use std::os::windows::process::CommandExt;
+        let plain = path.display().to_string().replace(r"\\?\", "");
+        let out = std::process::Command::new("cmd")
+            .raw_arg(format!(r#"/d /c for %I in ("{plain}") do @echo %~snxI"#))
+            .output()
+            .unwrap();
+        let name = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !name.contains('~') {
+            eprintln!("this drive keeps no short names");
+            return None;
+        }
+        Some(name)
+    }
+
+    pub(crate) fn make_submodule_folders(dir: &Path) {
+        std::fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"codex\"]\n\tpath = codex\n[submodule \"sub\"]\n\tpath = third_party/sub\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(dir.join("codex/codex-rs")).unwrap();
+        std::fs::create_dir_all(dir.join("third_party/sub/codex-rs")).unwrap();
+    }
+
+    /// Two submodules, `codex` and `third_party/sub`, on disk under `dir`, and spellings of a
+    /// folder in one of them that this system resolves to it.
+    pub(crate) fn submodule_spellings(dir: &Path) -> Vec<String> {
+        make_submodule_folders(dir);
+        link_folder(&dir.join("codex"), &dir.join("way"));
+        link_folder(&dir.join("third_party"), &dir.join("parties"));
+        let mut all: Vec<String> = [
+            "codex/codex-rs",
+            "codex/./codex-rs",
+            "./codex//codex-rs",
+            ".//codex/codex-rs",
+            "././/codex/codex-rs",
+            "third_party/./sub/codex-rs",
+            "third_party//sub/codex-rs",
+            "way/codex-rs",
+            "./way/./codex-rs",
+            "parties/sub/codex-rs",
+        ]
+        .map(String::from)
+        .to_vec();
+        if dir.join("CODEX").exists() {
+            all.extend(
+                [
+                    "CODEX/codex-rs",
+                    "Codex/Codex-RS",
+                    "third_party/SUB/codex-rs",
+                    "WAY/codex-rs",
+                ]
+                .map(String::from),
+            );
+        }
+        #[cfg(windows)]
+        {
+            all.extend(
+                [
+                    r"codex\codex-rs",
+                    r"codex/.\codex-rs",
+                    r".\codex\codex-rs",
+                    r"codex\\codex-rs",
+                    r"Codex\codex-rs",
+                    r"third_party\sub\codex-rs",
+                    r"third_party\sub/codex-rs",
+                    r"way\codex-rs",
+                    "codex./codex-rs",
+                    "codex /codex-rs",
+                    r"third_party\sub.\codex-rs",
+                    "codex::$INDEX_ALLOCATION/codex-rs",
+                ]
+                .map(String::from),
+            );
+            all.extend(
+                short_name_of(&dir.join("third_party")).map(|n| format!("{n}/sub/codex-rs")),
+            );
+        }
+        all
+    }
+
+    #[test]
+    fn run_test_starts_in_no_submodule_however_its_folder_is_written() {
+        let dir = scratch_worktree("rt-sub");
+        let spellings = submodule_spellings(&dir);
+        let s = Script::new(vec![
+            ("-- true", 0, String::new()),
+            ("cargo", 0, "ok\n".into()),
+        ]);
+        let mut r = req(&dir, "cargo", "x");
+        let ran: Vec<&String> = spellings
+            .iter()
+            .filter(|cwd| {
+                r.cwd = Some(cwd.to_string());
+                run_test(&r, &s, "ragon").is_ok()
+            })
+            .collect();
+        assert!(ran.is_empty(), "ran in {ran:?}");
+        assert!(s.seen.borrow().is_empty(), "nothing started");
+    }
+
+    #[test]
+    fn run_test_starts_in_an_ordinary_folder_however_it_is_written() {
+        let dir = scratch_worktree("rt-dir").canonicalize().unwrap();
+        submodule_spellings(&dir);
+        for folder in ["crate/src", "codex-tools", "app/[id]", "-x"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        link_folder(&dir.join("crate"), &dir.join("to-crate"));
+        let mut folders = vec![
+            (".", ""),
+            ("./", ""),
+            ("crate", "crate"),
+            ("./crate/", "crate"),
+            ("crate//src/.", "crate/src"),
+            ("to-crate/src", "crate/src"),
+            ("codex-tools", "codex-tools"),
+            ("app/[id]", "app/[id]"),
+            ("./-x", "-x"),
+            ("third_party", "third_party"),
+        ];
+        if cfg!(windows) {
+            folders.extend([
+                (r"crate\src", "crate/src"),
+                (r".\crate\", "crate"),
+                (r"crate\src/", "crate/src"),
+            ]);
+        }
+        for (cwd, leads) in folders {
+            let s = Script::new(vec![
+                ("-- true", 0, String::new()),
+                ("cargo", 0, "ok\n".into()),
+            ]);
+            let mut r = req(&dir, "cargo", "x");
+            r.cwd = Some(cwd.into());
+            assert!(run_test(&r, &s, "ragon").unwrap().passed, "{cwd}");
+            let (_, start) = unwrap_sandbox(&s.seen.borrow()[1].0).expect("sandboxed");
+            assert_eq!(
+                Path::new(&start),
+                dir.join(leads).canonicalize().unwrap(),
+                "{cwd}"
+            );
+        }
+    }
+
+    /// Spellings of `my sub` as a submodule's path, and files that cannot be read as one.
+    pub(crate) const GITMODULES: &[&str] = &[
+        "[submodule \"x\"]\n\tpath = my sub\n",
+        "[submodule \"x\"]\n\tPath = my sub\n",
+        "[submodule \"x\"]\n\tpath = \"my sub\"\n",
+        "[submodule \"x\"]\n\tpath = \"my sub/\" # pinned\n",
+        "[submodule \"x\"]\n\tpath = my sub ; pinned\n",
+        "[submodule \"x\"] path = my sub\n",
+        "[Submodule \"x\"]\n\turl = u\n\tpath=my\\\n sub\n",
+        "[submodule \"x\"]\n\tpath = \"my\\u0020sub\"\n",
+        "[submodule \"x\"\n\tpath = other\n",
+        "[submodule \"x\"]\n\tpath\n",
+    ];
+
+    #[test]
+    fn run_test_starts_in_no_submodule_however_gitmodules_writes_it() {
+        let dir = scratch_worktree("rt-sub-file");
+        std::fs::create_dir_all(dir.join("my sub/deep")).unwrap();
+        let s = Script::new(vec![
+            ("-- true", 0, String::new()),
+            ("cargo", 0, "ok\n".into()),
+        ]);
+        let mut r = req(&dir, "cargo", "x");
+        r.cwd = Some("my sub/deep".into());
+        let ran = |what: &str| run_test(&r, &s, "ragon").is_ok().then(|| what.to_string());
+        let mut all: Vec<String> = Vec::new();
+        for text in GITMODULES {
+            std::fs::write(dir.join(".gitmodules"), text).unwrap();
+            all.extend(ran(text));
+        }
+        std::fs::write(
+            dir.join(".gitmodules"),
+            b"[submodule \"x\"]\n\tpath = \xff\n",
+        )
+        .unwrap();
+        all.extend(ran("not text"));
+        std::fs::remove_file(dir.join(".gitmodules")).unwrap();
+        std::fs::create_dir(dir.join(".gitmodules")).unwrap();
+        all.extend(ran("a folder"));
+        std::fs::remove_dir(dir.join(".gitmodules")).unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("nowhere", dir.join(".gitmodules")).unwrap();
+            all.extend(ran("a link"));
+            std::fs::remove_file(dir.join(".gitmodules")).unwrap();
+        }
+        assert!(all.is_empty(), "{all:?}");
+        assert!(ran("no submodule").is_some());
+        std::fs::write(dir.join(".gitmodules"), "# none yet\n").unwrap();
+        assert!(ran("no submodule").is_some());
+        // A declaration that names no folder of the worktree leaves the submodules unknown.
+        std::fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"x\"]\n\tpath = ../x\n",
+        )
+        .unwrap();
+        assert!(ran("it names no folder here").is_none());
+        #[cfg(unix)]
+        {
+            std::fs::write(dir.join("other"), "# none\n").unwrap();
+            std::fs::remove_file(dir.join(".gitmodules")).unwrap();
+            std::os::unix::fs::symlink("other", dir.join(".gitmodules")).unwrap();
+            assert!(ran("git reads no .gitmodules through a link").is_none());
+        }
+    }
+
+    #[test]
+    fn run_test_starts_in_no_submodule_that_only_the_index_knows() {
+        let dir = scratch_worktree("rt-gitlink");
+        std::fs::create_dir_all(dir.join("vendor/sub/deep")).unwrap();
+        let s = Script::new(vec![
+            ("-- true", 0, String::new()),
+            ("test", 0, "ok\n".into()),
+        ]);
+        let run = |runner: &str, cwd: Option<&str>, target: &str| {
+            let mut r = req(&dir, runner, target);
+            r.cwd = cwd.map(String::from);
+            run_test(&r, &s, "ragon").is_ok()
+        };
+        assert!(
+            run("cargo", Some("vendor/sub/deep"), "x") && run("pytest", None, "vendor/sub/x.py")
+        );
+        let link = format!("160000,{},vendor/sub", "1".repeat(40));
+        let made = std::process::Command::new("git")
+            .args(["update-index", "--add", "--cacheinfo", &link])
+            .current_dir(&dir)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert!(!run("cargo", Some("vendor/sub/deep"), "x"));
+        assert!(!run("cargo", Some("vendor/sub"), "x"));
+        assert!(!run("pytest", None, "vendor/sub/x.py"));
+        assert!(run("cargo", Some("vendor"), "x"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_worktrees_git_file_is_itself_a_file() {
+        let dir = scratch_worktree("rt-git-link");
+        assert!(linked_worktree(&dir.display().to_string()).is_ok());
+        std::fs::rename(dir.join(".git"), dir.join("dot-git")).unwrap();
+        std::os::unix::fs::symlink("dot-git", dir.join(".git")).unwrap();
+        assert!(linked_worktree(&dir.display().to_string()).is_err());
+    }
+
+    #[test]
+    fn a_test_file_is_one_of_the_worktrees_own() {
+        let base = scratch_worktree("rt-target").canonicalize().unwrap();
+        let dir = base.join("wt");
+        for folder in [
+            "outside",
+            "wt/tests/unit",
+            "wt/nested/.git",
+            "wt/codex/tests",
+            "wt/app/[id]",
+        ] {
+            std::fs::create_dir_all(base.join(folder)).unwrap();
+        }
+        for file in [
+            "outside/x.py",
+            "wt/tests/test_a.py",
+            "wt/nested/.git/x.py",
+            "wt/codex/tests/x.py",
+        ] {
+            std::fs::write(base.join(file), "").unwrap();
+        }
+        own_git(&dir);
+        std::fs::write(
+            dir.join(".gitmodules"),
+            "[submodule \"codex\"]\n\tpath = codex\n",
+        )
+        .unwrap();
+        link_folder(&base.join("outside"), &dir.join("away"));
+        link_folder(&dir.join("codex"), &dir.join("way"));
+        link_folder(&dir.join("tests/unit"), &dir.join("deep"));
+        let outside = base.join("outside/x.py").display().to_string();
+        let outside = outside.replace(r"\\?\", "").replace('\\', "/");
+        let s = Script::new(vec![
+            ("-- true", 0, String::new()),
+            ("test", 0, "1 passed\n".into()),
+        ]);
+        let run = |runner: &str, cwd: Option<&str>, target: &str| {
+            let mut r = req(&dir, runner, target);
+            r.cwd = cwd.map(String::from);
+            run_test(&r, &s, "ragon").is_ok()
+        };
+        let mut ran = Vec::new();
+        for (cwd, target) in [
+            (None, "../outside/x.py"),
+            (None, "../outside/x.py::t"),
+            (None, outside.as_str()),
+            (None, "/"),
+            (None, ".."),
+            (None, "tests/../../outside/x.py"),
+            (None, "tests/../.."),
+            (Some("tests"), "../../outside/x.py"),
+            (Some("tests"), "../.."),
+            (None, "away"),
+            (None, "away/x.py"),
+            (None, "away/x.py::t"),
+            (Some("tests"), "../away/x.py"),
+            (None, "nested/.git/x.py"),
+            (None, "nested/.git"),
+            (None, "codex"),
+            (None, "codex/tests/x.py::t"),
+            (None, "way/tests/x.py"),
+            (Some("tests"), "../codex/tests/x.py"),
+            (Some("tests/unit"), "../../way/tests"),
+        ] {
+            for runner in ["pytest", "npm"] {
+                // For npm a word with neither `/` nor `.` is a pattern, not a path.
+                let path = runner == "pytest" || target.contains(['/', '.']);
+                if path && run(runner, cwd, target) {
+                    ran.push((runner, cwd, target));
+                }
+            }
+        }
+        // pytest reads the path up to `[` as well, and the arguments a file after `@` holds.
+        for target in ["..[x]", "away[x]", "codex/tests/x.py[a]", "@args.txt"] {
+            if run("pytest", None, target) {
+                ran.push(("pytest", None, target));
+            }
+        }
+        assert!(ran.is_empty(), "{ran:?}");
+        assert!(s.seen.borrow().is_empty(), "nothing started");
+
+        let inside = dir.join("tests/test_a.py").display().to_string();
+        let inside = inside.replace(r"\\?\", "").replace('\\', "/");
+        for (runner, cwd, target) in [
+            ("pytest", None, "tests/test_a.py::T::test_x[a/b-1.0]"),
+            ("pytest", None, "tests"),
+            ("pytest", None, "."),
+            ("pytest", None, "tests/test_new.py"),
+            ("pytest", None, "app/[id]/test_a.py"),
+            ("pytest", None, "tests/unit/../test_a.py"),
+            ("pytest", Some("tests/unit"), "../test_a.py::t"),
+            ("pytest", Some("tests"), "../tests/test_a.py"),
+            ("npm", Some("tests/unit"), "../test_a.py"),
+            ("npm", None, "keymap"),
+            ("npm", None, "ui.test"),
+            ("npm", None, "tests/a.test.ts:12"),
+            ("npm", None, "@scope/ui"),
+            ("npm", None, "app/[id]"),
+            ("cargo", None, "codex::tests"),
+            ("cargo", None, "a::b/../c"),
+        ] {
+            assert!(run(runner, cwd, target), "{runner} {cwd:?} {target}");
+        }
+        if cfg!(unix) {
+            assert!(run("pytest", None, &inside), "{inside}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_reading_tools_read_only_files_of_the_repository() {
+        use crate::lookup::IndexBackend;
+        let dir = scratch_worktree("rt-read");
+        let pipe = dir.join("pipe");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        std::fs::create_dir_all(dir.join("nested/.git")).unwrap();
+        std::fs::write(dir.join("nested/.git/config"), "1\n2\n3\n").unwrap();
+        // A pipe has no end to read to.
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let s = Script::new(vec![("log", 0, String::new())]);
+            let of = |path: &str| {
+                let range = (Some(1), Some(2));
+                let repo = Some(dir.display().to_string());
+                git_log(
+                    &GitLogRequest {
+                        path: path.into(),
+                        start: range.0,
+                        end: range.1,
+                        repo,
+                        limit: None,
+                    },
+                    &s,
+                )
+                .is_ok()
+            };
+            let read = [of("f.txt"), of("nested/.git/config"), of("pipe")];
+            done.send((read, crate::lookup::SystemIndex.read_lines(&pipe).is_ok()))
+                .unwrap();
+        });
+        let read = wait
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("both end");
+        assert_eq!(read, ([true, false, false], false));
     }
 }

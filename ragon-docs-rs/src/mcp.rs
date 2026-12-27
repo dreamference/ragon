@@ -65,18 +65,18 @@ fn tools_list(collections: bool, pdf: bool) -> Value {
 /// Whether PDFs can be read here: PDFium, and the embedder (or the tests' stand-in).
 pub fn pdf_available() -> bool {
     let lib = crate::config::lib_dir();
-    if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("hash") {
+    if crate::controls::stand_in_embedder("hash") {
         return lib.join("libpdfium.so").is_file();
     }
     crate::config::missing_runtime().is_none()
 }
 
-/// The environment a `pdf_search` run uses: the user's systemd, or (tests, with
-/// `RAGON_DOCS_TEST_HOST=direct`) plain children under `RLIMIT_AS`.
+/// The environment a `pdf_search` run uses: the user's systemd, or (a test build that is told so,
+/// [`crate::controls::direct_host`]) plain children under `RLIMIT_AS`.
 fn pdf_env(settings: &Settings) -> Result<crate::index::Env<'static>> {
     static SYSTEMD: crate::host::SystemdHost = crate::host::SystemdHost;
     static DIRECT: std::sync::OnceLock<crate::host::RlimitHost> = std::sync::OnceLock::new();
-    let direct = std::env::var("RAGON_DOCS_TEST_HOST").as_deref() == Ok("direct");
+    let direct = crate::controls::direct_host();
     let host: &'static dyn crate::host::Host = if direct {
         DIRECT.get_or_init(crate::host::RlimitHost::in_temp)
     } else {
@@ -88,7 +88,7 @@ fn pdf_env(settings: &Settings) -> Result<crate::index::Env<'static>> {
         env.sandbox = false;
         env.poll = std::time::Duration::from_millis(20);
     }
-    if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("hash") {
+    if crate::controls::stand_in_embedder("hash") {
         env.worker_args = vec!["--test-embedder".into()];
     }
     Ok(env)
@@ -334,7 +334,7 @@ pub fn render_search(answer: &crate::search::Answer) -> String {
 
 /// The query-side embedder: the installed model with two threads, or the test stand-in.
 pub fn query_embedder() -> Result<Box<dyn Embed>> {
-    if std::env::var("RAGON_DOCS_TEST_EMBEDDER").as_deref() == Ok("hash") {
+    if crate::controls::stand_in_embedder("hash") {
         return Ok(Box::new(crate::embed::HashEmbedder { dim: 64 }));
     }
     let model = crate::config::model_dir();

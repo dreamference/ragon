@@ -361,10 +361,10 @@ class NodeRemove:
             return None  # `remove` takes none of them, and names them
         record = found[0] if found else None
         if record is None:
-            removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
-            if removal is None or NODE not in removal[STEPS] or wipe:
+            removals = RemovedNodes.fitting(name) if NodeCertificate.is_primary() else []
+            if len(removals) != 1 or NODE not in removals[0][STEPS] or wipe:
                 return None
-            return MESSAGES["node.remove.ask_again"].format(name=removal["name"])
+            return MESSAGES["node.remove.ask_again"].format(name=removals[0]["name"])
         kind = "ask_wipe" if wipe else "ask" if NodeCertificate.is_primary() else "ask_detach"
         return MESSAGES[f"node.remove.{kind}"].format(name=record["name"])
 
@@ -453,6 +453,11 @@ class NodeRemove:
         """Answers for a name that fits no paired node, or several: then nothing changes."""
         if not found:
             return cls._not_paired(name, wipe=wipe, local_only=local_only)
+        return cls._several(name, found)
+
+    @classmethod
+    def _several(cls, name: str, found: list[dict[str, Any]]) -> dict[str, Any]:
+        """Answers for a name that fits several nodes, paired or removed: nothing changes."""
         nodes = "\n".join(
             f"  {record['name']}: `ragon-admin node remove {record['node']}`" for record in found
         )
@@ -472,9 +477,12 @@ class NodeRemove:
     @classmethod
     def _not_paired(cls, name: str, *, wipe: bool, local_only: bool) -> dict[str, Any]:
         """Answers for a name that is not paired: unknown, or removed and not confirmed by the node."""
-        removal = RemovedNodes.find(name) if NodeCertificate.is_primary() else None
-        if removal is None:
+        removals = RemovedNodes.fitting(name) if NodeCertificate.is_primary() else []
+        if len(removals) > 1:
+            return cls._several(name, removals)
+        if not removals:
             return cls._without_record(name, wipe=wipe)
+        [removal] = removals
         label, asking = str(removal["name"]), NODE in removal[STEPS]
         if wipe:
             message = MESSAGES["node.remove.wipe_later"].format(name=label)

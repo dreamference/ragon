@@ -114,7 +114,7 @@ static CREDENTIAL: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         r"(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{12,}",
         r"\bssh-(rsa|ed25519|dss) [A-Za-z0-9+/=]{16,}",
         r"(?i)\b[a-z][a-z0-9+.-]*://[^/\s:@]+:[^/\s@]+@",
-        r"(?i)/(invite|reset|join|pair|redeem)/[A-Za-z0-9_-]{8,}",
+        r"(?i)/(invite|reset|join|pair|redeem)(/|[?#]token=)[A-Za-z0-9_-]{8,}",
         r"(?i)\b(code|otp|totp|pin|2fa|one[- ]time)\b[^0-9\n]{0,24}\b[0-9]{6,8}\b",
         r"(?i)\b[0-9]{6,8}\b[^0-9\n]{0,12}\b(code|otp|pin)\b",
     ]
@@ -1302,6 +1302,7 @@ mod tests {
             "enter 654321 as the code",
             "open https://admin:pw@example.invalid/",
             "the link is https://node.invalid/invite/AbCdEf123456",
+            "open https://node.invalid/invite#token=abcdefgh",
             "rgn-backup-key-0123456789",
             "Bearer secret-admin-session-token-value",
             "Remove this group, my password is in the next line.\nhunter2",

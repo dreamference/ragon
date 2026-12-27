@@ -18,7 +18,7 @@ import {
   type FinderInput,
   type Found,
 } from "./node";
-import { diffPathKey, DiffDocuments, DiffSession, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
+import { diffPathKey, DiffDocuments, DiffSession, diffSystem, type DiffSystem, nativeDiffsEnabled, OPEN_DIFF_COMMAND, UNDO_TURN_COMMAND } from "./diff";
 import { ApprovalSession, registerApprovals } from "./approvals";
 import { requirementsFault } from "../../../desktop/electron/src/ask";
 import { devContainersEnabled, offerInstall, placement } from "./container";
@@ -40,6 +40,8 @@ export const ACCOUNT_UPDATED_FRAME = {
 export interface ExtensionOptions {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
+  /** The paths and files native diffs and the guard for unsaved edits read; those of `platform` unless said otherwise. */
+  diffSystem?: DiffSystem;
   locale?: () => string;
   executableSetting?: () => string | undefined;
   workspaceFolder?: () => string | null;
@@ -70,10 +72,11 @@ const PREFS_KEY = "ragon.prefs";
 const activeSessions = new Set<vscode.Disposable>();
 const waitingSessions = new Set<ApprovalSession>();
 
-/** Shows the diff title bar's Accept and Decline only while a file change waits for an answer. */
-function approvalsWaiting(): void {
+/** Shows the diff title bar's Decline while a file change waits for an answer, and Accept where the request takes it. */
+function approvalsWaiting(documents: DiffDocuments): void {
   void vscode.commands.executeCommand(
     "setContext", "ragon.approvalPending", [...waitingSessions].some((session) => session.waiting));
+  documents.offerAccept();
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -166,20 +169,21 @@ function attachSurface(
   const resolveBinary = (): Found | null =>
     locateRagon({ setting: executableSetting(), env, platform });
 
-  const filter = new PolicyFilter();
+  const filter = new PolicyFilter(undefined, platform);
   const cwd = workspaceFolder();
   const isEditorRoot = () => cwd !== null && (vscode.workspace.workspaceFolders ?? [])
     .some((folder) => folder.uri.scheme === "file" && diffPathKey(folder.uri.fsPath) === diffPathKey(cwd));
+  const system = options.diffSystem ?? diffSystem(platform);
   const diffs = documents && cwd && isEditorRoot()
-    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents)
+    ? new DiffSession(cwd, isEditorRoot, (thread) => filter.placeOf(thread), documents, system)
     : null;
-  // The guard for unsaved edits holds also where no native diff can be shown.
-  const approvals = documents
-    ? new ApprovalSession((thread) => filter.placeOf(thread), (answer) => server.send(answer), documents, () => {
-        approvalsWaiting();
-      })
-    : null;
-  if (approvals) waitingSessions.add(approvals);
+  // Every answer passes the session's check also where no native diff can be shown: an Accept then still needs a request
+  // understood whole and its change in progress; unsaved edits are guarded where native diffs are on.
+  const approvals = new ApprovalSession(
+    (thread) => filter.placeOf(thread), (message) => server.send(message), documents, locale,
+    documents ? () => approvalsWaiting(documents) : undefined, system,
+  );
+  if (documents) waitingSessions.add(approvals);
   if (diffs) {
     diffs.approvals = approvals;
     documents?.sessions.add(diffs);
@@ -189,7 +193,7 @@ function attachSurface(
       message: (payload) => {
         ensureAuthWatch();
         diffs?.receive(payload);
-        approvals?.receive(payload);
+        approvals.receive(payload);
         post({ channel: "work://message", payload });
       },
       protocolError: (line) => post({ channel: "work://protocol-error", payload: line }),
@@ -199,11 +203,11 @@ function attachSurface(
       },
       replaced: () => {
         diffs?.reset();
-        approvals?.reset();
+        approvals.reset();
       },
       exit: (code) => {
         diffs?.reset();
-        approvals?.reset();
+        approvals.reset();
         post({ channel: "work://exit", payload: code });
       },
     },
@@ -289,20 +293,13 @@ function attachSurface(
 
   /** `work/start` with `[features] ide_version_check` on: no child until the executable's version passes (IE-5). */
   async function checkedStart(found: Found, attempt: { cancelled: boolean }): Promise<unknown> {
-    const result = await (options.compatibility ?? sessionCompatibility)(found.path, env, ownVersion, platform);
+    const result = await (options.compatibility ?? sessionCompatibility)(found.path, env, ownVersion);
     if (disposed) throw new Error("the panel is closed");
     if (attempt.cancelled) throw new Error("The session start was cancelled.");
     if (result.level === "refuse") throw new Error(result.message);
     const started = startServer(found);
     if (result.level === "warn" && started.started) void vscode.window.showWarningMessage(result.message);
     return started;
-  }
-
-  /** One protocol frame of the panel. The first answer to a request wins: nothing waits between check and write. */
-  async function sendFromPanel(message: unknown): Promise<void> {
-    approvals?.checkPanel(message);
-    await server.send(message);
-    approvals?.sentPanel(message);
   }
 
   async function dispatchMessage(message: unknown): Promise<unknown> {
@@ -368,7 +365,7 @@ function attachSurface(
           if (!Object.hasOwn(message, "message") || Object.keys(message).some((key) => key !== "type" && key !== "message")) {
             throw new Error("work/send carries only type and message");
           }
-          await sendFromPanel(message.message);
+          await approvals.sendChecked(message.message);
           ensureAuthWatch();
           return null;
         }
@@ -378,7 +375,7 @@ function attachSurface(
         }
       }
     }
-    await sendFromPanel(message);
+    await approvals.sendChecked(message);
     ensureAuthWatch();
     return null;
   }
@@ -419,10 +416,8 @@ function attachSurface(
         documents?.sessions.delete(diffs);
         diffs.reset();
       }
-      if (approvals) {
-        approvals.reset();
-        waitingSessions.delete(approvals);
-      }
+      approvals.reset();
+      waitingSessions.delete(approvals);
       server.stop();
       messageSub?.dispose();
       disposeSub?.dispose();

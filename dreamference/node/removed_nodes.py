@@ -123,12 +123,19 @@ class RemovedNodes:
         return NodePairing.record_path(removal["node"]).is_file()
 
     @classmethod
-    def find(cls, name: str) -> dict[str, Any] | None:
-        """Returns a removed node by its id or name."""
+    def fitting(cls, name: str) -> list[dict[str, Any]]:
+        """Finds every removed node with this id or name: two hosts may report one name (#2181).
+
+        Args:
+            name: A name or an id. An id is one node's, whatever the others are called.
+
+        Returns:
+            list[dict[str, Any]]: Their removals. Only the one of a list of one may be used.
+        """
         wanted = name.strip().lower()
         found = [each for each in cls.all() if not cls._still_paired(each)]
         by_id = [each for each in found if each["node"].lower() == wanted]
-        return next(iter(by_id or [each for each in found if each["name"].lower() == wanted]), None)
+        return by_id or [each for each in found if each["name"].lower() == wanted]
 
     @classmethod
     def begin(cls, record: dict[str, Any], *, ask_node: bool) -> dict[str, Any]:

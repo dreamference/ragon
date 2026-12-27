@@ -138,7 +138,8 @@ pub(crate) fn page_message(message: &Value, waiting: impl Fn(&str) -> bool) -> R
     let id = id.ok_or_else(refused)?;
     let thread = || message.pointer("/params/threadId").and_then(Value::as_str).filter(|id| id_ok(id)).ok_or_else(refused);
     let params = match method {
-        "initialize" => json!({ "clientInfo": { "name": "ragon-phone", "title": "Ragon phone page", "version": "1" } }),
+        // Without `experimentalApi` the app-server leaves `additionalPermissions` out of what it asks.
+        "initialize" => json!({ "clientInfo": { "name": "ragon-phone", "title": "Ragon phone page", "version": "1" }, "capabilities": { "experimentalApi": true } }),
         "thread/list" => json!({ "limit": 30 }),
         "thread/resume" => json!({ "threadId": thread()? }),
         "turn/start" => {
@@ -216,6 +217,9 @@ mod tests {
         assert_eq!(resumed.unwrap(), json!({ "id": 2, "method": "thread/resume", "params": { "threadId": "t1" } }));
         let turn = page_message(&json!({ "id": 3, "method": "turn/start", "params": { "threadId": "t1", "approvalPolicy": "never", "input": [{ "type": "text", "text": "go", "x": 1 }] } }), none);
         assert_eq!(turn.unwrap()["params"], json!({ "threadId": "t1", "input": [{ "type": "text", "text": "go" }] }));
+        // The page shows the wider permissions a command asks for, so the host must be asked to send them.
+        let hello = page_message(&json!({ "id": 1, "method": "initialize", "params": { "capabilities": { "optOutNotificationMethods": ["item/started"] } } }), none);
+        assert_eq!(hello.unwrap()["params"]["capabilities"], json!({ "experimentalApi": true }));
         for bad in [
             json!({ "id": 4, "method": "config/read" }),
             json!({ "id": 5, "method": "thread/shellCommand", "params": { "threadId": "t1", "command": "id" } }),

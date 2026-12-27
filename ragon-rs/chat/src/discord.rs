@@ -990,7 +990,7 @@ impl Events {
 
     /// `/pair <code>`, typed or as a command: the reply to show.
     async fn pair(&mut self, user: &str, channel: &str, code: &str) -> String {
-        if self.is_known(user) {
+        if self.is_known(user) && !(self.accounts && crate::bindings::forget_revoked(&self.dir, &crate::bindings::home_of(&self.dir), "discord", user).await) {
             return "This Discord account is already paired.".to_string();
         }
         if !self.accounts {

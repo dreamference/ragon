@@ -15,7 +15,8 @@ pub fn run(command: &[String], limit: Duration) -> Option<(i32, String)> {
     let (program, arguments) = command.split_first()?;
     let folder = api::known(Known::System).ok()?;
     let job = Job::new().ok()?;
-    let mut child = Command::new(program)
+    // A name is one of the system's own programs; a full path stays what it is.
+    let mut child = Command::new(folder.join(program))
         .args(arguments)
         .env_clear()
         .env("SystemRoot", folder.parent()?)

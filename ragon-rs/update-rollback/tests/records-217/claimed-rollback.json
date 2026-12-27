@@ -1,0 +1,30 @@
+{
+  "format": 0,
+  "state": "claimed",
+  "installed": {
+    "id": "0.9.13",
+    "version": "0.9.13",
+    "manifest": "48f2a179ea489dc204c6eb356a71c9ea6ecc10725702fc84591cbe1859dec254"
+  },
+  "previous": {
+    "id": "0.9.12",
+    "version": "0.9.12",
+    "manifest": "82382fd46bab5d63543269963e9935363f019c0af37080f16634542cb78fe3c3"
+  },
+  "activated": 1766000000,
+  "operation": "rollback",
+  "target": {
+    "id": "0.9.12",
+    "version": "0.9.12",
+    "manifest": "82382fd46bab5d63543269963e9935363f019c0af37080f16634542cb78fe3c3"
+  },
+  "operation_id": "1798097884-79496",
+  "asked_by": "test",
+  "was_healthy": true,
+  "returning": false,
+  "retries": 0,
+  "result": "",
+  "leftovers": [],
+  "boot": null,
+  "watchdog": null
+}

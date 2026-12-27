@@ -68,7 +68,7 @@ pub fn revoke_script(service: &str) -> String {
 
 #[cfg(windows)]
 fn powershell(script: &str) -> Result<(), String> {
-    let out = std::process::Command::new("powershell.exe")
+    let out = std::process::Command::new(ragon_safegit::programs::powershell())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
         .output()
         .map_err(|e| format!("powershell: {e}"))?;

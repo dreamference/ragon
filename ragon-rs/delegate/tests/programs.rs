@@ -1,0 +1,78 @@
+//! The programs a delegated task starts by name come from the user's search path, never from the
+//! project they run in, also when a batch run hands the name to `nice`. The cases run again in a
+//! process of their own, in a project that holds a program of the same name; the stand-ins are copies
+//! of this test (no harness), and each says which folder it lies in. `nice` starts what it was given,
+//! looked up again as the real one does.
+
+use std::path::Path;
+use std::process::Command;
+
+use ragon_delegate::exec::{RunSpec, Runner, SystemRunner, absolute_program};
+
+const CASE: &str = "RAGON_PROGRAMS_CASE";
+
+fn main() {
+    let own = std::env::current_exe().unwrap();
+    let folder = own.parent().unwrap().file_name().unwrap().to_string_lossy().into_owned();
+    match own.file_stem().unwrap().to_str().unwrap() {
+        "tool" => return println!("started in {folder}"),
+        "nice" => {
+            println!("nice in {folder}");
+            let words: Vec<_> = std::env::args().skip(3).collect();
+            let ended = Command::new(&words[0]).args(&words[1..]).status().unwrap();
+            std::process::exit(ended.code().unwrap());
+        }
+        _ => {}
+    }
+    if let Ok(case) = std::env::var(CASE) {
+        println!("named {}", absolute_program("tool"));
+        let mut spec = RunSpec::new(&["tool"], Path::new("."), 30);
+        spec.batch = case != "plain";
+        if let Some(path) = case.strip_prefix("path=") {
+            spec.env = vec![("PATH".into(), path.into())];
+        }
+        match SystemRunner.run(&spec) {
+            Ok(out) => println!("{}", out.output.trim()),
+            Err(error) => println!("refused: {error}"),
+        }
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("ragon-delegate-programs-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let stand_in = |folder: &str, name: &str| {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+        std::fs::copy(&own, root.join(folder).join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).unwrap();
+    };
+    for folder in ["project", "tools", "other"] {
+        stand_in(folder, "tool");
+    }
+    stand_in("tools", "nice");
+    stand_in("only-nice", "nice");
+    let (tools, only_nice, other) = (root.join("tools"), root.join("only-nice"), root.join("other"));
+    let run = |case: &str, path: &[&Path]| {
+        let out = Command::new(&own)
+            .current_dir(root.join("project"))
+            .env(CASE, case)
+            .env("PATH", std::env::join_paths(path).unwrap())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
+    };
+    let here = Path::new(".");
+    let (mixed, alone) = (run("plain", &[here, &tools]), run("plain", &[here]));
+    let batch = run("batch", &[here, &tools]);
+    let batch_alone = run("batch", &[here, &only_nice]);
+    let own_path = run(&format!("path={}", other.display()), &[here, &tools]);
+    let _ = std::fs::remove_dir_all(&root);
+    assert!(mixed.contains("started in tools"), "{mixed}");
+    assert!(mixed.contains(&format!("named {}", tools.display())), "{mixed}");
+    assert!(!alone.contains("started in"), "{alone}");
+    assert!(alone.contains("refused: ") && alone.contains("tool was not found"), "{alone}");
+    println!("test the_projects_own_program_is_not_started ... ok");
+    assert!(batch.contains("nice in tools") && batch.contains("started in tools"), "{batch}");
+    assert!(!batch_alone.contains("started in"), "{batch_alone}");
+    assert!(batch_alone.contains("refused: ") && batch_alone.contains("tool was not found"), "{batch_alone}");
+    println!("test a_batch_run_does_not_start_the_projects_own_program ... ok");
+    assert!(own_path.contains("started in other"), "the run's own search path counts: {own_path}");
+    println!("test a_batch_run_looks_on_its_own_search_path ... ok");
+}

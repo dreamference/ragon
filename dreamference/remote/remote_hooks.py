@@ -38,7 +38,9 @@ from typing import Any, Final
 
 from dreamference.config.file_lock import FileLock
 from dreamference.node.service_key import is_private_path
+from dreamference.remote import stored_json
 from dreamference.remote.hooks_certificate import JOURNAL, HooksCertificate
+from dreamference.remote.hooks_switch import HooksSwitch
 from dreamference.remote.remote_box import (
     AS_ROOT,
     HAPROXY_CONFIG,
@@ -68,6 +70,10 @@ RECORD_KEY: Final[str] = "hooks_name"
 # `--pem` and `--pfx` bundles.
 LEGO_SUFFIXES: Final[frozenset[str]] = frozenset({"crt", "key", "issuer.crt", "json", "pem", "pfx"})
 SETTINGS_FILE: Final[str] = "hooks.json"
+SETTINGS_KEYS: Final[frozenset[str]] = frozenset({"enabled", "name", "port"})
+SETTINGS_LIMIT: Final[int] = 4096  # bytes; the listener reads no more (ragon-rs/chat/src/hooks.rs)
+# Nested arrays and objects: its JSON reader (serde_json) takes no more.
+SETTINGS_DEPTH: Final[int] = 127
 CERT_FILE: Final[str] = "hooks_cert.pem"
 KEY_FILE: Final[str] = "hooks_key.pem"
 SECRET_FILE: Final[str] = "hooks_secret"
@@ -203,7 +209,7 @@ class RemoteHooks:
     # -- the node's files --------------------------------------------------------------------------
 
     @staticmethod
-    def _read_file(path: Path, limit: int, private: bool = False) -> str:
+    def _read_bytes(path: Path, limit: int, private: bool = False) -> bytes:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(_open_nofollow(path, flags), "rb") as handle:
             mode = os.fstat(handle.fileno()).st_mode
@@ -216,7 +222,11 @@ class RemoteHooks:
             data = handle.read(limit + 1)
         if len(data) > limit:
             raise OSError("hooks file is too large")
-        return data.decode("ascii")
+        return data
+
+    @classmethod
+    def _read_file(cls, path: Path, limit: int, private: bool = False) -> str:
+        return cls._read_bytes(path, limit, private).decode("ascii")
 
     @classmethod
     def make_secret(cls) -> str:
@@ -251,6 +261,98 @@ class RemoteHooks:
         return secret
 
     @classmethod
+    def _depth(cls, value: object) -> int:
+        """How deep arrays and objects are nested in a JSON value (0 for a plain one)."""
+        if isinstance(value, dict):
+            value = list(value.values())
+        return 1 + max(map(cls._depth, value), default=0) if isinstance(value, list) else 0
+
+    @classmethod
+    def _switch_extras(cls, *, opening: bool) -> dict[str, Any]:
+        """The fields of the listener's switch that this version does not know (none without a file).
+
+        Raises:
+            ValueError: The file is there and the listener could not read it as a JSON object.
+        """
+        try:
+            data = cls._read_bytes(RemoteSettings.path(SETTINGS_FILE), SETTINGS_LIMIT)
+            settings = stored_json.loads(data.decode("utf-8"), finite=opening)
+            too_deep = cls._depth(settings) > SETTINGS_DEPTH
+        except FileNotFoundError:
+            return {}
+        except (OSError, OverflowError, RecursionError) as error:
+            raise ValueError(f"{SETTINGS_FILE} cannot be read") from error
+        if too_deep or not isinstance(settings, dict):
+            raise ValueError(f"{SETTINGS_FILE} holds no object the listener reads")
+        stored_json.dumps(settings).encode("utf-8")
+        return {key: value for key, value in settings.items() if key not in SETTINGS_KEYS}
+
+    @staticmethod
+    def _switch_text(extras: dict[str, Any], **fields: str | int) -> str:
+        """Return a switch within the native reader's byte limit."""
+        text = stored_json.dumps(extras | fields) + "\n"
+        if len(text.encode("utf-8")) > SETTINGS_LIMIT:
+            raise ValueError(f"{SETTINGS_FILE} would be larger than {SETTINGS_LIMIT} bytes")
+        return text
+
+    @classmethod
+    def _switch(cls) -> HooksSwitch:
+        """What the listener's switch says; one that cannot be read does not say closed."""
+        try:
+            data = cls._read_bytes(RemoteSettings.path(SETTINGS_FILE), SETTINGS_LIMIT)
+            settings = stored_json.loads(data.decode("utf-8"))
+            stored_json.dumps(settings).encode("utf-8")  # what cannot be written back is damaged
+        except FileNotFoundError:
+            return HooksSwitch(closed=True)
+        except (OSError, OverflowError, RecursionError, ValueError):
+            return HooksSwitch(closed=False)
+        if not isinstance(settings, dict):
+            return HooksSwitch(closed=False)
+        if settings.get("enabled", False) is False:
+            return HooksSwitch(closed=True)
+        name = settings.get("name")
+        return HooksSwitch(closed=False, name=name if isinstance(name, str) and name else None)
+
+    @classmethod
+    def _write_switch_unconfirmed(cls, name: str | None) -> bool:
+        """Closes the listener and keeps the name, so that a repeated `off` knows what to confirm.
+
+        `null` is no longer than the `true` it replaces: a full file still has room for it.
+
+        Args:
+            name: The name the switch is for, or None.
+
+        Returns:
+            bool: Whether it was written.
+        """
+        try:
+            extras = cls._switch_extras(opening=False)
+        except ValueError:
+            extras = {}
+        fields = {"enabled": None} | ({"name": name} if name else {})
+        try:
+            RemoteSettings.write_private(SETTINGS_FILE, stored_json.dumps(extras | fields))
+        except OSError:
+            return False
+        cls.restart_listener()
+        return True
+
+    @classmethod
+    def _write_switch_off(cls) -> None:
+        """Clear the owned fields. Without an enabled field the native listener also stays closed."""
+        try:
+            extras = cls._switch_extras(opening=False)
+        except ValueError:
+            extras = {}
+        try:
+            text = cls._switch_text(extras, enabled=False)
+        except ValueError:
+            # At the limit even a newline may not fit. Removing owned fields and whitespace
+            # from the bounded input leaves room for every extension in the closed object.
+            text = stored_json.dumps(extras)
+        RemoteSettings.write_private(SETTINGS_FILE, text)
+
+    @classmethod
     def write_node_files(cls, name: str) -> bool:
         """Puts lego's certificate and key where `ragon chat serve` reads them, and switches the listener on.
 
@@ -263,6 +365,29 @@ class RemoteHooks:
         Returns:
             bool: True when the files are written.
         """
+        other = cls._switch().other(name)
+        if other:
+            LOG.error(
+                f"❌ {SETTINGS_FILE} is for {other!a}, not {name}: run `ragon-admin remote hooks off`."
+            )
+            return False
+        try:
+            extras = cls._switch_extras(opening=True)
+        except ValueError:
+            LOG.error(
+                f"❌ {SETTINGS_FILE} is damaged, so the hooks listener was not switched on: "
+                "`ragon-admin remote hooks off` writes it anew."
+            )
+            return False
+        try:
+            switch = cls._switch_text(extras, enabled=True, name=name, port=HOOKS_PORT)
+        except ValueError:
+            LOG.error(
+                f"❌ {RemoteSettings.path(SETTINGS_FILE)} holds other fields that leave no room for the "
+                f"hooks name (the listener reads {SETTINGS_LIMIT} bytes), so it was not switched on: "
+                "shorten them, then run `ragon-admin remote hooks on` again."
+            )
+            return False
         certificate, key = RemotePublicCertificate.files(name)
         try:
             RemoteSettings.write_private(CERT_FILE, cls._read_file(certificate, 256 * 1024))
@@ -272,11 +397,7 @@ class RemoteHooks:
             return False
         try:
             cls.make_secret()
-            RemoteSettings.write_private(
-                SETTINGS_FILE,
-                json.dumps({"enabled": True, "name": name, "port": HOOKS_PORT}, sort_keys=True)
-                + "\n",
-            )
+            RemoteSettings.write_private(SETTINGS_FILE, switch)
         except OSError:
             LOG.error("❌ the hooks listener's secret or setting could not be written.")
             cls.remove_node_files()
@@ -284,8 +405,11 @@ class RemoteHooks:
         return True
 
     @classmethod
-    def remove_node_files(cls) -> bool:
+    def remove_node_files(cls, keep_switch: bool = False) -> bool:
         """Switches the listener off first, then deletes its files and the secret.
+
+        Args:
+            keep_switch: Leave `hooks.json`, which `off` closed already and still needs.
 
         Returns:
             bool: True when nothing is left.
@@ -293,7 +417,8 @@ class RemoteHooks:
         left = False
         # The switch first: a listener that reads `enabled: false` opens nothing even if a delete fails.
         try:
-            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+            if not keep_switch:
+                cls._write_switch_off()
         except OSError:
             left = True
         for name in (CERT_FILE, KEY_FILE, SECRET_FILE):
@@ -430,6 +555,31 @@ class RemoteHooks:
         return True
 
     @classmethod
+    def _record_fault(cls, record: dict[str, Any] | None) -> str | None:
+        """Why `remote.json` cannot say whether a name is open; None when it can or there is none."""
+        if record is None:
+            there = os.path.lexists(RemoteSettings.path("remote.json"))
+            return "remote.json cannot be read" if there else None
+        for key, kind in ((RECORD_KEY, str), (JOURNAL, dict)):
+            if not isinstance(record.get(key), kind | None):
+                return f"{key} in remote.json is malformed"
+        if not isinstance((record.get(JOURNAL) or {}).get("name"), str | None):
+            return f"{JOURNAL}.name in remote.json is malformed"
+        if cls._open_without_name(record) and not cls._recorded_name(record):
+            return f"{JOURNAL} in remote.json says open without a name"
+        return None
+
+    @staticmethod
+    def _open_without_name(record: dict[str, Any]) -> bool:
+        """Whether the cleanup record says open while no open name is recorded."""
+        return bool((record.get(JOURNAL) or {}).get("active")) and not record.get(RECORD_KEY)
+
+    @staticmethod
+    def _recorded_name(record: dict[str, Any]) -> str | None:
+        """The open name, else the one the cleanup record gives."""
+        return record.get(RECORD_KEY) or (record.get(JOURNAL) or {}).get("name")
+
+    @classmethod
     def stays_closed(cls, record: dict[str, Any]) -> bool:
         """Whether a recorded name was closed, or half closed, after `on`: only `on` opens it again.
 
@@ -447,7 +597,7 @@ class RemoteHooks:
             settings = json.loads(RemoteSettings.path(SETTINGS_FILE).read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        return isinstance(settings, dict) and settings.get("enabled") is False
+        return isinstance(settings, dict) and settings.get("enabled") is not True
 
     @staticmethod
     def reopen_hint(record: dict[str, Any]) -> str:
@@ -471,10 +621,13 @@ class RemoteHooks:
         )
 
     @classmethod
-    def _switch_listener_off(cls) -> bool:
+    def _switch_listener_off(cls, name: str) -> bool:
         """Closes the node's end alone: the certificate, its key and the path secret stay for `on`."""
+        other = cls._switch().other(name)
+        if other:
+            return cls._write_switch_unconfirmed(other)
         try:
-            RemoteSettings.write_private(SETTINGS_FILE, json.dumps({"enabled": False}) + "\n")
+            cls._write_switch_off()
         except OSError:
             return False
         cls.restart_listener()
@@ -496,7 +649,7 @@ class RemoteHooks:
             # A full disk must not keep the steps below from closing what they can.
             with suppress(OSError):
                 RemoteSettings.write(record)
-        listener_closed = cls._switch_listener_off()
+        listener_closed = cls._switch_listener_off(name)
         box_closed = cls.update_box(box, None)
         try:
             tunnel_closed = RemoteTunnel.install(box["dns_name"], hooks=False)
@@ -575,6 +728,10 @@ class RemoteHooks:
             _say(
                 f"❌ {name} cannot be the hooks name: not a name under a domain, or the box's or relay's."
             )
+            return False
+        other = cls._switch().other(name)
+        if other:
+            _say(f"❌ hooks.json is for {other!a}: run `ragon-admin remote hooks off` first.")
             return False
         journal = record.get(JOURNAL)
         if journal is None:
@@ -674,32 +831,121 @@ class RemoteHooks:
 
     @classmethod
     def _off(cls) -> int:
-        record = RemoteSettings.read() or {}
-        journal = record.get(JOURNAL)
-        name = record.get(RECORD_KEY) or (journal and journal.get("name"))
-        if not name:
+        record, switch = RemoteSettings.read(), cls._switch()
+        fault = cls._record_fault(record)
+        if fault or record is None:
+            return cls._off_without_record(fault, switch)
+        name = cls._recorded_name(record)
+        if not name and switch.closed:
             _say("The hooks name is not on.")
             return 0
+        if cls._open_without_name(record):
+            record[RECORD_KEY] = name  # closed like any other, also when `off` is repeated
+        other = switch.other(name)
+        # What only the switch says stays in it, closed, until everything below is confirmed.
+        unconfirmed = not switch.closed and (not record.get(RECORD_KEY) or other is not None)
         left: list[str] = []
-        if journal:
-            journal["active"] = False
+        if unconfirmed and not cls._write_switch_unconfirmed(switch.name):
+            left.append("the listener on this machine")
+        if record.get(JOURNAL):
+            record[JOURNAL]["active"] = False
             RemoteSettings.write(record)
-        if record.get(RECORD_KEY):
-            if not cls.close_exposure(record):
-                left.append("the box's haproxy rule or the tunnel's second port")
-            if not cls.remove_node_files():
-                left.append("the listener's files")
-            cls.restart_listener()
+        if record.get(RECORD_KEY) or unconfirmed:
+            left += cls._close_open_name(record, keep_switch=unconfirmed)
+        if name:
+            left += cls._close_records(name, record.get(JOURNAL))
+        if other and not cls._records_are_gone(record, other):
+            left.append(f"the DNS and CAA records of {other}")
+        if left:
+            _say(f"❌ Not closed: {', '.join(left)}. Run `ragon-admin remote hooks off` again.")
+            return 1
+        return cls._settle(record, name, unconfirmed)
+
+    @classmethod
+    def _close_open_name(cls, record: dict[str, Any], keep_switch: bool) -> list[str]:
+        """The exposure step of `off`: the box, the tunnel and the listener; what is left of them."""
+        left = []
+        if not cls.close_exposure(record):
+            left.append("the box's haproxy rule or the tunnel's second port")
+        if not cls.remove_node_files(keep_switch):
+            left.append("the listener's files")
+        cls.restart_listener()
+        return left
+
+    @classmethod
+    def _close_records(cls, name: str, journal: dict[str, Any] | None) -> list[str]:
+        """The step of `off` after the exposure, for the recorded name; what is left of it."""
+        left = []
         if not journal or not HooksCertificate.restore(name, journal):
             left.append("the DNS and CAA records")
         if not cls.remove_certificate(name):
             left.append("the certificate files")
-        if left:
-            _say(f"❌ Not closed: {', '.join(left)}. Run `ragon-admin remote hooks off` again.")
-            return 1
-        RemoteSettings.write({k: v for k, v in record.items() if k not in (RECORD_KEY, JOURNAL)})
-        _say(f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone.")
+        return left
+
+    @classmethod
+    def _settle(cls, record: dict[str, Any], name: str | None, unconfirmed: bool) -> int:
+        """The end of `off`, with everything confirmed: neither file says anything of a name now."""
+        if name:
+            kept = {k: v for k, v in record.items() if k not in (RECORD_KEY, JOURNAL)}
+            RemoteSettings.write(kept)
+        if unconfirmed:
+            try:
+                cls._write_switch_off()
+            except OSError:
+                _say("❌ hooks.json was not written. Run `ragon-admin remote hooks off` again.")
+                return 1
+        if name:
+            _say(
+                f"✅ {name} is closed: the box, the tunnel, the records and the certificate are gone."
+            )
+        else:
+            _say("✅ The hooks name is closed on this machine, the box and the tunnel.")
         return 0
+
+    @classmethod
+    def _off_without_record(cls, fault: str | None, switch: HooksSwitch) -> int:
+        """`off` when `remote.json` cannot say which box or name it was: the listener alone."""
+        if fault is None and switch.closed:
+            _say("The hooks name is not on.")
+            return 0
+        closed = switch.closed or cls._write_switch_unconfirmed(switch.name)
+        _say(f"❌ Not confirmed closed: {fault or 'remote.json is missing'}.")
+        _say(f"   The listener on this machine {'is off' if closed else 'could not be closed'}.")
+        _say(
+            "   Restore remote.json, then run `ragon-admin remote hooks off` again. If it is gone for "
+            "good, check the box's rule and the name's DNS records by hand, then delete hooks.json."
+        )
+        return 1
+
+    @classmethod
+    def _records_are_gone(cls, record: dict[str, Any], name: str) -> bool:
+        """Whether no DNS record is left of a name that only the switch has.
+
+        None is deleted: without a cleanup record nothing proves which are ragon's. A name that `on`
+        would not take (no DNS name, the box's, the relay's, the public page's) has none of ours.
+
+        Args:
+            record: `remote.json`.
+            name: The name in `hooks.json`.
+
+        Returns:
+            bool: True when Cloudflare answered for every kind and holds none.
+        """
+        name = name.lower()
+        page = RemotePublicRecord.read()
+        taken = {str(record.get("relay_name")).lower(), page.public_name.lower() if page else ""}
+        if name in taken or not cls.valid_name(name, record):
+            return True
+        zone = HooksCertificate.zone_id(name)
+        if zone is None:
+            return False
+        lists = [
+            RemoteRelayCertificate._records(zone, name, kind, HooksCertificate)
+            for kind in ("A", "AAAA", "CAA")
+        ]
+        if any(lists):
+            _say(f"❌ {name} has no cleanup record: delete its A, AAAA and CAA records by hand.")
+        return not any(lists) and None not in lists
 
     @classmethod
     def close_before_switch(cls, record: dict[str, Any], dns_name: str) -> bool:
@@ -714,9 +960,10 @@ class RemoteHooks:
         Returns:
             bool: True when no name was recorded or the old box's is closed.
         """
-        name = record.get(RECORD_KEY) or (record.get(JOURNAL) or {}).get("name")
-        if not name:
+        if not cls._to_close(record):
             return True
+        name = "" if cls._record_fault(record) else cls._recorded_name(record)
+        name = name or "in hooks.json"
         old = record["dns_name"]
         _say(f"🔒 The hooks name {name} belongs to {old}: closing it before {dns_name} is set up…")
         if cls._off() == 0:
@@ -730,8 +977,17 @@ class RemoteHooks:
         return False
 
     @classmethod
+    def _to_close(cls, record: dict[str, Any] | None) -> bool:
+        """Whether anything but two files that agree on closed is there."""
+        return bool(
+            cls._record_fault(record)
+            or (record and (record.get(RECORD_KEY) or record.get(JOURNAL)))
+            or not cls._switch().closed
+        )
+
+    @classmethod
     def off_if_on(cls, record: dict[str, Any] | None) -> int:
-        """`remote remove`'s first step: closes the hooks name when `remote.json` records one.
+        """`remote remove`'s first step: closes the hooks name unless both files say closed.
 
         Args:
             record: `remote.json`, or None.
@@ -739,7 +995,7 @@ class RemoteHooks:
         Returns:
             int: 0 when it was not on or is closed now; 1 while anything is left.
         """
-        return cls.off() if record and (record.get(RECORD_KEY) or record.get(JOURNAL)) else 0
+        return cls.off() if cls._to_close(record) else 0
 
     @classmethod
     def _check(cls, name: str) -> int:
@@ -775,9 +1031,18 @@ class RemoteHooks:
             int: 0 when it is off, or on and the public handshake presents the node's current leaf;
             1 otherwise.
         """
-        record = RemoteSettings.read()
-        name = record.get(RECORD_KEY) if record else None
-        if record is None or not isinstance(name, str) or not name:
+        record, switch = RemoteSettings.read(), cls._switch()
+        fault = cls._record_fault(record)
+        name = record.get(RECORD_KEY) if record and not fault else None
+        if fault is None and not switch.closed and (not name or switch.other(name)):
+            held = f"is for {switch.name!a}" if switch.name else "does not say closed"
+            fault = f"hooks.json {held}, remote.json has {name or 'no hooks name'}"
+        if record and not fault and cls._open_without_name(record):
+            fault = f"{JOURNAL} in remote.json says {cls._recorded_name(record)} is open"
+        if fault:
+            _say(f"hooks: not confirmed, {fault}: run `ragon-admin remote hooks off`.")
+            return 1
+        if record is None or not name:
             _say("hooks: off")
             return 0
         if cls.stays_closed(record):

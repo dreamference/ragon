@@ -163,7 +163,9 @@ pub fn known_locations(os: &str, local_app_data: Option<&Path>) -> Vec<(&'static
         .map(|(name, app, tool)| (name, Path::new("/Applications").join(app).join("Contents/Resources/app/bin").join(tool)))
         .collect(),
         "windows" => {
-            let Some(base) = local_app_data else {
+            // A folder that is not named in full leads into the one that the command runs in.
+            let full = |base: &&Path| base.to_str().is_some_and(ragon_safegit::programs::is_full_on_windows);
+            let Some(base) = local_app_data.filter(full) else {
                 return Vec::new();
             };
             [
@@ -180,13 +182,14 @@ pub fn known_locations(os: &str, local_app_data: Option<&Path>) -> Vec<(&'static
     }
 }
 
-/// The file names a command has on this platform: `code` here, `code.cmd` or `code.exe` on Windows.
+/// The file names a command has on this platform: `code` here, `code.cmd` or `code.exe` on Windows. The
+/// `.cmd` is only for the editors known to install one: for another name it would be a guess.
 fn file_names(name: &str, os: &str) -> Vec<String> {
-    if os == "windows" {
-        vec![format!("{name}.cmd"), format!("{name}.exe")]
-    } else {
-        vec![name.to_string()]
+    let mut names = ragon_safegit::programs::names_on(os == "windows", name);
+    if os == "windows" && EDITOR_COMMANDS.contains(&name) {
+        names.insert(0, format!("{name}.cmd"));
     }
+    names
 }
 
 fn is_runnable(path: &Path) -> bool {
@@ -221,7 +224,7 @@ pub fn find_editors(
     known: &[(&'static str, PathBuf)],
     os: &str,
 ) -> Result<Vec<Editor>, String> {
-    let dirs: Vec<PathBuf> = path.map(|path| std::env::split_paths(path).collect()).unwrap_or_default();
+    let dirs = ragon_safegit::programs::folders(path);
     let lookup = |name: &str| -> Option<PathBuf> {
         dirs.iter()
             .flat_map(|dir| file_names(name, os).into_iter().map(move |file| dir.join(file)))
@@ -250,7 +253,8 @@ pub fn find_editors(
     for name in wanted {
         let given = Path::new(name);
         let path = if given.components().count() > 1 || given.is_absolute() {
-            is_runnable(given).then(|| given.to_path_buf())
+            let given = ragon_safegit::programs::chosen(given.as_os_str(), Path::new(".")).map_err(|error| error.to_string())?;
+            Some(given).filter(|given| is_runnable(given))
         } else {
             lookup(name)
         };
@@ -524,10 +528,8 @@ pub fn install_into(editors: &[Editor], vsix: &Path) -> Vec<String> {
     let mut failed = Vec::new();
     for editor in editors {
         println!("🧩 {}: installing {EXTENSION_ID}", editor.name);
-        let status = std::process::Command::new(&editor.path)
-            .args(install_args(vsix))
-            .stdin(std::process::Stdio::null())
-            .status();
+        let status = ragon_safegit::programs::given(&editor.path)
+            .and_then(|mut command| command.args(install_args(vsix)).stdin(std::process::Stdio::null()).status());
         match status {
             Ok(status) if status.success() => println!("✅ {}: {EXTENSION_ID} installed", editor.name),
             Ok(status) => {
@@ -667,8 +669,8 @@ mod tests {
         let mac = known_locations("macos", None);
         assert_eq!(mac.len(), 4);
         assert_eq!(mac[0], ("code", PathBuf::from("/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code")));
-        let windows = known_locations("windows", Some(Path::new("/L")));
-        assert_eq!(windows[0], ("code", PathBuf::from("/L/Programs/Microsoft VS Code/bin/code.cmd")));
+        let windows = known_locations("windows", Some(Path::new("C:/L")));
+        assert_eq!(windows[0], ("code", PathBuf::from("C:/L/Programs/Microsoft VS Code/bin/code.cmd")));
         assert!(known_locations("windows", None).is_empty());
         assert!(known_locations("linux", Some(Path::new("/L"))).is_empty());
     }
@@ -680,6 +682,57 @@ mod tests {
         std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    /// `LOCALAPPDATA` that names no full folder leads into the folder the command runs in.
+    #[test]
+    fn ide_install_knows_no_editor_below_a_folder_that_is_not_full() {
+        for base in ["", "AppData", r"\AppData\Local", r"C:AppData\Local", "../Local"] {
+            assert!(known_locations("windows", Some(Path::new(base))).is_empty(), "{base:?}");
+        }
+        for base in [r"C:\Users\me\AppData\Local", r"\\server\home\Local"] {
+            assert_eq!(known_locations("windows", Some(Path::new(base))).len(), 4, "{base:?}");
+        }
+    }
+
+    /// The editors' tools on Windows are scripts of a known name; a name with its ending is only itself.
+    #[cfg(unix)]
+    #[test]
+    fn ide_install_takes_a_windows_name_with_its_ending_as_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let (first, second) = (root.path().join("a"), root.path().join("b"));
+        for dir in [&first, &second] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        for name in ["code.exe.cmd", "code.exe.exe", "code.cmd.exe", "my-editor.cmd"] {
+            tool(&first, name, "exit 0");
+        }
+        let (program, script) = (tool(&second, "code.exe", "exit 0"), tool(&second, "code.cmd", "exit 0"));
+        let path = std::env::join_paths([&first, &second]).unwrap();
+        let one = |name: &str| find_editors(&[name.to_string()], Some(&path), &[], "windows").map(|found| found[0].path.clone());
+        assert_eq!(one("code.exe"), Ok(program));
+        assert_eq!(one("code.cmd"), Ok(script.clone()));
+        assert_eq!(one("code"), Ok(script), "the installers' own script comes first");
+        assert!(one("my-editor").is_err(), "no script is made up for a name that is not a known editor's");
+    }
+
+    /// The command runs in a project: an entry of the search path that is read there is not one.
+    #[cfg(unix)]
+    #[test]
+    fn ide_install_takes_no_editor_from_a_relative_entry_of_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let (project, tools) = (root.path().join("project"), root.path().join("tools"));
+        for dir in [&project, &tools] {
+            std::fs::create_dir(dir).unwrap();
+            tool(dir, "code", "exit 0");
+        }
+        let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative = up.join(project.strip_prefix("/").unwrap());
+        assert!(relative.join("code").is_file(), "{}", relative.display());
+        let path = std::env::join_paths([&relative, &tools]).unwrap();
+        let found = find_editors(&[], Some(&path), &[], "linux").unwrap();
+        assert_eq!(found, vec![Editor { name: "code".into(), path: tools.join("code") }]);
+        assert!(find_editors(&["code".to_string()], Some(relative.as_os_str()), &[], "linux").is_err());
     }
 
     #[cfg(unix)]

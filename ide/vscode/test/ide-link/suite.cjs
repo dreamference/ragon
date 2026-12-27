@@ -160,6 +160,26 @@ async function checkInstalledContext(extension, workspace, filename, selected) {
   }
 }
 
+// Exercise the shared send check inside the editor host with a real open document.
+async function checkCompletedChange(editor) {
+  const { ApprovalSession } = require(path.join(process.env.CODEX_HOME, "approvals.cjs"));
+  const writes = [];
+  const session = new ApprovalSession(() => vscode.workspace.workspaceFolders[0].uri.fsPath,
+    async answer => { writes.push(answer); }, null, () => "en");
+  const scope = { threadId: "thread", turnId: "turn" };
+  const item = { id: "patch", type: "fileChange", status: "inProgress",
+    changes: [{ path: editor.document.uri.fsPath, kind: { type: "update" }, diff: "@@ -1 +1 @@\n-a\n+b" }] };
+  session.receive({ method: "item/started", params: { ...scope, item } });
+  session.receive({ id: 7, method: "item/fileChange/requestApproval", params: { ...scope, itemId: item.id } });
+  session.receive({ method: "item/completed", params: { ...scope, item: { ...item, status: "completed" } } });
+  await assert.rejects(session.sendChecked({ id: 7, result: { decision: "accept" } }), {
+    message: require("../../src/i18n/en.json").approvalOver,
+  });
+  const decline = { id: 7, result: { decision: "decline" } };
+  await session.sendChecked(decline);
+  assert.deepEqual(writes, [decline]);
+}
+
 exports.run = async function () {
   const workspace = vscode.workspace.workspaceFolders[0].uri.fsPath;
   const filename = "sample-" + randomUUID() + ".txt";
@@ -175,6 +195,7 @@ exports.run = async function () {
     console.log("IDE-link passed from the installed VSIX");
   } else {
     await extension.activate();
+    await checkCompletedChange(editor);
     await drive(workspace, true, filename, selected);
     await drive(workspace, false, filename, selected);
   }

@@ -36,7 +36,7 @@ pub fn branch_name(automation_id: &str, run_id: &str) -> String {
 pub const LONG_TIMEOUT: Duration = Duration::from_secs(300);
 
 fn git_long(dir: &Path, args: &[&str]) -> Result<Output, String> {
-    ragon_safegit::run(ragon_safegit::command(dir, args), LONG_TIMEOUT)
+    ragon_safegit::command(dir, args).and_then(|cmd| ragon_safegit::run(cmd, LONG_TIMEOUT))
         .map_err(|e| format!("git {}: {e}", args.iter().find(|a| !a.starts_with('-') && !a.contains('=')).unwrap_or(&"")))
 }
 

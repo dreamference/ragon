@@ -1,22 +1,35 @@
-//! Reject repeated JSON members at every depth, including confirmation and nested inputs.
+//! JSON read by one number rule in every build, and requests that may not repeat a member.
+//!
+//! serde_json turns `1e400` into an error, unless the build turns on its `arbitrary_precision`
+//! feature (the Codex workspace does, for every crate built in the same cargo command as it): then
+//! it hands the number's text to the visitor instead. The visitor below refuses such a number in
+//! both builds, so the bytes decide, not the build.
 use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Number, Value};
 use std::fmt;
 
+/// A request body: an object whose members are unique at every depth.
 pub(super) fn object(bytes: &[u8]) -> Result<Map<String, Value>, ()> {
-    match serde_json::from_slice::<Unique>(bytes).map_err(|_| ())?.0 {
+    match serde_json::from_slice::<Json<true>>(bytes).map_err(|_| ())?.0 {
         Value::Object(fields) => Ok(fields),
         _ => Err(()),
     }
+}
+
+/// Any JSON document (a settings file), or None. A number must be a finite `f64`, as without the
+/// feature; a repeated member keeps its last value, as `serde_json::from_slice` does.
+pub fn value(bytes: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<Json<false>>(bytes).ok().map(|json| json.0)
 }
 
 /// The key under which serde_json, built with `arbitrary_precision`, hands a number that is not a
 /// 64-bit integer to a visitor. No request may use it as a member name.
 const NUMBER_KEY: &str = "$serde_json::private::Number";
 
-struct Unique(Value);
-struct JsonVisitor;
+/// A JSON value; `UNIQUE` refuses a repeated member.
+struct Json<const UNIQUE: bool>(Value);
+struct JsonVisitor<const UNIQUE: bool>;
 /// The digits under [`NUMBER_KEY`]. serde_json passes them as an owned `String`, which it never does
 /// for a string read from the input, so a member written by the client is refused.
 struct NumberText(String);
@@ -39,19 +52,19 @@ impl<'de> Visitor<'de> for NumberTextVisitor {
     }
 }
 
-impl<'de> Deserialize<'de> for Unique {
+impl<'de, const UNIQUE: bool> Deserialize<'de> for Json<UNIQUE> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        deserializer.deserialize_any(JsonVisitor)
+        deserializer.deserialize_any(JsonVisitor::<UNIQUE>)
     }
 }
 
-impl<'de> Visitor<'de> for JsonVisitor {
-    type Value = Unique;
+impl<'de, const UNIQUE: bool> Visitor<'de> for JsonVisitor<UNIQUE> {
+    type Value = Json<UNIQUE>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("a JSON value with unique object keys")
+        f.write_str("a JSON value")
     }
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Unique, A::Error> {
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Json<UNIQUE>, A::Error> {
         let mut fields = Map::new();
         while let Some(key) = map.next_key::<String>()? {
             if key == NUMBER_KEY {
@@ -64,48 +77,48 @@ impl<'de> Visitor<'de> for JsonVisitor {
                     .parse::<Number>()
                     .ok()
                     .filter(|n| n.as_f64().is_some_and(f64::is_finite))
-                    .map(|n| Unique(Value::Number(n)))
+                    .map(|n| Json(Value::Number(n)))
                     .ok_or_else(|| A::Error::custom("invalid number"));
             }
-            let Unique(value) = map.next_value()?;
-            if fields.insert(key, value).is_some() {
+            let Json::<UNIQUE>(value) = map.next_value()?;
+            if fields.insert(key, value).is_some() && UNIQUE {
                 return Err(A::Error::custom("duplicate member"));
             }
         }
-        Ok(Unique(Value::Object(fields)))
+        Ok(Json(Value::Object(fields)))
     }
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Unique, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Json<UNIQUE>, A::Error> {
         let mut items = Vec::new();
-        while let Some(Unique(value)) = seq.next_element()? {
+        while let Some(Json::<UNIQUE>(value)) = seq.next_element()? {
             items.push(value);
         }
-        Ok(Unique(Value::Array(items)))
+        Ok(Json(Value::Array(items)))
     }
-    fn visit_str<E: Error>(self, s: &str) -> Result<Unique, E> {
-        Ok(Unique(Value::from(s)))
+    fn visit_str<E: Error>(self, s: &str) -> Result<Json<UNIQUE>, E> {
+        Ok(Json(Value::from(s)))
     }
-    fn visit_bool<E: Error>(self, n: bool) -> Result<Unique, E> {
-        Ok(Unique(Value::from(n)))
+    fn visit_bool<E: Error>(self, n: bool) -> Result<Json<UNIQUE>, E> {
+        Ok(Json(Value::from(n)))
     }
-    fn visit_u64<E: Error>(self, n: u64) -> Result<Unique, E> {
-        Ok(Unique(Value::from(n)))
+    fn visit_u64<E: Error>(self, n: u64) -> Result<Json<UNIQUE>, E> {
+        Ok(Json(Value::from(n)))
     }
-    fn visit_i64<E: Error>(self, n: i64) -> Result<Unique, E> {
-        Ok(Unique(Value::from(n)))
+    fn visit_i64<E: Error>(self, n: i64) -> Result<Json<UNIQUE>, E> {
+        Ok(Json(Value::from(n)))
     }
-    fn visit_f64<E: Error>(self, n: f64) -> Result<Unique, E> {
+    fn visit_f64<E: Error>(self, n: f64) -> Result<Json<UNIQUE>, E> {
         Number::from_f64(n)
-            .map(|n| Unique(Value::Number(n)))
+            .map(|n| Json(Value::Number(n)))
             .ok_or_else(|| E::custom("invalid number"))
     }
-    fn visit_unit<E: Error>(self) -> Result<Unique, E> {
-        Ok(Unique(Value::Null))
+    fn visit_unit<E: Error>(self) -> Result<Json<UNIQUE>, E> {
+        Ok(Json(Value::Null))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::object;
+    use super::{object, value};
 
     #[test]
     fn duplicate_member_is_refused_at_every_depth() {
@@ -171,5 +184,23 @@ mod tests {
         // As a value it is only text.
         let fields = object(br#"{"a":"$serde_json::private::Number"}"#).unwrap();
         assert_eq!(fields["a"], "$serde_json::private::Number");
+    }
+
+    #[test]
+    fn a_settings_file_takes_every_finite_number_and_refuses_the_rest_in_both_builds() {
+        let extension = include_str!("../../../remote-node/tests/fixtures/extension-numbers.txt");
+        for n in extension.lines().chain(["-0", "1e-400", "1.2300e+02", "-1E+400", "1e99999999999999999999"]) {
+            let text = format!(r#"{{"name":"a.example.org","future":[{n}]}}"#);
+            let finite = n.parse::<f64>().is_ok_and(f64::is_finite);
+            assert_eq!(value(text.as_bytes()).is_some(), finite, "{n}");
+            if finite {
+                assert_eq!(value(text.as_bytes()).unwrap()["name"], "a.example.org", "{n}");
+            }
+        }
+        assert_eq!(value(br#"{"a":1,"a":2}"#).unwrap()["a"], 2, "the last repeated member counts");
+        assert_eq!(value(br#"{"a":{"$serde_json::private::Number":"3110"}}"#), None);
+        assert_eq!(value(br#"{"$serde_json::private::Number":"3110"}"#), None);
+        assert_eq!(value(b"[1, 2]"), Some(serde_json::json!([1, 2])));
+        assert_eq!(value(b"{} x"), None);
     }
 }

@@ -325,8 +325,8 @@ class AdminAccounts:
     def _usage(self, store: AccountsStore, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Return primary-held counts for the selected period and grouping.
 
-        The tokens of requests that went through the FrontDoor come from its routing log: nothing
-        else on the primary counts them, and the store's `usage` table has none of them. That log
+        The tokens come from the FrontDoor's routing log and the gate's own beside it: nothing else
+        on the primary counts them, and the store's `usage` table has none of them. Each log
         drops its oldest lines: when the period starts before what is left, `since` is the time
         from which its tokens are counted.
         """

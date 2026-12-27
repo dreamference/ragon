@@ -23,6 +23,10 @@ export interface AccountState {
   user: string | null;
   role: string | null;
   apiKey: boolean;
+  /** The primary's own id, which its display name does not tell apart; absent while it does not answer, and from an older launcher. */
+  primaryId?: string;
+  /** Which API key is in use (a one-way mark of it, never the key); absent without one, and from an older launcher. */
+  apiKeyId?: string;
   error: string | null;
   /** Another authority at the remembered name (ragon-rs/src/auth/pin.rs); absent from an older launcher. */
   replaced?: { name: string; certificate: string } | null;
@@ -64,6 +68,58 @@ export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !
 
 /** The face that cannot be put away: the agent answers nobody until someone signs in. */
 export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable" || view.kind === "replaced";
+
+/**
+ * Whether the account gate stands in front of the window (#4314): the one rule that commands (keys, menu, command menu), links
+ * and the requests to the app-server ask. `popout`: a pop-out draws no dialog, so there only the faces that cannot be put away count.
+ */
+export function gateShut(state: AccountState | null, putAway: boolean, popout: boolean): boolean {
+  const view = accountView(state);
+  return isGate(view) && !(dismissible(view) && (putAway || popout));
+}
+
+/** What still goes to the app-server behind the gate: the start-up, reading, and ending what runs, each looked at and named. Anything else, a new method too, does not. */
+const BEHIND_THE_GATE: ReadonlySet<string> = new Set([
+  "app/list", "collaborationMode/list", "config/read", "configRequirements/read", "hooks/list", "mcpServerStatus/list", "model/list",
+  "permissionProfile/list", "plugin/list", "plugin/read", "project/list", "project/read", "skills/list",
+  "thread/list", "thread/queue/list", "thread/read", "thread/turns/list",
+  "initialize", "thread/resume", "thread/unsubscribe", "thread/goal/get", "thread/search", "fs/getMetadata", "fs/readDirectory", "fs/readFile", "fs/watch", "fs/unwatch",
+  "turn/interrupt", "thread/backgroundTerminals/clean", "thread/backgroundTerminals/terminate", "command/exec/terminate", "process/kill",
+]);
+export const behindTheGate = (method: string): boolean => BEHIND_THE_GATE.has(method);
+
+/** What the user is told when something waits for a sign-in. */
+export const SIGN_IN_FIRST = "Sign in first: nothing was sent or opened.";
+/** And when the account could not be read: who would be sending is not known, so nothing is sent. */
+export const ACCOUNT_UNREAD = "It could not be read which account is signed in, so nothing was sent. Try again in a moment.";
+/** And when words are held back because the window may be another account's by now. */
+export const OTHER_ACCOUNT = "It cannot be confirmed that this window still belongs to the account this was written for: it was not saved.";
+
+/**
+ * Who a complete reading says is in: an account, an API key, or a node that asks for neither. Null when nobody is, or
+ * the node did not say. Only a reachable primary can. `id` tells this one from others of its
+ * kind, null when an older launcher does not name it.
+ */
+function whoIsIn(state: AccountState | null): { kind: string; id: string | null } | null {
+  if (!state?.reachable || state.error || state.replaced) return null;
+  if (state.signedIn) return state.user?.trim() ? { kind: "account", id: state.user } : null;
+  if (state.apiKey) return { kind: "API key", id: state.apiKeyId?.trim() ? state.apiKeyId : null };
+  if (state.accounts && !state.setup) return null;
+  return { kind: state.accounts ? "no account yet" : "no accounts", id: "" };
+}
+
+/** Whether it is confirmed who is in: what acting now needs (#4314). An older launcher, which names no ids, can say this too. */
+export const accountConfirmed = (state: AccountState | null): boolean => whoIsIn(state) !== null;
+
+/**
+ * Which account the window's words belong to, to be compared after a wait (#4288), or null when that cannot be told: nobody
+ * is confirmed, or without the ids. Each is named with its node, so none is taken for another; display names may be shared.
+ */
+export function windowOwner(state: AccountState | null): string | null {
+  const who = whoIsIn(state);
+  const node = state?.primaryId;
+  return who && who.id !== null && node?.trim() ? JSON.stringify([who.kind, node, who.id]) : null;
+}
 
 /** The English table, for a launcher too old to send its own and for a key it lacks. */
 export const ENGLISH: Record<string, string> = {

@@ -71,5 +71,5 @@ pub fn snapshot_before_run(codex_home: &Path, folder: &Path, run_id: &str) -> Re
     if outcome.snapshot.oversized.len() > 32 {
         return Err("more than 32 files are excluded from undo; inspect the folder before running".into());
     }
-    Ok(outcome.oversized_notices())
+    Ok(outcome.notices())
 }

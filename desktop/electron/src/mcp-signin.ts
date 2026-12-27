@@ -4,6 +4,7 @@ import type { Requester } from "../../shared/login";
 import { runRagon } from "./account";
 import { webUrl } from "./links";
 import { parseToml } from "./toml";
+import { noRagon } from "./bridge";
 
 export const MCP_SIGNIN_BLOCKED = "MCP server sign-in is unavailable while airgapped is on.";
 
@@ -91,7 +92,7 @@ export class McpSignin {
     await this.requireEnabled();
     name = serverName(name);
     const ragon = this.ragon();
-    if (!ragon) throw new Error("Ragon is not installed.");
+    if (!ragon) throw new Error(noRagon("Ragon is not installed."));
     if (this.logins.has(name) || this.signingOut.has(name)) throw new Error("An MCP server sign-in or sign-out is already in progress.");
 
     this.signingOut.add(name);

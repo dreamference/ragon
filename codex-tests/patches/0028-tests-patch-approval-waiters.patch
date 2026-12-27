@@ -1,0 +1,121 @@
+diff --git a/codex-rs/core/src/session/elicitation_holders_tests.rs b/codex-rs/core/src/session/elicitation_holders_tests.rs
+--- a/codex-rs/core/src/session/elicitation_holders_tests.rs
++++ b/codex-rs/core/src/session/elicitation_holders_tests.rs
+@@ -108,6 +108,9 @@
+ 
+-    events.recv().await.expect("approval event");
++    let event = events.recv().await.expect("approval event");
++    let codex_protocol::protocol::EventMsg::ApplyPatchApprovalRequest(approval) = event.msg else {
++        panic!("expected patch approval");
++    };
+     wait_until_held(&mut pause_state).await;
+     session
+-        .notify_approval("call-1", ReviewDecision::Approved)
++        .notify_approval(&approval.approval_id, ReviewDecision::Approved)
+         .await;
+@@ -116,2 +119,47 @@
+ }
++
++#[tokio::test]
++async fn each_patch_approval_answers_its_own_waiter() {
++    let (session, turn_context, events) = make_session_and_context_with_rx().await;
++    *session.active_turn.lock().await = Some(ActiveTurn::default());
++
++    let request = |reason: &str| {
++        session.request_patch_approval(
++            turn_context.as_ref(),
++            "patch-item".to_string(),
++            HashMap::new(),
++            Some(reason.to_string()),
++            /*grant_root*/ None,
++        )
++    };
++    let mut original = std::pin::pin!(request("Original file change"));
++    assert!(futures::poll!(original.as_mut()).is_pending());
++    let event = events.recv().await.expect("original approval event");
++    let codex_protocol::protocol::EventMsg::ApplyPatchApprovalRequest(original_event) = event.msg
++    else {
++        panic!("expected original patch approval");
++    };
++
++    let mut later = std::pin::pin!(request("Later file change"));
++    assert!(futures::poll!(later.as_mut()).is_pending());
++
++    session
++        .notify_approval(&original_event.approval_id, ReviewDecision::Approved)
++        .await;
++    assert!(futures::poll!(later.as_mut()).is_pending());
++    assert_eq!(
++        futures::poll!(original.as_mut()),
++        std::task::Poll::Ready(ReviewDecision::Abort)
++    );
++
++    let event = events.recv().await.expect("later approval event");
++    let codex_protocol::protocol::EventMsg::ApplyPatchApprovalRequest(later_event) = event.msg
++    else {
++        panic!("expected later patch approval");
++    };
++    session
++        .notify_approval(&later_event.approval_id, ReviewDecision::Approved)
++        .await;
++    assert_eq!(later.await, ReviewDecision::Approved);
++}
+ 
+diff --git a/codex-rs/core/tests/suite/apply_patch_cli.rs b/codex-rs/core/tests/suite/apply_patch_cli.rs
+--- a/codex-rs/core/tests/suite/apply_patch_cli.rs
++++ b/codex-rs/core/tests/suite/apply_patch_cli.rs
+@@ -1217,3 +1217,3 @@
+         .submit(Op::PatchApproval {
+-            id: approval.call_id,
++            id: approval.approval_id,
+             decision: ReviewDecision::Approved,
+diff --git a/codex-rs/core/tests/suite/approvals.rs b/codex-rs/core/tests/suite/approvals.rs
+--- a/codex-rs/core/tests/suite/approvals.rs
++++ b/codex-rs/core/tests/suite/approvals.rs
+@@ -2120,3 +2120,3 @@
+                 .submit(Op::PatchApproval {
+-                    id: approval.call_id,
++                    id: approval.approval_id,
+                     decision: decision.clone(),
+@@ -2206,3 +2206,3 @@
+         .submit(Op::PatchApproval {
+-            id: approval.call_id,
++            id: approval.approval_id,
+             decision: ReviewDecision::ApprovedForSession,
+diff --git a/codex-rs/core/tests/suite/code_mode_elicitation.rs b/codex-rs/core/tests/suite/code_mode_elicitation.rs
+--- a/codex-rs/core/tests/suite/code_mode_elicitation.rs
++++ b/codex-rs/core/tests/suite/code_mode_elicitation.rs
+@@ -209,3 +209,3 @@
+         .submit(Op::PatchApproval {
+-            id: approval.call_id,
++            id: approval.approval_id,
+             decision: ReviewDecision::Approved,
+diff --git a/codex-rs/core/tests/suite/remote_env.rs b/codex-rs/core/tests/suite/remote_env.rs
+--- a/codex-rs/core/tests/suite/remote_env.rs
++++ b/codex-rs/core/tests/suite/remote_env.rs
+@@ -4114,3 +4114,3 @@
+         .submit(Op::PatchApproval {
+-            id: approval.call_id,
++            id: approval.approval_id,
+             decision: ReviewDecision::ApprovedForSession,
+@@ -4134,3 +4134,3 @@
+         .submit(Op::PatchApproval {
+-            id: approval.call_id,
++            id: approval.approval_id,
+             decision: ReviewDecision::ApprovedForSession,
+diff --git a/codex-rs/core/tests/suite/request_permissions.rs b/codex-rs/core/tests/suite/request_permissions.rs
+--- a/codex-rs/core/tests/suite/request_permissions.rs
++++ b/codex-rs/core/tests/suite/request_permissions.rs
+@@ -2225,3 +2225,3 @@
+                 Op::PatchApproval {
+-                    id: approval.call_id,
++                    id: approval.approval_id,
+                     decision: ReviewDecision::denied("denied child is not approved"),
+diff --git a/codex-rs/core/tests/suite/unified_exec_process_events.rs b/codex-rs/core/tests/suite/unified_exec_process_events.rs
+--- a/codex-rs/core/tests/suite/unified_exec_process_events.rs
++++ b/codex-rs/core/tests/suite/unified_exec_process_events.rs
+@@ -832,3 +832,3 @@
+                         .submit(Op::PatchApproval {
+-                            id: approval.call_id,
++                            id: approval.approval_id,
+                             decision: if matches!(

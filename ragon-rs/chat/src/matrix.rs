@@ -752,15 +752,21 @@ impl Syncer {
                 self.remember(|state| state.peers.insert(room.clone(), person.clone()).as_ref() != Some(&person));
                 // Without accounts the `allowed` list alone admits a sender, as in 0.9.7.
                 if self.accounts {
-                    let mut bindings = crate::bindings::Bindings::load(&self.dir);
-                    let bound = bindings.get("matrix", sender).cloned();
+                    let mut bound = crate::bindings::Bindings::load(&self.dir).get("matrix", sender).cloned();
                     if let Some(binding) = &bound
                         && binding.chat != chat_key(room)
                     {
                         // The user's direct room changed: their binding follows it.
                         let moved = crate::bindings::Binding { chat: chat_key(room), ..binding.clone() };
-                        bindings.bind("matrix", sender, moved);
-                        let _ = bindings.save(&self.dir);
+                        let _ = crate::bindings::Bindings::replace_if(&self.dir, "matrix", sender, &binding.key, Some(moved));
+                    }
+                    // A code for a pairing that was revoked is redeemed as a first one is, below.
+                    if bound.is_some()
+                        && event["type"] == "m.room.message"
+                        && event.pointer("/content/body").and_then(Value::as_str).is_some_and(|body| crate::bindings::pair_code(&without_reply_fallback(body)).is_some())
+                        && crate::bindings::forget_revoked(&self.dir, &crate::bindings::home_of(&self.dir), "matrix", sender).await
+                    {
+                        bound = None;
                     }
                     if bound.is_none() {
                         if event.get("type").and_then(Value::as_str) == Some("m.room.message") {

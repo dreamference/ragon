@@ -35,9 +35,10 @@ from dreamference.accounts.accounts_store import (
     USERNAME_PATTERN,
     AccountsError,
 )
+from dreamference.accounts.accounts_store import (
+    SUSPENSION_KEEP_S as SUSPENSION_KEEP_S,
+)
 
-# How long a company sign-in may still lift a suspension the provider's refusal made (§4.2).
-SUSPENSION_KEEP_S: Final[int] = 30 * 86400
 MAX_USERNAME: Final[int] = 32
 FALLBACK_NAME: Final[str] = "user"
 NOT_IN_NAMES: Final[re.Pattern[str]] = re.compile(r"[^A-Za-z0-9._-]+")
@@ -306,8 +307,6 @@ class AccountsEnterpriseLinks:
                 " again, or ask your admin to approve the link.",
             )
         if link["suspended"] is not None:
-            if self.state.clock() - link["suspended"] > SUSPENSION_KEEP_S:
-                raise EnterpriseError("suspended", "This account is suspended; ask your admin.")
             self.resume(user["user_id"])
         return user
 
@@ -359,20 +358,69 @@ class AccountsEnterpriseLinks:
                 (user_id,),
             )
 
-    def resume(self, user_id: str) -> None:
-        """Lifts a suspension: keys and bindings work again, the ended sessions do not."""
-        with self.db:
-            self.db.execute(
-                "UPDATE enterprise_links SET suspended = NULL WHERE user_id = ?", (user_id,)
-            )
-            self.lift_suspension(self.db, user_id)
+    def resume(self, user_id: str, by_admin: bool = False) -> bool:
+        """Lifts a suspension: keys and bindings work again, the ended sessions do not.
 
-    @classmethod
-    def lift_suspension(cls, db: sqlite3.Connection, user_id: str) -> None:
+        The 30 days are judged and the suspension is lifted in one transaction. After them only an
+        admin lifts it, and the keys and bindings are revoked in the same step, whether or not the
+        re-check's timer has run since (tracker #2408).
+
+        Returns:
+            bool: Whether the 30 days were over, so that no key or binding came back.
+
+        Raises:
+            EnterpriseError: `suspended` after the 30 days without an admin; `not-suspended`, for an
+                admin, when there is nothing to lift.
+        """
+        with self.writing() as db:
+            link = self.link_for_user(user_id)
+            since = None if link is None else link["suspended"]
+            if since is None and by_admin:
+                name = self.person(user_id)["username"]
+                raise EnterpriseError("not-suspended", f"{name} is not suspended.")
+            over = self.lift_suspension(db, user_id, within_limit_only=not by_admin)
+            db.execute("UPDATE enterprise_links SET suspended = NULL WHERE user_id = ?", (user_id,))
+        return over
+
+    def revoke_overdue(
+        self, db: sqlite3.Connection, user_id: str, *, within_limit_only: bool = False
+    ) -> tuple[int, int] | None:
+        """Revokes the keys and bindings of a person suspended for more than 30 days (§4.2).
+
+        In the caller's transaction, which reads the time of the suspension itself: whoever ends a
+        suspension or acts on its age decides with the state it writes to.
+
+        Returns:
+            The counts of keys and bindings revoked, or None if the deadline has not passed.
+
+        Raises:
+            EnterpriseError: When the caller may lift only within the 30 days.
+        """
+        now = self.state.clock()
+        # The link has its own copy: an older release suspended without the accounts' mark.
+        since = db.execute(
+            "SELECT MIN(since) FROM (SELECT since FROM provider_suspensions WHERE user_id = ?1"
+            " UNION ALL SELECT suspended FROM enterprise_links WHERE user_id = ?1)",
+            (user_id,),
+        ).fetchone()[0]
+        if since is None or not self.accounts.suspension_over(since, now):
+            return None
+        if within_limit_only:
+            raise EnterpriseError("suspended", "This account is suspended; ask your admin.")
+        keys = db.execute(
+            "UPDATE keys SET revoked = ? WHERE user_id = ? AND revoked IS NULL", (now, user_id)
+        ).rowcount
+        return keys, db.execute("DELETE FROM bindings WHERE user_id = ?", (user_id,)).rowcount
+
+    def lift_suspension(
+        self, db: sqlite3.Connection, user_id: str, *, within_limit_only: bool = False
+    ) -> bool:
         """Drops the suspension in the caller's transaction and ends the sessions it refused.
 
-        One opened beside the ending was refused, not revoked. A local admin's are kept.
+        One opened beside the ending was refused, not revoked. A local admin's are kept. What the
+        30 days ended does not come back, whichever way the suspension goes.
         """
+        revoked = self.revoke_overdue(db, user_id, within_limit_only=within_limit_only)
         db.execute(
             "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL"
             " AND user_id IN (SELECT s.user_id FROM provider_suspensions s JOIN users u"
@@ -380,6 +428,7 @@ class AccountsEnterpriseLinks:
             (time.time(), user_id, ROLE_ADMIN),
         )
         db.execute("DELETE FROM provider_suspensions WHERE user_id = ?", (user_id,))
+        return revoked is not None
 
     # ----- first sign-in -----------------------------------------------------------------
 
@@ -634,8 +683,8 @@ class AccountsEnterpriseLinks:
                 raise EnterpriseError(
                     "linked-elsewhere", "This company account belongs to another account."
                 )
-            db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user["user_id"],))
             self.lift_suspension(db, user["user_id"])
+            db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user["user_id"],))
             self.insert(db, (iss, sub), user["user_id"], config, sealed)
             # Only a record an admin cleared for this account got past `denied` above.
             db.execute(
@@ -676,13 +725,13 @@ class AccountsEnterpriseLinks:
                 raise AccountsError("An admin must keep a password to sign in with.")
             raise AccountsError("Set a password first: it is how you sign in afterwards.")
         with self.writing() as db:
-            db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user_id,))
             ended = db.execute(
                 "UPDATE tokens SET revoked = ? WHERE user_id = ? AND revoked IS NULL AND rowid IN"
                 " (SELECT session_id FROM enterprise_company_sessions WHERE user_id = ?)",
                 (self.state.clock(), user_id, user_id),
             ).rowcount
             self.lift_suspension(db, user_id)
+            db.execute("DELETE FROM enterprise_links WHERE user_id = ?", (user_id,))
             db.execute("DELETE FROM enterprise_company_sessions WHERE user_id = ?", (user_id,))
             db.execute(
                 "DELETE FROM device_codes WHERE approved_user_id = ? AND consumed = 0", (user_id,)

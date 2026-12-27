@@ -408,7 +408,8 @@ function successful({ status, body }: Answer): ObjectValue {
     // The unversioned routes say it in `refused`; the v1 envelope says it in `error.code`.
     const code = (object?.error as ObjectValue | undefined)?.code;
     const reason = typeof object?.refused === "string" ? object.refused : typeof code === "string" ? code : undefined;
-    throw new AdminAnswerError(en.failed, status, object?.needsPassword === true || reason === "no_password", reason);
+    throw new AdminAnswerError(en.failed, status, object?.needsPassword === true || reason === "no_password", reason,
+      errorMessage(body, "") || undefined);
   }
   return object(body);
 }
@@ -986,9 +987,16 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // or read it, after that answer was asked for. Every question and every such event takes the next number.
   let moment = 0;
   const knownAt = new Map<string, number>();
+  // Jobs shown as cancelling because this page asked for it, before any node said so.
+  const cancelGuesses = new Set<string>();
+  // When a cancelling was learnt; `knownAt` holds when the question that brought it was asked.
+  const cancellingHeard = new Map<string, number>();
   const know = (job: Job, at = ++moment) => {
     jobs.set(job.id, job);
-    knownAt.set(job.id, Math.max(at, knownAt.get(job.id) ?? 0));
+    cancelGuesses.delete(job.id);
+    if (job.state === "cancelling") cancellingHeard.set(job.id, ++moment);
+    // An end counts from when it is learnt: a question still on its way may bring an earlier state.
+    knownAt.set(job.id, Math.max(isJobActive(job.state) ? at : ++moment, knownAt.get(job.id) ?? 0));
   };
   const newerThan = (id: string, asked: number) => (knownAt.get(id) ?? 0) > asked;
   const cancelsUnanswered = new Set<string>();
@@ -996,7 +1004,10 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   const outdated = (answer: Job, asked: number) => {
     const held = jobs.get(answer.id);
     // Until the node answers the cancel, a job it still lists as waiting or running is being cancelled.
-    if (cancelsUnanswered.has(answer.id) && (answer.state === "queued" || answer.state === "running")) return true;
+    const uncancelled = answer.state === "queued" || answer.state === "running";
+    if (cancelsUnanswered.has(answer.id) && uncancelled) return true;
+    // Nor does an answer on its way since before the cancelling was learnt know of it, but it may bring the end.
+    if (held?.state === "cancelling" && uncancelled && (cancellingHeard.get(answer.id) ?? 0) > asked) return true;
     if (!held || !newerThan(held.id, asked)) return false;
     if (held.state === "cancelling") return answer.state !== "cancelling";
     return isJobActive(answer.state) && !isJobActive(held.state);
@@ -1016,6 +1027,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (!seen.has(id) && existing.state !== "cancelling" && !newerThan(id, asked)) {
         jobs.delete(id);
         knownAt.delete(id);
+        cancellingHeard.delete(id);
       }
     }
     notifyJobs();
@@ -1277,15 +1289,16 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
   // A cancel that did not go through undoes only its own "cancelling": a state read meanwhile stays.
   const keepRefusal = (id: string, current: Job, priorState: JobState, reason: string): void => {
     const latest = jobs.get(id) ?? current;
-    const state = latest.state === "cancelling" ? priorState : latest.state;
+    const state = cancelGuesses.delete(id) ? priorState : latest.state;
     jobs.set(id, { ...latest, state, cancelError: reason });
   };
 
   const cancelJob = async (id: string): Promise<void> => {
     const current = jobs.get(id);
     if (!current) throw new Error(en.failed);
-    const priorState: JobState = current.state === "cancelling" ? "running" : current.state;
+    const priorState: JobState = cancelGuesses.has(id) ? "running" : current.state;
     know({ ...current, state: "cancelling", cancelError: undefined });
+    cancelGuesses.add(id);
     notifyJobs();
     let reply: Answer;
     cancelsUnanswered.add(id);
@@ -1573,9 +1586,12 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       const held = jobs.get(id);
       if (!parsed) return held ?? null;
       // The log is read after the state, so its lines count also when the state is outdated.
-      const read = held && outdated(parsed, asked) ? { ...held, log: parsed.log } : parsed;
+      const stale = held && outdated(parsed, asked);
+      const read = stale ? { ...held, log: parsed.log } : parsed;
       const job: Job = log && !isJobActive(read.state) ? { ...read, wholeLog: true } : read;
-      know(job, asked);
+      // An outdated answer says nothing new of the state, so it must not hold back one asked for before it.
+      if (stale) jobs.set(job.id, job);
+      else know(job, asked);
       notifyJobs();
       return job;
     },

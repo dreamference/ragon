@@ -15,10 +15,12 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -296,6 +298,7 @@ class PushRecording:
             NodeIdentity.path().write_text(NODE + "\n")
         self.events = []
         self.roles = []
+        self.pauses = []  # what node_certificate asked to sleep
         self.needs_sudo = False
         self.failure = None
 
@@ -462,6 +465,7 @@ class PushRecording:
 @pytest.fixture
 def push_recording(tmp_path, monkeypatch):
     from dreamference.accounts.accounts_service import AccountsService
+    from dreamference.node import node_certificate
     from dreamference.node.node_settings import NODE_PAIRING_V2, NodeSettings
 
     recording = PushRecording(tmp_path)
@@ -482,7 +486,20 @@ def push_recording(tmp_path, monkeypatch):
     monkeypatch.setattr(NodeServe, "admin_executable", lambda: A_RAGON_ADMIN)
     monkeypatch.setattr(NodeServe, "info", lambda: {"node": NodeIdentity.read()})
     monkeypatch.setattr(subprocess, "run", recording.transport)
+    # The certificate retries record their pauses and pass no time: node_certificate's clock alone.
+    monkeypatch.setattr(
+        node_certificate, "time", SimpleNamespace(sleep=recording.pauses.append, time=time.time)
+    )
     return recording
+
+
+def assert_retried_as_a_fresh_pairing(recording, events):
+    """The node's certificate cannot be had in the recording: no signer, or a refused read.
+
+    So a fresh pairing asks once, and again after each of the three pauses.
+    """
+    assert [argv[-1] for argv, _ in events].count("certificate-read") == 4
+    assert recording.pauses == [10, 30, 60]
 
 
 @pytest.mark.parametrize("existing_key", [False, True])
@@ -520,6 +537,7 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
     commit = next(i for i, cmd in enumerate(commands) if cmd.endswith("--follow-primary"))
     assert commands.index("true") < commit
     assert push_recording.roles == ["secondary"]
+    assert_retried_as_a_fresh_pairing(push_recording, events)
     ca = (ModelGateTls.directory() / CA_CERT).read_bytes()
     with patch.dict(
         os.environ, HOME=str(push_recording.home), USERPROFILE=str(push_recording.home)
@@ -553,7 +571,8 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
         for argv, _ in push_recording.events[len(events) :]
         if argv[0] == "ssh" and "-G" not in argv
     ]
-    assert requests == ["info", "true", "certificate-read"]
+    # A pairing that was there: one read, and no pause beyond the fresh pairing's three.
+    assert (requests, push_recording.pauses) == (["info", "true", "certificate-read"], [10, 30, 60])
     push_recording.failure = "offline"
     previous = saved.read_bytes()
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)
@@ -3424,6 +3443,76 @@ def test_node_add_against_real_sshd_container_pairs_and_refuses_a_shell(
     )
     assert unpinned.returncode == SSH_TRANSPORT_EXIT
     assert "host key verification failed" in unpinned.stderr.lower(), unpinned.stderr
+    revoked = subprocess.run(
+        [
+            "ssh",
+            *NodePairing.ssh_options(record, accept_new=True),
+            f"{CONTAINER_USER}@127.0.0.1",
+            "info",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=SSH_TIMEOUT_S,
+    )
+    assert revoked.returncode == SSH_TRANSPORT_EXIT
+    assert "permission denied" in revoked.stderr.lower(), revoked.stderr
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
+def test_node_remove_command_against_real_sshd_container_keeps_other_keys_and_pins(
+    real_sshd_container, monkeypatch, tmp_path, capsys
+):
+    """#30: `ragon-admin node remove` takes back its own key line and host pin, and nothing else."""
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.node.cluster_authority import ClusterAuthority
+
+    container = real_sshd_container["container"]
+    port = real_sshd_container["port"]
+    monkeypatch.setattr(ClusterAuthority, "revoke_node", lambda _node: "")  # no root helper here
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(
+            lambda cls, **_kw: [{"node": NODE, "name": CONTAINER_HOST, "address": "127.0.0.1"}]
+        ),
+    )
+    real_sshd_container["set_password"](real_sshd_container["password"])
+    assert _run_node_add_cli(CONTAINER_HOST, "--user", CONTAINER_USER, "--ssh-port", str(port)) == 0
+    real_sshd_container["set_password"](None)
+    [record] = NodePairing.paired()
+
+    own_key = "ssh-ed25519 AAAAown the-users-own-key"
+    keys = f"/home/{CONTAINER_USER}/.ssh/authorized_keys"
+    seeded = _in_container(container, f"cat >> {keys}", own_key + "\n")
+    assert seeded.returncode == 0, seeded.stderr
+    before = _in_container(container, f"cat {keys}").stdout.splitlines()
+    assert len(before) == 2 and before[0].startswith('command="') and before[1] == own_key
+
+    other = tmp_path / "other-host-key"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)],
+        check=True,
+        capture_output=True,
+        timeout=SSH_TIMEOUT_S,
+    )
+    other_pin = "other-host " + " ".join(other.with_suffix(".pub").read_text().split()[:2])
+    known = NodePairing.known_hosts()
+    known.write_text(known.read_text() + other_pin + "\n")
+    alias = NodePairing.host_alias(NODE)
+    assert alias in known.read_text()
+
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(["node", "remove", CONTAINER_HOST, "--yes"])
+    said = capsys.readouterr()
+    assert int(exited.value.code or 0) == 0, said.out + said.err
+
+    assert _in_container(container, f"cat {keys}").stdout == own_key + "\n"
+    assert alias not in known.read_text()
+    assert other_pin in known.read_text().splitlines()
+    assert NodePairing.paired() == []
+    assert not NodePairing.record_path(NODE).exists()
     revoked = subprocess.run(
         [
             "ssh",

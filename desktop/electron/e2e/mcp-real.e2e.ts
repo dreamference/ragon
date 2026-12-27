@@ -101,6 +101,11 @@ async function startExecStub(): Promise<ExecStub> {
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       const route = (req.url ?? "").split("?")[0].replace(/\/$/, "");
+      if (req.method === "GET" && route === "/ragon/v1/info") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ node_id: "stub-node", accounts: false }));
+        return;
+      }
       if (req.method === "GET" && route === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }] }));

@@ -4,6 +4,7 @@
 // Types come from src/protocol, generated from the pinned Codex (dreamference/chat/
 // desktop_protocol_types.py), so a protocol change is a compile error here.
 
+import type { Seen } from "./approval-scope";
 import type { ClientRequest } from "./protocol/ClientRequest";
 import type { InitializeResponse } from "./protocol/InitializeResponse";
 import type { RequestId } from "./protocol/RequestId";
@@ -84,6 +85,8 @@ export class RpcClient {
   private readonly waiting = new Map<string, Waiting>();
   onNotification: (notification: ServerNotification) => void = () => {};
   onAdvisorProgress: (progress: AdvisorProgress) => void = () => {};
+  /** Every message, before anything else hears of it. */
+  onMessage: (message: object) => void = () => {};
   onServerRequest: (request: ServerRequest) => void = () => {};
   private readonly transport: Transport;
 
@@ -93,6 +96,9 @@ export class RpcClient {
 
   /** Runs before each request, which waits for it when it returns a promise (App.tsx: a thread loaded first, loader.ts). */
   beforeRequest: (method: string, params: unknown) => Promise<void> | undefined = () => undefined;
+
+  /** Asked of every request as it leaves, whoever makes it: throws for one that may not go now (App.tsx: the account gate). */
+  mayLeave: (method: string) => void = () => {};
 
   /** Sends a request and resolves with the server's answer. */
   request<M extends Method>(method: M, params: ParamsOf<M>): Promise<ResponseOf<M>> {
@@ -120,7 +126,8 @@ export class RpcClient {
     await this.request("thread/backgroundTerminals/clean", { threadId });
   }
 
-  private send<M extends Method>(method: M, params: ParamsOf<M>, at: number): Promise<ResponseOf<M>> {
+  private async send<M extends Method>(method: M, params: ParamsOf<M>, at: number): Promise<ResponseOf<M>> {
+    this.mayLeave(method);
     const id = this.nextId++;
     return new Promise<ResponseOf<M>>((resolve, reject) => {
       this.waiting.set(key(id), { resolve: resolve as (value: unknown) => void, reject });
@@ -137,9 +144,9 @@ export class RpcClient {
     return this.transport.send({ method: "initialized" });
   }
 
-  /** Answers a server request (an approval, a question). */
-  respond(id: RequestId, result: unknown): Promise<void> {
-    return this.transport.send({ id, result });
+  /** Answers a server request (an approval, a question). `seen`: what the card of an approval showed; it is checked and taken off before the server gets the answer. */
+  respond(id: RequestId, result: unknown, seen?: Seen | null): Promise<void> {
+    return this.transport.send({ id, result, ...(seen ? { seen } : {}) });
   }
 
   /** Refuses a server request this window does not handle. */
@@ -150,6 +157,7 @@ export class RpcClient {
   /** Takes one message the server wrote. */
   receive(message: unknown): void {
     if (typeof message !== "object" || message === null) return;
+    this.onMessage(message);
     const m = message as Record<string, unknown>;
     if (typeof m.method === "string" && "id" in m) {
       this.onServerRequest(message as ServerRequest);

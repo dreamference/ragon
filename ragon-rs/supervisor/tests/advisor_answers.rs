@@ -2,7 +2,7 @@
 //! node: both run `ragon-rs/vectors/advisor/node-requests.json`.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use ragon_supervisor::advisor_answers::{OFFER, PAIR, STATE, STATE_KEPT, serve};
 use ragon_supervisor::json::{self, Value};
@@ -10,6 +10,9 @@ use ragon_supervisor::json::{self, Value};
 const VECTORS: &str = include_str!("../../vectors/advisor/node-requests.json");
 const PEER: &str = "0123456789abcdef";
 const OTHER: &str = "fedcba9876543210";
+
+/// How long the machine has been on.
+const ON: Duration = Duration::from_secs(900);
 
 struct TestBox(PathBuf);
 
@@ -26,17 +29,17 @@ impl TestBox {
         std::fs::write(self.0.join(PAIR).join(OFFER), offer.to_json()).unwrap();
     }
 
-    fn state(&self, half: u32, state: &str, at: SystemTime) {
-        let at = at.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    fn state(&self, half: u32, state: &str, at: Duration) {
+        let at = at.as_millis();
         let text = format!(r#"{{"half":{half},"state":"{state}","build":"b1","manifest":"m1","split":"0-23/24-44","at":{at}}}"#);
         std::fs::write(self.0.join(PAIR).join(STATE), text).unwrap();
     }
 
-    fn ask(&self, words: &[&str], tag: &str, now: SystemTime) -> (Option<i32>, Vec<u8>, String) {
+    fn ask(&self, words: &[&str], tag: &str, now: Duration) -> (Option<i32>, Vec<u8>, String) {
         ask(&self.0, words, tag, now)
     }
 
-    fn line(&self, word: &str, tag: &str, now: SystemTime) -> String {
+    fn line(&self, word: &str, tag: &str, now: Duration) -> String {
         let (code, out, err) = self.ask(&[word], tag, now);
         assert_eq!((code, err.as_str()), (Some(0), ""), "{word}");
         String::from_utf8(out).unwrap()
@@ -49,10 +52,10 @@ impl Drop for TestBox {
     }
 }
 
-fn ask(folder: &Path, words: &[&str], tag: &str, now: SystemTime) -> (Option<i32>, Vec<u8>, String) {
+fn ask(folder: &Path, words: &[&str], tag: &str, now: Duration) -> (Option<i32>, Vec<u8>, String) {
     let words: Vec<String> = words.iter().map(ToString::to_string).collect();
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let code = serve(folder, &words, tag, now, &mut out, &mut err);
+    let code = serve(folder, &words, tag, &|| now, &mut out, &mut err);
     (code, out, String::from_utf8(err).unwrap())
 }
 
@@ -69,7 +72,7 @@ fn cases(vectors: &Value) -> impl Iterator<Item = (&str, Vec<&str>, &Value)> {
 
 #[test]
 fn a_box_with_an_offer_answers_as_the_unix_node_does() {
-    let (vectors, here, now) = (vectors(), TestBox::new("vectors"), SystemTime::now());
+    let (vectors, here, now) = (vectors(), TestBox::new("vectors"), ON);
     here.state(0, "up", now); // the pair answers, and a node that is no half of it is not told so
     for (name, words, case) in cases(&vectors) {
         let key = vectors.get("key").unwrap().as_str().unwrap();
@@ -86,7 +89,7 @@ fn a_box_with_an_offer_answers_as_the_unix_node_does() {
 
 #[test]
 fn a_box_without_an_offer_answers_nothing() {
-    let (vectors, here, now) = (vectors(), TestBox::new("no-offer"), SystemTime::now());
+    let (vectors, here, now) = (vectors(), TestBox::new("no-offer"), ON);
     here.state(0, "up", now); // the state alone, as a removal that was cut off leaves it
     for (name, words, _) in cases(&vectors) {
         assert_eq!(here.ask(&words, PEER, now), (None, Vec::new(), String::new()), "{name}");
@@ -98,7 +101,7 @@ fn a_box_without_an_offer_answers_nothing() {
 
 #[test]
 fn only_the_front_with_its_back_says_ready() {
-    let (here, now) = (TestBox::new("ready"), SystemTime::now());
+    let (here, now) = (TestBox::new("ready"), ON);
     here.offer("", PEER);
     assert_eq!(here.line("advisor-status", PEER, now), "not ready\n"); // no service ever ran
     for (half, state, answer) in [
@@ -119,7 +122,7 @@ fn only_the_front_with_its_back_says_ready() {
 
 #[test]
 fn the_record_is_of_a_half_that_serves() {
-    let (vectors, here, now) = (vectors(), TestBox::new("record"), SystemTime::now());
+    let (vectors, here, now) = (vectors(), TestBox::new("record"), ON);
     here.offer("", PEER);
     let back = format!("{}\n", vectors.get("record_line").unwrap().as_str().unwrap());
     let front = back.replace("\"half\": 1", "\"half\": 0");
@@ -143,12 +146,12 @@ fn the_record_is_of_a_half_that_serves() {
 
 #[test]
 fn a_state_that_nobody_renews_counts_for_nothing() {
-    let (here, now) = (TestBox::new("old"), SystemTime::now());
+    let (here, now) = (TestBox::new("old"), ON);
     here.offer("", PEER);
     for (at, answer) in [
         (now - STATE_KEPT, "ready\n"),
-        (now - STATE_KEPT - Duration::from_secs(2), "not ready\n"),
-        (now + STATE_KEPT + Duration::from_secs(2), "not ready\n"),
+        (now - STATE_KEPT - Duration::from_millis(1), "not ready\n"),
+        (now + Duration::from_millis(1), "not ready\n"), // of another boot
     ] {
         here.state(0, "up", at);
         assert_eq!(here.line("advisor-status", PEER, now), answer);
@@ -158,8 +161,22 @@ fn a_state_that_nobody_renews_counts_for_nothing() {
 }
 
 #[test]
+fn a_state_that_is_written_during_the_reading_is_not_of_the_future() {
+    let here = TestBox::new("meanwhile");
+    here.offer("", PEER);
+    here.state(0, "up", ON);
+    let now = || {
+        here.state(0, "up", ON + Duration::from_secs(2));
+        ON + Duration::from_secs(1)
+    };
+    let mut out = Vec::new();
+    serve(&here.0, &["advisor-status".to_string()], PEER, &now, &mut out, &mut Vec::new());
+    assert_eq!(String::from_utf8(out).unwrap(), "ready\n");
+}
+
+#[test]
 fn a_key_without_a_tag_is_nobodys_peer() {
-    let (here, now) = (TestBox::new("no-peer"), SystemTime::now());
+    let (here, now) = (TestBox::new("no-peer"), ON);
     here.offer("", ""); // the setup has not read the peer's key yet
     here.state(0, "up", now);
     assert_eq!(here.line("advisor-status", "", now), "not ready\n");

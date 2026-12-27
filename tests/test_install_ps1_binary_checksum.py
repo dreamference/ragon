@@ -22,7 +22,7 @@ HARNESS = r"""
 param([string]$Script, [string]$Release, [string]$Out)
 $ErrorActionPreference = "Stop"
 $Ast = [System.Management.Automation.Language.Parser]::ParseFile($Script, [ref]$null, [ref]$null)
-foreach ($Wanted_ in @("Say", "Fail", "Read-Sums", "Get-Asset", "Expand-Gzip")) {
+foreach ($Wanted_ in @("Say", "Fail", "Read-Sums", "Get-Asset", "Expand-Checked")) {
     $Found = @($Ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
             $n.Name -eq $Wanted_ }, $true))
     if ($Found.Count -ne 1) { throw "install.ps1 should define $Wanted_ once, found $($Found.Count)" }
@@ -45,6 +45,7 @@ $Ready = @()
 $NodeExpect = @{ Binaries = @{}; Engine = "" }
 . ([ScriptBlock]::Create($Loops[0].Extent.Text))
 Say "READY $($Ready -join ',')"
+foreach ($Name in $NodeExpect.Binaries.Keys) { Say "SUM $Name $($NodeExpect.Binaries[$Name])" }
 """
 
 
@@ -103,6 +104,10 @@ def test_matching_binaries_are_unpacked(tmp_path):
     assert "READY ragon,ragon-docs" in done.stdout
     assert (work / "ragon.exe").read_bytes() == b"program ragon"
     assert (work / "ragon-docs.exe").read_bytes() == b"program ragon-docs"
+    # The sums that the Administrator step compares its copies with: of the programs, not the archives.
+    for name in ("ragon", "ragon-docs"):
+        program = hashlib.sha256(f"program {name}".encode()).hexdigest()
+        assert f"SUM {name}.exe {program}" in done.stdout.splitlines()
 
 
 @pytest.mark.parametrize("corrupt", ["ragon", "ragon-docs"])

@@ -13,6 +13,7 @@ holds, and writes the verified list the gate loads from. Adapters need the gate:
 import json
 import os
 import secrets
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Final
 
@@ -34,10 +35,12 @@ from dreamference.vllm_server.model_gate_adapters import (
 from dreamference.vllm_server.ragon_serve_launch_builder import RagonServeLaunchBuilder
 from dreamference.vllm_server.sglang_runtime_patcher import SGLangRuntimePatcher
 
+DEFAULT_MAX_LOADED: Final[int] = 8
 FILE_MODE: Final[int] = 0o600
 GIB: Final[float] = float(1024**3)
-DEFAULT_MAX_LOADED: Final[int] = 8
 LIBRARY_PREFIX: Final[str] = "lora."
+LIBRARY_HUB_FIELD: Final[str] = "library_hub"
+LINKS_FILE: Final[str] = "library-links.json"
 WINDOWS_OS: Final[str] = "nt"
 
 
@@ -196,31 +199,148 @@ class AdapterServing:
         return f"{LIBRARY_PREFIX}{entry['name']}"
 
     @classmethod
-    def link_library(cls, adapters: list[dict[str, object]]) -> None:
+    def link_library(cls, adapters: list[dict[str, object]]) -> str:
         """Links each adapter's snapshot into the hub under its library name.
 
         ragon-serve takes one name per adapter and loads only what resolves inside
         `--lora-library`. A snapshot sits two folders down and its files link to `blobs` beside
         them, so the library has to be the hub and each adapter needs a name at its top. The links
-        are relative, so they resolve in the container as they do here; links of adapters no longer
-        served go first.
+        are relative, so they resolve in the container as they do here. Only links on record as made
+        here are removed or replaced. A link that already is the one this start would make is kept
+        and recorded: older versions made them without a record.
 
         Args:
             adapters: The adapters this start serves.
 
+        Returns:
+            str: The host hub where these aliases were prepared.
+
         Raises:
-            OSError: A link cannot be made, or a snapshot is outside the hub the container sees.
+            OSError: A link or the ownership record cannot be used, or a snapshot is outside the
+                hub the container sees.
         """
-        hub = ModelDownloader.get_hf_cache_dir()
-        for stale in hub.glob(f"{LIBRARY_PREFIX}*"):
-            if stale.is_symlink():
-                stale.unlink()
+        planned = cls._planned_links(adapters)
+        hub = ModelDownloader.get_hf_cache_dir().resolve()
+        hub_key = str(hub)
+        records = cls._read_links()
+        owned = records[hub_key] if hub_key in records else cls._listed_links(hub_key)
+        kept = cls._sweep_library(hub, planned, owned)
+        records[hub_key] = dict(kept)
+        cls._write_links(records)
+        for name, target in planned.items():
+            if name in kept:
+                continue
+            records[hub_key][name] = target
+            cls._write_links(records)
+            try:
+                (hub / name).symlink_to(target, target_is_directory=True)
+            except BaseException:
+                records[hub_key].pop(name, None)
+                with suppress(OSError):
+                    cls._write_links(records)
+                raise
+        return hub_key
+
+    @classmethod
+    def _planned_links(cls, adapters: list[dict[str, object]]) -> dict[str, str]:
+        """Maps each served adapter's hub link name to its relative snapshot target."""
+        planned: dict[str, str] = {}
         for entry in adapters:
             snapshot = str(entry["snapshot"])
             if Path(snapshot).is_absolute() or PurePosixPath(snapshot).is_absolute():
                 raise OSError(f"{entry['name']} is outside the hub")
-            target = str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
-            (hub / cls.library_name(entry)).symlink_to(target, target_is_directory=True)
+            planned[cls.library_name(entry)] = cls._link_target(snapshot)
+        return planned
+
+    @classmethod
+    def _sweep_library(
+        cls, hub: Path, planned: dict[str, str], owned: dict[str, str]
+    ) -> dict[str, str]:
+        """Unlinks the owned symlinks in `hub` that are stale and returns those already right."""
+        kept: dict[str, str] = {}
+        for existing in hub.glob(f"{LIBRARY_PREFIX}*"):
+            if not existing.is_symlink():
+                continue
+            try:
+                target = str(existing.readlink())
+            except OSError:
+                continue
+            if target == planned.get(existing.name):
+                kept[existing.name] = target
+            elif target == owned.get(existing.name):
+                existing.unlink()
+        return kept
+
+    @classmethod
+    def _listed_links(cls, hub_key: str) -> dict[str, str]:
+        """Reads the last published aliases only if the list identifies this host hub."""
+        try:
+            record = json.loads((cls.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(record, dict) or record.get(LIBRARY_HUB_FIELD) != hub_key:
+            return {}
+        adapters = record.get("adapters")
+        if not isinstance(adapters, dict):
+            return {}
+        mount = f"{ModelDownloader.CONTAINER_HF_HUB_DIR}/"
+        links: dict[str, str] = {}
+        for entry in adapters.values():
+            if not isinstance(entry, dict) or not entry.get(LIBRARY_NAME_FIELD):
+                continue
+            path = str(entry.get("path"))
+            if path.startswith(mount):
+                links[str(entry[LIBRARY_NAME_FIELD])] = cls._link_target(path.removeprefix(mount))
+        return links
+
+    @staticmethod
+    def _link_target(snapshot: str) -> str:
+        """A snapshot's path in the hub as a link here spells it."""
+        return str(Path(snapshot)) if os.name == WINDOWS_OS else snapshot
+
+    @classmethod
+    def _read_links(cls) -> dict[str, dict[str, str]]:
+        """Reads the hub symlinks earlier starts created, keyed by hub path."""
+        path = cls.gate_dir() / LINKS_FILE
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}
+        except ValueError as error:
+            raise OSError(f"{LINKS_FILE} is not valid") from error
+        if not isinstance(raw, dict):
+            raise OSError(f"{LINKS_FILE} is not valid")
+        return {cls._str_key(hub_key): cls._str_map(mapping) for hub_key, mapping in raw.items()}
+
+    @staticmethod
+    def _str_key(value: object) -> str:
+        """Validates a string key in the link ownership record."""
+        if not isinstance(value, str):
+            raise OSError(f"{LINKS_FILE} is not valid")
+        return value
+
+    @classmethod
+    def _str_map(cls, value: object) -> dict[str, str]:
+        """Validates a `{link_name: target}` mapping in the link ownership record."""
+        if not isinstance(value, dict):
+            raise OSError(f"{LINKS_FILE} is not valid")
+        return {cls._str_key(name): cls._str_key(target) for name, target in value.items()}
+
+    @classmethod
+    def _write_links(cls, records: dict[str, dict[str, str]]) -> None:
+        """Replaces the link ownership record whole, 0600 from its first byte."""
+        path = cls.gate_dir() / LINKS_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        staging = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
+        descriptor = os.open(staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(records, handle, indent=2, sort_keys=True)
+            staging.replace(path)
+        except BaseException:
+            with suppress(OSError):
+                staging.unlink(missing_ok=True)
+            raise
 
     @classmethod
     def ragon_args(
@@ -344,14 +464,18 @@ class AdapterServing:
         if adapters and cls.ragon_serves(recipe):
             # No patch of an image's Python: the engine serves adapters itself.
             try:
-                cls.link_library(adapters)
+                hub_key = cls.link_library(adapters)
             except OSError as error:
                 say(f"⚠️  Adapters are not served at this start: {error}.")
                 cls.clear()
                 return False
             ragon_lora = ModelMatrixRegistry.get_lora_recipe(model_key) or {}
             cls.publish(
-                ModelMatrixRegistry.resolve_hf_repo(model_key), adapters, ragon_lora, ENGINE_RAGON
+                ModelMatrixRegistry.resolve_hf_repo(model_key),
+                adapters,
+                ragon_lora,
+                ENGINE_RAGON,
+                hub_key,
             )
             say(
                 f"🧩 Adapters served behind the gate: {', '.join(str(e['name']) for e in adapters)}"
@@ -381,6 +505,7 @@ class AdapterServing:
         adapters: list[dict[str, object]],
         lora: dict[str, Any],
         engine: str | None = None,
+        library_hub: str | None = None,
     ) -> None:
         """Writes the verified list the gate loads from.
 
@@ -389,10 +514,12 @@ class AdapterServing:
             adapters: The verified adapters.
             lora: The recipe's `lora` key.
             engine: `ragon` when ragon-serve serves them (its ids are not rewritten); None for SGLang.
+            library_hub: The host hub returned when its library links were prepared.
         """
         record = {
             "base": base_id,
             **({ENGINE_FIELD: engine} if engine else {}),
+            **({LIBRARY_HUB_FIELD: library_hub} if library_hub is not None else {}),
             "max_loaded": int(lora.get("max_loaded_loras", DEFAULT_MAX_LOADED)),
             "adapters": {
                 str(entry["name"]): {

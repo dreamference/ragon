@@ -161,6 +161,8 @@ def install(home, release_server, *args, body=b"#!/bin/sh\n", launcher=None, **e
     }
     before = dict(base.FAKE_TOOLS)
     base.FAKE_TOOLS["sudo"] = MAC_SUDO
+    # The stand-in root is this test's user, who owns the test's folders, whatever number that is here.
+    base.FAKE_TOOLS["id"] = before["id"].replace("1000", str(os.getuid() or 1000))
     from tests import test_install_mac_node as node
 
     tools = dict(node.MAC_TOOLS)

@@ -23,6 +23,7 @@ import type { PlainApprovalView } from "./desk-approvals";
 import { runDeskUndo, undoState, type DeskUndoApi, type DeskUndoState } from "./desk-undo";
 import { FileView } from "./FileView";
 import { Icon } from "./icons";
+import { ScopeLines } from "./ScopeLines";
 import type { FsReadDirectoryEntry } from "./protocol/v2/FsReadDirectoryEntry";
 import type { RpcClient } from "./rpc";
 import type { TurnView } from "./store";
@@ -173,6 +174,7 @@ export function DeskApprovalCard(props: { view: PlainApprovalView; onAnswer: (de
     <div className="approval desk-approval" role="group" aria-label={view.title}>
       <strong>{view.title}</strong>
       <p className="desk-approval-sentence">{view.sentence}</p>
+      <ScopeLines lines={view.scope ?? []} />
       {view.undoNote ? <p className="desk-approval-undo">{view.undoNote}</p> : null}
       {view.details.length > 0 ? (
         <>

@@ -57,6 +57,8 @@ describe("the artifacts viewer", () => {
     ] };
     expect(createdArtifacts(item, "/w")).toEqual(["/w/report.pdf", "/w/notes.md"]);
     expect(createdArtifacts({ ...item, status: "inProgress" }, "/w")).toEqual([]);
+    // An entry that names no operation (tracker #3967) is not known to be a new file.
+    expect(createdArtifacts({ ...item, changes: [{ path: "/w/odd.pdf" }, ...item.changes] }, "/w")).toEqual(["/w/report.pdf", "/w/notes.md"]);
     // A Windows path is absolute too: the thread folder is not put in front of it.
     expect(createdArtifacts({ ...item, changes: [{ path: "C:\\w\\report.pdf", kind: { type: "add" } }] }, "C:\\w")).toEqual(["C:\\w\\report.pdf"]);
   });

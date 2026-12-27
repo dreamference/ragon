@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // The link a window was opened with, and the SSH hosts one can point at (tracker #1140): followed once, not again
 // each time the agent's server is started again; a removed host can be shown again.
+import { ACCOUNT_FREE_NODE } from "./desktopMain.testkit";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +30,7 @@ function desktop(target: object, hosts: Host[] = []): Sent[] {
   window.electronBridge = {
     sendMessageFromView: async (message: Sent) => {
       sent.push(message);
+      if (message.type === "account/state") return ACCOUNT_FREE_NODE;
       if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: "/scratch/ask" };
       if (message.type === "work/target") return target;
       if (message.type === "ssh/list") return hosts;

@@ -11,6 +11,7 @@ history.
 
 import json
 import os
+import re
 import subprocess
 from http import HTTPStatus
 from pathlib import Path
@@ -19,7 +20,7 @@ from typing import Any, Final
 from dreamference.forge.forge_accounts import ForgeAccounts
 from dreamference.forge.forge_anonymity import SCOPE_FULL, SCOPE_OFF, SCOPES, ForgeAnonymity
 from dreamference.forge.forge_container import ForgeContainer
-from dreamference.forge.forge_settings import ADMIN, OWNER, ForgeSettings
+from dreamference.forge.forge_settings import ADMIN, OWNER, ROLE_MIRROR, ForgeSettings
 
 CONFIG_NAME: Final[str] = "repositories.json"
 BRANCHES_AND_TAGS: Final[tuple] = ("refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*")
@@ -27,6 +28,12 @@ BRANCHES_AND_TAGS: Final[tuple] = ("refs/heads/*:refs/heads/*", "refs/tags/*:ref
 NEVER_MIRRORED: Final[tuple] = ("archive-pre-rewrite", "memos")
 # Repositories per page of the API's search.
 PAGE_SIZE: Final[int] = 50
+# In front of `owner/name` where a command takes a folder or a repository of this node's Forge.
+CHECKOUT_PREFIX: Final[str] = "forge:"
+# `owner/name` as Forgejo allows it; neither part starts with a dot, so it is safe as a folder.
+FULL_NAME: Final[re.Pattern[str]] = re.compile(
+    r"[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*"
+)
 
 
 class ForgeRepositories:
@@ -266,6 +273,8 @@ class ForgeRepositories:
     def create(cls, owner: str, name: str, private: bool, description: str = "") -> bool:
         """Create an empty repository for a user or an organisation, as `forge-admin`.
 
+        Under the lock a change of role takes: a node that became a mirror meanwhile creates none.
+
         Args:
             owner: The user or organisation.
             name: The repository's name.
@@ -275,6 +284,15 @@ class ForgeRepositories:
         Returns:
             bool: Whether it exists now.
         """
+        with ForgeSettings.state_lock():
+            if ForgeSettings.role() == ROLE_MIRROR:
+                print(f"❌ Could not create {owner}/{name}: this node's forge is a mirror.")
+                return False
+            return cls._create(owner, name, private, description)
+
+    @classmethod
+    def _create(cls, owner: str, name: str, private: bool, description: str) -> bool:
+        """Create it over the API; `create` holds the lock."""
         token = ForgeAccounts.admin_token()
         status, _ = ForgeContainer.api("GET", f"/repos/{owner}/{name}", token)
         if status == HTTPStatus.OK:
@@ -357,6 +375,47 @@ class ForgeRepositories:
             )
         except (OSError, subprocess.SubprocessError) as error:
             return subprocess.CompletedProcess(arguments, 127, "", str(error))
+
+    @classmethod
+    def checkout(cls, full_name: str, folder: Path | None = None) -> Path:
+        """Return a checkout of a repository, brought to its default branch's head.
+
+        Args:
+            full_name: `owner/name`.
+            folder: Where to put it; None for the one that this node keeps.
+
+        Returns:
+            Path: The folder with the files. The kept one is written by this method only.
+
+        Raises:
+            ValueError: The name is none, or the forge did not hand the repository over.
+        """
+        if not FULL_NAME.fullmatch(full_name):
+            raise ValueError(f"{full_name} is not the name of a Forge repository (owner/name)")
+        folder = folder or ForgeSettings.share_dir() / "checkouts" / full_name.lower()
+        folder.mkdir(parents=True, exist_ok=True)
+        fetch = [
+            *cls.forge_credential_arguments(),
+            "fetch",
+            "--quiet",
+            "--no-tags",
+            "--prune",
+            cls.forge_url(full_name),
+            "+HEAD:refs/forge/head",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ]
+        for arguments in (
+            ["init", "--quiet"],
+            fetch,
+            ["checkout", "--quiet", "--force", "--detach", "refs/forge/head"],
+        ):
+            done = cls.git(
+                folder, arguments, cls.git_environment(ForgeAccounts.admin_token() or "")
+            )
+            if done.returncode != 0:
+                said = done.stderr.strip()[-400:]
+                raise ValueError(f"could not read {full_name} from this node's Forge: {said}")
+        return folder
 
     @classmethod
     def import_github(

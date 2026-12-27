@@ -133,6 +133,7 @@ class ClaudeCall:
     betas: list[str] = field(default_factory=list)
     thinking: Any = None  # the `ModelGateClaudeThinking` of a request that was read
     web: Any = None  # and its `ModelGateClaudeWeb`
+    fetched: dict[str, str] = field(default_factory=dict)  # its images by URL, as data URLs
     user: str = ""
     subject: str | None = None
     status: int = HTTP_OK
@@ -453,10 +454,9 @@ class ModelGateClaudeRoute:
                 claude.INVALID, f"The model this node serves on {system} does not take images."
             )
         self.images.refuse_gif(chat)
-        # Last: a request that is refused fetches nothing. With calls still to run, their results
-        # come first (`with_results`), and the images are in what is made then.
-        if not call.web.pending:
-            await self.images.fill(chat)
+        # Last: a request that is refused fetches nothing. Before any call that is still to run: one
+        # whose images are refused runs none.
+        await self.images.fill(chat, call.fetched)
         return chat
 
     @classmethod
@@ -481,7 +481,7 @@ class ModelGateClaudeRoute:
         """
         call.session = self.session(call.headers, record)
         chat = await self.chat(call, record, version)
-        again = functools.partial(self.with_results, record, version, chat)
+        again = functools.partial(self.with_results, call, record, version, chat)
         if chat["stream"]:
             await self.stream(call, chat, again)
             return None
@@ -502,7 +502,12 @@ class ModelGateClaudeRoute:
     # -- server tools --------------------------------------------------------------------------
 
     async def with_results(
-        self, record: dict[str, Any], version: str, chat: dict[str, Any], messages: list[Any]
+        self,
+        call: ClaudeCall,
+        record: dict[str, Any],
+        version: str,
+        chat: dict[str, Any],
+        messages: list[Any],
     ) -> dict[str, Any]:
         """The chat request with the results of the calls an earlier answer left to this one."""
         made = Claude.to_chat(
@@ -511,7 +516,7 @@ class ModelGateClaudeRoute:
             {chat["model"]: chat["model"]},
             claude.ClaudeNotes(),  # Named already.
         )
-        await self.images.fill(made)
+        await self.images.fill(made, call.fetched)
         return chat | {"messages": made["messages"]}
 
     async def searched(
@@ -710,10 +715,8 @@ class ModelGateClaudeRoute:
 
         Leaving it closes the connection, which ends a request that still runs, and logs the usage.
         """
-        async with self.connected(call, wire) as reader:
-            tap = self.gate.answer_tap(
-                POST, CHAT_PATH, call.headers, wire.partition(b"\r\n\r\n")[2]
-            )
+        tap = self.gate.answer_tap(POST, CHAT_PATH, call.headers, wire.partition(b"\r\n\r\n")[2])
+        async with self.connected(call, wire, tap) as reader:
             if tap is not None and call.counted:
                 tap["requests"] = 0  # A later answer of the engine for the same request.
             call.counted = True
@@ -729,10 +732,13 @@ class ModelGateClaudeRoute:
                 self.gate.end_tap(tap, left=left)
 
     @contextlib.asynccontextmanager
-    async def connected(self, call: ClaudeCall, wire: bytes) -> AsyncIterator[asyncio.StreamReader]:
+    async def connected(
+        self, call: ClaudeCall, wire: bytes, tap: dict[str, Any] | None
+    ) -> AsyncIterator[asyncio.StreamReader]:
         """The answer to a request, from one of the cluster's nodes when it has any (CL-33).
 
         An adapter's request, and a benchmark run's own, go to the own engine and take a seat there.
+        `tap` learns whether the FrontDoor counts the request.
 
         Raises:
             ClaudeError: Only the own engine could answer, and it is held.
@@ -741,7 +747,7 @@ class ModelGateClaudeRoute:
         if nodes is not None and not call.adapted and not self.gate.is_of_run(call.peer):
             asked = nodes.asked_by_gate(wire, (call.subject, call.peer))
             if asked is not None:
-                async with nodes.opened(asked) as answer:
+                async with nodes.opened(asked, tap) as answer:
                     yield answer
                 return
             # The headers as the own engine gets them: they name the session as a node's would.

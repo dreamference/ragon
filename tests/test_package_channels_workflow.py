@@ -1,8 +1,10 @@
 """The package channels: a refused upload never fails a release, and the install check stays real."""
 
 import subprocess
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,6 +42,7 @@ def test_the_install_check_runs_by_hand_on_clean_hosted_machines_without_secrets
     }
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs the POSIX fetch-and-verify bash step")
 def test_the_sums_are_checked_before_anything_is_generated_from_them(tmp_path: Path) -> None:
     """Run the step with a recorded download whose signature is not one of ours."""
     script = step("homebrew", "Fetch and verify")

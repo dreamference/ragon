@@ -1046,6 +1046,7 @@ dependencies = [
  "httparse",
  "image",
  "ort",
+ "ragon-safegit",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1056,6 +1057,10 @@ dependencies = [
  "url",
  "windows-sys 0.52.0",
 ]
+
+[[package]]
+name = "ragon-safegit"
+version = "0.1.0"
 
 [[package]]
 name = "rand"

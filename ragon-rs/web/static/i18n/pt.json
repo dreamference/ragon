@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} em {host} pede para entrar com sua conta Ragon.",
   "access.js.authorizeApp": "{app} pede para entrar com sua conta Ragon.",
   "access.js.allowNamed": "Permitir {app}",
-  "access.js.wrongAccount": "Este ragon web pertence a outra conta."
+  "access.js.wrongAccount": "Este ragon web pertence a outra conta.",
+  "access.invite.pageTitle": "Escolha sua senha - Ragon",
+  "access.invite.heading": "Escolha sua senha",
+  "access.invite.inviteIntro": "Escolha um nome e uma senha para sua conta neste nó.",
+  "access.invite.resetIntro": "Escolha uma nova senha para sua conta. Suas sessões abertas serão encerradas.",
+  "access.invite.codeIntro": "Digite o código do seu convite ou abra o link que você recebeu.",
+  "access.invite.repeat": "Repita a senha",
+  "access.invite.save": "Definir senha",
+  "access.invite.next": "Continuar",
+  "access.invite.notEncrypted": "Este endereço não é criptografado, por isso não é possível definir uma senha aqui. Peça um novo link a um administrador.",
+  "access.js.inviteInvalid": "Este link ou código não é válido, já foi usado ou expirou. Peça um novo.",
+  "access.js.inviteLimited": "Tentativas demais. Aguarde alguns minutos e tente novamente.",
+  "access.js.inviteName": "Um nome tem de 1 a 32 letras, dígitos, pontos, sublinhados ou hifens.",
+  "access.js.invitePassword": "Essa senha não pode ser usada. Use de 12 a 256 caracteres e nenhuma senha comum.",
+  "access.js.inviteMismatch": "As duas senhas não são iguais.",
+  "access.js.inviteCompany": "Entre com sua conta da empresa.",
+  "access.js.inviteDone": "Sua senha foi definida. Entre como {name}.",
+  "access.js.inviteElsewhere": "Sua senha foi definida. Entre como {name} no aplicativo Ragon ou com ragon login no seu próprio dispositivo."
 }

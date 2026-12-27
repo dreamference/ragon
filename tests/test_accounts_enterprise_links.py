@@ -770,6 +770,34 @@ def run(primary: Primary, *words: str) -> int:
     return AccountsEnterpriseAdmin.run(parser.parse_args(["sso", *words]), primary.store)
 
 
+@pytest.mark.parametrize("mode", ["optional", "off"])
+def test_an_admin_lifts_a_provider_suspension_with_the_second_step(
+    primary, monkeypatch, capsys, mode
+):
+    """Tracker #2408: after 30 days, or with company sign-in Off, only an admin can."""
+    alice, _ = primary.linked_user("alice")
+    links = AccountsEnterpriseLinks(primary.state)
+    links.suspend(alice["user_id"])
+    primary.clock.now += 31 * 86400
+    primary.state.set_state("mode", mode)
+    assert primary.store.provider_suspended(alice["user_id"])
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("wrong\n"))
+    assert run(primary, "lift-suspension", "alice", "--admin", "root") == 1
+    assert primary.store.provider_suspended(alice["user_id"])
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert run(primary, "lift-suspension", "alice", "--admin", "root") == 0
+
+    assert not primary.store.provider_suspended(alice["user_id"])
+    assert links.link_for_user(alice["user_id"])["suspended"] is None
+    primary.session("alice")
+    assert "user=alice event=lift-suspension client=admin:root result=ok" in primary.audit
+    capsys.readouterr()
+    monkeypatch.setattr("sys.stdin", io.StringIO(PASSWORD + "\n"))
+    assert run(primary, "lift-suspension", "alice", "--admin", "root") == 1
+    assert "is not suspended" in capsys.readouterr().out
+
+
 def test_a_trailing_newline_does_not_dodge_the_name_collision(primary):
     primary.store.create_user("Dana", PASSWORD)
     started, _ = primary.sign_in()

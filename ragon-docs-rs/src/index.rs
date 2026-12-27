@@ -420,7 +420,7 @@ fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
             env.settings.max_index_gb
         )));
     }
-    let missing = if env.worker_args.iter().any(|a| a == "--test-embedder") {
+    let missing = if crate::controls::worker_stands_in(&env.worker_args) {
         None
     } else {
         config::missing_runtime_at(&env.lib_dir, &env.model_dir)
@@ -538,12 +538,12 @@ fn extract_and_embed(
 }
 
 /// Why OCR cannot run here, if it cannot: switched off, or something not installed (tests use a
-/// stand-in worker under `RAGON_DOCS_TEST_OCR=fake`).
+/// stand-in worker, [`crate::controls::fake_ocr`]).
 pub fn ocr_ready(env: &Env) -> Option<String> {
     if !env.settings.ocr {
         return Some("OCR is switched off (docs_ocr = false)".into());
     }
-    if std::env::var("RAGON_DOCS_TEST_OCR").as_deref() == Ok("fake") {
+    if crate::controls::fake_ocr() {
         return None;
     }
     crate::ocr::missing(&env.lib_dir, &env.ocr_dir)
@@ -1344,7 +1344,7 @@ pub fn index_file(
     let db = config::db_path(name);
     let dir = db.parent().unwrap_or(Path::new("/")).to_path_buf();
     store::create_private_dir(&dir)?;
-    let missing = if env.worker_args.iter().any(|a| a == "--test-embedder") {
+    let missing = if crate::controls::worker_stands_in(&env.worker_args) {
         None
     } else {
         config::missing_runtime_at(&env.lib_dir, &env.model_dir)

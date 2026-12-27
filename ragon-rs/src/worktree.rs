@@ -733,6 +733,7 @@ fn snapshot(session: &Session) -> Result<Option<String>, String> {
     }
     let message = format!("ragon worktree session {} (discarded)", session.id);
     let commit = ragon_safegit::command(&session.checkout, &["commit-tree", &tree, "-p", &session.base, "-m", &message])
+        .map_err(|error| error.to_string())?
         .env("GIT_AUTHOR_NAME", "Ragon")
         .env("GIT_AUTHOR_EMAIL", "ragon@localhost")
         .env("GIT_COMMITTER_NAME", "Ragon")
@@ -758,7 +759,7 @@ fn short(sha: &str) -> &str {
 // -- git --------------------------------------------------------------------------------------
 
 fn git(dir: &Path, args: &[&str], index: Option<&Path>) -> Option<Output> {
-    let mut command = ragon_safegit::command(dir, args);
+    let mut command = ragon_safegit::command(dir, args).ok()?;
     if let Some(index) = index {
         command.env("GIT_INDEX_FILE", index);
     }
@@ -776,6 +777,7 @@ fn git_text(dir: &Path, args: &[&str]) -> Option<String> {
 fn git_with_input(dir: &Path, args: &[&str], input: &[u8]) -> Option<Output> {
     use std::io::Write;
     let mut child = ragon_safegit::command(dir, args)
+        .ok()?
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

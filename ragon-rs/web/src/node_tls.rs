@@ -112,21 +112,30 @@ pub fn needs_server_certificate(dir: &Path, names: &[String], now: time::OffsetD
     let (Ok(server), Ok(ca)) = (server.parse_x509(), ca.parse_x509()) else {
         return true;
     };
-    let covered: std::collections::BTreeSet<String> = match server.subject_alternative_name() {
-        Ok(Some(san)) => san
-            .value
-            .general_names
-            .iter()
+    let Some(covered) = dns_names(&server) else { return true };
+    let covered: std::collections::BTreeSet<String> = covered.into_iter().collect();
+    let wanted: std::collections::BTreeSet<String> = names.iter().cloned().collect();
+    let left = server.validity().not_after.to_datetime() - now;
+    server.issuer() != ca.subject() || covered != wanted || left < days(RENEW_DAYS)
+}
+
+fn dns_names(certificate: &x509_parser::certificate::X509Certificate) -> Option<Vec<String>> {
+    let names = certificate.subject_alternative_name().ok()??.value.general_names.iter();
+    Some(
+        names
             .filter_map(|name| match name {
                 x509_parser::extensions::GeneralName::DNSName(dns) => Some(dns.to_string()),
                 _ => None,
             })
             .collect(),
-        _ => return true,
-    };
-    let wanted: std::collections::BTreeSet<String> = names.iter().cloned().collect();
-    let left = server.validity().not_after.to_datetime() - now;
-    server.issuer() != ca.subject() || covered != wanted || left < days(RENEW_DAYS)
+    )
+}
+
+/// The names the server certificate in `dir` covers; none when it cannot be read.
+pub fn certified_names(dir: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read(dir.join(SERVER_CERT)) else { return Vec::new() };
+    let Ok((_, pem)) = x509_parser::pem::parse_x509_pem(&text) else { return Vec::new() };
+    pem.parse_x509().ok().and_then(|certificate| dns_names(&certificate)).unwrap_or_default()
 }
 
 /// The server certificate for `names` (and loopback by address), signed by the CA in `dir`.

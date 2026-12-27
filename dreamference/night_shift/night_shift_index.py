@@ -15,7 +15,7 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
-from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV
+from dreamference.night_shift.night_shift_host import NIGHT_RUN_ENV, TASKKILL
 from dreamference.runner.codex_branded_builder import INSTALL_DIR
 
 # The slice every index scope runs in (`ragon-code-rs/src/index/host.rs`).
@@ -128,7 +128,7 @@ class NightShiftIndex:
         if killpg is None:
             with contextlib.suppress(OSError, subprocess.SubprocessError):
                 subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                    [TASKKILL, "/F", "/T", "/PID", str(process.pid)],
                     capture_output=True,
                     timeout=KILL_GRACE_S,
                     check=False,

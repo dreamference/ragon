@@ -10,6 +10,8 @@ import { PassThrough } from "node:stream";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 
+import { shellStandIn } from "../../../desktop/electron/src/test-ragon";
+import { HOLDER_MS } from "../../../desktop/shared/leader";
 import { ChildProcess, encodeLine, parseLine, restartDelay } from "../../../desktop/shared/server";
 import {
   APP_SERVER_ARGS,
@@ -18,6 +20,7 @@ import {
   INSTALL_COMMAND,
   RELEASE_PAGE,
   WINDOWS_INSTALL_COMMAND,
+  appServer,
   childEnvironment,
   findRagon,
   installLocations,
@@ -49,6 +52,24 @@ describe("the binary finder (T3, spec 3.2)", () => {
   });
   it("Windows looks for ragon.exe on PATH", () => {
     expect(findRagon({ env: { Path: "C:\\tools" }, platform: "win32", isFile: files("C:\\tools\\ragon.exe") })).toEqual({ path: "C:\\tools\\ragon.exe", via: "path" });
+  });
+  it("reads paths by the rules of the platform it is given, whatever it runs on (#4179)", () => {
+    const asked: string[] = [];
+    const none = (candidate: string) => { asked.push(candidate); return false; };
+    // A backslash is a letter of a name here, and the drive is nobody's.
+    findRagon({ env: { PATH: "/opt/a\\b:C:\\tools:\\tools" }, platform: "linux", home: "/h", isFile: none });
+    expect(asked).toEqual(["/opt/a\\b/ragon", "/h/.local/bin/ragon"]);
+    asked.length = 0;
+    findRagon({ env: { PATH: "/usr/bin" }, platform: "darwin", home: "/h", isFile: none });
+    expect(asked).toEqual(["/usr/bin/ragon", "/h/.local/bin/ragon", "/Applications/Ragon.app/Contents/Resources/ragon", "/h/Applications/Ragon.app/Contents/Resources/ragon"]);
+    asked.length = 0;
+    findRagon({ env: { Path: "rel;C:x;D:\\a b;\\\\srv\\share", LOCALAPPDATA: "E:\\local" }, platform: "win32", isFile: none });
+    expect(asked).toEqual(["D:\\a b\\ragon.exe", "\\\\srv\\share\\ragon.exe", "E:\\local\\Programs\\Ragon\\bin\\ragon.exe"]);
+    // A path without a drive is refused, also where there are drives (#4181).
+    asked.length = 0;
+    expect(findRagon({ setting: "\\tools\\ragon.exe", env: {}, platform: "win32", isFile: none })).toBeNull();
+    expect(findRagon({ env: { Path: "\\tools" }, platform: "win32", isFile: none })).toBeNull();
+    expect(asked).toEqual([]);
   });
   it("4: nothing found offers the install command and the release page only", () => {
     expect(findRagon({ env: { PATH: "/usr/bin" }, platform: "linux", home: "/h", isFile: files() })).toBeNull();
@@ -102,6 +123,64 @@ describe("the child", () => {
     expect(proc.write({ d: 4 })).toBe(false);
   });
 
+  // Node's own `shell: true` takes ComSpec as it stands, from the folder the child runs in.
+  it("starts a .cmd through the system's shell, whatever ComSpec says", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-shell-"));
+    const lines: string[] = [];
+    const errs: string[] = [];
+    const shell = shellStandIn(dir, "ragon", "console.log('{\"a\":1}'); setTimeout(() => {}, 3000);\n");
+    const proc = appServer({ path: shell.script, via: "setting" }, { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: () => undefined }, { restart: null, env: shell.env });
+    try {
+      shell.within(() => proc.start());
+      await waitFor(() => lines.length + errs.length > 0);
+      expect([lines, errs]).toEqual([['{"a":1}'], []]);
+    } finally {
+      proc.stop();
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  it("reports a program its launcher refuses as a missing one, and starts it once it is back", async () => {
+    const [errs, exits, lines] = [[] as string[], [] as Array<number | null>, [] as string[]];
+    let there = false;
+    const launcher = (file: string, args: string[]) => {
+      if (!there) throw Object.assign(new Error(`spawn ${file} ENOENT`), { code: "ENOENT" });
+      return { file, args, shell: false };
+    };
+    const proc = new ChildProcess(script("console.log(1); setTimeout(() => {}, 3000)"), { line: (l) => lines.push(l), stderr: (l) => errs.push(l), exit: (c) => { exits.push(c); there = true; } }, { launcher, restart: { max: 2, delayMs: 10 } });
+    try {
+      proc.start();
+      expect(exits).toEqual([]);
+      await waitFor(() => lines.length === 1);
+      expect(exits).toEqual([null]);
+      expect(errs).toEqual([`could not start ${process.execPath}: spawn ${process.execPath} ENOENT`]);
+      // Stopped before it is said: nothing is.
+      proc.stop();
+      there = false;
+      errs.length = 0;
+      proc.start();
+      proc.stop();
+      await new Promise((r) => setTimeout(r, 50));
+      expect([errs, proc.running]).toEqual([[], false]);
+    } finally {
+      proc.stop();
+    }
+  });
+
+  it("counts a program that went missing against the limit, however long the last one had run", async () => {
+    const restarts: number[] = [];
+    let [clock, starts] = [0, 0];
+    const launcher = (file: string, args: string[]) => {
+      if (++starts > 1) throw new Error(`spawn ${file} ENOENT`);
+      return { file, args, shell: false };
+    };
+    const proc = new ChildProcess(script("process.exit(3)"), { line: () => undefined, stderr: () => undefined, exit: () => { if (starts === 1) clock = 3_600_000; }, restarting: (n) => restarts.push(n) }, { launcher, now: () => clock, restart: { max: 2, delayMs: 5 } });
+    proc.start();
+    await waitFor(() => restarts.length >= 2);
+    await new Promise((r) => setTimeout(r, 100));
+    expect([restarts, starts]).toEqual([[1, 2], 3]);
+  });
+
   it("reports a missing binary on stderr and as an exit", async () => {
     const errs: string[] = [];
     const exits: Array<number | null> = [];
@@ -112,17 +191,19 @@ describe("the child", () => {
     expect(proc.running).toBe(false);
   });
 
+  // On Windows each of the three starts goes through the holder, which was measured at 2.1 s: their sum is no fault.
+  const threeStarts = process.platform === "win32" ? 3 * HOLDER_MS : 4_000;
   it("restarts after an unexpected exit, up to the limit, and not after stop", async () => {
     const exits: Array<number | null> = [];
     const restarts: number[] = [];
     const proc = new ChildProcess(script("process.exit(3)"), { line: () => undefined, stderr: () => undefined, exit: (c) => exits.push(c), restarting: (n) => restarts.push(n) }, { restart: { max: 2, delayMs: 10, stableMs: 60_000 } });
     proc.start();
-    await waitFor(() => exits.length === 3);
+    for (const until = Date.now() + threeStarts; Date.now() < until && exits.length < 3; ) await new Promise((r) => setTimeout(r, 20));
     await new Promise((r) => setTimeout(r, 100));
     expect(exits).toEqual([3, 3, 3]);
     expect(restarts).toEqual([1, 2]);
     expect(proc.running).toBe(false);
-  });
+  }, threeStarts + 1_000);
 
   it("stop cancels a pending restart", async () => {
     const exits: Array<number | null> = [];
@@ -275,6 +356,21 @@ describe("the ragon.executable setting (spec 3.2)", () => {
       via: "setting",
     });
   });
+  it("starts the file named with its drive, and takes no name without one, on Windows (#4181)", () => {
+    const isFile = files("D:\\r\\ragon.exe", "D:\\r\\ragon", "\\r\\ragon.exe", "\\r\\ragon");
+    const find = (input: Parameters<typeof findRagon>[0], from: string) => findRagon({ env: {}, platform: "win32", from, isFile, ...input })?.path ?? null;
+    const inputs = (folder: string) => [{ setting: `${folder}\\ragon.exe` }, { env: { Path: folder } }, { env: { RAGON_INSTALL_DIR: folder } }];
+    for (const from of ["D:\\work", "\\work"]) {
+      for (const input of inputs("D:\\r")) expect(find(input, from), JSON.stringify(input)).toBe("D:\\r\\ragon.exe");
+      for (const input of inputs("\\r")) expect(find(input, from), JSON.stringify(input)).toBeNull();
+    }
+  });
+  it("is that file or none, whatever lies beside it", () => {
+    for (const setting of ["C:\\r\\ragon.run", "C:\\r\\ragon", "C:\\r\\ragon.exe", "C:\\r\\ragon.cmd"]) {
+      expect(findRagon({ setting, env: { Path: "C:\\r" }, platform: "win32", isFile: files(`${setting}.exe`, `${setting}.com`) }), setting).toBeNull();
+    }
+    expect(findRagon({ setting: "C:\\r\\ragon.run", platform: "win32", isFile: files("C:\\r\\ragon.run") })?.path).toBe("C:\\r\\ragon.run");
+  });
   it("never produces relative install locations when HOME or Windows install vars are empty or relative", () => {
     expect(installLocations("linux", {}, "")).toEqual([]);
     expect(installLocations("linux", {}, "rel/home")).toEqual([]);
@@ -334,8 +430,10 @@ describe("POSIX executable check on candidate binaries (I2-f1)", () => {
         const winFile = path.join(nonExecDir, "ragon.exe");
         fs.writeFileSync(winFile, "MZ", { mode: 0o644 });
         fs.chmodSync(winFile, 0o644);
-        expect(findRagon({ setting: winFile, platform: "win32" })).toEqual({
-          path: winFile,
+        // `//tmp/x` is the same file here, and a full name by the rules of Windows too.
+        const full = process.platform === "win32" ? winFile : `/${winFile}`;
+        expect(findRagon({ setting: full, platform: "win32" })).toEqual({
+          path: full,
           via: "setting",
         });
       } finally {
@@ -1012,4 +1110,10 @@ realDescribe("real ragon app-server + CI mock model through extension host (trac
     },
     60_000,
   );
+});
+
+it.runIf(process.platform === "win32")("takes no path without a drive on Windows itself", () => {
+  const all = () => true;
+  expect(findRagon({ setting: "\\tools\\ragon.exe", env: {}, isFile: all })).toBeNull();
+  expect(findRagon({ env: { PATH: "\\tools" }, isFile: all })).toBeNull();
 });

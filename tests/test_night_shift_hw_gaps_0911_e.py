@@ -3,9 +3,13 @@
 import json
 import os
 import subprocess
+from pathlib import PureWindowsPath
 
 import pytest
 
+from dreamference import git_bash
+from dreamference.bash_not_found_error import BashNotFoundError
+from dreamference.git_bash import GitBash
 from dreamference.hardware import model_disk_check
 from dreamference.night_shift import NightShiftTaskRun, night_shift_task_run
 from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
@@ -17,9 +21,9 @@ def _run() -> NightShiftTaskRun:
 
 def test_bash_is_plain_bash_when_it_is_on_path(monkeypatch):
     # Not Windows, whichever system runs this: there the full path is returned (#2783).
-    monkeypatch.setattr(night_shift_task_run, "WINDOWS_OS", "not this system")
-    monkeypatch.setattr(night_shift_task_run.shutil, "which", lambda name: "/usr/bin/bash")
-    assert NightShiftTaskRun._bash_executable() == "bash"
+    monkeypatch.setattr(git_bash, "WINDOWS_OS", "not this system")
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: "/usr/bin/bash")
+    assert GitBash.executable() == "bash"
 
 
 def test_bash_is_found_beside_git_for_windows(monkeypatch, tmp_path):
@@ -29,22 +33,30 @@ def test_bash_is_found_beside_git_for_windows(monkeypatch, tmp_path):
     git = tmp_path / "Git" / "cmd" / "git.exe"
     git.parent.mkdir()
     git.write_text("")
-    monkeypatch.setattr(
-        night_shift_task_run.shutil, "which", lambda name: str(git) if name == "git" else None
-    )
-    assert NightShiftTaskRun._bash_executable() == str(bash.resolve())
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: str(git) if name == "git" else None)
+    assert GitBash.executable() == str(bash.resolve())
 
 
-def test_bash_falls_back_to_the_bare_name_when_git_has_no_bash(monkeypatch, tmp_path):
+def _bare_or_refused(windows: bool) -> bool:
+    """Whether the finder gives the bare name, or on Windows refuses."""
+    if not windows:
+        return GitBash.executable() == "bash"
+    with pytest.raises(BashNotFoundError, match="Git for Windows"):
+        GitBash.executable()
+    return True
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_bash_falls_back_to_the_bare_name_when_git_has_no_bash(monkeypatch, tmp_path, windows):
+    # Not on Windows: a bare `bash` can start the WSL launcher there (#3873).
+    monkeypatch.setattr(git_bash, "WINDOWS_OS", os.name if windows else "not this system")
     git = tmp_path / "Git" / "cmd" / "git.exe"
     git.parent.mkdir(parents=True)
     git.write_text("")
-    monkeypatch.setattr(
-        night_shift_task_run.shutil, "which", lambda name: str(git) if name == "git" else None
-    )
-    assert NightShiftTaskRun._bash_executable() == "bash"
-    monkeypatch.setattr(night_shift_task_run.shutil, "which", lambda name: None)
-    assert NightShiftTaskRun._bash_executable() == "bash"
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: str(git) if name == "git" else None)
+    assert _bare_or_refused(windows)
+    monkeypatch.setattr(git_bash.shutil, "which", lambda name: None)
+    assert _bare_or_refused(windows)
 
 
 def test_terminate_without_killpg_uses_taskkill_then_kills(monkeypatch):
@@ -69,7 +81,11 @@ def test_terminate_without_killpg_uses_taskkill_then_kills(monkeypatch):
     proc = Proc()
     monkeypatch.setattr(night_shift_task_run.subprocess, "run", fake_run)
     _run()._terminate(proc, "unit")
-    assert calls == [["taskkill", "/F", "/T", "/PID", "4242"]]
+    # By its full path: Windows looks for a bare name in the working folder first.
+    assert calls == [[night_shift_task_run.TASKKILL, "/F", "/T", "/PID", "4242"]]
+    program = PureWindowsPath(night_shift_task_run.TASKKILL)
+    assert program.is_absolute()
+    assert program.parts[-2:] == ("System32", "taskkill.exe")
     assert proc.killed and proc.waited
 
 

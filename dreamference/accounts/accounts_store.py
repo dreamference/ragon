@@ -213,6 +213,9 @@ REGULAR_KEY_METADATA: Final[str] = (
     " AND k.key_hash NOT IN (SELECT key_hash FROM admin_key_expiry)"
 )
 
+# How long the keys and bindings of a person the provider refused are kept (enterprise spec §4.2).
+SUSPENSION_KEEP_S: Final[int] = 30 * 86400
+
 # A session's person `u` the company provider suspended is refused while the mark stands; a local
 # admin's password sign-in, and so the sessions it opens, stay (enterprise spec §4.2, ruling 7).
 NOT_SUSPENDED: Final[str] = (
@@ -855,6 +858,18 @@ class AccountsStore:
             (session_id, user_id),
         ).fetchone()
         return row is not None
+
+    @classmethod
+    def suspension_over(cls, since: float, now: float) -> bool:
+        """Whether a suspension's keys and bindings are lost for good; at 30 days exactly not yet."""
+        return now - since > SUSPENSION_KEEP_S
+
+    def provider_suspended_since(self, user_id: str) -> float | None:
+        """When the provider's refusal suspended this account, or None."""
+        row = self.db.execute(
+            "SELECT since FROM provider_suspensions WHERE user_id = ?", (user_id,)
+        ).fetchone()
+        return None if row is None else row["since"]
 
     def provider_suspended(self, user_id: str) -> bool:
         """Whether the company provider's refusal suspends this account now (enterprise §4.2)."""

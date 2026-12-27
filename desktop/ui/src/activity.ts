@@ -8,6 +8,7 @@ import type { ThreadItem } from "./protocol/v2/ThreadItem";
 import type { Turn } from "./protocol/v2/Turn";
 
 import { insideFolder } from "./ask";
+import { changeOperation } from "./diff";
 
 export type ActivityKind = "command" | "files" | "tool" | "web" | "agents";
 
@@ -45,7 +46,8 @@ export function describeItem(item: ThreadItem): { kind: ActivityKind; summary: s
       return { kind: "command", summary: `Ran ${oneLine(item.command)}${item.exitCode !== null && item.exitCode !== 0 ? ` (exit ${item.exitCode})` : ""}`, failed: item.exitCode !== null && item.exitCode !== 0 };
     case "fileChange": {
       const names = item.changes.map((change) => change.path.split(/[\\/]/).pop() ?? change.path);
-      const verb = item.changes.every((change) => change.kind.type === "add") ? "Added" : item.changes.every((change) => change.kind.type === "delete") ? "Deleted" : "Edited";
+      const operations = item.changes.map(changeOperation);
+      const verb = operations.every((operation) => operation === "add") ? "Added" : operations.every((operation) => operation === "delete") ? "Deleted" : operations.includes("unknown") ? "Changed" : "Edited";
       const shown = names.slice(0, 3).join(", ") + (names.length > 3 ? ` and ${names.length - 3} more` : "");
       return { kind: "files", summary: `${verb} ${shown}`, failed: item.status === "failed" || item.status === "declined" };
     }

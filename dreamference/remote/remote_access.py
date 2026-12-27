@@ -24,7 +24,7 @@ import secrets
 import socket
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from dreamference.remote.hooks_certificate import JOURNAL as HOOKS_JOURNAL
 from dreamference.remote.remote_box import VERIFIED, RemoteBox
@@ -70,6 +70,16 @@ YES = "yes"
 ED25519 = "ssh-ed25519 "
 MAX_DNS_NAME = 253
 PACKAGE_TOOLS = ("apt", "dnf")
+
+# What `remote.json` holds that this version writes. A setup rerun rebuilds or carries each by its own
+# rule; any other field is a later version's (`RemoteAccess._carried`).
+KNOWN_KEYS: Final[frozenset[str]] = frozenset(
+    {
+        "dns_name", "ssh", "overlay_name", "overlay_domain", "netbird_version", "ca_scope", "set_up",
+        "node_peer", "peer_check_pending", "box_only", "public_certificate", *RECORD_KEYS,
+        HOOKS_RECORD_KEY, HOOKS_JOURNAL,
+    }
+)  # fmt: skip
 
 
 class RemoteAccess:
@@ -489,7 +499,8 @@ class RemoteAccess:
 
         What `remote certificate` recorded survives (spec §15). A hooks name and its cleanup record
         (what `hooks off` puts back in the DNS) belong to the box the name was opened on: a rerun on
-        the same box keeps both; another box starts without them (`close_before_switch`).
+        the same box keeps both; another box starts without them (`close_before_switch`). So do the
+        fields this version does not know: a later one wrote them about that box.
 
         Args:
             existing: The old record, or None.
@@ -502,6 +513,7 @@ class RemoteAccess:
         carried = {key: old[key] for key in ("public_certificate", *RECORD_KEYS) if old.get(key)}
         if old.get("dns_name") == dns_name:
             carried |= {key: old[key] for key in (HOOKS_RECORD_KEY, HOOKS_JOURNAL) if old.get(key)}
+            carried |= {key: value for key, value in old.items() if key not in KNOWN_KEYS}
         return carried
 
     @classmethod

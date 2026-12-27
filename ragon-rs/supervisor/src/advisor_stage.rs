@@ -19,11 +19,11 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use sha2::Digest as _;
 
-use crate::advisor_answers::{PAIR, STATE, STATE_EVERY};
+use crate::advisor_answers::{PAIR, STATE, STATE_EVERY, since_boot};
 use crate::json::{self, Value};
 
 pub const SERVICE: &str = "RagonAdvisor";
@@ -43,6 +43,10 @@ pub const FRONT_PORT: u16 = 8730;
 /// The one limit of a stop: the engine frees the GPU's memory after its input closed, and is killed
 /// when it has not ended by then, whatever it or a writer to it is doing.
 const ENDS_WITHIN: Duration = Duration::from_secs(10);
+// Bound only delivery into the engine pipe. Generation starts after the write and can take longer.
+const INPUT_WITHIN: Duration = Duration::from_secs(10);
+// A short question may fit in an unread pipe. Give inference the same hour as the paired stage generator.
+const ANSWER_WITHIN: Duration = Duration::from_secs(3600);
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 const FAILED: i32 = 1;
 const MAX_HEAD: u64 = 16 * 1024;
@@ -125,11 +129,33 @@ impl Stage {
     }
 }
 
+enum Delivery {
+    Idle,
+    Writing(Instant),
+    Awaiting(Instant),
+    TimedOut(String),
+}
+
+impl Delivery {
+    fn timeout(&self) -> Option<String> {
+        match self {
+            Self::Writing(at) if at.elapsed() >= INPUT_WITHIN => {
+                Some(format!("the stage engine did not read its input within {} seconds", INPUT_WITHIN.as_secs()))
+            }
+            Self::Awaiting(at) if at.elapsed() >= ANSWER_WITHIN => {
+                Some(format!("the stage engine did not answer within {} seconds", ANSWER_WITHIN.as_secs()))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// What the engine last said, and the answer somebody waits for.
 struct Shared {
     said: Mutex<(String, String)>,
     asked: Mutex<Option<(u64, Sender<Value>)>>,
     engine: Mutex<Option<ChildStdin>>,
+    delivery: Mutex<Delivery>,
     /// Held while one conversation runs; there is one at a time.
     busy: Mutex<u64>,
     callers: AtomicUsize,
@@ -175,20 +201,68 @@ impl Shared {
         job.set("id", Value::num(id as f64));
         job.set("messages", messages);
         job.set("max_new", Value::num(max_new as f64));
+        let line = job.to_json();
         let (send, answer): (Sender<Value>, Receiver<Value>) = channel();
-        *lock(&self.asked) = Some((id, send));
-        let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{}", job.to_json()).and_then(|()| engine.flush()).is_ok());
-        if !sent {
-            return Err("the stage has ended".into());
+        {
+            let mut delivery = lock(&self.delivery);
+            if let Delivery::TimedOut(why) = &*delivery {
+                return Err(why.clone());
+            }
+            *delivery = Delivery::Writing(Instant::now());
         }
-        // The engine's end drops the sender, so this wait ends with it.
-        let answer = answer.recv().map_err(|_| "the stage has ended".to_string())?;
+        *lock(&self.asked) = Some((id, send));
+        let sent = lock(&self.engine).as_mut().is_some_and(|engine| writeln!(engine, "{line}").and_then(|()| engine.flush()).is_ok());
+        {
+            let mut delivery = lock(&self.delivery);
+            if let Delivery::TimedOut(why) = &*delivery {
+                lock(&self.asked).take();
+                return Err(why.clone());
+            }
+            if !sent {
+                *delivery = Delivery::Idle;
+                lock(&self.asked).take();
+                return Err("the stage has ended".into());
+            }
+            *delivery = Delivery::Awaiting(Instant::now());
+        }
+        let answer = answer.recv();
+        {
+            let mut delivery = lock(&self.delivery);
+            if let Delivery::TimedOut(why) = &*delivery {
+                return Err(why.clone());
+            }
+            *delivery = Delivery::Idle;
+        }
+        let answer = answer.map_err(|_| "the stage has ended".to_string())?;
         let text = |name: &str| answer.get(name).and_then(Value::as_str).map(str::to_string);
         match text("text").filter(|_| answer.get("error").is_none()) {
             Some(text) => Ok(text),
             None => Err(text("why").or_else(|| text("error")).unwrap_or_else(|| "the engine gave no answer".into())),
         }
     }
+}
+
+/// Which start of the service this is: the process's id and its creation time in units of 100 ns.
+/// `advisor status` asks Windows for the same two (`running_start` in windows_service_manager.py). It is
+/// text, for a JSON reader that keeps numbers as doubles would round the time.
+#[cfg(windows)]
+pub fn this_start() -> String {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+
+    let zero = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    let (mut created, mut ended, mut kernel, mut user) = (zero, zero, zero, zero);
+    // SAFETY: the handle is this process's own and needs no closing; all four outlive the call. It
+    // cannot fail for them, and a time of 0 would match no start.
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut ended, &mut kernel, &mut user) };
+    let created = u64::from(created.dwHighDateTime) << 32 | u64::from(created.dwLowDateTime);
+    format!("{} {created}", std::process::id())
+}
+
+/// No service manager compares it elsewhere.
+#[cfg(not(windows))]
+pub fn this_start() -> String {
+    format!("{} 0", std::process::id())
 }
 
 /// Where the service writes how its stage is. The file is setup's: the service may change it, and may
@@ -204,13 +278,13 @@ impl Told<'_> {
         if self.last.as_ref().is_some_and(|(when, last)| last == said && when.elapsed() < STATE_EVERY) {
             return;
         }
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
         let mut value = Value::Object(Vec::new());
         value.set("half", Value::num(f64::from(self.stage.half)));
         for (name, text) in [("state", &said.0), ("why", &said.1), ("build", &self.stage.build), ("manifest", &self.stage.manifest), ("split", &self.stage.split)] {
             value.set(name, Value::str(text.as_str()));
         }
-        value.set("at", Value::num(now as f64));
+        value.set("start", Value::str(this_start()));
+        value.set("at", Value::num(since_boot().as_millis() as f64));
         let text = value.to_json();
         // Written over and cut afterwards: a reader never finds the file empty.
         let written = OpenOptions::new().write(true).open(&self.path).and_then(|mut file| {
@@ -292,6 +366,7 @@ pub fn run(folder: &Path, words: &[String], ports: (u16, u16), find: &dyn Fn(&St
     let shared = Arc::new(Shared {
         said: Mutex::new(("starting".into(), String::new())),
         asked: Mutex::new(None),
+        delivery: Mutex::new(Delivery::Idle),
         engine: Mutex::new(None),
         busy: Mutex::new(0),
         callers: AtomicUsize::new(0),
@@ -360,6 +435,18 @@ fn serve(
         if stop.load(Ordering::SeqCst) {
             engine.end(&shared.engine);
             return Ok(0);
+        }
+        {
+            let mut delivery = lock(&shared.delivery);
+            if let Some(why) = delivery.timeout() {
+                *delivery = Delivery::TimedOut(why.clone());
+                drop(delivery);
+                shared.say("down", &why);
+                lock(&shared.asked).take();
+                engine.child.kill().map_err(|e| format!("{why}; could not end it: {e}"))?;
+                engine.child.wait().map_err(|e| format!("{why}; could not wait for it: {e}"))?;
+                return Err(why);
+            }
         }
         match engine.child.try_wait() {
             // Nobody asked it to end, so an end without an error is one too.
@@ -447,4 +534,87 @@ fn error(why: &str) -> String {
 
 fn reply(caller: &mut TcpStream, status: &str, body: &str) -> io::Result<()> {
     write!(caller, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn stalled_input_ends_the_engine_and_names_the_delivery_deadline() {
+        check_deadline(false);
+    }
+
+    #[test]
+    fn a_delivered_question_that_never_gets_a_reply_ends_the_engine() {
+        check_deadline(true);
+    }
+
+    fn check_deadline(await_reply: bool) {
+        let root = std::env::temp_dir().join(format!("advisor-input-test-{}-{await_reply}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(RUN)).unwrap();
+        let program = root.join("stage");
+        let body = b"#!/bin/sh\necho $$ > \"$0.pid\"\necho '{\"state\":\"up\"}'\nwhile read -r line; do :; done\n";
+        std::fs::write(&program, body).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let stage = Stage {
+            half: 1, model: root.clone(), peer: "peer".into(), node: "node".into(),
+            engine: program, build: format!("{:x}", sha2::Sha256::digest(body)),
+            manifest: "model".into(), split: "24".into(),
+        };
+        let path = root.join(STATE);
+        File::create(&path).unwrap();
+        let shared = Arc::new(Shared {
+            said: Mutex::new(("starting".into(), String::new())), asked: Mutex::new(None),
+            delivery: Mutex::new(Delivery::Idle), engine: Mutex::new(None), busy: Mutex::new(0), callers: AtomicUsize::new(0),
+        });
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let service = scope.spawn(|| {
+                let mut told = Told { path, stage: &stage, last: None };
+                serve(&root, &stage, (0, 0), &|_| None, &stop, &shared, &mut told)
+            });
+            let start = Instant::now();
+            while !shared.up() && !service.is_finished() && start.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(LOOK_EVERY);
+            }
+            // Hold the writer so a normal question cannot be delivered. No network or model is involved.
+            let writer = (!await_reply).then(|| lock(&shared.engine));
+            let caller = scope.spawn(|| shared.ask(1, Value::Array(Vec::new()), 1));
+            let start = Instant::now();
+            while !service.is_finished() && start.elapsed() < Duration::from_secs(13) {
+                if await_reply {
+                    // Advance the wait for generation without holding a test process for an hour.
+                    let mut delivery = lock(&shared.delivery);
+                    if let Delivery::Awaiting(at) = &mut *delivery {
+                        *at = Instant::now() - ANSWER_WITHIN;
+                    }
+                }
+                std::thread::sleep(LOOK_EVERY);
+            }
+            let ended_on_its_own = service.is_finished();
+            let pid = std::fs::read_to_string(root.join("stage.pid")).unwrap_or_default();
+            let alive = !pid.trim().is_empty() && Command::new("kill").args(["-0", pid.trim()]).output().unwrap().status.success();
+            stop.store(true, Ordering::SeqCst);
+            drop(writer);
+            let result = service.join().unwrap();
+            let caller = caller.join().unwrap();
+            std::fs::remove_dir_all(&root).unwrap();
+            assert!(ended_on_its_own && !alive, "engine still running after 13 seconds: exited={ended_on_its_own}, alive={alive}");
+            let expected = if await_reply { "answer within 3600 seconds" } else { "input within 10 seconds" };
+            assert!(result.unwrap_err().contains(expected));
+            assert!(caller.unwrap_err().contains(expected));
+        });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_start_is_what_windows_says_of_the_process() {
+        let ask = "$p = Get-Process -Id $args[0]; '{0} {1}' -f $p.Id, $p.StartTime.ToFileTimeUtc()";
+        let ask = ask.replace("$args[0]", &std::process::id().to_string());
+        let said = Command::new("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Command", &ask]).output().unwrap();
+        assert_eq!(String::from_utf8(said.stdout).unwrap().trim(), this_start());
+    }
 }

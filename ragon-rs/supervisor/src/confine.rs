@@ -83,7 +83,7 @@ const READ_BACK: &str = "$ErrorActionPreference = 'Stop'; $ProgressPreference = 
 
 #[cfg(windows)]
 fn read_back() -> Result<String, String> {
-    let out = std::process::Command::new("powershell.exe")
+    let out = std::process::Command::new(ragon_safegit::programs::powershell())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", READ_BACK])
         .output()
         .map_err(|e| format!("the firewall read-back: powershell: {e}"))?;

@@ -15,7 +15,7 @@ type Error = Box<dyn std::error::Error>;
 /// handing the directory to Java or loading any bridge credential from it.
 pub(crate) fn private_directory(path: &Path) -> Result<(), String> {
     let shell =
-        PathBuf::from(std::env::var_os("SystemRoot").ok_or("missing Windows system directory")?)
+        PathBuf::from(std::env::var_os("SystemRoot").filter(|root| ragon_safegit::programs::is_full(Path::new(root))).ok_or("missing Windows system directory")?)
             .join("System32/WindowsPowerShell/v1.0/powershell.exe");
     let status = Command::new(shell)
         .args([

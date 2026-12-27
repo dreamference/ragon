@@ -290,7 +290,10 @@ impl Transcript {
             let editor = std::env::var("VISUAL").or_else(|_| std::env::var("EDITOR")).unwrap_or_else(|_| "vi".to_string());
             let mut words = editor.split_whitespace();
             if let Some(program) = words.next() {
-                let _ = std::process::Command::new(program).args(words).arg(&path).status();
+                match ragon_safegit::programs::given(program).and_then(|mut command| command.args(words).arg(&path).status()) {
+                    Ok(_) => {}
+                    Err(error) => eprintln!("could not start the editor {program}: {error}"),
+                }
             }
             let _ = std::fs::remove_file(&path);
         }

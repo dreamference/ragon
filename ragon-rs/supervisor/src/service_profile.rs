@@ -84,7 +84,7 @@ pub fn message(system_root: &str, service: &str, done: &Result<Outcome, String>)
 /// `%SystemRoot%`.
 #[cfg(windows)]
 pub fn system_root() -> String {
-    std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into())
+    ragon_safegit::programs::system_root().display().to_string()
 }
 
 /// Removes the profile (administrator). Only for a service that was Ragon's, ran as its own virtual
@@ -92,7 +92,7 @@ pub fn system_root() -> String {
 #[cfg(windows)]
 pub fn remove(service: &str) -> Result<Outcome, String> {
     let script = remove_script(service).ok_or_else(|| format!("{service} is not a folder name"))?;
-    let out = std::process::Command::new("powershell.exe")
+    let out = std::process::Command::new(ragon_safegit::programs::powershell())
         .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script])
         .output()
         .map_err(|e| format!("powershell: {e}"))?;

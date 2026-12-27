@@ -165,11 +165,9 @@ pub fn git(dir: &Path, args: &[&str]) -> Result<String> {
     // `ragon_safegit` pins every key that makes git run a program.
     let mut all = vec!["--no-optional-locks"];
     all.extend_from_slice(args);
-    let output = ragon_safegit::run(
-        ragon_safegit::command(dir, &all),
-        std::time::Duration::from_secs(600),
-    )
-    .with_context(|| format!("running git {}", args.join(" ")))?;
+    let output = ragon_safegit::command(dir, &all)
+        .and_then(|command| ragon_safegit::run(command, std::time::Duration::from_secs(600)))
+        .with_context(|| format!("running git {}", args.join(" ")))?;
     if !output.status.success() {
         bail!(
             "git {}: {}",

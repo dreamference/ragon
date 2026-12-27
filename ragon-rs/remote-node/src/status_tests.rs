@@ -254,6 +254,15 @@ fn a_sidecar_is_read_from_the_supervisors_state_file_alone() {
     assert!(card(Some(file), "netbird-tunnel").unwrap().running, "a starting process is running");
 }
 
+#[test]
+fn a_numeric_card_flag_is_as_true_as_its_f64() {
+    for (flag, on) in [("0.0", false), ("-0", false), ("1e-400", false), ("0e99999999999999999999", false), ("1", true), ("9007199254740993", true)] {
+        let file = format!(r#"[{{"id":"x","enabled":{flag},"running":{flag}}}]"#);
+        let card = card(Some(&file), "x").unwrap();
+        assert_eq!((card.enabled, card.running), (on, on), "{flag}");
+    }
+}
+
 fn healthy_facts() -> Facts {
     Facts {
         dns_name: NAME.into(),

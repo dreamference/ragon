@@ -1,16 +1,12 @@
 /** What the host checks before a session starts: the Ragon switch and the selected executable's version (IE-5). */
 
-import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { ideVersionCheckEnabled } from "../../../desktop/electron/src/ask";
 import { codexHome } from "../../../desktop/electron/src/bridge";
-import { command } from "../../../desktop/electron/src/platform";
+import { runProgram } from "../../../desktop/shared/server";
 import { checkCompat, PROTOCOL, type Compat } from "./compat";
 import { childEnvironment } from "./node";
-
-const exec = promisify(execFile);
 
 /** Whether `[features] ide_version_check` switches the check on for the home this environment names. */
 export function versionCheckEnabled(env: NodeJS.ProcessEnv): boolean {
@@ -30,18 +26,11 @@ export async function sessionCompatibility(
   file: string,
   env: NodeJS.ProcessEnv,
   own: string = PROTOCOL.own,
-  platform: NodeJS.Platform = process.platform,
 ): Promise<Compat> {
   let stdout: string;
   try {
-    const run = command(file, ["--version"], platform);
-    ({ stdout } = await exec(run.file, run.args, {
-      env: childEnvironment(env),
-      shell: run.shell,
-      timeout: 5000,
-      maxBuffer: 4096,
-      windowsHide: true,
-    }));
+    stdout = await new Promise((resolve, reject) =>
+      runProgram(file, ["--version"], { env: childEnvironment(env), timeout: 5000, maxBuffer: 4096 }, (error, out) => (error ? reject(error) : resolve(out))));
   } catch {
     return { level: "refuse", message: "Ragon could not run the selected executable's version check, so the session cannot start." };
   }

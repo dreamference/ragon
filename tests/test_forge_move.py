@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from dreamference.forge import ForgeBackup, ForgeSettings
+from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_move import ForgeMove
 from dreamference.forge.forge_service import ForgeService
 from dreamference.forge.forge_settings import ROLE_MIRROR, ROLE_RECORD
@@ -43,6 +44,8 @@ def _no_systemd(monkeypatch):
         classmethod(lambda cls, *a: calls.append(a) or subprocess.CompletedProcess(a, 0, "", "")),
     )
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-a"))
+    monkeypatch.setattr(ForgeContainer, "stopped", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
     return calls
 
 
@@ -245,6 +248,48 @@ def test_promoting_this_node_restores_its_newest_set(monkeypatch, capsys):
         ),
     )
     assert ForgeMove.promote("node-b") == 0 and requests == ["forge-promote"]
+
+
+def test_a_node_picked_by_its_own_id_promotes_itself(monkeypatch, capsys):
+    """Admin's pick list holds node ids, this node's own among them, and no node is paired with itself."""
+    from dreamference.forge.forge_mirrors import ForgeMirrors
+    from dreamference.node.node_identity import NodeIdentity
+
+    restored = []
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-a-0f0f"))
+    monkeypatch.setattr(ForgeBackup, "latest", classmethod(lambda cls: Path("/sets") / NAME))
+    monkeypatch.setattr(
+        ForgeMove,
+        "restore_here",
+        classmethod(lambda cls, folder, previous: restored.append(folder.name) or {"ok": True}),
+    )
+    monkeypatch.setattr(ForgeMirrors, "sync", classmethod(lambda cls, **k: None))
+    assert ForgeMove.promote("node-a-0f0f") == 0, capsys.readouterr().out
+    assert restored == [NAME]
+    assert ForgeMove.promote("node-z-9e9e") == 1
+    assert "node-z-9e9e is not a paired node" in capsys.readouterr().out
+    assert restored == [NAME]
+
+
+def test_a_mirror_picked_by_its_own_id_pulls_the_role_to_itself(monkeypatch):
+    from dreamference.node.node_identity import NodeIdentity
+
+    ForgeSettings.update_state(role=ROLE_MIRROR, record_node="node-b-1a2b")
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-a-0f0f"))
+    pulled = []
+    monkeypatch.setattr(ForgeMove, "pull_here", classmethod(lambda cls: pulled.append(1) or 0))
+    assert ForgeMove.move("node-z-9e9e") == 1 and pulled == []
+    assert ForgeMove.move("node-a-0f0f") == 0 and pulled == [1]
+
+
+def test_a_machine_without_an_id_takes_no_name_for_itself(monkeypatch, capsys):
+    """An unreadable own id must not turn a mistyped name into this node."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: None))
+    monkeypatch.setattr(ForgeMove, "restore_here", classmethod(lambda cls, *a: pytest.fail("here")))
+    assert ForgeMove.promote("node-a-0f0f") == 1
+    assert "is not a paired node" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

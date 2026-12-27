@@ -402,7 +402,7 @@ async fn web_shared_app_server_heartbeat_admission_dispatch_and_archive_pause() 
     std::fs::write(
         &runner_script,
         r#"#!/usr/bin/env python3
-import json, os, socket, struct, sys
+import json, os, socket, struct, sys, time
 from pathlib import Path
 
 run_id = sys.argv[1]
@@ -486,7 +486,14 @@ rec["final_message"] = final_msg
 findings = bool(final_msg.strip()) and final_msg.strip().splitlines()[-1].strip() != "NO_FINDINGS"
 rec["findings"] = findings
 rec["archived"] = not findings
-run_file.write_text(json.dumps(rec))
+# The test reads the record while this runs: it is replaced whole (tracker #3472). Written
+# slowly on purpose, so that a write in place would be read half done every time.
+text = json.dumps(rec)
+part = run_file.with_suffix(".part")
+with part.open("w") as out:
+    time.sleep(0.2)
+    out.write(text)
+os.replace(part, run_file)
 "#,
     )
     .unwrap();

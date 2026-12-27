@@ -7,6 +7,8 @@ certificate. The second box is a home folder of its own that real processes run 
 import json
 import subprocess
 import sys
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -409,3 +411,56 @@ def test_a_certificate_the_node_refuses_leaves_it_as_it_was(cluster, capsys):
 def test_only_a_primary_takes_nodes_in(network, capsys):
     assert ClusterUpgrade.run(name="box") == 1
     assert "Only a primary" in capsys.readouterr().out
+
+
+def pair_with_an_unanswered_read(cluster, monkeypatch, misses):
+    """Pairs the node while its first `misses` certificate reads get no answer.
+
+    Returns the pauses after_pairing asked for, its certificate reads, and a function that makes
+    the node answer again. The clock replaced is that of node_certificate alone.
+    """
+    from dreamference.node import node_certificate
+
+    NodePairing.record_path(NODE).unlink()
+    assert NodeCertificate.prepare() == ""
+    record = {**cluster[NODE].record, "ssh_port": 22}
+    NodePairing.publish(record)
+    real_run = NodePairing.run
+    reads: list[str] = []
+    silent = [True]
+
+    def run(cls, rec, operation, *args, **kwargs):
+        if silent[0] and operation == node_certificate.READ_OPERATION:
+            reads.append(operation)
+            if len(reads) <= misses:
+                return subprocess.CompletedProcess([], 255, "", "no answer")
+        return real_run(rec, operation, *args, **kwargs)
+
+    pauses: list[float] = []
+    monkeypatch.setattr(NodePairing, "run", classmethod(run))
+    clock = SimpleNamespace(sleep=pauses.append, time=time.time)
+    monkeypatch.setattr(node_certificate, "time", clock)
+    NodeCertificate.after_pairing(record)
+    return pauses, reads, lambda: silent.__setitem__(0, False)
+
+
+def test_a_node_that_misses_the_first_certificate_request_is_asked_again(cluster, monkeypatch):
+    """Bug #4633: a paired node that did not answer once kept answering everybody for a day."""
+    pauses, reads, _ = pair_with_an_unanswered_read(cluster, monkeypatch, misses=1)
+    assert len(reads) == 2, "asked again once"
+    assert len(pauses) == 1 and 0 < pauses[0] <= 300, "within minutes"
+    assert certified(cluster[NODE]) and not certified(cluster[OTHER])
+
+
+def test_a_node_that_stays_silent_is_asked_four_times_and_left_to_the_daily_run(
+    cluster, monkeypatch, capsys
+):
+    """Bug #4633: the retries end, the pairing returns, and the renewal still certifies the node."""
+    pauses, reads, answer_again = pair_with_an_unanswered_read(cluster, monkeypatch, misses=99)
+    assert len(reads) == 4
+    assert pauses == [10, 30, 60]
+    assert "is paired but has no cluster certificate" in capsys.readouterr().out
+    assert not certified(cluster[NODE])
+    answer_again()
+    assert NodeCertificate.renew_all() == []
+    assert certified(cluster[NODE]) and not certified(cluster[OTHER])

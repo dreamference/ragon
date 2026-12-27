@@ -46,6 +46,7 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::path::Path;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 use std::time::Instant;
 
@@ -2917,6 +2918,22 @@ fn list_lines_at(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
 
 // -- the browse -------------------------------------------------------------------------------------
 
+/// How often this process set out to search the network.
+static SEARCHES: AtomicUsize = AtomicUsize::new(0);
+
+/// The searches of the network that this process has begun, also those that could not start. For the tests of
+/// commands that must make none: the time a command takes says nothing where mDNS cannot start (tracker #1202).
+#[doc(hidden)]
+pub fn searches() -> usize {
+    SEARCHES.load(Ordering::Relaxed)
+}
+
+/// The mDNS client of one search. Every search of this module begins here.
+fn search_daemon() -> Option<mdns_sd::ServiceDaemon> {
+    SEARCHES.fetch_add(1, Ordering::Relaxed);
+    mdns_sd::ServiceDaemon::new().ok()
+}
+
 /// Browses with the pure-Rust `mdns-sd` crate: one code path on Linux, macOS and Windows.
 pub struct MdnsBrowser;
 
@@ -2934,7 +2951,7 @@ impl MdnsBrowser {
     }
 
     fn browse_inner(&self, wanted: Option<&Node>, primary_id: Option<&str>) -> Vec<Advert> {
-        let Ok(daemon) = mdns_sd::ServiceDaemon::new() else {
+        let Some(daemon) = search_daemon() else {
             return Vec::new();
         };
         let Ok(events) = daemon.browse(locator::SERVICE_TYPE) else {
@@ -3011,7 +3028,7 @@ pub fn browse_name_by_id(node_id: &str, timeout: Duration) -> Option<String> {
     if node_id.trim().is_empty() {
         return None;
     }
-    let daemon = mdns_sd::ServiceDaemon::new().ok()?;
+    let daemon = search_daemon()?;
     let events = match daemon.browse(locator::SERVICE_TYPE) {
         Ok(events) => events,
         Err(_) => {
@@ -6468,6 +6485,27 @@ mod tests {
                     let nobody: crate::auth::Resolver<'_> = &|_, _| panic!("no VPN name is asked for");
                     info(crate::relay_cmd::relay_client(url, &account, nobody).await.unwrap().1, &gate).await
                 }
+                // The connection that carries the session (tracker #2548), as `connect_websocket_endpoint` in Codex's
+                // app-server-client makes it: here with the authority that a session's start hands to Codex.
+                "Codex's own connection" | "Codex's own connection to a typed address" => {
+                    let address = format!("wss://{host}:{port}/");
+                    let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", &address, Some("a-key"), None).unwrap();
+                    if client == "Codex's own connection" {
+                        crate::remote_default::hand_over(Some(&plan), Some(&plan.pin.ca_path), None);
+                    } else {
+                        // SAFETY: this process runs this one test, on one thread.
+                        unsafe { std::env::set_var(crate::auth::CA_ENV, &pin) };
+                    }
+                    // Codex takes the address as a URL writes it, without the default port.
+                    let address = reqwest::Url::parse(&address).unwrap().to_string();
+                    let tls = crate::remote_default::dial_tls(&address).unwrap();
+                    match tokio_tungstenite::connect_async_tls_with_config(&address, None, false, tls).await {
+                        // The fixture answers in HTTP/1.0 and speaks no WebSocket: whoever passed was asked, and answers that.
+                        Ok(_) | Err(tokio_tungstenite::tungstenite::Error::Protocol(tokio_tungstenite::tungstenite::error::ProtocolError::WrongHttpVersion)) => true,
+                        Err(tokio_tungstenite::tungstenite::Error::Io(_) | tokio_tungstenite::tungstenite::Error::Tls(_)) => false,
+                        Err(other) => panic!("{address}: {other}"),
+                    }
+                }
                 "the relay's forwarder" => {
                     let (id, tls) = crate::relay_forward::primary_tls(url.as_str()).unwrap();
                     assert_eq!(id, "fixture-id");
@@ -6479,7 +6517,7 @@ mod tests {
             }
         };
         let mut passed = Vec::new();
-        for client in ["a remote session", "a relay command", "the relay's forwarder", "the desktop installer"] {
+        for client in ["Codex's own connection to a typed address", "Codex's own connection", "a remote session", "a relay command", "the relay's forwarder", "the desktop installer"] {
             for (host, port) in [("fixture.local", 443), ("ragon.local", 443), ("fixture.local", port), ("ragon.local", port)] {
                 assert!(reached(client, host, port).await, "{client} reaches the primary itself at {host}:{port}");
                 std::fs::write(home.join("former"), "").unwrap();

@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{app} на {host} запрашивает вход с вашей учётной записью Ragon.",
   "access.js.authorizeApp": "{app} запрашивает вход с вашей учётной записью Ragon.",
   "access.js.allowNamed": "Разрешить {app}",
-  "access.js.wrongAccount": "Этот ragon web принадлежит другой учётной записи."
+  "access.js.wrongAccount": "Этот ragon web принадлежит другой учётной записи.",
+  "access.invite.pageTitle": "Выберите пароль - Ragon",
+  "access.invite.heading": "Выберите пароль",
+  "access.invite.inviteIntro": "Выберите имя и пароль для своей учётной записи на этом узле.",
+  "access.invite.resetIntro": "Выберите новый пароль для своей учётной записи. Открытые сеансы завершатся.",
+  "access.invite.codeIntro": "Введите код приглашения или откройте полученную ссылку.",
+  "access.invite.repeat": "Повторите пароль",
+  "access.invite.save": "Задать пароль",
+  "access.invite.next": "Продолжить",
+  "access.invite.notEncrypted": "Этот адрес не зашифрован, поэтому задать пароль здесь нельзя. Попросите у администратора новую ссылку.",
+  "access.js.inviteInvalid": "Эта ссылка или код недействительны, уже использованы или устарели. Попросите новые.",
+  "access.js.inviteLimited": "Слишком много попыток. Подождите несколько минут и попробуйте снова.",
+  "access.js.inviteName": "Имя состоит из 1–32 букв, цифр, точек, подчёркиваний или дефисов.",
+  "access.js.invitePassword": "Этот пароль использовать нельзя. Нужно от 12 до 256 символов, и пароль не должен быть распространённым.",
+  "access.js.inviteMismatch": "Пароли не совпадают.",
+  "access.js.inviteCompany": "Войдите с учётной записью компании.",
+  "access.js.inviteDone": "Пароль задан. Войдите как {name}.",
+  "access.js.inviteElsewhere": "Пароль задан. Войдите как {name} в приложении Ragon или командой ragon login на своём устройстве."
 }

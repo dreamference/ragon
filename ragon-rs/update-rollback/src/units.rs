@@ -126,18 +126,19 @@ impl Units<'_> {
         for guard in self.guards()? {
             let saved = saved_file(&self.layout.state, &guard.label);
             let services = saved.parent().unwrap_or(&self.layout.state);
-            fs::create_dir_all(services).map_err(|error| at(services, error))?;
+            files::make_folder(services).map_err(|error| at(services, error))?;
             files::atomic_write(&saved, guard.text.as_bytes())
                 .map_err(|error| at(&saved, error))?;
             let lock = lock_file(&self.layout.state, &guard.label);
-            files::open_lock(&lock).map_err(|error| at(&lock, error))?;
             // Only the account of the service may take its lock.
             let (account, anybody) = match &guard.folder.runs {
                 Runs::System => (guard.account.as_deref(), false),
                 Runs::Account(account) => (Some(account.name.as_str()), false),
                 Runs::Anybody => (None, true),
             };
-            os::lock_belongs_to(&lock, account, anybody).map_err(|error| at(&lock, error))?;
+            files::open_to_give(&lock)
+                .and_then(|file| os::lock_belongs_to(&file, account, anybody))
+                .map_err(|error| at(&lock, error))?;
             let path = guard.folder.drop_in(&guard.unit);
             guard.folder.with_rights(|| {
                 let folder = path.parent().unwrap_or(&guard.folder.drop_ins);
@@ -475,5 +476,35 @@ mod tests {
         let found = settings(text);
         assert_eq!(words(&found[0].1).unwrap(), ["/a", "--b"]);
         assert_eq!(found[1], ("User".into(), "x".into()));
+    }
+
+    #[test]
+    fn a_lock_with_another_name_is_given_to_no_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let layout = Layout {
+            generations: root.path().join("generations"),
+            state: root.path().join("state"),
+            install_lock: root.path().join("install.lock"),
+            reserve_bytes: 0,
+            old: vec![crate::Old::new(root.path().join("old"), "client")],
+        };
+        let units = root.path().join("units");
+        fs::create_dir_all(&units).unwrap();
+        let program = root.path().join("old/ragon");
+        let text = format!("[Service]\nExecStart={}\n", program.display());
+        fs::write(units.join("x.service"), text).unwrap();
+        let folders = [UnitFolder {
+            drop_ins: units.clone(),
+            units,
+            home: root.path().into(),
+            runs: Runs::Anybody,
+        }];
+        let units = Units {
+            layout: &layout,
+            rescue: &root.path().join("ragon-rescue"),
+            folders: &folders,
+        };
+        let lock = lock_file(&layout.state, "user.x.service");
+        files::only_one_name_is_given(&lock, || units.guard());
     }
 }

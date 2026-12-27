@@ -718,14 +718,13 @@ pub fn translate_output(stdout: &str, event: &str) -> (String, Vec<String>) {
 fn hook_shell(command: &str) -> std::process::Command {
     #[cfg(windows)]
     {
-        if let Some(bash) = git_bash() {
-            let mut shell = std::process::Command::new(bash);
+        let bash = git_bash().and_then(|bash| ragon_safegit::programs::given(bash).and_then(|bash| bash.into_program()).ok());
+        if let Some(mut shell) = bash {
             shell.arg("-c").arg(command);
             return shell;
         }
         use std::os::windows::process::CommandExt;
-        let comspec = std::env::var_os("COMSPEC").unwrap_or_else(|| "cmd.exe".into());
-        let mut shell = std::process::Command::new(comspec);
+        let mut shell = std::process::Command::new(ragon_safegit::programs::shell());
         shell.arg("/C").raw_arg(format!("\"{command}\""));
         shell
     }
@@ -742,11 +741,10 @@ fn hook_shell(command: &str) -> std::process::Command {
 /// `System32\bash.exe`, which would run the hook in another system.
 #[cfg(windows)]
 fn git_bash() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from).filter(|path| path.is_file()) {
+    if let Some(path) = std::env::var_os("CLAUDE_CODE_GIT_BASH_PATH").map(PathBuf::from).filter(|path| ragon_safegit::programs::is_full(path) && path.is_file()) {
         return Some(path);
     }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).filter(|dir| dir.join("git.exe").is_file()).find_map(|dir| {
+    ragon_safegit::programs::folders(std::env::var_os("PATH").as_deref()).into_iter().filter(|dir| dir.join("git.exe").is_file()).find_map(|dir| {
         let git_root = dir.parent()?;
         [git_root.join("bin").join("bash.exe"), git_root.join("usr").join("bin").join("bash.exe")].into_iter().find(|bash| bash.is_file())
     })

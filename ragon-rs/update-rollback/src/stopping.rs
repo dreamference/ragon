@@ -24,7 +24,7 @@ fn list(layout: &Layout) -> PathBuf {
     layout.state.join("services").join("stopped.json")
 }
 
-fn admission(layout: &Layout) -> PathBuf {
+pub(crate) fn admission(layout: &Layout) -> PathBuf {
     layout.state.join("services").join("admitted")
 }
 
@@ -51,7 +51,7 @@ pub(crate) fn will_stop(layout: &Layout, running: Vec<String>) -> Result<()> {
     }
     let list = list(layout);
     let folder = list.parent().unwrap_or(&layout.state);
-    fs::create_dir_all(folder).map_err(|error| at(folder, error))?;
+    files::make_folder(folder).map_err(|error| at(folder, error))?;
     let bytes = serde_json::to_vec(&names).map_err(|error| error.to_string())?;
     files::atomic_write(&list, &bytes).map_err(|error| at(&list, error))
 }
@@ -62,7 +62,7 @@ pub(crate) fn admit(layout: &Layout, folder: &Path) -> Result<File> {
     let path = admission(layout);
     let write = || {
         let new = path.with_extension("new");
-        fs::create_dir_all(path.parent().unwrap_or(&path))?;
+        files::make_folder(path.parent().unwrap_or(&path))?;
         match fs::remove_file(&new) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
             _ => {}

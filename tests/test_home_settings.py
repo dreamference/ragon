@@ -48,7 +48,8 @@ CODEX = {
         "experimental_windows_sandbox",
     ),
     *("guardian_approval", "in_app_local_automation", "memories", "network_proxy"),
-    *("non_prefixed_mcp_tool_names", "plugins", "remote_plugin", "remote_sessions", "shell_tool"),
+    *("non_prefixed_mcp_tool_names", "plugin_sharing", "plugins", "remote_plugin"),
+    *("remote_sessions", "shell_tool"),
     *("view_image",),
 }
 # No switch of a user's: a test's recorder, a Cargo feature, a requirements table and made-up names.
@@ -203,12 +204,13 @@ def test_a_damaged_opt_in_switch_leaves_the_built_ragon_running(account):
 def _offers_the_browser(account, value: str) -> bool:
     """Whether one `ragon app-server` start offers the composer the browser.
 
-    The evidence is the file it leaves for the desktop app, with `browser_use` off so that only
+    The evidence is the record it leaves for the desktop app, with `browser_use` off so that only
     `browser_composer` can ask for it.
     """
     model = Model([], lambda n: 100)
     threading.Thread(target=model.serve_forever, daemon=True).start()
     home = account / "home"
+    instance = "0123456789abcdef" * 2
     (home / "config.toml").write_text(
         f"[features]\nbrowser_use = false\nbrowser_composer = {value}\n"
     )
@@ -220,17 +222,22 @@ def _offers_the_browser(account, value: str) -> bool:
         "DREAMFERENCE_CONFIG_PATH": str(account / "ragon.toml"),
         "DREAMFERENCE_RAGON_GMAIL": "false",
         "NO_COLOR": "1",
+        "CODEX_RAGON_APP_SERVER_INSTANCE": instance,
     }
     try:
-        done = subprocess.run(
-            [RAGON, "app-server"], cwd=account / "work", env=env, capture_output=True, text=True,
-            timeout=170, stdin=subprocess.DEVNULL,
+        server = subprocess.Popen(
+            [RAGON, "app-server"], cwd=account / "work", env=env, text=True,
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         )  # fmt: skip
+        try:
+            said = "".join(server.communicate(timeout=170))
+        finally:
+            server.kill()
     finally:
         model.shutdown()
         model.server_close()
-    assert done.returncode == 0, (done.stdout + done.stderr)[-3000:]
-    return (home / "browser" / "switchable.json").exists()
+    assert server.returncode == 0, said[-3000:]
+    return (home / "browser" / f"app-server.{server.pid}.{instance}.json").exists()
 
 
 @pytest.mark.installed_binary

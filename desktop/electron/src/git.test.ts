@@ -73,6 +73,27 @@ describe("window-side git", () => {
     expect(await git.repositories(parent)).toEqual([path.join(parent, "one")]);
   });
 
+  it("says which repository a folder is in and where, by the disk and not by the spelling (#2804, #2803)", async () => {
+    const root = repo();
+    fs.mkdirSync(path.join(root, "sub", "deep"), { recursive: true });
+    expect(await git.enclosing(root)).toEqual({ root, inside: "" });
+    expect(await git.enclosing(path.join(root, "sub", "deep") + path.sep)).toEqual({ root, inside: "sub/deep" });
+    // Not in one, though there is one below it; and folders that are not there or not named in full.
+    const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-parent-")));
+    fs.renameSync(root, path.join(parent, "one"));
+    expect(await git.enclosing(parent)).toBeNull();
+    expect(await git.enclosing(path.join(parent, "gone"))).toBeNull();
+    expect(await git.enclosing("one")).toBeNull();
+    if (process.platform === "win32") {
+      const sub = path.join(parent, "one", "sub");
+      expect(await git.enclosing(sub.toUpperCase())).toEqual({ root: path.join(parent, "one"), inside: "sub" });
+      expect(await git.enclosing(`\\\\?\\${sub}`)).toEqual({ root: path.join(parent, "one"), inside: "sub" });
+    } else {
+      fs.symlinkSync(path.join(parent, "one", "sub"), path.join(parent, "link"));
+      expect(await git.enclosing(path.join(parent, "link", "deep"))).toEqual({ root: path.join(parent, "one"), inside: "sub/deep" });
+    }
+  });
+
   it("shows the Unstaged scope with untracked files, and stages one hunk of two", async () => {
     const root = repo();
     const status = await git.status(root);
@@ -357,11 +378,12 @@ describe("editors", () => {
     const savedPath = process.env.PATH;
     process.env.PATH = "";
     try {
-      const found = findEditors(home, []);
-      expect(found).toEqual([
+      const found = [
         { id: "code", name: "VS Code", command: "/usr/share/code/code" },
         { id: "pycharm", name: "PyCharm", command: "/opt/pycharm/bin/pycharm.sh" },
-      ]);
+      ];
+      // On Windows such a name says no drive, so it names no program there (tracker #4181).
+      expect(findEditors(home, [])).toEqual(process.platform === "win32" ? [] : found);
       expect(openCommand(found[0], "/r/a.txt", 12)).toEqual({ command: "/usr/share/code/code", args: ["--goto", "/r/a.txt:12"] });
       expect(openCommand(found[1], "/r/a.txt", 12)).toEqual({ command: "/opt/pycharm/bin/pycharm.sh", args: ["--line", "12", "/r/a.txt"] });
       expect(openCommand(found[1], "/r/a.txt", null).args).toEqual(["/r/a.txt"]);
@@ -521,6 +543,24 @@ describe("git on a Mac without the Command Line Tools", () => {
   });
 });
 
+describe("git ended at its time limit (#4178)", () => {
+  it.skipIf(process.platform === "win32")("may have done its work, and says what to look at; one that only reads says no more than that", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-slow-"));
+    nodeScript(dir, "git", 'if (process.argv.includes("config")) process.exit(0); process.stderr.write("Everything up-to-date"); setInterval(() => {}, 1000);\n');
+    const savedPath = process.env.PATH;
+    process.env.PATH = [dir, savedPath].join(path.delimiter);
+    const said = (args: string[]) => git.git(dir, args, undefined, 1000).then(() => "it worked", (error: Error) => error.message);
+    try {
+      expect(await said(["push", "--porcelain"])).toBe("git push did not finish within 1 s and was ended. It may have done all of its work or only a part. Look at the repository's status and log, and at the branch on the remote.");
+      expect(await said(["commit", "--quiet"])).toBe("git commit did not finish within 1 s and was ended. It may have done all of its work or only a part. Look at the repository's status and log.");
+      expect(await said(["status"])).toBe("git status did not finish within 1 s and was ended.");
+    } finally {
+      process.env.PATH = savedPath;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 20_000);
+});
+
 describe("git given input it does not read", () => {
   it.skipIf(process.platform === "win32")("answers with git's refusal, and the pipe it closed throws nothing", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-git-closed-"));
@@ -568,7 +608,9 @@ describe("git a repository ships", () => {
 
   it("takes `.com` before `.exe` on Windows, and no drive-relative folder", () => {
     expect(programOnPath("git", "win32", "C:git;bin;;.")).toBeNull();
-    expect(programOnPath("C:\\Git\\cmd\\git.exe", "win32", "")).toBe("C:\\Git\\cmd\\git.exe");
+    const git = "C:\\Git\\cmd\\git.exe";
+    expect(programOnPath(git, "win32", "", { isFile: (file) => file === git })).toBe(git);
+    expect(programOnPath(git, "win32", "", { isFile: (file) => file === `${git}.exe` })).toBeNull();
   });
 
   it.runIf(process.platform === "win32")("leaves a `git.exe` at the repository's top unrun", async () => {

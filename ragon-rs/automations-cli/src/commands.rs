@@ -3,7 +3,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
-use std::process::Command as ProcessCommand;
 
 use chrono::{TimeZone, Utc};
 use ragon_automations::{
@@ -623,10 +622,7 @@ fn run_editor_on_temp(env: &Environment, initial_raw: &str) -> Result<String, St
     write_private_file(&tmp_path, initial_raw.as_bytes())
         .map_err(|err| format!("could not write temporary file: {err}"))?;
 
-    let status_res = ProcessCommand::new(program)
-        .args(editor_args)
-        .arg(&tmp_path)
-        .status();
+    let status_res = ragon_safegit::programs::given(program).and_then(|mut command| command.args(editor_args).arg(&tmp_path).status());
     let edited_res = std::fs::read_to_string(&tmp_path);
     let _ = std::fs::remove_file(&tmp_path);
 
@@ -1230,7 +1226,7 @@ fn cmd_run_one(env: &Environment, args: &[String]) -> Output {
         return Output::err(1, "ragon automations run-one: `ragon-automation-run-one` is not installed\n");
     };
     let (program, prefix) = runner.split_first().expect("non-empty runner argv");
-    match ProcessCommand::new(program).args(prefix).args(args).status() {
+    match ragon_safegit::programs::given(program).and_then(|mut command| command.args(prefix).args(args).status()) {
         Ok(status) => Output {
             stdout: String::new(),
             stderr: String::new(),

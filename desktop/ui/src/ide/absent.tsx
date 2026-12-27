@@ -14,6 +14,7 @@ export const fetch = (): Promise<never> => Promise.reject(refuse("This"));
 export const canAdmin = (_session: unknown): boolean => false;
 export const adminOnlyInBrowser = (_host: string, _session: unknown): boolean => false;
 export const webSession = (): Promise<null> => Promise.resolve(null);
+export const webWindowOwner = (_session: unknown): Promise<null> => Promise.resolve(null);
 export const mockPrimary = (): null => null;
 export const webAdminMessage = (): Promise<never> => Promise.reject(refuse("Admin"));
 export const connectAdmin = (): Promise<never> => Promise.reject(refuse("Admin"));

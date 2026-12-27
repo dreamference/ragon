@@ -138,7 +138,7 @@ pub struct SystemCommands;
 
 impl Commands for SystemCommands {
     fn run(&self, program: &str, args: &[OsString]) -> Result<(), String> {
-        let mut command = std::process::Command::new(program);
+        let mut command = ragon_safegit::programs::given(program).and_then(|program| program.into_program()).map_err(|error| format!("could not run {program}: {error}"))?;
         command.stdin(std::process::Stdio::null());
         for arg in args {
             #[cfg(windows)]
@@ -164,9 +164,7 @@ impl Commands for SystemCommands {
     }
 
     fn has(&self, program: &str) -> bool {
-        std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
-            .unwrap_or(false)
+        ragon_safegit::programs::find(program).is_ok()
     }
 }
 

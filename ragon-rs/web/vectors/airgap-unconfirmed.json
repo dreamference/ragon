@@ -1,0 +1,41 @@
+{
+  "about": "What the node's answer to airgap.status says of an air gap that is set to on and is not confirmed, and the sentence that the web server lets through. Read by ragon-rs/web/src/sidecars.rs and desktop/ui/src/admin/pages/sidecars/SidecarsPage.test.tsx.",
+  "cases": [
+    {
+      "name": "an environment value",
+      "reason": "an environment value keeps the export on",
+      "shown": "Air-gap is set to on for this node, but not confirmed: an environment value keeps the export on."
+    },
+    {
+      "name": "an environment value, with what to do",
+      "reason": "an environment value keeps the export on: DREAMFERENCE_RAGON_AIRGAPPED says off where the telemetry export runs, and it overrides this setting; remove it there, restart Ragon and set the air gap to on again",
+      "shown": "Air-gap is set to on for this node, but not confirmed: an environment value keeps the export on: DREAMFERENCE_RAGON_AIRGAPPED says off where the telemetry export runs, and it overrides this setting; remove it there, restart Ragon and set the air gap to on again."
+    },
+    {
+      "name": "nobody answered",
+      "reason": "no telemetry export has answered that it reads the air gap as on",
+      "shown": "Air-gap is set to on for this node, but not confirmed: no telemetry export has answered that it reads the air gap as on."
+    },
+    {
+      "name": "an unknown reason with a private path",
+      "reason": "cannot open /home/user/private/telemetry: Permission denied",
+      "shown": "Air-gap is set to on for this node, but not confirmed: the telemetry export on the node gives the reason."
+    },
+    {
+      "name": "a known reason with something added",
+      "reason": "the export has not ended; this could not be written down: /home/user/private/note",
+      "shown": "Air-gap is set to on for this node, but not confirmed: the telemetry export on the node gives the reason."
+    },
+    {
+      "name": "a reason over the limit",
+      "reason": "/home/user/private/",
+      "repeat": 60,
+      "shown": "Air-gap is set to on for this node, but not confirmed: the telemetry export on the node gives the reason."
+    },
+    {
+      "name": "no reason",
+      "reason": null,
+      "shown": "Air-gap is set to on for this node, but not confirmed: the telemetry export on the node gives the reason."
+    }
+  ]
+}

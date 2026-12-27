@@ -77,12 +77,12 @@ fn repository_dirs(root: &Path) -> Vec<PathBuf> {
     repos
 }
 
-fn git_command(git: &Path) -> Command {
-    let mut cmd = Command::new(git);
+fn git_command(git: &Path) -> std::io::Result<Command> {
+    let mut cmd = ragon_safegit::programs::given(git)?.into_program()?;
     // `GIT_CONFIG_NOSYSTEM=1` drops MinGit's system `/etc/gitconfig`, where Windows `core.longpaths`
     // normally lives; restore-check and retention paths easily exceed 260 characters (`MAX_PATH`).
     cmd.args(["-c", "core.longpaths=true"]).env("GIT_CONFIG_NOSYSTEM", "1");
-    cmd
+    Ok(cmd)
 }
 
 /// Removes a scratch or superseded folder tree, clearing read-only bits first so `0444` Git
@@ -121,6 +121,7 @@ pub fn remove_tree(path: &Path) {
 pub fn repositories_sound(root: &Path, git: &Path) -> Result<(), String> {
     for repo in repository_dirs(root) {
         let out = git_command(git)
+            .map_err(|e| format!("git fsck did not run: {e}"))?
             .arg("-C")
             .arg(&repo)
             .args(["fsck", "--full", "--no-dangling", "--no-progress"])
@@ -139,6 +140,7 @@ pub fn repository_refs(root: &Path, git: &Path) -> Option<Refs> {
     let mut found = Refs::new();
     for repo in repository_dirs(root) {
         let out = git_command(git)
+            .ok()?
             .arg("-C")
             .arg(&repo)
             .args(["for-each-ref", "--format=%(refname) %(objectname)"])
@@ -241,6 +243,7 @@ pub fn take(forgejo: &Forgejo, git: &Path, node_id: &str) -> Result<PathBuf, Str
             let dir = paths.repositories().join(owner).join(format!("{repo}.git"));
             if !repo_refs.is_empty() && size(&dir) < BUNDLE_LIMIT_BYTES {
                 let out = git_command(git)
+                    .map_err(|e| format!("git bundle did not run: {e}"))?
                     .arg("-C")
                     .arg(&dir)
                     .args(["bundle", "create", "--quiet"])
@@ -475,6 +478,7 @@ mod tests {
 
     fn git(dir: &Path, args: &[&str]) {
         let out = git_command(Path::new("git"))
+            .unwrap()
             .arg("-C")
             .arg(dir)
             .args(["-c", "user.name=t", "-c", "user.email=t@forge.invalid"])

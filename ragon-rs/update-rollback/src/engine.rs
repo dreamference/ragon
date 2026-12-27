@@ -1,7 +1,7 @@
 use crate::cli::{by_job, told};
 use crate::files::{self, Change, Launch, Manifest};
-use crate::record::{Attempt, Generation, Operation, Record, State, check_id};
-use crate::{Host, Layout, Result};
+use crate::record::{Attempt, Generation, Moment, Operation, Record, State, check_id};
+use crate::{Host, Layout, Result, ours};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -73,6 +73,8 @@ pub enum Outcome {
     Restart,
     /// Rollback is set up.
     Adopted,
+    /// Rollback is not set up, and the copy of the installed version is kept, for this reason.
+    Kept(String),
     /// Nothing was unfinished.
     Nothing,
     /// The target is installed.
@@ -165,6 +167,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             ));
         }
         files::manifest(self.layout, &record.installed)?;
+        self.saved_is_ours()?;
         let paths: Vec<PathBuf> = update
             .changes
             .iter()
@@ -193,7 +196,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         paths: &[PathBuf],
     ) -> Result<Generation> {
         files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)?;
-        files::save(&self.layout.saved(&record.installed.id), paths)?;
+        files::save(&self.saved(&record.installed.id)?, paths)?;
         let target = files::build(
             self.layout,
             update.id,
@@ -222,6 +225,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             "state": record.state,
             "update": record.installed.number(),
             "activated": record.activated,
+            // Whole seconds, rounded up; absent if not known.
+            "age": self.age_ms(&record).map(|age| age.div_ceil(1000)),
             "untried": self.enabled && record.previous.is_some() && record.watchdog.is_none(),
             "open": crate::open_paths(self.layout, |path| self.host.trusted(path)),
         })
@@ -331,11 +336,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         };
         let manifest = self.check(&previous, None)?;
         files::manifest(self.layout, &record.installed)?;
-        self.guard_space(
-            0,
-            &files::saved_paths(&self.layout.saved(&previous.id))?,
-            false,
-        )?;
+        self.guard_space(0, &self.saved_paths(&previous.id)?, false)?;
         self.host.guards()?;
         self.host.busy()?;
         Ok(Plan {
@@ -388,7 +389,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if self.host.healthy() {
             return refuse("The installed version is healthy");
         }
-        let at = match self.in_window(record.activated, record.activated) {
+        let at = match self.in_window(&record, None) {
             Ok(at) => at,
             Err(why) => return refuse(&why),
         };
@@ -396,17 +397,33 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         self.start_rollback(record, plan, "watchdog")
     }
 
-    /// The present time, if it is known, not before `earliest`, and inside the watchdog's window.
-    fn in_window(&self, activated: u64, earliest: u64) -> Result<u64> {
-        let now = self
-            .host
-            .now()
-            .filter(|now| activated != 0 && *now >= earliest)
-            .ok_or("The time since the update is not known")?;
-        if now - activated > WATCHDOG_WINDOW_S {
-            return Err("The time for an automatic rollback is over".into());
+    pub(crate) fn moment(&self) -> Option<Moment> {
+        Some(Moment {
+            boot: self.host.boot().ok()?,
+            ms: self.host.elapsed_ms()?,
+        })
+    }
+
+    /// The milliseconds since the installed version was committed, if they are known.
+    fn age_ms(&self, record: &Record) -> Option<u64> {
+        record.since.as_ref()?.until(&self.moment()?)
+    }
+
+    /// The present [`Host::elapsed_ms`], if the time since the update is known and inside the watchdog's
+    /// window. `last` is the reading before this one.
+    fn in_window(&self, record: &Record, last: Option<u64>) -> Result<u64> {
+        let since = record.since.as_ref();
+        let now = since
+            .zip(self.age_ms(record))
+            .map(|(since, age)| (age, since.ms + age))
+            .filter(|(_, now)| last.is_none_or(|last| *now >= last));
+        match now {
+            None => Err("The time since the update is not known".into()),
+            Some((age, _)) if age > WATCHDOG_WINDOW_S * 1000 => {
+                Err("The time for an automatic rollback is over".into())
+            }
+            Some((_, now)) => Ok(now),
         }
-        Ok(now)
     }
 
     fn alert_unless_done(&mut self, result: &Result<Outcome>) {
@@ -428,7 +445,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             asked_by,
         )?;
         let prepared = files::preallocate(&self.layout.reserve(), self.layout.reserve_bytes)
-            .and_then(|()| files::saved_paths(&self.layout.saved(&now.previous.id)))
+            .and_then(|()| self.saved_paths(&now.previous.id))
             .and_then(|paths| files::save(&self.layout.saved(&now.installed.id), &paths));
         if let Err(why) = prepared {
             return Err(self.abandon(record, &why));
@@ -478,10 +495,11 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 Ok(Outcome::Nothing)
             }
             State::Adopting => self.finish_adoption(record),
-            State::Leaving => {
+            State::Leaving | State::Kept => {
                 let why = record.result.clone();
-                self.leave(record, &why)
+                self.withdraw(record, &why)
             }
+            State::Fallback => self.fall_back_again(record),
             State::Repair => Err(format!("the installation needs repair: {}", record.result)),
             State::Claimed => {
                 let why = self.abandon(record, interrupted);
@@ -501,7 +519,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                     );
                 }
                 let target = target(&record);
-                if let Err(why) = self.check(&target, None) {
+                let checked = self.check(&target, None);
+                if let Err(why) = checked.and_then(|_| self.can_return_to(&target)) {
                     return self.go_back(record, &why);
                 }
                 if record.retries == 0 {
@@ -526,7 +545,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         if let Some(attempt) = record.watchdog.filter(|_| unconfirmed(&record)) {
             // A time inside the record is older than the record. Only a clock read after the write
             // shows that the record was on the disk in time, and nothing has been stopped yet.
-            if let Err(why) = self.in_window(record.activated, attempt.at) {
+            if let Err(why) = self.in_window(&record, Some(attempt.at)) {
                 return Err(self.abandon(record, &why));
             }
         }
@@ -546,8 +565,9 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let moved = match changes {
             Some(changes) => changes
                 .iter()
-                .try_for_each(|change| files::with_room(&reserve, || files::apply(change))),
-            None => files::with_room(&reserve, || files::restore(&self.layout.saved(&target.id))),
+                .try_for_each(|change| files::with_room(&reserve, || files::apply(change)))
+                .map_err(|error| error.to_string()),
+            None => self.restore(&target.id),
         };
         if let Err(error) = moved {
             let why = format!("a file outside the versions could not be written: {error}");
@@ -557,6 +577,14 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             } else {
                 self.repair(record, &why)
             };
+        }
+        // Before the new version runs: its own program finishes what it leaves unfinished.
+        if changes.is_some() {
+            let folder = self.layout.generation(&target.id);
+            if let Err(why) = self.host.replace_rescue(&folder) {
+                let why = format!("ragon-rescue could not be replaced: {why}");
+                return self.go_back(record, &why);
+            }
         }
         record.state = State::Checking;
         self.write(&record)?;
@@ -569,7 +597,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         }
     }
 
-    fn try_start(&mut self, generation: &Generation, manifest: &Manifest) -> Result<()> {
+    pub(crate) fn try_start(&mut self, generation: &Generation, manifest: &Manifest) -> Result<()> {
         self.host
             .start(&self.layout.generation(&generation.id), &manifest.launch)?;
         if self.host.healthy() {
@@ -599,6 +627,8 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             record.leftovers.push(old.id);
         }
         record.activated = self.host.now().unwrap_or(0);
+        // Before the write, so the age counted from here is never too small.
+        record.since = self.moment();
         record.watchdog = None;
         record.result = if unhealthy.is_some() { UNHEALTHY } else { DONE }.into();
         settle(&mut record);
@@ -616,6 +646,10 @@ impl<H: Host + ?Sized> Engine<'_, H> {
 
     /// Start the version that was installed before, with its files outside the generations.
     fn go_back(&mut self, mut record: Record, why: &str) -> Result<Outcome> {
+        let manifest = match self.can_return_to(&record.installed) {
+            Ok(manifest) => manifest,
+            Err(error) => return self.repair(record, &format!("{why}; then {error}")),
+        };
         record.returning = true;
         record.state = State::Held;
         self.write(&record)?;
@@ -625,17 +659,12 @@ impl<H: Host + ?Sized> Engine<'_, H> {
                 &format!("{why}; then the services did not stop: {error}"),
             );
         }
-        let saved = self.layout.saved(&record.installed.id);
-        if let Err(error) = files::with_room(&self.layout.reserve(), || files::restore(&saved)) {
+        if let Err(error) = self.restore(&record.installed.id) {
             return self.repair(
                 record,
                 &format!("{why}; then a saved file could not be restored: {error}"),
             );
         }
-        let manifest = match files::manifest(self.layout, &record.installed) {
-            Ok(manifest) => manifest,
-            Err(error) => return self.repair(record, &format!("{why}; then {error}")),
-        };
         let started = self.try_start(&record.installed.clone(), &manifest);
         if record.operation == Some(Operation::Update) {
             record.leftovers.push(target(&record).id);
@@ -655,20 +684,22 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     /// An interrupted rollback from a version that was already broken ends on its target.
     fn stay(&mut self, record: Record, why: &str) -> Result<Outcome> {
         let target = target(&record);
+        let manifest = match self.can_return_to(&target) {
+            Ok(manifest) => manifest,
+            Err(error) => return self.repair(record, &format!("{why}; then {error}")),
+        };
         if let Err(error) = self.host.stop() {
             return self.repair(
                 record,
                 &format!("{why}; then the services did not stop: {error}"),
             );
         }
-        let saved = self.layout.saved(&target.id);
-        if let Err(error) = files::with_room(&self.layout.reserve(), || files::restore(&saved)) {
+        if let Err(error) = self.restore(&target.id) {
             return self.repair(
                 record,
                 &format!("{why}; then a saved file could not be restored: {error}"),
             );
         }
-        let manifest = files::manifest(self.layout, &target)?;
         let failed = self.try_start(&target, &manifest).err();
         self.commit(record, failed)
     }
@@ -719,17 +750,53 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     pub(crate) fn write(&mut self, record: &Record) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
-        let path = self.layout.record();
-        files::with_room(&self.layout.reserve(), || {
-            self.host.write_record(&path, &bytes)
-        })
-        .map_err(|error| {
-            format!(
-                "the update record {} could not be written: {error}",
-                path.display()
-            )
-        })
+        let (bytes, more) = record.to_files(self.layout)?;
+        // The record last: until then the one that is there still finds what belongs to it.
+        let more = more.map(|more| (self.layout.record_more(), more));
+        for (path, bytes) in more.into_iter().chain([(self.layout.record(), bytes)]) {
+            files::with_room(&self.layout.reserve(), || {
+                self.host.write_record(&path, &bytes)
+            })
+            .map_err(|error| {
+                format!(
+                    "the update record {} could not be written: {error}",
+                    path.display()
+                )
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Nobody but an administrator can have written the saved copies, or put a folder in their place.
+    fn saved_is_ours(&self) -> Result<()> {
+        let trusted = |path: &Path| self.host.trusted(path);
+        ours::check(&self.layout.state.join("saved"), &trusted)
+    }
+
+    /// Where the copies saved for the version `id` are, for whoever reads or replaces them.
+    fn saved(&self, id: &str) -> Result<PathBuf> {
+        self.saved_is_ours()?;
+        Ok(self.layout.saved(id))
+    }
+
+    /// The files that [`Engine::restore`] writes for the version `id`, when every copy of them is good.
+    fn saved_paths(&self, id: &str) -> Result<Vec<PathBuf>> {
+        files::saved_paths(&self.saved(id)?)
+    }
+
+    /// All that is read to start `version` again, with its files outside the generations. Whoever goes back
+    /// or stays asks before the stop: what runs then goes on when the answer is no.
+    fn can_return_to(&self, version: &Generation) -> Result<Manifest> {
+        self.saved_paths(&version.id)
+            .map_err(|error| format!("a saved file could not be restored: {error}"))?;
+        files::manifest(self.layout, version)
+    }
+
+    /// Put the copies saved for the version `id` back.
+    fn restore(&self, id: &str) -> Result<()> {
+        let saved = self.saved(id)?;
+        files::with_room(&self.layout.reserve(), || files::restore(&saved))
+            .map_err(|error| error.to_string())
     }
 
     /// Best effort: what cannot be deleted stays listed and is tried again by the next operation.
@@ -738,7 +805,9 @@ impl<H: Host + ?Sized> Engine<'_, H> {
         let kept = |id: &str| {
             record.installed.id == id || record.previous.as_ref().is_some_and(|old| old.id == id)
         };
-        let saved = std::fs::read_dir(self.layout.state.join("saved"));
+        // Through a link it would be another folder that is emptied.
+        let saved = self.saved_is_ours().ok();
+        let saved = saved.and_then(|()| std::fs::read_dir(self.layout.state.join("saved")).ok());
         for folder in saved.into_iter().flatten().flatten() {
             let previous = record
                 .previous
@@ -785,7 +854,7 @@ impl<H: Host + ?Sized> Engine<'_, H> {
     }
 
     /// Seal, hashes, data, images and models of a target.
-    fn check(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
+    pub(crate) fn check(&self, target: &Generation, from: Option<&Generation>) -> Result<Manifest> {
         let manifest = files::verify(self.layout, target)?;
         for (name, id) in &manifest.launch.images {
             if !self.host.image_present(id) {
@@ -882,6 +951,14 @@ pub(crate) fn settled(record: Record) -> Result<Record> {
         State::Adopting | State::Leaving => {
             Err("update rollback is being set up; restart this machine to finish that".into())
         }
+        State::Kept => Err(format!(
+            "update rollback was not set up ({}), and the installed version has not been started since; restart this machine to finish that",
+            record.result
+        )),
+        State::Fallback => Err(format!(
+            "the installed files do not start, and the kept copy of version {} runs in their place ({}). It cannot be updated from here yet (tracker #216). If the installed files are repaired, restart this machine: they are then tried again",
+            record.installed.version, record.result
+        )),
         _ => Err("an update or rollback is unfinished; run ragon-rescue --resume".into()),
     }
 }

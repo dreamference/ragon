@@ -24,7 +24,6 @@ use std::io::Write as _;
 use std::net::ToSocketAddrs as _;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -625,7 +624,7 @@ impl Transport for Real {
         if let Err(lost) = Real::check(record, &address) {
             return lost;
         }
-        let mut command = Command::new("ssh");
+        let mut command = ragon_safegit::programs::start("ssh");
         command.args(options);
         if input.is_none() {
             // Without -n, Windows' ssh waits for end of input on a null stdin after the node has answered.
@@ -658,7 +657,10 @@ impl Transport for Real {
 
     fn git(&self, repo: &Path, args: &[String], remote: Option<&Record>) -> Reply {
         let words: Vec<&str> = args.iter().map(String::as_str).collect();
-        let mut command = ragon_safegit::command(repo, &words);
+        let mut command = match ragon_safegit::command(repo, &words) {
+            Ok(command) => command,
+            Err(error) => return reply_of(Err(error)),
+        };
         if let Some(record) = remote {
             let (Some(address), Some(options)) = (self.address(record), Real::ssh_options(record)) else {
                 return Reply::lost(&format!("{} is not on the network", record.name));
@@ -685,7 +687,11 @@ impl Transport for Real {
 }
 
 /// `child`'s output, its stdout and stderr read while it runs; killed after `timeout`.
-pub(crate) fn wait_bounded(mut child: std::process::Child, timeout: Duration) -> std::io::Result<std::process::Output> {
+pub(crate) fn wait_bounded(
+    child: impl Into<ragon_safegit::programs::Started>,
+    timeout: Duration,
+) -> std::io::Result<std::process::Output> {
+    let mut child = child.into();
     let drain = |pipe: Option<Box<dyn std::io::Read + Send>>| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();

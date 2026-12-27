@@ -163,7 +163,7 @@ impl Checkout<'_> {
 fn ls_files(dir: &Path, args: &[&str]) -> Result<Vec<Vec<u8>>> {
     let mut all = vec!["--no-optional-locks", "ls-files", "-z"];
     all.extend_from_slice(args);
-    let mut command = ragon_safegit::command(dir, &all);
+    let mut command = ragon_safegit::command(dir, &all).context("running git ls-files")?;
     // For the warning read below.
     command.env("LC_ALL", "C");
     let output = ragon_safegit::run(command, std::time::Duration::from_secs(600))

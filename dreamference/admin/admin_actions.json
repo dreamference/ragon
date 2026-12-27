@@ -150,7 +150,6 @@
     "node.user.devices": "the signed-in devices of one account",
     "node.user.sessions": "the running sessions of one account",
     "node.user.removed": "the removed accounts whose data is still kept",
-    "power.plugs": "the configured power plugs",
     "signal.instances": "the configured signal bridge instances",
     "signal.untrusted": "the contacts whose safety number changed",
     "swe-bench.files": "the hook, rule and prompt files in the node's SWE-bench folder",
@@ -631,7 +630,7 @@
     "node.power-config.plug": {
       "inputs": {
         "plug": "name",
-        "host": "pick:power.plugs",
+        "host": "hostname",
         "kind": [
           "shelly"
         ],
@@ -648,7 +647,7 @@
     "node.power-config.node": {
       "inputs": {
         "name": "pick:node.list",
-        "plug": "pick:power.plugs",
+        "plug": "id",
         "via": "pick:node.list?"
       },
       "risk": "change",

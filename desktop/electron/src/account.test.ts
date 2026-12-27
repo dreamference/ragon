@@ -25,6 +25,33 @@ it("reads the company flag of the status and defaults it to false", () => {
 });
 
 describe("the window's account state", () => {
+  it("takes over which node and which API key it is, when the launcher says so", () => {
+    const line = (extra: object) => JSON.stringify({ lang: "en", text: {}, ...extra });
+    expect(parseState(line({ apiKey: true, primaryId: "node-1", apiKeyId: "0a" }))).toMatchObject({ primaryId: "node-1", apiKeyId: "0a" });
+    expect([parseState(line({ primaryId: null })).primaryId, parseState(line({ apiKeyId: 3 })).apiKeyId]).toEqual([undefined, undefined]);
+  });
+
+  it("does not confirm an incomplete account decision from the launcher", () => {
+    const complete = { ...STATE, primaryId: "node-1" };
+    expect(parseState(JSON.stringify(complete)).reachable).toBe(true);
+    for (const field of ["accounts", "setup", "signedIn", "apiKey"] as const) {
+      expect(parseState(JSON.stringify({ ...complete, [field]: undefined })).reachable).toBe(false);
+    }
+  });
+
+  it("refuses an incomplete status from the native launcher process", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "account-status-"));
+    try {
+      const launcher = nodeScript(dir, "status", `
+        if (JSON.stringify(process.argv.slice(2)) !== '["login","status","--json"]') process.exit(1);
+        console.log(JSON.stringify({ reachable: true, primaryId: "node-1", signedIn: false }));
+      `);
+      expect((await accountState(launcher, "en")).reachable).toBe(false);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("reads the last JSON line and keeps only what it knows", () => {
     const state = parseState(`a notice\n${JSON.stringify({ ...STATE, text: { ...STATE.text, Odd: 3 }, extra: "x" })}\n`);
     expect(state).toEqual({ ...STATE, text: STATE.text });

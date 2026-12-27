@@ -721,12 +721,13 @@ impl RealPullHost {
 
 impl PullHost for RealPullHost {
     fn start_pull(&self, _node: &str, args: &[String]) -> io::Result<Box<dyn Job>> {
-        Ok(Box::new(ChildJob::start(Command::new("ssh").args(args))?))
+        let mut command = ragon_safegit::programs::start("ssh").into_program()?;
+        Ok(Box::new(ChildJob::start(command.args(args))?))
     }
 
     fn start_routes(&self, nodes: &[String], lookup: bool) -> io::Result<Box<dyn Job>> {
         let mode = if lookup { "lookup" } else { "known" };
-        let mut command = Command::new(&self.python);
+        let mut command = ragon_safegit::programs::given(&self.python)?.into_program()?;
         command.args(["-c", ROUTES_PROGRAM, mode]).args(nodes);
         Ok(Box::new(ChildJob::start(&mut command)?))
     }

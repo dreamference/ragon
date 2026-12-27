@@ -346,7 +346,7 @@ fn run_script(script: &[u8], home: &Path, ragon: &Path) -> anyhow::Result<()> {
     };
     #[cfg(windows)]
     let mut command = {
-        let mut command = Command::new("powershell.exe");
+        let mut command = Command::new(ragon_safegit::programs::powershell());
         command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command"]);
         command.arg("try { Invoke-Expression ([Console]::In.ReadToEnd()) } catch { Write-Error $_; exit 1 }");
         command

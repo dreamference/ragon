@@ -157,6 +157,7 @@ class ModelGateApiServices:
                 call.notes.map(field)
             call.model = model
         tap = {"key": self.gate.caller_key(), "requests": 1, "carry": b"", "usage": None}
+        tap |= self.gate.account_tap()
         try:
             await self.route.while_present(call, self.forward(call, (service, port), body, tap))
         finally:

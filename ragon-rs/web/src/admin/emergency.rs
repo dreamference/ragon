@@ -101,7 +101,8 @@ impl Emergency for AdminCommand {
     fn call(&self, verb: &'static str, body: Value) -> Boxed<Option<Value>> {
         let (home, executable) = (self.home.clone(), self.executable.clone());
         Box::pin(async move {
-            let mut child = tokio::process::Command::new(&executable)
+            let program = ragon_safegit::programs::given(&executable).and_then(|program| program.into_program()).ok()?;
+            let mut child = tokio::process::Command::from(program)
                 .args(["node", "emergency", verb, "--json"])
                 .current_dir(&home)
                 .env("HOME", &home)

@@ -263,6 +263,18 @@ def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program()
         assert (NativeNode.here("linux"), NativeNode.here("win32")) == (native, False), lines
 
 
+def test_a_setup_elsewhere_sends_nobody_to_a_windows_box() -> None:
+    """Only the Windows half of a pair that is being set up can use the hint to run the setup there."""
+    from dreamference.advisor.native_node import NativeNode
+
+    for platform in ("linux", "darwin"):
+        said = NativeNode.refusal("box-b", platform)
+        assert said.startswith("box-b cannot be half of an Advisor pair")
+        assert "The Advisor for Windows comes in Ragon 0.9.13." in said
+        assert "advisor_windows_pair" not in said
+    assert "run it there, and then here again" in NativeNode.refusal("box-b", "win32")
+
+
 def _stopped(shipped, root: Path) -> None:
     assert shipped("status") == 3
     assert not list(root.glob("link.k*")) and not (root / "engine.pid").exists()

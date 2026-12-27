@@ -1,7 +1,7 @@
 """What a setup may change on this box, recorded before it starts so that a failed one can undo it."""
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -58,10 +58,24 @@ class SetupSnapshot:
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
 
-    def restore_files(self) -> None:
-        """Puts the state and link files back; one that did not exist is removed."""
+    def restore_files(self, stopped: AdvisorState) -> None:
+        """Puts the state and link files back; one that did not exist is removed.
+
+        A setup that was killed left a half on record, but none that serves, so that half goes: it
+        would keep the services off.
+
+        Args:
+            stopped: The record of the setup that failed. What it stopped, and what is still
+                stopping, is written with the state, so that an undo which is cut off after this has
+                it on record.
+        """
+        state = replace(self.state, services_off=stopped.services_off, stopping=stopped.stopping)
+        if not state.installed:
+            state.forget_setup()
         for name, data in self.files.items():
-            if data is None:
+            if name == STATE_NAME and state != self.state:
+                state.write(self.root)
+            elif data is None:
                 (self.root / name).unlink(missing_ok=True)
             else:
                 self.write_private(self.root / name, data)

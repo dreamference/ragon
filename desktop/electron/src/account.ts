@@ -8,10 +8,11 @@
 // reach here; the password is only ever in the request's body on the server's stdin, never in an
 // argument, a log line or an answer. No Electron here, so this tests on its own.
 
-import { execFile } from "node:child_process";
 
 import type { Requester } from "../../shared/login";
 import { command } from "./platform";
+import { execTimed, resultLost } from "../../shared/server";
+import { noRagon } from "./bridge";
 
 /** What the window is drawn from. */
 export interface AccountState {
@@ -35,6 +36,9 @@ export interface AccountState {
   user: string | null;
   role: string | null;
   apiKey: boolean;
+  /** The primary's own id, and a one-way mark of the API key in use: absent when there is none, and from an older launcher. */
+  primaryId?: string;
+  apiKeyId?: string;
   error: string | null;
   /** The primary at the remembered name shows another authority: the window asks once whether to trust it (pin.rs). */
   replaced: { name: string; certificate: string } | null;
@@ -67,7 +71,7 @@ export function parseState(stdout: string): AccountState {
   return {
     lang: str(value.lang) ?? "en",
     text,
-    reachable: value.reachable === true,
+    reachable: value.reachable === true && ["accounts", "setup", "signedIn", "apiKey"].every((key) => typeof value[key] === "boolean"),
     accounts: value.accounts === true,
     passwordLogin: value.passwordLogin === true || (value.passwordLogin === undefined && value.local === true),
     setup: value.setup === true,
@@ -79,6 +83,8 @@ export function parseState(stdout: string): AccountState {
     user: str(value.user),
     role: str(value.role),
     apiKey: value.apiKey === true,
+    primaryId: str(value.primaryId) ?? undefined,
+    apiKeyId: str(value.apiKeyId) ?? undefined,
     error: str(value.error),
     replaced: replaced(value.replaced),
   };
@@ -100,8 +106,8 @@ export type Run = (ragon: string, args: string[], env: NodeJS.ProcessEnv) => Pro
 export const runRagon: Run = (ragon, args, env) =>
   new Promise((resolve, reject) => {
     const started = command(ragon, args);
-    execFile(started.file, started.args, { env, timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+    execTimed(started.file, started.args, { env, timeout: TIMEOUT_MS, shell: started.shell, windowsHide: true, look: "Look at the sign-in state." }, (error, stdout, stderr) => {
+      if (error) reject(new Error(resultLost(error, stderr) ?? String(stderr || stdout || error.message).trim()));
       else resolve(String(stdout));
     });
   });
@@ -117,7 +123,7 @@ export async function accountState(ragon: string, locale: string, run: Run = run
  * certificate the question named. Resolves with whether it did, else its words.
  */
 export async function trustPrimary(ragon: string | null, certificate: string, locale: string, run: Run = runRagon, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; message: string | null }> {
-  if (!ragon) return { ok: false, message: "ragon is not installed" };
+  if (!ragon) return { ok: false, message: noRagon() };
   if (!FINGERPRINT.test(certificate)) return { ok: false, message: "That is not a certificate's fingerprint." };
   try {
     await run(ragon, ["login", "--reset-pin", "--certificate", certificate], withLocale(env, locale));

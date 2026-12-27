@@ -22,6 +22,7 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Child;
+#[cfg(all(test, unix))]
 use std::process::Command;
 use std::process::ExitStatus;
 use std::process::Stdio;
@@ -309,7 +310,7 @@ impl Origin {
 /// settings. Then, or when its level was fixed at `on` at its launch, the session says neither, and
 /// nothing is installed. No pipes: on Windows the window would inherit them and hold them open.
 pub fn open_from_session(ragon: &Path, thread: &str, root: Option<&str>, folder: Option<&Path>) -> Result<(), String> {
-    let mut command = Command::new(ragon);
+    let mut command = ragon_safegit::programs::given(ragon).map_err(|error| error.to_string())?;
     command.arg("app");
     if let Some((root, folder)) = root.zip(folder).filter(|_| crate::airgapped::open_at_launch()) {
         command.args([FROM_SESSION, root]).arg(folder);
@@ -870,7 +871,7 @@ pub fn launch(executable: &Path, args: &[String], log: Option<&Path>) -> std::io
 
 /// [`launch`], with a setuid sandbox helper for Chromium when one is to be used.
 pub fn launch_with(executable: &Path, args: &[String], log: Option<&Path>, helper: Option<&Path>) -> std::io::Result<Child> {
-    let mut command = Command::new(executable);
+    let mut command = ragon_safegit::programs::given(executable)?.into_program()?;
     command.args(args).stdin(Stdio::null());
     if let Some(helper) = helper {
         command.env(HELPER_VARIABLE, helper);
@@ -938,11 +939,7 @@ pub fn failure_lines(code: Option<i32>, log_text: &str, log: Option<&Path>) -> V
 /// The desktop entry is where `ragon-admin desktop` records the built binary's absolute path, so
 /// it finds a checkout's build without this crate knowing where the checkout is.
 pub fn find_executable() -> Option<PathBuf> {
-    if let Some(on_path) = std::env::var_os("PATH").and_then(|path| {
-        std::env::split_paths(&path)
-            .map(|dir| dir.join(EXECUTABLE))
-            .find(|candidate| is_executable(candidate))
-    }) {
+    if let Some(on_path) = ragon_safegit::programs::find_in(EXECUTABLE, std::env::var_os("PATH").as_deref()) {
         return Some(on_path);
     }
     if cfg!(windows) {

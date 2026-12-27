@@ -307,6 +307,11 @@ class NodeAdvertiser:
                 reach = f"sends browsers to the primary ({reach}). {elsewhere}"
             lines.append(f"Web UI (ragon web, port {WEB_PORT}): {reach}")
         lines.extend(cls.reach_notices(settings["advertise"], settings["web"], web_page))
+        # Not at the top: that package takes a while to load, and its gate imports this module.
+        from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
+
+        if (lost_guard := PsiGuardUnit.notice()) is not None:
+            lines.append(lost_guard)
         searxng = cls.searxng_published_address()
         lines.append(f"SearXNG published on: {searxng or 'not running'}")
         found = NodeBrowser.browse()

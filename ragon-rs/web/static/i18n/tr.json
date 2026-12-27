@@ -188,5 +188,22 @@
   "access.js.authorizeAppHost": "{host} üzerindeki {app}, Ragon hesabınızla giriş yapmak istiyor.",
   "access.js.authorizeApp": "{app}, Ragon hesabınızla giriş yapmak istiyor.",
   "access.js.allowNamed": "{app} uygulamasına izin ver",
-  "access.js.wrongAccount": "Bu ragon web başka bir hesaba ait."
+  "access.js.wrongAccount": "Bu ragon web başka bir hesaba ait.",
+  "access.invite.pageTitle": "Parolanızı seçin - Ragon",
+  "access.invite.heading": "Parolanızı seçin",
+  "access.invite.inviteIntro": "Bu düğümdeki hesabınız için bir ad ve parola seçin.",
+  "access.invite.resetIntro": "Hesabınız için yeni bir parola seçin. Açık oturumlarınız sona erer.",
+  "access.invite.codeIntro": "Davet kodunuzu girin veya size verilen bağlantıyı açın.",
+  "access.invite.repeat": "Parolayı tekrarlayın",
+  "access.invite.save": "Parolayı ayarla",
+  "access.invite.next": "Devam et",
+  "access.invite.notEncrypted": "Bu adres şifreli değil, bu yüzden burada parola belirlenemez. Bir yöneticiden yeni bir bağlantı isteyin.",
+  "access.js.inviteInvalid": "Bu bağlantı veya kod geçersiz, kullanılmış ya da süresi dolmuş. Yenisini isteyin.",
+  "access.js.inviteLimited": "Çok fazla deneme yapıldı. Birkaç dakika bekleyip tekrar deneyin.",
+  "access.js.inviteName": "Bir ad 1 ile 32 arasında harf, rakam, nokta, alt çizgi veya tire içerir.",
+  "access.js.invitePassword": "Bu parola kullanılamaz. 12 ile 256 arasında karakter kullanın ve yaygın bir parola seçmeyin.",
+  "access.js.inviteMismatch": "İki parola aynı değil.",
+  "access.js.inviteCompany": "Bunun yerine şirket hesabınızla giriş yapın.",
+  "access.js.inviteDone": "Parolanız ayarlandı. {name} olarak giriş yapın.",
+  "access.js.inviteElsewhere": "Parolanız ayarlandı. Kendi cihazınızda Ragon uygulamasında veya ragon login ile {name} olarak giriş yapın."
 }

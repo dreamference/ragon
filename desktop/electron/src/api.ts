@@ -60,6 +60,7 @@ export type FromView =
   | { type: "work/airgapped"; thread: string | null }
   /** The session's Advisor line (`ragon advise --status`) and `/advisor <question>` (`ragon advise "<question>"`), advisor.ts. */
   | { type: "work/advisor-status"; cwd: string | null; thread: string | null }
+  | { type: "work/browser-status" }
   | { type: "work/advise"; question: string; cwd: string | null; thread: string | null }
   /** `/airgapped default <level>` from the composer: the level new threads start at. */
   | { type: "work/airgapped-default"; level: "off" | "on" }
@@ -83,6 +84,7 @@ export type FromView =
   | { type: "context-menu"; x: number; y: number; editable: boolean; selection: string }
   /** Window-side git (git.ts): the review pane, commit, push and the pull-request page. */
   | { type: "git/repos"; cwd: string }
+  | { type: "git/enclosing"; cwd: string }
   | { type: "git/missing" }
   | { type: "git/status"; root: string }
   | { type: "git/diff"; root: string; scope: "unstaged" | "staged" | "commit" | "branch"; commit?: string | null }
@@ -95,7 +97,7 @@ export type FromView =
   | { type: "git/push"; root: string; force: boolean; thread: string | null }
   | { type: "git/pull-request"; root: string; thread: string | null }
   /** Managed worktrees and hand-off (worktree.ts); `root` is the worktree root from the agent's config. */
-  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null }
+  | { type: "worktree/create"; sourceCwd: string; base: string | null; withChanges: boolean; root: string | null; permanent?: boolean }
   | { type: "worktree/bind"; checkout: string; thread: string }
   | { type: "worktree/list"; sourceCwd: string; root: string | null }
   | { type: "worktree/remove"; sourceCwd: string; checkout: string; root: string | null; snapshot: string | null }
@@ -104,6 +106,7 @@ export type FromView =
   | { type: "worktree/handoff"; direction: "toLocal" | "toWorktree"; worktree: string; local: string; root: string | null; thread: string }
   | { type: "handoff/enabled" }
   | { type: "handoff/interrupted" }
+  | { type: "handoff/dismiss"; id: string }
   | { type: "handoff/send"; thread: string; cwd: string }
   | { type: "handoff/receive" }
   | { type: "git/branches"; root: string }
@@ -206,6 +209,7 @@ export type FromView =
   | { type: "mcpb/list" }
   /** A link's folder checked, and a project's origin remote (DESKTOP §16 B19). */
   | { type: "folder/check"; dir: string }
+  | { type: "folder/same"; dir: string; others: string[] }
   | { type: "git/origin"; dir: string }
   /** Undo in the plain Work view (desk-undo.ts, DESK_WORK §6.3): `ragon desk undo` run by the window, never through the server. */
   | { type: "desk/undo-list"; dir: string }
@@ -323,6 +327,16 @@ export interface Started {
 }
 
 /** The Advisor line: on (a node resolves and the level is not off), off, or unknown (the launcher did not answer). */
+/** Browser use in Work's composer, as the running server's own record (ask.ts) and this app's sends have it. */
+export interface BrowserStatus {
+  /** `@Browser` may turn browser use on for one new chat; false where it is on already or held off; null: the composer offers nothing. */
+  switchable: boolean | null;
+  /** The first-run message, as the launcher wrote it, where browser use is on. */
+  firstRun: unknown;
+  /** The chats that were started with browser use switched on, on this server. */
+  chats: string[];
+}
+
 export interface AdvisorStatus { state: "on" | "off" | "unknown"; node: string | null; level: "auto" | "verdict" | "off" | null }
 /** What `/advisor <question>` came to: the advice, or the one line that says why there is none. */
 export type AdvisorAnswer = { ok: true; text: string } | { ok: false; reason: string };

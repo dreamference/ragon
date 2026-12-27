@@ -38,7 +38,7 @@ pub(crate) struct Job<'a> {
 
 pub(crate) fn tool(args: &[&str]) -> Result<String> {
     let program = if cfg!(windows) {
-        let root = std::env::var_os("SystemRoot").ok_or("%SystemRoot% is not set")?;
+        let root = std::env::var_os("SystemRoot").filter(|root| std::path::Path::new(root).is_absolute()).ok_or("%SystemRoot% is not set to a full path")?;
         Path::new(&root).join("System32/schtasks.exe")
     } else if cfg!(target_os = "linux") {
         "/usr/bin/systemctl".into()
@@ -335,6 +335,19 @@ mod tests {
         let name = os::boot().unwrap();
         assert!(!name.is_empty());
         assert_eq!(os::boot().unwrap(), name);
+    }
+
+    /// Whether it counts a suspend needs a real one (#219); this shows that it runs, in milliseconds.
+    #[test]
+    fn the_clock_of_the_deadline_counts_milliseconds() {
+        let (started, first) = (std::time::Instant::now(), os::elapsed_ms().unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let passed = os::elapsed_ms().unwrap() - first;
+        let limit = started.elapsed().as_millis() + 50;
+        assert!(
+            passed >= 99 && u128::from(passed) <= limit,
+            "{passed} ms of {limit}"
+        );
     }
 
     /// Makes and removes a real task that runs as SYSTEM, so only on request and as an administrator.

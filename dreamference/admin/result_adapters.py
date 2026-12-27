@@ -933,7 +933,8 @@ class AdminResultAdapters:
             "configured": str(fields.get("configured") or fields.get("level") or "off"),
             "tier": str(fields.get("tier") or "user"),
             "overrideTier": _str_or_none(fields.get("overrideTier") or fields.get("override")),
-            "writable": bool(fields.get("writable", True)),
+            # A node of an older release said `writable`.
+            "writable": fields.get("configWritable", fields.get("writable")) is True,
             "lastAudit": last_audit,
             "items": sidecars,
         }

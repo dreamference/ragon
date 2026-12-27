@@ -19,6 +19,7 @@ path = "src/lib.rs"
 [dependencies]
 futures = { version = "0.3", default-features = false, features = ["std"] }
 ragon-airgapped = { path = "../airgapped" }
+ragon-safegit = { path = "../safegit" }
 ragon-web-server = { path = "../web" }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }

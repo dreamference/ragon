@@ -79,6 +79,18 @@ def test_every_forgiven_step_has_an_id_and_the_last_step_always_runs(job):
     assert "continue-on-error" not in steps[-1]
 
 
+@pytest.mark.parametrize("job", JOBS)
+def test_every_job_runs_on_a_runner_github_has(job):
+    """Every job runs on a runner GitHub has.
+
+    A job whose runner a repository variable names is skipped while the variable is unset, and
+    GitHub shows a skipped job as passed: the engine's device CTest was skipped in every run that
+    way (tracker #1093). engine-chat.yml checks the record of the GB10 hand run instead.
+    """
+    assert "vars." not in str(JOBS[job].get("if", ""))
+    assert "vars." not in str(JOBS[job]["runs-on"])
+
+
 def test_every_package_install_refreshes_the_package_list_first():
     """The hosted image's list goes stale and names packages the mirror no longer has (404)."""
     for job in JOBS.values():
@@ -120,4 +132,5 @@ def test_the_codex_suite_may_make_user_namespaces():
     steps = JOBS["built-ragon"]["steps"]
     suite = next(index for index, step in enumerate(steps) if step.get("id") == "a-cli-01")
     before = "\n".join(step.get("run", "") for step in steps[: suite + 1])
-    assert "sysctl -w kernel.apparmor_restrict_unprivileged_userns=0" in before
+    assert "bash scripts/ci/userns_profiles.sh bwrap unshare" in before
+    assert "sysctl -w" not in before
