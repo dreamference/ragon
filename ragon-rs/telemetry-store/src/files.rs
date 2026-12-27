@@ -2,9 +2,10 @@
 //! line, and `counters.json`. The OTLP file format has one signal in a file, so spans and events are two
 //! sets. The time in a name is the writer's clock when the segment was made.
 
-use crate::{Batch, Limits};
+use crate::counters::Counters;
+use crate::{Batch, Limits, fault};
 use ragon_log::telemetry::otlp::encode_batch;
-use ragon_log::telemetry::{Drops, private_dir, reason};
+use ragon_log::telemetry::{Drops, Record, private_dir, reason};
 use std::fs::{File, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -25,7 +26,7 @@ pub struct FileWriter {
     folder: PathBuf,
     /// The open segment of spans and that of events.
     open: [Option<File>; 2],
-    dropped: Drops,
+    counters: Counters,
 }
 
 impl FileWriter {
@@ -36,7 +37,7 @@ impl FileWriter {
         Ok(FileWriter {
             folder,
             open: [None, None],
-            dropped: Drops::new(),
+            counters: Counters::open(dir)?,
         })
     }
 
@@ -47,18 +48,17 @@ impl FileWriter {
         let mut stored = Vec::new();
         for (kind, line) in [spans, events].into_iter().enumerate() {
             let Some(mut line) = line else { continue };
+            let of_kind = |r: &&Record| r.is_span() == (kind == TRACES);
+            let records = batch.records.iter().filter(of_kind).count() as u64;
             line.push('\n');
             if let Err(e) = self.append(kind, line.as_bytes(), now_ms) {
-                eprintln!("telemetry-store: {}: {e}", self.folder.display());
+                fault(format_args!("{}: {e}", self.folder.display()));
                 // What is on the disk of it may be half a line, so the next one gets a new file.
                 self.open[kind] = None;
-                let lost = batch
-                    .records
-                    .iter()
-                    .filter(|r| r.is_span() == (kind == TRACES));
-                self.count(reason::STORAGE_ERROR, lost.count() as u64);
+                self.count(reason::STORAGE_ERROR, records);
                 continue;
             }
+            self.counters.wrote(records);
             line.pop();
             stored.push(line);
         }
@@ -95,31 +95,25 @@ impl FileWriter {
 
     /// Counts `n` records that were dropped before they came here.
     pub fn count(&mut self, reason: &'static str, n: u64) {
-        *self.dropped.entry(reason).or_default() += n;
+        self.counters.count(reason, n);
     }
 
     /// Counts what a producer lost and gives back what of it was not counted before. With `producer` the
     /// totals are those since its start, without one they are new.
-    pub fn count_reported(&mut self, _producer: Option<String>, _totals: Drops) -> Drops {
-        todo!("the files")
+    pub fn count_reported(&mut self, producer: Option<String>, totals: Drops) -> Drops {
+        self.counters.count_reported(producer, totals)
     }
 
-    /// Removes the segments whose records are older than the limit.
-    pub fn expire(&mut self, _now_ms: u64) {
-        todo!("the files")
-    }
+    /// Removes the segments whose records are older than the limit. Not written yet: nothing is removed.
+    pub fn expire(&mut self, _now_ms: u64) {}
 
     /// Replaces `counters.json`, if a count changed since.
     pub fn save_counters(&mut self) -> io::Result<()> {
-        todo!("the files")
+        self.counters.save()
     }
 
-    /// Saves the counters and closes the segments. Until `counters.json` is written here, the counts are
-    /// one line on the standard error.
-    pub fn close(self) -> io::Result<()> {
-        if !self.dropped.is_empty() {
-            eprintln!("telemetry-store: dropped {:?}", self.dropped);
-        }
-        Ok(())
+    /// Saves the counters and closes the segments.
+    pub fn close(mut self) -> io::Result<()> {
+        self.save_counters()
     }
 }

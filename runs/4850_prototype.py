@@ -185,12 +185,13 @@ class Store:
             wire.close()
 
     def stop(self) -> str:
-        """Lets go of the leash and gives back what it said on its standard error."""
+        """Lets go of the leash and gives back what it said on its standard error, and what it dropped."""
         assert self.process.stdin is not None and self.process.stderr is not None
         self.process.stdin.close()
         said = self.process.stderr.read().decode()
         assert self.process.wait(20) == 0, said
-        return said
+        dropped = json.loads((self.folder / "counters.json").read_bytes())["dropped"]
+        return said + (json.dumps(dropped) if dropped else "")
 
     def lines(self) -> list[bytes]:
         """Every line in its files."""

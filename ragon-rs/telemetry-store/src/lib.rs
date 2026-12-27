@@ -14,6 +14,7 @@
 //! Each part has its own file: the receiver, [`Queue`], [`FileWriter`] and, on the owner's side, [`Child`]. The records and their encoding are those of [`ragon_log::telemetry`].
 
 mod child;
+mod counters;
 mod files;
 mod queue;
 mod receiver;
@@ -24,6 +25,8 @@ pub use queue::{Batch, Full, Queue};
 pub use ragon_log::telemetry::Limits;
 
 use std::ffi::OsString;
+use std::fmt::Display;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 /// The name of the hidden subcommand of the two host programs.
@@ -60,7 +63,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> i32 {
     let dir = match (args.next(), args.next(), args.next()) {
         (Some(flag), Some(dir), None) if flag == "--dir" => PathBuf::from(dir),
         _ => {
-            eprintln!("Usage: {COMMAND} --dir DIR");
+            fault("the arguments are --dir DIR");
             return exit::USAGE;
         }
     };
@@ -74,4 +77,9 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> i32 {
 /// The child's whole life. Returns one of [`exit`]; the caller ends the process with it.
 pub fn run(config: Config) -> i32 {
     receiver::serve(config)
+}
+
+/// One line for the owner. It may be gone, and then nobody reads this and the store still ends as it should.
+fn fault(what: impl Display) {
+    let _ = writeln!(io::stderr(), "{COMMAND}: {what}");
 }
