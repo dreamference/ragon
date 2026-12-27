@@ -1582,7 +1582,7 @@ def test_the_offer_reads_the_switch_with_a_python_that_has_no_tomllib(
     tmp_path, release_server, remote_login, monkeypatch, config, offered
 ):
     """Apple's python3, the only one on a Mac node's PATH, is older than tomllib."""
-    state, calls = remote_login
+    state, _ = remote_login
     python = shlex.quote(sys.executable)
     monkeypatch.setitem(
         base.FAKE_TOOLS,
@@ -1600,6 +1600,7 @@ exec {python} "$@"''',
     assert result.returncode == 0, result.stdout + result.stderr
     assert ("Enable Remote Login (SSH)?" in result.stdout) == offered
     assert state.read_text() == ("on\n" if offered else "off\n")
+
 
 @pytest.mark.parametrize("variable", ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SUDO_USER"])
 def test_undo_is_refused_where_it_could_cut_the_session_it_runs_in(
