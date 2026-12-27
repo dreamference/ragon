@@ -892,10 +892,14 @@ class ApprovalCoordinator(
     inner class Preview internal constructor(val view: DiffView, record: FileChangeRecord, places: Places, val pending: PendingApproval?) {
         private val source = DiffSource(record, places, view)
 
+        /** Whether the request this window was opened for still waits, unchanged: without that neither button does anything. */
+        val waits: Boolean get() = synchronized(lock) {
+            pending != null && pendingFiles[key(pending.requestId)].let { it != null && isNow(source, it, pending) }
+        }
+
         /** Whether the diff's own Accept may be pressed now; what sends the answer asks the same again. */
         val acceptOffered: Boolean get() = synchronized(lock) {
-            pending != null && pendingFiles[key(pending.requestId)].let { it != null && isNow(source, it, pending) } &&
-                refusal(pending, "accept", source) == null
+            pending != null && waits && refusal(pending, "accept", source) == null
         }
 
         /** The title of a window: while the request waits, what happens to the file, and where to answer when it is not here. */

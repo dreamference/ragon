@@ -22,6 +22,9 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.newvfs.ManagingFS
 import java.io.File
+import com.intellij.icons.AllIcons
+import com.intellij.openapi.actionSystem.ex.ActionUtil
+import javax.swing.Icon
 
 /** Unsaved edits, as the editor's document manager knows them. */
 object IdeBuffers : BufferState {
@@ -188,9 +191,11 @@ object DiffOpener {
                 M.text(if (waiting) "diffProposed" else "diffNow"),
             )
             if (waiting && raw.isEmpty()) {
-                fun approvalAction(label: String, decision: String, offered: () -> Boolean) = object : AnAction(label) {
+                // Without an icon the toolbar draws a blank placeholder: each has one, and its word beside it.
+                fun approvalAction(label: String, icon: Icon, decision: String, offered: () -> Boolean) = object : AnAction(label, null, icon) {
                     override fun getActionUpdateThread() = ActionUpdateThread.BGT
                     override fun update(e: AnActionEvent) {
+                        e.presentation.putClientProperty(ActionUtil.SHOW_TEXT_IN_TOOLBAR, true)
                         e.presentation.isVisible = isCurrent()
                         e.presentation.isEnabled = isCurrent() && offered()
                     }
@@ -201,8 +206,8 @@ object DiffOpener {
                 request.putUserData(
                     DiffUserDataKeys.CONTEXT_ACTIONS,
                     listOfNotNull(
-                        if (acceptOffered) approvalAction(M.text("accept"), "accept") { preview.acceptOffered } else null,
-                        approvalAction(M.text("decline"), "decline") { true },
+                        if (acceptOffered) approvalAction(M.text("accept"), AllIcons.Actions.Checked, "accept") { preview.acceptOffered } else null,
+                        approvalAction(M.text("decline"), AllIcons.Actions.Cancel, "decline") { preview.waits },
                     ),
                 )
             }
