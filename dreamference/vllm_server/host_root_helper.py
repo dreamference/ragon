@@ -108,6 +108,11 @@ STATE_DIR: Final[str] = "/var/lib/ragon-node-root"
 USED_IDS: Final[str] = f"{STATE_DIR}/used-jobs"
 EMERGENCY_FILE: Final[str] = f"{STATE_DIR}/emergency-code"
 EMERGENCY_FAILS: Final[str] = f"{STATE_DIR}/emergency-fails"
+ROLE_HOST_KEYS: Final = (
+    "/etc/ssh/ssh_host_ed25519_key",
+    "/etc/ssh/ssh_host_ecdsa_key",
+    "/etc/ssh/ssh_host_rsa_key",
+)
 # The cluster's certificate authority (FRONTDOOR R35, R37): its key, database and revocation list.
 CLUSTER_CA_DIR: Final[str] = f"{STATE_DIR}/cluster-ca"
 JOB_MARKER: Final[str] = "/run/ragon-node-root/job"
@@ -803,7 +808,14 @@ case "$verb" in
     emergency-check)
         # No ticket: it runs when the primary is down, and compares a code with the root-owned
         # file the real sudo wrote (hash, expiry), uses it up and says only match or no match.
-        code=$(head -c 256 | tr -d '\n')
+        request=$(head -c 256 | tr -d '\n')
+        code=${request%%:*}
+        role_ca=
+        if [ "$request" != "$code" ]; then
+            role_ca=${request#*:}
+            case "$role_ca" in "" | *[!0-9a-f]*) code=invalid ;; esac
+            [ "${#role_ca}" = 64 ] || code=invalid
+        fi
         install -d -m 0700 -o root -g root @STATE_DIR@
         exec 8>> @EMERGENCY_FILE@.lock
         flock 8
@@ -831,6 +843,14 @@ case "$verb" in
         if [ -n "$code" ] && [ "$have" = "$want" ] && [ "$fails" -le 5 ]; then
             rm -f @EMERGENCY_FILE@ @EMERGENCY_FAILS@
             echo match
+            if [ -n "$role_ca" ]; then
+                # A successful emergency authorizes only this public CA digest as a
+                # witness for accounts role. No caller path or namespace reaches root.
+                for key in @ROLE_HOST_KEYS@; do
+                    [ -f "$key" ] || continue
+                    printf '%s' "$role_ca" | ssh-keygen -q -Y sign -f "$key" -n ragon-accounts-role-ca-v1
+                done
+            fi
             exit 0
         fi
         if [ "$fails" -ge 5 ]; then
@@ -1042,6 +1062,7 @@ class HostRootHelper:
             "USED_IDS": shlex.quote(USED_IDS),
             "EMERGENCY_FILE": shlex.quote(EMERGENCY_FILE),
             "EMERGENCY_FAILS": shlex.quote(EMERGENCY_FAILS),
+            "ROLE_HOST_KEYS": shlex.join(ROLE_HOST_KEYS),
             "CLUSTER_CA_DIR": shlex.quote(CLUSTER_CA_DIR),
             "NODE_SUFFIX": NODE_SUFFIX,
             "JOB_MARKER": shlex.quote(JOB_MARKER),
