@@ -5,6 +5,9 @@
 //! plain port all fail with the zone untouched; a bad certificate or key file stops the start; plain
 //! HTTP is never offered off loopback.
 
+#[path = "fixtures/public_targets.rs"]
+mod public_targets;
+use public_targets::TARGETS;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use ragon_names::client::{HttpTransport, NodeNames, TlsTransport};
 use ragon_names::dns::MemoryZone;
@@ -76,7 +79,7 @@ fn tls_front(p: &Pki) -> (u16, MemoryZone) {
 fn claim_over(base: String, cfg: Arc<rustls::ClientConfig>) -> Result<String, String> {
     let dir = tmp("node");
     let t = TlsTransport { base, config: cfg };
-    NodeNames { dir, transport: &t, airgapped_on: false }.claim("alice", "198.51.100.7", http::now_secs())
+    NodeNames { dir, transport: &t, airgapped_on: false }.claim("alice", TARGETS[0], http::now_secs())
 }
 
 #[test]
@@ -86,7 +89,7 @@ fn a_trusted_certificate_carries_a_claim_end_to_end() {
     let cfg = tls::client_config(Some(roots(&p))).unwrap();
     let out = claim_over(format!("https://localhost:{port}"), cfg).expect("claim over TLS");
     assert!(out.contains("Claimed alice.names.test"), "{out}");
-    assert_eq!(zone.lookup("alice").map(|(a, _)| a.to_string()), Some("198.51.100.7".to_string()));
+    assert_eq!(zone.lookup("alice").map(|(a, _)| a.to_string()), Some(TARGETS[0].to_string()));
 }
 
 #[test]
@@ -320,14 +323,14 @@ fn the_air_gap_refusal_comes_before_any_socket_is_opened() {
     let base = format!("http://{}", l.local_addr().unwrap());
     let t = HttpTransport { base: base.clone() };
     let node = NodeNames { dir: tmp("ag"), transport: &t, airgapped_on: true };
-    let e = node.claim("alice", "198.51.100.7", http::now_secs()).unwrap_err();
+    let e = node.claim("alice", TARGETS[0], http::now_secs()).unwrap_err();
     assert_eq!(e, ragon_names::client::AIRGAPPED_REFUSAL);
     // The binary: "on", an unknown level and no level at all all count as on.
     let state = tmp("agbin");
     for level in [&["--airgapped", "on"][..], &["--airgapped", "maybe"], &[]] {
         let mut a = vec!["--service", base.as_str(), "--state", state.to_str().unwrap()];
         a.extend_from_slice(level);
-        a.extend(["claim", "alice", "--address", "198.51.100.7"]);
+        a.extend(["claim", "alice", "--address", TARGETS[0]]);
         let (code, err) = run_name(&a);
         assert_eq!(code, 1);
         assert!(err.contains("/airgapped is on"), "{err}");
@@ -340,7 +343,7 @@ fn the_air_gap_refusal_comes_before_any_socket_is_opened() {
 fn the_name_binary_has_no_default_service_address() {
     let state = tmp("nosvc");
     let s = state.to_str().unwrap();
-    let (code, err) = run_name(&["--airgapped", "off", "--state", s, "claim", "alice", "--address", "198.51.100.7"]);
+    let (code, err) = run_name(&["--airgapped", "off", "--state", s, "claim", "alice", "--address", TARGETS[0]]);
     assert_eq!(code, 1);
     assert!(err.contains("no name service address"), "{err}");
     assert!(err.contains("--service https://<host>") && err.contains("RAGON_NAME_SERVICE"), "{err}");
@@ -350,7 +353,7 @@ fn the_name_binary_has_no_default_service_address() {
     for (env_val, extra) in [("   ", &[][..]), ("https://names.example", &["--service", ""]), ("https://names.example", &["--service", "  "])] {
         let mut a = vec!["--airgapped", "off", "--state", s];
         a.extend_from_slice(extra);
-        a.extend(["claim", "alice", "--address", "198.51.100.7"]);
+        a.extend(["claim", "alice", "--address", TARGETS[0]]);
         let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
             .args(&a)
             .env("RAGON_NAME_SERVICE", env_val)
@@ -373,7 +376,7 @@ fn the_binary_takes_its_flags_in_the_order_ragon_admin_sends_them() {
     std::thread::spawn(move || http::serve(l, svc));
     let home = tmp("home");
     let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
-        .args(["--airgapped", "off", "claim", "alice", "--address", "198.51.100.7", "--service", &base])
+        .args(["--airgapped", "off", "claim", "alice", "--address", TARGETS[0], "--service", &base])
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env_remove("RAGON_NAME_SERVICE")

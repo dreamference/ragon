@@ -2,14 +2,17 @@
 //! failed call leaves in the state folder, damaged key and state files, and the store's rollback
 //! when a write is refused.
 
+#[path = "fixtures/public_targets.rs"]
+mod public_targets;
+use public_targets::TARGETS;
 use ragon_names::client::{NodeNames, Transport};
 use ragon_names::store::{Record, Store};
 use std::cell::{Cell, RefCell};
 use tempfile::TempDir;
 
 const NOW: u64 = 1_800_000_000;
-const A1: &str = "198.51.100.7";
-const A2: &str = "198.51.100.8";
+const A1: &str = TARGETS[0];
+const A2: &str = TARGETS[1];
 const DOC: &str = "192.0.2.1";
 
 /// A temporary state folder; the guard removes it on drop, also when an assertion fails.

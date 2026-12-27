@@ -2,6 +2,9 @@
 //! released against a stand-in DNS; a reserved or malformed name is refused; the service stores
 //! nothing beyond PW-15 (a test reads its store); a claim without the key is refused.
 
+#[path = "fixtures/public_targets.rs"]
+mod public_targets;
+use public_targets::TARGETS;
 use ed25519_dalek::SigningKey;
 use ragon_names::client::{self, AIRGAPPED_REFUSAL, HttpTransport, NodeNames, PUBLIC_NOTICE, Transport};
 use ragon_names::dns::{DnsZone, MemoryZone, ZoneFile};
@@ -15,8 +18,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 const NOW: u64 = 1_800_000_000;
-const A1: &str = "198.51.100.7";
-const A2: &str = "198.51.100.8";
+const A1: &str = TARGETS[0];
+const A2: &str = TARGETS[1];
 
 fn key(n: u8) -> SigningKey {
     SigningKey::from_bytes(&[n; 32])
@@ -224,11 +227,11 @@ fn replay_and_clock_skew_are_refused() {
     post(&mut s, 1, "/v1/claim", claim_req(&k, "alpha", A1, NOW), NOW);
     let first = upd_req(&k, "alpha", A2, NOW + 10);
     assert_eq!(post(&mut s, 1, "/v1/update", &first, NOW + 10).status, 200);
-    post(&mut s, 1, "/v1/update", upd_req(&k, "alpha", "198.51.100.9", NOW + 20), NOW + 20);
+    post(&mut s, 1, "/v1/update", upd_req(&k, "alpha", TARGETS[2], NOW + 20), NOW + 20);
     // The first update replayed after a newer one must not move the address back.
     let r = post(&mut s, 1, "/v1/update", &first, NOW + 30);
     assert_eq!((r.status, code(&r).as_str()), (409, "stale"));
-    assert_eq!(z.lookup("alpha").unwrap().0, "198.51.100.9".parse::<IpAddr>().unwrap());
+    assert_eq!(z.lookup("alpha").unwrap().0, TARGETS[2].parse::<IpAddr>().unwrap());
     // A release signed before the last update does not release.
     let r = post(&mut s, 1, "/v1/release", rel_req(&k, "alpha", NOW + 5), NOW + 30);
     assert_eq!(code(&r), "stale");
@@ -368,7 +371,7 @@ fn the_zone_is_rebuilt_from_the_store_and_written_as_a_file() {
     let address = std::net::Ipv6Addr::new(0x2001, 0x200, 0, 0, 0, 0, 0, 9).to_string();
     assert_eq!(post(&mut s, 2, "/v1/claim", claim_req(&key(2), "bravo", &address, NOW), NOW).status, 200);
     let text = std::fs::read_to_string(&zone_path).unwrap();
-    assert!(text.contains("alpha 60 IN A 198.51.100.7\n"), "{text}");
+    assert!(text.contains(&format!("alpha 60 IN A {A1}\n")), "{text}");
     assert!(text.contains(&format!("bravo 60 IN AAAA {address}\n")), "{text}");
     // The zone file is lost; a restart writes it again from the store.
     std::fs::remove_file(&zone_path).unwrap();

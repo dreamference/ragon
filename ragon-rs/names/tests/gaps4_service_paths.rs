@@ -2,6 +2,9 @@
 //! restart paths (`restore_zone`, `reconcile`) on bad or expired state, GET on a non-health route,
 //! the busy answer at the subject cap, and an update with a bad address.
 
+#[path = "fixtures/public_targets.rs"]
+mod public_targets;
+use public_targets::TARGETS;
 use ed25519_dalek::SigningKey;
 use ragon_names::dns::{DnsZone, MemoryZone};
 use ragon_names::service::{Config, EXPIRY_SECS, Request, Response, Service};
@@ -11,8 +14,8 @@ use std::net::IpAddr;
 use std::path::PathBuf;
 
 const NOW: u64 = 1_800_000_000;
-const A1: &str = "198.51.100.7";
-const A2: &str = "198.51.100.8";
+const A1: &str = TARGETS[0];
+const A2: &str = TARGETS[1];
 
 fn key(n: u8) -> SigningKey {
     SigningKey::from_bytes(&[n; 32])

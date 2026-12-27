@@ -64,14 +64,27 @@ pub struct Held {
     /// about where the name is, so no answer but a success may drop it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
+    /// Last time reserved for a request under the state lock.
+    #[serde(default)]
+    pub last_signed: Option<u64>,
 }
 
 impl Held {
+    fn reserve_time(&mut self, path: &Path, now: u64) -> Result<u64, String> {
+        let ts = now.max(self.last_signed.unwrap_or(now).saturating_add(1));
+        if ts.saturating_sub(now) > crate::service::SKEW_SECS {
+            return Err("name requests are ahead of the clock; retry later".into());
+        }
+        self.last_signed = Some(ts);
+        write_private(path, &serde_json::to_vec(self).map_err(|e| e.to_string())?)?;
+        Ok(ts)
+    }
+
     /// Refuses a command for another service than the record's: that one's "no such name" would
     /// drop the only record of a name that is still published.
     fn check_service(&self, service: &str) -> Result<(), String> {
         match self.service.as_deref() {
-            Some(s) if s != service => Err(format!("the name {} belongs to the service {s}, not {service}; run the command with that service", self.name)),
+            Some(s) if s != service && http::service_address(s).ok().as_deref() != Some(service) => Err(format!("the name {} belongs to the service {s}, not {service}; run the command with that service", self.name)),
             _ => Ok(()),
         }
     }
@@ -170,18 +183,23 @@ impl NodeNames<'_> {
         if let Some(h) = self.read_state(&self.held_path())? {
             return Err(format!("this node already holds the name {}; release it first", h.name));
         }
-        let candidate = Held { name: name.clone(), address: address.to_string(), service: Some(service) };
+        let mut candidate = Held { name: name.clone(), address: address.to_string(), service: Some(service.clone()), last_signed: Some(now) };
         let previous = self.read_state(&pending)?;
-        if previous.as_ref().is_some_and(|p| p != &candidate) {
+        if previous.as_ref().is_some_and(|p| p.name != name || p.address != address || p.service.is_none() || p.check_service(&service).is_err()) {
             let p = previous.map(|p| format!("{} at {}, service {}", p.name, p.address, p.service.as_deref().unwrap_or("not recorded"))).unwrap_or_default();
             return Err(format!("retry the pending claim ({p}) before claiming another name, or give it up with `name release`"));
         }
         notice(PUBLIC_NOTICE)?;
         let key = if previous.is_some() { self.load_key()? } else { self.load_or_make_key()? };
-        let state = serde_json::to_vec(&candidate).map_err(|e| e.to_string())?;
-        if previous.is_none() {
+        let retry = previous.is_some();
+        let now = if let Some(record) = previous {
+            candidate.last_signed = record.last_signed;
+            candidate.reserve_time(&pending, now)?
+        } else {
+            let state = serde_json::to_vec(&candidate).map_err(|e| e.to_string())?;
             publish(&pending, &state, true).map_err(|e| e.to_string())?;
-        }
+            now
+        };
         let req = ClaimRequest {
             name: name.clone(),
             address: address.to_string(),
@@ -191,7 +209,7 @@ impl NodeNames<'_> {
         };
         let body = serde_json::to_string(&req).map_err(|e| e.to_string())?;
         let (status, response) = self.transport.post("/v1/claim", &body)?;
-        let v = if status == 409 && previous.is_some() {
+        let v = if status == 409 && retry {
             // Recover an ambiguous submission by demonstrating control of the stored key.
             let update = UpdateRequest { name: name.clone(), address: address.into(), ts: now,
                 signature: wire::sign(&key, "update", &name, address, now) };
@@ -202,7 +220,7 @@ impl NodeNames<'_> {
             }
             Self::answer(status, &text)?
         } else {
-            if (400..500).contains(&status) && previous.is_none() {
+            if (400..500).contains(&status) && !retry {
                 std::fs::remove_file(&pending).map_err(|e| e.to_string())?;
             }
             Self::answer(status, &response)?
@@ -218,9 +236,10 @@ impl NodeNames<'_> {
         rules::check_address(address)?;
         let service = self.transport.service()?;
         let _lock = self.lock()?;
-        let held = self.read_state(&self.held_path())?.ok_or("this node holds no name")?;
+        let mut held = self.read_state(&self.held_path())?.ok_or("this node holds no name")?;
         held.check_service(&service)?;
         let key = self.load_key()?;
+        let now = held.reserve_time(&self.held_path(), now)?;
         let req = UpdateRequest {
             name: held.name.clone(),
             address: address.to_string(),
@@ -228,7 +247,7 @@ impl NodeNames<'_> {
             signature: wire::sign(&key, "update", &held.name, address, now),
         };
         self.call("/v1/update", serde_json::to_string(&req).map_err(|e| e.to_string())?)?;
-        write_private(&self.held_path(), serde_json::to_string(&Held { name: held.name.clone(), address: address.to_string(), service: Some(service) }).unwrap().as_bytes())?;
+        write_private(&self.held_path(), serde_json::to_string(&Held { address: address.to_string(), service: Some(service), ..held.clone() }).unwrap().as_bytes())?;
         Ok(format!("Updated {} to {address}.", held.name))
     }
 
@@ -245,9 +264,10 @@ impl NodeNames<'_> {
             path = self.pending_path();
             state = self.read_state(&path)?;
         }
-        let held = state.ok_or("this node holds no name")?;
+        let mut held = state.ok_or("this node holds no name")?;
         held.check_service(&service)?;
         let key = self.load_key()?;
+        let now = held.reserve_time(&path, now)?;
         let req = ReleaseRequest {
             name: held.name.clone(),
             ts: now,
@@ -277,17 +297,14 @@ fn display_notice(notice: &str) -> Result<(), String> {
 /// Runs `claim <name> --address A`, `update --address A` or `release`. The output lines go to
 /// stdout on success, the error text to stderr.
 pub fn run(args: &[String], n: &NodeNames, now: u64) -> Result<String, String> {
-    let address = || -> Result<&str, String> {
-        let i = args.iter().position(|a| a == "--address").ok_or("--address <ip> is required")?;
-        args.get(i + 1).map(String::as_str).ok_or_else(|| "--address needs a value".to_string())
-    };
-    match args.first().map(String::as_str) {
-        Some("claim") => {
-            let name = args.get(1).filter(|a| !a.starts_with("--")).ok_or("usage: name claim <name> --address <ip>")?;
-            n.claim_with(name, address()?, now, display_notice)
+    match args {
+        [verb, name, flag, address] if verb == "claim" && !name.starts_with("--") && flag == "--address" => {
+            n.claim_with(name, address, now, display_notice)
         }
-        Some("update") => n.update(address()?, now),
-        Some("release") => n.release(now),
+        [verb, flag, address] if verb == "update" && flag == "--address" => n.update(address, now),
+        [verb] if verb == "release" => n.release(now),
+        [verb, flag] if verb == "update" && flag == "--address" => Err("--address needs a value".into()),
+        [verb, _, flag] if verb == "claim" && flag == "--address" => Err("--address needs a value".into()),
         _ => Err("usage: name claim <name> --address <ip> | name update --address <ip> | name release".into()),
     }
 }

@@ -1,4 +1,7 @@
 //! Attacks on the name service: reserved names, addresses, replays, clock skew, bad bodies and floods.
+#[path = "fixtures/public_targets.rs"]
+mod public_targets;
+use public_targets::TARGETS;
 use ed25519_dalek::SigningKey;
 use ragon_names::dns::{DnsZone, MemoryZone};
 use ragon_names::rules;
@@ -8,7 +11,7 @@ use ragon_names::wire::{self, ClaimRequest, ReleaseRequest};
 use std::net::IpAddr;
 
 const NOW: u64 = 1_800_000_000;
-const A1: &str = "198.51.100.7";
+const A1: &str = TARGETS[0];
 
 fn key(n: u32) -> SigningKey {
     let mut b = [0u8; 32];
@@ -90,19 +93,19 @@ fn rt_n5_a_taken_name_cannot_be_overwritten_by_claim_update_or_release_without_t
     let p: IpAddr = "192.0.2.1".parse().unwrap();
     assert_eq!(post(&mut s, p, "/v1/claim", claim(&k1, "alpha", A1, NOW), NOW).status, 200);
     let q: IpAddr = "192.0.2.2".parse().unwrap();
-    assert_eq!(post(&mut s, q, "/v1/claim", claim(&k2, "alpha", "198.51.100.9", NOW), NOW).status, 409);
+    assert_eq!(post(&mut s, q, "/v1/claim", claim(&k2, "alpha", TARGETS[2], NOW), NOW).status, 409);
     // a signature by the wrong key, a wrong verb, a wrong name, a wrong address, a wrong time
     let mut bad = claim(&k2, "alpha", A1, NOW + 5);
     bad.public_key = pk(&k1);
     assert_eq!(post(&mut s, q, "/v1/claim", &bad, NOW + 5).status, 403);
     let upd = |sig: String, addr: &str, ts: u64| ragon_names::wire::UpdateRequest { name: "alpha".into(), address: addr.into(), ts, signature: sig };
     let sigs = [
-        (wire::sign(&k1, "claim", "alpha", "198.51.100.9", NOW + 6), "198.51.100.9"),
-        (wire::sign(&k1, "release", "alpha", "", NOW + 6), "198.51.100.9"),
-        (wire::sign(&k1, "update", "alphb", "198.51.100.9", NOW + 6), "198.51.100.9"),
-        (wire::sign(&k1, "update", "alpha", "198.51.100.10", NOW + 6), "198.51.100.9"),
-        (wire::sign(&k1, "update", "alpha", "198.51.100.9", NOW + 7), "198.51.100.9"),
-        (wire::sign(&k2, "update", "alpha", "198.51.100.9", NOW + 6), "198.51.100.9"),
+        (wire::sign(&k1, "claim", "alpha", TARGETS[2], NOW + 6), TARGETS[2]),
+        (wire::sign(&k1, "release", "alpha", "", NOW + 6), TARGETS[2]),
+        (wire::sign(&k1, "update", "alphb", TARGETS[2], NOW + 6), TARGETS[2]),
+        (wire::sign(&k1, "update", "alpha", TARGETS[3], NOW + 6), TARGETS[2]),
+        (wire::sign(&k1, "update", "alpha", TARGETS[2], NOW + 7), TARGETS[2]),
+        (wire::sign(&k2, "update", "alpha", TARGETS[2], NOW + 6), TARGETS[2]),
     ];
     for (sig, addr) in sigs {
         let q: IpAddr = format!("192.0.2.{}", 50 + (NOW % 7) as u8).parse().unwrap();

@@ -2,6 +2,9 @@
 //! do not reach: zone restore after a restart, refused updates leaving local state alone, damaged
 //! key files, argument parsing and the service address checks.
 
+#[path = "fixtures/public_targets.rs"]
+mod public_targets;
+use public_targets::TARGETS;
 use ragon_names::client::{self, HttpTransport, NodeNames, Transport};
 use ragon_names::dns::MemoryZone;
 use ragon_names::service::{Config, EXPIRY_SECS, Service};
@@ -12,8 +15,8 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 const NOW: u64 = 1_800_000_000;
-const A1: &str = "198.51.100.7";
-const A2: &str = "198.51.100.8";
+const A1: &str = TARGETS[0];
+const A2: &str = TARGETS[1];
 
 fn tmp(label: &str) -> PathBuf {
     static N: AtomicUsize = AtomicUsize::new(0);

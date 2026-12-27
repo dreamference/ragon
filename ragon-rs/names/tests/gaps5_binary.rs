@@ -1,6 +1,9 @@
 //! The `ragon-names-service` binary: argument errors, the loopback-only listener, a damaged store,
 //! and a restart that writes the zone file again from the store.
 
+#[path = "fixtures/public_targets.rs"]
+mod public_targets;
+use public_targets::TARGETS;
 use ed25519_dalek::SigningKey;
 use ragon_names::dns::ZoneFile;
 use ragon_names::service::{Config, Request, Service};
@@ -94,7 +97,7 @@ fn a_restart_writes_the_zone_file_again_from_the_store_and_serves() {
     let d = tmp("restart");
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
     let k = SigningKey::from_bytes(&[7u8; 32]);
-    let addr = "198.51.100.7";
+    let addr = TARGETS[0];
     {
         let mut s = Service::new(Config::new("names.test"), Store::open(d.join("names.json")).unwrap(), ZoneFile::new(d.join("zone.inc")));
         let body = serde_json::to_string(&ClaimRequest {
@@ -110,7 +113,7 @@ fn a_restart_writes_the_zone_file_again_from_the_store_and_serves() {
     }
     let zone = d.join("zone.inc");
     let before = std::fs::read_to_string(&zone).unwrap();
-    assert!(before.contains("alpha 60 IN A 198.51.100.7\n"), "{before}");
+    assert!(before.contains(&format!("alpha 60 IN A {addr}\n")), "{before}");
     std::fs::remove_file(&zone).unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_ragon-names-service"))
         .args(["--zone", "names.test", "--data", d.to_str().unwrap(), "--listen", "127.0.0.1:0"])

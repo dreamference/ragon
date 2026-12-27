@@ -266,7 +266,7 @@ fn split_base(base: &str) -> Result<(bool, String, String), String> {
             None => (rest, default_port),
         }
     };
-    let host = host.to_string();
+    let host = host.parse::<IpAddr>().map(|ip| ip.to_string()).unwrap_or_else(|_| host.to_string());
     if host.is_empty() {
         return Err("the service address has no host".to_string());
     }

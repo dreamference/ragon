@@ -31,7 +31,7 @@ pub const RESERVED: &[&str] = &[
     "discord", "telegram", "signal", "matrix", "zoom", "dropbox", "docker", "kubernetes", "ubuntu",
     "debian", "linux", "huggingface",
     // Mail-authentication, hosting-panel and monitoring labels.
-    "mta-sts", "dkim", "dmarc", "domainkey", "bimi", "webdisk", "cpanel", "registry", "vault",
+    "mtasts", "dkim", "dmarc", "domainkey", "bimi", "webdisk", "cpanel", "registry", "vault",
     "metrics", "grafana",
 ];
 
@@ -41,7 +41,7 @@ const NUMBERED: &[&str] = &[
     "node", "relay",
 ];
 
-/// The project's own names are never a part of a claimable name (`ragon-login`, `my-ragon`).
+/// Project names at the beginning of a word are reserved (`ragon-login`, `my-ragon`).
 const BRAND: &[&str] = &["ragon", "dreamference"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +81,10 @@ pub fn check_name(name: &str) -> Result<(), NameError> {
     let stem = squashed.trim_end_matches(|c: char| c.is_ascii_digit());
     if RESERVED.contains(&name)
         || RESERVED.contains(&squashed.as_str())
-        || BRAND.iter().any(|b| squashed.contains(b))
+        || std::iter::once(0).chain(name.match_indices('-').map(|(i, _)| i + 1)).any(|start| {
+            let word = name[start..].replace('-', "");
+            BRAND.iter().any(|brand| word.starts_with(brand))
+        })
         || (stem.len() < squashed.len() && NUMBERED.contains(&stem))
     {
         return Err(NameError::Reserved);
@@ -106,6 +109,8 @@ fn public_v4(a: Ipv4Addr) -> bool {
     !(a.is_private()
         || a.is_loopback()
         || a.is_link_local()
+        || a.is_documentation()
+        || (o[0] == 192 && o[1] == 88 && o[2] == 99)
         || a.is_unspecified()
         || a.is_broadcast()
         || a.is_multicast()
@@ -136,6 +141,10 @@ fn public_v6(a: Ipv6Addr) -> bool {
     }
     true
 }
+
+#[cfg(test)]
+#[path = "../tests/fixtures/public_targets.rs"]
+mod public_targets;
 
 #[cfg(test)]
 mod tests {
@@ -240,7 +249,8 @@ mod tests {
 
     #[test]
     fn only_public_addresses_are_accepted() {
-        for ok in ["8.8.8.8", "1.1.1.1", "100.63.255.255", "100.128.0.1", "2606:4700::1111"] {
+        use super::public_targets::TARGETS;
+        for ok in TARGETS {
             assert!(check_address(ok).is_ok(), "{ok}");
         }
         for bad in [
