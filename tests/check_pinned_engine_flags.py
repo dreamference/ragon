@@ -80,8 +80,7 @@ def test_each_pin_says_for_itself_whether_it_takes_the_telemetry_flag(platform, 
     takes = TELEMETRY_FLAG in parsed_flags
     assert QWEN38_RAGON_IMAGE_TAKES_TELEMETRY[PINS[platform][1]] == takes, (
         f"the engine of the {platform} pin {'takes' if takes else 'does not take'} {TELEMETRY_FLAG} and "
-        "the registry says otherwise. An image may list telemetry only after tracker #1800: until then "
-        "the writer refuses the spans of an engine that runs as root"
+        "the registry says otherwise"
     )
 
 
