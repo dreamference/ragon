@@ -84,19 +84,7 @@ mod runs {
 
         /// A universal run's plan, as this stage's `ragon-code index` makes one.
         fn plan(&self) -> Plan {
-            let at = |name: &str| self.f.dir.path().join(name);
-            plan(
-                &self.f.repo.root,
-                Spec {
-                    home: self.f.home.clone(),
-                    scratch: at("scratch/run"),
-                    read_only: vec![self.f.repo.root.clone()],
-                    writable_outside_scratch: vec![(at("cbm-cache"), "graph store".into())],
-                    cwd: self.f.repo.root.clone(),
-                    argv: vec!["index-once".into()],
-                    ..Spec::default()
-                },
-            )
+            plan_in(self.f.dir.path())
         }
 
         /// `ragon-code supervise` with `plan` on its standard input.
@@ -177,33 +165,58 @@ mod runs {
         assert!(path.exists());
     }
 
-    type Change<'a> = &'a dyn Fn(&mut Spec);
+    fn plan_in(dir: &Path) -> Plan {
+        let root = dir.join("repo");
+        plan(
+            &root,
+            Spec {
+                home: dir.join("home"),
+                scratch: dir.join("scratch/run"),
+                read_only: vec![root.clone()],
+                writable_outside_scratch: vec![(dir.join("cbm-cache"), "graph store".into())],
+                cwd: root.clone(),
+                argv: vec!["index-once".into()],
+                ..Spec::default()
+            },
+        )
+    }
 
-    /// The changes that make a plan's sandbox write where no index run writes.
-    fn wider(stage: &Stage) -> Vec<(&'static str, Plan)> {
-        let outside = stage.f.dir.path().join("outside");
+    type Change<'a> = &'a dyn Fn(&mut Spec) -> PathBuf;
+
+    /// The changes that make a plan's sandbox write where no index run writes, with the writable
+    /// path each adds.
+    fn wider(dir: &Path) -> Vec<(&'static str, PathBuf, Plan)> {
+        let outside = dir.join("outside");
         let cases: [(&str, Change); 5] = [
             ("a bind outside scratch", &|s| {
-                s.writable.push(outside.clone())
+                s.writable.push(outside.clone());
+                outside.clone()
             }),
             ("a second folder allowed outside scratch", &|s| {
                 s.writable_outside_scratch
-                    .push((outside.clone(), "store".into()))
+                    .push((outside.clone(), "store".into()));
+                outside.clone()
             }),
             ("a scratch that holds the repository", &|s| {
-                s.scratch = stage.f.dir.path().into()
+                s.scratch = dir.to_path_buf();
+                s.scratch.clone()
             }),
-            ("a scratch that is the root", &|s| s.scratch = "/".into()),
+            ("a scratch that is the root", &|s| {
+                s.scratch = "/".into();
+                s.scratch.clone()
+            }),
             ("a path with `..` in it", &|s| {
-                s.writable.push(s.scratch.join("../../outside"))
+                let path = s.scratch.join("../../outside");
+                s.writable.push(path.clone());
+                path
             }),
         ];
         cases
             .into_iter()
             .map(|(name, change)| {
-                let mut plan = stage.plan();
-                change(&mut plan.runs[0].spec);
-                (name, plan)
+                let mut plan = plan_in(dir);
+                let writable = change(&mut plan.runs[0].spec);
+                (name, writable, plan)
             })
             .collect()
     }
@@ -217,15 +230,21 @@ mod runs {
         assert!(out.status.success(), "{out:?}");
         assert!(stage.started().contains("index-once"), "{out:?}");
         std::fs::remove_file(&stage.started).unwrap();
-        for (name, plan) in wider(&stage) {
+        for (name, writable, plan) in wider(stage.f.dir.path()) {
             let out = stage.supervise(&plan);
             assert!(out.status.success(), "{name}: {out:?}");
             assert_eq!(stage.started(), "", "{name}");
             let status = GraphSnapshot::load(&stage.f.repo.scip_dir())
                 .unwrap()
                 .status;
-            assert!(status.starts_with("failed: "), "{name}: {status}");
-            assert!(status.contains("writable"), "{name}: {status}");
+            assert_eq!(
+                status,
+                format!(
+                    "failed: not started: its sandbox would have writable {}",
+                    writable.display()
+                ),
+                "{name}"
+            );
             assert!(!stage.f.dir.path().join("outside").exists(), "{name}");
         }
     }
@@ -237,17 +256,72 @@ mod runs {
         }
     }
 
-    /// The same, asked of the supervisor itself: the check comes before the scope and before any
-    /// folder is made.
+    /// The same, asked of the supervisor itself in one isolated process: the unchanged plan runs,
+    /// and each wider plan is refused for its writable path before the scope and before any folder
+    /// is made.
     #[test]
     fn a_run_that_writes_elsewhere_gets_no_scope() {
-        let stage = Stage::new();
-        for (name, plan) in wider(&stage) {
-            let host = FakeHost::new(stage.f.dir.path(), 100);
+        const STAGE_VAR: &str = "RAGON_CODE_TEST_STAGE_DIR";
+        let Some(dir) = std::env::var_os(STAGE_VAR).map(PathBuf::from) else {
+            let stage = Stage::new();
+            let dir = stage.f.dir.path();
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "runs::a_run_that_writes_elsewhere_gets_no_scope",
+                    "--nocapture",
+                ])
+                .current_dir(&stage.f.repo.root)
+                .env(STAGE_VAR, dir)
+                .env("HOME", &stage.f.home)
+                .env("XDG_RUNTIME_DIR", dir.join("run"))
+                .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent")
+                .env("RAGON_CODE_TOOLS_DIR", dir.join("no-tools"))
+                .env("RAGON_CODE_INDEXERS_DIR", dir.join("no-indexers"))
+                .env("RAGON_CODE_SCRATCH_DIR", dir.join("scratch"))
+                .env("CBM_CACHE_DIR", dir.join("cbm-cache"))
+                .env_remove("DREAMFERENCE_CONFIG_PATH")
+                .env_remove("CODEX_HOME")
+                .env_remove("RAGON_CODE_STATE_DIR")
+                .env_remove("RAGON_CODE_ROOT")
+                .env_remove("XDG_STATE_HOME")
+                .env_remove("XDG_CACHE_HOME")
+                .env_remove("XDG_CONFIG_HOME")
+                .output()
+                .unwrap();
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{text}");
+            assert!(text.contains("1 passed"), "{text}");
+            return;
+        };
+
+        let host = FakeHost::new(&dir, 100);
+        let out = supervisor::execute(&plan_in(&dir), &host, &Idle, Duration::from_millis(1));
+        assert_eq!(out, [(String::from("ragon-index-test"), Outcome::Ok)]);
+        assert_eq!(host.started.lock().unwrap().len(), 1);
+        std::fs::remove_dir_all(dir.join("scratch")).unwrap();
+
+        for (name, writable, plan) in wider(&dir) {
+            let host = FakeHost::new(&dir, 100);
             let out = supervisor::execute(&plan, &host, &Idle, Duration::from_millis(1));
-            assert!(matches!(out[0].1, Outcome::Failed(_)), "{name}: {out:?}");
+            assert_eq!(
+                out,
+                [(
+                    String::from("ragon-index-test"),
+                    Outcome::Failed(format!(
+                        "not started: its sandbox would have writable {}",
+                        writable.display()
+                    )),
+                )],
+                "{name}"
+            );
             assert!(host.started.lock().unwrap().is_empty(), "{name}");
-            assert!(!stage.f.dir.path().join("outside").exists(), "{name}");
+            assert!(!dir.join("scratch").exists(), "{name}");
+            assert!(!dir.join("outside").exists(), "{name}");
         }
     }
 }
