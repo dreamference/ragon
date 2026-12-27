@@ -550,19 +550,27 @@ pub(super) fn create_file(dir: &File, name: &OsStr) -> Result<File> {
 /// The type every stream here has, behind its name.
 const DATA: &str = ":$DATA";
 
+fn query_stream_info(file: &File, buffer: &mut [u64]) -> Result<()> {
+    #[cfg(test)]
+    if let Some(code) = crate::snapshot::STREAM_QUERY_ERROR.get() {
+        return Err(Error::from_raw_os_error(code));
+    }
+    let size = size_of_val(buffer) as u32;
+    // SAFETY: the aligned buffer is writable for exactly size bytes.
+    let read = unsafe {
+        GetFileInformationByHandleEx(raw(file), FileStreamInfo, buffer.as_mut_ptr().cast(), size)
+    };
+    if read == 0 { Err(Error::last_os_error()) } else { Ok(()) }
+}
+
 /// The named streams of an open file, folder or link, each with its length.
 pub(super) fn streams(file: &File) -> Result<Vec<(Vec<u8>, u64)>> {
     let mut buffer = vec![0u64; 512];
     loop {
-        let size = size_of_val(&buffer[..]) as u32;
-        // SAFETY: the buffer is as long as said and aligned as the entries ask.
-        let read = unsafe {
-            GetFileInformationByHandleEx(raw(file), FileStreamInfo, buffer.as_mut_ptr().cast(), size)
+        let e = match query_stream_info(file, &mut buffer) {
+            Ok(()) => break,
+            Err(error) => error,
         };
-        if read != 0 {
-            break;
-        }
-        let e = Error::last_os_error();
         let is = |codes: &[u32]| codes.iter().any(|code| is_error(&e, *code));
         if is(&[ERROR_MORE_DATA]) {
             buffer = vec![0; buffer.len() * 2];
