@@ -149,6 +149,24 @@ linux_launcher() {
     return 1
 }
 
+# Provision the test imports without installing the project or its model runtimes.
+prepare_run_python() {
+    local python=python3
+    if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+        python=/opt/homebrew/bin/python3
+        if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            printf '%s\n' 'Python 3.11 or newer is required' >&2
+            return 1
+        fi
+    fi
+    export PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+    "$python" -m venv "$fixture/venv" 2>&1 | tee "$RUN_EVIDENCE/python.log" || return 1
+    export PATH="$fixture/venv/bin:$PATH"
+    python3 -m pip install --no-input --no-cache-dir \
+        pytest requests pyyaml toml rich argon2-cffi cryptography numpy "$@" \
+        2>&1 | tee -a "$RUN_EVIDENCE/python.log"
+}
+
 run_pytest() {
     local expected=$1
     shift
