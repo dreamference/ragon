@@ -17,8 +17,13 @@ if [[ $(uname -s) == Linux ]]; then
     bin=${MONITOR_BIN:-}
     if [[ -z $bin ]]; then
         target=${CARGO_TARGET_DIR:-$out/target}
-        CARGO_TARGET_DIR=$target cargo build --release -j "${CARGO_BUILD_JOBS:-4}" \
-            --manifest-path ragon-rs/node-monitor/Cargo.toml --bin ragon-node-monitor && bin=$target/release/ragon-node-monitor
+        # The crates are built from a copy of their folders: in place, cargo reads the launcher's
+        # manifest above them, which belongs to another workspace.
+        mkdir -p "$out/src" &&
+            (cd ragon-rs && cp -R node-monitor log monitor safegit node-locator "$out/src/") &&
+            CARGO_TARGET_DIR=$target cargo build --release -j "${CARGO_BUILD_JOBS:-4}" \
+                --manifest-path "$out/src/node-monitor/Cargo.toml" --bin ragon-node-monitor &&
+            bin=$target/release/ragon-node-monitor
     fi
     if [[ -n $bin ]] && python3 runs/184.d/check.py "$bin" "$out" && node runs/184.d/view.mjs "$out"; then
         result=PASS
