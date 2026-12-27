@@ -1075,7 +1075,8 @@ def test_night_runner_writes_per_task_run_records_linked_to_task_ids(
                 },
             )
 
-    monkeypatch.setattr(NightShiftRunner, "admit", classmethod(lambda cls, *a, **k: None))
+    monkeypatch.setattr(NightShiftRunner, "wait_for_idle", classmethod(lambda cls, *a, **k: None))
+    monkeypatch.setattr(NightShiftRunner, "host_refusal", classmethod(lambda cls, *a, **k: None))
     monkeypatch.setattr(
         NightShiftRunner,
         "lanes",
