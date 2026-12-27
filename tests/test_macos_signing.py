@@ -55,8 +55,9 @@ def trigger(data: dict[str, object]) -> dict[str, object]:
 def build_job(name: str) -> dict[str, object]:
     jobs = workflow(name)["jobs"]
     assert isinstance(jobs, dict)
-    # The job that signs: the forge's is apart from the jobs that run third-party code (#2851).
-    job = jobs["sign" if name == "forge-mac.yml" else "build"]
+    # The job that signs: the forge's and the engine's are apart from the jobs that run third-party
+    # code (#2851, #3944).
+    job = jobs["sign" if name in ("forge-mac.yml", "mac-engine.yml") else "build"]
     assert isinstance(job, dict)
     return job
 

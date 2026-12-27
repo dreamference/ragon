@@ -132,16 +132,6 @@ UNLOCKED = re.compile(
     r"|\b(?:brew|choco|winget|gem|go|cargo|dotnet\s+tool)\s+install\b|\bInstall-(?:Module|Package)\b"
 )
 PIP = re.compile(r"""\bpip3?(?:\.exe)?["']?\s+(?:install|download|wheel)\b""")
-# Faults on file that this rule reaches: (workflow, job, command).
-OWED = {
-    # Tracker #3944: Homebrew has no lock; the engine's build has to leave the signing job.
-    ("mac-engine.yml", "build", "brew install --quiet ninja"),
-    (
-        "mac-engine.yml",
-        "build",
-        'brew list --formula "$formula" > /dev/null 2>&1 || brew install --quiet "$formula"',
-    ),
-}
 
 
 def locked(command: str) -> bool:
@@ -164,14 +154,14 @@ def commands(job: dict[str, object]) -> list[str]:
 
 
 def test_a_job_that_can_sign_or_write_installs_only_locked_packages() -> None:
-    """Tracker #3903, #3902: package index code beside a signing identity can use it."""
+    """Tracker #3903, #3902, #3944: package index code beside a signing identity can use it."""
     found = set()
     for path in workflow_files():
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
         for name, job in workflow["jobs"].items():
             if privileged(workflow, job):
                 found |= {(path.name, name, line) for line in commands(job) if not locked(line)}
-    assert sorted(found - OWED) == []
+    assert sorted(found) == []
 
 
 @pytest.mark.parametrize("ending", ["yml", "yaml"])
