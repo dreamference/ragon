@@ -68,58 +68,34 @@ pub fn ago_in(language: &str, seconds: u64, now: u64) -> String {
     }
 }
 
-/// A pairing code just issued, and where devices reach this server.
+/// A pairing code and the node's certificate-covered LAN origin from `Server::lan_https`.
 pub struct Pairing<'a> {
     pub code: &'a str,
-    pub port: u16,
-    pub lan_names: &'a [String],
+    pub lan_https: Option<&'a str>,
 }
 
 fn pairing_section(pairing: &Pairing, language: &str) -> String {
     let code = pairing.code;
     let spaced = format!("{} {}", &code[..code.len().min(4)], &code[code.len().min(4)..]);
-    let names = qr::ordered(pairing.lan_names);
-    let Some((first, others)) = names.split_first() else {
+    let Some(origin) = pairing.lan_https else {
         return format!("<section><h2>{}</h2><p class=\"code\">{}</p></section>", text("access.devices.pairingCode", language), escape(&spaced));
     };
-    let label = |name: &str| {
-        if qr::is_tailscale(name) {
-            text_with("access.devices.tailscaleName", language, &[("name", &escape(name))])
-        } else {
-            escape(name)
-        }
-    };
-    let link = qr::pairing_link(first, pairing.port, code);
+    let page = format!("{origin}/pair");
+    let link = qr::pairing_link(origin, code);
     let image = qr::svg(&link).unwrap_or_default();
-    let mut html = format!(
+    format!(
         "<section><h2>{}</h2>\
 <div class=\"qr\">{image}</div>\
 <p class=\"code\">{}</p>\
-<p>{}</p>\
-<p>{}</p>",
+<p>{}</p></section>",
         text("access.devices.scanHeading", language),
         escape(&spaced),
         text_with(
             "access.devices.openOnIt",
             language,
-            &[("link", &format!("<span class=\"link\">{}</span>", escape(&link.replace(&format!("?code={code}"), ""))))]
+            &[("link", &format!("<span class=\"link\">{}</span>", escape(&page)))]
         ),
-        text_with("access.devices.codeFor", language, &[("name", &label(first))])
-    );
-    if !others.is_empty() {
-        html.push_str(&format!("<details><summary>{}</summary>", text("access.devices.otherNetwork", language)));
-        for name in others {
-            let link = qr::pairing_link(name, pairing.port, code);
-            html.push_str(&format!(
-                "<p>{}</p><div class=\"qr\">{}</div>",
-                label(name),
-                qr::svg(&link).unwrap_or_default()
-            ));
-        }
-        html.push_str("</details>");
-    }
-    html.push_str("</section>");
-    html
+    )
 }
 
 /// The page for this machine's own session.
@@ -371,7 +347,7 @@ mod tests {
     #[test]
     fn a_pairing_shares_only_the_https_name_of_the_node() {
         let names = vec!["192.0.2.10".to_string(), "fixture.local".to_string()];
-        let pairing = Pairing { code: "01234567", port: 3100, lan_names: &names };
+        let pairing = Pairing { code: "01234567", lan_https: Some("https://fixture.local:3100") };
         let page = owner_page(&[], &names, Some(&pairing), None, 0);
         let link = "https://fixture.local:3100/pair";
         assert!(page.contains(link));
@@ -379,6 +355,11 @@ mod tests {
         assert!(page.contains("0123 4567"));
         assert!(!page.contains("192.0.2.10"));
         assert_eq!(page.matches("<svg").count(), 1);
+
+        let pairing = Pairing { lan_https: None, ..pairing };
+        let page = owner_page(&[], &names, Some(&pairing), None, 0);
+        assert!(page.contains("0123 4567"));
+        assert!(!page.contains("<svg") && !page.contains("/pair?code="));
     }
 
     #[test]
