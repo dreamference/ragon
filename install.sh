@@ -1231,6 +1231,30 @@ for dir in "$INSTALL_DIR" "$LINK_DIR"; do
         || fail "cannot write to $probe, where $dir would be made (is $HOME read-only, or not yours?). Nothing was downloaded or installed; fix that, or set RAGON_INSTALL_DIR, and run this again."
 done
 
+# Required, then optional, as `ragon update` treats them. The local file index, ragon-docs,
+# is built for Linux only, as is ragon-signal, Ragon over Signal's bridge. The bridge is installed and nothing more: it is off until `ragon signal setup`,
+# which fetches signal-cli and its Java runtime, pinned (specs/DREAMFERENCE_RAGON_SIGNAL.md §3).
+# ragon-delegate, the delegation plugin's server as a binary of its own, is Linux only too and
+# linked like ragon (see the install loop below). ragon-primary-watchdog is off until its own
+# `install` runs as root.
+REQUIRED="ragon codex-code-mode-host"
+# ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
+# fixed path. ragon-automation-run-one runs what `ragon web` starts at its time.
+OPTIONAL="ragon-search ragon-fetch ragon-code ragon-automation-run-one ragon-rescue ragon-primary-watchdog ragon-name"
+[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automations"
+# Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
+[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
+
+# Where the programs go, and at each program's name, a folder would swallow the file that is put in its place.
+# A person's own linked bin folder is used as it is; one that leads nowhere cannot be made.
+if [ -L "$INSTALL_DIR/bin" ] && [ ! -d "$INSTALL_DIR/bin" ]; then
+    fail "$INSTALL_DIR/bin is a link to a folder that is not there. Nothing was downloaded or installed; make that folder, or remove the link, and run this again."
+fi
+for name in $REQUIRED $OPTIONAL; do
+    [ ! -d "$INSTALL_DIR/bin/$name" ] \
+        || fail "$INSTALL_DIR/bin/$name is a folder, and a program of Ragon's goes there. Nothing was downloaded or installed; move it away, or set RAGON_INSTALL_DIR, and run this again."
+done
+
 # Why the node's virtualenv cannot go into the folder $1; nothing when it can. Its name proves
 # nothing: it is ours with the mark of a first install that stopped halfway, or as a virtualenv
 # (pyvenv.cfg) that holds our package. pip's own names of a half-replaced package count too.
@@ -1258,6 +1282,10 @@ venv_refusal() {
     fi
     # A repair runs and removes the interpreters in `bin`: behind a link they are somebody else's.
     if [ -L "$dir/bin" ]; then echo "its bin is a link"; return 0; fi
+    # install.sh writes to these two, and by them it knows the folder as its own: what is behind a link is not.
+    for info in first-install-unfinished pyvenv.cfg; do
+        if [ -L "$dir/$info" ]; then echo "its $info is a link"; return 0; fi
+    done
     if [ -z "$held" ] || [ -f "$dir/first-install-unfinished" ]; then return 0; fi
     if [ -f "$dir/pyvenv.cfg" ] && grep -qs '^home *=' "$dir/pyvenv.cfg"; then
         for info in "$dir"/lib/python3*/site-packages/*.dist-info; do
@@ -1741,19 +1769,6 @@ if [ "$RELEASE_SIGNED" = 1 ]; then
 fi
 say "$SIGNATURE_NOTE"
 
-# Required, then optional, as `ragon update` treats them. The local file index, ragon-docs,
-# is built for Linux only, as is ragon-signal, Ragon over Signal's bridge. The bridge is installed and nothing more: it is off until `ragon signal setup`,
-# which fetches signal-cli and its Java runtime, pinned (specs/DREAMFERENCE_RAGON_SIGNAL.md §3).
-# ragon-delegate, the delegation plugin's server as a binary of its own, is Linux only too and
-# linked like ragon (see the install loop below). ragon-primary-watchdog is off until its own
-# `install` runs as root.
-REQUIRED="ragon codex-code-mode-host"
-# ragon-rescue is the update rollback's program, which `ragon update --set-up-rollback` copies to its
-# fixed path. ragon-automation-run-one runs what `ragon web` starts at its time.
-OPTIONAL="ragon-search ragon-fetch ragon-code ragon-automation-run-one ragon-rescue ragon-primary-watchdog ragon-name"
-[ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automations"
-# Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
-[ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
 INSTALLED=""
 for name in $REQUIRED $OPTIONAL; do
     asset="$name-$TARGET.gz"
@@ -1927,18 +1942,29 @@ link() {  # link <target> <name>: ~/.local/bin/<name> -> target, never over a re
 # same folder (ragon-rs/src/install_record.rs); `ragon update` adds to it. Written before the files are
 # placed, with the lines of earlier runs, so a run cut short leaves nothing unnamed.
 CLIENT_RECORD="$INSTALL_DIR/ragon-install-record"
+# `VERSION` says what was installed, for `node provision`'s state probe and drift report. A link there, or
+# anything else that is no plain file, is not this install's: `ragon update` leaves it too.
+printf '%s\n' "$TAG" > "$WORK/VERSION"
+OWN_VERSION=1
+if [ -L "$INSTALL_DIR/VERSION" ] || { [ -e "$INSTALL_DIR/VERSION" ] && [ ! -f "$INSTALL_DIR/VERSION" ]; }; then
+    OWN_VERSION=0
+    kind="not a file"
+    if [ -L "$INSTALL_DIR/VERSION" ]; then kind="a link"; fi
+    say "⚠️  $INSTALL_DIR/VERSION is $kind; it stays as it is and will not name this version."
+fi
 if { [ -e "$CLIENT_RECORD" ] || [ -L "$CLIENT_RECORD" ]; } && ! is_record "$CLIENT_RECORD"; then
     say "⚠️  $CLIENT_RECORD is not an install record of this version's; it stays as it is, and \`ragon uninstall\` will not remove this install."
 else
     {
         record_lines "$CLIENT_RECORD"
         for name in $INSTALLED; do printf 'file\t%s\tbin/%s\n' "$(sha256 "$WORK/$name")" "$name"; done
-        printf '%s\n' "$TAG" > "$WORK/VERSION"
-        printf 'file\t%s\tVERSION\n' "$(sha256 "$WORK/VERSION")"
+        if [ "$OWN_VERSION" = 1 ]; then printf 'file\t%s\tVERSION\n' "$(sha256 "$WORK/VERSION")"; fi
     } > "$WORK/install-record"
     record_put "$CLIENT_RECORD" < "$WORK/install-record"
 fi
 for name in $INSTALLED; do
+    # What a stopped run left at this name goes, and so does a link: neither is written through.
+    rm -f "$INSTALL_DIR/bin/.$name.new"
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"
     mv -f "$INSTALL_DIR/bin/.$name.new" "$INSTALL_DIR/bin/$name"
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
@@ -1947,11 +1973,11 @@ for name in $INSTALLED; do
     case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-name|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
+    rm -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"
     mv -f "$INSTALL_DIR/.$PLUGIN_MIRROR.new" "$INSTALL_DIR/$PLUGIN_MIRROR"
 fi
-# What was installed, for `node provision`'s state probe and drift report.
-printf '%s\n' "$TAG" > "$INSTALL_DIR/VERSION"
+if [ "$OWN_VERSION" = 1 ]; then record_put "$INSTALL_DIR/VERSION" < "$WORK/VERSION"; fi
 # An Admin update that could not be undone holds up the next one; every program is new now.
 rm -f "$HOME/.local/share/dreamference/admin/update-pending.json"
 say "✅ Installed$INSTALLED in $INSTALL_DIR/bin"
@@ -2017,7 +2043,7 @@ if [ -n "$APP_DMG" ]; then
             rm -rf "$APP_DIR/.Ragon.app.old"
             xattr -dr com.apple.quarantine "$APP_PATH" 2>/dev/null || true
             # What `ragon update` reads to update the app too (update.rs, APP_RECORD).
-            printf 'path=%s\nversion=%s\n' "$APP_PATH" "$TAG" > "$INSTALL_DIR/desktop-app"
+            printf 'path=%s\nversion=%s\n' "$APP_PATH" "$TAG" | record_put "$INSTALL_DIR/desktop-app"
             say "✅ Installed the desktop app: $APP_PATH (open it from Launchpad or Spotlight)"
             step done "desktop app installed: $APP_PATH"
         else
@@ -2064,7 +2090,7 @@ if [ "$os" = "unknown-linux-gnu" ]; then
                 printf '[Desktop Entry]\nType=Application\nName=Ragon\nComment=Ragon: Ask and Work\nExec="%s" %%U\nIcon=ragon-app\nTerminal=false\nCategories=Development;\nStartupWMClass=Ragon\nMimeType=x-scheme-handler/ragon;\n' \
                     "$APP_PATH/Ragon" > "$data_home/applications/ragon-app.desktop"
                 # What `ragon update` reads to update the app too (update.rs, APP_RECORD).
-                printf 'path=%s\nversion=%s\n' "$APP_PATH" "$TAG" > "$INSTALL_DIR/desktop-app"
+                printf 'path=%s\nversion=%s\n' "$APP_PATH" "$TAG" | record_put "$INSTALL_DIR/desktop-app"
                 say "✅ Installed the desktop app: $APP_PATH (open it with \`ragon-app\` or \`ragon app\`, or from the application menu)"
                 step done "desktop app installed: $APP_PATH ($TAG)"
                 # The app's own check, which needs no screen: it answers when the binary and the libraries it
