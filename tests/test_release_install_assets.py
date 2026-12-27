@@ -305,6 +305,12 @@ PRODUCERS = {
         ".github/workflows/release-build.yml",
         'gzip -9 -c "$bin/ragon-rescue" > "dist/ragon-rescue-$target.gz"',
     ),
+    "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz": (  # staged: built on our own DGX Spark
+        "release.yml",
+        "advisor-program-spark",
+        "scripts/advisor_spark_stage.py",
+        'ASSET: Final[str] = "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz"',
+    ),
     "ragon_${VERSION}_${arch}.deb": (
         "release-build.yml",
         "desktop-bundles-${{ matrix.arch }}",
