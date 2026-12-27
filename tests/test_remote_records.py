@@ -551,3 +551,18 @@ def test_an_unusable_switch_is_not_taken_for_an_open_one(setup_world, capsys, te
     assert _files() == before and len(setup_world.uploads) == uploads
     assert RemoteHooks.off() == 0, "the way out"
     assert RemoteHooks.status() == 0
+
+
+@pytest.mark.parametrize("text", ["", '{"enabled": tr', "[]", '{"enabled": true, "later": NaN}'])
+def test_hooks_on_and_a_renewal_stop_over_an_unusable_switch(world, capsys, text):  # noqa: F811
+    assert RemoteHooks.on() == 0
+    path = RemoteSettings.write_private("hooks.json", text)
+    before = _files()
+    for command in (RemoteHooks.on, RemoteAccess.certificate_renew):
+        world.events.clear()
+        capsys.readouterr()
+        assert command() == 1
+        said = capsys.readouterr().out
+        assert str(path) in said and "remote hooks off" in said
+        assert _files() == before and world.events == []
+    assert RemoteHooks.off() == 0 and RemoteHooks.on() == 0, "the way out, and back"
