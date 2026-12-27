@@ -10,6 +10,7 @@ import http.client
 import json
 import os
 import pathlib
+import shutil
 import threading
 import time
 import urllib.error
@@ -944,12 +945,12 @@ def test_ragon_serve_without_the_feature_or_the_gate_gets_no_adapter_flags(verif
 def test_prepare_for_ragon_serve_links_the_adapters_into_the_library(verified):
     entry = install()
     hub = ModelDownloader.get_hf_cache_dir()
-    (hub / "lora.removed").symlink_to("models--removed")
+    (hub / "lora.unrecorded").symlink_to("models--removed")
     assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
     # Relative, so it resolves in the container's mount of the hub as it does here.
     assert (hub / "lora.rust").readlink() == pathlib.Path(entry["snapshot"])
     assert (hub / "lora.rust" / "adapter_model.safetensors").is_file()
-    assert not (hub / "lora.removed").is_symlink()
+    assert (hub / "lora.unrecorded").readlink() == pathlib.Path("models--removed")
     listed = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))[
         "adapters"
     ]["rust"]
@@ -1073,9 +1074,11 @@ def test_prepare_for_ragon_serve_keeps_user_backups_and_unlisted_shortcuts(
     backup_link.symlink_to("lora.backup", target_is_directory=True)
     offline_link = hub / "lora.offline-shortcut"
     offline_link.symlink_to("../offline-backup", target_is_directory=True)
-    (hub / "lora.removed").symlink_to("models--removed", target_is_directory=True)
+    short_link = hub / "lora.short-shortcut"
+    short_link.symlink_to("models--removed", target_is_directory=True)
 
-    attempted = _record_protected_unlinks(monkeypatch, {personal, backup_link, offline_link})
+    protected = {personal, backup_link, offline_link, short_link}
+    attempted = _record_protected_unlinks(monkeypatch, protected)
     assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
     assert (hub / "lora.cpp").is_symlink()
 
@@ -1097,7 +1100,67 @@ def test_prepare_for_ragon_serve_keeps_user_backups_and_unlisted_shortcuts(
     }
     assert (hub / "lora.rust").readlink() == pathlib.Path(entry["snapshot"])
     assert not (hub / "lora.cpp").is_symlink()
-    assert not (hub / "lora.removed").is_symlink()
+    assert short_link.readlink() == pathlib.Path("models--removed")
+
+
+def test_prepare_for_ragon_serve_keeps_a_user_shortcut_to_a_missing_snapshot(verified, tmp_path):
+    _require_symlinks(tmp_path)
+    install()
+    install("cpp")
+    hub = ModelDownloader.get_hf_cache_dir()
+    shortcut = hub / "lora.personal-offline"
+    target = pathlib.Path("models--other--adapter") / "snapshots" / ("3" * 40)
+    shortcut.symlink_to(target, target_is_directory=True)
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    assert shortcut.is_symlink() and shortcut.readlink() == target
+
+    # A recorded alias goes when its adapter does, also when its snapshot is already missing.
+    AdapterStore.drop("cpp")
+    shutil.rmtree(hub / "models--dreamference--ragon-cpp")
+    assert (hub / "lora.cpp").is_symlink()
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    assert not (hub / "lora.cpp").is_symlink()
+    assert shortcut.is_symlink() and shortcut.readlink() == target
+
+
+def test_the_first_start_after_an_update_keeps_serving_an_existing_alias(verified, tmp_path):
+    _require_symlinks(tmp_path)
+    entry = install()
+    hub = ModelDownloader.get_hf_cache_dir()
+    alias = hub / "lora.rust"
+    # What 0.9.0 to 0.9.11 leave: the alias, and no record of who made it.
+    alias.symlink_to(entry["snapshot"], target_is_directory=True)
+    assert not (AdapterServing.gate_dir() / "library-links.json").exists()
+
+    for _start in range(2):
+        assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+        assert alias.readlink() == pathlib.Path(entry["snapshot"])
+        listed = json.loads((AdapterServing.gate_dir() / LIST_FILE).read_text(encoding="utf-8"))
+        assert listed["adapters"]["rust"]["library_name"] == "lora.rust"
+
+    # The alias is Ragon's from then on: a later version of the adapter replaces it.
+    newer = install(commit="4" * 40)
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    assert alias.readlink() == pathlib.Path(newer["snapshot"])
+
+
+@pytest.mark.parametrize("old_snapshot", ["present", "missing"])
+def test_the_first_start_after_an_update_replaces_the_alias_of_an_older_adapter(
+    verified, tmp_path, old_snapshot
+):
+    _require_symlinks(tmp_path)
+    install()
+    hub = ModelDownloader.get_hf_cache_dir()
+    alias = hub / "lora.rust"
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    # The older version kept the gate's list and had no link record.
+    (AdapterServing.gate_dir() / "library-links.json").unlink()
+    newer = install(commit="4" * 40)
+    if old_snapshot == "missing":
+        shutil.rmtree(hub / "models--dreamference--ragon-rust" / "snapshots" / COMMIT)
+
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
+    assert alias.readlink() == pathlib.Path(newer["snapshot"])
 
 
 @pytest.mark.parametrize("kind", ["user-shortcut", "user-folder"])
