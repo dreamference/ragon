@@ -149,13 +149,13 @@ else:
 
 
 def _hold(held: ExitStack, port: int) -> int:
-    """Binds `port` until `held` ends and returns it, or 0 when another program has it."""
+    """Binds `port` until `held` ends and returns it, or 0 when another program has it. Port 0 is any free one."""
     kept = held.enter_context(socket.socket())
     kept.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         kept.bind(("127.0.0.1", port))
     except OSError as error:
-        if error.errno == errno.EADDRINUSE:
+        if port and error.errno == errno.EADDRINUSE:
             return 0
         raise
     return kept.getsockname()[1]
