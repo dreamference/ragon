@@ -414,6 +414,26 @@ describe("access sign-in, device approval, consent & expired-link pages (S02, F1
     expect(JSON.parse(env.storage.get("ragon.session")!).refresh_token).toBe("rt-refused");
   });
 
+  it("says that the page is another account's when the password sign-in is refused for it", async () => {
+    const env = bootLoginPage({
+      pathname: "/signin",
+      appSession: true,
+      accountToken: "at-refused",
+      responder: (_method, url) => url === "/api/admin/v1/access/logins"
+        ? { status: 403, body: { error: { code: "wrong_account", message: "fixture service words" } } }
+        : { status: 200, body: { enabled: false } },
+    });
+    await flushMicrotasks();
+    env.byId.get("username")!.value = "bob";
+    env.byId.get("password")!.value = "bobs-own";
+    env.byId.get("signin-form")?.submit();
+    await flushMicrotasks();
+
+    expect(env.calls.some((call) => call.url === "/api/admin/v1/access/logins")).toBe(true);
+    expect(env.byId.get("message")?.textContent).toBe("This ragon web belongs to another account.");
+    expect(env.storage.get("ragon.account.token")).toBe("at-refused");
+  });
+
   it("keeps the two presses of a device approval through the form", async () => {
     const env = bootLoginPage({
       pathname: "/device",
