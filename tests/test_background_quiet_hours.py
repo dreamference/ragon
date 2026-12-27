@@ -115,7 +115,7 @@ def test_all_real_start_paths_refuse_before_work(tmp_path, node_config, clock, c
     engine = ContextEngine(workspace_root=str(tmp_path))
     with (
         patch.object(engine, "collect_files") as collect,
-        patch.object(NightShiftRunner, "admit") as admit,
+        patch.object(NightShiftRunner, "host_refusal") as admit,
         patch.object(SweBenchRunner, "smoke_passed") as smoke,
     ):
         assert NightShiftRunner.run(night_dir=tmp_path, settings=NightShiftSettings({})) == 0
