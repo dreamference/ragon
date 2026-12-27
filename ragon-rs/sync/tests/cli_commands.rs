@@ -229,6 +229,9 @@ async fn existing_device_reaches_the_real_hub_over_paired_tls_only() {
     let endpoint = (environment.resolve_node)(port).unwrap();
     assert!(HubClient::with_endpoint(&endpoint, &secret).unwrap().status().await.is_ok());
     assert_eq!(run_cli(&args(&["agent", "--once"]), environment).await, 0);
+    let status: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(ragon_sync::agent::status_path(&laptop)).unwrap()).unwrap();
+    assert_eq!(status["hub_node"], "fixture");
     assert!(HubClient::new(&format!("http://{host}:{port}"), &secret).is_err());
     serving.abort();
 }
