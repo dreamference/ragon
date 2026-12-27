@@ -1279,11 +1279,8 @@ out_json.write_text(json.dumps(seeded))
         _verify_refusal_and_resolution(oauth, audit, capsys, seeded, service, chats)
 
 
-@pytest.mark.parametrize("allow_exact", [True, False], ids=["exact", "reconstructed"])
-def test_creation_base_same_second_role_loss_revocation_fails_closed(tmp_path, capsys, allow_exact):
-    """Whole-second role-loss revocation in the binding's creation second fails closed."""
-    db_path = tmp_path / "role_loss_same_second.db"
-    seed_script = """
+# The state of a role lost in the very second in which its chat was bound.
+SAME_SECOND_SEED = """
 import json, math, sys, time
 from pathlib import Path
 from dreamference.accounts import AccountsBindings, AccountsError, AccountsStore
@@ -1382,8 +1379,32 @@ out_json.write_text(json.dumps({
     "rebind": ordinary_keys["role-rebind"],
 }))
 """
+
+# A machine that needs more than a second to take the role away (tracker #2602).
+BUSY_MACHINE = """
+import time
+from dreamference.accounts import AccountsStore
+quick = AccountsStore.set_role
+def slow(self, name, role):
+    if role == "user":
+        time.sleep(1.0)
+    return quick(self, name, role)
+AccountsStore.set_role = slow
+"""
+
+
+@pytest.mark.parametrize(
+    ("allow_exact", "machine"),
+    [(True, ""), (False, ""), (False, BUSY_MACHINE)],
+    ids=["exact", "reconstructed", "busy-machine"],
+)
+def test_creation_base_same_second_role_loss_revocation_fails_closed(
+    tmp_path, capsys, allow_exact, machine
+):
+    """Whole-second role-loss revocation in the binding's creation second fails closed."""
+    db_path = tmp_path / "role_loss_same_second.db"
     seeded = _run_on_creation_base_or_reconstructed(
-        tmp_path, seed_script, db_path, allow_exact=allow_exact
+        tmp_path, machine + SAME_SECOND_SEED, db_path, allow_exact=allow_exact
     )
     first, second = seeded["first"], seeded["second"]
     first_key, second_key = seeded["first_key"], seeded["second_key"]
