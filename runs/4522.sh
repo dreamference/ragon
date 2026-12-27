@@ -1,16 +1,13 @@
 #!/bin/bash
 # Run script for tracker #4522 (work package advisor/other: #3899, #3980 to #3985, #3988, #3990, #4182, #4240).
-# est_minutes=4
+# est_minutes=7 needs=none platform=linux scope=shared kit=none
 # The answer gate of the three Macs and the quality kit of the packed pair, each against stand-in stages:
 # no model, no GPU, no network. It does not show that a folder on a real Mac holds the published file.
-#   bash runs/4522.sh            RAGON_TEST_PYTHON names the Python that has pytest
-set -u
-cd "$(dirname "$0")/.." || exit 1
-python="${RAGON_TEST_PYTHON:-python3}"
-result=PASS
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
-[ "$platform" = darwin ] && platform=mac
-head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 4522 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+prepare_run_python tokenizers || exit 1
+cd "$RUN_REPO"
 tests=()
 add() { # FILE NAME...: tests of tests/test_FILE.py
     local file=$1 name
@@ -45,8 +42,5 @@ add advisor_quality_controls a_slow_link_starts_no_half_after_its_time \
 add advisor_quality_controls both_verdicts_are_of_one_program a_night_without_its_gate_is_open
 # A name that is gone makes pytest fail, so a renamed test cannot pass this run unnoticed. A skipped one
 # proves nothing: off Linux the stand-in stages do not run, so there this script fails.
-said="$("$python" -m pytest -q -rs -p no:cacheprovider "${tests[@]}" 2>&1)" || result=FAIL
-printf '%s\n' "$said" | tail -n 30
-case "$said" in *" skipped"*) result=FAIL ;; esac
-echo "RUN-RESULT issue=4522 result=$result platform=$platform head=$head needs=none"
-[ "$result" = PASS ]
+run_pytest 60 "${tests[@]}"
+finish_run

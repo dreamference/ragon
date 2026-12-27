@@ -6,6 +6,7 @@
 # Needs cargo and git; no model, node, person or network beyond the crates.
 # est_minutes=10 needs=none platform=linux,spark,mac scope=shared kit=none
 set -u
+export PATH="$PATH:/opt/homebrew/bin:$HOME/.cargo/bin"
 repo="${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}" || exit 1
 head="${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)}"
 platform="${RUN_PLATFORM:-$(case "$(uname -s)" in Darwin) echo mac ;; *) uname -s | tr '[:upper:]' '[:lower:]' ;; esac)}"
