@@ -1829,3 +1829,5 @@
 /ragon-rs/delegate/tests/programs.rs  @dreamference/agent
 /ragon-rs/safegit/src/programs.rs  @dreamference/agent
 /ragon-rs/safegit/tests/programs.rs  @dreamference/agent
+/scripts/windows_drafter_result.py @dreamference/quality
+/tests/test_windows_drafter_result.py @dreamference/quality
