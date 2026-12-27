@@ -1437,10 +1437,14 @@ fn set_air_gap(
     if !can_replace_policy(&path) {
         return refused("Could not update the node air-gap configuration file.", "config_unwritable");
     }
-    let mut table = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .unwrap_or_default();
+    let mut table = match std::fs::read_to_string(&path) {
+        Ok(text) => match text.parse::<toml::Table>() {
+            Ok(table) => table,
+            Err(_) => return refused("Could not parse the node air-gap configuration file.", "config_unwritable"),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(_) => return refused("Could not read the node air-gap configuration file.", "config_unwritable"),
+    };
     table.insert("ragon_airgapped".into(), toml::Value::String(wanted.into()));
     let Ok(rendered) = toml::to_string(&table) else {
         return refused("Could not update the node air-gap configuration file.", "config_unwritable");
@@ -1498,6 +1502,15 @@ fn action_labs_list(home: &Path) -> Value {
     )
 }
 
+/// The user's settings for an action that writes them back: empty only when there is no file, and
+/// `None` when what is there cannot be read whole.
+fn settings_to_change(path: &Path) -> Option<toml::Table> {
+    match ragon_airgapped::read_file(path) {
+        None => Some(toml::Table::new()),
+        Some(text) => text.ok()?.trim_start_matches('\u{feff}').parse().ok(),
+    }
+}
+
 fn action_labs_set(home: &Path, inputs: &Value) -> Value {
     let Some(name) = inputs.get("switch").and_then(Value::as_str) else {
         return refused("Unknown switch.", "inputs");
@@ -1510,13 +1523,8 @@ fn action_labs_set(home: &Path, inputs: &Value) -> Value {
         return refused("Unknown switch.", "inputs");
     };
     let path = user_config_path(home);
-    let mut table = match std::fs::read_to_string(&path) {
-        Ok(text) => match text.trim_start_matches('\u{feff}').parse::<toml::Table>() {
-            Ok(table) => table,
-            Err(_) => return refused("Could not read settings.", "config_unwritable"),
-        },
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
-        Err(_) => return refused("Could not read settings.", "config_unwritable"),
+    let Some(mut table) = settings_to_change(&path) else {
+        return refused("Could not read settings.", "config_unwritable");
     };
     let settings = table
         .entry(*section)
@@ -1641,10 +1649,9 @@ fn action_main_model_set(home: &Path, inputs: &Value) -> Value {
         return refused("Model name required.", "inputs");
     };
     let path = user_config_path(home);
-    let mut table = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|t| t.parse::<toml::Table>().ok())
-        .unwrap_or_default();
+    let Some(mut table) = settings_to_change(&path) else {
+        return refused("Could not read settings.", "config_unwritable");
+    };
     table.insert("model".into(), toml::Value::String(model.into()));
     let Ok(rendered) = toml::to_string(&table) else {
         return refused("Could not save model.", "config_unwritable");
@@ -3374,6 +3381,71 @@ mod tests {
         {
             std::os::unix::fs::symlink(home.path().join("gone.toml"), &policy).unwrap();
             assert_eq!(node_airgap_level(home.path()), "on", "a link to nothing");
+        }
+    }
+
+    #[test]
+    fn a_settings_action_leaves_a_file_it_cannot_read() {
+        let requests = [
+            json!({"action":"main-model.set","inputs":{"modelName":"org/model"}}),
+            json!({"action":"labs.set","inputs":{"switch":LAB_SWITCHES[0].0,"on":true}}),
+        ];
+        for request in requests {
+            let home = tempfile::tempdir().unwrap();
+            let hub = home.path().join(".cache/huggingface/hub");
+            std::fs::create_dir_all(hub.join("models--org--model")).unwrap();
+            let path = user_config_path(home.path());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            for original in [b"other = 42\nbroken = [\n".as_slice(), b"other = '\xff'\n"] {
+                std::fs::write(&path, original).unwrap();
+                let answer = run_one(home.path(), &request);
+                assert_eq!(answer["ok"], false, "{request}: {answer}");
+                assert_eq!(answer["refused"], "config_unwritable", "{answer}");
+                assert_eq!(std::fs::read(&path).unwrap(), original, "{request}");
+            }
+            // A byte order mark is no fault, and the other settings stay.
+            std::fs::write(&path, "\u{feff}other = 42\n").unwrap();
+            let answer = run_one(home.path(), &request);
+            assert_eq!(answer["ok"], true, "{request}: {answer}");
+            let saved: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
+            assert_eq!(saved["other"].as_integer(), Some(42), "{request}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_action_leaves_a_link_to_nothing() {
+        for request in [
+            json!({"action":"main-model.set","inputs":{"modelName":"org/model"}}),
+            json!({"action":"labs.set","inputs":{"switch":LAB_SWITCHES[0].0,"on":true}}),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let hub = home.path().join(".cache/huggingface/hub");
+            std::fs::create_dir_all(hub.join("models--org--model")).unwrap();
+            let path = user_config_path(home.path());
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let target = home.path().join("gone.toml");
+            std::os::unix::fs::symlink(&target, &path).unwrap();
+            let answer = run_one(home.path(), &request);
+            assert_eq!(answer["ok"], false, "{request}: {answer}");
+            assert_eq!(answer["refused"], "config_unwritable", "{answer}");
+            assert_eq!(std::fs::read_link(&path).unwrap(), target, "{request}");
+        }
+    }
+
+    #[test]
+    fn air_gap_set_preserves_an_unreadable_or_malformed_config() {
+        for original in [b"other = 42\nbroken = [\n".as_slice(), b"other = '\xff'\n"] {
+            for level in ["on", "off"] {
+                let home = tempfile::tempdir().unwrap();
+                let path = user_config_path(home.path());
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, original).unwrap();
+
+                let answer = set_air_gap(home.path(), &json!({ "level": level }), |_| Ok(()), |_| Ok(()));
+                assert_eq!(answer["ok"], false, "{level}: {answer}");
+                assert_eq!(std::fs::read(path).unwrap(), original, "{level}");
+            }
         }
     }
 

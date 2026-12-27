@@ -563,6 +563,17 @@ pub(crate) mod tests {
         assert_eq!(lines.last().map(String::as_str), Some("Then restart ragon."));
     }
 
+    // Tracker #4629: from a shell that refusal ends with exit 1, so a script does not take it for
+    // an air gap that is on.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_refused_default_on_exits_1_from_the_shell() {
+        fake(Some(refused()));
+        let code = crate::airgapped::run_cli(&["default".to_string(), "on".to_string()]);
+        fake(None);
+        assert_eq!(code, 1);
+    }
+
     #[test]
     fn airgapped_on_is_refused_not_claimed_without_the_sandbox() {
         assert_eq!(on_refusal(&Sandbox::Works, &Host::default()), None);

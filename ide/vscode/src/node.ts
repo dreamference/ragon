@@ -237,7 +237,9 @@ export function writeAirgappedDefault(
   return new Promise((resolve, reject) => {
     const run = command(ragon, ["airgapped", "default", level]);
     execFile(run.file, run.args, { timeout: 10_000, env, shell: run.shell, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || stdout || error.message).trim()));
+      // The launcher prints why it did not save the default on stdout, and exits 1 (tracker #4629); a
+      // warning on stderr beside it is not the reason. stderr speaks only when stdout is empty.
+      if (error) reject(new Error(String(stdout).trim() || String(stderr).trim() || error.message));
       else resolve(String(stdout).trim());
     });
   });

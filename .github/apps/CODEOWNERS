@@ -203,6 +203,9 @@
 /scripts/qa/post_build_sandbox_host_sockets.sh   @dreamference/quality
 /ragon-rs/tests/airgapped_sandbox_network.rs     @dreamference/agent
 /ragon-rs/tests/mac_node_job.rs                 @dreamference/agent
+/ragon-rs/tests/airgapped_command.rs        @dreamference/agent
+/ragon-rs/tests/ide_install_airgapped.rs      @dreamference/agent
+/ragon-rs/tests/advise_airgapped.rs          @dreamference/agent
 /tests/test_node_uninstall.py                    @dreamference/agent
 /tests/test_mac_install_record.py                @dreamference/release
 /tests/test_install_sh_venv_folder.py            @dreamference/release
@@ -1039,6 +1042,7 @@
 /ragon-rs/telemetry-export/                      @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
 /ragon-rs/watchdog/src/service/tests/mod.rs        @dreamference/nodes
+/ragon-rs/supervisor/tests/advisor_stage_windows.rs @dreamference/nodes
 /ragon-rs/supervisor/tests/job_plumbing.rs        @dreamference/nodes
 /ragon-rs/supervisor/sidecars/voice.json        @dreamference/web
 /ragon-rs/image-search/                          @dreamference/web
