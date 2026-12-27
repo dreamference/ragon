@@ -501,9 +501,10 @@ impl Agent {
 
     /// What `ragon sync status` reads: written when it changes, and at least every 30 seconds so
     /// its time says the agent is alive.
-    pub fn write_status(&mut self, hub: &str, report: &Report, pending: usize) {
+    pub fn write_status(&mut self, hub: &str, hub_node: Option<&str>, report: &Report, pending: usize) {
         let body = json!({
             "hub": hub,
+            "hub_node": hub_node,
             "device": self.device.device,
             "cursor": self.state.cursor,
             "published": self.state.threads.len(),
@@ -656,7 +657,7 @@ mod tests {
         agent.state.threads.insert("t".to_string(), ThreadState::default());
         let report = Report { errors: vec!["the hub is away".to_string()], ..Report::default() };
 
-        agent.write_status("http://node:3100", &report, 2);
+        agent.write_status("http://node:3100", None, &report, 2);
         let path = status_path(&home);
         let written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(written["hub"], "http://node:3100");
@@ -668,10 +669,10 @@ mod tests {
         assert!(written["at"].is_u64());
 
         std::fs::remove_file(&path).unwrap();
-        agent.write_status("http://node:3100", &report, 2);
+        agent.write_status("http://node:3100", None, &report, 2);
         assert!(!path.exists(), "the same status within 30 seconds is not written again");
 
-        agent.write_status("http://node:3100", &report, 1);
+        agent.write_status("http://node:3100", None, &report, 1);
         assert!(path.exists());
         let _ = std::fs::remove_dir_all(&home);
     }
