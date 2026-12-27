@@ -22,6 +22,7 @@ from dreamference.accounts.accounts_feedback_store import FEEDBACK_DAYS
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.node.node_settings import ACCOUNTS_ENABLED_VARIABLE, NodeSettings
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
@@ -248,6 +249,10 @@ def test_feedback_retention_runs_without_requests(
 ) -> None:
     path = tmp_path / "accounts.db"
     oauth = AccountsService.build(AccountsStore(path, primary_name="test-node"))
+    store = oauth.store
+    store.create_user("admin", "adminpw")
+    uid = store.create_user("expired", "expiredpw")["user_id"]
+    AccountLifecycle(store, clock=lambda: 1.0).remove("expired", "admin")
     feedback = oauth.remote_policy.feedback
     now = 1_000_000_000
     monkeypatch.setattr(feedback, "clock", lambda: now)
@@ -291,6 +296,7 @@ def test_feedback_retention_runs_without_requests(
     assert AccountsService.main(["--store", str(path)]) == 0
     assert snapshots == [[later, recent], [recent]]
     assert disk_ids() == [recent]
+    assert store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone() is None
 
 
 def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):
