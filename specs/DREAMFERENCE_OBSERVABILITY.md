@@ -58,7 +58,8 @@ Export (O6, O7) has a switch of its own, `[features] telemetry_export`, also off
 environment. This first version sends over HTTPS only, also on the home LAN, and it runs where the
 supervisor in Rust runs the writer: on a Mac or a Windows node. On a Linux node the node monitor
 (`ragon-node-monitor.service`, which `ragon-admin node enable` sets up) runs the writer while the switch is
-on, reads the switch about once a second and starts no exporter. The gauges of the node monitor stay on
+on, reads the switch about once a second and starts no exporter. The writer starts and ends on a thread of its
+own there, so a slow disk never delays the monitor's samples or its watchdog. The gauges of the node monitor stay on
 the machine.
 
 A record leaves only with `exportable: true`, the optional field its producer sets when it knew the
