@@ -78,4 +78,20 @@ class RagonFinderPlatformTest {
             System.setProperty("os.name", saved)
         }
     }
+
+    /** The rule of #4181, as `programFile` of the desktop app has it: exactly the file that was found is started, or nothing. */
+    @Test fun onWindowsOnlyAFileThatIsStartedAsItIsNamedIsFound() {
+        fun find(setting: String?, env: Map<String, String>, files: Set<String>) =
+            RagonFinder.find(setting, env, Platform.WINDOWS, "C:\\Users\\u", finder(files))?.path
+        // Windows adds `.exe` to a name without an ending and drops dots and spaces at the end: it would start another file.
+        for (setting in listOf("C:\\r\\ragon", "C:\\r.d\\ragon", "C:\\r\\ragon.", "C:\\r\\ragon.exe.", "C:\\r\\ragon.exe .", "\\r\\ragon.exe")) {
+            assertNull(find(setting, mapOf("PATH" to "C:\\r"), setOf(setting, "$setting.exe", "C:\\r\\ragon.exe")), setting)
+        }
+        for (setting in listOf("C:\\r\\ragon.run", "C:\\r\\ragon.cmd", "//srv/share/ragon.exe")) {
+            assertEquals(setting, find(setting, emptyMap(), setOf(setting)), setting)
+        }
+        // A folder of PATH is taken without its quotes and the spaces around it, and only where it is named in full.
+        assertEquals("C:\\r x\\ragon.exe", find(null, mapOf("PATH" to " \"C:\\r x\" "), setOf("C:\\r x\\ragon.exe")))
+        assertNull(find(null, mapOf("PATH" to "\\\\\\r"), setOf("\\\\\\r\\ragon.exe")))
+    }
 }
