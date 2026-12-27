@@ -154,21 +154,35 @@ pub struct NodeChatDirs {
     pub refusal: Option<String>,
 }
 
+/// The state folder of the node with its data in `node_root` (`ragon_supervisor::node_state_folder`).
+/// Where it has the usual name and is missing, the older `state` counts.
+fn node_state_dir(node_root: &Path, supervised: bool, windows: bool) -> Result<PathBuf, String> {
+    use ragon_supervisor::node_state_folder;
+    // Which services there are is asked only where they are this command's.
+    let installed = || if windows && !cfg!(windows) { Ok(None) } else { ragon_supervisor::followed_primary::installed_now() };
+    let state = node_state_folder::judge(node_root, node_state_folder::named(), supervised, installed).map_err(|unsure| unsure.to_string())?;
+    let older = node_root.join("state");
+    Ok(if state == node_root.join(node_state_folder::USUAL) && !state.exists() && older.exists() { older } else { state })
+}
+
+/// Whether `ragon chat <args>` sets up, asks or changes the node's own bridge.
+fn manages_the_bridge(args: &[String]) -> bool {
+    matches!(args.first().map(String::as_str), Some("start" | "stop" | "status" | "telegram" | "discord"))
+        || args == ["serve"]
+        || args.get(1).map(String::as_str) == Some("group")
+}
+
+fn unknown_state_dir(reason: &str) -> String {
+    format!("This machine is a Ragon node, and which node's service runs its Telegram bridge is not known: {reason}.")
+}
+
 /// Resolves the supervised Windows node folders for `ragon chat <args>`.
 ///
 /// - An explicit `RAGON_NODE_DIR` environment variable (set by the supervisor, I2) always wins.
 /// - Otherwise, on Windows without an explicit `CODEX_HOME` override, when `%ProgramData%\Ragon\node-id`
-///   marks the PC as a node, elevated commands act on `%ProgramData%\Ragon\bridge-telegram` and
-///   ordinary prompts get a clear note explaining how to reach the node's bridge.
-fn default_node_state_dir(node_root: &Path) -> PathBuf {
-    let node_sub = node_root.join("node");
-    if node_sub.exists() || !node_root.join("state").exists() {
-        node_sub
-    } else {
-        node_root.join("state")
-    }
-}
-
+///   or an installed service with its folder elsewhere marks the PC as a node, elevated commands act on
+///   `bridge-telegram` beside the service's state folder and ordinary prompts get a clear note explaining
+///   how to reach the node's bridge.
 pub fn resolve_node_chat_dirs(
     args: &[String],
     windows: bool,
@@ -202,39 +216,46 @@ pub fn resolve_node_chat_dirs_with_access(
     bridge_accessible: &dyn Fn(&Path, &Path) -> bool,
 ) -> NodeChatDirs {
     if let Some(dir) = explicit_node_dir.filter(|d| !d.is_empty()).map(PathBuf::from) {
+        let state = node_state_dir(&dir, true, windows);
+        // The bridge itself runs without that folder; its commands would ask another service's.
+        let refusal = state.as_ref().err().filter(|_| manages_the_bridge(args) && args != ["serve"]).map(|why| unknown_state_dir(why));
         return NodeChatDirs {
             chat_dir: Some(dir.join(ragon_chat::sidecar::SIDECAR_ID)),
-            state_dir: Some(default_node_state_dir(&dir)),
+            state_dir: state.ok(),
             node_dir: Some(dir),
-            refusal: None,
+            refusal,
         };
     }
     if !windows || explicit_codex_home {
         return NodeChatDirs::default();
     }
-    let node_root = program_data
+    let usual_root = program_data
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
         .join("Ragon");
-    if !node_root.join("node-id").exists() {
+    let is_node = usual_root.join("node-id").exists();
+    let state = match node_state_dir(&usual_root, false, windows) {
+        Ok(state) => state,
+        Err(why) => {
+            let refusal = (is_node && manages_the_bridge(args)).then(|| unknown_state_dir(&why));
+            return NodeChatDirs { refusal, ..NodeChatDirs::default() };
+        }
+    };
+    let node_root = state.parent().map_or_else(|| usual_root.clone(), Path::to_path_buf);
+    if node_root == usual_root && !is_node {
         return NodeChatDirs::default();
     }
     let bridge_dir = node_root.join(ragon_chat::sidecar::SIDECAR_ID);
     if bridge_accessible(&node_root, &bridge_dir) {
         return NodeChatDirs {
             chat_dir: Some(bridge_dir),
-            state_dir: Some(default_node_state_dir(&node_root)),
+            state_dir: Some(state),
             node_dir: Some(node_root),
             refusal: None,
         };
     }
-    let managing = matches!(
-        args.first().map(String::as_str),
-        Some("start" | "stop" | "status" | "telegram" | "discord")
-    ) || args == ["serve"]
-        || args.get(1).map(String::as_str) == Some("group");
-    let refusal = managing.then(|| {
+    let refusal = manages_the_bridge(args).then(|| {
         format!(
             "This PC is a Ragon node: its Telegram bridge runs under the node service ({}). Run this command from an elevated prompt (Run as administrator) to configure or inspect it.",
             bridge_dir.display()
