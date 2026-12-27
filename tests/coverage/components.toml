@@ -328,6 +328,12 @@ teams = ["nodes"]
 package = "ragon-telemetry-export"
 paths = ["ragon-rs/telemetry-export/src/"]
 
+[rust."rust:ragon-telemetry-store"]
+class = "S"
+teams = ["nodes"]
+package = "ragon-telemetry-store"
+paths = ["ragon-rs/telemetry-store/src/"]
+
 [rust."rust:ragon-test-home-macros"]
 class = "T"
 teams = ["agent"]
