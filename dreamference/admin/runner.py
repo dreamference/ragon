@@ -254,6 +254,7 @@ ALWAYS_ON: Final[dict[str, tuple[str, ...]]] = {
     AUDIT_EGRESS: ("json",),
     "node.remove": ("yes",),
     "matrix.remove": ("yes",),
+    "forge.promote": ("yes",),
 }
 AUDIT_SURFACE_FIELD: Final[str] = "surface"
 COMPAT_FIELD: Final[str] = "compat"
@@ -3168,7 +3169,7 @@ class AdminRunner:
     @classmethod
     def _forge_backup_fields(cls, role: str | None) -> dict[str, Any]:
         """Projects sanitized Forge backup status without arbitrary on-disk error strings."""
-        from dreamference.forge.forge_backup import SET_NAME, ForgeBackup
+        from dreamference.forge.forge_backup import NOT_CONFIRMED, SET_NAME, ForgeBackup
         from dreamference.forge.forge_settings import ROLE_RECORD
 
         latest = ForgeBackup.latest() if role != ROLE_RECORD else None
@@ -3215,7 +3216,7 @@ class AdminRunner:
         if ok is not True and raw_error:
             if raw_error == _FORGE_DUMP_FAILED:
                 error_code = "dump_failed"
-            elif _FORGE_INCOMPLETE_COPIES.fullmatch(raw_error):
+            elif raw_error == NOT_CONFIRMED or _FORGE_INCOMPLETE_COPIES.fullmatch(raw_error):
                 error_code = "incomplete_copies"
             else:
                 error_code = "failed"
