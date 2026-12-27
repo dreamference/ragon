@@ -981,7 +981,7 @@ mod on_windows {
     const TO_DELETE: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 
     fn icacls(folder: &Path, args: &[&str]) -> Result<(), String> {
-        let out = std::process::Command::new("icacls")
+        let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe"))
             .arg(folder)
             .args(args)
             .output()
