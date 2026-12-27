@@ -51,7 +51,8 @@ use ragon_remote_node::node_account::Unsure;
 use ragon_remote_node::primary_only::{self, Places, Said, certified};
 pub use ragon_supervisor::followed_primary::{Installed, service_primary, service_primary_in};
 use ragon_supervisor::followed_primary::{each_says, installed_now, usual_places};
-use ragon_supervisor::sidecar::STATE_DIR_VAR;
+use ragon_supervisor::node_state_folder;
+pub use ragon_supervisor::node_state_folder::in_root as state_folder;
 use serde_json::{Value, json};
 
 use crate::node_sidecars;
@@ -166,31 +167,7 @@ pub(crate) fn state_folder_in(node_dir: &Path) -> Result<PathBuf, Unsure> {
 /// started. The supervisor names it to its sidecars; one from before 0.9.12 names only the folder it is in.
 fn service_folder() -> Option<Result<PathBuf, Unsure>> {
     let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
-    match node_sidecars::node_dir_from(std::env::var_os(STATE_DIR_VAR)) {
-        Some(state) => Some(Ok(state)),
-        None => Some(state_folder(&root, installed_now())),
-    }
-}
-
-/// The folder of the one `installed` service that is in `root`, whatever its name. Where all of them are
-/// known and none is there, the supervisor is no installed service, and has the folder of the usual name.
-///
-/// # Errors
-/// Two services are in `root`, or not all of them are known: one may be another's folder.
-pub fn state_folder(root: &Path, installed: Installed) -> Result<PathBuf, Unsure> {
-    let (nodes, unsure) = match installed {
-        Ok(places) => (places.into_iter().map(|places| places.state).collect(), None),
-        Err(Unsure::Several { reason, nodes: Some(nodes) }) => {
-            (nodes.iter().map(|node| node.state.clone()).collect::<Vec<_>>(), Some(Unsure::Several { reason, nodes: Some(nodes) }))
-        }
-        Err(unsure) => return Err(unsure),
-    };
-    let mut there = nodes.into_iter().filter(|state| state.parent() == Some(root));
-    match (there.next(), there.next(), unsure) {
-        (Some(_), Some(_), Some(unsure)) => Err(unsure),
-        (Some(state), ..) => Ok(state),
-        (None, ..) => Ok(root.join("node")),
-    }
+    Some(node_state_folder::judge(&root, node_state_folder::named(), true, installed_now))
 }
 
 fn settings_role(home: &Path) -> Role {

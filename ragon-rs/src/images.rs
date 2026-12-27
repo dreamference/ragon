@@ -12,7 +12,7 @@
 //! - the configured air gap is not `on` (a session switched to `on` later still has the server,
 //!   and each call refuses, as `/apps`' calls do);
 //! - `ragon-admin images start` has run: it writes the secret file the server reads (on Windows the
-//!   node's state folder `ProgramData\Ragon\node` exists and `sidecars.json` has not switched
+//!   node's state folder, whatever its name, exists and `sidecars.json` has not switched
 //!   `image-search` off, so an on-demand 64 GB node offers the tool before its first start too);
 //! - `ragon-admin` is linked where `ragon-admin codex build` and the installer put it (on Windows:
 //!   `ragon-image-search.exe` is installed beside `ragon.exe`);
@@ -20,6 +20,10 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+
+use ragon_supervisor::followed_primary::Installed;
+use ragon_supervisor::node_state_folder::{self, NODE_DIR_VAR};
+use ragon_supervisor::sidecar::STATE_DIR_VAR;
 
 /// The MCP server's name in Codex's configuration; the tool reaches the model as `image_search`
 /// (patch 0020).
@@ -53,6 +57,8 @@ const ADMIN_LINK: &str = ".local/bin/ragon-admin";
 pub struct Server {
     pub command: PathBuf,
     pub args: Vec<String>,
+    /// What the program cannot find out itself.
+    pub env: Vec<(&'static str, String)>,
 }
 
 /// The `ragon-admin` that serves the tool, when image search is set up in `home`.
@@ -79,8 +85,18 @@ fn sidecar_disabled(node_root: &Path) -> bool {
 /// `sidecars.json` has not disabled `image-search`. On a 64 GB node (`on_demand`, Q30) the sidecar
 /// writes its secret on its first start, triggered by the tool's first call.
 pub fn native_for(ragon: &Path, program_data: &Path) -> Option<Server> {
-    let node_root = program_data.join("Ragon");
-    let ready = node_root.join("node").is_dir() || node_root.join("image-search").join("secret").is_file();
+    let installed = || if cfg!(windows) { ragon_supervisor::followed_primary::installed_now() } else { Ok(None) };
+    native_in(ragon, &program_data.join("Ragon"), node_state_folder::named(), installed)
+}
+
+/// [`native_for`] with the node's usual data folder, the state folder that is `named` to this program, and
+/// the `installed` services.
+fn native_in(ragon: &Path, usual_root: &Path, named: Option<PathBuf>, installed: impl FnOnce() -> Installed) -> Option<Server> {
+    let usual = usual_root.join(node_state_folder::USUAL);
+    // Not known which service: the tool goes by the usual folder too.
+    let state = node_state_folder::judge(usual_root, named, false, installed).unwrap_or_else(|_| usual.clone());
+    let node_root = state.parent().unwrap_or(usual_root).to_path_buf();
+    let ready = state.is_dir() || node_root.join("image-search").join("secret").is_file();
     if !ready || sidecar_disabled(&node_root) {
         return None;
     }
@@ -88,6 +104,14 @@ pub fn native_for(ragon: &Path, program_data: &Path) -> Option<Server> {
     tool.is_file().then(|| Server {
         command: tool,
         args: vec!["mcp".into(), "--ragon".into(), ragon.to_string_lossy().into_owned()],
+        env: [
+            (NODE_DIR_VAR, node_root != usual_root, &node_root),
+            (STATE_DIR_VAR, state != usual, &state),
+        ]
+        .into_iter()
+        .filter(|(_, other, _)| *other)
+        .map(|(name, _, folder)| (name, folder.to_string_lossy().into_owned()))
+        .collect(),
     })
 }
 
@@ -115,7 +139,7 @@ pub fn offered(air_gapped: bool, host_is_local: bool) -> Option<Server> {
         return None;
     }
     let admin = admin_for(&ragon_node_locator::home_dir()?)?;
-    Some(Server { command: admin, args: vec!["images".into(), "mcp".into()] })
+    Some(Server { command: admin, args: vec!["images".into(), "mcp".into()], env: Vec::new() })
 }
 
 /// Adds the arguments that make Codex start the tool's server for the session. A declaration of the
@@ -134,9 +158,10 @@ pub fn with_server(args: Vec<OsString>, server: Option<&Server>) -> Vec<OsString
         format!("{key}args=[{}]", server_args.join(", ")),
         format!("{key}env_vars=[{}]", forwarded.join(", ")),
     ];
+    let env = server.env.iter().map(|(name, value)| format!("{key}env.{name}={}", quoted(value)));
     let mut args = args.into_iter();
     let mut out: Vec<OsString> = args.next().into_iter().collect();
-    for setting in settings {
+    for setting in settings.into_iter().chain(env) {
         out.extend(["-c".into(), OsString::from(setting)]);
     }
     out.extend(args);
@@ -148,7 +173,7 @@ mod tests {
     use super::*;
 
     fn admin(path: &str) -> Server {
-        Server { command: PathBuf::from(path), args: vec!["images".into(), "mcp".into()] }
+        Server { command: PathBuf::from(path), args: vec!["images".into(), "mcp".into()], env: Vec::new() }
     }
 
     fn strings(args: &[OsString]) -> Vec<String> {
@@ -374,6 +399,27 @@ mod tests {
         // Switched off in sidecars.json (Q43 / I1): not offered.
         std::fs::write(data.join("Ragon").join("sidecars.json"), r#"{"image-search":{"enabled":false}}"#).unwrap();
         assert_eq!(native_for(&ragon, &data), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A person's session on Windows is told no folder: the installed service says it.
+    #[test]
+    fn the_tool_is_told_the_installed_services_folders() {
+        use ragon_supervisor::followed_primary::Places;
+        let root = scratch_home("service-state");
+        let (bin, usual) = (root.join("bin"), root.join("pd/Ragon"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("ragon-image-search.exe"), "").unwrap();
+        let offered = |state: &Path| native_in(&bin.join("ragon.exe"), &usual, None, || Ok(Some(Places::only(state)))).map(|server| server.env);
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let (here, elsewhere) = (usual.join("two"), root.join("elsewhere/two"));
+        assert_eq!(offered(&here), None, "the folder is not there");
+        for state in [&here, &elsewhere, &usual.join("node")] {
+            std::fs::create_dir_all(state).unwrap();
+        }
+        assert_eq!(offered(&here), Some(vec![(STATE_DIR_VAR, text(&here))]));
+        assert_eq!(offered(&elsewhere), Some(vec![(NODE_DIR_VAR, text(&root.join("elsewhere"))), (STATE_DIR_VAR, text(&elsewhere))]));
+        assert_eq!(offered(&usual.join("node")), Some(vec![]));
         let _ = std::fs::remove_dir_all(&root);
     }
 
