@@ -625,7 +625,9 @@ def test_an_answer_that_is_not_the_programs_ends_the_booking(pair: Spark, fault:
     row = pair.rows[name.split()[0]]
     row |= change | ({"digests": ["1" * 16] * len(row["ids"])} if fault == "repeat" else {})
     (pair.root / "spark0/quality/rows.json").write_text(json.dumps(pair.rows))
-    pair.act(each=0.25)  # 60 questions take 15 s, longer than a loaded runner may keep a hold waiting
+    pair.act(
+        each=0.25
+    )  # 60 questions take 15 s, longer than a loaded runner may keep a hold waiting
     code, said = pair.run()
     assert code == 1 and f"WRONG {name}: " in said, said
     assert len(pair.asked()) < 60, "the hold went on"
@@ -763,7 +765,9 @@ def test_a_program_without_its_libraries_stops_no_server(pair: Spark) -> None:
 
 
 def test_a_box_that_waits_for_its_memory_is_not_silent(pair: Spark) -> None:
-    wait = FACTS["silent_s"] + 5  # longer than the silence that ends a hold, and within the time to listen
+    wait = (
+        FACTS["silent_s"] + 5
+    )  # longer than the silence that ends a hold, and within the time to listen
     pair.times(available_mb=10**9, memory_s=wait, listen_s=wait + FACTS["listen_s"])
     assert pair("ship")[0] == 0
     code, said = pair.run()
