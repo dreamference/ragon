@@ -16,6 +16,18 @@ head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
 if [ "$platform" = darwin ]; then
     platform=mac
     login() { launchctl print-disabled system | grep -F '"com.openssh.sshd"'; }
+    # The switch is read by the python3 a Mac node install has: Apple's, on the system's PATH.
+    reader="$(sed -n '/^mac_pairing_enabled() {$/,/^}$/p' install.sh)"
+    home="$(mktemp -d)" || exit 1
+    mkdir -p "$home/.config/dreamference"
+    for value in true false; do
+        printf '[features]\nnode_pairing_v2 = %s\n' "$value" > "$home/.config/dreamference/config.toml"
+        read=false
+        HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin bash -c "$reader
+mac_pairing_enabled" && read=true
+        [ "$read" = "$value" ] || { echo "node_pairing_v2 = $value was read as $read"; result=FAIL; }
+    done
+    rm -rf "$home"
     before="$(login)"
     empty="$(mktemp -d)" || exit 1
     said="$(RAGON_MAC_PREFIX="$empty" bash install.sh --role node --undo-remote-login 2>&1)" || result=FAIL

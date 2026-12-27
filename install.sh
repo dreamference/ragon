@@ -423,13 +423,27 @@ mac_remote_login_state() {
 mac_pairing_enabled() {
     local config="$HOME/.config/dreamference/config.toml"
     [ -f "$config" ] || return 1
+    # Apple's python3 (3.9, or 3.8) has no tomllib. Like install.ps1, read only the literal
+    # `node_pairing_v2 = true` of one [features] table, with strings and comments taken out first.
     python3 -I - "$config" 2>/dev/null <<'PYTHON'
+import re
 import sys
-import tomllib
 
-with open(sys.argv[1], "rb") as config:
-    enabled = tomllib.load(config).get("features", {}).get("node_pairing_v2")
-sys.exit(0 if enabled is True else 1)
+with open(sys.argv[1], encoding="utf-8") as config:
+    text = config.read()
+strings = r'(?s)""".*?(?<!\\)"""|\x27{3}.*?\x27{3}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|#[^\r\n]*'
+text = re.sub(strings, lambda found: "" if found[0].startswith("#") else '""', text)
+tables = switches = 0
+inside = False
+for line in text.splitlines():
+    if re.match(r"\s*\[", line):
+        inside = bool(re.fullmatch(r"\s*\[\s*features\s*\]\s*", line))
+        tables += inside
+    elif inside and re.match(r"\s*node_pairing_v2\s*=", line):
+        if not re.fullmatch(r"\s*node_pairing_v2\s*=\s*true\s*", line):
+            sys.exit(1)
+        switches += 1
+sys.exit(0 if tables == 1 and switches == 1 else 1)
 PYTHON
 }
 
