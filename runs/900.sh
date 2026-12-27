@@ -35,7 +35,7 @@ done
 cleanup_run() { rm -rf -- "${own:?}"; }
 own=$(mktemp -d "$PWD/homebrew.XXXXXX") || exit 1
 mkdir "$own/brew" "$own/home" "$own/cache" "$own/tmp" || exit 1
-curl -fsSL --retry 3 --max-time 300 https://github.com/Homebrew/brew/tarball/main > "$fixture/brew.tar.gz" || fail 'Homebrew could not be fetched'
+curl -fsSL --retry 3 --max-time 300 https://github.com/Homebrew/brew/archive/refs/tags/7.0.22.tar.gz > "$fixture/brew.tar.gz" || fail 'Homebrew could not be fetched'
 tar xzf "$fixture/brew.tar.gz" --strip-components 1 -C "$own/brew" || exit 1
 brew() {
     env -i HOME="$own/home" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR="$own/tmp" \
