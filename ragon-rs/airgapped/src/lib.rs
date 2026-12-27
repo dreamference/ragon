@@ -1408,9 +1408,9 @@ fn watched(file: &Path) -> Option<Vec<PathBuf>> {
     let mut own = rest.len();
     let (mut folder, mut folders, mut links) = (PathBuf::new(), Vec::new(), 0);
     while let Some(name) = rest.pop() {
-        // A slash after this name: it must lead to a folder.
+        // A slash after this name: it must lead to a folder. A link's own and its target's can meet.
         let mut folder_wanted = false;
-        if rest.last().is_some_and(|next| next.is_empty()) {
+        while rest.last().is_some_and(|next| next.is_empty()) {
             rest.pop();
             folder_wanted = true;
         }
