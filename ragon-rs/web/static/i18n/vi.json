@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Quá nhiều lần thử. Hãy đợi vài phút rồi thử lại.",
   "access.js.inviteName": "Tên gồm 1 đến 32 chữ cái, chữ số, dấu chấm, gạch dưới hoặc gạch nối.",
   "access.js.invitePassword": "Không thể dùng mật khẩu đó. Hãy dùng 12 đến 256 ký tự và tránh mật khẩu phổ biến.",
+  "access.js.invitePasswordBasic": "Không thể dùng mật khẩu đó. Hãy dùng 1 đến 256 ký tự.",
   "access.js.inviteMismatch": "Hai mật khẩu không giống nhau.",
   "access.js.inviteCompany": "Hãy đăng nhập bằng tài khoản công ty của bạn.",
   "access.js.inviteDone": "Mật khẩu của bạn đã được đặt. Hãy đăng nhập với tên {name}.",

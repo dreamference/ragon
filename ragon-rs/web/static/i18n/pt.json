@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Tentativas demais. Aguarde alguns minutos e tente novamente.",
   "access.js.inviteName": "Um nome tem de 1 a 32 letras, dígitos, pontos, sublinhados ou hifens.",
   "access.js.invitePassword": "Essa senha não pode ser usada. Use de 12 a 256 caracteres e nenhuma senha comum.",
+  "access.js.invitePasswordBasic": "Essa senha não pode ser usada. Use de 1 a 256 caracteres.",
   "access.js.inviteMismatch": "As duas senhas não são iguais.",
   "access.js.inviteCompany": "Entre com sua conta da empresa.",
   "access.js.inviteDone": "Sua senha foi definida. Entre como {name}.",

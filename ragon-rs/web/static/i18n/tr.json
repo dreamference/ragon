@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Çok fazla deneme yapıldı. Birkaç dakika bekleyip tekrar deneyin.",
   "access.js.inviteName": "Bir ad 1 ile 32 arasında harf, rakam, nokta, alt çizgi veya tire içerir.",
   "access.js.invitePassword": "Bu parola kullanılamaz. 12 ile 256 arasında karakter kullanın ve yaygın bir parola seçmeyin.",
+  "access.js.invitePasswordBasic": "Bu parola kullanılamaz. 1 ile 256 arasında karakter kullanın.",
   "access.js.inviteMismatch": "İki parola aynı değil.",
   "access.js.inviteCompany": "Bunun yerine şirket hesabınızla giriş yapın.",
   "access.js.inviteDone": "Parolanız ayarlandı. {name} olarak giriş yapın.",

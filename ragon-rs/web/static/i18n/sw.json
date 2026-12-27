@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Umejaribu mara nyingi mno. Subiri dakika chache kisha ujaribu tena.",
   "access.js.inviteName": "Jina lina herufi, tarakimu, nukta, mistari ya chini au vistari 1 hadi 32.",
   "access.js.invitePassword": "Nenosiri hilo haliwezi kutumika. Tumia herufi 12 hadi 256 na si nenosiri la kawaida.",
+  "access.js.invitePasswordBasic": "Nenosiri hilo haliwezi kutumika. Tumia herufi 1 hadi 256.",
   "access.js.inviteMismatch": "Manenosiri hayo mawili hayafanani.",
   "access.js.inviteCompany": "Ingia kwa akaunti ya kampuni yako badala yake.",
   "access.js.inviteDone": "Nenosiri lako limewekwa. Ingia kama {name}.",

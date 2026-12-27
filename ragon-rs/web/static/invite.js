@@ -35,7 +35,8 @@
       case "invalid_invite": return t("access.js.inviteInvalid", "This link or code is not valid, was used or has expired. Ask for a new one.");
       case "bad_name": return t("access.js.inviteName", "A name has 1 to 32 letters, digits, dots, underscores or hyphens.");
       case "name_taken": return t("access.js.nameTaken", "{name} is already taken. Choose a different username.", { name: $("name").value.trim() });
-      case "password_refused": return t("access.js.invitePassword", "That password cannot be used. Use 12 to 256 characters and no common password.");
+      case "password_policy": return t("access.js.invitePassword", "That password cannot be used. Use 12 to 256 characters and no common password.");
+      case "password_refused": return t("access.js.invitePasswordBasic", "That password cannot be used. Use 1 to 256 characters.");
       case "company": return t("access.js.inviteCompany", "Sign in with your company account instead.");
       default: return t("access.js.requestFailedPlain", "Request failed.");
     }

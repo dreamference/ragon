@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "尝试次数过多。请等几分钟后重试。",
   "access.js.inviteName": "名称由 1 到 32 个字母、数字、点、下划线或连字符组成。",
   "access.js.invitePassword": "该密码无法使用。请使用 12 到 256 个字符，且不要使用常见密码。",
+  "access.js.invitePasswordBasic": "该密码无法使用。请使用 1 到 256 个字符。",
   "access.js.inviteMismatch": "两次输入的密码不一致。",
   "access.js.inviteCompany": "请改用您的公司账户登录。",
   "access.js.inviteDone": "密码已设置。请以 {name} 登录。",

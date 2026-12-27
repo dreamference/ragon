@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.",
   "access.js.inviteName": "Un nombre tiene de 1 a 32 letras, dígitos, puntos, guiones bajos o guiones.",
   "access.js.invitePassword": "Esa contraseña no se puede usar. Usa de 12 a 256 caracteres y ninguna contraseña común.",
+  "access.js.invitePasswordBasic": "Esa contraseña no se puede usar. Usa de 1 a 256 caracteres.",
   "access.js.inviteMismatch": "Las dos contraseñas no coinciden.",
   "access.js.inviteCompany": "Inicia sesión con tu cuenta de empresa.",
   "access.js.inviteDone": "Tu contraseña está guardada. Inicia sesión como {name}.",

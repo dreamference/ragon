@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "You don try too much. Wait small minutes, then try again.",
   "access.js.inviteName": "Name fit get 1 to 32 letters, numbers, dots, underscores or hyphens.",
   "access.js.invitePassword": "You no fit use dat password. Use 12 to 256 characters, and no use common password.",
+  "access.js.invitePasswordBasic": "You no fit use dat password. Use 1 to 256 characters.",
   "access.js.inviteMismatch": "Di two passwords no be di same.",
   "access.js.inviteCompany": "Use your company account do login instead.",
   "access.js.inviteDone": "Your password don set. Do login as {name}.",

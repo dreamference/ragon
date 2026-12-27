@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Trop de tentatives. Attendez quelques minutes et réessayez.",
   "access.js.inviteName": "Un nom comporte de 1 à 32 lettres, chiffres, points, tirets bas ou traits d'union.",
   "access.js.invitePassword": "Ce mot de passe ne peut pas être utilisé. Utilisez de 12 à 256 caractères et évitez les mots de passe courants.",
+  "access.js.invitePasswordBasic": "Ce mot de passe ne peut pas être utilisé. Utilisez de 1 à 256 caractères.",
   "access.js.inviteMismatch": "Les deux mots de passe ne sont pas identiques.",
   "access.js.inviteCompany": "Connectez-vous plutôt avec votre compte d'entreprise.",
   "access.js.inviteDone": "Votre mot de passe est défini. Connectez-vous en tant que {name}.",

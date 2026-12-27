@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "An yi ƙoƙari da yawa. Jira ƴan mintuna ka sake gwadawa.",
   "access.js.inviteName": "Suna yana da haruffa, lambobi, ɗigo, layin ƙasa ko karan ɗori 1 zuwa 32.",
   "access.js.invitePassword": "Ba za a iya amfani da wannan kalmar sirri ba. Yi amfani da haruffa 12 zuwa 256, kada ta zama sananniya.",
+  "access.js.invitePasswordBasic": "Ba za a iya amfani da wannan kalmar sirri ba. Yi amfani da haruffa 1 zuwa 256.",
   "access.js.inviteMismatch": "Kalmomin sirrin biyu ba iri ɗaya ba ne.",
   "access.js.inviteCompany": "Shiga da asusun kamfaninka maimakon haka.",
   "access.js.inviteDone": "An saita kalmar sirrinka. Shiga a matsayin {name}.",

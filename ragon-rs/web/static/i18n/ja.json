@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "試行回数が多すぎます。数分待ってからもう一度お試しください。",
   "access.js.inviteName": "名前には1〜32文字の英字、数字、ピリオド、アンダースコア、ハイフンを使えます。",
   "access.js.invitePassword": "そのパスワードは使えません。12〜256文字で、よくあるパスワードは避けてください。",
+  "access.js.invitePasswordBasic": "そのパスワードは使えません。1〜256文字にしてください。",
   "access.js.inviteMismatch": "2つのパスワードが一致しません。",
   "access.js.inviteCompany": "代わりに会社のアカウントでサインインしてください。",
   "access.js.inviteDone": "パスワードを設定しました。{name} としてサインインしてください。",

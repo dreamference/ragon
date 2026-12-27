@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Terlalu banyak percobaan. Tunggu beberapa menit lalu coba lagi.",
   "access.js.inviteName": "Nama terdiri dari 1 sampai 32 huruf, angka, titik, garis bawah, atau tanda hubung.",
   "access.js.invitePassword": "Kata sandi itu tidak dapat dipakai. Gunakan 12 sampai 256 karakter dan hindari kata sandi umum.",
+  "access.js.invitePasswordBasic": "Kata sandi itu tidak dapat dipakai. Gunakan 1 sampai 256 karakter.",
   "access.js.inviteMismatch": "Kedua kata sandi tidak sama.",
   "access.js.inviteCompany": "Masuklah dengan akun perusahaan Anda.",
   "access.js.inviteDone": "Kata sandi Anda sudah ditetapkan. Masuk sebagai {name}.",

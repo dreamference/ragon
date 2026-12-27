@@ -205,6 +205,7 @@
   "access.js.inviteLimited": "Zu viele Versuche. Warten Sie einige Minuten und versuchen Sie es erneut.",
   "access.js.inviteName": "Ein Name hat 1 bis 32 Buchstaben, Ziffern, Punkte, Unterstriche oder Bindestriche.",
   "access.js.invitePassword": "Dieses Passwort ist nicht zulässig. Verwenden Sie 12 bis 256 Zeichen und kein gängiges Passwort.",
+  "access.js.invitePasswordBasic": "Dieses Passwort ist nicht zulässig. Verwenden Sie 1 bis 256 Zeichen.",
   "access.js.inviteMismatch": "Die beiden Passwörter stimmen nicht überein.",
   "access.js.inviteCompany": "Melden Sie sich stattdessen mit Ihrem Firmenkonto an.",
   "access.js.inviteDone": "Ihr Passwort ist festgelegt. Melden Sie sich als {name} an.",
