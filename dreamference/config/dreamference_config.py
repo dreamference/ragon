@@ -14,8 +14,8 @@ from dreamference.config.airgapped_resolver import AirgappedResolver
 from dreamference.config.config_file_storage_manager import ConfigFileStorageManager
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.log_level_spec import LogLevelSpec
-from dreamference.config.removed_runners import REMOVED_RUNNERS
 from dreamference.config.ports import DEFAULT_VLLM_HOST
+from dreamference.config.removed_runners import REMOVED_RUNNERS
 from dreamference.hardware import check_model_compatibility
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
