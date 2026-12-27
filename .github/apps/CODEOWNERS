@@ -1899,3 +1899,5 @@
 /runs/5050.sh                                   @dreamference/release
 /tests/test_approval_run_scope.py                @dreamference/release
 /runs/4838.sh                                   @dreamference/night-shift
+/scripts/studies/advisor_packing/                @dreamference/engine
+/tests/test_advisor_packing_study.py             @dreamference/engine

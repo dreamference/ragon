@@ -1,0 +1,155 @@
+--- a/src/core/glm53/moe.cu
++++ b/src/core/glm53/moe.cu
+@@ -2,6 +2,7 @@
+ // are named where it happens (modeling_glm5_next.py: Glm5NextTextTopkRouter, Glm5NextTextExperts, Glm5NextTextMLP,
+ // Glm5NextTextMoE).
+ #include "core/glm53/moe.cuh"
++#include "expert_tile.hpp"
+ 
+ #include <cuda_fp8.h>
+ 
+@@ -16,6 +17,13 @@
+ namespace {
+ 
+ constexpr int kBlock = 1152;    // one (16-row tile, 128-value chunk) block of the store
++// The checkpoint keeps its four-bit layout. Only routed experts change their resident format.
++constexpr int kStudyBits = ADVISOR_STUDY_BITS;
++static_assert(kStudyBits >= 2 && kStudyBits <= 4);
++__host__ __device__ constexpr int projection_bits(int n, int k) {
++  return ((n == kExpertWidth && k == kMoeHidden) || (n == kMoeHidden && k == kExpertWidth)) ? kStudyBits : 4;
++}
++
+ constexpr int kTileWarps = 4;   // warps per thread block in the expert GEMMs, one 16-row tile each
+ constexpr int kGroups = 4;      // token groups of 8 a warp keeps in registers (32 rows per pass over K)
+ constexpr unsigned kAll = 0xffffffffu;
+@@ -63,19 +71,18 @@
+     const int word = static_cast<int>(i % (kBlock / 4));
+     const int tile = static_cast<int>(blk / chunks), chunk = static_cast<int>(blk % chunks);
+     uint32_t v;
+-    int at;
+     if (word < 256) {  // step s, lane L, register a
+       const int s = word / 128, L = (word / 4) % 32, a = word % 4;
+       const size_t row = static_cast<size_t>(tile) * 16 + (L >> 2) + 8 * (a & 1);
+       v = *reinterpret_cast<const uint32_t*>(w + row * (K / 2) + chunk * 64 + s * 32 + 16 * (a >> 1) + 4 * (L & 3));
+-      at = s * 512 + L * 16 + a * 4;
+     } else {  // step s, entry 2g + h: row g + 8h's four scales of the step
+       const int s = (word - 256) / 16, en = (word - 256) % 16;
+       const size_t row = static_cast<size_t>(tile) * 16 + (en >> 1) + 8 * (en & 1);
+       v = *reinterpret_cast<const uint32_t*>(ws + row * (K / 16) + chunk * 8 + s * 4);
+-      at = 1024 + s * 64 + en * 4;
+     }
+-    *reinterpret_cast<uint32_t*>(out + blk * kBlock + at) = v;
++    const int bits = projection_bits(N, K);
++    auto* tile_out = out + blk * advisor_packing::tile_bytes(bits);
++    advisor_packing::store_word(tile_out, word, bits, v);
+   }
+ }
+ 
+@@ -237,7 +244,7 @@
+ 
+ template <int P>
+ __device__ __forceinline__ void tile_gemm(const uint8_t* const (&wt)[P], int chunks, const uint8_t* const (&xr)[kGroups],
+-                                          const uint8_t* const (&sr)[kGroups], int ng, Acc<P>& acc, int lane) {
++                                          const uint8_t* const (&sr)[kGroups], int ng, Acc<P>& acc, int lane, int bits) {
+   const int sidx = ((lane >> 2) * 2 + (lane & 1)) * 4;
+ #pragma unroll
+   for (int j = 0; j < kGroups; ++j)
+@@ -251,11 +258,19 @@
+     uint32_t sa[P][2];
+ #pragma unroll
+     for (int q = 0; q < P; ++q) {
+-      const uint8_t* b = wt[q] + static_cast<size_t>(c) * kBlock;
+-      a[q][0] = __ldg(reinterpret_cast<const uint4*>(b + lane * 16));
+-      a[q][1] = __ldg(reinterpret_cast<const uint4*>(b + 512 + lane * 16));
+-      sa[q][0] = __ldg(reinterpret_cast<const uint32_t*>(b + 1024 + sidx));
+-      sa[q][1] = __ldg(reinterpret_cast<const uint32_t*>(b + 1088 + sidx));
++      const uint8_t* b = wt[q] + static_cast<size_t>(c) * advisor_packing::tile_bytes(bits);
++      for (int step = 0; step < 2; ++step) {
++        const int word = step * 128 + lane * 4;
++        if (bits == 4) {
++          a[q][step] = __ldg(reinterpret_cast<const uint4*>(b + word * 4));
++        } else {
++          a[q][step] = make_uint4(advisor_packing::load_word(b, word, bits),
++                                  advisor_packing::load_word(b, word + 1, bits),
++                                  advisor_packing::load_word(b, word + 2, bits),
++                                  advisor_packing::load_word(b, word + 3, bits));
++        }
++        sa[q][step] = __ldg(reinterpret_cast<const uint32_t*>(b + 256 * bits + step * 64 + sidx));
++      }
+     }
+ #pragma unroll
+     for (int j = 0; j < kGroups; ++j) {
+@@ -292,8 +307,10 @@
+   if (tile >= tiles) return;
+   const int e = p.plan[1 + r], beg = p.plan[kPlanOffset + r], end = p.plan[kPlanOffset + r + 1];
+   const int* rows = p.plan + kPlanRows;
+-  const size_t proj = static_cast<size_t>(tiles) * chunks * kBlock;
+-  const uint8_t* gw = p.blocks[e] + static_cast<size_t>(tile) * chunks * kBlock;
++  const int bits = projection_bits(p.width, kMoeHidden);
++  const size_t stride = advisor_packing::tile_bytes(bits);
++  const size_t proj = static_cast<size_t>(tiles) * chunks * stride;
++  const uint8_t* gw = p.blocks[e] + static_cast<size_t>(tile) * chunks * stride;
+   const uint8_t* const wt[2] = {gw, gw + proj};
+   const float ag = p.a13 * p.scale2[3 * e], au = p.a13 * p.scale2[3 * e + 1], gs2 = 1.f / p.a2;
+   for (int pb = beg; pb < end; pb += 8 * kGroups) {
+@@ -308,7 +325,7 @@
+       sr[j] = i < end ? p.xs + tok * (kMoeHidden / 16) : nullptr;
+     }
+     Acc<2> acc;
+-    tile_gemm<2>(wt, chunks, xr, sr, ng, acc, lane);
++    tile_gemm<2>(wt, chunks, xr, sr, ng, acc, lane, bits);
+ #pragma unroll
+     for (int j = 0; j < kGroups; ++j) {
+       if (j >= ng) break;
+@@ -350,8 +367,10 @@
+   if (tile >= tiles) return;
+   const int e = p.plan[1 + r], beg = p.plan[kPlanOffset + r], end = p.plan[kPlanOffset + r + 1];
+   const int* rows = p.plan + kPlanRows;
+-  const size_t proj = static_cast<size_t>(p.width / 16) * (kMoeHidden / 128) * kBlock;
+-  const uint8_t* const wt[1] = {p.blocks[e] + 2 * proj + static_cast<size_t>(tile) * chunks * kBlock};
++  const int bits = projection_bits(p.width, kMoeHidden);
++  const size_t stride = advisor_packing::tile_bytes(bits);
++  const size_t proj = static_cast<size_t>(p.width / 16) * (kMoeHidden / 128) * stride;
++  const uint8_t* const wt[1] = {p.blocks[e] + 2 * proj + static_cast<size_t>(tile) * chunks * stride};
+   const float ad = p.a2 * p.scale2[3 * e + 2];
+   for (int pb = beg; pb < end; pb += 8 * kGroups) {
+     const int ng = (std::min(8 * kGroups, end - pb) + 7) / 8;
+@@ -365,7 +384,7 @@
+       sr[j] = i < end ? p.sf2 + pr * (p.width / 16) : nullptr;
+     }
+     Acc<1> acc;
+-    tile_gemm<1>(wt, chunks, xr, sr, ng, acc, lane);
++    tile_gemm<1>(wt, chunks, xr, sr, ng, acc, lane, bits);
+ #pragma unroll
+     for (int j = 0; j < kGroups; ++j) {
+       if (j >= ng) break;
+@@ -436,7 +455,9 @@
+ 
+ }  // namespace
+ 
+-size_t expert_tiled_bytes(int N, int K) { return static_cast<size_t>(N / 16) * (K / 128) * kBlock; }
++size_t expert_tiled_bytes(int N, int K) {
++  return static_cast<size_t>(N / 16) * (K / 128) * advisor_packing::tile_bytes(projection_bits(N, K));
++}
+ 
+ void retile_expert_nvfp4(const uint8_t* w, const uint8_t* wscale, uint8_t* out, int N, int K, gpu::Stream s) {
+   need(N > 0 && K > 0 && N % 16 == 0 && K % 128 == 0, "retile: N % 16 == 0 and K % 128 == 0");
+--- a/tools/ragon_glm53_pair.cpp
++++ b/tools/ragon_glm53_pair.cpp
+@@ -455,8 +455,6 @@
+       throw std::invalid_argument("the Spark pair has stages zero and one");
+     }
+     const int max_chunk = a.count("--max-chunk") ? std::stoi(a.at("--max-chunk")) : 512;
+-    if (a.count("--preflight-only") && !a.count("--stage-cuts"))
+-      throw std::invalid_argument("--preflight-only needs shared stage cuts");
+     if (a.count("--stage-manifest") && (!a.count("--stage-cuts") || a.at("--stage-manifest").empty()))
+       throw std::invalid_argument("--stage-manifest needs a file and shared stage cuts");
+     const auto checkpoint = ragon::advisor::stage_checkpoint(a.at("--ckpt"), a.count("--stage-cuts") ? stage : -1,
+@@ -479,6 +477,7 @@
+     const auto memory = ragon::advisor::stage_memory_policy();
+     start.cpu_lists = memory.sample().cpu_lists;
+     const size_t planned = start.plan();
++    output.note(text("study plan: %zu bytes at context %d, %d conversations", planned, start.max_context, sessions));
+     const std::string why = memory.refuse_stage_load(planned);
+     if (!why.empty()) {
+       output.note(text("ragon-glm53-pair: refused: %s", why.c_str()));
