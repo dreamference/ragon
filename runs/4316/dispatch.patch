@@ -1,0 +1,23 @@
+--- a/runner/answers.py
++++ b/runner/answers.py
+@@ -160,5 +160,5 @@
+                 require(slots == own,"counted booking changed")
+                 if room:
+-                    require(clock + 6000 <= end,"fewer than 100 minutes before dispatch")
++                    require(now() + 6000 <= end,"fewer than 100 minutes before dispatch")
+                 return clock
+             transport = backend_factory(KIT, day, name, boxes, admission)
+@@ -187,4 +187,5 @@
+                 dest = day/expected[0]["identity"]["block"]
+                 fresh_dir(dest)
++                recheck()
+                 transport.block(expected,dest,journal.append)
+                 journal.append("block_end")
+--- a/runner/SUMS
++++ b/runner/SUMS
+@@ -1,4 +1,4 @@
+ 3197a27d39d74ca526b1da2a603809c7b99646935bf7e9c13debdab4b00eb760  RUN.md
+-302f2735fb1f8f35efd4f5d4da002544138c7ebae3dadf5f0d0e2fd48f3ed3ea  answers.py
++9deec0341c9344a969143aa0507df26c0a53ee77f9607a7b4651c2f016f8e4b8  answers.py
+ 92ad01aa2781432ba4f88f0e01372f739f25f0327ebdafa8e3c7fb8423c45a0f  booking.py
+ edd0a3f3f07152ffbdf6f6f7791374f538987d1f1b52aac44600ebadd3d8499d  history.py
