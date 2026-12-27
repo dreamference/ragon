@@ -214,7 +214,12 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(path.join(permanent, "a.txt"))).toBe(true);
   });
 
-  it("keeps a terminal worktree and its ignored files during automatic cleanup (#4774)", async () => {
+  it.each(["direct", "linked"])("keeps a terminal worktree and its ignored files during automatic cleanup under a %s root (#4774)", async (kind) => {
+    if (kind === "linked") {
+      const alias = path.join(dir, "linked-checkouts");
+      fs.symlinkSync(checkouts, alias, "junction");
+      checkouts = alias;
+    }
     const terminal = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
     await bindThread(terminal.root, "terminal-thread");
     fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "\n.env\n");
@@ -226,7 +231,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     const first = await chat("Worktree", "first managed", repo);
     await chat("Worktree", "second managed", repo);
     await until(() => !fs.existsSync(first), "cleanup removed the older desktop checkout");
-    expect(checkedOut()).toContain(terminal.root);
+    expect(checkedOut()).toContain(fs.realpathSync.native(terminal.root));
     expect(fs.readFileSync(ignored, "utf8")).toBe("terminal fixture");
   });
 
