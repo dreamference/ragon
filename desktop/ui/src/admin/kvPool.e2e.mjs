@@ -43,6 +43,11 @@ else
 fi
 `;
 
+// Every reading of a node is a new Python process that imports the whole admin runner: status() gives it
+// 20 s, and after one that was cut the page reads again only 15 s later. A wait for a reading covers both
+// and the next one, which a 30 s wait did not on a loaded build host (#4076).
+const READING_MS = 60_000;
+
 let server, browser, work;
 const nodes = new Map();
 
@@ -104,7 +109,7 @@ after(async () => {
   if (work) await rm(work, { recursive: true, force: true });
 });
 
-test("Model Server shows the selected node's live KV pool", { timeout: 150000 }, async () => {
+test("Model Server shows the selected node's live KV pool", { timeout: 300000 }, async () => {
   const page = await browser.newPage({ bypassCSP: true });
   page.setDefaultTimeout(30000);
   const origin = new URL(server.resolvedUrls.local[0]).origin;
@@ -131,7 +136,7 @@ test("Model Server shows the selected node's live KV pool", { timeout: 150000 },
       }
     } };
   });
-  const pool = text => page.getByText(text, { exact: true }).waitFor();
+  const pool = text => page.getByText(text, { exact: true }).waitFor({ timeout: READING_MS });
   await page.goto(origin);
   await page.getByRole("button", { name: "Admin", exact: true }).click();
   await page.getByRole("heading", { name: "Fleet overview" }).waitFor();
@@ -155,6 +160,6 @@ test("Model Server shows the selected node's live KV pool", { timeout: 150000 },
   await pool("17 of 1,024 pages free");
   nodes.get(MEMBER).free = null;
   const row = page.locator("dt", { hasText: "KV page pool" }).locator("xpath=following-sibling::dd[1]");
-  await row.filter({ hasNotText: "pages free" }).waitFor();
+  await row.filter({ hasNotText: "pages free" }).waitFor({ timeout: READING_MS });
   assert.match(await row.innerText(), /Unavailable/i);
 });
