@@ -510,9 +510,9 @@ class WebsiteBuilder:
             The text without comments, empty lines, or indentation before declarations.
         """
         without_comments = re.sub(r"/\*.*?\*/", "", css, flags=re.DOTALL)
+        css = re.sub(r"\n{2,}", "\n", without_comments).lstrip("\n")
         # Keep newlines and value whitespace. Only trim between a delimiter and the next declaration.
-        compact = re.sub(r"(?<=[{;])\n[ \t]+(?=[\w-]+:)", "\n", without_comments)
-        return re.sub(r"\n{2,}", "\n", compact).lstrip("\n")
+        return re.sub(r"(?<=[{;])\n[ \t]+(?=[\w-]+:)", "\n", css)
 
     @classmethod
     def render_next(cls, language: dict[str, Any], languages: list[dict[str, Any]]) -> str:
