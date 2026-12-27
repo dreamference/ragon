@@ -23,22 +23,23 @@
   "cap": "the lowered cap, null when it is not lowered; above `seats` it changes nothing",
   "lastError": "{when: UTC time, text} or null",
   "secretsLeft": "true: the node is removed and has not confirmed that it deleted the cluster's secrets",
-  "addCommand": "with the reason `no-primary-id` of an `old-way` node: the command for the primary that adds the node again, because `node.upgrade` can only fail; else null"
+  "addCommand": "with the reason `no-primary-id` of an `old-way` node: the command for the primary that adds the node again, because `node.upgrade` can only fail; else null",
+  "health": "what the node monitor judged of a paired node, shown with `node_health` on: null (off, the primary, a removed node) or {state: healthy, degraded, down or unknown; reason; next: what to do; stale: the reading is old}"
  },
  "answer": {
   "userCap": 4,
   "userCapDefault": 4,
   "nodes": [
-   {"id": "node-a", "name": "alpha", "primary": true, "state": "ready", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 3, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null},
-   {"id": "node-b", "name": "beta", "primary": false, "state": "ready", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 8, "seats": 12, "cap": 8, "lastError": {"when": "2026-12-23T09:15:00Z", "text": "The node did not answer in time."}, "secretsLeft": false, "addCommand": null},
-   {"id": "node-c", "name": "gamma", "primary": false, "state": "testing", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 0, "seats": null, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null},
-   {"id": "node-d", "name": "delta", "primary": false, "state": "held-out", "reason": "version", "detail": "The node runs 0.9.11, the primary runs 0.9.12.", "drained": false, "version": "0.9.11", "sessions": 0, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null},
-   {"id": "node-e", "name": "epsilon", "primary": false, "state": "draining", "reason": "admin", "detail": "", "drained": true, "version": "0.9.12", "sessions": 2, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null},
-   {"id": "node-f", "name": "zeta", "primary": false, "state": "down", "reason": "unreachable", "detail": "The node does not answer.", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": {"when": "2026-12-23T10:01:00Z", "text": "The node does not answer."}, "secretsLeft": false, "addCommand": null},
-   {"id": "node-g", "name": "eta", "primary": false, "state": "certificate", "reason": "node-expired", "detail": "", "drained": false, "version": "0.9.12", "sessions": null, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null},
-   {"id": "node-h", "name": "theta", "primary": false, "state": "unpaired", "reason": "", "detail": "", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": true, "addCommand": null},
-   {"id": "node-i", "name": "iota", "primary": false, "state": "unknown", "reason": "", "detail": "The primary's model server does not report the state of the nodes now.", "drained": false, "version": "0.9.12", "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null},
-   {"id": "node-j", "name": "kappa", "primary": false, "state": "old-way", "reason": "", "detail": "", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null}
+   {"id": "node-a", "name": "alpha", "primary": true, "state": "ready", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 3, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null, "health": null},
+   {"id": "node-b", "name": "beta", "primary": false, "state": "ready", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 8, "seats": 12, "cap": 8, "lastError": {"when": "2026-12-23T09:15:00Z", "text": "The node did not answer in time."}, "secretsLeft": false, "addCommand": null, "health": {"state": "degraded", "reason": "The disk is 94 % full.", "next": "Free space or move models.", "stale": false}},
+   {"id": "node-c", "name": "gamma", "primary": false, "state": "testing", "reason": "", "detail": "", "drained": false, "version": "0.9.12", "sessions": 0, "seats": null, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null, "health": {"state": "unknown", "reason": "No recent health report.", "next": "Check that the node is on and that the node monitor runs.", "stale": true}},
+   {"id": "node-d", "name": "delta", "primary": false, "state": "held-out", "reason": "version", "detail": "The node runs 0.9.11, the primary runs 0.9.12.", "drained": false, "version": "0.9.11", "sessions": 0, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null, "health": {"state": "healthy", "reason": "", "next": "", "stale": false}},
+   {"id": "node-e", "name": "epsilon", "primary": false, "state": "draining", "reason": "admin", "detail": "", "drained": true, "version": "0.9.12", "sessions": 2, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null, "health": null},
+   {"id": "node-f", "name": "zeta", "primary": false, "state": "down", "reason": "unreachable", "detail": "The node does not answer.", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": {"when": "2026-12-23T10:01:00Z", "text": "The node does not answer."}, "secretsLeft": false, "addCommand": null, "health": null},
+   {"id": "node-g", "name": "eta", "primary": false, "state": "certificate", "reason": "node-expired", "detail": "", "drained": false, "version": "0.9.12", "sessions": null, "seats": 12, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null, "health": null},
+   {"id": "node-h", "name": "theta", "primary": false, "state": "unpaired", "reason": "", "detail": "", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": true, "addCommand": null, "health": null},
+   {"id": "node-i", "name": "iota", "primary": false, "state": "unknown", "reason": "", "detail": "The primary's model server does not report the state of the nodes now.", "drained": false, "version": "0.9.12", "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null, "health": null},
+   {"id": "node-j", "name": "kappa", "primary": false, "state": "old-way", "reason": "", "detail": "", "drained": false, "version": null, "sessions": null, "seats": null, "cap": null, "lastError": null, "secretsLeft": false, "addCommand": null, "health": null}
   ]
  }
 }

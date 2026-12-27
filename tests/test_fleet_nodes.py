@@ -7,6 +7,7 @@ drain is in `test_front_door_gate.py`, with a real gate.
 from __future__ import annotations
 
 import json
+import sqlite3
 import time
 from pathlib import Path
 
@@ -26,7 +27,9 @@ from dreamference.node.group_endpoint import (
 from dreamference.node.group_endpoint.door_nodes import NODES_FILE, SERVED_FILE
 from dreamference.node.group_endpoint.pool_state import STATE_FILE
 from dreamference.node.node_certificate import NodeCertificate
+from dreamference.node.node_health_view import NodeHealthView
 from dreamference.node.node_identity import NodeIdentity
+from dreamference.node.node_monitor_status import NodeMonitorStatus
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.old_way_nodes import OLD_WAY, OldWayNodes
 from dreamference.node.removed_nodes import CANNOT, LIST, NODE, PIN, RemovedNodes
@@ -122,8 +125,58 @@ def test_a_row_says_what_the_gate_and_the_settings_say(primary: Primary) -> None
         "secretsLeft": False,
         "addCommand": None,
         "lastError": {"when": "2025-12-23T09:00:00Z", "text": REASONS["stalled"]},
+        "health": NodeHealthView.unknown(),  # no monitor has judged it
     }
+    assert rows["own"]["health"] is None
     assert rows["gamma"]["cap"] is None and rows["gamma"]["lastError"] is None
+
+
+def _judged(home: Path, node: str, at: float, health: str = "degraded") -> None:
+    """Store one `NodeState` as `health_state.rs` writes it."""
+    database = NodeMonitorStatus.state_dir(home) / "monitor.sqlite"
+    database.parent.mkdir(parents=True, exist_ok=True)
+    state = {
+        "health": health,
+        "since": int(at),
+        "stale": False,
+        "reason": "The disk is 94 % full.",
+        "next_step": "Free space or move models.",
+    }
+    connection = sqlite3.connect(database)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS health_state(node TEXT PRIMARY KEY, at INTEGER, doc TEXT)"
+    )
+    connection.execute(
+        "INSERT OR REPLACE INTO health_state VALUES (?1, ?2, ?3)",
+        (node, int(at), json.dumps(state)),
+    )
+    connection.commit()
+    connection.close()
+
+
+@pytest.mark.parametrize(("age", "shown"), [(0, "degraded"), (600, "unknown")])
+def test_a_row_shows_what_the_monitor_judged_and_never_an_old_state_as_current(
+    primary: Primary, tmp_path: Path, age: int, shown: str
+) -> None:
+    primary.tell()
+    _judged(tmp_path, BETA, time.time() - age)
+    rows = primary.show()
+    assert rows["beta"]["health"]["state"] == shown
+    if shown == "degraded":
+        assert rows["beta"]["health"]["reason"] == "The disk is 94 % full."
+        assert rows["beta"]["health"]["next"] == "Free space or move models."
+    assert rows["gamma"]["health"] == NodeHealthView.unknown()
+    assert rows["own"]["health"] is None
+
+
+def test_a_row_has_no_health_while_the_switch_is_off(primary: Primary, tmp_path: Path) -> None:
+    primary.tell()
+    _judged(tmp_path, BETA, time.time())
+    config = tmp_path / ".config" / "dreamference" / "config.toml"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text("[features]\nnode_health = false\n", encoding="utf-8")
+    assert primary.show()["beta"]["health"] is None
 
 
 def test_a_node_of_another_version_is_held_out_and_the_row_says_so(primary: Primary) -> None:

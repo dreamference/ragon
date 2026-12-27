@@ -72,6 +72,13 @@ describe("the table", () => {
       expect(shown.textContent).toContain(each.version ?? text.unknown);
       if (each.detail) expect(shown.textContent).toContain(each.detail);
       if (each.lastError) expect(shown.textContent).toContain(each.lastError.text);
+      const health = shown.querySelector("[data-node-health]");
+      expect(health?.getAttribute("data-node-health")).toBe(each.health?.state);
+      if (each.health) {
+        expect(health?.textContent).toContain(text.health[each.health.state as keyof typeof text.health]);
+        expect(health?.textContent).toContain(each.health.reason);
+        expect(health?.textContent).toContain(each.health.next);
+      }
       else expect(shown.textContent).toContain(text.noError);
     }
     expect(row("alpha").textContent).toContain(text.primary);

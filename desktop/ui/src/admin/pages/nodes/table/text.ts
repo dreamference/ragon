@@ -28,6 +28,7 @@ export const tableText = localized({
     "old-way": "Not paired yet",
     unknown: "Unknown",
   },
+  health: { healthy: "Healthy", degraded: "Degraded", down: "Down", unknown: "Health unknown" },
   reasonVersion: "It has another version than the primary. Update this node to bring it back.",
   reasonNodeExpired: "The node's certificate has expired.",
   reasonNodeRevoked: "The node's certificate was revoked.",

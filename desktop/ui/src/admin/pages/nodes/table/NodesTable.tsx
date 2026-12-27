@@ -61,7 +61,9 @@ function Row({ row, offered, busy, drain, pair, addAgain, saveCap }: { row: Node
   return <tr>
     <th scope="row">{row.name || row.id}{row.primary && <> ({text.primary})</>}</th>
     <td data-node-state={row.state}><strong>{text.states[row.state]}</strong>
-      {why && <p>{why}</p>}{detail && <p>{detail}</p>}</td>
+      {why && <p>{why}</p>}{detail && <p>{detail}</p>}
+      {row.health && <p data-node-health={row.health.state}><strong>{text.health[row.health.state]}</strong>
+        {row.health.reason && <>: {row.health.reason}</>}{row.health.next && <> {row.health.next}</>}</p>}</td>
     <td>{row.version ?? text.unknown}</td>
     <td>{row.sessions === null ? text.unknown : seats === null ? row.sessions : `${row.sessions} / ${seats}`}</td>
     <td>{paired && <CapForm key={String(row.cap)} label={text.capNode(row.name || row.id)} button={text.capSaveNode(row.name || row.id)}

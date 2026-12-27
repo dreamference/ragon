@@ -21,6 +21,7 @@ from dreamference.node.group_endpoint.door_nodes import DoorNode, read_door_node
 from dreamference.node.group_endpoint.placement import DEFAULT_USER_SESSIONS
 from dreamference.node.group_endpoint.pool_state import PoolState
 from dreamference.node.key_accounts import NODE, STEPS
+from dreamference.node.node_health_view import NodeHealthView
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.old_way_nodes import OldWayNodes
@@ -126,6 +127,7 @@ class FleetNodes:
         failed = told.errors()  # also of a gate that has stopped: they stay the last ones
         judged = read_door_nodes(settings.gate_dir) or {}
         rows = [cls._own_row(live, saved["nodes"], failed)]
+        health = NodeHealthView.read()  # the primary judges its paired nodes, not itself
         for record in NodePairing.paired():
             node = str(record["node"])
             if OldWayNodes.waits(record):  # the gate gives it nothing, so there is nothing to tell
@@ -138,6 +140,8 @@ class FleetNodes:
             row = cls._row(node, str(record["name"]), seen, saved["nodes"].get(node, {}))
             row["lastError"] = cls._failure(failed.get(node))
             cls._add_verdict(row, listed.get(node, {}), judged.get(node), seen is None)
+            if health is not None:
+                row["health"] = health.get(node) or NodeHealthView.unknown()
             rows.append(row)
         rows += cls._removed_rows({row["id"] for row in rows})
         return {
@@ -229,6 +233,7 @@ class FleetNodes:
             "lastError": None,
             "secretsLeft": False,
             "addCommand": None,
+            "health": None,
         }
 
     @classmethod

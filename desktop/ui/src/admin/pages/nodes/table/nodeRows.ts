@@ -9,7 +9,11 @@ export interface NodeRow {
   id: string; name: string; primary: boolean; state: NodeStateWord; reason: string; detail: string; drained: boolean;
   version: string | null; sessions: number | null; seats: number | null; cap: number | null;
   lastError: { when: string; text: string } | null; secretsLeft: boolean; addCommand: string | null;
+  health?: NodeHealth | null;
 }
+/** What the node monitor judged of a paired node; null or absent while `node_health` is off. */
+export interface NodeHealth { state: typeof healthStates[number]; reason: string; next: string; stale: boolean }
+export const healthStates = ["healthy", "degraded", "down", "unknown"] as const;
 export interface NodesView { nodes: NodeRow[]; userCap: number | null; userCapDefault: number | null }
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -22,13 +26,20 @@ function isError(value: unknown): boolean {
     && !Number.isNaN(Date.parse(error.when)));
 }
 
+function isHealth(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  const health = record(value);
+  return health !== null && (healthStates as readonly unknown[]).includes(health.state)
+    && typeof health.reason === "string" && typeof health.next === "string" && typeof health.stale === "boolean";
+}
+
 function isRow(value: unknown): value is NodeRow {
   const row = record(value);
   return row !== null && ["id", "name", "reason", "detail"].every(key => typeof row[key] === "string") && row.id !== ""
     && ["primary", "drained", "secretsLeft"].every(key => typeof row[key] === "boolean")
     && (nodeStates as readonly unknown[]).includes(row.state)
     && ["version", "addCommand"].every(key => row[key] === null || typeof row[key] === "string")
-    && ["sessions", "seats", "cap"].every(key => count(row[key])) && isError(row.lastError);
+    && ["sessions", "seats", "cap"].every(key => count(row[key])) && isError(row.lastError) && isHealth(row.health);
 }
 
 /** Reads an answer of `fleet.nodes`; one of another shape is an error, never a half-drawn table. */
