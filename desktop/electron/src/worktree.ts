@@ -11,6 +11,7 @@
 // hand-off itself. No Electron here.
 
 import crypto from "node:crypto";
+import type { Dirent } from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 
@@ -317,30 +318,70 @@ async function madeAt(checkout: string): Promise<string | null> {
   return /^0+ ([0-9a-f]{40,64}) /.exec(first)?.[1] ?? null;
 }
 
-/**
- * The first repository in `checkout` whose work goes with the folder, null when there is none (tracker #4773). `tree` is the
- * snapshot, or HEAD: it has such a repository as a commit id, without files or commits. Only a submodule HEAD already had,
- * with no change of its own and every commit had from elsewhere, can be had again. `made` is the commit the worktree was made
- * at: a submodule is checked out after that, so the commit named there was fetched, also when no remote branch reaches it
- * (a shallow clone, a release only a tag names). Each repository is asked by itself, never through the outer one, so that
- * `git` blanks the programs its own config names.
- */
-async function nestedWork(checkout: string, tree: string, made: string | null): Promise<string | null> {
-  const known = new Set((await gitlinks(checkout, "HEAD")).map((link) => link.folder));
-  const fetched = new Map((made ? await gitlinks(checkout, made) : []).map((link) => [link.folder, link.commit]));
-  for (const { folder } of await gitlinks(checkout, tree)) {
-    const nested = path.join(checkout, folder);
-    // A submodule that was never checked out is an empty folder.
-    if ((await userFs.present(path.join(nested, ".git"))) === false) continue;
-    if (!known.has(folder)) return folder;
-    if (await git(nested, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return folder;
-    // Branches, the stash and a detached HEAD. Not tags: a clone brings tags no remote branch reaches.
-    const pin = fetched.get(folder);
-    if (await git(nested, ["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--exclude=refs/tags/*", "--all", "--not", "--remotes", ...(pin ? [pin] : [])])) return folder;
-    const inner = await nestedWork(nested, "HEAD", null);
-    if (inner) return `${folder}/${inner}`;
+const isDotGit = (name: string) => name === ".git" || ((process.platform === "win32" || process.platform === "darwin") && name.toLowerCase() === ".git");
+
+/** What a directory entry is, without following symbolic links; refuses when the file system will not say. */
+async function entryKind(dir: string, entry: Dirent): Promise<"dir" | "link" | "other"> {
+  if (entry.isSymbolicLink()) return "link";
+  if (entry.isDirectory()) return "dir";
+  if (entry.isFile() || entry.isFIFO() || entry.isSocket() || entry.isCharacterDevice() || entry.isBlockDevice()) return "other";
+  const place = path.join(dir, entry.name);
+  const stat = await userFs.lstatOrNull(place);
+  if (!stat) {
+    if ((await userFs.present(place)) === false) return "other";
+    throw new GitError(`cannot read ${place}: the worktree is not removed`);
   }
-  return null;
+  if (stat.isSymbolicLink()) return "link";
+  return stat.isDirectory() ? "dir" : "other";
+}
+
+/**
+ * The first repository (or non-empty uninitialised submodule folder) in `checkout` whose work goes with the folder, null when
+ * there is none (tracker #4773). `tree` is the snapshot, or HEAD: it holds a non-ignored repository only as a commit id, and
+ * omits ignored folders altogether. A clean submodule HEAD already had, or a clean repository in an ignored folder, is allowed
+ * when every commit and stash is on its remote (or at `made`, the commit the worktree was made at, for a shallow or tag-only
+ * submodule pin). Symbolic links are not followed; an unreadable folder refuses; each repository is asked by itself so `git`
+ * blanks the programs its own config names.
+ */
+async function nestedWork(checkout: string, tree: string | null, made: string | null): Promise<string | null> {
+  const root = await userFs.realPath(checkout);
+  const headLinks = tree ? await gitlinks(root, "HEAD") : [];
+  const treeLinks = !tree ? [] : tree === "HEAD" ? headLinks : await gitlinks(root, tree);
+  const links = new Set(treeLinks.map((link) => link.folder));
+  const known = new Set(headLinks.map((link) => link.folder));
+  const fetched = new Map((made ? await gitlinks(root, made) : []).map((link) => [link.folder, link.commit]));
+  const search = async (dir: string, rel: string): Promise<string | null> => {
+    const entries = (await userFs.readdir(dir)).sort((a, b) => a.name.localeCompare(b.name));
+    if (rel) {
+      const dotGit = entries.find((entry) => isDotGit(entry.name));
+      if (dotGit) {
+        if ((await entryKind(dir, dotGit)) === "link") return rel;
+        if (links.has(rel) && !known.has(rel)) return rel;
+        const ceiling = { GIT_CEILING_DIRECTORIES: path.dirname(dir) };
+        if (await gitWith(dir, ceiling, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return rel;
+        // Branches, the stash and a detached HEAD. Not tags: a clone brings tags no remote branch reaches.
+        const pin = known.has(rel) ? fetched.get(rel) : undefined;
+        if (await gitWith(dir, ceiling, ["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--exclude=refs/tags/*", "--all", "--not", "--remotes", ...(pin ? [pin] : [])])) return rel;
+        const hasHead = Boolean(await gitWith(dir, ceiling, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).catch(() => ""));
+        const inner = await nestedWork(dir, hasHead ? "HEAD" : null, null);
+        return inner ? `${rel}/${inner}` : null;
+      }
+      if (links.has(rel) && entries.length > 0) return rel;
+    }
+    for (const entry of entries) {
+      if (!rel && isDotGit(entry.name)) continue;
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      const kind = await entryKind(dir, entry);
+      if (kind === "dir") {
+        const found = await search(path.join(dir, entry.name), child);
+        if (found) return found;
+      } else if (links.has(child)) {
+        return child;
+      }
+    }
+    return null;
+  };
+  return search(root, "");
 }
 
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
