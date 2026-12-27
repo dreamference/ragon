@@ -102,7 +102,10 @@ MESSAGES: Final[dict[str, str]] = {
         "The model server could not be restarted: {reason} The code was used up;"
         f" make a new one at the node with: {MINT_COMMAND}"
     ),
-    "promoted": "This node is the primary now. When the old primary comes back, it joins as a secondary.",
+    "promoted": (
+        "This node is the primary now. On the returning node, run ragon-admin node primary "
+        "<this node's ID> to rejoin as a secondary. Its local accounts stay closed until confirmed."
+    ),
     "bad_input": "The request could not be read.",
 }
 
