@@ -284,12 +284,14 @@ pub fn pipe(service: &str) -> String {
     format!(r"\\.\pipe\ragon-{service}-level")
 }
 
-/// What the node's service answers on [`pipe`]; the level is read for each answer.
-pub fn level_answer(airgapped: Option<&AirgapReader>) -> &'static str {
+/// What the node's service answers on [`pipe`]; the level is read for each answer. `known`: the keeper
+/// can end the worker that asks ([`Manager::identified`]). "off" lets it begin something, so another one
+/// is not told it.
+pub fn level_answer(airgapped: Option<&AirgapReader>, known: bool) -> &'static str {
     match airgapped.map(|on| on()) {
         Some(true) => "on\n",
-        Some(false) => "off\n",
-        None => "unknown\n",
+        Some(false) if known => "off\n",
+        _ => "unknown\n",
     }
 }
 
@@ -301,7 +303,7 @@ pub fn read_level_answer(answer: &str) -> Result<bool, String> {
     match answer {
         "on\n" => Ok(true),
         "off\n" => Ok(false),
-        _ => Err("it does not know the level".to_string()),
+        _ => Err("it does not know the level, or not yet this worker".to_string()),
     }
 }
 
@@ -328,6 +330,15 @@ fn hold_until<M: Manager>(manager: &M, held: &mut Held<M::Service>, own: &str, s
         Some(true) => Err(crate::beside::waits(self::airgapped())),
         None => Err(crate::beside::waits(level_unknown("nobody here reads it"))),
     }.inspect_err(|why| { refuse_queued(store, &why.to_string()); });
+    // A runner that was ended by its process, or crashed, recorded no end for its job.
+    let settle = |held: &mut Held<M::Service>| {
+        if held.orphaned(manager) {
+            store.settle_running(&crate::job_exec::now(), "the job was stopped without a result: the job service that ran it was ended");
+            if !store.records().iter().any(|record| jobs::status_of(record) == "running") {
+                held.settled();
+            }
+        }
+    };
     let mut said = String::new();
     while !ended() {
         let started = match permit() {
@@ -336,6 +347,7 @@ fn hold_until<M: Manager>(manager: &M, held: &mut Held<M::Service>, own: &str, s
             }),
             Err(why) => held.stop(manager, &permit).and(Err(why)),
         };
+        settle(held);
         let line = match started {
             Ok(true) => format!("job service {own}: started"),
             Ok(false) => String::new(),
@@ -355,6 +367,7 @@ fn hold_until<M: Manager>(manager: &M, held: &mut Held<M::Service>, own: &str, s
     if let Err(e) = held.stop(manager, &permit) {
         log(&format!("job service {own}: {e}"));
     }
+    settle(held);
 }
 
 #[cfg(windows)]
@@ -362,8 +375,10 @@ pub use windows::{Installed, ensure, hold, node_level, program, remove};
 
 #[cfg(windows)]
 mod windows {
+    use std::collections::BTreeMap;
     use std::io;
     use std::path::Path;
+    use std::sync::Mutex;
     use std::sync::atomic::AtomicBool;
     use std::time::Duration;
 
@@ -376,6 +391,15 @@ mod windows {
     use crate::night_service::refuse_link;
     use crate::start_guard;
     use crate::windows_service as services;
+
+    /// The worker services that this process can end now ([`Manager::identified`]), for the level's pipe.
+    static KNOWN: Mutex<BTreeMap<String, u32>> = Mutex::new(BTreeMap::new());
+
+    /// Whether the worker that runs as `service` now is the one that the keeper identified.
+    fn is_known(service: &str) -> bool {
+        let known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(service).copied();
+        known.is_some() && services::query(service).is_ok_and(|now| now.and_then(|now| now.process()) == known)
+    }
 
     /// The service manager of this machine.
     pub struct Installed;
@@ -398,6 +422,11 @@ mod windows {
 
         fn stop_worker(&self, pid: u32, created: u64) -> io::Result<()> {
             services::worker_process(pid, Some(created)).map(|_| ())
+        }
+
+        fn identified(&self, service: &str, worker: Option<u32>) {
+            let mut all = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            match worker { Some(pid) => all.insert(service.to_lowercase(), pid), None => all.remove(&service.to_lowercase()) };
         }
 
         fn start(&self, service: &str) -> io::Result<()> {
@@ -535,7 +564,7 @@ mod windows {
             let running = services::query(&node)?.filter(|found| found.state == "running" && found.pid != 0);
             Ok(running.ok_or(io::ErrorKind::NotConnected)?.pid)
         };
-        read_level_answer(&named_pipe::call(&pipe(service), runs_it, "level\n", ANSWER).map_err(|e| e.to_string())?)
+        read_level_answer(&named_pipe::call(&pipe(service), runs_it, &format!("level {own}\n"), ANSWER).map_err(|e| e.to_string())?)
     }
 
     /// Answers [`node_level`] in a thread of its own, for as long as the process runs.
@@ -546,9 +575,12 @@ mod windows {
         let answer = move || {
             loop {
                 let told = listener.serve_next(ANSWER, |caller| {
-                    // The caller's one line comes first; what it says makes no difference.
-                    io::Read::read(caller, &mut [0; 64])?;
-                    io::Write::write_all(caller, level_answer(airgapped.as_ref()).as_bytes())
+                    // The caller's one line comes first and names its service.
+                    let mut line = [0; 1024];
+                    let read = io::Read::read(caller, &mut line)?;
+                    let line = String::from_utf8_lossy(&line[..read]).to_lowercase();
+                    let asks = line.strip_prefix("level ").unwrap_or_default().trim_end();
+                    io::Write::write_all(caller, level_answer(airgapped.as_ref(), is_known(asks)).as_bytes())
                 });
                 if told.is_err() {
                     std::thread::sleep(Duration::from_millis(50));
@@ -820,9 +852,12 @@ mod tests {
     #[test]
     fn only_a_plain_off_lets_a_job_start() {
         let at = |on: bool| -> AirgapReader { std::sync::Arc::new(move || on) };
-        assert_eq!(read_level_answer(level_answer(Some(&at(true)))), Ok(true));
-        assert_eq!(read_level_answer(level_answer(Some(&at(false)))), Ok(false));
-        assert!(read_level_answer(level_answer(None)).is_err(), "these hooks do not read it");
+        assert_eq!(read_level_answer(level_answer(Some(&at(true)), true)), Ok(true));
+        assert_eq!(read_level_answer(level_answer(Some(&at(false)), true)), Ok(false));
+        // The keeper could not end this worker once its registration is lost (trackers #3699, #4391).
+        assert!(read_level_answer(level_answer(Some(&at(false)), false)).is_err());
+        assert_eq!(read_level_answer(level_answer(Some(&at(true)), false)), Ok(true));
+        assert!(read_level_answer(level_answer(None, true)).is_err(), "these hooks do not read it");
         for cut in ["", "o", "of", "off", "OFF\n", "off\noff\n", "1 off\n"] {
             assert!(read_level_answer(cut).is_err(), "{cut:?}");
         }

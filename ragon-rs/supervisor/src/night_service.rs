@@ -211,7 +211,7 @@ impl<M: Manager> Engine for NightService<M> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::beside::tests::{Stand, State, held, set};
+    use crate::beside::tests::{Stand, State, held, recovered, set};
 
     fn queue(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!("night-service-{name}-{}", std::process::id()));
@@ -351,6 +351,32 @@ mod tests {
             assert_eq!(night.try_wait().unwrap(), Some(-1));
             assert!(night.manager.running.borrow().is_empty());
             let _ = std::fs::remove_dir_all(queue.parent().unwrap());
+        }
+    }
+
+    /// Tracker #3699: the worker executes a task when the node switches on, and its registration is no
+    /// longer this node's: started once, recovered at once, and recovered at a later look.
+    #[test]
+    fn the_air_gap_ends_the_active_worker_whose_registration_is_lost() {
+        for how in ["started", "immediate", "deferred", "by another"] {
+            for unreadable in [false, true] {
+                let queue = queue("lost");
+                let airgapped = Arc::new(AtomicBool::new(false));
+                let mut night = night(&queue, &airgapped);
+                night.start().unwrap();
+                let stand = night.manager.clone();
+                if how != "started" {
+                    let mut first = true;
+                    recovered(&stand, Work::Night, how, || if std::mem::take(&mut first) { night.kill().is_err() } else { night.try_wait().is_err() });
+                }
+                stand.take();
+                if unreadable { stand.unreadable.set(true); } else { set(&stand, Work::Night, State::Foreign); }
+                airgapped.store(true, Ordering::SeqCst);
+                assert_eq!(night.try_wait().unwrap(), Some(-1), "{how}");
+                assert_eq!(stand.take(), ["end process ragon-node-night"], "{how}, unreadable: {unreadable}");
+                assert!(stand.running.borrow().is_empty(), "{how}");
+                let _ = std::fs::remove_dir_all(queue.parent().unwrap());
+            }
         }
     }
 

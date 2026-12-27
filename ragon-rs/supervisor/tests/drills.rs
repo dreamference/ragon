@@ -862,6 +862,31 @@ mod registered {
         assert_eq!(jobs::status_of(&record), "failed", "{}", record.to_json());
         std::fs::write(&policy, "ragon_airgapped = \"off\"\n").unwrap();
 
+        // Tracker #4391: the registration becomes another program's while a job runs. The runner is ended
+        // by its process and records nothing, so the node's service says how the job ended.
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+        let own_line = ragon_supervisor::windows_service::command_line(&service).unwrap().unwrap();
+        let runner = ragon_supervisor::windows_service::query(&service).unwrap().unwrap().pid;
+        let (running, taken) = (Store::new(&jobs_dir), service.clone());
+        let take = std::thread::spawn(move || {
+            let begun = |record: &Value| {
+                let said = running.job_dir(jobs::id_of(record)).map(|dir| std::fs::read_to_string(dir.join(jobs::OUTPUT_LOG)).unwrap_or_default());
+                jobs::status_of(record) == "running" && said.is_ok_and(|said| said.contains("child "))
+            };
+            wait_until(50, "the job of the runner that is taken away", || running.records().iter().any(begun));
+            let out = Command::new("sc.exe").args(["config", &taken, "binPath=", r"C:\Windows\System32\cmd.exe /c exit"]).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        });
+        let (record, _) = job(&[&standin, "spawn", "300000"]);
+        take.join().unwrap();
+        assert_eq!(jobs::status_of(&record), "failed", "{}", record.to_json());
+        assert!(record.get("note").and_then(Value::as_str).unwrap_or_default().contains("stopped without a result"), "{}", record.to_json());
+        assert_ne!(ragon_supervisor::windows_service::query(&service).unwrap().unwrap().pid, runner, "the runner goes on");
+        ok("sc.exe", &["config", &service, "binPath=", &own_line]);
+        let (record, _) = job(&["whoami"]);
+        assert_eq!(jobs::status_of(&record), "done", "{}", record.to_json());
+
         // A node from before the job service, started by the service manager: no job runs.
         let job_service = job_service::name(&setup.name);
         setup.ok("stop", false);

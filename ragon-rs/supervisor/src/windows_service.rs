@@ -140,17 +140,13 @@ fn allow_bound_stop(node: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Dispatch an installed worker, granting its node access to this process before it accepts work.
+/// Dispatch an installed worker. It grants its node access to this process before it says that it runs:
+/// from then on the node looks for its creation time.
 pub fn run_worker_as_service(name: &str, body: Body) -> io::Result<i32> {
     let node = name.strip_suffix("-jobs").or_else(|| name.strip_suffix("-night"))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "expected a worker service name"))?.to_owned();
-    run_as_service(name, Box::new(move |stop| match allow_bound_stop(&node) {
-        Ok(()) => body(stop),
-        Err(error) => {
-            eprintln!("cannot grant the node access to its worker process: {error}");
-            1
-        }
-    }))
+    let _ = NODE.set(node);
+    run_as_service(name, body)
 }
 
 /// A service-manager handle, closed on drop.
@@ -609,6 +605,8 @@ type Body = Box<dyn FnOnce(Arc<AtomicBool>) -> i32 + Send>;
 
 static BODY: Mutex<Option<Body>> = Mutex::new(None);
 static NAME: OnceLock<Vec<u16>> = OnceLock::new();
+/// The node of a worker service.
+static NODE: OnceLock<String> = OnceLock::new();
 static STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static STATUS_HANDLE: AtomicIsize = AtomicIsize::new(0);
 static EXIT: AtomicI32 = AtomicI32::new(0);
@@ -658,6 +656,12 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut windows_sys::core
         return;
     }
     STATUS_HANDLE.store(handle, Ordering::SeqCst);
+    if let Some(Err(error)) = NODE.get().map(|node| allow_bound_stop(node)) {
+        eprintln!("cannot grant the node access to its worker process: {error}");
+        EXIT.store(1, Ordering::SeqCst);
+        report(SERVICE_STOPPED, 0, 1, 0);
+        return;
+    }
     report(SERVICE_RUNNING, SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN, 0, 0);
     let body = BODY.lock().ok().and_then(|mut b| b.take());
     let stop = STOP.get().cloned().unwrap_or_default();

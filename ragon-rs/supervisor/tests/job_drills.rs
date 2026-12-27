@@ -13,14 +13,19 @@
 // Not on macOS: the Mac node runs no jobs yet (`server run` refuses `--jobs-dir` there).
 #![cfg(not(target_os = "macos"))]
 
-use std::io::Write;
+use std::io::{self, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ragon_supervisor::beside::{Beside, Held, Manager, Opened, Query, Registration};
+use ragon_supervisor::cli::AirgapReader;
 use ragon_supervisor::job_exec::Sandbox;
 use ragon_supervisor::job_runner::{self, ProcessSpawner, Runner};
+use ragon_supervisor::job_service::{self, Work};
 use ragon_supervisor::jobs::{self, Store};
 use ragon_supervisor::json::{self, Value};
 
@@ -212,6 +217,125 @@ fn a_job_outlives_the_session_that_sent_it() {
     let out = server(&["stop"], false);
     assert!(out.status.success(), "stop: {}", String::from_utf8_lossy(&out.stderr));
     let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+}
+
+/// The job service as a real process: the runner of this node, whose hard end takes its jobs with it, as
+/// its Job Object does on Windows.
+struct RealWorker {
+    jobs: PathBuf,
+    registered: Mutex<Option<Registration>>,
+    child: Arc<Mutex<Option<Child>>>,
+}
+
+struct RealService(Registration, Arc<Mutex<Option<Child>>>, PathBuf);
+
+fn child_pid(child: &Mutex<Option<Child>>) -> Option<u32> {
+    let mut child = child.lock().unwrap();
+    let child = child.as_mut()?;
+    child.try_wait().unwrap().is_none().then(|| child.id())
+}
+
+impl Opened for RealService {
+    fn registration(&self) -> io::Result<Registration> {
+        Ok(self.0.clone())
+    }
+    fn query(&self) -> io::Result<Query> {
+        Ok(child_pid(&self.1).map_or(Query { state: "stopped", pid: 0 }, |pid| Query { state: "running", pid }))
+    }
+    fn stop(&self) -> io::Result<Option<Query>> {
+        panic!("a service that is not this node's was sent a stop")
+    }
+    fn start(&self) -> io::Result<()> {
+        let mut command = Command::new(SUPERVISOR);
+        command.args(["server", "job", "runner", "--sandbox", "none", "--jobs-dir"]).arg(&self.2);
+        *self.1.lock().unwrap() = Some(command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?);
+        Ok(())
+    }
+}
+
+/// The processes that `pid` started, and theirs. Windows ends them itself.
+fn descendants(pid: u32) -> Vec<String> {
+    if cfg!(windows) { return Vec::new() }
+    let out = Command::new("ps").args(["-o", "pid=", "--ppid", &pid.to_string()]).output().unwrap();
+    let mut all = Vec::new();
+    for child in String::from_utf8_lossy(&out.stdout).split_whitespace() {
+        all.push(child.to_string());
+        all.extend(descendants(child.parse().unwrap()));
+    }
+    all
+}
+
+impl Manager for RealWorker {
+    type Service = RealService;
+    fn registration(&self, _: &str) -> io::Result<Option<Registration>> {
+        self.registered.lock().unwrap().clone().map(Some).ok_or_else(|| io::ErrorKind::PermissionDenied.into())
+    }
+    fn process(&self, _: &str) -> io::Result<Option<u32>> {
+        Ok(child_pid(&self.child))
+    }
+    fn created(&self, pid: u32) -> io::Result<u64> {
+        Ok(u64::from(pid))
+    }
+    fn stop_worker(&self, pid: u32, created: u64) -> io::Result<()> {
+        assert_eq!((Some(pid), created), (child_pid(&self.child), u64::from(pid)));
+        let jobs = descendants(pid);
+        let mut child = self.child.lock().unwrap().take().unwrap();
+        child.kill()?;
+        child.wait()?;
+        if !jobs.is_empty() {
+            Command::new("kill").arg("-9").args(jobs).status()?;
+        }
+        Ok(())
+    }
+    fn identified(&self, _: &str, _: Option<u32>) {}
+    fn start(&self, _: &str) -> io::Result<()> {
+        unreachable!("the keeper starts the open service")
+    }
+    fn open(&self, service: &str) -> io::Result<Option<RealService>> {
+        Ok(self.registration(service)?.map(|found| RealService(found, self.child.clone(), self.jobs.clone())))
+    }
+    fn make(&self, _: &Beside) -> io::Result<()> {
+        unreachable!()
+    }
+    fn remove(&self, _: &str) -> io::Result<()> {
+        unreachable!()
+    }
+    fn guard(&self, _: &str) -> io::Result<()> {
+        unreachable!()
+    }
+}
+
+/// Tracker #4391: the job service becomes another program's, or nobody can read whose it is, while a
+/// job runs. The keeper ends the runner by its process, so the runner records nothing, and no other
+/// runner comes to settle it.
+#[test]
+fn a_running_job_gets_an_end_when_its_runner_is_ended_by_its_process() {
+    for (case, unreadable) in [("foreign", false), ("unreadable", true)] {
+        let (jobs, commit) = jobs_dir(&format!("ended-{case}"));
+        let program = std::env::temp_dir().join("ragon-node").join("ragon.exe");
+        let own = job_service::name("ragon-node");
+        let account = format!(r"NT SERVICE\{own}");
+        let line = job_service::command_line(Work::Jobs, "ragon-node", &program, &jobs);
+        let worker = RealWorker { jobs: jobs.clone(), registered: Mutex::new(Some(Registration { line, account: account.clone() })), child: Arc::default() };
+        let id = submit(&jobs, &request(&commit, &[STANDIN, "sleep", "300000"], &[]));
+        let mut held = Held::new(Work::Jobs, "ragon-node", program.display().to_string(), "ragon-rescue".into());
+        let off: AirgapReader = Arc::new(|| false);
+        let (stop, lines) = (AtomicBool::new(false), std::cell::RefCell::new(Vec::new()));
+        job_service::hold_with(&worker, &mut held, &own, &Store::new(&jobs), Some(&off), &stop, &|line| {
+            lines.borrow_mut().push(line.to_string());
+            if lines.borrow().len() > 1 {
+                return stop.store(true, Ordering::SeqCst);
+            }
+            // The runner that the keeper started has the job.
+            wait_until(60, "the job to run", || jobs::status_of(&record(&jobs, &id)) == "running");
+            *worker.registered.lock().unwrap() = (!unreadable).then(|| Registration { line: r"C:\other\svc.exe".into(), account: account.clone() });
+        });
+        assert_eq!(child_pid(&worker.child), None, "{case}: the runner goes on: {lines:?}");
+        let rec = record(&jobs, &id);
+        assert_eq!(text(&rec, "status"), "failed", "{case}: {} {lines:?}", rec.to_json());
+        assert!(text(&rec, "note").contains("stopped without a result") && !text(&rec, "finished").is_empty(), "{}", rec.to_json());
+        let _ = std::fs::remove_dir_all(jobs.parent().unwrap());
+    }
 }
 
 #[test]
