@@ -160,6 +160,18 @@ def test_a_link_is_refused_whatever_it_points_to(install, tmp_path, target, endi
     refused(install, f"{link}{ending}", "it is a link", named=link)
 
 
+@pytest.mark.parametrize("target", ["there", "gone"])
+@pytest.mark.parametrize("name", ["first-install-unfinished", "pyvenv.cfg"])
+def test_a_link_at_the_name_that_marks_a_folder_as_ours_is_refused(install, tmp_path, name, target):
+    """#2615: the mark of a stopped install is emptied, and the folder it is in is written to."""
+    venv = tmp_path / "venv"
+    our_venv(venv)
+    (venv / name).unlink(missing_ok=True)
+    (tmp_path / "there").write_text("home = /usr/bin\n")
+    (venv / name).symlink_to(tmp_path / target)
+    refused(install, venv, f"its {name} is a link")
+
+
 def test_a_file_is_refused(install, tmp_path):
     (tmp_path / "file").write_text("text")
     refused(install, tmp_path / "file", "it is not a folder")
