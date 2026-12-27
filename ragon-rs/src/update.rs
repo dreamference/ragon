@@ -4870,7 +4870,7 @@ pub(crate) mod tests {
             ("bin/ragon-code".into(), Made::File(vec![sum("ragon-code")])),
         ]));
         install_binaries(&bin, vec![("ragon".to_string(), b"newer".to_vec())]).unwrap();
-        assert_eq!(std::fs::read_to_string(&record).unwrap().matches("older").count(), 1);
+        assert_eq!(std::fs::read_to_string(&record).unwrap().lines().filter(|line| line.starts_with("older\t")).count(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }
 

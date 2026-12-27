@@ -1058,7 +1058,7 @@ mod tests {
             if healthy {
                 put_script(&node.staged_ragon(), b"next".to_vec());
                 note_update(&node, "0.9.12").unwrap();
-                assert_eq!(std::fs::read_to_string(&record).unwrap().matches("older").count(), 1);
+                assert_eq!(std::fs::read_to_string(&record).unwrap().lines().filter(|line| line.starts_with("older\t")).count(), 1);
             }
         }
     }
