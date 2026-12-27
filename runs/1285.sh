@@ -8,6 +8,8 @@ start_run 1285 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 require_linux || exit 1
 export CARGO_TARGET_DIR="$fixture/target" CARGO_BUILD_JOBS=4
 copy_source ragon-rs
+# The chat crate builds outside the Codex workspace.
+rm "$fixture/source/ragon-rs/Cargo.toml"
 manifest="$fixture/source/ragon-rs/chat/Cargo.toml"
 for case in a_private_message_is_not_read_while_somebody_else_is_invited \
     who_reads_a_room_is_checked_before_every_message \
