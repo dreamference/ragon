@@ -1123,6 +1123,36 @@ def test_prepare_for_ragon_serve_keeps_a_user_shortcut_to_a_missing_snapshot(ver
     assert shortcut.is_symlink() and shortcut.readlink() == target
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_switching_hubs_keeps_a_live_shortcut_listed_by_the_previous_hub(
+    verified, monkeypatch, tmp_path, legacy
+):
+    _require_symlinks(tmp_path)
+    entry = install()
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+    if legacy:
+        gate = AdapterServing.gate_dir()
+        (gate / "library-links.json").unlink()
+        listing = gate / LIST_FILE
+        record = json.loads(listing.read_text(encoding="utf-8"))
+        record.pop("library_hub", None)
+        listing.write_text(json.dumps(record), encoding="utf-8")
+
+    hub = tmp_path / "second-hub"
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    AdapterStore.drop("rust")
+    install("cpp")
+    target = pathlib.Path(entry["snapshot"])
+    (hub / target).mkdir(parents=True)
+    shortcut = hub / "lora.rust"
+    shortcut.symlink_to(target, target_is_directory=True)
+
+    assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon")
+    assert shortcut.readlink() == target
+    assert shortcut.is_dir()
+    assert (hub / "lora.cpp").is_dir()
+
+
 def test_the_first_start_after_an_update_keeps_serving_an_existing_alias(verified, tmp_path):
     _require_symlinks(tmp_path)
     entry = install()
