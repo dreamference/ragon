@@ -328,15 +328,15 @@ fn the_only_request_is_the_fixed_form() {
 
 #[test]
 fn switched_off_nothing_is_scheduled_and_running_pulls_stop() {
-    assert_eq!(inventory("[monitor.fleet]\nenabled = true\n", &["a"]), None);
+    const OFF: &str = "[features]\nnode_health = false\n[monitor.fleet]\nenabled = true\n";
+    // Without a word about it the pull is on (owner ruling 4).
+    assert!(inventory("[monitor.fleet]\nenabled = true\n", &["a"]).is_some());
+    assert_eq!(inventory(OFF, &["a"]), None);
     let children = Children::new(&["fd00::2"]);
     children.reply("a", Reply::Hang);
     let mut store = Store::in_memory().unwrap();
     let mut puller = HealthPuller::default();
-    puller.set_inventory(
-        inventory("[monitor.fleet]\nenabled = true\n", &["a"]).as_ref(),
-        Some(&store),
-    );
+    puller.set_inventory(inventory(OFF, &["a"]).as_ref(), Some(&store));
     children.run(&mut puller, &mut store, 120);
     assert!(children.pulls.borrow().is_empty() && children.routes.borrow().is_empty());
 
