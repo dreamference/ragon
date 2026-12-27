@@ -64,7 +64,7 @@ KEY = {"auth_mode": "apikey", "OPENAI_API_KEY": "key-of-no-primary"}
 SIGN_IN = ["login", "--username", "ann", "--password-stdin"]
 CASES = [
     ("sign-in", OF_FIRST, "first", SIGN_IN, True),
-    ("sign-in over an API key", KEY, "unnamed", SIGN_IN, True),
+    ("sign-in over an API key", KEY, None, SIGN_IN, True),
     # Codex's own part of these two edits the file the launcher prepared.
     ("device sign-in that fails", OF_FIRST, "first", ["login", "--device-auth"], False),
     ("logout", OF_FIRST, "first", ["logout"], False),
@@ -82,7 +82,8 @@ for name, old, key, command, signed_in in CASES:
         done = subprocess.run([ragon, *command], input="right\n", env=env, cwd=home, text=True, capture_output=True, timeout=60)
         saved = json.loads(file.read_text()) if file.exists() else {}
         entries = saved.get("entries", {})
-        good = entries.get(key) == old and saved.get("active") == "second" and ("second" in entries) == signed_in
+        kept = entries.get(key) if key else saved.get("unowned")
+        good = kept == old and saved.get("active") == "second" and ("second" in entries) == signed_in
         good = good and (done.returncode == 0 or not signed_in)
         print(f"{'ok' if good else 'LOST'}: {name}: exit {done.returncode}, entries {sorted(entries)}, active {saved.get('active')}")
         if not good:

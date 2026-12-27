@@ -11,8 +11,9 @@ use serde_json::{Map, Value, json};
 /// A lock older than this is a crashed process's, and is taken over.
 const STALE_LOCK: Duration = Duration::from_secs(30);
 
-/// The key of an old single-entry file's entry that names no primary, such as an API key.
-const UNNAMED: &str = "unnamed";
+/// The field beside `entries` that keeps an old single-entry file's entry that names no primary, such
+/// as an API key. It is no entry: any id could be a primary's, which would then be sent the key.
+const UNOWNED: &str = "unowned";
 
 /// Marks `primary_id` active in `auth.json` under `codex_home`.
 ///
@@ -48,7 +49,7 @@ pub fn with_active(current: Option<&str>, primary_id: &str) -> anyhow::Result<Op
         // The old layout is one entry, which Codex uses at every primary and replaces at a sign-in.
         // Another primary's gets its own place first; one that names none may be meant for this one.
         return match owner(&doc).filter(|owner| doc.get("version").is_none() && owner != primary_id) {
-            Some(owner) => Ok(Some(text_of(&State { active: Some(primary_id.to_string()), entries: Map::from_iter([(owner, doc)]) })?)),
+            Some(owner) => Ok(Some(text_of(&State { active: Some(primary_id.to_string()), entries: Map::from_iter([(owner, doc)]), unowned: None })?)),
             None => Ok(None),
         };
     }
@@ -67,6 +68,8 @@ pub struct State {
     pub active: Option<String>,
     /// Each primary's entry, exactly as Codex stores one.
     pub entries: Map<String, Value>,
+    /// The entry of an old file that names no primary. It is kept and never used.
+    pub unowned: Option<Value>,
 }
 
 /// Reads `auth.json`. No file, or the old single-entry layout, answers no entries: the old layout
@@ -88,6 +91,7 @@ pub fn read_state(codex_home: &Path) -> anyhow::Result<State> {
     Ok(State {
         active: doc.get("active").and_then(Value::as_str).map(str::to_string),
         entries: doc.get("entries").and_then(Value::as_object).cloned().unwrap_or_default(),
+        unowned: doc.get(UNOWNED).cloned(),
     })
 }
 
@@ -100,7 +104,7 @@ fn owner(entry: &Value) -> Option<String> {
 }
 
 /// What `auth.json` holds, for a caller that writes all of it back: the old layout's entry is under
-/// its primary's id, or [`UNNAMED`].
+/// its primary's id, or is the unowned one.
 ///
 /// # Errors
 /// The file cannot be read, or its layout is not known: written back, it would lose what it holds.
@@ -123,9 +127,10 @@ fn state_to_change(codex_home: &Path) -> anyhow::Result<State> {
     if object.is_empty() {
         return Ok(State::default());
     }
-    let active = owner(&doc);
-    let key = active.clone().unwrap_or_else(|| UNNAMED.to_string());
-    Ok(State { active, entries: Map::from_iter([(key, doc)]) })
+    Ok(match owner(&doc) {
+        Some(owner) => State { active: Some(owner.clone()), entries: Map::from_iter([(owner, doc)]), unowned: None },
+        None => State { unowned: Some(doc), ..State::default() },
+    })
 }
 
 /// Stores `entry` for `primary_id` and makes it active, keeping every other entry, the one of a
@@ -197,7 +202,10 @@ fn write_state(codex_home: &Path, state: &State) -> anyhow::Result<()> {
 }
 
 fn text_of(state: &State) -> anyhow::Result<String> {
-    let doc = json!({ "version": 2, "active": state.active, "entries": state.entries });
+    let mut doc = json!({ "version": 2, "active": state.active, "entries": state.entries });
+    if let Some(unowned) = &state.unowned {
+        doc[UNOWNED] = unowned.clone();
+    }
     Ok(serde_json::to_string_pretty(&doc)? + "\n")
 }
 

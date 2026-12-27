@@ -269,7 +269,7 @@ async fn the_sign_in_form_at_a_second_primary_keeps_the_old_layouts_entry() {
     assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), key.to_string(), "it still serves any node");
     save(&home, &tokens).unwrap();
     let state = switcher::read_state(&home).unwrap();
-    assert_eq!((state.active.as_deref(), state.entries.get("unnamed")), (Some("p1"), Some(&key)));
+    assert_eq!((state.active.as_deref(), state.unowned.as_ref()), (Some("p1"), Some(&key)));
     assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt-1");
 }
 
