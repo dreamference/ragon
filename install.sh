@@ -1730,8 +1730,12 @@ OPTIONAL="ragon-search ragon-fetch ragon-code ragon-automation-run-one ragon-res
 [ "$(uname -s)" = Linux ] && OPTIONAL="$OPTIONAL ragon-docs ragon-signal ragon-delegate ragon-node-monitor ragon-automations"
 # Sends telemetry to the admin's own collector once an admin sets one; the node's supervisor starts it.
 [ "$(uname -s)" = Darwin ] && OPTIONAL="$OPTIONAL ragon-telemetry-export"
+# The advisor's engine program, for a DGX Spark node only: nothing else can run it. It goes with the
+# release's `ragon`: a release without it takes an older one away below.
+ADVISOR=""
+[ "$ROLE" = node ] && is_gb10 && ADVISOR="ragon-glm53-pair"
 INSTALLED=""
-for name in $REQUIRED $OPTIONAL; do
+for name in $REQUIRED $OPTIONAL $ADVISOR; do
     asset="$name-$TARGET.gz"
     wanted="$(awk -v file="$asset" '{ f = $2; sub(/^\*/, "", f); if (f == file) { print $1; exit } }' "$WORK/$SUMS")"
     signed_wanted=""
@@ -1742,7 +1746,7 @@ for name in $REQUIRED $OPTIONAL; do
         [ "$FETCH_ERR" = missing ] || fail "$asset: $FETCH_ERR"
         case " $REQUIRED " in *" $name "*) fail "release $TAG is missing $asset." ;; esac
         case "$name" in
-            ragon-automation-run-one|ragon-automations|ragon-node-monitor)
+            ragon-automation-run-one|ragon-automations|ragon-node-monitor|ragon-glm53-pair)
                 if [ -n "$wanted" ] || [ -n "$signed_wanted" ]; then
                     fail "release $TAG is missing $asset listed in ${wanted:+$SUMS}${wanted:-SHA256SUMS}; nothing was installed."
                 fi
@@ -1913,6 +1917,20 @@ else
         printf 'file\t%s\tVERSION\n' "$(sha256 "$WORK/VERSION")"
     } > "$WORK/install-record"
     record_put "$CLIENT_RECORD" < "$WORK/install-record"
+fi
+if [ -n "$ADVISOR" ]; then
+    # Setup runs the first one on the PATH, so one put there by hand would be another release's.
+    if [ -e "$LINK_DIR/$ADVISOR" ] && [ ! -L "$LINK_DIR/$ADVISOR" ]; then
+        mv -f "$LINK_DIR/$ADVISOR" "$LINK_DIR/$ADVISOR.replaced"
+        say "ℹ️  $LINK_DIR/$ADVISOR was not this release's; it is now $LINK_DIR/$ADVISOR.replaced"
+    fi
+    case " $INSTALLED " in
+        *" $ADVISOR "*) ;;
+        *)
+            rm -f "$INSTALL_DIR/bin/$ADVISOR" "$LINK_DIR/$ADVISOR"
+            say "ℹ️  Release $TAG carries no $ADVISOR: the advisor is not available on this node."
+            ;;
+    esac
 fi
 for name in $INSTALLED; do
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"

@@ -212,6 +212,7 @@ fn update_with_probe(
         here,
         generations: None,
         app_running,
+        spark_node: || false,
         target: None,
         mac_node: None,
         windows_node: None,
@@ -264,6 +265,7 @@ fn installed_release(
         here: None,
         generations: None,
         app_running: || false,
+        spark_node: || false,
         target: None,
         mac_node: None,
         windows_node: None,
@@ -394,6 +396,101 @@ fn a_list_for_this_system_that_names_a_program_twice_is_no_measure_either() {
     // `ragon update` goes by the bytes that it installs, as before.
     update(&release, &bin, &key, true).expect("the candidate installs");
     assert_eq!(version_of(&bin), CANDIDATE);
+}
+
+/// The advisor's program of a release, which says `version`.
+fn advisor_asset(version: &str) -> (String, Vec<u8>) {
+    let asset = format!("{ADVISOR_COMMAND}-{}.gz", target().unwrap());
+    (asset, gz(&program(&format!("advisor {version}"))))
+}
+
+/// A release with the advisor's program in the list for this system, as release.yml writes it.
+fn serve_advisor(tag: &str, signer: &SigningKey, tampered: Option<&str>) -> Served {
+    let (asset, archive) = advisor_asset(tag);
+    let line = format!("{}  {asset}\n", hex_sha256(&archive));
+    serve_listed(tag, false, signer, tampered, [(asset, archive)], &line)
+}
+
+/// `ragon update` by release `running`, on a DGX Spark node or on another machine.
+fn update_node(release: &Served, bin: &Path, signer: &SigningKey, running: &'static str, spark: bool) -> anyhow::Result<()> {
+    update_from(ReleaseSource {
+        api: release.api.clone(),
+        install_dir: Some(bin.to_path_buf()),
+        extra_keys: parse_keys_for_test(signer),
+        offer_prerelease: false,
+        running: Some(running),
+        here: None,
+        generations: None,
+        app_running: || false,
+        spark_node: if spark { || true } else { || false },
+        target: None,
+        mac_node: None,
+        windows_node: None,
+    })
+}
+
+/// What `ragon-admin advisor setup` would run: the program under its name in `~/.local/bin`.
+fn advisor_on_path() -> PathBuf {
+    ragon_node_locator::home_dir().unwrap().join(".local/bin").join(ADVISOR_COMMAND)
+}
+
+fn says(program: &Path) -> String {
+    std::fs::read_to_string(program).unwrap_or_else(|error| format!("{}: {error}", program.display()))
+}
+
+/// Tracker #5063: no release had the advisor's program, so no DGX Spark could set the advisor up.
+#[test]
+fn an_update_brings_a_dgx_spark_the_advisors_program_and_nobody_else() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve_advisor("v0.9.12", &key, None);
+    let (_other, client) = installed_old();
+    update_node(&release, &client, &key, OLD, false).expect("the release installs");
+    assert!(!client.join(ADVISOR_COMMAND).exists() && !advisor_on_path().is_symlink());
+
+    let (_root, bin) = installed_old();
+    update_node(&release, &bin, &key, OLD, true).expect("the release installs");
+    assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor v0.9.12"));
+    assert!(says(&advisor_on_path()).contains("advisor v0.9.12"), "setup finds it on PATH");
+}
+
+/// The updater of 0.9.11 does not know the program, so the first update leaves it out and the next adds it.
+#[test]
+fn a_dgx_spark_on_the_latest_release_without_the_advisors_program_gets_it() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve_advisor("v0.9.12", &key, None);
+    let (_root, bin) = installed_old();
+    update_node(&release, &bin, &key, OLD, false).expect("the release installs");
+    assert!(!bin.join(ADVISOR_COMMAND).exists());
+    update_node(&release, &bin, &key, "0.9.12", true).expect("the program is added");
+    assert!(says(&advisor_on_path()).contains("advisor v0.9.12"));
+}
+
+#[test]
+fn an_advisor_program_that_is_not_the_signed_one_installs_nothing() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let release = serve_advisor("v0.9.12", &key, Some(ADVISOR_COMMAND));
+    let (_root, bin) = installed_old();
+    let error = format!("{:#}", update_node(&release, &bin, &key, OLD, true).unwrap_err());
+    assert!(error.contains(ADVISOR_COMMAND) && error.contains("does not match its checksum"), "{error}");
+    assert_eq!(version_of(&bin), OLD);
+    assert!(!bin.join(ADVISOR_COMMAND).exists());
+}
+
+/// Neither the program of the release before nor one put on PATH by hand stays beside a newer `ragon`.
+#[test]
+fn an_update_leaves_no_advisor_program_of_another_release() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (_root, bin) = installed_old();
+    std::fs::create_dir_all(advisor_on_path().parent().unwrap()).unwrap();
+    std::fs::write(advisor_on_path(), "by hand").unwrap();
+    update_node(&serve_advisor("v0.9.12", &key, None), &bin, &key, OLD, true).expect("0.9.12 installs");
+    assert!(says(&advisor_on_path()).contains("advisor v0.9.12"));
+    assert_eq!(says(&advisor_on_path().with_extension("replaced")), "by hand");
+
+    let without = serve("v0.9.13", false, &key, false);
+    update_node(&without, &bin, &key, "0.9.12", true).expect("0.9.13 installs without the program");
+    assert_eq!(version_of(&bin), "0.9.13");
+    assert!(!bin.join(ADVISOR_COMMAND).exists() && !advisor_on_path().is_symlink());
 }
 
 #[test]
@@ -819,6 +916,7 @@ fn an_update_started_from_a_kept_version_does_not_change_it() {
             here,
             generations,
             app_running: || false,
+            spark_node: || false,
             target: None,
             mac_node: None,
             windows_node: None,
@@ -1280,6 +1378,7 @@ mod through_the_record {
                 here: Some(node.here()),
                 generations: None,
                 app_running: || false,
+                spark_node: || false,
                 target: Some(MAC.into()),
                 mac_node: None,
                 windows_node: None,
@@ -1364,6 +1463,7 @@ mod through_the_record {
             here: Some(node.here()),
             generations: None,
             app_running: || false,
+            spark_node: || false,
             target: Some(WINDOWS.into()),
             mac_node: None,
             windows_node: crate::node_update::parse_record(&record, &node.at("node")),
@@ -1956,6 +2056,7 @@ mod mac_node_exporter {
                 here: None,
                 generations: None,
                 app_running: || false,
+                spark_node: || false,
                 target: Some(TARGET.into()),
                 // Looked up again in every run, as the product does.
                 mac_node: node_at(&self.node.prefix).map(|found| MacNode {
