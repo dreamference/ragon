@@ -43,6 +43,7 @@ export interface NodeCardData {
   id: string;
   name: string;
   role: "primary" | "member";
+  accountWriterNotice?: string;
   state: NodeInfo["state"];
   status: "loading" | "slow" | "ready" | "offline" | "unpaired";
   up: boolean;
@@ -236,6 +237,7 @@ export function parseSummaryAnswer(
     card: {
       id: node.id,
       name: node.name,
+      accountWriterNotice: typeof raw.accountWriterNotice === "string" ? raw.accountWriterNotice : undefined,
       role: node.id === primaryId ? "primary" : "member",
       state: up ? "online" : "offline",
       status: !paired ? "unpaired" : up ? "ready" : "offline",

@@ -153,6 +153,7 @@ function NodeCard({ card, points, metricLabel, compact, canTag, busy, handlers }
   if (compact) {
     return <article className="admin-node-card" data-node={card.id} data-status={card.status}>
       <header><h3>{card.name}</h3> <span>{roleLabel} · {fields.statusText}</span></header>
+      {card.accountWriterNotice && <p role="status">{card.accountWriterNotice}</p>}
       {fields.offline ? <OfflineRecoveryActions card={card} busy={busy} handlers={handlers} />
         : <button type="button" onClick={() => handlers.openArea("nodes", card.id)}>{t.openArea(t.tileNames.nodes)}</button>}
       <details><summary>{t.more}</summary>
@@ -166,6 +167,7 @@ function NodeCard({ card, points, metricLabel, compact, canTag, busy, handlers }
   }
   return <article className="admin-node-card" data-node={card.id} data-status={card.status}>
     <header><h3>{card.name}</h3> <span>{roleLabel} · {fields.statusText}</span></header>
+    {card.accountWriterNotice && <p role="status">{card.accountWriterNotice}</p>}
     {fields.offline && <p>{t.offlineTelemetryNotice}</p>}
     {fields.offline && <OfflineRecoveryActions card={card} busy={busy} handlers={handlers} />}
     {!card.paired && <p>{t.unpairedNotice}: <code>{t.unpairedCommand(card.name)}</code></p>}
