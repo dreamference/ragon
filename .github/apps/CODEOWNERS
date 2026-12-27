@@ -1084,6 +1084,7 @@
 /ragon-rs/telemetry-store/                       @dreamference/nodes
 /runs/4850-files.sh                               @dreamference/nodes
 /runs/4850-queue.sh                               @dreamference/nodes
+/runs/4850-receiver.sh                            @dreamference/nodes
 /ragon-rs/watchdog/                              @dreamference/nodes
 /ragon-rs/watchdog/src/service/tests/mod.rs        @dreamference/nodes
 /ragon-rs/supervisor/tests/advisor_stage_windows.rs @dreamference/nodes
