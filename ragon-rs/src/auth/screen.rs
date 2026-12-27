@@ -765,8 +765,12 @@ pub fn sign_in(node: &Node, grant: &Grant) -> Outcome {
     })
 }
 
-/// Writes the tokens where Codex keeps them (the file store, the launcher's default).
+/// Writes the tokens where Codex keeps them (the file store, the launcher's default), as the entry
+/// of the primary that issued them. Codex's own writer would replace all of an old one-entry file.
 pub fn save(codex_home: &Path, tokens: &Tokens) -> anyhow::Result<()> {
+    if let Some(primary) = super::primary_of(&tokens.id_token).filter(|id| !id.is_empty()) {
+        return super::switcher::save_entry(codex_home, &primary, super::token_entry(&tokens.id_token, &tokens.access_token, &tokens.refresh_token));
+    }
     let entry = auth_entry(tokens)?;
     codex_login::save_auth(codex_home, &entry, AuthCredentialsStoreMode::File, AuthKeyringBackendKind::Direct)?;
     Ok(())
