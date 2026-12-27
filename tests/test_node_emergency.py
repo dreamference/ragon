@@ -549,3 +549,44 @@ def test_the_module_is_imported_on_its_own():
         timeout=120,
     )
     assert done.returncode == 0, done.stderr
+
+
+def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(tmp_path):
+    """A copied backup cannot carry a role change back to its offline source."""
+    fixture = Path(__file__).resolve().parents[1] / "scripts/qa/emergency_browser_fixture.py"
+    source = tmp_path / "primary"
+
+    def run(home, *args):
+        return subprocess.check_output(
+            [sys.executable, "-I", str(fixture), *args],
+            env={"HOME": str(home), "PATH": os.defpath},
+            timeout=45,
+        )
+
+    credentials = run(
+        tmp_path, "prepare", "22222222-2222-4222-8222-222222222222",
+        "11111111-1111-4111-8111-111111111111",
+    )
+    # Explicitly choose the source, then exercise the original service before the outage.
+    run(source, "before-promotion", str(tmp_path))
+    result = subprocess.check_output(
+        [str(tmp_path / "ragon-admin-fixture"), "node", "emergency", "promote", "--json"],
+        input=credentials,
+        timeout=45,
+    )
+    assert json.loads(result)["ok"]
+    run(tmp_path, "after-promotion")
+
+    with subprocess.Popen(
+        [sys.executable, "-I", str(fixture), "serve-accounts"],
+        env={"HOME": str(source), "PATH": os.defpath},
+        stderr=subprocess.PIPE,
+    ) as service:
+        try:
+            _, diagnostic = service.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            service.terminate()
+            _, diagnostic = service.communicate(timeout=5)
+            pytest.fail(f"former primary still serving: {diagnostic.decode(errors='replace')}")
+    assert service.returncode == 1
+    assert b"confirm" in diagnostic and b"primary" in diagnostic

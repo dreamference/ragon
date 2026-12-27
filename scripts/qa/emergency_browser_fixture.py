@@ -1,18 +1,26 @@
 """Scratch node for the emergency browser test. The CLI and backup store are real."""
 
+import contextlib
+import http.client
 import json
 import runpy
+import select
 import shlex
 import shutil
 import subprocess
 import sys
+import time
+from collections.abc import Iterator
+from http import HTTPStatus
 from pathlib import Path
+from typing import Any, BinaryIO
 from unittest.mock import patch
 
 # Isolated Python is used so the runner cannot import another checkout's CLI.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from dreamference.accounts.accounts_migrate import AccountsMigrate
+from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.admin.backups import OWN_NAME, AdminBackups
 from dreamference.cli import emergency_cmds
@@ -37,7 +45,11 @@ def _prepare(home: Path, member: str, primary: str) -> None:
     (config / "node-id").write_text(member, encoding="utf-8")
     NodeSettings.set_pinned_primary(primary)
 
-    backup = AdminBackups(home / "primary", node_id=primary)
+    primary_home = home / "primary"
+    primary_config = primary_home / ".config" / "dreamference"
+    primary_config.mkdir(parents=True)
+    (primary_config / "node-id").write_text(primary, encoding="utf-8")
+    backup = AdminBackups(primary_home, node_id=primary)
     backup.accounts_path.parent.mkdir(parents=True)
     AccountsStore(backup.accounts_path, primary_name="fixture").create_user("fixture", PASSWORD)
     backup.set_destination(OWN_NAME, PASSPHRASE)
@@ -52,6 +64,7 @@ def _prepare(home: Path, member: str, primary: str) -> None:
     state = root / "state"
     bin_dir = root / "bin"
     bin_dir.mkdir(parents=True)
+    _executable(bin_dir / "logger", "#!/bin/sh\nexit 0\n")
     _executable(bin_dir / "id", '#!/bin/sh\n[ "$#" = 1 ] && [ "$1" = -u ] || exit 2\necho 0\n')
     _executable(
         bin_dir / "install",
@@ -109,11 +122,100 @@ def _emergency(home: Path) -> Emergency:
     )
 
 
+def _accounts_port(stderr: BinaryIO) -> int:
+    prefix = b"accounts service on "
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([stderr], [], [], max(0, deadline - time.monotonic()))
+        if not ready:
+            break
+        line = stderr.readline()
+        if not line:
+            break
+        if line.startswith(prefix):
+            return int(line.rsplit(b":", 1)[1])
+    raise AssertionError("scratch accounts service did not start")
+
+
+@contextlib.contextmanager
+def _accounts(home: Path, bin_dir: Path, *args: str) -> Iterator[int]:
+    command = [sys.executable, "-I", str(Path(__file__).resolve()), "serve-accounts", *args]
+    with subprocess.Popen(
+        command,
+        env={"HOME": str(home), "PATH": f"{bin_dir}:/usr/bin:/bin"},
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    ) as service:
+        try:
+            assert service.stderr is not None
+            yield _accounts_port(service.stderr)
+        finally:
+            service.terminate()
+            try:
+                service.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                service.kill()
+                service.wait()
+
+
+def _account_request(port: int, path: str, **fields: str) -> tuple[int, dict[str, Any]]:
+    connection = http.client.HTTPConnection("localhost", port, timeout=5)
+    try:
+        connection.request("POST", path, json.dumps(fields), {"Content-Type": "application/json"})
+        response = connection.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        connection.close()
+
+
+def _sign_in(port: int, username: str) -> tuple[int, dict[str, Any]]:
+    return _account_request(
+        port,
+        "/oauth/token",
+        grant_type="password",
+        client_id="ragon",
+        username=username,
+        password=PASSWORD,
+    )
+
+
+def _before_promotion(primary: Path, secondary: Path) -> None:
+    NodeSettings.set_self_primary()
+    bin_dir = secondary / "root" / "bin"
+    with _accounts(primary, bin_dir) as old_port:
+        with _accounts(secondary, bin_dir, "--primary-url", f"http://localhost:{old_port}") as port:
+            status, reply = _sign_in(port, "fixture")
+            assert status == HTTPStatus.OK and reply.get("access_token"), (
+                f"initial sign-in through the secondary: HTTP {status}"
+            )
+
+
+def _after_promotion(home: Path) -> None:
+    with _accounts(home, home / "root" / "bin") as port:
+        status, reply = _sign_in(port, "fixture")
+        assert status == HTTPStatus.OK and reply.get("access_token"), (
+            f"restored account sign-in through the promoted node: HTTP {status}"
+        )
+        created, _ = _account_request(
+            port, "/ragon/v1/users", username="after-promotion", password=PASSWORD
+        )
+        signed_in, _ = _sign_in(port, "after-promotion")
+        assert created == signed_in == HTTPStatus.OK, (
+            f"promoted node persists account writes: create HTTP {created}, sign-in HTTP {signed_in}"
+        )
+
+
 def _main() -> None:
     home = Path.home()
     match sys.argv.pop(1):
         case "prepare":
             _prepare(home, *sys.argv[1:])
+        case "serve-accounts":
+            raise SystemExit(AccountsService.main(["--port", "0", *sys.argv[1:]]))
+        case "before-promotion":
+            _before_promotion(home, Path(sys.argv[1]))
+        case "after-promotion":
+            _after_promotion(home)
         case "mint":
             assert not Path(_emergency(home).code_file).exists(), "restart must consume the code"
             sys.stdout.write(_emergency(home).mint(euid=0))
