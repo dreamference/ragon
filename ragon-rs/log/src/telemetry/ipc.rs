@@ -106,11 +106,15 @@ mod unix {
                 Err(e) if e.kind() == ErrorKind::WouldBlock => return Ok(None),
                 Err(e) => return Err(e),
             };
-            if peer_uid(&stream) != Some(self.allowed) {
+            if !peer_uid(&stream).is_some_and(|uid| self.admits(uid)) {
                 return Err(ErrorKind::PermissionDenied.into());
             }
             stream.set_nonblocking(true)?;
             Ok(Some(Conn(stream)))
+        }
+
+        fn admits(&self, uid: u32) -> bool {
+            uid == self.allowed
         }
 
         #[cfg(test)]
@@ -158,6 +162,24 @@ mod unix {
             let _other = connect(&dir, "web").unwrap();
             let refused = listener.accept().map(|_| ()).unwrap_err();
             assert_eq!(refused.kind(), ErrorKind::PermissionDenied);
+        }
+
+        /// #1800: the engine of a Linux node runs as root in its container.
+        #[test]
+        fn root_is_let_in_at_the_engines_endpoint_of_linux_and_nobody_else_anywhere() {
+            let home = tempfile::tempdir().unwrap();
+            let dir = home.path().join("telemetry");
+            private_dir(&dir).unwrap();
+            // The writer's own account is not root here, also when the test itself runs as root.
+            let (own, other) = (1000, 1001);
+            for component in super::super::super::record::components() {
+                let mut listener = Listener::bind(&dir, component).unwrap();
+                listener.allow_only(own);
+                let engine = cfg!(target_os = "linux") && component == "engine";
+                assert!(listener.admits(own), "{component}");
+                assert_eq!(listener.admits(0), engine, "{component}");
+                assert!(!listener.admits(other), "{component}");
+            }
         }
 
         #[test]
