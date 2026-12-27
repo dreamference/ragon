@@ -47,7 +47,7 @@ fn render(item: &Item, clip_to: usize) -> String {
     match item {
         Item::User(_) => String::new(),
         Item::Assistant(text) => format!("assistant: {}", clip(text, clip_to.max(400))),
-        Item::Patch { text } => format!("patch:\n{}", clip(text, clip_to)),
+        Item::Patch { text, .. } => format!("patch:\n{}", clip(text, clip_to)),
         Item::Command { command, output, .. } => {
             let out = output.as_deref().map(|o| clip(o, clip_to)).unwrap_or_default();
             format!("$ {}\n{out}", clip(command, 600))
@@ -128,7 +128,7 @@ fn short_step(item: &Item, budget: usize) -> String {
             let cmd = excerpt(command, budget / 2);
             format!("$ {cmd}\n{}", excerpt(output.as_deref().unwrap_or_default(), budget))
         }
-        Item::Patch { text } => format!("patch:\n{}", excerpt(text, budget)),
+        Item::Patch { text, .. } => format!("patch:\n{}", excerpt(text, budget)),
         Item::User(_) => unreachable!("a step follows the current task"),
     };
     excerpt(&line, budget)

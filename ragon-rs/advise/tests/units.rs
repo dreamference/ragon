@@ -34,7 +34,7 @@ fn key_folds_whitespace_and_test_commands_are_recognised() {
     assert!(cmd("cd x && cargo test -p a", None).is_test_command());
     assert!(cmd("python -m pytest -q", None).is_test_command());
     assert!(!cmd("ls -la", None).is_test_command());
-    assert!(!Item::Patch { text: "pytest".into() }.is_test_command());
+    assert!(!Item::Patch { id: "p".into(), text: "pytest".into(), refused: false }.is_test_command());
 }
 
 fn rec(payload: &str) -> String {
@@ -67,7 +67,7 @@ fn parse_reads_every_command_shape_and_pairs_outputs_by_call_id() {
         items[3],
         Item::Command { id: "2".into(), command: "git status".into(), output: Some("Process exited with code 1".into()) }
     );
-    assert_eq!(items[4], Item::Patch { text: "*** Begin Patch".into() });
+    assert_eq!(items[4], Item::Patch { id: "4".into(), text: "*** Begin Patch".into(), refused: false });
     assert_eq!(items[5], Item::Command { id: "5".into(), command: "make".into(), output: Some(r#"{"k":1}"#.into()) });
 }
 
@@ -140,7 +140,7 @@ fn a_command_started_before_the_consult_asks_for_no_second_round_when_it_ends_af
 }
 
 fn edited_turn(last: &str) -> Vec<Item> {
-    vec![Item::User("do it".into()), Item::Patch { text: "p".into() }, Item::Assistant(last.into())]
+    vec![Item::User("do it".into()), Item::Patch { id: "p".into(), text: "p".into(), refused: false }, Item::Assistant(last.into())]
 }
 
 #[test]

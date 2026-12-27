@@ -86,7 +86,7 @@ pub fn verdict(items: &[Item], state: &State, stop_hook_active: bool, diff_chang
     if state.blocked_turns.contains(&turn) {
         return Err("this turn was already blocked once");
     }
-    let patched = items.iter().skip(state.consult_at).any(|item| matches!(item, Item::Patch { .. }));
+    let patched = items.iter().skip(state.consult_at).any(|item| matches!(item, Item::Patch { refused: false, .. }));
     if !(patched || diff_changed) {
         return Err("no file changed since the last consult");
     }

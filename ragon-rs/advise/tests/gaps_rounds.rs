@@ -73,7 +73,7 @@ fn apply_patch_and_other_custom_tools_and_non_string_outputs_are_read() {
     ];
     let items = parse(&lines.join("\n")).items;
     assert_eq!(items.len(), 2, "a call with no command, a non-response record and a blank message add nothing: {items:?}");
-    assert_eq!(items[0], Item::Patch { text: "*** Begin Patch".into() });
+    assert_eq!(items[0], Item::Patch { id: "p".into(), text: "*** Begin Patch".into(), refused: false });
     assert_eq!(items[1], Item::Command { id: "c".into(), command: "ls -l".into(), output: Some(r#"{"exit":0}"#.into()) });
 }
 

@@ -428,6 +428,10 @@ pub(crate) fn now_ms() -> u64 {
     since_1970(SystemTime::now())
 }
 
+pub(crate) fn secs(time: SystemTime) -> u64 {
+    since_1970(time) / 1000
+}
+
 fn since_1970(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }

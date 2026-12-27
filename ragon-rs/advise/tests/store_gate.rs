@@ -65,7 +65,7 @@ fn the_timestamp_is_right_on_leap_days_century_years_and_the_end_of_a_year() {
 fn patched_turn(last: &str) -> Vec<Item> {
     vec![
         Item::User("do it".into()),
-        Item::Patch { text: "*** Update File: a.rs".into() },
+        Item::Patch { id: "p".into(), text: "*** Update File: a.rs".into(), refused: false },
         Item::Assistant(last.into()),
     ]
 }

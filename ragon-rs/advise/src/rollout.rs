@@ -40,8 +40,8 @@ pub enum Item {
     Assistant(String),
     /// A shell command and its output once it has one.
     Command { id: String, command: String, output: Option<String> },
-    /// An `apply_patch` call's text.
-    Patch { text: String },
+    /// An `apply_patch` call's text. `refused`: its recorded result says that it was not applied.
+    Patch { id: String, text: String, refused: bool },
 }
 
 impl Item {
@@ -61,11 +61,40 @@ impl Item {
             .any(|word| command.contains(word))
     }
 
-    /// What identifies "the same command": its text, whitespace folded.
+    /// What identifies "the same command": its text, with the whitespace between its words folded.
     pub fn key(&self) -> Option<String> {
         let Item::Command { command, .. } = self else { return None };
-        Some(command.split_whitespace().collect::<Vec<_>>().join(" "))
+        Some(fold_spaces(command).unwrap_or_else(|| command.split_whitespace().collect::<Vec<_>>().join(" ")))
     }
+}
+
+/// `command` with each run of whitespace outside quotes as one space. `None` when a quote stays open.
+fn fold_spaces(command: &str) -> Option<String> {
+    let mut folded = String::with_capacity(command.len());
+    let mut quote = None;
+    let mut chars = command.trim().chars().peekable();
+    while let Some(c) = chars.next() {
+        if quote.is_none() && c.is_whitespace() {
+            if !folded.ends_with(' ') {
+                folded.push(' ');
+            }
+            continue;
+        }
+        folded.push(c);
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if c == '\'' || c == '"' => quote = Some(c),
+            // The next quote is a character here, not an end or a start.
+            Some('"') | None if c == '\\' => folded.extend(chars.next_if(|next| matches!(next, '\'' | '"' | '\\'))),
+            _ => {}
+        }
+    }
+    quote.is_none().then_some(folded)
+}
+
+/// Whether the recorded result of an `apply_patch` call says that the patch was applied.
+fn applied(output: &str) -> bool {
+    output.starts_with("Exit code: 0") || output.contains("Success. Updated the following files")
 }
 
 /// The exit code in a command's output (`Process exited with code N`), which Codex writes above what the
@@ -78,8 +107,8 @@ fn exit_code_in(output: &str) -> Option<i64> {
     digits.parse().ok()
 }
 
-fn message_text(payload: &Value) -> String {
-    match &payload["content"] {
+fn text_of(content: &Value) -> String {
+    match content {
         Value::String(text) => text.clone(),
         Value::Array(parts) => parts.iter().filter_map(|p| p["text"].as_str()).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
@@ -93,6 +122,8 @@ pub struct Rollout {
     /// The indices of the commands whose exit code is known, in the order they ended. Commands overlap,
     /// so this is not the order of their calls.
     pub ended: Vec<usize>,
+    /// When the session began (`2026-12-19T12:00:00.000Z`), where Codex recorded it.
+    pub began: Option<String>,
     /// When the command at an index was started, in milliseconds since 1970, where Codex recorded it.
     pub started_ms: BTreeMap<usize, u64>,
 }
@@ -182,12 +213,16 @@ pub fn parse(text: &str) -> Rollout {
                 rollout.end_command(payload);
                 continue;
             }
+            Some("session_meta") if rollout.began.is_none() => {
+                rollout.began = record["timestamp"].as_str().map(str::to_string);
+                continue;
+            }
             _ => continue,
         }
         let id = payload["call_id"].as_str().unwrap_or_default().to_string();
         match payload["type"].as_str() {
             Some("message") => {
-                let text = message_text(payload);
+                let text = text_of(&payload["content"]);
                 match payload["role"].as_str() {
                     Some("user") if !text.trim().is_empty() => rollout.items.push(Item::User(text)),
                     Some("assistant") if !text.trim().is_empty() => rollout.items.push(Item::Assistant(text)),
@@ -209,7 +244,7 @@ pub fn parse(text: &str) -> Rollout {
             Some("custom_tool_call") => {
                 let text = payload["input"].as_str().unwrap_or_default().to_string();
                 if payload["name"].as_str() == Some("apply_patch") {
-                    rollout.items.push(Item::Patch { text });
+                    rollout.items.push(Item::Patch { id, text, refused: false });
                 } else {
                     rollout.items.push(Item::Command { id, command: text, output: None });
                 }
@@ -221,6 +256,12 @@ pub fn parse(text: &str) -> Rollout {
                 };
                 if let Some(index) = rollout.command(&id) {
                     rollout.set_output(index, text);
+                } else if let Some(refused) = rollout.items.iter_mut().rev().find_map(|item| match item {
+                    Item::Patch { id: patch, refused, .. } if *patch == id => Some(refused),
+                    _ => None,
+                }) {
+                    let result = text_of(&payload["output"]);
+                    *refused = !result.is_empty() && !applied(&result);
                 }
             }
             _ => {}

@@ -557,13 +557,45 @@ fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
     }
 }
 
+/// Whether a file that differs from `head` was written since the session began. What git or the file's
+/// times do not say counts as written.
+fn written_since(began: Option<&str>, cwd: &Path, head: &str, deadline: Option<Instant>) -> bool {
+    // To the second: a file's time can be a little behind the clock that named the session's start.
+    let Some(began) = began.and_then(|time| time.get(..19)) else { return true };
+    let args: Vec<&str> = ["diff", "--name-only", "-z", head].into_iter().filter(|arg| !arg.is_empty()).collect();
+    let up = git_output(cwd, &["rev-parse", "--show-cdup"], deadline);
+    let (Some(up), Some(names)) = (up, git_output(cwd, &args, deadline)) else { return true };
+    let top = cwd.join(String::from_utf8_lossy(&up).trim());
+    names.split(|byte| *byte == 0).filter(|name| !name.is_empty()).any(|name| {
+        let Some(name) = std::str::from_utf8(name).ok() else { return true };
+        let written = last_written(&top.join(name));
+        written.is_none_or(|time| crate::store::iso(time)[..19] >= *began)
+    })
+}
+
+/// When a file was last written or put in its place, in seconds since 1970. For a file that is gone, its
+/// folder's time. `None` for a folder (a submodule) and for what cannot be read.
+fn last_written(file: &Path) -> Option<u64> {
+    let meta = match std::fs::symlink_metadata(file) {
+        Ok(meta) if meta.is_dir() => return None,
+        Ok(meta) => meta,
+        Err(_) => file.ancestors().skip(1).find_map(|folder| std::fs::symlink_metadata(folder).ok())?,
+    };
+    // A file that was moved or copied into place keeps its old time of writing.
+    #[cfg(unix)]
+    let placed = u64::try_from(std::os::unix::fs::MetadataExt::ctime(&meta)).ok();
+    #[cfg(not(unix))]
+    let placed = meta.created().ok().map(crate::store::secs);
+    Some(crate::store::secs(meta.modified().ok()?).max(placed?))
+}
+
 /// Advice that asks for work on a file the session never touched or mentioned is dropped.
 fn related(answer: &mut Answer, items: &[Item], diff: &str) {
     let mut haystack = String::from(diff);
     for item in items {
         match item {
             Item::User(t) | Item::Assistant(t) => haystack.push_str(t),
-            Item::Patch { text } => haystack.push_str(text),
+            Item::Patch { text, .. } => haystack.push_str(text),
             Item::Command { command, output, .. } => {
                 haystack.push_str(command);
                 haystack.push_str(output.as_deref().unwrap_or_default());
@@ -693,7 +725,9 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             gate::verdict(items, &state, active, true).ok()?;
             let current = diff();
             // A diff that git did not finish may hold a change: the review is due, and ends below.
-            let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty());
+            // Before the first consult nothing says which edits the session found when it began.
+            let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty()
+                && (!state.diff_hash.is_empty() || written_since(rollout.began.as_deref(), &cwd, &state.head, env.collect_by)));
             match gate::verdict(items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
