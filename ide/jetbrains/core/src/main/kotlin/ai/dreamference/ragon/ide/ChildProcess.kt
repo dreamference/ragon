@@ -139,7 +139,7 @@ class ChildProcess(
                 }
                 if (!complete) {
                     val failed = synchronized(lock) { process.takeIf { generation == gen } }
-                    failed?.destroyForcibly()
+                    failed?.let(::end)
                     if (failed != null) events.stderr(Messages.text("frameLimit"))
                 }
             } catch (_: java.io.IOException) {
@@ -194,7 +194,7 @@ class ChildProcess(
         }
     }
 
-    /** Kills the child and cancels a pending restart; `exit` is reported once. */
+    /** Kills the child and what it started, and cancels a pending restart; `exit` is reported once. */
     fun stop() {
         val child: Process?
         synchronized(lock) {
@@ -205,8 +205,23 @@ class ChildProcess(
             writer = null
         }
         if (child == null) return
-        child.destroyForcibly()
+        end(child)
         events.exit(null)
+    }
+
+    /**
+     * Ends the child and everything it started, found by their parent relation from its process id, never by a name. A
+     * configured `ragon` may be a script (`.cmd` on Windows): ending only its shell would leave what the shell started.
+     */
+    private fun end(child: Process) {
+        // Listed before the child goes: afterwards what it started has another parent, or none that can be followed.
+        val started = child.toHandle().descendants().toList()
+        child.destroyForcibly()
+        for (handle in started) {
+            val more = handle.descendants().toList()
+            handle.destroyForcibly()
+            more.forEach { it.destroyForcibly() }
+        }
     }
 }
 
