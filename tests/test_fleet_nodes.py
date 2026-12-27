@@ -177,12 +177,14 @@ def test_a_row_has_no_health_while_the_switch_is_off(primary: Primary, tmp_path:
     assert primary.show()["beta"]["health"] is None
 
 
-def test_the_audit_search_lists_a_repair_the_monitor_wrote(primary: Primary, tmp_path: Path) -> None:
+def test_the_audit_search_lists_a_repair_the_monitor_wrote(
+    primary: Primary, tmp_path: Path
+) -> None:
     line = (FIXTURES / "repair-audit-v1.json").read_text(encoding="utf-8")
     log = tmp_path / ".local" / "state" / "dreamference" / "admin-audit.jsonl"
     log.parent.mkdir(parents=True, exist_ok=True)
     log.write_text(line, encoding="utf-8")
-    done = primary.run("audit.search", **{"from": "2025-12-23", "to": "2025-12-23"})
+    done = primary.run("audit.search", result="any", **{"from": "2025-12-23", "to": "2025-12-23"})
     assert done["ok"], done
     (row,) = done["fields"]["rows"]
     assert (row["who"], row["what"], row["node"]) == ("node monitor", "service.restart", "node-a")

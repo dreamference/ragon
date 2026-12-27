@@ -60,7 +60,12 @@ class NodeHealthView:
     @classmethod
     def unknown(cls) -> Health:
         """What a node without a fresh judgement is shown as."""
-        return {"state": "unknown", "reason": NO_JUDGEMENT, "next": NO_JUDGEMENT_STEP, "stale": True}
+        return {
+            "state": "unknown",
+            "reason": NO_JUDGEMENT,
+            "next": NO_JUDGEMENT_STEP,
+            "stale": True,
+        }
 
     @classmethod
     def _state(cls, document: object) -> Health | None:
