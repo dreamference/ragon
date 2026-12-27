@@ -93,7 +93,7 @@ fn spawn_supervisor_unless_running(repo: &Repo, plan: &plan::Plan) -> Result<Opt
     spawn_supervisor(repo, plan).map(Some)
 }
 
-/// Writes the plan and starts `ragon-code supervise <plan>` detached: its own session, stdio to a
+/// Starts `ragon-code supervise` detached and gives it the plan: its own session, output to a
 /// log, so it outlives the process that started it and can install a long run's output.
 pub fn spawn_supervisor(repo: &Repo, plan: &plan::Plan) -> Result<u32> {
     Ok(spawn_supervisor_child(repo, plan)?.id())
@@ -101,14 +101,7 @@ pub fn spawn_supervisor(repo: &Repo, plan: &plan::Plan) -> Result<u32> {
 
 /// Like [`spawn_supervisor`], returning the child so the session can tell when it has finished.
 pub fn spawn_supervisor_child(repo: &Repo, plan: &plan::Plan) -> Result<std::process::Child> {
-    let dir = repo.state_dir().join("plans");
-    std::fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("plan-{}.json", std::process::id()));
-    // Fresh files: the names are predictable, and a symlink planted under them is not followed.
-    std::io::Write::write_all(
-        &mut crate::paths::create_fresh(&path)?,
-        &serde_json::to_vec_pretty(plan)?,
-    )?;
+    let plan = serde_json::to_vec(plan)?;
     crate::paths::migrate_old_code_index_logs(repo);
     // With telemetry on, the supervisor writes its outcomes itself ([`supervise`]).
     let (out, err) = if crate::paths::telemetry_on() {
@@ -121,9 +114,8 @@ pub fn spawn_supervisor_child(repo: &Repo, plan: &plan::Plan) -> Result<std::pro
     let mut command = Command::new(exe);
     command
         .arg("supervise")
-        .arg(&path)
         .current_dir(&repo.root)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(out)
         .stderr(err);
     // Its own session, so it outlives the process that started it.
@@ -135,15 +127,27 @@ pub fn spawn_supervisor_child(repo: &Repo, plan: &plan::Plan) -> Result<std::pro
             Ok(())
         });
     }
-    Ok(command.spawn()?)
+    let mut child = command.spawn()?;
+    // The supervisor reads all of it before anything else, so this waits for its start only.
+    let mut stdin = child.stdin.take().context("the supervisor has no input")?;
+    if let Err(error) = std::io::Write::write_all(&mut stdin, &plan) {
+        // One that ended early is seen to have finished, like any other; its log says why.
+        if error.kind() != std::io::ErrorKind::BrokenPipe {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error).context("giving the supervisor its plan");
+        }
+    }
+    Ok(child)
 }
 
-/// `ragon-code supervise <plan>`: execute a written plan (the detached supervisor).
-pub fn supervise(plan_path: &str) -> Result<()> {
-    let plan: plan::Plan = serde_json::from_slice(&std::fs::read(plan_path)?)?;
+/// `ragon-code supervise`: execute the plan its parent gives it on standard input (the detached
+/// supervisor).
+pub fn supervise() -> Result<()> {
+    let plan: plan::Plan = serde_json::from_reader(std::io::stdin().lock())
+        .context("reading the plan on standard input")?;
     let Some(_lock) = claim_supervisor(&plan.state_dir)? else {
         println!("{ANOTHER_SUPERVISOR}");
-        let _ = std::fs::remove_file(plan_path);
         return Ok(());
     };
     let marker = plan.state_dir.join("code_index.running");
@@ -173,7 +177,6 @@ pub fn supervise(plan_path: &str) -> Result<()> {
     }
     let _ = std::fs::remove_file(&marker);
     let _ = std::fs::remove_file(plan.state_dir.join("code_index.building"));
-    let _ = std::fs::remove_file(plan_path);
     Ok(())
 }
 
@@ -388,7 +391,7 @@ mod tests {
         };
         let _held = claim_supervisor(&plan.state_dir).unwrap().unwrap();
         assert_eq!(spawn_supervisor_unless_running(&repo, &plan).unwrap(), None);
-        assert!(!repo.state_dir().join("plans").exists(), "no plan written");
+        assert!(!running(&repo));
     }
 
     #[cfg(unix)]

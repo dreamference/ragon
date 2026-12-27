@@ -154,7 +154,7 @@ enum Command {
     Mcp,
     /// Supervise one index run (internal).
     #[command(hide = true)]
-    Supervise { plan: String },
+    Supervise,
     /// Add the SymbolInformation an indexer left out, so expt-convert accepts the index (internal).
     #[command(hide = true)]
     ScipRepair {
@@ -275,9 +275,7 @@ fn run(command: Command) -> anyhow::Result<ExitCode> {
             println!("{}", lines.join("\n"));
             Ok(ExitCode::SUCCESS)
         }
-        Command::Supervise { plan } => {
-            ragon_code::index::supervise(&plan).map(|_| ExitCode::SUCCESS)
-        }
+        Command::Supervise => ragon_code::index::supervise().map(|_| ExitCode::SUCCESS),
         Command::Forget => {
             ragon_code::index::forget(&repo)?;
             Ok(ExitCode::SUCCESS)

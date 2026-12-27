@@ -82,16 +82,7 @@ impl Repo {
     /// working tree, only a regular file, at most [`SOURCE_READ_CAP`] bytes. A store or graph
     /// shipped in a clone can name `/dev/zero` or climb out with `..`.
     pub fn source_bytes(&self, rel: &str) -> Option<Vec<u8>> {
-        let mut inside = PathBuf::new();
-        for part in Path::new(rel).components() {
-            match part {
-                std::path::Component::Normal(name) => inside.push(name),
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir if inside.pop() => {}
-                _ => return None,
-            }
-        }
-        read_capped(&self.root.join(inside), SOURCE_READ_CAP, true)
+        read_capped(&self.root.join(inside(rel)?), SOURCE_READ_CAP, true)
     }
 
     /// [`Repo::source_bytes`] as text, None when it is not UTF-8.
@@ -123,6 +114,20 @@ impl Repo {
             .ok()
             .map(|s| s.trim().to_string())
     }
+}
+
+/// A repository-relative path without `.` and `..`, None when it leaves the working tree.
+pub fn inside(rel: &str) -> Option<PathBuf> {
+    let mut inside = PathBuf::new();
+    for part in Path::new(rel).components() {
+        match part {
+            std::path::Component::Normal(name) => inside.push(name),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if inside.pop() => {}
+            _ => return None,
+        }
+    }
+    Some(inside)
 }
 
 /// The main worktree of a linked worktree: the parent of the shared `.git` directory.

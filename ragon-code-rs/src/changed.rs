@@ -98,7 +98,7 @@ impl<'a> GitView<'a> {
             return None;
         }
         // `160000 commit <sha>\t<path>`
-        let tree = git(&parent_dir, &["ls-tree", since, "--", rel]).ok()?;
+        let tree = git(&parent_dir, &["ls-tree", "--end-of-options", since, rel]).ok()?;
         let dir = self.repo.root.join(submodule);
         let head = git(&dir, &["rev-parse", "HEAD"]).ok()?;
         let Some(old) = tree.split_whitespace().nth(2) else {
@@ -115,6 +115,7 @@ impl<'a> GitView<'a> {
                 "--name-only",
                 "-z",
                 "--no-renames",
+                "--end-of-options",
                 old,
                 "HEAD",
                 "--",
@@ -196,6 +197,7 @@ impl<'a> GitView<'a> {
                         "--name-only",
                         "-z",
                         "--no-renames",
+                        "--end-of-options",
                         commit,
                         "HEAD",
                         "--",
@@ -310,6 +312,10 @@ pub fn layer_changes(
             .unwrap_or(false)
             || exclude(&path)
         {
+            continue;
+        }
+        // A stored path that leaves the working tree names no file of the repository.
+        if crate::paths::inside(&path).is_none() {
             continue;
         }
         match std::fs::metadata(repo.abs(&path)) {

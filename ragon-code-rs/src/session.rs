@@ -222,7 +222,12 @@ fn exact_due(repo: &Repo, settings: &Settings, behind: u64) -> bool {
                 None => true,
                 Some(commit) => crate::paths::git(
                     &repo.root,
-                    &["rev-list", "--count", &format!("{commit}..HEAD")],
+                    &[
+                        "rev-list",
+                        "--count",
+                        "--end-of-options",
+                        &format!("{commit}..HEAD"),
+                    ],
                 )
                 .ok()
                 .and_then(|n| n.trim().parse::<u64>().ok())

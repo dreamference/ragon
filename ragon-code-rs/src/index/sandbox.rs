@@ -108,6 +108,46 @@ pub fn unexpected_writable(args: &[String], spec: &Spec) -> Vec<String> {
     out
 }
 
+/// Where an index run may write, whatever its own spec allows.
+#[derive(Debug, Clone)]
+pub struct Limits {
+    /// The folder that holds the scratch directories; a run's own lies below it.
+    pub scratch_base: PathBuf,
+    /// The folders a spec may name in `writable_outside_scratch`.
+    pub outside: Vec<PathBuf>,
+}
+
+/// The read-write binds of a spec's sandbox that `limits` does not allow. Empty for a run that
+/// may start.
+pub fn over_limits(spec: &Spec, limits: &Limits) -> Vec<String> {
+    // `starts_with` compares names: a `..` would lead out of the folder a path begins with.
+    let below = |p: &Path, base: &Path| {
+        p.strip_prefix(base).is_ok_and(|rest| {
+            rest.components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+        })
+    };
+    let mut out = unexpected_writable(&bwrap_args(spec), spec);
+    if spec.scratch == limits.scratch_base || !below(&spec.scratch, &limits.scratch_base) {
+        out.push(spec.scratch.to_string_lossy().into_owned());
+    }
+    out.extend(
+        spec.writable
+            .iter()
+            .filter(|p| !below(p, &spec.scratch))
+            .map(|p| p.to_string_lossy().into_owned()),
+    );
+    out.extend(
+        spec.writable_outside_scratch
+            .iter()
+            .filter(|(p, _)| !limits.outside.contains(p))
+            .map(|(p, _)| p.to_string_lossy().into_owned()),
+    );
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +179,38 @@ mod tests {
         assert_eq!(
             unexpected_writable(&bwrap_args(&bad), &bad),
             vec!["/home/u/.cargo".to_string()]
+        );
+    }
+
+    #[test]
+    fn a_spec_is_held_to_the_limits_not_to_its_own_list() {
+        let limits = Limits {
+            scratch_base: "/tmp".into(),
+            outside: vec!["/home/u/.cache/cbm".into()],
+        };
+        let mut good = spec();
+        good.writable_outside_scratch = vec![("/home/u/.cache/cbm".into(), "graph".into())];
+        assert!(over_limits(&good, &limits).is_empty());
+        let over = |change: &dyn Fn(&mut Spec)| {
+            let mut spec = good.clone();
+            change(&mut spec);
+            over_limits(&spec, &limits)
+        };
+        assert_eq!(over(&|s| s.scratch = "/tmp".into()), ["/tmp"]);
+        assert_eq!(over(&|s| s.scratch = "/".into()), ["/"]);
+        assert_eq!(
+            over(&|s| s.writable.push("/home/u/src".into())),
+            ["/home/u/src"]
+        );
+        assert_eq!(
+            over(&|s| s
+                .writable_outside_scratch
+                .push(("/home/u".into(), "x".into()))),
+            ["/home/u"]
+        );
+        assert_eq!(
+            over(&|s| s.writable.push("/tmp/ragon-index-x/../../home/u".into())),
+            ["/tmp/ragon-index-x/../../home/u"]
         );
     }
 

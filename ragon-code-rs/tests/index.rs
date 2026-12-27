@@ -1450,7 +1450,7 @@ fn indexing_from_inside_a_sandbox_queues_a_request() {
     assert_eq!(requests, "index\n");
     assert!(!f.repo.state_dir().join("code_index.running").exists());
     assert!(
-        !f.repo.state_dir().join("plans").exists(),
+        !f.repo.state_dir().join("supervisor.lock").exists(),
         "a supervisor was started"
     );
 }
@@ -1516,7 +1516,8 @@ fn a_request_for_a_repository_over_code_index_max_files_is_refused_with_the_reas
     session.kill().unwrap();
     session.wait().unwrap();
     assert!(logged().contains(why), "the session's log: {}", logged());
-    assert!(!f.repo.state_dir().join("plans").exists(), "a run started");
+    // A supervisor logs each run by its unit.
+    assert!(!logged().contains("ragon-index-"), "a run started");
 
     assert!(index_bytes(&f) == before, "the index changed");
     let (_, out) = f.run(&["refs", "make_circle"]);
@@ -1552,8 +1553,12 @@ fn a_session_exits_with_its_parent_and_a_second_one_at_once() {
     )
     .unwrap();
     std::thread::sleep(std::time::Duration::from_secs(4));
+    // A supervisor logs each run by its unit.
+    let log = f.home.join(".local/state/dreamference/logs/code-index.log");
     assert!(
-        !f.repo.state_dir().join("plans").exists(),
+        !std::fs::read_to_string(log)
+            .unwrap_or_default()
+            .contains("ragon-index-"),
         "a supervisor was started"
     );
     parent.kill().unwrap();

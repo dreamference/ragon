@@ -52,6 +52,20 @@ pub fn execute(
     probe: &dyn Probe,
     poll: Duration,
 ) -> Vec<(String, Outcome)> {
+    let limits = sandbox::Limits {
+        scratch_base: super::plan::scratch_base(),
+        outside: vec![crate::graph::cache_dir()],
+    };
+    execute_within(plan, host, probe, poll, &limits)
+}
+
+fn execute_within(
+    plan: &Plan,
+    host: &dyn Host,
+    probe: &dyn Probe,
+    poll: Duration,
+    limits: &sandbox::Limits,
+) -> Vec<(String, Outcome)> {
     let repo = Repo {
         root: plan.repo_root.clone(),
         main_root: plan.main_root.clone(),
@@ -59,8 +73,17 @@ pub fn execute(
     };
     let mut outcomes = Vec::new();
     for run in &plan.runs {
-        let outcome = execute_one(&repo, plan, run, host, probe, poll)
-            .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")));
+        // Before anything else: the run's folders are made outside the sandbox.
+        let over = sandbox::over_limits(&run.spec, limits);
+        let outcome = if over.is_empty() {
+            execute_one(&repo, plan, run, host, probe, poll)
+                .unwrap_or_else(|e| Outcome::Failed(format!("{e:#}")))
+        } else {
+            Outcome::Failed(format!(
+                "not started: its sandbox would have writable {}",
+                over.join(", ")
+            ))
+        };
         let _ = record(&repo, run, &outcome);
         outcomes.push((run.unit.clone(), outcome));
     }
@@ -407,6 +430,21 @@ mod tests {
                 ModelState::Busy
             }
         }
+    }
+
+    /// [`super::execute`] with the limits of a plan made in a test's own folder.
+    fn execute(
+        plan: &Plan,
+        host: &dyn Host,
+        probe: &dyn Probe,
+        poll: Duration,
+    ) -> Vec<(String, Outcome)> {
+        let dir = plan.repo_root.parent().unwrap();
+        let limits = sandbox::Limits {
+            scratch_base: dir.to_path_buf(),
+            outside: vec![dir.join("home/.cache/codebase-memory-mcp")],
+        };
+        execute_within(plan, host, probe, poll, &limits)
     }
 
     fn repo_and_plan(dir: &Path, kind: Kind, need_gib: u64) -> Plan {

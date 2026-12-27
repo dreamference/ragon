@@ -546,11 +546,15 @@ pub fn unit_name(repo: &Repo, slug: &str) -> String {
     format!("ragon-index-{}-{safe}", repo_id(repo))
 }
 
-fn scratch_for(repo: &Repo, slug: &str) -> PathBuf {
-    let base = std::env::var_os("RAGON_CODE_SCRATCH_DIR")
+/// The folder that holds every run's scratch directory.
+pub fn scratch_base() -> PathBuf {
+    std::env::var_os("RAGON_CODE_SCRATCH_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| paths::home().join(".cache/dreamference/ragon-code/runs"));
-    base.join(format!("{}-{slug}", repo_id(repo)))
+        .unwrap_or_else(|| paths::home().join(".cache/dreamference/ragon-code/runs"))
+}
+
+fn scratch_for(repo: &Repo, slug: &str) -> PathBuf {
+    scratch_base().join(format!("{}-{slug}", repo_id(repo)))
 }
 
 fn base_env(home: &Path, path: &str) -> Vec<(String, String)> {
@@ -1689,6 +1693,15 @@ mod tests {
             .map(|(_, v)| v.as_str())
     }
 
+    /// The supervisor's limits for an exact run. The scratch base comes from the run: the tests
+    /// of this process share the variable that names it.
+    fn limits(run: &Run) -> sandbox::Limits {
+        sandbox::Limits {
+            scratch_base: run.spec.scratch.parent().unwrap().to_path_buf(),
+            outside: Vec::new(),
+        }
+    }
+
     #[test]
     fn every_run_writes_only_into_its_scratch_directory() {
         let (dir, repo) = make_repo(&[("a/tsconfig.json", "{}"), ("a/x.ts", "export {};\n")]);
@@ -1719,6 +1732,7 @@ mod tests {
                 "{}: {args:?}",
                 target.indexer
             );
+            assert_eq!(sandbox::over_limits(&run.spec, &limits(&run)), [""; 0]);
             assert!(
                 run.spec.writable_outside_scratch.is_empty(),
                 "{}",
@@ -2014,6 +2028,9 @@ mod tests {
             sandbox::unexpected_writable(&args, &inside.spec).is_empty(),
             "{args:?}"
         );
+        for run in [&own, &inside] {
+            assert_eq!(sandbox::over_limits(&run.spec, &limits(run)), [""; 0]);
+        }
         assert!(Path::new(env_of(&inside, "CARGO_TARGET_DIR").unwrap())
             .starts_with(&inside.spec.scratch));
     }

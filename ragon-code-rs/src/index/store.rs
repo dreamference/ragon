@@ -225,7 +225,7 @@ mod tests {
             is_git: false,
         };
         record_outcome(&repo, "scip-python", "pkg", "ok", |e| {
-            e.commit = Some("abc123".into());
+            e.commit = Some("0123456789abcdef0123456789abcdef01234567".into());
             e.store = "scip-python-pkg.db".into();
         })
         .unwrap();
@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(entry.status, "deferred: memory");
         assert_eq!(
             entry.commit.as_deref(),
-            Some("abc123"),
+            Some("0123456789abcdef0123456789abcdef01234567"),
             "last good commit preserved"
         );
         assert_eq!(

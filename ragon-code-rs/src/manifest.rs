@@ -69,6 +69,17 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Whether `text` is a full commit id: the 40 hex digits of SHA-1, or the 64 of SHA-256.
+pub fn full_commit_id(text: &str) -> bool {
+    matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A commit read from an index file. An index records full ids: anything else is an unknown
+/// commit, and the layer's files are then checked by `stat`.
+fn stored_commit<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(from)?.filter(|commit| full_commit_id(commit)))
+}
+
 /// One exact-layer snapshot: an indexer run over one root.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RunEntry {
@@ -81,8 +92,8 @@ pub struct RunEntry {
     /// The indexer's version.
     #[serde(default)]
     pub version: String,
-    /// HEAD when the run started.
-    #[serde(default)]
+    /// HEAD when the run started, as a full id ([`full_commit_id`]).
+    #[serde(default, deserialize_with = "stored_commit")]
     pub commit: Option<String>,
     /// Files that differed from `commit` when the run started.
     #[serde(default)]
@@ -139,6 +150,8 @@ impl Manifest {
 /// commit, so the session process writes one after every run (spec §6.2).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GraphSnapshot {
+    /// HEAD when the run started, as a full id ([`full_commit_id`]).
+    #[serde(default, deserialize_with = "stored_commit")]
     pub commit: Option<String>,
     #[serde(default)]
     pub dirty_files: Vec<String>,
@@ -291,7 +304,7 @@ mod tests {
                 indexer: "scip-rust".into(),
                 version: "1.0".into(),
                 root: ".".into(),
-                commit: Some("abc123".into()),
+                commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
                 status: "ok".into(),
                 store: "scip-rust-root.db".into(),
                 run_id: "1-2".into(),
@@ -303,7 +316,7 @@ mod tests {
         assert_eq!(loaded.runs["scip-rust:."].store, "scip-rust-root.db");
 
         let snap = GraphSnapshot {
-            commit: Some("abc123".into()),
+            commit: Some("0123456789abcdef0123456789abcdef01234567".into()),
             dirty_files: vec!["src/lib.rs".into()],
             finished: now_rfc3339(),
             status: "ok".into(),
@@ -313,7 +326,10 @@ mod tests {
         assert!(snap.finished.ends_with('Z') && snap.finished.contains('T'));
         snap.save(dir.path()).unwrap();
         let loaded_snap = GraphSnapshot::load(dir.path()).unwrap();
-        assert_eq!(loaded_snap.commit.as_deref(), Some("abc123"));
+        assert_eq!(
+            loaded_snap.commit.as_deref(),
+            Some("0123456789abcdef0123456789abcdef01234567")
+        );
         assert_eq!(loaded_snap.dirty_files, vec!["src/lib.rs"]);
         assert_eq!(loaded_snap.peak_rss_mb, 256);
 
