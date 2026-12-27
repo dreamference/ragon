@@ -44,9 +44,6 @@
 - **For the document index:** `ragon-admin docs setup` fetches what `ragon-docs` loads (PDFium, ONNX Runtime, the embedding model; about 320 MB, each pinned).
 - **For the code index:** `ragon-admin code setup` installs the pinned tools `ragon-code` runs; Go, a JDK 17+ and a .NET SDK 8+ are optional and only enable their languages' exact indexers.
 - **For Night Shift:** a systemd user session (`ragon-admin night enable` installs a user timer; lingering must be on for it to fire while logged out).
-- **Optional agents:**
-  - VS Code / VSCodium, for Cline and Continue;
-  - Docker, for OpenHands.
 
 ### 1.4. Privileges
 

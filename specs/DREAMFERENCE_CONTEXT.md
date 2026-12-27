@@ -135,7 +135,7 @@ These are recorded here because the spec used to promise otherwise.
 | `test_ragon_slash_commands.py` | Every `ragon` slash command and subcommand on a pseudo-terminal (live cases skip without vLLM) |
 | `test_cli_entry_points.py` | `ragon-admin` entry point, no Python `ragon`, strict parsing |
 | `test_mcp_server.py` | MCP tools and IDE state |
-| `test_docker_bridge.py` | The loopback-to-bridge rewrite for containers (OpenHands) |
+| `test_docker_bridge.py` | The loopback-to-bridge rewrite for containers (image search) |
 | `test_google_service_origin.py` | The Google service accepts posts from its own origin only |
 | `test_gmail_client.py` | `ragon-admin gmail` client |
 | `test_image_search_service.py` | Image search sidecar |

@@ -114,12 +114,8 @@ dreamference/
 │   ├── codex_runner.py / codex_installer.py    # CodexRunner / CodexInstaller (default agent)
 │   ├── codex_branded_builder.py                 # CodexBrandedBuilder (builds ragon, the web commands, ragon-code, ragon-docs)
 │   ├── codex_test_runner.py                     # CodexTestRunner (ragon-admin codex test)
-│   ├── cline_runner.py / cline_installer.py
-│   ├── continue_runner.py / continue_installer.py
-│   ├── openhands_runner.py / openhands_installer.py
 │   ├── docs_index_setup.py                      # DocsIndexSetup (ragon-admin docs setup: what ragon-docs loads)
-│   ├── safe_git.py                              # SafeGit (host-side git with hooks, fsmonitor, proxy and ssh key command neutralised)
-│   └── vllm_readiness_waiter.py                 # VLLMReadinessWaiter (wait_for_vllm)
+│   └── safe_git.py                              # SafeGit (host-side git with hooks, fsmonitor, proxy and ssh key command neutralised)
 ├── chat/
 │   ├── docker_bridge.py                         # DockerBridge (loopback → the Docker bridge, for containers)
 │   ├── gmail_search_service.py                  # GmailSearchService (the Google service inside its container)
@@ -333,7 +329,7 @@ desktop/ui/src/                               # the Ragon UI (Ask and Work), ser
 
 ### 3.4. `runner/`
 
-Four pairs: Codex (default), Cline, Continue and OpenHands, plus `VLLMReadinessWaiter` (the non-Codex runners' wait for the server), `CodexBrandedBuilder`, `CodexTestRunner`, `DocsIndexSetup` and `SafeGit`. See `DREAMFERENCE_AGENTS.md`.
+One pair, Codex, plus `CodexBrandedBuilder`, `CodexTestRunner`, `DocsIndexSetup` and `SafeGit`. See `DREAMFERENCE_AGENTS.md`.
 
 ### 3.5. `chat/`
 
@@ -390,7 +386,7 @@ Import from the **subpackage** facade. The root package re-exports nothing, so `
 from dreamference.config import DreamferenceConfig
 from dreamference.context_engine import ContextEngine
 from dreamference.hardware import HardwareManager, resolve_model_hf_repo
-from dreamference.runner import CodexRunner, ClineRunner
+from dreamference.runner import CodexRunner, SafeGit
 from dreamference.vllm_server import VLLMServerManager
 ```
 

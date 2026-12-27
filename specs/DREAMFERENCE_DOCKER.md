@@ -221,7 +221,6 @@ The diffusion sidecar, when diffusion is switched on, runs in the image of the m
 | `dreamference-searxng` | `ragon-admin searxng start` (`SearxngSidecar`) | `127.0.0.1:8888`; created on the project's own network `dreamference-sidecars`; one still on the default bridge is recreated, rejoining any other user-defined network it was on |
 | `ragon-forge` | `ragon-admin forge on\|run` (`ForgeContainer`, `forge/forge_container.py`; user unit `ragon-forge.service`, on by default on a node) | `codeberg.org/forgejo/forgejo:15.0.11-rootless@sha256:3cd6bc2b74c8…`, `--rm` under the user unit, `--memory=1g`, swap equal, `--cpu-shares=256`; on the user-defined network `ragon-forge`; HTTP port 3200 (also proxied at `/forge/` on `ragon web` port 3100) and SSH port 2222 published on loopback and the advertised LAN addresses (`ForgeBind`) |
 | `dreamference-remote` | `ragon-admin remote setup\|start` (`RemoteControlPlane`, `remote/remote_control_plane.py`); off by default | `netbirdio/netbird-server:0.80.0@sha256:05b3d8d6d056…`; on the **internal** network `dreamference-remote` (subnet `172.31.232.0/24`, IP `172.31.232.10`, no route out); reached through a loopback `systemd-socket-proxyd` on `127.0.0.1:33443` and the reverse SSH tunnel to the relay box (`RemoteBox` also runs a short-lived `docker create`/`cp`/`rm` on `netbirdio/relay@sha256:…` to extract `/go/bin/netbird-relay`) |
-| `dreamference-openhands` | `ragon-admin run --agent openhands` | `ghcr.io/all-hands-ai/openhands`, pinned by digest (`OPENHANDS_IMAGE`) and started with a configuration class that takes its PostHog key away, pulled on demand, `--rm`, UI on **`127.0.0.1:3001`** (`OPENHANDS_HOST_PORT`): loopback only because the container mounts the Docker socket (`DREAMFERENCE_AGENTS.md` §5) |
 | `ragon-swe-<run>-<instance>` (one per SWE-bench instance, labelled `ragon.swe-bench.run=<run>`) | `ragon-admin swe-bench run` and `smoke` (`SweBenchInstanceRun`) | The instance's own image (third-party arm64 builds, `greynewell/swe-bench-arm64`); on the **internal** network `ragon-swe-bench` (`docker network create --internal`), which reaches the model server at the network's gateway and nothing else; `--memory` and `--memory-swap` at `[swe_bench] task_memory` (8G), `--cpus` 4, `--pids-limit 4096`; the relocated `ragon` mounted read-only at `/opt/ragon`. Grading containers are the upstream harness's own, capped afterwards at `eval_memory` (4G) with `docker update` |
 
 **What `ragon-admin node enable` changes** (`node/node_settings.py`; `DREAMFERENCE_RAGON_NODE.md` §4). On a node that is advertised, SearXNG is published on every interface instead of `127.0.0.1:8888`, and so is the web UI's port 3100 (`ragon web`) unless the node was enabled with `--no-web`; `searxng start` recreates a container that is published on the other address. The Gmail, image-search and speech-to-text sidecars never leave loopback. `node disable` puts both back on loopback.
@@ -232,18 +231,6 @@ The diffusion sidecar, when diffusion is switched on, runs in the image of the m
 - **The fix:** `SidecarNetwork` (`chat/sidecar_network.py`) creates `dreamference-sidecars` when needed and tells whether a container was created on the default bridge (`HostConfig.NetworkMode` `bridge` or `default`). SearXNG, the Google service, image search/SigLIP and speech-to-text are all created on `dreamference-sidecars` A container found on the default bridge is removed and created again. Neither holds state outside its mount or named volume.
 - **No resolver is hard-coded.** A fixed `--dns` (8.8.8.8, say) would send every lookup past the machine's own resolver, and Docker's `--dns` replaces the host's list instead of adding to it.
 - **Checked on this machine:** both recreated containers show `# ExtServers: [host(127.0.0.53)]` and resolve names; `ragon-search` returns results. The boot race itself was not reproduced, since that needs a reboot with late DNS.
-
-**OpenHands launch:**
-
-```bash
-docker run --rm -it --name dreamference-openhands \
-  -e LLM_MODEL=openai/{hf_repo} -e LLM_BASE_URL={DockerBridge.container_vllm_url(vllm_host)} -e LLM_API_KEY=gb10-local-token \
-  -e WORKSPACE_BASE={cwd} \
-  -v /var/run/docker.sock:/var/run/docker.sock -v {cwd}:/opt/workspace_base \
-  -p 127.0.0.1:3001:3000 ghcr.io/all-hands-ai/openhands@sha256:0dcd216f296c…
-```
-
-`LLM_BASE_URL` has loopback rewritten to the Docker bridge gateway (`DockerBridge`, `chat/docker_bridge.py`): vLLM runs with `--network host`, and `localhost` inside the container is the container. Originally the launch passed the host's `localhost` URL and published `3000:3000` on every interface.
 
 ---
 

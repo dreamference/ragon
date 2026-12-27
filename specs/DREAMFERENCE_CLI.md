@@ -32,7 +32,7 @@
 
   `login`, `logout`, `cloud` and `cloud-tasks` are refused with the reason. See `DREAMFERENCE_RAGON_CODEX.md`.
 
-There is no `chat` subcommand. The interactive agent is `ragon`. The other agents (Cline, Continue, OpenHands) are reachable through `ragon-admin run "…" --agent …`.
+There is no `chat` subcommand. The interactive agent is `ragon`. `ragon-admin run "…"` runs one task with it.
 
 **Framework:** argparse + Rich terminal UI. Parsing is strict: every command rejects unknown arguments.
 
@@ -50,12 +50,12 @@ There is no `chat` subcommand. The interactive agent is `ragon`. The other agent
 
 ## 2. Global Options
 
-These options come before the subcommand (`ragon-admin --agent cline run "…"`). `init` and `run` also accept most of them after the subcommand.
+These options come before the subcommand (`ragon-admin --agent codex run "…"`). `init` and `run` also accept most of them after the subcommand.
 
 | Flag | Type | Description |
 | :--- | :--- | :--- |
 | `--config PATH` | Path | Custom Ragon config file |
-| `--agent {codex,cline,continue,openhands}` | Choice | Agent runner (default `codex`) |
+| `--agent {codex}` | Choice | Agent runner (default and only `codex`) |
 | `--hf-token TOKEN` | String | HuggingFace token (else `HF_TOKEN` / `DREAMFERENCE_HF_TOKEN`) |
 
 `--debug` belongs to `run`; they are not global.
@@ -154,14 +154,12 @@ ragon-admin diffusion-model set MODEL
 ragon-admin run "PROMPT" [--model MODEL] [--draft-model DRAFT_MODEL] [--agent …] [--hf-token …] [--debug] [--compat claude|off]
 ```
 
-**Behaviour:** dispatches on `config.agent_runner` to one of `CodexRunner` (also for any unrecognised value), `ClineRunner`, `ContinueRunner` or `OpenHandsRunner`, then calls `run_session(prompt=…, debug=…)`. `--compat` sets `DREAMFERENCE_RAGON_COMPAT` for that `ragon` session and is refused for the other agents.
+**Behaviour:** calls `CodexRunner.run_session(prompt=…, debug=…)`; a removed runner's name in the config or environment is said so once on stderr. `--compat` sets `DREAMFERENCE_RAGON_COMPAT` for that `ragon` session and is refused for the other agents.
 
 - **Codex (default):**
   - builds `ragon` if it is missing or stale;
   - runs `ragon "PROMPT"`, passing the vLLM host as `DREAMFERENCE_VLLM_HOST`;
   - with `--debug`, sets `RUST_LOG=codex_mcp=trace,codex_core=debug,codex_app_server=debug,info`.
-- **Cline:** prints the prompt and opens VS Code.
-- **Continue / OpenHands:** launch their UI; the prompt is unused.
 
 ---
 
@@ -176,7 +174,7 @@ ragon-admin run "PROMPT" [--model MODEL] [--draft-model DRAFT_MODEL] [--agent �
    - active agent runner (default CODEX), configured model, tensorize status, draft model;
    - HF token presence;
    - prefix caching / chunked prefill, KV cache dtype (`from model recipe` unless overridden), tool-call parser;
-   - install state of each agent (Cline, Continue, OpenHands, Codex);
+   - install state of the agent (Codex);
    - the Ragon config path.
 3. **Context Engine Index Status:** indexed files, AST symbols, index path, SQLite store path. Shown only when an index exists.
 
@@ -665,7 +663,7 @@ A `sandbox = …` line left in an older file is ignored: the option was removed.
 | `DREAMFERENCE_DIFFUSION_MODEL` | `tiny-a2d-coder-0.5b-diffusion` | Diffusion sidecar model |
 | `DREAMFERENCE_DRAFT_MODEL` | (unset) | Draft model alias |
 | `DREAMFERENCE_SPECULATIVE_TOKENS` | `8` | Speculative token count |
-| `DREAMFERENCE_AGENT` / `DREAMFERENCE_RUNNER` | `codex` | Agent runner (`codex`, `cline`, `continue`, `openhands`) |
+| `DREAMFERENCE_AGENT` / `DREAMFERENCE_RUNNER` | `codex` | Agent runner (`codex`) |
 | `DREAMFERENCE_USE_TENSORIZER` | `false` | Tensorize after download |
 | `DREAMFERENCE_RAGON_ADAPTER` | (unset: base model) | LoRA adapter new `ragon` sessions start with (`ragon --adapter <name>` or `/adapter <name>`); also `ragon_adapter` in the config file (`ragon-rs/src/adapter.rs`) |
 | `DREAMFERENCE_RAGON_GMAIL` | `true` | Add the Gmail section to `ragon`'s prompt when an account is connected |

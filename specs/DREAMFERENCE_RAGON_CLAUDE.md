@@ -554,7 +554,7 @@ Not planned, each a visible difference stated in `ragon compat doctor` and the d
 
 ### 7.1 What the server can do
 
-- **Tool calls on SGLang** go through the `qwen3_coder` tool parser with the `qwen3` reasoning parser (registry entry `qwen3.8-27b-nvfp4-dflash2`, [AGENTS §7](./DREAMFERENCE_AGENTS.md), [MODELS](./DREAMFERENCE_MODELS.md)). The chat template is patched at launch so Codex's reasoning efforts and a second system message are accepted (`ChatTemplatePatcher`).
+- **Tool calls on SGLang** go through the `qwen3_coder` tool parser with the `qwen3` reasoning parser (registry entry `qwen3.8-27b-nvfp4-dflash2`, [AGENTS §4](./DREAMFERENCE_AGENTS.md), [MODELS](./DREAMFERENCE_MODELS.md)). The chat template is patched at launch so Codex's reasoning efforts and a second system message are accepted (`ChatTemplatePatcher`).
 - **Only plain function tools reach the model.** SGLang and vLLM silently drop Codex's `custom` (freeform) and `namespace` tool types. That is why patch `0020` flattens MCP tools into functions, why `apply_patch` is offered freeform only on ragon-engine, and why Code Mode's `exec` is translated into a function on SGLang (`ragon-rs/tools/src/custom.rs`). Any tool the mode adds is a plain JSON-schema function, served over MCP so that `0020` presents it, and must stay within the parser's handling (no deeply nested `anyOf`, string-typed free text).
 - **ragon-engine** (`owned_by: ragon-engine` on `/v1/models`) runs custom tools; `ServedModel::runs_custom_tools` stays the one gate, and the compatibility layer does not add a second.
 

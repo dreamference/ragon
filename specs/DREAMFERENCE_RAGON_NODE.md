@@ -363,7 +363,6 @@ One entry point per system, and the machine decides the role:
 | Gmail in `ragon` (`ragon-admin gmail`) | **no** | The command is Python, and the service's shared secret is a file on the node. The launcher adds the Gmail block to the prompt only on a node; a remote client never sees a command it cannot run |
 | `/night` and Night Shift | **no** | The queue is on the machine where `/night add` ran, and the runner is `ragon-admin` on the node. On a client `/night` answers that Night Shift runs on the node, in place of queueing tasks nothing will run. Part 3's follow-up (§13.3) is what would change this |
 | `ragon-admin` anything (`server`, `model`, `swe-bench`, `audit egress`, `mcp`) | **no** | Node only. Managing a node is done from a node (§12.4) |
-| Cline, Continue, OpenHands | by hand | `ragon node list` prints the model URL to paste into them |
 
 These are scoped out of Part 1, not designed around. The one that will be asked for first is Night Shift for a repository on a laptop; sending the task to the node as a job (§13) is the route to it.
 

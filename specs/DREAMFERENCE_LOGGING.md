@@ -174,7 +174,7 @@ The owner approved every recommended answer of O1–O12 on 2026-11-08, and O13�
 
 ### 2.5 Containers
 
-- **Names** are `dreamference-*`: `vllm-<port>` (the engine, whichever it is), `gate-`, `gmail`, `searxng`, `stt`, `image-search`, `siglip`, `matrix`, `remote`, `diffusion-`, `mcp-server`, `openhands` and `vllm-tensorizer`.
+- **Names** are `dreamference-*`: `vllm-<port>` (the engine, whichever it is), `gate-`, `gmail`, `searxng`, `stt`, `image-search`, `siglip`, `matrix`, `remote`, `diffusion-`, `mcp-server` and `vllm-tensorizer`.
 - **Only the forge bounds its log** (`forge/forge_container.py:121–124`). Every other container uses Docker's default `json-file` driver with **no size limit**. `node/node_role_provisioner.py:236` merges `daemon.json` with the NVIDIA runtime and download attempts, and no `log-opts`.
 - **The vLLM launch path** (`vllm_server/vllm_server_manager.py:869–872`, inside `build_launch_command` at `:605`) passes `--enable-log-requests --enable-log-outputs --max-log-len 2048`. The SGLang and ragon-serve branches return before it, and no recipe selects vLLM today. Anyone who did would get up to 2 KB of every prompt and every completion in `docker logs`. O10 removes the flags.
 - `VLLM_NO_USAGE_STATS=1` and `DO_NOT_TRACK=1` are set for the engine containers (`vllm_server_manager.py:165–168, 1098`).

@@ -21,7 +21,7 @@
 
 ## 1. GB10 Inference Stack Overview
 
-The server is started only by `ragon-admin server start`. Agents never start it: they wait for it (`DREAMFERENCE_AGENTS.md` §6, or `ragon`'s launcher).
+The server is started only by `ragon-admin server start`. Agents never start it: they wait for it (`ragon`'s launcher).
 
 ```
 ragon-admin server start [--model <alias>] [--engine vllm|sglang|ragon]

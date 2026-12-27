@@ -16,7 +16,6 @@
 - **`ragon web`:** Ragon's own web UI (`ragon-rs/web/`, the page in `desktop/ui/`), served on port 3100. **Ask** threads are `ragon` sessions under a bridge policy (the `ask` prompt, a scratch folder, uploads); **Work** drives `ragon app-server`. A credential is checked on every request, and phones and other devices are paired. See `DREAMFERENCE_RAGON_ASK.md`.
 - **The desktop app `ragon-app`:** an Electron app (`desktop/electron/`) with `ragon` bundled inside: windows showing Ask and Work, all on its own one `ragon app-server` over stdio (RAGON_ASK §18.6; several windows, a terminal or a diff detachable, DESKTOP_ELECTRON §13). A `.deb` for Linux; a Mac `.dmg` as an unsigned preview. See `DREAMFERENCE_RAGON_DESKTOP_ELECTRON.md`.
 - **Messengers, off by default:** Signal (`ragon signal`, linked to the owner's account, answering in Note to Self) and Matrix or Telegram (`ragon chat`, with the homeserver from `ragon-admin matrix`). Each is a paired client of `ragon web`, so every message becomes an Ask thread. See `DREAMFERENCE_RAGON_SIGNAL.md` and `DREAMFERENCE_RAGON_CHAT.md`.
-- **Other agents:** Cline, Continue and OpenHands, through `ragon-admin run --agent …`.
 
 The agent's tools beyond Codex's own are commands installed beside `ragon`: `ragon-search` and `ragon-fetch` (the web, through a local SearXNG), `ragon-code` (the code index, over MCP), `ragon-docs` (the user's own documents, over MCP) and `ragon-admin gmail`; `/apps` lists read-only Gmail, Google Drive and Google Calendar.
 
@@ -29,7 +28,6 @@ Now the GB10 can also be offered to the local network as a **node**: `ragon-admi
 |  Front ends                                                                        |
 |   ragon (Rust, Codex fork)   ragon web :3100 (Ask, Work) / ragon-app (Electron)       |
 |   IDEs (MCP)   ragon signal / ragon chat (off by default)                          |
-|   ragon-admin run --agent cline|continue|openhands                                  |
 +-----------------------+--------------------------------+---------------------------+
                         | Standard /v1 HTTP              | stdio MCP (ragon-admin mcp)
 +-----------------------v--------------------------------v---------------------------+
@@ -102,11 +100,11 @@ Every field in `DreamferenceConfig.__init__` resolves, highest priority first:
 
 ### 3.4. `runner/`: agents
 
-Four runner/installer pairs (Codex, Cline, Continue, OpenHands; Goose and Aider were removed) plus `vllm_readiness_waiter.py`, `safe_git.py` and `docs_index_setup.py` (`ragon-admin docs setup`, the models `ragon-docs` loads). For Codex, the default, `codex_branded_builder.py` builds `ragon` from the submodule, patches and launcher, and `codex_test_runner.py` runs Codex's own tests on that tree (`ragon-admin codex test`). See `DREAMFERENCE_AGENTS.md` and `DREAMFERENCE_RAGON_CODEX.md`.
+One runner/installer pair (Codex; the others were removed) plus `safe_git.py` and `docs_index_setup.py` (`ragon-admin docs setup`, the models `ragon-docs` loads). For Codex, the default, `codex_branded_builder.py` builds `ragon` from the submodule, patches and launcher, and `codex_test_runner.py` runs Codex's own tests on that tree (`ragon-admin codex test`). See `DREAMFERENCE_AGENTS.md` and `DREAMFERENCE_RAGON_CODEX.md`.
 
 ### 3.5. `chat/`: the sidecars, the desktop app and what the web chat left
 
-- `docker_bridge.py`: the loopback-to-bridge rewrite a container needs to reach the model server (OpenHands).
+- `docker_bridge.py`: the loopback-to-bridge rewrite a container needs to reach the model server (image search).
 - `gmail_search_service.py`, `google_workspace_reader.py`, `google_drive_upload.py` (the one Drive write, behind `desk_work`), `gmail_credentials.py`, `gmail_client.py`: the Google service (read-only Gmail, Drive and Calendar) and the Gmail client; `google_service.py` starts that service (`ragon-admin google start|stop|status`).
 - `image_search_service.py`, `image_search_sidecar.py`, `image_search_mcp.py`: the image search sidecar, `ragon-admin images start|stop|status`, and the `image_search` MCP tool (`images mcp`); `speech_sidecar.py`: speech-to-text, `ragon-admin voice`.
 - `searxng_sidecar.py`, `searxng_settings.py`, `searxng_status.py`, `searxng_engine_event.py`, `sidecar_network.py`: the SearXNG container (`ragon-admin searxng start`), its engine settings/status, and the user-defined network the sidecars are created on.
@@ -173,7 +171,7 @@ A stdio MCP server (`ragon-admin mcp`) with `ide_*` tools over an in-process `ID
 - [x] GB10 model matrix, unified-memory targeting and host-safety guards
 - [x] Docker vLLM lifecycle, weight pre-download, tensorizer, benchmark, deep inspection
 - [x] Diffusion sidecar beside the main model (switched off; the code is kept)
-- [x] Agent runners (Cline, Continue, OpenHands) and the stdio MCP server
+- [x] The Codex runner and the stdio MCP server
 - [x] Context engine (AST, FTS5, TF-IDF, embeddings) and web canvas
 - [x] `ragon`: branded Codex from a pinned fork, Rust launcher, `update`, `app`, `/usage`
 - [x] Ragon web UI with branding, web and image search, voice, Gmail; desktop window
