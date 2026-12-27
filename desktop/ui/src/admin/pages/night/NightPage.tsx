@@ -1,4 +1,4 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { askAnchor } from "../../ask/anchors";
 import { night as en } from "./english";
 import { WINDOW, type NightApi, type NightStatus } from "./api";
@@ -11,6 +11,27 @@ export interface NightHandlers {
   togglePause(): void;
   readReport(name: string): void;
   decide(id: string, decision: "taken" | "dropped"): void;
+}
+
+/** The hours form. Each reading of the schedule puts the node's hours in the field, unless other hours are typed there and not sent. */
+function HoursForm({ status, setWindow }: { status: NightStatus; setWindow(window: string): void }) {
+  const field = useRef<HTMLInputElement>(null);
+  /** What the field holds when nobody has typed: the node's hours, or those just sent to it. */
+  const untyped = useRef(status.window);
+  useLayoutEffect(() => {
+    const input = field.current!;
+    if (input.value === untyped.current) input.value = status.window;
+    untyped.current = status.window;
+  }, [status]);
+  return <form onSubmit={event => {
+    event.preventDefault();
+    const sent = String(new FormData(event.currentTarget).get("window") ?? "");
+    if (WINDOW.test(sent)) untyped.current = sent;
+    setWindow(sent);
+  }}>
+    <label>{en.window} <input ref={field} data-ask-part="night.enable" name="window" defaultValue={status.window} pattern={WINDOW.source} required /></label>
+    <button {...askAnchor("night", "night.enable")} data-admin-control="night.hours" type="submit">{status.enabled ? en.setHours : en.enableHours}</button>
+  </form>;
 }
 
 /** Draws the area from a status; no state of its own beyond the form fields. */
@@ -30,13 +51,7 @@ export function NightView({ status, order, node, message, report, confirm, handl
     </li>)}</ol>}
     {(!controls || controls.order) && <button disabled={queue.length === 0} onClick={handlers.saveOrder}>{en.save}</button>}
     <h2>{en.hours}</h2>
-    {(!controls || controls.hours) ? <form onSubmit={event => {
-      event.preventDefault();
-      handlers.setWindow(String(new FormData(event.currentTarget).get("window") ?? ""));
-    }}>
-      <label>{en.window} <input data-ask-part="night.enable" name="window" defaultValue={status.window} pattern={WINDOW.source} required /></label>
-      <button {...askAnchor("night", "night.enable")} data-admin-control="night.hours" type="submit">{status.enabled ? en.setHours : en.enableHours}</button>
-    </form> : <p>{status.window}</p>}
+    {(!controls || controls.hours) ? <HoursForm status={status} setWindow={handlers.setWindow} /> : <p>{status.window}</p>}
     {(!controls || (status.pausedUntil ? controls.resume : controls.pause)) && <button {...(status.pausedUntil ? askAnchor("night", "night.resume") : askAnchor("night", "night.pause"))} data-admin-control="night.pause" onClick={handlers.togglePause}>{status.pausedUntil ? en.resume : en.pause}</button>}
     <h2>{en.reports}</h2>
     {status.reports.length === 0 ? <p>{en.reportsEmpty}</p> : <ul>{status.reports.map(name => <li key={name}>
