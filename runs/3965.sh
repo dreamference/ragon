@@ -50,6 +50,8 @@ if node test/ide-link/run-diffs.cjs "$editor" > "$RUN_EVIDENCE/title-bar-red.log
     printf '%s\n' 'The title-bar control unexpectedly passed' >&2
     exit 1
 fi
-grep -Eq 'two diffs of several files, the right one active: expected|a diff of several files, and one of a single file, which is active: expected|the button above the left diff answers the left request' \
+grep -Eq \
+    -e '^AssertionError \[ERR_ASSERTION\]: a press that could be for either diff answers nothing$' \
+    -e 'two diffs of several files, the right one active: expected|a diff of several files, and one of a single file, which is active: expected|the button above the left diff answers the left request' \
     "$RUN_EVIDENCE/title-bar-red.log" || exit 1
 finish_run
