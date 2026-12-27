@@ -80,10 +80,10 @@ def certificates_of(monkeypatch, node):
 class Front:
     """The front of half 0: its loopback server, and its port for the primary."""
 
-    def __init__(self, root, ready=True, model=PAIR.model, **more):
+    def __init__(self, root, ready=True, model=PAIR.model):
         (root / "state.json").write_text(json.dumps({"half": 0, "peer_node": NODE}))
         self.generator = Generator()
-        self.loopback = AdvisorHttpServer(self.generator, lambda: ready, 0, model, **more)
+        self.loopback = AdvisorHttpServer(self.generator, lambda: ready, 0, model)
         self.link = AdvisorLinkServer(self.loopback.httpd, root, 0)
         self.port = self.link.server_address[1]
         self.servers = [self.loopback.httpd, self.link]
@@ -110,16 +110,12 @@ def front(certified, tmp_path, monkeypatch):
 def call(front, method="GET", path="/v1/models", body=None, context=None):
     """One call as the primary makes it: status and answer."""
     context = context or ClusterTls.primary_client_context()
-    with (
-        contextlib.closing(
-            http.client.HTTPSConnection("127.0.0.1", front.port, timeout=10)
-        ) as link,
-        socket.create_connection(("127.0.0.1", front.port), timeout=10) as plain,
-    ):
-        link.sock = context.wrap_socket(plain, server_hostname=ClusterTls.node_name(OTHER))
-        link.request(method, path, body and json.dumps(body))
-        answer = link.getresponse()
-        return answer.status, json.loads(answer.read())
+    link = http.client.HTTPSConnection("127.0.0.1", front.port, timeout=10)
+    plain = socket.create_connection(("127.0.0.1", front.port), timeout=10)
+    link.sock = context.wrap_socket(plain, server_hostname=ClusterTls.node_name(OTHER))
+    link.request(method, path, body and json.dumps(body))
+    answer = link.getresponse()
+    return answer.status, json.loads(answer.read())
 
 
 def test_the_primary_gets_the_routes_of_the_loopback_port_and_the_other_half(front):
@@ -129,9 +125,8 @@ def test_the_primary_gets_the_routes_of_the_loopback_port_and_the_other_half(fro
     status, said = call(front, "POST", CHAT, QUESTION)
     assert (status, said["choices"][0]["message"]["content"]) == (200, "advice")
     direct = http.client.HTTPConnection("127.0.0.1", front.loopback.port, timeout=10)
-    with contextlib.closing(direct):
-        direct.request("GET", "/v1/models")
-        assert json.loads(direct.getresponse().read()) == {"data": [row]}, "as before"
+    direct.request("GET", "/v1/models")
+    assert json.loads(direct.getresponse().read()) == {"data": [row]}, "as before"
 
 
 def test_the_primary_reads_the_model_of_a_chain_of_macs(certified, tmp_path, monkeypatch):
@@ -142,21 +137,6 @@ def test_the_primary_reads_the_model_of_a_chain_of_macs(certified, tmp_path, mon
         assert MAC_CHAIN.model != PAIR.model
         assert [row["id"] for row in call(made)[1]["data"]] == [MAC_CHAIN.model]
         assert call(made, "POST", CHAT, QUESTION)[1]["model"] == MAC_CHAIN.model
-    finally:
-        made.close()
-
-
-@pytest.mark.parametrize("stream", [False, True])
-def test_the_primary_too_is_told_why_the_halves_refuse_a_question(
-    certified, tmp_path, monkeypatch, stream
-):
-    certificates_of(monkeypatch, certified[OTHER])
-    made = Front(tmp_path, refusal=lambda: "the halves differ")
-    try:
-        for _ in range(2):  # the first refusal gives the one place free again
-            answer = call(made, "POST", CHAT, {**QUESTION, "stream": stream})
-            assert answer == (503, {"error": "the halves differ"})
-        assert made.generator.asked == []
     finally:
         made.close()
 
@@ -183,9 +163,8 @@ def test_both_ports_answer_one_question_at_a_time(front):
     while not front.generator.asked:
         time.sleep(0.01)
     direct = http.client.HTTPConnection("127.0.0.1", front.loopback.port, timeout=10)
-    with contextlib.closing(direct):
-        direct.request("POST", CHAT, json.dumps(QUESTION))
-        assert direct.getresponse().status == 429
+    direct.request("POST", CHAT, json.dumps(QUESTION))
+    assert direct.getresponse().status == 429
     assert call(front, "POST", CHAT, QUESTION)[0] == 429
     front.generator.go.set()
     first.join(10)

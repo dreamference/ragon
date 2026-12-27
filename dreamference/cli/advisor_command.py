@@ -143,7 +143,6 @@ class AdvisorCommand:
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
-            drafts=cls._enabled("advisor_drafts", config_path),
         )
         chain = replace(
             env,
