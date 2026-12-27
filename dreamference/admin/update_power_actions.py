@@ -89,6 +89,7 @@ SIBLING_BINARIES: Final[tuple[str, ...]] = (
     "ragon-rescue",
     "ragon-primary-watchdog",
     "ragon-name",
+    "ragon-glm53-pair",
 )
 # A remote update runs as an Operation (HTTP 202); it is polled to a terminal state.
 OPERATION_POLL_S: Final[float] = 2.0
@@ -97,6 +98,9 @@ OPERATION_DONE: Final[frozenset[str]] = frozenset({"succeeded", "done"})
 OPERATION_FAILED: Final[frozenset[str]] = frozenset(
     {"failed", "cancelled", "cancelling", "interrupted"}
 )
+# The advisor's program must be of the same release as `ragon`: a rollback to a release that had none
+# removes it.
+ADVISOR_PROGRAM: Final[str] = "ragon-glm53-pair"
 SUMS_ASSET: Final[str] = "SHA256SUMS"
 SIG_ASSET: Final[str] = "SHA256SUMS.sig"
 HTTP_TIMEOUT_S: Final[int] = 20
@@ -349,6 +353,11 @@ class AdminUpdatePowerActions:
         siblings = prev.get("siblings")
         if not isinstance(siblings, dict):
             return failed
+        if ADVISOR_PROGRAM not in siblings:
+            try:
+                target.with_name(ADVISOR_PROGRAM).unlink(missing_ok=True)
+            except OSError:
+                failed.append(ADVISOR_PROGRAM)
         for name, backup_path in siblings.items():
             backup = Path(str(backup_path))
             if name not in SIBLING_BINARIES or not backup.is_file():

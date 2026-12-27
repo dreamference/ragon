@@ -148,6 +148,11 @@ pub const EXPORT_COMMAND: &str = "ragon-telemetry-export";
 /// invokes it beside `ragon`; never linked onto PATH.
 pub const NAME_COMMAND: &str = "ragon-name";
 
+/// The DGX Spark advisor's engine program, for a DGX Spark node only ([`is_spark_node`]) and so not one of
+/// [`optional_commands`]. `ragon-admin advisor setup` finds it on PATH. It must be of the same release as
+/// `ragon`: a release without it takes the installed one away.
+pub const ADVISOR_COMMAND: &str = "ragon-glm53-pair";
+
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
 /// kept as installed if not.
 pub fn optional_commands() -> [&'static str; 13] {
@@ -259,6 +264,23 @@ pub fn any_binary_sibling_missing_beside(install_dir: &Path) -> bool {
     runner_missing_beside(install_dir)
         || automations_cli_missing_beside(install_dir)
         || monitor_missing_beside(install_dir)
+}
+
+/// Whether this machine is a node on a DGX Spark, as install.sh decides it: `ragon-admin` is installed, and
+/// the GB10's GPU, the same in every maker's machine, is on the PCI bus.
+fn is_spark_node() -> bool {
+    cfg!(all(target_os = "linux", target_arch = "aarch64"))
+        && crate::node_command::admin_path().is_some()
+        && has_gb10(Path::new("/sys/bus/pci/devices"))
+}
+
+fn has_gb10(devices: &Path) -> bool {
+    let reads = |device: &Path, file: &str, id: &str| {
+        std::fs::read_to_string(device.join(file)).is_ok_and(|text| text.trim() == id)
+    };
+    std::fs::read_dir(devices).into_iter().flatten().flatten().any(|device| {
+        reads(&device.path(), "vendor", "0x10de") && reads(&device.path(), "device", "0x2e12")
+    })
 }
 
 /// Whether releases for this system carry `command`, one of [`optional_commands`].
@@ -1110,6 +1132,8 @@ struct ReleaseSource {
     generations: Option<PathBuf>,
     /// Whether the installed desktop app is running; production asks the machine ([`app_is_running`]).
     app_running: fn() -> bool,
+    /// Whether this machine is a DGX Spark node; production asks the machine ([`is_spark_node`]).
+    spark_node: fn() -> bool,
     /// A test's release target and nodes; production finds them itself.
     target: Option<String>,
     mac_node: Option<crate::mac_node_update::MacNode>,
@@ -1129,6 +1153,7 @@ impl ReleaseSource {
                 .ok()
                 .map(|folders| folders.generations),
             app_running: app_is_running,
+            spark_node: is_spark_node,
             target: None,
             mac_node: None,
             windows_node: None,
@@ -1186,6 +1211,7 @@ pub(crate) fn installed_release(installed: &Installed, version: &str) -> anyhow:
         here: None,
         generations: None,
         app_running: app_is_running,
+        spark_node: is_spark_node,
         target: None,
         mac_node: None,
         windows_node: None,
@@ -1275,7 +1301,8 @@ async fn fetch_installed_release(
     let signed = sums_named_once(release_signature::SUMS_ASSET, &all_sums)?;
     let sums = sums_named_once(&sums_asset, &target_sums)?;
     let ragon = (ragon_asset, installed_name("ragon"));
-    let binaries = fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, ragon, host_asset).await?;
+    let advisor = (source.spark_node)();
+    let binaries = fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, ragon, host_asset, advisor).await?;
 
     let mut found = Release::new(version);
     for (name, bytes) in &binaries {
@@ -1540,7 +1567,12 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // A ragon updated to this release by an updater without the mirror step (0.9.10 and
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
-    let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing;
+    // A DGX Spark updated by an updater that does not know the advisor's program (0.9.11 and earlier).
+    let advisor = (source.spark_node)();
+    let advisor_missing = advisor
+        && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(ADVISOR_COMMAND));
+    let sibling_missing =
+        any_binary_sibling_missing_beside(install_dir) || mirror_missing || advisor_missing;
     let version_decision = decide(source.running, latest);
     // The release that `VERSION` names afterwards. With nothing due that is the running one: no signature
     // is checked yet, and the tag may be another spelling of the version.
@@ -1677,6 +1709,8 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             && release_carries_sibling(MONITOR_COMMAND, &sums, &signed_sums, &assets, &target)
         {
             Some(MONITOR_COMMAND)
+        } else if advisor_missing && sums.contains_key(&format!("{ADVISOR_COMMAND}-{target}.gz")) {
+            Some(ADVISOR_COMMAND)
         } else {
             None
         };
@@ -1742,7 +1776,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     }
     // The release's binaries, downloaded and checked once, for the client and for the node.
     let binaries = if binaries_due || has_node(&node) {
-        match fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, (ragon_asset, exe_name.clone()), host_asset).await {
+        match fetch_binaries(&assets, &download, &sums, &sums_asset, &target, tag, (ragon_asset, exe_name.clone()), host_asset, advisor).await {
             Ok(binaries) => binaries,
             Err(error) => {
                 let _ = std::fs::remove_dir_all(&work);
@@ -1835,7 +1869,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // A staged copy is not the install: it gets no links and names no release in `VERSION`.
     if let Err(error) = install_binaries_async(
         install_dir, &exe_name, latest, source.running, binaries, stage.is_none(),
-        stage.is_none().then_some(named),
+        stage.is_none().then_some(named), advisor,
     )
     .await
     {
@@ -2028,6 +2062,7 @@ async fn fetch_binaries<F, Fut>(
     tag: &str,
     (ragon_asset, exe_name): (String, String),
     host_asset: String,
+    advisor: bool,
 ) -> anyhow::Result<Vec<(String, Vec<u8>)>>
 where
     F: Fn(String) -> Fut,
@@ -2039,18 +2074,20 @@ where
         }
     }
     let mut wanted = vec![(ragon_asset, exe_name), (host_asset, installed_name(CODE_MODE_HOST))];
-    for name in optional_on(system_of(target)) {
+    for name in optional_on(system_of(target)).into_iter().chain(advisor.then_some(ADVISOR_COMMAND)) {
         let asset = format!("{name}-{target}.gz");
         if assets.contains_key(asset.as_str()) {
             wanted.push((asset, installed_name(name)));
         } else if matches!(
             name,
-            AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | MONITOR_COMMAND | EXPORT_COMMAND
+            AUTOMATIONS_RUNNER_COMMAND | AUTOMATIONS_CLI_COMMAND | MONITOR_COMMAND | EXPORT_COMMAND | ADVISOR_COMMAND
         ) && sums.contains_key(&asset)
         {
             bail!(
                 "release {tag} is missing {asset} listed in {sums_asset}; nothing was installed"
             );
+        } else if name == ADVISOR_COMMAND {
+            println!("ℹ️  release {tag} carries no {name}: the advisor is not available on this node");
         } else {
             println!("ℹ️  release {tag} carries no {name}; keeping the installed one");
         }
@@ -2109,6 +2146,7 @@ async fn install_binaries_async(
     binaries: Vec<(String, Vec<u8>)>,
     links: bool,
     record: Option<&str>,
+    advisor: bool,
 ) -> anyhow::Result<()> {
     let dir = install_dir.to_path_buf();
     let record = record.map(str::to_string);
@@ -2133,7 +2171,11 @@ async fn install_binaries_async(
                 );
             }
         }
+        let advisor_gone = advisor && !binaries.iter().any(|(name, _)| name == ADVISOR_COMMAND);
         install_binaries_locked(&dir, binaries, links)?;
+        if advisor_gone {
+            remove_advisor(&dir, links)?;
+        }
         // Still under the lock: the release named is the one whose programs are there.
         if let Some(version) = record {
             record_version(&dir, &version);
@@ -2190,9 +2232,44 @@ fn install_binaries_locked(
     note_installed(install_dir, &binaries)?;
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
-        if links
+        if links && installed == ADVISOR_COMMAND {
+            set_advisor_aside();
+            link_onto_path(install_dir, &installed);
+        } else if links
             && optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
             link_onto_path(install_dir, &installed);
+        }
+    }
+    Ok(())
+}
+
+/// Setup runs the first [`ADVISOR_COMMAND`] on PATH. A real file there was put there by hand and is of
+/// another release, so it gets another name.
+fn set_advisor_aside() {
+    let Some(home) = ragon_node_locator::home_dir() else { return };
+    let linked = home.join(".local/bin").join(ADVISOR_COMMAND);
+    if !std::fs::symlink_metadata(&linked).is_ok_and(|meta| meta.is_file()) {
+        return;
+    }
+    let aside = linked.with_extension("replaced");
+    match std::fs::rename(&linked, &aside) {
+        Ok(()) => println!("ℹ️  {} was not this release's; it is now {}", linked.display(), aside.display()),
+        Err(error) => println!("⚠️  could not rename {}: {error}", linked.display()),
+    }
+}
+
+/// Takes away the advisor's program of the release before this one, and with `links` its link on PATH.
+fn remove_advisor(install_dir: &Path, links: bool) -> anyhow::Result<()> {
+    let linked = ragon_node_locator::home_dir().filter(|_| links).map(|home| home.join(".local/bin").join(ADVISOR_COMMAND));
+    if links {
+        set_advisor_aside();
+    }
+    for file in std::iter::once(install_dir.join(ADVISOR_COMMAND)).chain(linked) {
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("could not remove {}", file.display()));
+            }
+            _ => {}
         }
     }
     Ok(())
@@ -2235,7 +2312,7 @@ fn release_carries_sibling(
 
 /// Ensures the release-wide `SHA256SUMS` and the per-target `.sha256sums` agree when either lists
 /// `ragon-automation-run-one-$target.gz`, `ragon-automations-$target.gz` or `ragon-node-monitor-$target.gz`, where this system has them,
-/// or `ragon-telemetry-export-$target.gz`, which only targets that have it are listed with.
+/// or `ragon-telemetry-export-$target.gz` or the advisor's program, which only targets that have them are listed with.
 pub fn check_manifest_runner_consistency(
     sums: &HashMap<String, String>,
     signed_sums: &HashMap<String, String>,
@@ -2249,7 +2326,7 @@ pub fn check_manifest_runner_consistency(
     ]
     .into_iter()
     .filter(|command| sibling_built_here(command));
-    for command in siblings.chain([EXPORT_COMMAND]) {
+    for command in siblings.chain([EXPORT_COMMAND, ADVISOR_COMMAND]) {
         let sibling_asset = format!("{command}-{target}.gz");
         if let Some(signed_digest) = signed_sums.get(&sibling_asset) {
             let Some(target_digest) = sums.get(&sibling_asset) else {
@@ -3944,6 +4021,25 @@ mod tests {
         assert_eq!(only, LINUX_ONLY);
     }
 
+    /// A DGX Spark by its GPU on the PCI bus, whoever made the machine; nobody else is offered the program.
+    #[test]
+    fn the_advisors_program_is_for_a_dgx_spark_and_not_for_every_linux() {
+        let bus = install_scratch("pci");
+        for (slot, vendor, device) in [("0000:00:00.0", "0x10de", "0x22ce"), ("0000:01:00.0", "0x8086", "0x2e12")] {
+            std::fs::create_dir_all(bus.join(slot)).unwrap();
+            std::fs::write(bus.join(slot).join("vendor"), format!("{vendor}\n")).unwrap();
+            std::fs::write(bus.join(slot).join("device"), format!("{device}\n")).unwrap();
+        }
+        assert!(!has_gb10(&bus));
+        std::fs::write(bus.join("0000:00:00.0/device"), "0x2e12\n").unwrap();
+        assert!(has_gb10(&bus));
+        assert!(!has_gb10(&bus.join("not there")));
+        for system in ["linux", "macos", "windows"] {
+            assert!(!optional_on(system).contains(&ADVISOR_COMMAND));
+        }
+        std::fs::remove_dir_all(bus).unwrap();
+    }
+
     #[test]
     fn every_released_platform_has_a_target_and_others_have_none() {
         // The same names install.sh and the release workflow give the assets.
@@ -4044,6 +4140,7 @@ mod tests {
             "v0.9.9",
             ("ragon-x.gz".to_string(), "ragon".to_string()),
             "codex-code-mode-host-x.gz".to_string(),
+            false,
         ))
         .and_then(|binaries| install_binaries(dir, binaries));
         (result, asked.load(std::sync::atomic::Ordering::SeqCst))
@@ -4074,6 +4171,7 @@ mod tests {
             "v0.9.9",
             ("ragon-x.gz".to_string(), "renamed-client".to_string()),
             "codex-code-mode-host-x.gz".to_string(),
+            false,
         ))
         .unwrap();
         assert_eq!(binaries[0], ("renamed-client".to_string(), b"release ragon".to_vec()));
@@ -4918,6 +5016,7 @@ mod tests {
             ],
             true,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -4980,6 +5079,7 @@ mod tests {
                     ],
                     true,
                     None,
+                    false,
                 )
                 .await
                 .unwrap_err();
@@ -5012,6 +5112,7 @@ mod tests {
             ],
             true,
             None,
+            false,
         )
         .await
         .unwrap();
@@ -5576,6 +5677,7 @@ mod windows_candidate {
             here: None,
             generations: None,
             app_running: || false,
+            spark_node: || false,
             target: None,
             mac_node: None,
             windows_node: None,
