@@ -1853,3 +1853,7 @@
 /scripts/qa/windows_drafter_artifact.py @dreamference/quality
 /scripts/qa/windows_drafter_trial.sh @dreamference/quality
 /tests/test_windows_drafter_artifact.py @dreamference/quality
+/scripts/site_assistant/figures.py            @dreamference/quality
+/scripts/site_assistant/languages.py          @dreamference/quality
+/tests/site_assistant_questions.json          @dreamference/quality
+/runs/4544.sh                                 @dreamference/quality
