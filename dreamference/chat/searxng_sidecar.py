@@ -176,7 +176,7 @@ class SearxngSidecar:
 
         Returns:
             str: `SEARXNG_IMAGE`; on such a node the existing container's image ID, or "" when
-            there is no container either.
+            that is not here either or there is no container.
         """
         if not cls.pull_policy():
             return SEARXNG_IMAGE
@@ -196,7 +196,17 @@ class SearxngSidecar:
             timeout=30,
             check=False,
         )
-        return own.stdout.strip() if own.returncode == 0 else ""
+        image = own.stdout.strip() if own.returncode == 0 else ""
+        if not image:
+            return ""
+        kept = subprocess.run(
+            ["docker", "image", "inspect", image],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        return image if kept.returncode == 0 else ""
 
     @classmethod
     def extra_networks(cls) -> list[str]:
