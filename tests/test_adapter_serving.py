@@ -6,10 +6,12 @@ comes from a replaced `docker` call, and the engine behind the gate is a stand-i
 
 import argparse
 import asyncio
+import contextlib
 import errno
 import gc
 import hashlib
 import http.client
+import itertools
 import json
 import os
 import pathlib
@@ -1596,6 +1598,131 @@ def test_a_gate_never_changes_a_name_another_gate_serves(verified, two_gates, ot
         assert flag(launch_line(), "--lora-library") == "/ragon-adapters"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="it needs the right to make symbolic links")
+@pytest.mark.parametrize("other", ["another version", "another adapter"])
+def test_a_start_leaves_a_name_that_the_list_of_another_port_gives_out(verified, other):
+    """#2016: two ports of one home share the record of the links, so it says nothing of use."""
+    hub = ModelDownloader.get_hf_cache_dir()
+    served = AdapterInstaller.folder_of(install())
+    assert start(8000) is True
+    listing = gate_list(8000).read_bytes()
+    if other == "another adapter":
+        AdapterStore.drop("rust")
+        newer = AdapterInstaller.folder_of(install("cpp"))
+    else:
+        newer = AdapterInstaller.folder_of(install(commit="3" * 40))
+    for _again in range(2):  # The record must still know the name as Ragon's after the first.
+        assert start(8001) is True
+        assert (hub / "lora.rust").resolve() == served.resolve()
+        assert gate_list(8000).read_bytes() == listing
+    if other == "another version":
+        assert published(port=8001).samefile(newer / published(port=8001).name)
+    # The name is free again once the first port's list no longer gives it out.
+    gate_list(8000).unlink()
+    assert start(8001) is True
+    if other == "another adapter":
+        assert not (hub / "lora.rust").is_symlink()
+    else:
+        assert (hub / "lora.rust").resolve() == newer.resolve()
+
+
+# A start in a process of its own: it prepares, says so, and lives until its input ends.
+LIVING_START = """
+import os, subprocess, sys
+from dreamference.hardware.adapter_installer import AdapterInstaller
+from dreamference.vllm_server import adapter_serving
+
+AdapterInstaller.verify = classmethod(lambda cls, entry, base: None)
+subprocess.run = lambda command, *a, **k: subprocess.CompletedProcess(command, 0, "", "")
+if sys.argv[2] == "its own":
+    def symlink(source, link, *args, **kwargs):
+        error = OSError(22, "A required privilege is not held by the client", str(source))
+        error.winerror = 1314
+        raise error
+    adapter_serving.WINDOWS_OS = os.name
+    os.symlink = symlink
+answer = adapter_serving.AdapterServing.prepare(
+    sys.argv[1], "image", gated=True, port=8000, engine="ragon"
+)
+print("refused" if answer.refused or not answer.adapters else "served")
+print("prepared", flush=True)
+sys.stdin.read()
+"""
+
+
+@contextlib.contextmanager
+def living_start(library):
+    """A start on port 8000 that has prepared and still runs, in another process."""
+    child = subprocess.Popen(
+        [sys.executable, "-c", LIVING_START, DEFAULT_MODEL_ALIAS, library],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        cwd=pathlib.Path(__file__).parent.parent,
+    )
+    try:
+        said = list(itertools.takewhile(lambda line: line != "prepared\n", child.stdout))
+        assert "served\n" in said, said
+        yield
+        assert child.poll() is None, "the case needs the first start alive"
+    finally:
+        child.kill()
+        child.communicate()
+
+
+def no_lock_opens(patch):
+    real = pathlib.Path.open
+
+    def opening(path, *args, **kwargs):
+        if path.name.endswith(".lock"):
+            refused(errno.EACCES)
+        return real(path, *args, **kwargs)
+
+    patch.setattr(pathlib.Path, "open", opening)
+
+
+@pytest.fixture(params=["the hub", "its own"])
+def living_library(request):
+    """Where the first start's engine finds its adapters; both kinds of account are stood in for."""
+    if request.param == "its own":
+        request.getfixturevalue("ordinary_account")
+    elif sys.platform == "win32":
+        pytest.skip("it needs the right to make symbolic links")
+    return request.param
+
+
+@pytest.mark.parametrize("second", ["another version", "the base alone", "no lock"])
+def test_a_second_start_leaves_the_list_of_a_start_in_another_living_process(
+    verified, monkeypatch, capsys, living_library, second
+):
+    """#1706, #2019, #2212: whatever becomes of the second one, the first keeps what it serves."""
+    source = AdapterInstaller.folder_of(install())
+    with living_start(living_library), monkeypatch.context() as patch:
+        listing, weights = gate_list(8000).read_bytes(), published(port=8000)
+        if living_library == "the hub":
+            weights = ModelDownloader.get_hf_cache_dir() / "lora.rust" / weights.name
+        assert weights.samefile(source / weights.name)
+        newer = AdapterInstaller.folder_of(install(commit="3" * 40))
+        if second == "the base alone":
+            AdapterStore.drop("rust")
+        if second == "no lock":
+            no_lock_opens(patch)
+        answer = prepare(8001)
+        AdapterServing.confirm(answer, 8001)
+        AdapterServing.sweep_libraries(answer)
+        AdapterServing.release(answer)
+        assert gate_list(8000).read_bytes() == listing
+        assert weights.samefile(source / weights.name), "the first start's files are others now"
+    told = flat("Adapters are not served at this start") in flat(capsys.readouterr().out)
+    assert (answer.refused, told) == ((True, True) if second == "no lock" else (False, False))
+    if second == "another version":
+        assert published(port=8001).samefile(newer / weights.name)
+    else:
+        assert not answer.adapters and not gate_list(8001).exists()
+
+
 def quiet_server(monkeypatch, engines, meanwhile=lambda: None):
     """`server start` with a stand-in for docker; answers with the gate's commands it ran."""
     mgr, gates = VLLMServerManager(), []
@@ -1857,6 +1984,8 @@ def test_where_links_work_the_hub_is_the_library_as_before(verified, monkeypatch
     assert {path.name for path in AdapterServing.gate_dir().iterdir()} == {
         gate_list().name,
         KEY_FILE,
+        "library-links.json",
+        "adapter-library.starts",
         "adapter-library.lock",
         f"{gate_list().name}.lock",
         f"{KEY_FILE}.lock",
@@ -2088,11 +2217,12 @@ def test_an_unscoped_gate_list_cannot_replace_an_occupied_alias(verified, tmp_pa
     record.pop("library_hub", None)
     listing.write_text(json.dumps(record), encoding="utf-8")
 
-    install(commit="4" * 40)
-    assert start() is False
+    newer = install(commit="4" * 40)
+    assert start() is True
     alias = ModelDownloader.get_hf_cache_dir() / "lora.rust"
     assert alias.readlink() == pathlib.Path(old["snapshot"])
-    assert not listing.exists()
+    assert published().is_relative_to(own_folder())
+    assert published().samefile(AdapterInstaller.folder_of(newer) / published().name)
 
 
 def test_the_first_start_after_an_update_keeps_serving_an_existing_alias(verified, tmp_path):
@@ -2137,13 +2267,13 @@ def test_the_first_start_after_an_update_replaces_the_alias_of_an_older_adapter(
 
 @pytest.mark.parametrize("kind", ["user-shortcut", "user-folder"])
 def test_prepare_for_ragon_serve_refuses_to_replace_user_entry_at_adapter_name(
-    verified, capsys, tmp_path, kind
+    verified, tmp_path, kind
 ):
+    """#2006: the user's entry stays; #1706: the adapter is served from the gate's own library."""
     _require_symlinks(tmp_path)
-    install()
+    entry = install()
     hub = ModelDownloader.get_hf_cache_dir()
     assert start() is True
-    capsys.readouterr()
 
     alias = hub / "lora.rust"
     alias.unlink()
@@ -2154,9 +2284,9 @@ def test_prepare_for_ragon_serve_refuses_to_replace_user_entry_at_adapter_name(
         alias.mkdir()
         (alias / "notes.txt").write_text("mine", encoding="utf-8")
 
-    assert start() is False
-    assert "Adapters are not served at this start" in " ".join(capsys.readouterr().out.split())
-    assert not gate_list().exists()
+    assert start() is True
+    assert published().is_relative_to(own_folder())
+    assert published().samefile(AdapterInstaller.folder_of(entry) / published().name)
     if kind == "user-shortcut":
         assert alias.readlink() == pathlib.Path("lora.backup")
     else:
