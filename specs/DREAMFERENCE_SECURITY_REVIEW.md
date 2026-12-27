@@ -126,8 +126,8 @@ recommended there.
 
 ### 9. The model server on port 8000 (accepted)
 
-By design, the model server listens on every interface with no key, because image search and
-OpenHands reach it through Docker's bridge and the local network is assumed trusted. This is
+By design, the model server listens on every interface with no key, because image search
+reaches it through Docker's bridge and the local network is assumed trusted. This is
 stated in `docs/privacy.md`, with the firewall rule to apply on an untrusted network. In 0.9.9 the gate serves and counts requests without credentials; at version 1.0 it refuses them ([AUTH](./DREAMFERENCE_AUTH.md) §10). The 3.0 list follows AUTH §19.
 
 ### 10. Trust on first use (accepted)

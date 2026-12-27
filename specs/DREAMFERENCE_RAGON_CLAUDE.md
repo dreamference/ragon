@@ -237,7 +237,7 @@ The documentation now lives at `https://code.claude.com/docs/en/<page>`; the old
 | 25 | `--json-schema` structured output | `ragon exec --output-schema <file>` | mapped, Phase 1 | P1 |
 | 26 | `-c`, `-r`, `--fork-session`, `/resume` | `ragon resume --last`, `ragon exec resume`, `ragon fork` | flags mapped, Phase 1 | P0 |
 | 27 | Importing Claude Code sessions | `/import` (Codex) | exists; audited in Phase 0 | P2 |
-| 28 | VS Code and JetBrains extensions, `/ide` | Anthropic's extensions are proprietary; Ragon has `ragon-admin mcp` for JetBrains/VS Code, the Cline and Continue runners, Codex's `/ide`, the desktop app | no new extension | — |
+| 28 | VS Code and JetBrains extensions, `/ide` | Anthropic's extensions are proprietary; Ragon has `ragon-admin mcp` for JetBrains/VS Code, Codex's `/ide`, the desktop app | no new extension | — |
 | 29 | Git and pull-request work, `attribution` | the model uses `git`/`gh` in the shell, `/review`, `/diff` | `attribution` mapped to the prompt's commit guidance, Phase 3 | P1 |
 | 30 | GitHub Actions (`claude-code-action`) | none | not planned (calls Anthropic's service) | — |
 | 31 | Worktrees (`-w`, subagent `isolation: worktree`) | Codex's `/worktree`; Night Shift's worktrees | `-w` mapped, Phase 1 | P1 |

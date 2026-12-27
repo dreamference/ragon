@@ -185,7 +185,7 @@ The specs were ranked by the commits on the paths each one cites since its own l
 
 | Where | Behaviour | Why it stays | Spec |
 |---|---|---|---|
-| Model server on `0.0.0.0:8000` | Listens on every interface with no API key, so any machine on the LAN can send it prompts | Ragon assumes the local network is trusted (decided). The server must answer on the Docker bridge for OpenHands, and binding the bridge address alone would break every `localhost:8000` client. On an untrusted network the user blocks the port with a firewall rule (`docs/privacy.md`) | INFERENCE |
+| Model server on `0.0.0.0:8000` | Listens on every interface with no API key, so any machine on the LAN can send it prompts | Ragon assumes the local network is trusted (decided). The server must answer on the Docker bridge for image search, and binding the bridge address alone would break every `localhost:8000` client. On an untrusted network the user blocks the port with a firewall rule (`docs/privacy.md`) | INFERENCE |
 | `ragon web` on every interface, port 3100, **on an advertised node only** | After `node enable`, `ragon web start --lan` serves the Ragon UI to the LAN | A phone or another computer opens it; every request needs a credential and a device is served only once paired (`ragon web pair`). `--no-web` keeps it on loopback | [RAGON_NODE §4](./DREAMFERENCE_RAGON_NODE.md), [RAGON_ASK](./DREAMFERENCE_RAGON_ASK.md) |
 | SearXNG on `0.0.0.0:8888`, **on an advertised node only** | After `node enable`, any machine on the LAN can send searches through the node | `ragon-search` on a client asks the node's SearXNG. Loopback-only otherwise, as fixed | [RAGON_NODE §4](./DREAMFERENCE_RAGON_NODE.md) |
 
