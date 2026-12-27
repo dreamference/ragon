@@ -959,7 +959,11 @@ class RemoteHooks:
             bool: True when Cloudflare answered for every kind and holds none.
         """
         name = name.lower()
-        page = RemotePublicRecord.read()
+        try:
+            page = RemotePublicRecord.read()
+        except RemoteRecordError as error:
+            _say(f"❌ {error}: {name} may be the public page's name.")
+            return False
         taken = {str(record.get("relay_name")).lower(), page.public_name.lower() if page else ""}
         if name in taken or not cls.valid_name(name, record):
             return True

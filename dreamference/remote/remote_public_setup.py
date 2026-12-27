@@ -127,7 +127,10 @@ class RemotePublicSetup:
         Returns:
             int: The exit status: 0 when nothing is left.
         """
-        route = RemotePublicRecord.read()
+        try:
+            route = RemotePublicRecord.read()
+        except RemoteRecordError as error:
+            return cls._remove_unusable(error, yes, box_gone)
         if route is None:
             print("No public route is set up.")
             return 0
@@ -135,8 +138,7 @@ class RemotePublicSetup:
             print("Nothing changed.")
             return 1
         # First: its tunnel would ask the box for ports it no longer allows, again and again.
-        page = PublicWebSettings().recorded_on() or PublicWebTunnel.enabled()
-        if page and PublicWebSwitch().disable():
+        if not cls._page_closed():
             return 1
         if not box_gone and not RemotePublicRoute.remove(route.box, route.ssh):
             print(
@@ -144,14 +146,27 @@ class RemotePublicSetup:
                 "box no longer exists, add --box-gone."
             )
             return 1
-        RemotePublicRecord.forget()
-        RemotePublicRoute.route_secret_path().unlink(missing_ok=True)
-        remote = RemoteSettings.read()
+        cls._forget()
+        restored = box_gone or cls._remote_access_restored(route)
+        if restored:
+            print(f"✅ The public route is off {route.box}.")
+        return 0 if restored else 1
+
+    @staticmethod
+    def _remote_access_restored(route: PublicRouteRecord) -> bool:
+        """Gives the box today's files of remote access, once the route is off it; False with a sentence."""
+        try:
+            remote = RemoteSettings.read()
+        except RemoteRecordError as error:
+            print(
+                f"❌ The public route is off {route.box}, but remote access was not restored there: "
+                f"{error}. Repair or restore it, then run `ragon-admin remote setup {route.box}`."
+            )
+            return False
         # The box went back to its files from before the route: give it today's, so a hooks name or a
         # relay that came after the route stays.
         if (
-            not box_gone
-            and remote is not None
+            remote is not None
             and remote["dns_name"] == route.box
             and not RemoteHooks.update_box(remote, remote.get("hooks_name") or None)
         ):
@@ -159,9 +174,48 @@ class RemotePublicSetup:
                 f"❌ The public route is off {route.box}, but remote access was not restored "
                 f"there: run `ragon-admin remote setup {route.box}`."
             )
+            return False
+        return True
+
+    @staticmethod
+    def _page_closed() -> bool:
+        """Closes the page on this machine when it is on; whether it is closed now."""
+        page = PublicWebSettings().recorded_on() or PublicWebTunnel.enabled()
+        return not (page and PublicWebSwitch().disable())
+
+    @staticmethod
+    def _forget() -> None:
+        """Forgets the route on this machine: its record and its secret."""
+        RemotePublicRecord.forget()
+        RemotePublicRoute.route_secret_path().unlink(missing_ok=True)
+
+    @classmethod
+    def _remove_unusable(cls, error: RemoteRecordError, yes: bool, box_gone: bool) -> int:
+        """`remove` over a record that does not say which box: the page here closes all the same.
+
+        Args:
+            error: Why the record cannot be used.
+            yes: Do not ask before starting.
+            box_gone: Forget the route on this machine; nobody asks the box.
+
+        Returns:
+            int: 0 when nothing is left on this machine and none was asked of the box.
+        """
+        print(f"❌ {error}.")
+        if not yes and not RemoteAccess._confirm("Close the public page on this machine?"):
+            print("Nothing changed.")
             return 1
-        print(f"✅ The public route is off {route.box}.")
-        return 0
+        if not cls._page_closed():
+            return 1
+        if box_gone:
+            cls._forget()
+            print("✅ The public route is forgotten on this machine; no box was asked.")
+            return 0
+        print(
+            "❌ The page is closed on this machine. Which box has its route is not known: repair or "
+            "restore the record and run this again, or add --box-gone to forget it here."
+        )
+        return 1
 
 
 __all__ = ["RemotePublicSetup"]

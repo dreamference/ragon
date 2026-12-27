@@ -348,6 +348,9 @@ class RemoteAccess:
             RemoteRecordError: One of them is there and cannot be used. A new one in its place would
                 cut off what the old one belongs to: the store, the relay, the peers.
         """
+        from dreamference.remote.remote_public_record import RemotePublicRecord
+
+        RemotePublicRecord.read()
         for secret in ("relay-secret", "store-key", "admin-token"):
             RemoteSettings.read_private(secret)
 
@@ -1661,8 +1664,15 @@ class RemoteAccess:
         """Whether the public page still has its route on the box, which `remove` would cut off."""
         from dreamference.remote.remote_public_record import RemotePublicRecord
 
-        if RemotePublicRecord.read() is None:
-            return False
+        try:
+            if RemotePublicRecord.read() is None:
+                return False
+        except RemoteRecordError as error:
+            print(
+                f"❌ {error}. It says which box has the public page: repair or restore it, or run "
+                "`ragon-admin web public remove --box-gone` to close the page and forget its route."
+            )
+            return True
         print(
             "❌ The public page uses the same box and tunnel key: run "
             "`ragon-admin web public remove` first."

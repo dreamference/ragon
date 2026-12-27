@@ -2,17 +2,17 @@
 
 `remote setup` and `remote hooks on|off` write the box's haproxy configuration and the tunnel
 account's key line again; both must keep the route `ragon-admin web public setup` made. The record is
-one small private file next to `remote.json`. A missing or malformed file means no route.
+one small private file next to `remote.json`. Only a missing file means no route.
 """
 
 import json
-import logging
 from typing import Final
 
 from dreamference.remote.remote_public_route_record import PublicRouteRecord
+from dreamference.remote.remote_record import RemoteRecord
+from dreamference.remote.remote_record_error import RemoteRecordError
 from dreamference.remote.remote_settings import RemoteSettings
 
-LOG: Final[logging.Logger] = logging.getLogger(__name__)
 RECORD_FILE: Final[str] = "public-route.json"
 
 
@@ -21,22 +21,31 @@ class RemotePublicRecord:
 
     @classmethod
     def read(cls) -> PublicRouteRecord | None:
-        """The recorded route; None when there is none, the file is malformed or a name is invalid."""
+        """The recorded route.
+
+        Returns:
+            PublicRouteRecord | None: The route, or None when there is no record.
+
+        Raises:
+            RemoteRecordError: The record is there and cannot be used.
+        """
         from dreamference.remote.remote_public_route import RemotePublicRoute
         from dreamference.remote.remote_public_route_error import PublicRouteError
 
-        text = RemoteSettings.read_private(RECORD_FILE)
-        if not text:
+        path = RemoteSettings.path(RECORD_FILE)
+        value = RemoteRecord.json_object(path)
+        if value is None:
             return None
-        try:
-            value = json.loads(text)
-            box, public = RemotePublicRoute.names(value["box"], value["public_name"])
-            box_log, ssh = value["box_log"], value.get("ssh")
-        except (AttributeError, KeyError, TypeError, ValueError, PublicRouteError):
-            LOG.error("❌ The record of the public route is not usable; it is ignored.")
-            return None
+        box_log, ssh = value.get("box_log"), value.get("ssh")
         if not isinstance(box_log, bool) or not isinstance(ssh, str | None):
-            return None
+            field = "ssh" if isinstance(box_log, bool) else "box_log"
+            raise RemoteRecordError(f"{path} cannot be used: {field} is malformed or missing")
+        try:
+            box, public = RemotePublicRoute.names(value["box"], value["public_name"])
+        except (AttributeError, KeyError, TypeError, ValueError, PublicRouteError) as error:
+            raise RemoteRecordError(
+                f"{path} cannot be used: box or public_name is malformed or missing"
+            ) from error
         return PublicRouteRecord(box, public, box_log, ssh)
 
     @classmethod
@@ -73,13 +82,16 @@ class RemotePublicRecord:
             the public route; None when this box has no public route.
 
         Raises:
-            PublicRouteError: The route is recorded but its secret cannot be read, or the hooks name
-                is the public name. A fresh secret would cut the page off without a word.
+            PublicRouteError: The record or the route's secret is there and cannot be used, or the
+                hooks name is the public name. Files without the route would cut the page off.
         """
         from dreamference.remote.remote_public_route import RemotePublicRoute
         from dreamference.remote.remote_public_route_error import PublicRouteError
 
-        record = cls.read()
+        try:
+            record = cls.read()
+        except RemoteRecordError as error:
+            raise PublicRouteError(str(error)) from error
         if record is None or record.box != dns_name:
             return None
         if hooks_name == record.public_name:

@@ -21,6 +21,7 @@ from dreamference.remote.remote_public_web_first_notice import PublicWebFirstNot
 from dreamference.remote.remote_public_web_launchd import SLEEP_NOTE, PublicWebLaunchd
 from dreamference.remote.remote_public_web_switch import PublicWebSwitch
 from dreamference.remote.remote_public_web_timer import PublicWebTimer
+from dreamference.remote.remote_record_error import RemoteRecordError
 
 EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
@@ -70,6 +71,7 @@ class PublicWebEnable:
             return f"the route on {route.box} is for {route.public_name}, not {name}."
         return None
 
+    @RemoteRecordError.said
     def enable(self, name: str | None = None, *, staging: bool = False) -> int:
         """`ragon-admin web public enable [--name N] [--staging]`.
 
