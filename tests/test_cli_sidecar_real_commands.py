@@ -8,6 +8,8 @@ code. Breaking a sidecar's start, stop or status, or a signature mismatch with t
 import argparse
 import http.server
 import json
+import os
+import signal
 import socket
 import subprocess
 import threading
@@ -22,10 +24,14 @@ from dreamference.chat.sidecar_network import SIDECAR_NETWORK
 from dreamference.chat.speech_sidecar import STT_CONTAINER_NAME, STT_IMAGE, STT_MODEL, SpeechSidecar
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
 from tests.fake_docker import FakeDocker
+from tests.fake_model_hub import FakeModelHub
 
 # tests/conftest.py replaces `start` for every test; these are the shipped ones, taken at import.
 _REAL_SPEECH_START = SpeechSidecar.__dict__["start"]
+_REAL_SPEECH_FETCH = SpeechSidecar.__dict__["_fetch_model_in_background"]
 _REAL_IMAGES_START = ImageSearchSidecar.__dict__["start"]
+
+STT_FILES = {"config.json", "model.bin", "tokenizer.json", "vocabulary.json", "README.md"}
 
 
 class _Config:
@@ -36,6 +42,7 @@ class _Config:
 @pytest.fixture
 def docker(tmp_path, monkeypatch):
     monkeypatch.setattr(SpeechSidecar, "start", _REAL_SPEECH_START)
+    monkeypatch.setattr(SpeechSidecar, "_fetch_model_in_background", _REAL_SPEECH_FETCH)
     monkeypatch.setattr(ImageSearchSidecar, "start", _REAL_IMAGES_START)
     monkeypatch.setattr("sys.platform", "linux")
     return FakeDocker.install(tmp_path / "docker", monkeypatch)
@@ -86,36 +93,18 @@ def test_voice_start_replaces_a_container_on_the_default_bridge(docker):
 class _SpeechServer:
     """The container's server: its port refuses connections until `listen`, as after `docker run`.
 
-    A fetch asks the model hub first, as the real server does, so without one it fails even for a
-    model that is there.
+    It lists a model as soon as the model's card is in its cache, as the real one does.
     """
 
-    def __init__(self, monkeypatch, hub=True, models=(), stalls=False):
-        self.models, self.fetches, self.fetched = list(models), [], threading.Event()
-        self.closing = threading.Event()
-        node = self
-
+    def __init__(self, monkeypatch, model_hub):
         class Handler(http.server.BaseHTTPRequestHandler):
-            def _answer(self, status, body):
-                self.send_response(status)
+            def do_GET(self):
+                there = "README.md" in model_hub.files(STT_MODEL)
+                body = json.dumps({"data": [{"id": STT_MODEL}] if there else []}).encode()
+                self.send_response(200)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-
-            def do_GET(self):
-                data = [{"id": model} for model in node.models]
-                self._answer(200, json.dumps({"data": data}).encode())
-
-            def do_POST(self):
-                model = self.path.removeprefix("/v1/models/")
-                node.fetches.append(model)
-                if stalls:
-                    node.closing.wait(60)
-                    return
-                if hub:
-                    node.models.append(model)
-                self._answer(200 if hub else 500, b"")
-                node.fetched.set()
 
             def log_message(self, *args):
                 pass
@@ -138,108 +127,123 @@ class _SpeechServer:
         self.timers.append(timer)
 
     def close(self):
-        self.closing.set()
         if self.timers:
             self.server.shutdown()
         self.server.server_close()
 
 
 @pytest.fixture
-def speech_server(docker, monkeypatch):
-    servers = []
-
-    def make(**options):
-        servers.append(_SpeechServer(monkeypatch, **options))
-        return servers[-1]
-
-    yield make
-    for server in servers:
-        server.close()
+def model_hub(tmp_path, monkeypatch):
+    if os.name == "nt":
+        pytest.skip("the fetch runs in a Linux container only: it needs fcntl and SIGALRM")
+    return FakeModelHub.install(tmp_path / "model-hub", monkeypatch)
 
 
-def test_voice_start_waits_for_a_server_that_listens_late_and_leaves_its_model(speech_server):
-    server = speech_server()
-    server.listen(after=2)
+@pytest.fixture
+def speech_server(docker, model_hub, monkeypatch):
+    server = _SpeechServer(monkeypatch, model_hub)
+    yield server
+    server.close()
+
+
+def test_voice_start_waits_for_a_server_that_listens_late_and_leaves_its_model(
+    speech_server, model_hub
+):
+    speech_server.listen(after=2)
     assert Cli._run_voice("start") == 0
-    assert server.models == [STT_MODEL]
+    assert model_hub.files(STT_MODEL) == STT_FILES
     # A second start finds the model and fetches nothing.
     assert Cli._run_voice("start") == 0
-    assert server.fetches == [STT_MODEL]
+    assert model_hub.fetches() == [STT_MODEL]
 
 
-def test_voice_start_says_when_the_server_never_listens(speech_server, monkeypatch, capsys):
+def test_voice_start_says_when_the_server_never_listens(
+    speech_server, model_hub, monkeypatch, capsys
+):
     monkeypatch.setattr(speech_module, "STT_LISTEN_LIMIT_S", 2)
-    server = speech_server()
     began = time.monotonic()
     assert Cli._run_voice("start") == 1
     assert time.monotonic() - began < 20
     out = capsys.readouterr().out
     assert "did not answer within 2 s" in out and "is running" not in out
-    assert server.fetches == []
+    assert model_hub.fetches() == []
 
 
-def test_voice_start_reports_a_model_that_could_not_be_fetched(speech_server, capsys):
-    server = speech_server(hub=False)
-    server.listen()
+def test_voice_start_reports_a_model_that_could_not_be_fetched(speech_server, model_hub, capsys):
+    model_hub.now("down")
+    speech_server.listen()
     assert Cli._run_voice("start") == 1
     out = capsys.readouterr().out
-    assert f"Its model {STT_MODEL} could not be fetched" in out and "500" in out
-    assert server.fetches == [STT_MODEL]
+    assert f"Its model {STT_MODEL} could not be fetched" in out
+    assert "The model hub cannot be reached" in out
+    assert model_hub.fetches() == [STT_MODEL]
 
 
-def test_voice_start_without_the_internet_is_fine_when_the_model_is_there(speech_server):
-    server = speech_server(hub=False, models=[STT_MODEL])
-    server.listen()
+def test_voice_start_without_the_internet_is_fine_when_the_model_is_there(speech_server, model_hub):
+    model_hub.now("down")
+    model_hub.put(STT_MODEL, *STT_FILES)
+    speech_server.listen()
     assert Cli._run_voice("start") == 0
-    assert server.fetches == []
+    assert model_hub.fetches() == []
 
 
-def test_the_background_start_returns_at_once_and_the_model_still_arrives(speech_server):
-    server = speech_server()
-    assert SpeechSidecar.start(wait_for_model=False) is True
-    assert server.fetches == []  # it returned before the server listened
-    server.listen(after=1)
-    assert server.fetched.wait(30)
-    assert server.models == [STT_MODEL]
+def test_the_background_start_returns_at_once_and_the_model_still_arrives(
+    docker, speech_server, model_hub
+):
+    assert SpeechSidecar.start(wait_for_model=False) is True  # nothing listens yet
+    assert docker.detached_exit() == 0
+    assert model_hub.files(STT_MODEL) == STT_FILES
 
 
 def test_the_background_start_without_the_internet_fetches_no_model_that_is_there(
-    docker, speech_server
+    docker, speech_server, model_hub
 ):
-    server = speech_server(hub=False, models=[STT_MODEL])
-    server.listen(after=1)
+    model_hub.now("down")
+    model_hub.put(STT_MODEL, *STT_FILES)
     assert SpeechSidecar.start(wait_for_model=False) is True
     assert docker.detached_exit() == 0
-    assert server.fetches == []
+    assert model_hub.fetches() == []
 
 
 def test_the_background_start_asks_only_once_for_a_model_that_cannot_be_fetched(
-    docker, speech_server
+    docker, speech_server, model_hub
 ):
-    server = speech_server(hub=False)
-    server.listen()
+    model_hub.now("down")
     assert SpeechSidecar.start(wait_for_model=False) is True
     assert docker.detached_exit() != 0
-    assert server.fetches == [STT_MODEL]
+    assert model_hub.fetches() == [STT_MODEL]
+    assert model_hub.files(STT_MODEL) == set()
 
 
-def test_the_background_fetch_ends_when_the_model_hub_stalls(docker, speech_server, monkeypatch):
+def test_the_background_fetch_ends_when_the_model_hub_stalls(
+    docker, speech_server, model_hub, monkeypatch
+):
     monkeypatch.setattr(speech_module, "STT_FETCH_LIMIT_S", 1)
-    server = speech_server(stalls=True)
-    server.listen()
+    model_hub.now("stalls")
     assert SpeechSidecar.start(wait_for_model=False) is True
-    assert docker.detached_exit() == 28  # curl's code for a time limit
-    assert server.fetches == [STT_MODEL]
+    assert docker.detached_exit() == -signal.SIGALRM
+    assert model_hub.fetches() == [STT_MODEL]
 
 
-def test_the_background_start_does_not_fail_on_a_server_that_never_listens(
-    docker, speech_server, monkeypatch
+@pytest.mark.parametrize("left", [(), ("README.md",)])
+def test_server_start_repairs_a_running_speech_server_without_its_model(
+    docker, speech_server, model_hub, monkeypatch, left
 ):
-    monkeypatch.setattr(speech_module, "STT_LISTEN_LIMIT_S", 1)
-    server = speech_server()
+    """Tracker #1384: such a container answered 503 for weeks, over every start of the node."""
+    from dreamference.node.node_identity import NodeIdentity
+
+    monkeypatch.setattr(NodeIdentity, "read", classmethod(lambda cls: "node-1"))
+    model_hub.now("down")
     assert SpeechSidecar.start(wait_for_model=False) is True
     assert docker.detached_exit() != 0
-    assert server.fetches == []
+    (docker.root / "detached.exit").unlink()
+    if left:  # what a fetch that was cut off left in the server's cache
+        model_hub.put(STT_MODEL, *left)
+    model_hub.now("up")
+    assert SpeechSidecar.ensure_on_node() is None
+    assert docker.detached_exit() == 0
+    assert model_hub.files(STT_MODEL) == STT_FILES
+    assert len([argv for argv in docker.argv() if argv[0] == "run"]) == 1
 
 
 class _Health(http.server.BaseHTTPRequestHandler):

@@ -17,7 +17,12 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from conftest import REAL_FORGE_SETUP, REAL_RELEASE_DOWNLOAD, REAL_SPEECH_START
+from conftest import (
+    REAL_FORGE_SETUP,
+    REAL_RELEASE_DOWNLOAD,
+    REAL_SPEECH_FETCH,
+    REAL_SPEECH_START,
+)
 
 from dreamference.chat import speech_sidecar
 from dreamference.chat.speech_sidecar import SpeechSidecar
@@ -792,7 +797,7 @@ class SpeechDocker:
             self.state = "running"
         elif argv[:2] == ["docker", "exec"] and "/proc/1/environ" in " ".join(argv):
             code = 0 if self.offline else 1
-        elif argv[:2] == ["docker", "exec"] and "POST" not in argv:
+        elif argv[:2] == ["docker", "exec"] and "curl" in argv:
             models = [{"id": speech_sidecar.STT_MODEL}] if self.listed else []
             output = json.dumps({"data": models})
         return code, output
@@ -821,6 +826,7 @@ def _speech_start(monkeypatch, docker, **arguments):
     monkeypatch.setattr(speech_sidecar.SidecarNetwork, "ensure", classmethod(network))
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(SpeechSidecar, "start", REAL_SPEECH_START)
+    monkeypatch.setattr(SpeechSidecar, "_fetch_model_in_background", REAL_SPEECH_FETCH)
     monkeypatch.setattr(SpeechSidecar, "problem", "")
     return SpeechSidecar.start(**arguments)
 
@@ -860,7 +866,7 @@ def test_the_speech_container_runs_the_images_command_behind_the_boot_script(lev
 def test_an_unlisted_speech_model_is_fetched_only_without_the_air_gap(level, wait, monkeypatch):
     docker = SpeechDocker(listed=False)
     assert _speech_start(monkeypatch, docker, wait_for_model=wait) is (level == "off" or not wait)
-    asked = [c for c in docker.commands if c[1] == "exec" and "POST" in " ".join(c)]
+    asked = [c for c in docker.commands if c[1] == "exec" and "snapshot_download" in " ".join(c)]
     assert bool(asked) is (level == "off")
     if level == "on" and wait:
         assert "air-gapped" in SpeechSidecar.problem
