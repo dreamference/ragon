@@ -1,39 +1,43 @@
 #!/bin/bash
-# Run script for tracker #376, Mac half. est_minutes=10
-# Unattended and changes no system setting: the installer's Remote Login tests run against a
-# disposable Mac (stand-ins for sudo, launchctl and systemsetup), and on a real Mac the undo with
-# nothing to undo is run, with the real Remote Login state compared before and after.
+# est_minutes=10 needs=none platform=mac scope=platform-specific kit=none
+# Run script for tracker #376, Mac half. Unattended and changes no system setting.
+# On a real Mac: the switch is read (runs/4875.sh); the undo with nothing to undo says so; an undo
+# with a receipt (in a temporary folder) is refused over SSH; the real Remote Login state is compared
+# before and after. Where a Python with pytest is there (RAGON_TEST_PYTHON names it), the installer's
+# Mac tests also run against a disposable Mac with stand-ins for sudo, launchctl and systemsetup.
 # It does not prove a real decline, accept or undo: those need a person at the Mac with
 # administrator rights.
-#   bash runs/376.sh            RAGON_TEST_PYTHON names the Python that has pytest
 set -u
 cd "$(dirname "$0")/.." || exit 1
 python="${RAGON_TEST_PYTHON:-python3}"
 result=PASS
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
+[ "$platform" != darwin ] || platform=mac
 head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
-"$python" -m pytest tests/test_install_mac_node.py -q -k 'remote_login or undo' || result=FAIL
-if [ "$platform" = darwin ]; then
-    platform=mac
+ran=""
+if [ "$platform" = mac ]; then
+    bash runs/4875.sh || result=FAIL
     login() { launchctl print-disabled system | grep -F '"com.openssh.sshd"'; }
-    # The switch is read by the python3 a Mac node install has: Apple's, on the system's PATH.
-    reader="$(sed -n '/^mac_pairing_enabled() {$/,/^}$/p' install.sh)"
-    home="$(mktemp -d)" || exit 1
-    mkdir -p "$home/.config/dreamference"
-    for value in true false; do
-        printf '[features]\nnode_pairing_v2 = %s\n' "$value" > "$home/.config/dreamference/config.toml"
-        read=false
-        HOME="$home" PATH=/usr/bin:/bin:/usr/sbin:/sbin bash -c "$reader
-mac_pairing_enabled" && read=true
-        [ "$read" = "$value" ] || { echo "node_pairing_v2 = $value was read as $read"; result=FAIL; }
-    done
-    rm -rf "$home"
     before="$(login)"
-    empty="$(mktemp -d)" || exit 1
-    said="$(RAGON_MAC_PREFIX="$empty" bash install.sh --role node --undo-remote-login 2>&1)" || result=FAIL
+    prefix="$(mktemp -d)" || exit 1
+    undo() { RAGON_MAC_PREFIX="$prefix" bash install.sh --role node --undo-remote-login < /dev/null 2>&1; }
+    said="$(undo)" || result=FAIL
     case "$said" in *"no Remote Login (SSH) change to undo"*) ;; *) echo "$said"; result=FAIL ;; esac
+    mkdir "$prefix/remote-login-enabled"
+    if said="$(export SSH_CONNECTION="run script"; undo)"; then result=FAIL; fi
+    case "$said" in *"Undo Remote Login locally on the Mac"*) ;; *) echo "$said"; result=FAIL ;; esac
+    [ -d "$prefix/remote-login-enabled" ] || result=FAIL
     [ "$(login)" = "$before" ] || result=FAIL
-    rmdir "$empty"
+    rm -rf "$prefix"
+    ran="mac"
 fi
+if "$python" -c 'import pytest, tomllib' 2> /dev/null; then
+    "$python" -m pytest tests/test_install_mac_node.py -q || result=FAIL
+    ran="$ran tests"
+else
+    echo "The installer tests were not run: $python has no pytest or no tomllib."
+fi
+[ -n "$ran" ] || result=FAIL
+echo "Ran:$ran"
 echo "RUN-RESULT issue=376 result=$result platform=$platform head=$head needs=none"
 [ "$result" = PASS ]
