@@ -38,20 +38,32 @@ powershell -ExecutionPolicy Bypass -File .\fit.ps1
 - **A third Windows service (`ragon-node-night`)**: works the Night Shift tasks that other machines hand over, under another such account. `ragon-node` starts and stops it too.
 - **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (checks what reaches the network) are installed for your Windows account.
 
-## Graphics memory and page file for the Advisor {#advisor-memory}
+## Windows settings the node needs {#windows-settings}
 
-A PC that carries one half of the Advisor needs 96 GB of graphics memory and a larger page file than Windows chooses. The node works without either. At its end the installer says what is there and what is needed, and asks once. Type `yes` and Ragon writes the old values down, sets both and restarts Windows once. The restart closes open programs, so save your work first. With any other answer nothing changes.
+At its end the installer says in one report what the node needs of this PC, what is there now, and asks once. It writes every old value down first and changes nothing unless you type `yes`:
 
-If the graphics driver does not let Ragon set the graphics memory, nothing changes and the installer tells you what to choose under **Variable Graphics Memory** in AMD Software: Adrenalin Edition. To set both later, run in PowerShell as administrator:
+- **Your network marked Private**, with a firewall rule that lets computers on that local network reach the model server. Windows marks a new network Public, and there the node cannot be found. With a cable connected, only the cable's network is changed; Wi-Fi stays as it is.
+- **The same for a cable network you connect later.** A scheduled task, `Ragon network setup`, does it when Windows reports the connection. A network that you set back to Public stays Public.
+- **The graphics memory and the page file for the Advisor**, see below. Only this restarts the PC.
+
+To do it later, run in PowerShell as administrator:
 
 ```powershell
 ragon server setup          # says what this PC needs, asks once and sets it; new memory restarts it
 ragon server setup --plan   # only says what would change
 ```
 
+An installation that nobody watches changes nothing and does not restart. Add `-HostSetup` to `install.ps1 -Role node` to allow all of it.
+
+## Graphics memory and page file for the Advisor {#advisor-memory}
+
+A PC that carries one half of the Advisor needs 96 GB of graphics memory and a larger page file than Windows chooses. The node works without either. At its end the installer says what is there and what is needed, and asks once. Type `yes` and Ragon writes the old values down, sets both and restarts Windows once. The restart closes open programs, so save your work first. With any other answer nothing changes.
+
+If the graphics driver does not let Ragon set the graphics memory, nothing changes and the installer tells you what to choose under **Variable Graphics Memory** in AMD Software: Adrenalin Edition. To set both later, run `ragon server setup` as above.
+
 It also changes nothing, and gives the reason, when the PC has less than 128 GB of memory, the system drive has too little free space or is protected by BitLocker, or a value cannot be read. `ragon server status` says after the restart whether both values hold.
 
-An installation that nobody watches changes nothing and does not restart. Add `-HostSetup` to `install.ps1 -Role node` to allow both. The old values are in `Ragon-Node-Settings\memory.json` in the Program Files folder and stay there when you uninstall the node.
+The old values are in `Ragon-Node-Settings\memory.json` in the Program Files folder and stay there when you uninstall the node.
 
 ## SSH for pairing
 

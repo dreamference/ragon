@@ -254,6 +254,7 @@ Host safety follows RAGON_WINDOWS_ARM §9.2–§9.4, unchanged except that the e
 
 ## 7. Security assumptions
 
+- **The network's category** is changed from Public to Private only after a yes in `ragon server setup` or with `-HostSetup`, the old one recorded first; a cable network of later has its own line in that question (tracker #4441).
 - **The LAN is trusted**, the earlier decision for GB10 nodes. The model server listens on the LAN as there. Firewall rules are per program, Private and Domain; on a Public network the node advertises nothing and says why.
 - **The forced-command account is not an administrator.** The account used on the AMD box today for agents is the local administrator; that is a test convenience and never the node's design. Win32-OpenSSH reads administrators' keys from a different file and its `DefaultShell` handling of `command=` must be verified (backlog `win-node-forced-command`), since it is the node's one remote entry.
 - **Jobs are contained** by a Job Object (memory cap, time limit, kill on close) and the Windows sandbox accounts (`CodexSandboxOffline/Online`, ACLs, WFP). A cap on committed memory does not limit GPU memory, hence the DXGI check.
