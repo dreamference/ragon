@@ -37,6 +37,7 @@ SHORT = (
     "ragon-glm53-pair: refused: the stage plans 100143 MiB and must leave 10240 MiB available, "
     "but only 104900 MiB is available: short by 5483 MiB."
 )
+PORT_TAKEN, PORT_TRIES = "Address already in use", 5  # as the program's own log says it
 SSH = """#!{python}
 import json, os, sys
 others = json.load(open({config!r}))["others"]
@@ -264,11 +265,34 @@ class AdvisorBox:
         )  # fmt: skip
 
     def setup(self) -> None:
-        """Sets this box's half up, as its owner would."""
-        done = self.run(
-            "setup", "--half", str(self.half), "--peer", NODES[1 - self.half], "--keep-desktop"
+        """Sets this box's half up, as its owner would, at another port when its own is taken by now."""
+        words = (
+            "setup",
+            "--half",
+            str(self.half),
+            "--peer",
+            NODES[1 - self.half],
+            "--keep-desktop",
         )
+        done = self.run(*words)
+        for _ in range(PORT_TRIES):
+            log = self.root / "engine.log"
+            if done.returncode == 0 or not log.exists() or PORT_TAKEN not in log.read_text():
+                break
+            self._move_port("link" if self.half else "front")
+            done = self.run(*words)
         assert done.returncode == 0, done.stdout + done.stderr
+
+    def _move_port(self, name: str) -> None:
+        """Picks the port again, for this box and for the one that has the same number."""
+        from test_advisor_real import _free_port
+
+        old, self.ports[name] = self.ports[name], _free_port()
+        for home in (self.home, self.far):
+            path = home / "box.json"
+            config = json.loads(path.read_text())
+            if config[name] == old:
+                path.write_text(json.dumps({**config, name: self.ports[name]}))
 
 
 def _become(config: dict) -> None:
