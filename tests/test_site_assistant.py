@@ -286,3 +286,41 @@ def test_a_public_page_calls_the_service_by_its_own_name(tmp_path: Path) -> None
     finally:
         running.shutdown()
         running.server_close()
+
+
+def test_public_plan_index_uses_published_company_figures() -> None:
+    passages = SiteIndex.from_repository(ROOT).passages
+    text = "\n".join(p.text for p in passages)
+    assert "[[companies_" not in text
+    plans = "\n".join(p.text for p in passages if "/companies/" in p.url)
+    for fact in ("5,000 USD", "60,000 USD", "10,000 USD", "120,000 USD", "40 nodes"):
+        assert fact in plans
+
+
+@pytest.mark.parametrize(
+    "reply", ["Answer: ???", "yes [1]\nno", "Answer: I am not sure.", "yes [1]"]
+)
+def test_final_check_controls_release_of_plan_text(tmp_path: Path, reply: str) -> None:
+    class PlanModel:
+        def complete(self, system: str, user: str, tokens: int, seconds: float = 25) -> str:
+            if user.startswith("PASSAGE ["):
+                return reply
+            if user == question:
+                return f"en: {question}"
+            return "1"
+
+        def stream(self, system: str, user: str, tokens: int) -> Iterator[str]:
+            yield "The Enterprise plan costs 49 USD."
+
+    question = "Who sees my searches about Enterprise plans?"
+    plan = Passage("Enterprise plans", "/companies/", "Enterprise starts from 10,000 USD a month.")
+    assistant = service.Assistant(
+        SiteIndex([plan, *INDEX.passages]), PlanModel(), tmp_path / "leads"
+    )
+    events = list(assistant.answer(question, "en"))
+    if reply == "yes [1]":
+        assert plan.text in _text(events)
+        assert "49 USD" not in _text(events)
+    else:
+        assert _text(events) == ""
+        assert events[-1].get("unknown") is True
