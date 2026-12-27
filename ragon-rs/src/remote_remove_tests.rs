@@ -46,10 +46,10 @@ fn an_empty_private_folder_is_not_a_setup_and_clearing_keeps_the_folder() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
     assert!(has_contents(&dir));
-    clear_contents(&dir).unwrap();
+    clear_contents(&dir, None).unwrap();
     assert!(dir.is_dir() && !has_contents(&dir), "the folder stays, empty");
     assert!(outside.join("kept").is_file(), "a link is removed, never followed");
-    clear_contents(&root.path().join("never-made")).unwrap();
+    clear_contents(&root.path().join("never-made"), None).unwrap();
 }
 
 /// A supervisor that takes every request at once and reports `running` as given.
@@ -394,7 +394,9 @@ fn remove_changes_nothing_when_the_records_cannot_be_used_or_name_hooks() {
         let profile = RemoteDirs::unix(&root.path().join("profile"));
         let node_before = placed(&node, Some(r#"{"dns_name": "remote.example.org"}"#), None);
         let profile_before = placed(&profile, None, Some(switch));
-        let switches = [node.state.join("hooks.json"), profile.state.join("hooks.json")];
+        let switches = record_fault::switches(&node, true, |name| {
+            (name == "USERPROFILE").then(|| root.path().join("profile").into_os_string())
+        });
         let (outcome, asked, switched) = removed_with(&node, &switches, root.path().join("supervisor").join("node"), &RemoveArgs { purge: false, yes: true });
         let (code, why) = outcome.expect_err(switch);
         assert_eq!(code, 1);

@@ -1,6 +1,7 @@
 use super::*;
 use ragon_remote_node::public_cert::RunOutput;
 use ragon_remote_node::setup::Processes;
+use ragon_supervisor::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -19,7 +20,8 @@ fn extension_numbers_leave_the_setup_record_readable() {
             format!(r#"{{"dns_name":"box.example.org","future":{n}}}"#),
         )
         .unwrap();
-        assert!(matches!(existing_record(&dirs), Ok(Some(_))), "{n}");
+        let found = records(&dirs, &[dirs.state.join(record_fault::SWITCH_FILE)]);
+        assert!(found.record.is_some() && found.refusal().is_none(), "{n}");
     }
 }
 
