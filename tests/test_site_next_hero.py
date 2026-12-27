@@ -255,7 +255,7 @@ def test_demo_slot_is_a_local_work_and_ask_window(tmp_path: Path) -> None:
     assert re.findall(r'data-mode="([^"]+)"', section) == ["work", "ask"]
     assert re.findall(r'data-thread="([^"]+)"', section) == ["test", "code", "night"]
     assert "Both parser tests pass." in section and "2 passed" in section
-    demo = BUILDER.strip_js_comments(DEMO_JS.read_text(encoding="utf-8")).strip()
+    demo = _load_builder().WebsiteBuilder.strip_js_comments(DEMO_JS.read_text(encoding="utf-8")).strip()
     assert demo in (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
 
 
