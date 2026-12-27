@@ -452,6 +452,7 @@
 
 # Web & Ask
 /ragon-rs/web/                                   @dreamference/web
+/runs/4791.sh                                   @dreamference/quality
 /ragon-rs/web/src/admin/ask/typed.rs              @dreamference/web
 /ragon-rs/web/tests/fixtures/emergency_browser.mjs @dreamference/web
 /ragon-rs/web/tests/fixtures/emergency_secondary.py @dreamference/web
