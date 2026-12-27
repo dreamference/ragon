@@ -101,7 +101,13 @@ def test_log_and_status_read_rotated_events_from_the_scratch_home(capsys) -> Non
         },
         {"time": now, "route": "/auth/login", "status": 200, "reason": "Signed"},
     ]
-    for row, suffix in zip(records, ("", ".older", ".recent"), strict=True):
+    records.insert(1, {"time": now - 2, "route": "/auth/login", "status": 401, "reason": "BadName"})
+    records.insert(
+        2, {"time": now - 1, "route": "/auth/login", "reason": "RefusedSummary", "count": 3}
+    )
+    for row, suffix in zip(
+        records, ("", ".failed", ".counts-00.older", ".older", ".recent"), strict=True
+    ):
         path = folder / f"access-{row['time'] // 86400}{suffix}.jsonl"
         path.touch(mode=0o600)
         with path.open("a") as out:
@@ -111,7 +117,9 @@ def test_log_and_status_read_rotated_events_from_the_scratch_home(capsys) -> Non
     assert run("log", "--failures") == 0
     assert [json.loads(line)["reason"] for line in capsys.readouterr().out.splitlines()] == [
         "ExpiredFixture",
+        "BadName",
+        "RefusedSummary",
         "WrongPassword",
     ]
     assert run("status") == 0
-    assert "1 failed sign-ins, 1 lockouts" in capsys.readouterr().out
+    assert "5 failed sign-ins, 1 lockouts" in capsys.readouterr().out
