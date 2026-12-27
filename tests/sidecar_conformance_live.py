@@ -24,7 +24,8 @@ from dreamference.forge.forge_app_ini import ForgeAppIni
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_settings import CONTAINER_HTTP_PORT, CONTAINER_SSH_PORT, ROLE_RECORD
 from dreamference.hardware import model_disk_check
-from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_SESSIONS
+from dreamference.hardware.model_downloader import ModelDownloader
+from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_SESSIONS, ModelMatrixRegistry
 from dreamference.vllm_server.vllm_server_manager import (
     RAGON_SERVE_HOST_RESERVE_GB,
     HostMountSources,
@@ -343,7 +344,46 @@ def node_manager(
         manager = _gb10_manager(mp, available=available_gb, side=None, transient=TRANSIENT_GB)
         mp.setattr(HostMountSources, "prepare", lambda: None)
         mp.setattr(model_disk_check, "check_model_disk", lambda _model: None)
+        stand_in_weights(node, mp)
         yield manager, mp
+
+
+def stand_in_weights(node: Node, mp: "MonkeyPatch") -> None:
+    """Puts whole checkpoints of a few bytes into the node's own cache for what a start asks for.
+
+    An air-gapped node downloads nothing and refuses a start whose weights are not on it; the
+    probes stop before any weight is read. The refusal and the check of the cache stay the real ones.
+    """
+    hub = node.home / "hub"
+    mp.setenv("HF_HUB_CACHE", str(hub))
+    is_complete = ModelDownloader.is_model_complete
+
+    def present(model: str, revision: str | None = None, tokenizer: bool = True) -> bool:
+        repo = ModelMatrixRegistry.resolve_hf_repo(model) or model
+        folder = hub / ("models--" + repo.replace("/", "--"))
+        release = ModelMatrixRegistry.get_release_source(model)
+        if release:  # the pinned files, each a link to the blob its pin names
+            snapshot = folder / "snapshots" / release["revision"]
+            files = {
+                name: folder / "blobs" / pin["sha256"] for name, pin in release["files"].items()
+            }
+        else:  # a Hub checkpoint, at the commit the start names
+            commit = revision or "stand-in"
+            snapshot = folder / "snapshots" / commit
+            files = dict.fromkeys(("config.json", "model.safetensors", "tokenizer.json"))
+            (folder / "refs").mkdir(parents=True, exist_ok=True)
+            (folder / "refs" / "main").write_text(commit)
+        snapshot.mkdir(parents=True, exist_ok=True)
+        for name, blob in files.items():
+            if blob is None:
+                (snapshot / name).write_text("{}")
+            elif not (snapshot / name).is_symlink():
+                blob.parent.mkdir(parents=True, exist_ok=True)
+                blob.write_text("{}")
+                (snapshot / name).symlink_to(blob)
+        return is_complete(model, revision, tokenizer)
+
+    mp.setattr(ModelDownloader, "is_model_complete", present)
 
 
 def check_engine_allowance(node: Node, *, forge_running: bool) -> None:
