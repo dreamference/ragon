@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
+URL_BACKSLASH: Final[str] = "\\"
 KEY_VARIABLE: Final[str] = "RAGON_API_KEY"
 KEY_PREFIX: Final[str] = "sk-ragon-"
 KEY_NAME: Final[str] = "node"
@@ -354,7 +355,7 @@ class ServiceKey:
             and endpoint.username is None
             and not endpoint.query
             and not endpoint.fragment
-            and "\\" not in url
+            and URL_BACKSLASH not in url
         )
 
     @classmethod
