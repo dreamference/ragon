@@ -4,7 +4,7 @@
 //! The one encoder of senders, store and exporter, and the one decoder of the store and its readers. The
 //! decoder is no general OTLP receiver. It reads a [`Record`] out of the message and takes the message only
 //! if it is exactly how that record is written, in any order of keys, attributes and points: a name that
-//! is not in the tables, free text or one field more is refused. The shared cases are
+//! is not in the tables, free text, one field more or a field twice is refused. The shared cases are
 //! `ragon-rs/vectors/logging/telemetry-otlp-v1.json`.
 
 use super::context::is_producer_id;
@@ -92,7 +92,7 @@ pub fn encode_batch(records: &[Record]) -> (Option<String>, Option<String>) {
 
 /// Reads one message, or refuses it: exactly one record or one report, and nothing else.
 pub fn decode(text: &[u8]) -> Option<Message> {
-    let value: Value = serde_json::from_slice(text).ok()?;
+    let value = parse(text)?;
     if value.get("resourceMetrics").is_some() {
         return read_report(value);
     }
@@ -103,7 +103,28 @@ pub fn decode(text: &[u8]) -> Option<Message> {
 
 /// Reads one line of a stored file: records of one kind, one or more.
 pub fn decode_line(line: &[u8]) -> Option<Vec<Record>> {
-    read_records(serde_json::from_slice(line).ok()?)
+    read_records(parse(line)?)
+}
+
+/// The JSON of a message or line, refused if an object has a member twice or a text an escape.
+///
+/// serde_json keeps the last of two members, so what it gives back then has fewer than the text has colons
+/// outside its strings. No word of the tables needs an escape, and without one every quote mark begins or
+/// ends a string.
+fn parse(text: &[u8]) -> Option<Value> {
+    let value = serde_json::from_slice(text).ok()?;
+    let outside = text.split(|byte| *byte == b'"').step_by(2).flatten();
+    let written = outside.filter(|byte| **byte == b':').count();
+    (!text.contains(&b'\\') && written == members(&value)).then_some(value)
+}
+
+/// How many members the objects in it have, at every depth.
+fn members(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => items.iter().map(members).sum(),
+        Value::Object(fields) => fields.len() + fields.values().map(members).sum::<usize>(),
+        _ => 0,
+    }
 }
 
 /// The names of one kind of record in the OTLP messages.
