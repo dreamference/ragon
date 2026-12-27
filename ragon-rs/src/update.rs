@@ -4456,6 +4456,38 @@ pub(crate) mod tests {
             .any(|entry| entry.file_name().to_string_lossy().contains(".update."))
     }
 
+    /// Tracker #2704: `ragon --version` of a damaged install can stand still, and the update asks while it holds
+    /// the lock. It waits a while, says so, and leaves nothing of the program running.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_launcher_that_never_says_its_version_does_not_hold_up_the_update() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = install_scratch("mute-launcher");
+        let path = dir.join("ragon");
+        // The child holds the pipes open as well. Both end on their own, so that a test that fails ends too.
+        let started = dir.join("child");
+        let script = format!("#!/bin/sh\nsleep 60 &\necho $! > '{}'\nwait\necho 'ragon 0.9.11'\n", started.display());
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let before = std::time::Instant::now();
+        let answer = installed_launcher_version(&dir, "ragon");
+        assert!(before.elapsed() < std::time::Duration::from_secs(40), "it waited {:?}", before.elapsed());
+        let error = format!("{:#}", answer.expect_err("it never answered"));
+        assert!(error.contains("ragon --version") && error.contains("did not answer"), "{error}");
+        let child = std::fs::read_to_string(&started).unwrap();
+        // Gone, or dead and not collected yet by whoever inherited it.
+        let gone = || {
+            std::fs::read_to_string(format!("/proc/{}/stat", child.trim()))
+                .map_or(true, |stat| stat.rsplit(')').next().is_some_and(|rest| rest.trim_start().starts_with('Z')))
+        };
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !gone() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(gone(), "what it started still runs");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn same_version_install_with_every_sibling_but_the_monitor_is_not_current() {
