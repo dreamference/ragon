@@ -2217,3 +2217,132 @@ async fn a_signed_in_form_that_keeps_coming_is_not_cut_at_the_body_limit() {
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     page.abort();
 }
+
+// ---- what outlives the process: the revocation journal, `unlock`, the access log ----
+
+fn journal_of(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("revocations.json")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_restart_revokes_the_refresh_tokens_of_the_sessions_it_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    {
+        let before = rig();
+        before.svc.keep_in(&store).unwrap();
+        signed_in(&before, &before.app(), "ann").await;
+        assert!(journal_of(&store).contains("refresh-secret-0"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(store.join("revocations.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+    // The server is gone with its sessions; the one that replaces it owes the primary the revoke.
+    let after = rig();
+    after.svc.keep_in(&store).unwrap();
+    after.svc.drain_revocations().await;
+    assert_eq!(after.accts.revoked(), vec!["refresh-secret-0".to_string()]);
+    assert!(!journal_of(&store).contains("refresh-secret"), "{}", journal_of(&store));
+}
+
+#[tokio::test]
+async fn the_journal_keeps_a_token_until_the_primary_confirms_it_and_follows_a_renewal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    let r = rig();
+    r.svc.keep_in(&store).unwrap();
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    r.accts.inner.lock().unwrap().expired.push("access-secret-0".into());
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    let kept = journal_of(&store);
+    assert!(kept.contains("\"refresh-secret-0-renewed\"") && !kept.contains("\"refresh-secret-0\""), "{kept}");
+    r.accts.inner.lock().unwrap().revoke_failures = 1;
+    r.svc.end_all().await;
+    assert!(journal_of(&store).contains("refresh-secret-0-renewed"), "not yet confirmed");
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    r.advance(31);
+    r.svc.flush_revocations().await;
+    assert!(!journal_of(&store).contains("refresh-secret"));
+}
+
+#[tokio::test]
+async fn a_second_web_server_never_takes_the_journal_of_the_one_that_serves() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    let serving = rig();
+    serving.svc.keep_in(&store).unwrap();
+    signed_in(&serving, &serving.app(), "ann").await;
+    let second = rig();
+    assert!(second.svc.keep_in(&store).is_err());
+    second.svc.drain_revocations().await;
+    assert!(second.accts.revoked().is_empty());
+}
+
+#[tokio::test]
+async fn no_session_is_given_whose_token_cannot_be_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("not-a-folder");
+    std::fs::write(&store, b"").unwrap();
+    let r = rig();
+    r.svc.keep_in(&store).unwrap();
+    let got = login(&r.app(), "ann", GOOD).await;
+    assert_eq!(got.status, 401, "{}", got.body);
+    assert_eq!(r.accts.revoked(), vec!["refresh-secret-0".to_string()]);
+}
+
+#[tokio::test]
+async fn unlock_lifts_a_lockout_at_the_next_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    let r = rig();
+    r.svc.keep_in(&store).unwrap();
+    let app = r.app();
+    // Wrong passwords from many addresses, so the account is what gets refused.
+    for n in 0..40 {
+        send(&app, login_req(&format!("203.0.113.{n}"), "ann", "wrong wrong wrong")).await;
+        r.advance(61);
+        if send(&app, login_req("198.51.100.7", "ann", GOOD)).await.status != 200 {
+            break;
+        }
+    }
+    for n in 100..140 {
+        send(&app, login_req(&format!("203.0.113.{n}"), "ann", "wrong wrong wrong")).await;
+    }
+    assert_ne!(send(&app, login_req("198.51.100.8", "ann", GOOD)).await.status, 200, "locked out");
+    // What `ragon-admin web public unlock Ann` leaves behind: the hash of the account key.
+    std::fs::create_dir_all(store.join("unlock")).unwrap();
+    let request = store.join("unlock").join(ragon_web_server::auth::sha256_hex("ann"));
+    std::fs::write(&request, b"").unwrap();
+    assert_eq!(send(&app, login_req("198.51.100.8", " Ann", GOOD)).await.status, 200);
+    assert!(!request.exists(), "carried out once");
+}
+
+#[tokio::test]
+async fn the_access_log_names_each_request_and_holds_no_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("log");
+    let r = rig();
+    r.svc.keep_in(&dir.path().join("web-public")).unwrap();
+    let app = ragon_web_server::public_log::logged(r.app(), logs.clone(), None, Default::default());
+    login(&app, "ann", "a-wrong-password-here").await;
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    assert_eq!(send(&app, get_with("/thing?token=query-secret", &id)).await.status, 200);
+    // `audit_lines` also checks that every file is the owner's alone.
+    let text = audit_lines(&logs);
+    let rows: Vec<serde_json::Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for (route, status, reason) in [
+        ("/auth/login", 401, serde_json::json!("WrongPassword")),
+        ("/auth/login", 200, serde_json::json!("Signed")),
+        ("other", 200, serde_json::json!(null)),
+    ] {
+        let named = |row: &&serde_json::Value| row["route"] == route && row["status"] == status && row["reason"] == reason;
+        let row = rows.iter().find(named).unwrap_or_else(|| panic!("{route} {status}: {text}"));
+        assert_eq!((&row["account"], &row["address"]), (&serde_json::json!("ann"), &serde_json::json!("198.51.100.1")), "{text}");
+    }
+    for secret in ["a-wrong-password-here", GOOD, "query-secret", "refresh-secret", "access-secret", id.as_str()] {
+        assert!(!text.contains(secret), "{secret}");
+    }
+}
