@@ -2,6 +2,7 @@
 # est_minutes=10
 # Look-alike letters are written out on a card, and a long command is still cut at the longest fitting start.
 # The tests of the committed head, in a copy of it. CARGO_TARGET_DIR keeps the build between runs; JOBS bounds it.
+# The copy's files are dated now (tar -m): with their commit's time, cargo would reuse the build of a later commit.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit 1
 head=$(git rev-parse HEAD) || exit 1
@@ -29,7 +30,7 @@ check() {
     fi
 }
 
-mkdir "$copy/tree" && git archive HEAD | tar -x -C "$copy/tree" || exit 1
+mkdir "$copy/tree" && git archive HEAD | tar -x -m -C "$copy/tree" || exit 1
 # The launcher's manifest is for the Codex export; these crates are built on their own.
 rm -f "$copy/tree/ragon-rs/Cargo.toml"
 
