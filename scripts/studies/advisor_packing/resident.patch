@@ -5,12 +5,12 @@
  // Glm5NextTextMoE).
  #include "core/glm53/moe.cuh"
 +#include "expert_tile.hpp"
- 
+
  #include <cuda_fp8.h>
- 
+
 @@ -16,6 +17,13 @@
  namespace {
- 
+
  constexpr int kBlock = 1152;    // one (16-row tile, 128-value chunk) block of the store
 +// The checkpoint keeps its four-bit layout. Only routed experts change their resident format.
 +constexpr int kStudyBits = ADVISOR_STUDY_BITS;
@@ -44,9 +44,9 @@
 +    advisor_packing::store_word(tile_out, word, bits, v);
    }
  }
- 
+
 @@ -237,7 +244,7 @@
- 
+
  template <int P>
  __device__ __forceinline__ void tile_gemm(const uint8_t* const (&wt)[P], int chunks, const uint8_t* const (&xr)[kGroups],
 -                                          const uint8_t* const (&sr)[kGroups], int ng, Acc<P>& acc, int lane) {
@@ -124,14 +124,14 @@
      for (int j = 0; j < kGroups; ++j) {
        if (j >= ng) break;
 @@ -436,7 +455,9 @@
- 
+
  }  // namespace
- 
+
 -size_t expert_tiled_bytes(int N, int K) { return static_cast<size_t>(N / 16) * (K / 128) * kBlock; }
 +size_t expert_tiled_bytes(int N, int K) {
 +  return static_cast<size_t>(N / 16) * (K / 128) * advisor_packing::tile_bytes(projection_bits(N, K));
 +}
- 
+
  void retile_expert_nvfp4(const uint8_t* w, const uint8_t* wscale, uint8_t* out, int N, int K, gpu::Stream s) {
    need(N > 0 && K > 0 && N % 16 == 0 && K % 128 == 0, "retile: N % 16 == 0 and K % 128 == 0");
 --- a/tools/ragon_glm53_pair.cpp

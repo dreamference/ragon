@@ -53,7 +53,7 @@ def answers(path: Path, binary: Path, prompts: dict) -> tuple[dict, dict]:
 
 def compare(
     prompts_file: Path, baseline_bin: Path, baseline: Path, candidate_bin: Path, candidate: Path
-) -> None:
+) -> bool:
     """Compare the same checkpoint and budgets; report speeds for the actual stage layout."""
     with prompts_file.open() as stream:
         records = [json.loads(line) for line in stream]
@@ -86,9 +86,11 @@ def compare(
     sys.stdout.write(
         "effort | identical token sequences | pair tok/s | candidate tok/s | candidate boxes\n"
     )
+    all_identical = True
     for effort in ("low", "high"):
         keys = [key for key in prompts if key[1] == effort]
         same = sum(base[key][0] == test[key][0] for key in keys)
+        all_identical = all_identical and same == len(keys)
         speeds = []
         for arm in (base, test):
             steps = sum(len(arm[key][0]) - 1 for key in keys)
@@ -98,6 +100,8 @@ def compare(
             f"{effort} | {same}/{len(keys)} | {speeds[0]} | {speeds[1]} | {1 if trial['cut'] == LAYERS else 2}\n"
         )
 
+    return all_identical
+
 
 if __name__ == "__main__":
-    compare(*(Path(arg) for arg in sys.argv[1:]))
+    sys.exit(0 if compare(*(Path(arg) for arg in sys.argv[1:])) else 3)
