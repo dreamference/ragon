@@ -943,7 +943,12 @@ mod tests {
         unsigned.remove(release_signature::SIGNATURE_ASSET);
         assert!(format!("{:#}", fetch(&unsigned, &trusted, &asset).await.unwrap_err()).contains("not signed"));
         let older = release(&key, &[("ragon-x.gz", b"other")]);
-        assert!(format!("{:#}", fetch(&older, &trusted, &asset).await.unwrap_err()).contains("carries no"));
+        let error = format!("{:#}", fetch(&older, &trusted, &asset).await.unwrap_err());
+        assert!(error.contains("carries no"), "{error}");
+        // No release has carried one so far: the command says so, and what to do instead (tracker #4053).
+        for text in [error.as_str(), USAGE] {
+            assert!(text.to_lowercase().contains("no package of the") && text.contains("comes with Ragon yet") && text.contains("--vsix"), "{text}");
+        }
         let mut unlisted = release(&key, &[("ragon-x.gz", b"other")]);
         unlisted.insert(asset.clone(), b"the extension".to_vec());
         assert!(format!("{:#}", fetch(&unlisted, &trusted, &asset).await.unwrap_err()).contains("has no checksum"));
