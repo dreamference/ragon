@@ -155,3 +155,27 @@ fn a_service_that_systemd_starts_again_and_again_is_dead_after_a_minute() {
     );
     assert_eq!(look(Unit::Passing, "", "", 0, 205), Unit::Passing);
 }
+
+#[test]
+fn a_boot_loads_no_model_only_when_no_container_starts_by_itself() {
+    let quiet = |list: Option<(i32, &str)>, inspect: Option<(i32, &str)>| {
+        no_container_starts_itself([true, true], &mut |line| {
+            let answer = if line[1] == "ps" { list } else { inspect };
+            answer.map(|(code, text)| (code, text.to_owned()))
+        })
+    };
+    let two = Some((0, "aaa\nbbb\n"));
+    assert!(quiet(Some((0, "")), None));
+    assert!(quiet(two, Some((0, "no \n \n"))));
+    for started in ["no \nunless-stopped \n", "no \nalways \n", "no unless-stopped\nno \n"] {
+        assert!(!quiet(two, Some((0, started))), "{started}");
+    }
+    // No answer, a failed one and a short one prove nothing.
+    assert!(!quiet(None, None));
+    assert!(!quiet(Some((1, "")), None));
+    assert!(!quiet(two, None));
+    assert!(!quiet(two, Some((0, "no \n"))));
+    let mut unasked = |_: &[String]| -> Option<(i32, String)> { panic!("nothing to ask") };
+    assert!(no_container_starts_itself([false, false], &mut unasked));
+    assert!(!no_container_starts_itself([false, true], &mut unasked));
+}

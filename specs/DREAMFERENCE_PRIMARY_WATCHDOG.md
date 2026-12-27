@@ -86,7 +86,16 @@ Windows.
   same bounded repair as any other. On Linux it is asked for as that of a service that hangs, because
   systemd has not given up on it.
 - **Not yet.** The model is watched and alerted on, but not started: the manual start has no
-  way to ask for its safety check alone. A rollback (#198) and a reboot are refused.
+  way to ask for its safety check alone. A rollback (#198) is refused.
+- **Restart of the computer.** Once per episode, after every softer step that applies to a failed
+  service was tried: a restart that was skipped for any other reason than spent tries stops it, and so
+  does a full or unreadable disk. It happens only where nothing would load a model at boot (W3): on
+  Linux, no container has a restart policy or the `ragon.restart` label that Ragon's containers service
+  reads. Where the model server or a sidecar starts itself, the restart is refused and the status page
+  says so. On a Mac and on Windows this cannot be told yet, so it is refused there.
+- **A watchdog that hangs.** On Linux its loop tells systemd that it runs; after 300 silent seconds
+  (`WatchdogSec`) systemd ends it and starts it again. An installed watchdog gets this with the next
+  `install`. launchd and Windows have no such facility in this form.
 - **Shared tries.** On Linux the account's services are looked at and restarted by
   `ragon-node-monitor watchdog-repair`, run as the installation's account. It answers one word and
   keeps the three tries of NODE_HEALTH N3, also for a service that runs and does not answer, which

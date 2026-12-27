@@ -140,6 +140,8 @@ fn linux_restarts_always_and_keeps_its_memory() {
     for line in [
         "ExecStart=\"/usr/local/lib/ragon-watchdog/ragon-primary-watchdog\" run",
         "Restart=always",
+        "WatchdogSec=300",
+        "NotifyAccess=main",
         "StartLimitIntervalSec=0",
         "WantedBy=multi-user.target",
         "Slice=ragonwatchdog.slice",

@@ -28,6 +28,9 @@ struct Computer {
     model: Readiness,
     check: bool,
     updating: bool,
+    boot: u64,
+    /// Nothing loads a model by itself when this computer starts.
+    quiet_boot: bool,
     calls: Vec<String>,
     reads: usize,
 }
@@ -59,6 +62,8 @@ fn computer(platform: Platform) -> Shared {
         model: Readiness::Passing,
         check: true,
         updating: false,
+        boot: 1,
+        quiet_boot: false,
         calls: Vec::new(),
         reads: 0,
     }))
@@ -76,7 +81,10 @@ impl Machine for Hands {
         self.0.borrow().now
     }
     fn boot(&mut self) -> u64 {
-        1
+        self.0.borrow().boot
+    }
+    fn boot_starts_no_model(&mut self) -> bool {
+        self.0.borrow().quiet_boot
     }
     fn unit(&mut self, service: Service) -> Unit {
         self.0.borrow().units[&index(service)]
@@ -776,4 +784,71 @@ mod caches {
             assert_kept(home.path());
         }
     }
+}
+
+/// The reboots that were asked of the computer.
+fn reboots(bench: &Bench) -> usize {
+    let calls = bench.calls();
+    calls.iter().filter(|call| *call == "SoftwareReboot").count()
+}
+
+#[test]
+fn a_service_that_no_softer_step_brings_back_restarts_the_computer_once() {
+    let bench = Bench::new(Platform::Linux);
+    bench.computer.borrow_mut().quiet_boot = true;
+    bench.fail(Service::Web, Unit::Dead);
+    assert_eq!(bench.run(3600), Outcome::AlertOnly);
+    assert_eq!(reboots(&bench), 1);
+    let calls = bench.calls();
+    assert_eq!(calls.last().map(String::as_str), Some("SoftwareReboot"), "{calls:?}");
+    assert!(calls[0].starts_with("restart "), "{calls:?}");
+
+    // The computer came back and the fault is still there: the allowance stays spent.
+    bench.computer.borrow_mut().boot = 2;
+    assert_eq!(bench.run(3600), Outcome::AlertOnly);
+    assert_eq!(reboots(&bench), 1);
+}
+
+#[test]
+fn the_computer_is_never_restarted_where_a_model_would_start_with_it() {
+    let bench = Bench::new(Platform::Linux);
+    bench.fail(Service::Web, Unit::Dead);
+    assert_eq!(bench.run(3600), Outcome::AlertOnly);
+    assert_eq!(reboots(&bench), 0);
+    let skipped = bench.report().skipped;
+    assert!(skipped.contains(&(Step::Reboot, Skip::ModelAtBoot)), "{skipped:?}");
+}
+
+#[test]
+fn the_computer_is_not_restarted_past_a_softer_step_that_was_not_tried() {
+    let bench = Bench::new(Platform::Linux);
+    bench.fail(Service::Web, Unit::Dead);
+    let mut computer = bench.computer.borrow_mut();
+    computer.quiet_boot = true;
+    computer.turns.insert(index(Service::Web), Turn::Unknown);
+    drop(computer);
+    assert_eq!(bench.run(3600), Outcome::AlertOnly);
+    assert!(bench.calls().is_empty());
+
+    let bench = Bench::new(Platform::Linux);
+    bench.fail(Service::Web, Unit::Dead);
+    let mut computer = bench.computer.borrow_mut();
+    computer.quiet_boot = true;
+    computer.disk = Readiness::Failed;
+    drop(computer);
+    bench.run(3600);
+    assert_eq!(reboots(&bench), 0);
+}
+
+#[test]
+fn a_restart_of_the_computer_looks_again() {
+    let bench = Bench::new(Platform::Linux);
+    let request = || ServiceManager::request(&mut &bench.repairs, Action::SoftwareReboot);
+    bench.computer.borrow_mut().quiet_boot = true;
+    // Nothing is failed any more.
+    assert_eq!(request(), RequestResult::Refused);
+    bench.fail(Service::Web, Unit::Dead);
+    bench.computer.borrow_mut().quiet_boot = false;
+    assert_eq!(request(), RequestResult::Refused);
+    assert!(bench.calls().is_empty());
 }
