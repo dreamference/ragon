@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -250,17 +251,25 @@ impl Agent {
     /// Uploads what one rollout gained, from what the hub holds to its last whole line.
     async fn upload(&mut self, hub: &HubClient, local: &Local, report: &mut Report) -> Result<(), String> {
         let Some(mut state) = self.state.rollouts.get(&local.rollout).cloned() else { return Ok(()) };
-        // Read from the last chunk boundary: the bytes before `offset` resume the chain.
-        let bytes = scan::read_from(local, state.chain_len).map_err(|err| format!("could not read it: {err}"))?;
-        let whole = state.chain_len + scan::whole_lines(&bytes) as u64;
+        let read_error = |err: std::io::Error| format!("could not read it: {err}");
+        let (whole, end) = scan::line_bounds(local, state.chain_len).map_err(read_error)?;
         if whole < state.offset {
             return Err("it is shorter than what the hub holds; it was rewritten".to_string());
         }
-        let tail_len = (state.offset - state.chain_len) as usize;
-        let mut chain = Chain::resume(&state.chain, state.chain_len, bytes[..tail_len].to_vec()).ok_or("the agent's state is unreadable")?;
-        let mut new = &bytes[tail_len..(whole - state.chain_len) as usize];
-        while !new.is_empty() {
-            let piece = &new[..new.len().min(sync_store::UPLOAD_CAP)];
+        let tail_len = state.offset.checked_sub(state.chain_len)
+            .filter(|&len| len < sync_store::CHUNK as u64)
+            .ok_or("the agent's state is unreadable")?;
+        let (mut reader, start) = scan::reader_from(local, state.chain_len).map_err(read_error)?;
+        if start != state.chain_len {
+            return Err("it is shorter than what the hub holds; it was rewritten".to_string());
+        }
+        let mut tail = vec![0; tail_len as usize];
+        reader.read_exact(&mut tail).map_err(read_error)?;
+        let mut chain = Chain::resume(&state.chain, state.chain_len, tail).ok_or("the agent's state is unreadable")?;
+        while state.offset < whole {
+            let count = (whole - state.offset).min(sync_store::UPLOAD_CAP as u64) as usize;
+            let mut piece = vec![0; count];
+            reader.read_exact(&mut piece).map_err(read_error)?;
             let params = UploadParams {
                 offset: state.offset,
                 prefix: chain.digest(),
@@ -269,33 +278,38 @@ impl Agent {
                 archived: local.archived,
                 fork_of: state.fork_of.clone().filter(|_| state.offset == 0),
             };
-            match hub.upload(&state.hub_rollout, &params, piece.to_vec()).await? {
+            chain.push(&piece);
+            match hub.upload(&state.hub_rollout, &params, piece).await? {
                 Uploaded::Taken { length, hash } => {
-                    chain.push(piece);
                     if length != chain.len() || hash != chain.digest() {
                         return Err("the hub's hash differs from this device's".to_string());
                     }
                     state.offset = length;
                     state.hash = hash;
-                    new = &new[piece.len()..];
                     report.uploads += 1;
-                    report.bytes += piece.len() as u64;
+                    report.bytes += count as u64;
                 }
                 Uploaded::Mismatch { length, hash } => {
                     // The hub holds more or other than this agent remembers (its state was lost,
                     // or an upload's answer was): resume where the hub is, if it holds this
                     // device's own bytes.
-                    let all = scan::read_from(local, 0).map_err(|err| err.to_string())?;
-                    if length as usize > all.len() || sync_store::prefix_hash(&all[..length as usize]) != hash {
+                    let (reader, _) = scan::reader_from(local, 0).map_err(read_error)?;
+                    let mut prefix = reader.take(length);
+                    let mut recovered = Chain::new();
+                    let mut buffer = [0; 32 * 1024];
+                    loop {
+                        let count = prefix.read(&mut buffer).map_err(read_error)?;
+                        if count == 0 {
+                            break;
+                        }
+                        recovered.push(&buffer[..count]);
+                    }
+                    if recovered.len() != length || recovered.digest() != hash {
                         state.held = Some("the hub's copy differs from this device's file".to_string());
                         self.state.rollouts.insert(local.rollout.clone(), state);
                         return Err("the hub's copy differs from this device's file".to_string());
                     }
-                    let boundary = length - length % sync_store::CHUNK as u64;
-                    chain = Chain::new();
-                    chain.push(&all[..boundary as usize]);
-                    (state.chain, state.chain_len) = chain.saved();
-                    chain.push(&all[boundary as usize..length as usize]);
+                    (state.chain, state.chain_len) = recovered.saved();
                     (state.offset, state.hash) = (length, hash);
                     self.state.rollouts.insert(local.rollout.clone(), state);
                     // The next cycle continues from there.
@@ -318,14 +332,8 @@ impl Agent {
             }
         }
         // Keep the chain at its last boundary, and the file's stamp once it is read to its end.
-        let boundary = state.offset - state.offset % sync_store::CHUNK as u64;
-        if boundary > state.chain_len {
-            let mut fresh = Chain::new();
-            let all = scan::read_from(local, 0).map_err(|err| err.to_string())?;
-            fresh.push(&all[..boundary as usize]);
-            (state.chain, state.chain_len) = fresh.saved();
-        }
-        if whole == state.chain_len + bytes.len() as u64 {
+        (state.chain, state.chain_len) = chain.saved();
+        if whole == end {
             state.stamp = local.stamp;
         }
         if state.offset > 0 {

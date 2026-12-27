@@ -85,16 +85,40 @@ pub fn scan(codex_home: &Path) -> Vec<Local> {
 /// A rollout's bytes from `offset`, decompressed when it is compressed.
 pub fn read_from(local: &Local, offset: u64) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    if local.compressed {
-        let mut decoder = zstd::stream::read::Decoder::new(std::fs::File::open(&local.path)?)?;
-        std::io::copy(&mut (&mut decoder).take(offset), &mut std::io::sink())?;
-        decoder.read_to_end(&mut bytes)?;
-    } else {
-        let mut file = std::fs::File::open(&local.path)?;
-        file.seek(std::io::SeekFrom::Start(offset))?;
-        file.read_to_end(&mut bytes)?;
-    }
+    reader_from(local, offset)?.0.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+/// Open a cursor at a decompressed byte offset, returning the actual position if the file is shorter.
+pub(crate) fn reader_from(local: &Local, offset: u64) -> std::io::Result<(Box<dyn Read + Send>, u64)> {
+    let mut file = std::fs::File::open(&local.path)?;
+    if local.compressed {
+        let mut decoder = zstd::stream::read::Decoder::new(file)?;
+        let skipped = std::io::copy(&mut (&mut decoder).take(offset), &mut std::io::sink())?;
+        Ok((Box::new(decoder), skipped))
+    } else {
+        let skipped = offset.min(file.metadata()?.len());
+        file.seek(std::io::SeekFrom::Start(skipped))?;
+        Ok((Box::new(file), skipped))
+    }
+}
+
+/// Locate the last complete line and EOF, even if a single line exceeds the upload cap.
+pub(crate) fn line_bounds(local: &Local, start: u64) -> std::io::Result<(u64, u64)> {
+    let (mut reader, start) = reader_from(local, start)?;
+    let mut buffer = [0; 32 * 1024];
+    let (mut whole, mut end) = (start, start);
+    loop {
+        let count = reader.read(&mut buffer)?;
+        if count == 0 {
+            return Ok((whole, end));
+        }
+        let complete = whole_lines(&buffer[..count]);
+        if complete > 0 {
+            whole = end + complete as u64;
+        }
+        end += count as u64;
+    }
 }
 
 /// How many of `bytes` are whole lines.
