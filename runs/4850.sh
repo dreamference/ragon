@@ -2,7 +2,7 @@
 # Run script for tracker #4850, the prototype of the telemetry store. est_minutes=6
 # On Linux: 1,000 spans and 1,000 events go through the store's private sockets into its files, and the
 # stock OpenTelemetry Collector reads exactly those back; with one damaged line it does not.
-#   bash runs/4850-prototype.sh
+#   bash runs/4850.sh
 # RAGON_NODE_MONITOR names a built ragon-node-monitor; without it one is built here with cargo.
 # RAGON_RUN_OUT names a folder that keeps the files and the measurements.
 set -u
