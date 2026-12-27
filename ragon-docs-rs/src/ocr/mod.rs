@@ -434,20 +434,90 @@ fn crop(img: &Image, q: &det::Quad) -> Image {
 
 /// What the Arabic route read: the boxes and their text left to right, as the recogniser gives it,
 /// to lines in logical order.
+///
+/// Detection may cut one printed line into several boxes. Those that hold Arabic are put together
+/// as they stand on the page and ordered as one line, read from the right: numbers and Latin words
+/// keep their places in it. A line without Arabic, and a box of its own, are read as they came.
 fn arabic_lines(pieces: Vec<(det::Quad, Line)>) -> Vec<Line> {
-    pieces
-        .into_iter()
-        .map(|(_, mut line)| {
-            line.text = logical_order(&line.text);
-            line
+    let mut lines = Vec::new();
+    for row in printed_lines(&pieces) {
+        let arabic = row
+            .iter()
+            .any(|&i| pieces[i].1.text.chars().any(is_right_to_left));
+        if row.len() == 1 || !arabic {
+            lines.extend(row.iter().map(|&i| Line {
+                text: logical_order(&pieces[i].1.text),
+                score: pieces[i].1.score,
+            }));
+            continue;
+        }
+        let text: Vec<&str> = row.iter().map(|&i| pieces[i].1.text.as_str()).collect();
+        let weight = |i: usize| pieces[i].1.text.chars().count() as f32;
+        let score = row.iter().map(|&i| pieces[i].1.score * weight(i)).sum::<f32>()
+            / row.iter().map(|&i| weight(i)).sum::<f32>().max(1.0);
+        lines.push(Line {
+            // From the right, whatever stands leftmost on the page.
+            text: reorder(&text.join(" "), Some(unicode_bidi::Level::rtl())),
+            score,
+        });
+    }
+    lines
+}
+
+/// The boxes of each printed line, left to right; the lines in the order their first box came in.
+/// Boxes share a line when the middle of one is within the height of the other and no more than two
+/// line heights of blank lie between them: further apart, they are two columns.
+fn printed_lines(pieces: &[(det::Quad, Line)]) -> Vec<Vec<usize>> {
+    // Left, right, top, bottom.
+    let ends: Vec<[f32; 4]> = pieces
+        .iter()
+        .map(|(q, _)| {
+            let of = |axis: usize| {
+                q.iter()
+                    .map(|p| p[axis])
+                    .fold((f32::MAX, f32::MIN), |(a, b), v| (a.min(v), b.max(v)))
+            };
+            let ((left, right), (top, bottom)) = (of(0), of(1));
+            [left, right, top, bottom]
         })
-        .collect()
+        .collect();
+    let mut across: Vec<usize> = (0..pieces.len()).collect();
+    across.sort_by(|&a, &b| ends[a][0].total_cmp(&ends[b][0]));
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    for i in across {
+        let [left, _, top, bottom] = ends[i];
+        let row = rows.iter_mut().find(|row| {
+            let [_, right, above, below] = ends[row[row.len() - 1]];
+            let middle = (top + bottom) / 2.0;
+            let height = (bottom - top).max(below - above);
+            middle > above && middle < below && left - right <= 2.0 * height
+        });
+        match row {
+            Some(row) => row.push(i),
+            None => rows.push(vec![i]),
+        }
+    }
+    rows.sort_by_key(|row| row.iter().copied().min());
+    rows
+}
+
+/// A letter of a script written from the right.
+fn is_right_to_left(c: char) -> bool {
+    matches!(
+        unicode_bidi::bidi_class(c),
+        unicode_bidi::BidiClass::R | unicode_bidi::BidiClass::AL
+    )
 }
 
 /// A line read left to right put into logical order (python-bidi's `get_display`, base
 /// direction from the first strong character).
 pub fn logical_order(text: &str) -> String {
-    let info = unicode_bidi::BidiInfo::new(text, None);
+    reorder(text, None)
+}
+
+/// [`logical_order`] with the base direction given.
+fn reorder(text: &str, base: Option<unicode_bidi::Level>) -> String {
+    let info = unicode_bidi::BidiInfo::new(text, base);
     let mut out = String::new();
     for para in &info.paragraphs {
         out.push_str(&info.reorder_line(para, para.range.clone()));

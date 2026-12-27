@@ -121,8 +121,39 @@ pub fn lock_held(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    lock_held_in(&meta.ino().to_string(), || {
+    lock_held_in(device_of(path, &meta), meta.ino(), || {
         std::fs::read_to_string("/proc/locks").ok()
+    })
+}
+
+/// The device `/proc/locks` names for `path`, as major and minor: the file system's own, which on
+/// btrfs is not the subvolume's device that `stat` answers. The mount table has it, under the
+/// mount the open file is on. `None` where that cannot be read.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn device_of(path: &Path, meta: &std::fs::Metadata) -> Option<(u32, u32)> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let mounted = || {
+        // `O_PATH`: opens nothing of the file itself, so no lock of this process is dropped with it.
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_PATH)
+            .open(path)
+            .ok()?;
+        let info =
+            std::fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
+        let id = info.lines().find_map(|l| l.strip_prefix("mnt_id:"))?.trim();
+        let mounts = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
+        let device = mounts.lines().find_map(|line| {
+            let mut fields = line.split_whitespace();
+            (fields.next()? == id).then(|| fields.nth(1))?
+        })?;
+        let (major, minor) = device.split_once(':')?;
+        Some((major.parse().ok()?, minor.parse().ok()?))
+    };
+    mounted().or_else(|| {
+        let dev = meta.dev() as libc::dev_t;
+        Some((libc::major(dev), libc::minor(dev)))
     })
 }
 
@@ -165,19 +196,27 @@ pub fn lock_held(path: &Path) -> bool {
 }
 
 /// `lock_held` with the reader passed in: up to `PROC_LOCKS_READS` reads, stopping at the first that
-/// lists `inode`, and at the first that cannot be read.
+/// lists `inode` on `device`, and at the first that cannot be read. With no device the inode alone
+/// decides: missing a night shift's lock is the worse mistake.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
-fn lock_held_in(inode: &str, mut read: impl FnMut() -> Option<String>) -> bool {
+fn lock_held_in(
+    device: Option<(u32, u32)>,
+    inode: u64,
+    mut read: impl FnMut() -> Option<String>,
+) -> bool {
     for _ in 0..PROC_LOCKS_READS {
         let Some(locks) = read() else {
             return false;
         };
         let listed = locks.lines().any(|line| {
             // `1: FLOCK  ADVISORY  WRITE 1234 fd:01:5678 0 EOF`
-            line.split_whitespace()
-                .nth(5)
-                .and_then(|id| id.rsplit(':').next())
-                .is_some_and(|ino| ino == inode)
+            line.split_whitespace().nth(5).is_some_and(|id| {
+                let mut parts = id.split(':');
+                let mut hex = || u32::from_str_radix(parts.next()?, 16).ok();
+                let listed = hex().zip(hex());
+                parts.next().and_then(|ino| ino.parse().ok()) == Some(inode)
+                    && device.is_none_or(|device| listed == Some(device))
+            })
         });
         if listed {
             return true;
@@ -1822,7 +1861,7 @@ mod tests {
     /// Feeds `lock_held_in` a read that shows the lock only from read number `from` (1-based).
     fn held_from(from: usize) -> (bool, usize) {
         let mut reads = 0;
-        let held = lock_held_in("5678", || {
+        let held = lock_held_in(Some((0xfd, 1)), 5678, || {
             reads += 1;
             Some(if reads >= from { LOCK_LINE } else { "" }.to_string())
         });
