@@ -103,7 +103,14 @@ def test_log_and_status_read_rotated_events_from_the_scratch_home(capsys) -> Non
     ]
     records.insert(1, {"time": now - 2, "route": "/auth/login", "status": 401, "reason": "BadName"})
     records.insert(
-        2, {"time": now - 1, "route": "/auth/login", "reason": "RefusedSummary", "count": 3}
+        2,
+        {
+            "time": now - 1,
+            "route": "/auth/login",
+            "status": 0,
+            "reason": "RefusedSummary",
+            "count": 3,
+        },
     )
     for row, suffix in zip(
         records, ("", ".failed", ".counts-00.older", ".older", ".recent"), strict=True
