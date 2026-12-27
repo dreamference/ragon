@@ -726,6 +726,11 @@ export interface StartOptions {
   shell?: boolean | string;
   /** What ends with it on Windows; "alone" by default, and "tree" for a script, whose shell ends alone otherwise. */
   hold?: Hold;
+  /**
+   * Windows, with "tree": what the program left running ends with it, before its end is told. For a server whose
+   * script's shell may end alone: another start would put a second server beside the first (ragon-tracker#4163).
+   */
+  endsRest?: boolean;
 }
 
 /** A program the holder started, for those who know Node's `ChildProcess`: its process id is told later, with `spawn`. */
@@ -738,12 +743,16 @@ class HeldProgram extends EventEmitter {
   signalCode: NodeJS.Signals | null = null;
   killed = false;
   private led: Led | null = null;
+  /** Its exit code while the rest of what it started ends. */
+  private ending: number | null = null;
+  private readonly endsRest: boolean;
 
   constructor(private readonly file: string, args: readonly string[], options: StartOptions) {
     super();
     let code = "ENOENT";
     const [stdin, outputs] = Array.isArray(options.stdio) ? [options.stdio[0], undefined] : options.stdio ? ["ignore", options.stdio] as const : ["pipe", undefined];
     const hold = options.hold ?? (options.shell || isBatch(file) ? "tree" : "alone");
+    this.endsRest = options.endsRest === true && hold === "tree";
     try {
       this.led = leadJob(file, args, {
         shell: Boolean(options.shell), cwd: options.cwd, env: options.env, detached: options.detached,
@@ -757,6 +766,7 @@ class HeldProgram extends EventEmitter {
       const { child } = this.led;
       [this.stdin, this.stdout, this.stderr] = [this.led.input ?? null, this.led.stdout ?? null, this.led.stderr ?? null];
       child.once("error", () => { if (child.pid === undefined) this.refused("ERR_NOT_HELD"); });
+      child.once("exit", () => { if (this.ending !== null) this.end(this.ending, null); });
       child.once("close", () => { if (child.pid !== undefined) this.closed(); });
       return;
     }
@@ -781,7 +791,12 @@ class HeldProgram extends EventEmitter {
       this.emit("spawn");
     }
     const code = /^exit (\d+)$/.exec(third ?? "");
-    if (!code || this.over) return;
+    if (!code || this.over || this.ending !== null) return;
+    if (this.endsRest) {
+      // The job goes with the holder, and all that is in it: this program's own children and nothing else.
+      this.ending = Number(code[1]);
+      return this.led!.end();
+    }
     // What it left running stays, as after a program that Node started.
     this.led!.release();
     this.end(Number(code[1]), null);
@@ -825,7 +840,7 @@ class HeldProgram extends EventEmitter {
  * a bare name the one found on PATH, or nothing, and then `error` says ENOENT. A script goes through cmd.exe.
  */
 export function startProgram(file: string, args: readonly string[], options: StartOptions = {}): ChildProcess {
-  const { hold: _, ...node } = options;
+  const { hold: _, endsRest: __, ...node } = options;
   if (process.platform !== "win32") return spawn(file, args, node as SpawnOptions);
   return new HeldProgram(file, args, options) as unknown as ChildProcess;
 }

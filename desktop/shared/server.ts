@@ -309,6 +309,7 @@ export class ChildProcess {
       cwd: this.spec.cwd,
       stdio: ["pipe", "pipe", "pipe"],
       shell: launch.shell,
+      endsRest: true,
     }) as ChildProcessWithoutNullStreams;
     this.child = child;
     // Guard by generation (bumped only on spawn and stop, never on natural exit) so trailing
