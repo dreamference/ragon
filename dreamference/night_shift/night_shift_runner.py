@@ -19,7 +19,6 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Final
@@ -30,6 +29,7 @@ from dreamference.night_shift.night_shift_automations import NightShiftAutomatio
 from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
 from dreamference.night_shift.night_shift_compaction_audit import NightShiftCompactionAudit
 from dreamference.night_shift.night_shift_host import GIB, NIGHT_POOL_SHARE, NightShiftHost
+from dreamference.night_shift.night_shift_idle_window import NightShiftIdleWindow
 from dreamference.night_shift.night_shift_index import NightShiftIndex
 from dreamference.night_shift.night_shift_queue import RUNNABLE_STATUSES, NightShiftQueue
 from dreamference.night_shift.night_shift_recurring import NightShiftRecurring
@@ -48,44 +48,6 @@ MARK_POLL_S: Final[float] = 0.01
 OTHER_RUNS_UNREADABLE: Final[str] = "the machine's other agent runs cannot be read now"
 # A code index refresh is skipped when less than this many seconds of its budget remain.
 MIN_INDEX_BUDGET_S: Final[float] = 60.0
-IDLE_POLL_S: Final[float] = 30.0
-METRICS_MISS_GRACE_S: Final[float] = 120.0
-
-
-@dataclass
-class _IdleWindow:
-    """Continuous idle observations for one model lane before its first task."""
-
-    seconds: float
-    quiet_since: float | None = None
-    last_served: float | None = None
-    first_miss: float | None = None
-    misses: int = 0
-
-    def observe(self, metrics: dict[str, float] | None) -> str | float | None:
-        """Return a refusal or next poll delay, or None once idle."""
-        now = time.time()
-        if metrics is None:
-            # One lost or slow read (a flaky mDNS name) is not a dead server: back off and
-            # retry; only a silence of METRICS_MISS_GRACE_S ends the wait. A miss proves
-            # nothing about idleness, so the quiet period starts over.
-            if self.first_miss is None:
-                self.first_miss = now
-            if now - self.first_miss >= METRICS_MISS_GRACE_S:
-                return "the model server's /metrics does not answer"
-            self.quiet_since = None
-            self.misses += 1
-            return min(IDLE_POLL_S, 2.0**self.misses)
-        self.first_miss, self.misses = None, 0
-        busy = metrics["running"] > 0 or (
-            self.last_served is not None and metrics["served"] != self.last_served
-        )
-        self.last_served = metrics["served"]
-        if busy or self.quiet_since is None:
-            self.quiet_since = now
-        if not busy and now - self.quiet_since >= self.seconds:
-            return None
-        return min(IDLE_POLL_S, max(1.0, self.seconds))
 
 
 class NightShiftRunner:
@@ -363,12 +325,12 @@ class NightShiftRunner:
         idle: float,
         end: datetime,
         notes: list[str],
-    ) -> tuple[list[dict[str, Any]], dict[str, _IdleWindow], str | None]:
+    ) -> tuple[list[dict[str, Any]], dict[str, NightShiftIdleWindow], str | None]:
         reason = cls.host_refusal(local_host)
         if reason:
             return [], {}, reason
         lanes, lane_notes = cls.lanes(local_host, settings)
-        waiting = {lane["host"]: _IdleWindow(idle * 60) for lane in lanes}
+        waiting = {lane["host"]: NightShiftIdleWindow(idle * 60) for lane in lanes}
         reason = cls.wait_for_idle(local_host, ragon_bin, idle, end, waiting)
         notes.extend(lane_notes)
         return lanes, waiting, reason or BackgroundQuietHours.refusal("night")
@@ -412,7 +374,7 @@ class NightShiftRunner:
         ragon_bin: str,
         idle_minutes: float,
         end: datetime,
-        waiting: dict[str, _IdleWindow] | None = None,
+        waiting: dict[str, NightShiftIdleWindow] | None = None,
     ) -> str | None:
         """Waits until nobody has used the model for `idle_minutes`.
 
@@ -424,7 +386,7 @@ class NightShiftRunner:
             while waiting); None once the model has been idle long enough.
         """
         if waiting is None:
-            waiting = {vllm_host: _IdleWindow(idle_minutes * 60)}
+            waiting = {vllm_host: NightShiftIdleWindow(idle_minutes * 60)}
         while True:
             retries = []
             refusal = None
@@ -444,7 +406,7 @@ class NightShiftRunner:
 
     @classmethod
     def _poll_idle(
-        cls, waiting: dict[str, _IdleWindow], host: str, local_host: str, ragon_bin: str
+        cls, waiting: dict[str, NightShiftIdleWindow], host: str, local_host: str, ragon_bin: str
     ) -> str | float | None:
         window = waiting.get(host)
         if window is None:
@@ -551,7 +513,7 @@ class NightShiftRunner:
         notes: list[str],
         context_budget: int | None = None,
         lanes: list[dict[str, Any]] | None = None,
-        waiting: dict[str, _IdleWindow] | None = None,
+        waiting: dict[str, NightShiftIdleWindow] | None = None,
     ) -> None:
         """Starts tasks while the window is open, the machine is quiet and memory admits one more.
 
