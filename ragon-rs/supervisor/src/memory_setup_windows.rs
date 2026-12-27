@@ -8,7 +8,7 @@
 use std::ffi::c_void;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FreeLibrary, HANDLE};
 use windows_sys::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -50,8 +50,16 @@ fn system_drive() -> Option<String> {
 
 /// Beside the node's own folder, which an uninstall removes: administrators alone write below
 /// `Program Files`, and the old values stay for the way back.
+pub fn settings_folder() -> Option<PathBuf> {
+    Some(program_files()?.join("Ragon-Node-Settings"))
+}
+
+pub fn program_files() -> Option<PathBuf> {
+    Some(Path::new(&format!(r"{}\", system_drive()?)).join("Program Files"))
+}
+
 fn record_path() -> Option<PathBuf> {
-    Some(Path::new(&format!(r"{}\", system_drive()?)).join("Program Files").join("Ragon-Node-Settings").join("memory.json"))
+    Some(settings_folder()?.join("memory.json"))
 }
 
 /// A program that runs with administrator rights. The person's own variables can name module folders,
@@ -254,18 +262,35 @@ fn encryption_on(drive: &str) -> Option<bool> {
         "$ErrorActionPreference = 'Stop'; (Get-CimInstance -Namespace root/cimv2/Security/MicrosoftVolumeEncryption \
          -ClassName Win32_EncryptableVolume -Filter \"DriveLetter='{drive}'\").ProtectionStatus"
     );
-    let powershell = system_folder()?.join(r"WindowsPowerShell\v1.0");
-    let out = protected(&powershell.join("powershell.exe"))
-        .ok()?
-        .env("PSModulePath", powershell.join("Modules"))
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .output()
-        .ok()?;
-    match (out.status.success(), String::from_utf8_lossy(&out.stdout).trim()) {
-        (true, "0") => Some(false),
-        (true, "1") => Some(true),
+    match powershell(&script).ok()?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
         _ => None,
     }
+}
+
+/// Windows' own PowerShell with nothing of the person's: no profile, no variables, no module folders.
+/// The script goes in through standard input, which has no limit of length.
+pub fn powershell(script: &str) -> Result<String, String> {
+    let folder = system_folder().ok_or("Windows did not name its folder")?.join(r"WindowsPowerShell\v1.0");
+    let failed = |e: std::io::Error| format!("PowerShell: {e}");
+    let mut child = protected(&folder.join("powershell.exe"))?
+        .env("PSModulePath", folder.join("Modules"))
+        .args(["-NoProfile", "-NonInteractive", "-Command", "& ([scriptblock]::Create([Console]::In.ReadToEnd()))"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    // The scripts have ASCII letters alone, whatever code page the console has.
+    let sent = child.stdin.take().map_or(Ok(()), |mut input| input.write_all(script.as_bytes()));
+    let out = child.wait_with_output().map_err(failed)?;
+    sent.map_err(failed)?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    let why = String::from_utf8_lossy(&out.stderr);
+    Err(format!("PowerShell: {}", why.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("no answer")))
 }
 
 fn free(drive: &str) -> Option<u64> {
@@ -306,22 +331,7 @@ impl Computer for ThisPc {
 
     fn write_record(&mut self, text: Option<&str>) -> Result<(), String> {
         let path = record_path().ok_or("Windows did not name its folder")?;
-        let done = match text {
-            // Replaced in one step: a cut in the middle leaves the earlier record.
-            Some(text) => path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| {
-                let staged = path.with_extension("new");
-                let mut file = std::fs::File::create(&staged)?;
-                file.write_all(text.as_bytes())?;
-                file.sync_all()?;
-                drop(file);
-                std::fs::rename(&staged, &path)
-            }),
-            None => match std::fs::remove_file(&path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                done => done,
-            },
-        };
-        done.map_err(|e| format!("{}: {e}", path.display()))
+        crate::host_setup_windows::keep_file(&path, text)
     }
 
     fn set_page_files(&mut self, entries: &[String]) -> Result<(), String> {

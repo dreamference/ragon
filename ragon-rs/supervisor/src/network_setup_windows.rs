@@ -179,12 +179,7 @@ impl<R: FnMut(&str) -> Result<String, String>> Adapter<R> {
         selected: &ConnectionId,
         rule: &Rule,
     ) -> Result<Option<Preview>, String> {
-        let rule_name = format!(
-            "{}-Setup-{}-{}",
-            tcp_rule_name(&rule.service),
-            selected.adapter,
-            selected.network
-        );
+        let rule_name = rule_name(&rule.service, selected);
         let value = self.run("Read", parameters(selected, rule, &rule_name))?;
         if value.is_null() {
             return Ok(None);
@@ -285,20 +280,30 @@ impl<R: FnMut(&str) -> Result<String, String>> Adapter<R> {
         Ok(())
     }
 
-    fn run(&mut self, operation: &str, mut fields: Vec<(String, Value)>) -> Result<Value, String> {
-        fields.push(("operation".into(), Value::str(operation)));
-        let input = Value::Object(fields).to_json();
-        use std::fmt::Write as _;
-        let mut bytes = String::new();
-        for byte in input.bytes() {
-            let _ = write!(bytes, "{byte:02x}");
-        }
-        let script = format!(
-            "$setupInput = '{bytes}'\n{}",
-            include_str!("network_setup_windows.ps1")
-        );
-        parse((self.0)(&script)?.trim())
+    fn run(&mut self, operation: &str, fields: Vec<(String, Value)>) -> Result<Value, String> {
+        ask(&mut self.0, include_str!("network_setup_windows.ps1"), operation, fields)
     }
+}
+
+/// Runs a setup script with its request in `$setupInput`: hexadecimal, so that no value is ever read
+/// as PowerShell.
+pub fn ask(
+    run: &mut dyn FnMut(&str) -> Result<String, String>,
+    script: &str,
+    operation: &str,
+    mut fields: Vec<(String, Value)>,
+) -> Result<Value, String> {
+    use std::fmt::Write as _;
+    fields.push(("operation".into(), Value::str(operation)));
+    let mut bytes = String::new();
+    for byte in Value::Object(fields).to_json().bytes() {
+        let _ = write!(bytes, "{byte:02x}");
+    }
+    parse(run(&format!("$setupInput = '{bytes}'\n{script}"))?.trim())
+}
+
+pub fn rule_name(service: &str, selected: &ConnectionId) -> String {
+    format!("{}-Setup-{}-{}", tcp_rule_name(service), selected.adapter, selected.network)
 }
 
 fn changes(current: Preview) -> Reconcile {

@@ -118,7 +118,7 @@ pub fn parse(words: &[String]) -> Result<Form, String> {
 }
 
 /// The settings that change, each with its value now and its value after.
-fn changes(settings: &[Setting]) -> Vec<(&Setting, &str)> {
+pub(crate) fn changes(settings: &[Setting]) -> Vec<(&Setting, &str)> {
     settings.iter().filter_map(|setting| if let State::Change(wanted) = &setting.state { Some((setting, wanted.as_str())) } else { None }).collect()
 }
 
@@ -213,7 +213,7 @@ pub fn run(form: &Form, node: &mut dyn Node, console: &mut dyn Console) -> i32 {
 }
 
 /// Writes the old values down, then changes each setting and reads it back. Whether all are as wanted.
-fn change(wanted: &[(&Setting, &str)], node: &mut dyn Node, console: &mut dyn Console) -> bool {
+pub(crate) fn change(wanted: &[(&Setting, &str)], node: &mut dyn Node, console: &mut dyn Console) -> bool {
     let kept = node.record().and_then(|mut rows| {
         for (setting, after) in wanted {
             keep_before(&mut rows, setting, after);
@@ -275,6 +275,11 @@ pub fn read_record(text: &str) -> Result<Vec<Row>, String> {
 
 /// `server setup`, from the command line.
 pub fn run_cli(words: &[String]) -> i32 {
+    // Not in the usage: the scheduled task's words, for a network that has just been connected.
+    #[cfg(windows)]
+    if words == [crate::host_setup_windows::CONNECTED] {
+        return crate::host_setup_windows::connected(&mut crate::host_setup_windows::this_pc(), &mut Terminal);
+    }
     let form = match parse(words) {
         Ok(form) => form,
         Err(message) => {
