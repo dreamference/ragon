@@ -1,6 +1,6 @@
 # The JetBrains plugin's core tests (ide/jetbrains/core: finding `ragon`, the app-server session, the
 # project's one child), tracker issue 153, which need no IDE, and the plugin's own tests, which Gradle
-# runs in a headless IDE it downloads. On pull requests and pushes to main that touch the plugin or the
+# runs in a headless IDE it downloads. On pull requests, and pushes to main or a release line, that touch the plugin or the
 # files its tests read; a failing test fails the job, and the results are kept.
 # The plugin itself is built, packaged and published by jetbrains-plugin.yml.
 #
@@ -16,7 +16,7 @@ on:
       - "ide/vscode/test/vectors/**"
       - ".github/workflows/jetbrains-core.yml"
   push:
-    branches: [main]
+    branches: [main, "next/**"]
     paths: *core
   workflow_dispatch:
 
