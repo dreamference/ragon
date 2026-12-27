@@ -102,6 +102,16 @@ def test_each_page_shows_the_address_as_link_and_text(code: str) -> None:
         assert not re.search(rf"(?<![\d,.\u00a0]){pattern}(?!\d)", band), gone
 
 
+@pytest.mark.parametrize("code", CODES)
+def test_the_footer_links_the_company_papers_index(code: str) -> None:
+    strings = json.loads((I18N.parent / "footer" / f"{code}.json").read_text(encoding="utf-8"))
+    label = strings["footer.legal"]
+    for directory in (WEBSITE / code, WEBSITE / code / "companies"):
+        page = (directory / "index.html").read_text(encoding="utf-8")
+        footer = page[page.index('<footer id="footer">') : page.index("</footer>")]
+        assert f'<a href="https://dreamference.ai/legal/" hreflang="en">{label}</a>' in footer
+
+
 _SKIPPED_DIRS = {".git", ".venv", "node_modules", "target", "__pycache__"}
 
 
