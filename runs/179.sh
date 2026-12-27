@@ -7,12 +7,15 @@ source "${RUN_REPO:?}/runs/common.bash" || exit 1
 source "$RUN_REPO/runs/ci-result.bash" || exit 1
 start_run 179 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
-pin=b11663e0595daa3c800d19c55078340ab1613a17
+# The checkout keeps one record, of the engine it pins; a new pin replaces it.
+records=("$RUN_REPO"/.github/engine-hand-runs/*/)
+pin=$(basename "${records[0]}")
 receipt_dir=".github/engine-hand-runs/$pin"
-if ! command -v python3 >/dev/null || ! test -r "$RUN_REPO/$receipt_dir/pytest.json"; then
+if ! command -v python3 >/dev/null || [[ ${#records[@]} != 1 || ! $pin =~ ^[0-9a-f]{40}$ ]] ||
+    ! test -r "$RUN_REPO/$receipt_dir/pytest.json"; then
     rm -rf -- "$fixture" || exit 1
     trap - EXIT
-    printf '%s\n' 'Hosted evidence pending: Python 3 or the pinned GB10 receipt is unavailable'
+    printf '%s\n' 'Hosted evidence pending: Python 3 or the one pinned GB10 receipt is unavailable'
     exit 75
 fi
 python3 - "$RUN_REPO/$receipt_dir/pytest.json" <<'PY' || exit 1
@@ -32,9 +35,10 @@ for name, phase, outcome in runs[0]["reports"]:
     cases[name, phase] += 1
 names = {name for name, _ in cases}
 expected = Counter((name, phase) for name in names for phase in ("setup", "call", "teardown"))
-if len(names) != 17 or cases != expected:
-    sys.exit("Expected exactly 17 request-span cases with one passing report per phase")
-print("Pinned tiny_request_span: all 17 cases passed")
+# The hosted gate below compares the names with the pinned engine's own cases.
+if len(names) < 17 or cases != expected:
+    sys.exit("Expected at least 17 request-span cases with one passing report per phase")
+print(f"Pinned tiny_request_span: all {len(names)} cases passed")
 PY
 cp "$RUN_REPO/$receipt_dir/pytest.json" "$RUN_EVIDENCE/pinned-pytest.json" || exit 1
 check_ci engine-chat.yml b1d004bfa5bf26e63f69ccf0592d1db359497e51 \
