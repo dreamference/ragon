@@ -91,6 +91,8 @@ DEFAULT_GPU_MEMORY_UTILIZATION: Final[float] = 0.50
 # page cache to stream weights. On unified memory every byte vLLM pins is a byte the compositor,
 # journald and the input stack no longer have.
 HOST_MEMORY_RESERVE_GB: Final[float] = 12.0
+# What docker says when the container to stop is not there.
+_NO_SUCH_CONTAINER = "no such container"
 
 # Comparison values named for readability (PLR2004).
 HTTP_OK: Final[int] = 200
@@ -3096,23 +3098,37 @@ class VLLMServerManager:
             ModelGate.stop_accounts()
             ModelGate.stop_web()
 
-    def stop_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
+    def stop_server(self, port: int = DEFAULT_MODEL_PORT) -> bool:
         """Stops the vLLM Docker container for the given port.
 
         Safe no-op if container is not running.
+
+        Returns:
+            bool: False when docker refused to stop the container (it still runs).
         """
         container_name = f"dreamference-vllm-{port}"
         _say(f"🛑 Stopping vLLM container: {container_name}")
         # Disarmed only once docker says that it is gone: a stop can be refused or cut off, and the
         # server then runs on. Pressure that lasts through a stop still ends the container.
-        subprocess.run(
-            ["docker", "stop", container_name], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+        result = subprocess.run(
+            ["docker", "stop", container_name],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
         )
+        reason = (result.stderr or "").strip()
+        if result.returncode and _NO_SUCH_CONTAINER not in reason.lower():
+            # Docker refused: the server keeps running, so say so and leave its gate up.
+            _say(
+                f"❌ Container {container_name} is still running: {reason or 'docker stop failed'}"
+            )
+            return False
         self._disarm(container_name)
         from dreamference.vllm_server.model_gate import ModelGate
 
         self._end_gate(port, ModelGate.stop)
         _say(f"✅ Container {container_name} stopped.")
+        return True
 
     def remove_server(self, port: int = DEFAULT_MODEL_PORT) -> None:
         """Removes the vLLM Docker container for the given port.
