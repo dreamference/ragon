@@ -77,7 +77,8 @@ def test_next_scaffold_writes_concatenated_css_and_js(
     assert "/*" not in css
     assert css == BUILDER.strip_css_comments(sources + "\n")
     assert css.strip() and js.strip()
-    assert js == (
+    assert not [line for line in js.splitlines() if line.lstrip().startswith("//")]
+    assert js == BUILDER.strip_js_comments(
         "\n".join(
             p.read_text(encoding="utf-8").rstrip("\n")
             for p in sorted((src / "js").glob("*.js"))
@@ -261,6 +262,13 @@ def test_cookie_switch_off_builds_no_consent_script(
     )
 
 
+def test_strip_js_comments_drops_only_whole_comment_lines() -> None:
+    script = '// head\nconst url = "https://example.test/"; // kept\n\n  // indented\n  go(url);\n'
+    assert BUILDER.strip_js_comments(script) == (
+        'const url = "https://example.test/"; // kept\n  go(url);\n'
+    )
+
+
 def test_cookie_switch_on_puts_consent_js_in_next_js_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -273,7 +281,7 @@ def test_cookie_switch_on_puts_consent_js_in_next_js_only(
     )
     assert holders == ["next/next.js"]
     consent = (WEBSITE / "src" / "next" / "js" / "consent.js").read_text(encoding="utf-8")
-    assert consent.rstrip("\n") in (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
+    assert BUILDER.strip_js_comments(consent) in (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
     assert not any(
         BANNER_MARKUP.search(text) for path, text in texts.items() if "next" in path.parts
     )
