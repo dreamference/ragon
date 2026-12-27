@@ -35,6 +35,7 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
 _WINDOWS: Final = "win32"
+_LINUX: Final = "linux"
 _STOP: Final = "stop"
 _REMOVE: Final = "remove"
 USAGE: Final[str] = (
@@ -144,7 +145,7 @@ class AdvisorCommand:
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
             drafts=cls._enabled("advisor_drafts", config_path),
-            out_of_preview=sys.platform == "linux"
+            out_of_preview=sys.platform == _LINUX
             and cls._enabled("advisor_out_of_preview", config_path, default=True),
         )
         chain = replace(
