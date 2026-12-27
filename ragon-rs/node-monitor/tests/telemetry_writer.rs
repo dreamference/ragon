@@ -252,8 +252,6 @@ fn threads(monitor: &Monitor) -> Vec<String> {
 
 #[test]
 fn a_switch_that_goes_on_and_off_quickly_leaves_one_writer_and_off_leaves_no_thread() {
-    const ON: &str = "[features]\ntelemetry = true\n";
-    const OFF: &str = "[features]\ntelemetry = false\n";
     let home = tempfile::tempdir_in("/tmp").unwrap();
     let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
     let socket = telemetry.join("engine.sock");
@@ -356,8 +354,6 @@ impl Appearing {
 
 /// `retry`: the start that the store holds is not the first one, which another writer's lock refused.
 fn a_start_that_the_switch_overtakes_makes_no_endpoint(retry: bool) {
-    const ON: &str = "[features]\ntelemetry = true\n";
-    const OFF: &str = "[features]\ntelemetry = false\n";
     let home = tempfile::tempdir_in("/tmp").unwrap();
     let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
     std::fs::create_dir_all(&telemetry).unwrap();
@@ -405,44 +401,341 @@ fn a_store_that_lets_go_of_a_later_start_after_the_switch_off_gets_no_endpoint()
     a_start_that_the_switch_overtakes_makes_no_endpoint(true);
 }
 
-/// Loaded before the C library: the named system call on the named path first waits at a named pipe,
-/// as on a disk that does not answer.
-const HELD_CALLS: &str = r#"
+/// Loaded before the C library: writes down each system call on a file below HELD_BELOW, and the one that
+/// HELD_STEP names (`unlink app.sock#1`, the first of its kind) first waits at a named pipe, as on a disk
+/// that does not answer.
+const HELD_CALLS: &str = r##"
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/un.h>
 #include <unistd.h>
-static void hold(const char *call, const char *path) {
-    const char *held = getenv("HELD_CALL"), *held_path = getenv("HELD_PATH");
-    if (!held || !held_path || strcmp(held, call) || strcmp(held_path, path)) return;
-    int fd = open(getenv("HELD_GATE"), O_RDONLY | O_CLOEXEC);
-    char c;
-    if (fd >= 0) { if (read(fd, &c, 1)) {} close(fd); }
+static int seen;
+static void step(const char *call, const char *path) {
+    const char *below = getenv("HELD_BELOW"), *held = getenv("HELD_STEP");
+    if (!below || strncmp(path, below, strlen(below))) return;
+    int before = errno;
+    const char *name = strrchr(path, '/') + 1;
+    char said[300];
+    int n = snprintf(said, sizeof said, "%s %s\n", call, strstr(name, ".jsonl") ? "segment" : name);
+    int log = syscall(SYS_openat, AT_FDCWD, getenv("HELD_LOG"), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (syscall(SYS_write, log, said, n)) {}
+    syscall(SYS_close, log);
+    if (held && !strncmp(held, said, n - 1) && held[n - 1] == '#'
+        && __atomic_add_fetch(&seen, 1, __ATOMIC_SEQ_CST) == atoi(held + n)) {
+        int gate = syscall(SYS_openat, AT_FDCWD, getenv("HELD_GATE"), O_RDONLY | O_CLOEXEC, 0);
+        if (syscall(SYS_read, gate, said, 1)) {}
+        syscall(SYS_close, gate);
+    }
+    errno = before;
 }
-int unlink(const char *path) {
-    int (*real)(const char *) = dlsym(RTLD_NEXT, "unlink");
-    hold("unlink", path);
-    return real(path);
+static void step_at(const char *call, int fd, const char *name) {
+    char link[40], path[600];
+    if (name[0] == '/') return step(call, name);
+    int before = errno;
+    snprintf(link, sizeof link, "/proc/self/fd/%d", fd);
+    ssize_t n = readlink(link, path, 300);
+    if (n > 0) {
+        snprintf(path + n, sizeof path - n, "%s%s", *name ? "/" : "", name);
+        step(call, path);
+    }
+    errno = before;
 }
+#define REAL(name) __typeof__(&name) real = (__typeof__(&name))dlsym(RTLD_NEXT, #name)
+int open64(const char *path, int flags, ...) {
+    REAL(open64);
+    va_list more;
+    va_start(more, flags);
+    mode_t mode = flags & O_CREAT ? va_arg(more, mode_t) : 0;
+    va_end(more);
+    step("open", path);
+    return real(path, flags, mode);
+}
+int mkdir(const char *path, mode_t mode) { REAL(mkdir); step("mkdir", path); return real(path, mode); }
+int chmod(const char *path, mode_t mode) { REAL(chmod); step("chmod", path); return real(path, mode); }
+int unlink(const char *path) { REAL(unlink); step("unlink", path); return real(path); }
+int rename(const char *from, const char *to) { REAL(rename); step("rename", to); return real(from, to); }
+DIR *opendir(const char *path) { REAL(opendir); step("list", path); return real(path); }
+int statx(int fd, const char *restrict name, int flags, unsigned mask, struct statx *restrict to) {
+    REAL(statx);
+    if (name && *name) step_at("stat", fd, name);
+    return real(fd, name, flags, mask, to);
+}
+ssize_t read(int fd, void *to, size_t size) { REAL(read); step_at("read", fd, ""); return real(fd, to, size); }
+ssize_t write(int fd, const void *from, size_t size) { REAL(write); step_at("write", fd, ""); return real(fd, from, size); }
 int bind(int fd, const struct sockaddr *to, socklen_t size) {
-    int (*real)(int, const struct sockaddr *, socklen_t) = dlsym(RTLD_NEXT, "bind");
-    if (to->sa_family == AF_UNIX) hold("bind", ((const struct sockaddr_un *)to)->sun_path);
+    REAL(bind);
+    if (to->sa_family == AF_UNIX) step("bind", ((const struct sockaddr_un *)to)->sun_path);
     return real(fd, to, size);
 }
-"#;
+"##;
 
-/// The switch goes off while the system call `call` of the start waits for the disk at the endpoint
-/// `name`; what appears in the folder from then on.
-fn appears_after_a_switch_off_during(call: &str, name: &str) -> Vec<String> {
+const ON: &str = "[features]\ntelemetry = true\n";
+const OFF: &str = "[features]\ntelemetry = false\n";
+/// The trace of [`SPAN`], and those of the spans sent while the switch is off and after it is on again.
+const BEFORE: &str = "0af7651916cd43dd8448eb211c80319c";
+const WHILE_OFF: &str = "0ff00000000000000000000000000000";
+const ON_AGAIN: &str = "0a000000000000000000000000000000";
+/// What the store of [`HeldRun::new`] has already counted as expired.
+const EXPIRED: u64 = 5;
+
+/// A monitor whose telemetry writer may be held at one step of its work on the disk.
+struct HeldRun {
+    home: tempfile::TempDir,
+    telemetry: std::path::PathBuf,
+    manager: ServiceManager,
+    monitor: Monitor,
+}
+
+impl HeldRun {
+    /// `used`: the folder of a writer that was killed, with its sockets, its counters and a record that
+    /// is past its time. Otherwise there is no folder yet. The switch is on.
+    fn new(library: &Path, used: bool, step: Option<&str>) -> HeldRun {
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let state = home.path().join(".local/state");
+        let telemetry = state.join("dreamference/logs/telemetry");
+        if used {
+            std::fs::create_dir_all(telemetry.join("traces")).unwrap();
+            for component in components() {
+                let socket = telemetry.join(format!("{component}.sock"));
+                drop(std::os::unix::net::UnixListener::bind(socket).unwrap());
+            }
+            let counters = format!(r#"{{"written":9,"dropped":{{"expired":{EXPIRED}}}}}"#);
+            std::fs::write(telemetry.join("counters.json"), counters).unwrap();
+            let old = telemetry.join("traces/0000000001000-000001.jsonl");
+            std::fs::write(old, "{}\n").unwrap();
+        }
+        let gate = home.path().join("gate");
+        hang(&gate);
+        let notify = home.path().join("notify");
+        let manager = ServiceManager::listen(&notify);
+        switch(home.path(), ON);
+        let log = home.path().join("steps");
+        let mut more = vec![
+            ("LD_PRELOAD", library),
+            ("HELD_BELOW", &state),
+            ("HELD_LOG", &log),
+            ("HELD_GATE", &gate),
+        ];
+        more.extend(step.map(|step| ("HELD_STEP", Path::new(step))));
+        let monitor = start_with(home.path(), Some(&notify), &more);
+        HeldRun {
+            telemetry,
+            manager,
+            monitor,
+            home,
+        }
+    }
+
+    /// The steps so far, each with its number among its like.
+    fn steps(&self) -> Vec<String> {
+        let log = std::fs::read_to_string(self.home.path().join("steps")).unwrap_or_default();
+        let mut seen = std::collections::HashMap::new();
+        log.lines()
+            .map(|step| {
+                let n = seen.entry(step).or_insert(0);
+                *n += 1;
+                format!("{step}#{n}")
+            })
+            .collect()
+    }
+
+    /// The other end of the pipe, once the writer waits there.
+    fn held(&self) -> Option<File> {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(self.home.path().join("gate"))
+            .ok()
+    }
+
+    fn is_held(&self) -> File {
+        let start = Instant::now();
+        loop {
+            if let Some(held) = self.held() {
+                return held;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "the disk holds nothing"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn saved(&self) -> serde_json::Value {
+        let text = std::fs::read(self.telemetry.join("counters.json")).unwrap_or_default();
+        serde_json::from_slice(&text).unwrap_or_default()
+    }
+
+    fn stores(&self, trace: &str) -> bool {
+        stored(&self.telemetry).contains(trace)
+    }
+
+    /// Sends the engine's span, when somebody listens.
+    fn span(&self, trace: &str) -> Option<UnixStream> {
+        let mut engine = UnixStream::connect(self.telemetry.join("engine.sock")).ok()?;
+        put(&mut engine, &SPAN.replace(BEFORE, trace));
+        Some(engine)
+    }
+}
+
+/// One frame; a writer that takes no more is no fault here.
+fn put(wire: &mut UnixStream, json: &str) {
+    let _ = wire.write_all(&(json.len() as u32).to_be_bytes());
+    let _ = wire.write_all(json.as_bytes());
+}
+
+/// In the order in which the writer makes their endpoints.
+fn components() -> Vec<&'static str> {
+    let named = ragon_log::telemetry::OPERATIONS.iter();
+    let mut components: Vec<_> = named.map(|(component, _)| *component).collect();
+    components.dedup();
+    components
+}
+
+/// The steps of a start, and those of a writer that stores one span and is switched off.
+fn steps_of_a_run(library: &Path, used: bool) -> (Vec<String>, Vec<String>) {
+    let run = HeldRun::new(library, used, None);
+    wait_for("no writer runs", || run.span(BEFORE).is_some());
+    wait_for("the span is not counted", || {
+        run.saved()["written"].as_u64() == Some(if used { 10 } else { 1 })
+    });
+    switch(run.home.path(), OFF);
+    wait_for("a thread stays", || threads(&run.monitor).is_empty());
+    let mut start = run.steps();
+    let last = format!("chmod {}.sock#1", components().last().unwrap());
+    let served = start.iter().position(|step| *step == last).unwrap() + 1;
+    let serving = start.split_off(served);
+    (start, serving)
+}
+
+/// The disk holds `step`, telemetry goes off, producers send, telemetry goes `on_again` or not, and the
+/// disk lets go.
+fn a_switch_off_at(library: &Path, used: bool, step: &str, serving: bool, on_again: bool) {
+    let run = HeldRun::new(library, used, Some(step));
+    let mut producer = None;
+    let mut held = None;
+    if serving {
+        let engine = run.telemetry.join("engine.sock");
+        wait_for("no writer runs", || UnixStream::connect(&engine).is_ok());
+        producer = run.span(BEFORE);
+        let counted = || run.saved()["written"].as_u64() > Some(if used { 9 } else { 0 });
+        let start = Instant::now();
+        while held.is_none() && !counted() {
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "neither stored nor held"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            held = run.held();
+        }
+    } else {
+        held = Some(run.is_held());
+    }
+    switch(run.home.path(), OFF);
+    // Else it is a step of the writer's end.
+    let held = held.unwrap_or_else(|| run.is_held());
+    run.manager
+        .hears_three_rounds("switched off while the disk holds a step");
+    let done = run.steps();
+
+    // To whoever listens still: a span, and a report that would be counted.
+    let mut wires = Vec::from_iter(producer.take());
+    wires.extend(run.span(WHILE_OFF));
+    for component in components() {
+        let socket = run.telemetry.join(format!("{component}.sock"));
+        wires.extend(UnixStream::connect(socket));
+    }
+    for wire in &mut wires {
+        put(wire, r#"{"dropped":{"unavailable":1}}"#);
+        put(wire, &SPAN.replace(BEFORE, WHILE_OFF));
+    }
+    if on_again {
+        switch(run.home.path(), ON);
+        run.manager.hears_three_rounds("switched on again");
+    }
+    std::fs::remove_file(run.home.path().join("gate")).unwrap();
+    drop(held);
+
+    if on_again {
+        // One sent to an endpoint that is just removed is lost: sent again.
+        wait_for("no writer runs after the switch is on again", || {
+            drop(run.span(ON_AGAIN));
+            run.stores(ON_AGAIN)
+        });
+        switch(run.home.path(), OFF);
+    }
+    wait_for("a thread stays", || threads(&run.monitor).is_empty());
+    run.manager.hears_three_rounds("off");
+    assert!(threads(&run.monitor).is_empty());
+
+    assert!(!run.stores(WHILE_OFF), "stored what was sent while off");
+    let saved = run.saved();
+    assert!(
+        saved["dropped"]["unavailable"].is_null(),
+        "counted what was sent while off: {saved}"
+    );
+    assert_eq!(
+        run.stores(BEFORE),
+        serving,
+        "the span from before the switch-off"
+    );
+    for component in components() {
+        let socket = run.telemetry.join(format!("{component}.sock"));
+        let made = run.steps().contains(&format!("bind {component}.sock#1"));
+        assert!(!(made && socket.exists()), "{component}.sock stays");
+    }
+    if !serving && !on_again {
+        let said = std::fs::read_to_string(run.home.path().join("stderr")).unwrap();
+        assert!(!said.contains("telemetry: on"), "{said}");
+        let kind = |step: &str| step.split('#').next().unwrap().to_owned();
+        let expired = done.iter().any(|step| kind(step) == "open segment");
+        let steps = run.steps();
+        for next in steps[done.len()..].iter().map(|step| kind(step)) {
+            let (call, name) = next.split_once(' ').unwrap();
+            let fine = match (call, name) {
+                // The rest of a file that is being read.
+                ("read", name) if name != "segment" => next == kind(&done[done.len() - 1]),
+                ("stat" | "unlink", socket) if socket.ends_with(".sock") => {
+                    done.contains(&format!("bind {socket}#1"))
+                }
+                ("read" | "unlink", "segment") => expired,
+                (_, "counters.json.new") | ("rename", "counters.json") => expired,
+                _ => false,
+            };
+            assert!(fine, "{next} after the switch-off");
+        }
+    }
+    if used {
+        let waits = run
+            .telemetry
+            .join("traces/0000000001000-000001.jsonl")
+            .exists();
+        let expired = saved["dropped"]["expired"].as_u64().unwrap();
+        assert_eq!(
+            expired + u64::from(waits),
+            EXPIRED + 1,
+            "the count of removed records"
+        );
+    }
+}
+
+/// Every step of the writer's work on the disk, as a run of its own names them: what is sent while the
+/// switch is off is never stored, also when it is on again before the disk lets go; a start makes no
+/// other step, except to remove its endpoints and to keep the count of the expired records.
+#[test]
+fn a_switch_off_at_any_step_that_the_disk_holds_is_for_good() {
     let home = tempfile::tempdir_in("/tmp").unwrap();
-    let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
-    std::fs::create_dir_all(&telemetry).unwrap();
-    // Of a writer that was killed.
-    drop(std::os::unix::net::UnixListener::bind(telemetry.join(name)).unwrap());
     let (source, library) = (home.path().join("held.c"), home.path().join("held.so"));
     std::fs::write(&source, HELD_CALLS).unwrap();
     let built = Command::new("cc")
@@ -452,69 +745,58 @@ fn appears_after_a_switch_off_during(call: &str, name: &str) -> Vec<String> {
         .status()
         .unwrap();
     assert!(built.success());
-    let gate = home.path().join("gate");
-    hang(&gate);
-    let notify = home.path().join("notify");
-    let manager = ServiceManager::listen(&notify);
-    switch(home.path(), "[features]\ntelemetry = true\n");
-    let monitor = start_with(
-        home.path(),
-        Some(&notify),
-        &[
-            ("LD_PRELOAD", &library),
-            ("HELD_CALL", Path::new(call)),
-            ("HELD_PATH", &telemetry.join(name)),
-            ("HELD_GATE", &gate),
-        ],
+
+    let mut cases = Vec::new();
+    let (new, _) = steps_of_a_run(&library, false);
+    let (start, serving) = steps_of_a_run(&library, true);
+    let folder = new
+        .iter()
+        .position(|step| step == "open writer.lock#1")
+        .unwrap();
+    for on_again in [false, true] {
+        cases.extend(new[..folder].iter().map(|s| (false, s, false, on_again)));
+        cases.extend(start.iter().map(|s| (true, s, false, on_again)));
+        cases.extend(serving.iter().map(|s| (true, s, true, on_again)));
+    }
+    println!(
+        "{} steps of a start, {} of a writer",
+        folder + start.len(),
+        serving.len()
     );
 
-    let held = writer_waits_at(&gate);
-    switch(home.path(), "[features]\ntelemetry = false\n");
-    manager.hears_three_rounds("switched off while the writer starts");
-    assert_eq!(threads(&monitor), ["telemetry"]);
-    let appearing = Appearing::watch(&telemetry);
-    std::fs::remove_file(&gate).unwrap();
-    drop(held);
-    wait_for("a thread stays", || threads(&monitor).is_empty());
-    manager.hears_three_rounds("off");
-    assert!(threads(&monitor).is_empty());
-    let left = std::fs::read_dir(&telemetry).unwrap();
-    let mut left: Vec<_> = left.map(|file| file.unwrap().file_name()).collect();
-    left.sort();
-    assert_eq!(left, ["traces", "writer.lock"]);
-    assert_eq!(stored(&telemetry), "");
-    let said = std::fs::read_to_string(home.path().join("stderr")).unwrap();
-    assert!(!said.contains("telemetry: on"), "{said}");
-    let appeared = appearing.names();
-
-    switch(home.path(), "[features]\ntelemetry = true\n");
-    wait_for("the writer did not start when switched on again", || {
-        UnixStream::connect(telemetry.join("engine.sock")).is_ok()
+    let (next, failed) = (
+        std::sync::atomic::AtomicUsize::new(0),
+        std::sync::Mutex::new(Vec::new()),
+    );
+    std::thread::scope(|scope| {
+        for _ in 0..32 {
+            scope.spawn(|| {
+                while let Some(&(used, step, serving, on_again)) =
+                    cases.get(next.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+                {
+                    let case = || a_switch_off_at(&library, used, step, serving, on_again);
+                    if let Err(why) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(case)) {
+                        let text = why.downcast_ref::<&str>().map(|why| (*why).to_owned());
+                        let why = why.downcast_ref::<String>().cloned().or(text);
+                        let when = match (serving, used) {
+                            (true, _) => "serving",
+                            (false, true) => "start",
+                            (false, false) => "first start",
+                        };
+                        let again = if on_again { "off, on" } else { "off" };
+                        let line = format!("{when}, {step}, {again}: {}", why.unwrap_or_default());
+                        failed.lock().unwrap().push(line);
+                    }
+                }
+            });
+        }
     });
-    appeared
-}
-
-#[test]
-fn a_switch_off_while_the_first_dead_socket_is_removed_makes_no_endpoint() {
-    let appeared = appears_after_a_switch_off_during("unlink", "app.sock");
-    assert_eq!(appeared, [""; 0]);
-}
-
-#[test]
-fn a_switch_off_while_the_last_dead_socket_is_removed_makes_no_endpoint() {
-    let appeared = appears_after_a_switch_off_during("unlink", "sglang.sock");
-    assert_eq!(appeared, [""; 0]);
-}
-
-/// The kernel makes the one it was asked for; the next step removes it.
-#[test]
-fn a_switch_off_while_the_first_endpoint_is_made_leaves_none_and_makes_no_other() {
-    let appeared = appears_after_a_switch_off_during("bind", "app.sock");
-    assert_eq!(appeared, ["app.sock"]);
-}
-
-#[test]
-fn a_switch_off_while_the_last_endpoint_is_made_leaves_none_and_serves_none() {
-    let appeared = appears_after_a_switch_off_during("bind", "sglang.sock");
-    assert_eq!(appeared, ["sglang.sock"]);
+    let failed = failed.into_inner().unwrap();
+    assert!(
+        failed.is_empty(),
+        "{} of {} failed:\n{}",
+        failed.len(),
+        cases.len(),
+        failed.join("\n")
+    );
 }
