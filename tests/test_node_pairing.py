@@ -571,8 +571,8 @@ def test_node_push_recorded_ssh(push_recording, existing_key, receiver, tmp_path
         for argv, _ in push_recording.events[len(events) :]
         if argv[0] == "ssh" and "-G" not in argv
     ]
-    assert requests == ["info", "true", "certificate-read"]
-    assert push_recording.pauses == [10, 30, 60]  # a pairing that was there: one try, no pause
+    # A pairing that was there: one read, and no pause beyond the fresh pairing's three.
+    assert (requests, push_recording.pauses) == (["info", "true", "certificate-read"], [10, 30, 60])
     push_recording.failure = "offline"
     previous = saved.read_bytes()
     assert not NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, identity)
