@@ -63,8 +63,8 @@ export const forgeText = localized({
   backupNoDestination: "No destination received a copy",
   backupSavedToFolder: "Saved to the backup folder",
   backupDestinationWarnings: {
-    missing: "No backup destination is configured. Pair a node or choose a backup folder.",
-    same_disk: "The backup folder is on the same disk as the forge.",
+    missing: "No backup destination is configured. The backup stays on the forge's own disk and does not protect against a disk failure. Pair a node or choose a folder on another disk.",
+    same_disk: "The backup folder is on the same disk as the forge. It does not protect against a disk failure.",
     unavailable: "The selected backup destination is unavailable.",
   },
   backupDumpFailed: "The Forge dump failed.",
