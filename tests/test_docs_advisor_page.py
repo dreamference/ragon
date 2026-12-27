@@ -82,9 +82,7 @@ def test_the_user_page_says_where_the_advisor_runs_and_that_windows_comes_later(
             assert "advisor_windows_pair" not in path.read_text(encoding="utf-8"), path
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     assert "| Two DGX Spark |" in page
-    assert (
-        "| Three Macs | Experimental: see [Advisor on three Macs](advisor-three-macs.md). |" in page
-    )
+    assert "| Three Macs | Preview: see [Advisor on three Macs](advisor-three-macs.md). |" in page
     assert "| Windows | Not yet. The advisor for Windows comes in Ragon 0.9.13." in page
     assert "Windows" not in page.replace(
         "| Windows | Not yet. The advisor for Windows", ""
@@ -170,7 +168,7 @@ def test_the_setup_page_promises_an_earlier_setup_back_only_where_setup_restores
 
 @pytest.mark.parametrize(
     "setting, title",
-    [("", "Advisor (preview)"), ("false", "Advisor (preview)"), ("true", "Advisor")],
+    [("", "Advisor"), ("true", "Advisor"), ("false", "Advisor (preview)")],
 )
 def test_published_advisor_label(tmp_path, monkeypatch, setting, title):
     """The site and its Markdown copy show the release label selected by the build."""
@@ -187,5 +185,5 @@ def test_published_advisor_label(tmp_path, monkeypatch, setting, title):
     hook["on_post_build"]({"site_dir": str(tmp_path)})
     assert rendered.splitlines()[0] == f"# {title}"
     assert (tmp_path / "terminal/advisor/index.md").read_text() == rendered
-    if setting == "true":
-        assert "preview" not in rendered.lower()
+    if setting != "false":
+        assert "preview" not in rendered.replace("| Three Macs | Preview: see", "").lower()
