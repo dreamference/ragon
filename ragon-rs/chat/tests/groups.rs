@@ -1895,7 +1895,8 @@ async fn bug_3730_a_group_is_told_every_file_there_is_room_for() {
 async fn bug_2957_a_direct_chats_command_is_not_cut_inside_a_character() {
     for (messenger, limit) in MESSENGERS {
         // A flag, a hand with its colour, a letter with its accent: two code points that are one character.
-        for letter in ["🇩🇪", "👍🏽", "e\u{301}"] {
+        // An accent of its own is written out on the card (#4286).
+        for (letter, shown) in [("🇩🇪", "🇩🇪"), ("👍🏽", "👍🏽"), ("e\u{301}", "e\\u{301}")] {
             for before in ["echo ", "echo x"] {
                 let command = format!("{before}{}; rm -rf build", letter.repeat(1_500));
                 let (_, notice, card) = asked(messenger, json!({ "command": command, "cwd": "/w" })).await;
@@ -1904,8 +1905,8 @@ async fn bug_2957_a_direct_chats_command_is_not_cut_inside_a_character() {
                 let (outside, inside) = shown_on(messenger, &text);
                 let read = inside.trim_matches('\n').trim_start_matches("│ ").trim_end_matches('…');
                 let letters = read.strip_prefix(before).unwrap();
-                assert_eq!(letters.replace(letter, ""), "", "{messenger}: a part of {letter} at the end");
-                let left = 1_500 - letters.matches(letter).count() + "; rm -rf build".len();
+                assert_eq!(letters.replace(shown, ""), "", "{messenger}: a part of {letter} at the end");
+                let left = 1_500 - letters.matches(shown).count() + "; rm -rf build".len();
                 assert_eq!(not_shown(&outside), Some(left), "{messenger} {letter}: counted as they are read\n{outside}");
             }
         }
