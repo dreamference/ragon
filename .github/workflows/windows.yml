@@ -152,7 +152,7 @@ jobs:
           rm -rf "$RUNNER_TEMP/tests"
           mkdir "$RUNNER_TEMP/tests"
           cp -r ragon-rs/tests/support "$RUNNER_TEMP/tests/support"
-          for crate in airgapped node-locator skills model-transfer; do
+          for crate in airgapped node-locator sandbox-network skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
             (cd "$RUNNER_TEMP/$crate" && cargo test --release)
