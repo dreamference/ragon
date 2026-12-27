@@ -1478,9 +1478,7 @@ def test_a_translation_with_other_figures_is_not_shown(monkeypatch: pytest.Monke
 
 @pytest.mark.parametrize("title", ["Four node platforms", "Do I need a DGX Spark?"])
 @pytest.mark.parametrize("is_range", [False, True])
-def test_telugu_hardware_quote(
-    title: str, is_range: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_telugu_hardware_quote(title: str, is_range: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     builder = retrieval.site_builder(ROOT).WebsiteBuilder
     strings = builder.next_strings
     english = "M3 or later with 48 GB or more; by hand on M5 from 32 GB"

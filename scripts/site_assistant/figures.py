@@ -223,6 +223,11 @@ UNIT: Final[re.Pattern[str]] = re.compile(
     rf"[{SPACES}-]?({'|'.join(sorted(map(re.escape, UNITS), key=len, reverse=True))})"
     r"(?![a-zA-Z0-9\u00c0-\u024f\u0400-\u04ff\u0620-\u06d3\u1e00-\u1eff])"
 )
+TELUGU: Final[str] = "te"
+# The two Mac requirements occur together in the platforms list and the FAQ.
+MAC_REQUIREMENTS: Final[re.Pattern[str]] = re.compile(
+    r"\(M3 or later with ([0-9]+) GB or more; by hand on M5 from ([0-9]+) GB;"
+)
 # A size before its figure, as Swahili has it: "GB 128". One that follows a figure is that figure's.
 SIZE_FIRST: Final[re.Pattern[str]] = re.compile(
     rf"(?:^|(?<=[(])|(?<=[^\W\d][{SPACES}]))([KMGTP]i?B)[{SPACES}]$"
@@ -464,6 +469,10 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
         other: The translated one.
         other_style: How its language writes figures.
     """
+    if other_style.code == TELUGU and (mac := MAC_REQUIREMENTS.search(text)):
+        # Match both complete clauses, including which minimum belongs to which Mac.
+        telugu = f"(M3 లేదా కొత్తది, {mac[1]} GB+; M5: {mac[2]} GB+ చేత్తో;"
+        other = other.replace(telugu, mac[0], 1)
     english = figures(text, style, READINGS[0])
     # A space between two groups of digits may stand between thousands, or between two figures.
     for pattern in READINGS:
