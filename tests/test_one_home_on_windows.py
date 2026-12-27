@@ -56,3 +56,21 @@ def test_no_part_reads_home_by_a_rule_of_its_own() -> None:
     assert len(found) > 5, "the search no longer finds the rule itself"
     assert sorted(found - MAY_READ_HOME.keys()) == []
     assert sorted(MAY_READ_HOME.keys() - found) == [], "no longer needed here"
+
+
+#: A child process given a home of the test's own through `HOME`.
+GIVES_HOME = re.compile(r"""\.env\(\s*"HOME"\s*,""")
+GIVES_PROFILE = re.compile(r"""\s*[^\n]*\n\s*\.env\(\s*"USERPROFILE"\s*,""")
+
+
+def test_runner_tests_give_a_child_both_names_of_its_home() -> None:
+    """Windows reads `USERPROFILE` first, so `HOME` alone leaves the child in the user's own folder (#2678)."""
+    seen, alone = 0, []
+    for source in sorted((CRATES / "automations-runner" / "tests").glob("*.rs")):
+        text = source.read_text(encoding="utf-8")
+        for given in GIVES_HOME.finditer(text):
+            seen += 1
+            if not GIVES_PROFILE.match(text, given.end()):
+                alone.append(f"{source.name}:{text.count(chr(10), 0, given.start()) + 1}")
+    assert seen, "the search no longer finds a child that is given a home"
+    assert alone == []
