@@ -437,6 +437,7 @@ export function DashboardView({ state, node, session, phone, primaryCatalogue, j
               checked={state.selectedNodes.includes(card.id)}
               onChange={() => handlers.onToggleSelect(card.id)} /></td>}
             <th scope="row">{card.name} ({card.role === "primary" ? t.primaryRole : t.memberRole})
+              {card.accountWriterNotice && <div role="status">{card.accountWriterNotice}</div>}
               {!card.paired && <div>{t.unpairedNotice}: <code>{t.unpairedCommand(card.name)}</code></div>}
               {fields.offline && <OfflineRecoveryActions card={card} busy={state.busy} handlers={handlers} />}</th>
             <td {...askAnchor("dashboard", "fact.dashboard.state", card.id)}>{fields.statusText}</td>
