@@ -153,6 +153,11 @@ describe("the extension's policy", () => {
       expect(offered()).toBe(false);
       fs.writeFileSync(path.join(home, "requirements.toml"), "[features]\nin_app_local_automation = true\n");
       expect(offered()).toBe(true);
+      // #2656: a value of another type is not a yes.
+      for (const value of ['"no"', '"true"', "0", "1", "[]"]) {
+        fs.writeFileSync(path.join(home, "requirements.toml"), `[features]\nin_app_local_automation = ${value}\n`);
+        expect(offered(), value).toBe(false);
+      }
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
