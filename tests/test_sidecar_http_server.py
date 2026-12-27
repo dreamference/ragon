@@ -28,7 +28,7 @@ def test_constants_and_queue_size() -> None:
         b"HTTP/1.0 503 Service Unavailable\r\nConnection: close\r\n"
         b"Content-Type: application/json\r\nContent-Length: 24\r\n\r\n" + mod.BUSY_BODY
     )
-    assert SidecarHTTPServer.request_queue_size == 5
+    assert SidecarHTTPServer.request_queue_size == 128
     assert issubclass(SidecarHTTPServer, ThreadingHTTPServer)
 
 

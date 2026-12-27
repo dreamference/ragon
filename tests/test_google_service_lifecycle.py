@@ -122,7 +122,8 @@ def test_the_staged_files_load_without_the_package(tmp_path):
     assert GoogleService.stage(str(folder)) is True
     script = (
         "import sys; sys.path.insert(0, sys.argv[1]); import service; "
-        "print(service.GoogleDriveUpload.__module__, service.GoogleWorkspaceReader.__module__)"
+        "print(service.GoogleDriveUpload.__module__, service.GoogleWorkspaceReader.__module__, "
+        "service.UnreadBodyHandler.__module__)"
     )
     done = subprocess.run(
         [sys.executable, "-I", "-S", "-c", script, str(folder)],
@@ -131,7 +132,11 @@ def test_the_staged_files_load_without_the_package(tmp_path):
         timeout=60,
         check=False,
     )
-    assert done.stdout.split() == ["google_drive_upload", "google_workspace_reader"], done.stderr
+    assert done.stdout.split() == [
+        "google_drive_upload",
+        "google_workspace_reader",
+        "unread_body",
+    ], done.stderr
 
 
 def test_stage_copies_the_files_then_leaves_them_alone(tmp_path):
