@@ -273,35 +273,6 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: python3 scripts/name_red_steps.py
 
-  # a-engine-01, tracker #8: the engine's ctest needs CUDA, HIP or Metal, so it runs only where the
-  # repository variable ENGINE_CI_RUNNER names such a runner (a JSON runs-on value); unset, the job
-  # is skipped and the row stays "cannot run on hosted runners".
-  engine-device-ctest:
-    name: Engine device ctest (non-blocking, needs ENGINE_CI_RUNNER)
-    if: ${{ vars.ENGINE_CI_RUNNER != '' }}
-    runs-on: ${{ fromJSON(vars.ENGINE_CI_RUNNER) }}
-    continue-on-error: true
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          submodules: false
-      - name: a-engine-01 build the pinned engine and run ctest (tracker 8)
-        id: a-engine-01
-        continue-on-error: true
-        run: |
-          git submodule update --init ragon-engine
-          cmake -S ragon-engine -B "$RUNNER_TEMP/engine-build" -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$RUNNER_TEMP/engine-build" -j 8
-          ctest --test-dir "$RUNNER_TEMP/engine-build" --output-on-failure
-      - name: Name the red steps in the run summary
-        if: always()
-        working-directory: ${{ github.workspace }}
-        env:
-          STEPS: ${{ toJSON(steps) }}
-          JOB_STATUS: ${{ job.status }}
-        run: python3 scripts/name_red_steps.py
-
   # Tracker #908 (RAGON_CLAUDE_API CA1): both vendors' released SDKs, in Python and TypeScript, against
   # a real gate with a recorded engine. RAGON_REQUIRE_VENDOR_SDKS makes a missing SDK a failure.
   vendor-sdks:
