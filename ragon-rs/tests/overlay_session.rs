@@ -67,6 +67,7 @@ enum Info {
     /// The info of a node that follows this primary.
     Follows(&'static str),
     Answer,
+    Busy,
     Redirect(SocketAddr),
     /// The right info with a megabyte behind it.
     Large,
@@ -102,6 +103,7 @@ async fn node(ca: &Ca, names: &[&str], id: &str, info: Info) -> (SocketAddr, Req
                         format!("HTTP/1.1 302 Found\r\nLocation: http://{to}/elsewhere\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     }
                     ("/ragon/v1/info", Info::Answer) => json(&format!(r#"{{"node_id":"{id}","node_name":"spark-1","accounts":true}}"#)),
+                    ("/ragon/v1/info", Info::Busy) => "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
                     ("/ragon/v1/info", Info::Large) => {
                         json(&format!(r#"{{"node_id":"{id}","node_name":"spark-1","accounts":true,"pad":"{}"}}"#, "x".repeat(1 << 20)))
                     }
@@ -561,6 +563,12 @@ async fn a_primary_whose_model_port_is_closed_is_reached_at_its_door_over_the_vp
     let client = proxy::direct_client(Duration::from_secs(3)).unwrap();
     assert!(client.get(format!("{url}/v1/models")).send().await.unwrap().status().is_success());
     assert_eq!(seen.lock().unwrap().len(), 2, "the info document and the request");
+
+    let (busy, _) = node(&gate, &[OVERLAY], NODE, Info::Busy).await;
+    let refused = ragon_launcher::node::overlay_session(&at(busy), Some(&home), &remembered(closed)).await.unwrap_err();
+    let text = refused.to_string();
+    assert!(text.contains("answered 503 on port 443"), "{text}");
+    assert!(text.contains(&format!("did not answer on port {}", closed.port())), "{text}");
 
     // Whoever is at that port has to be the pinned node, by the same proof as at the model port.
     let stranger = ca("stranger");
