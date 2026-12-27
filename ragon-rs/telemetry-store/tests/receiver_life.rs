@@ -135,7 +135,6 @@ fn a_peer_that_came_just_before_the_stop_is_heard() {
         peer.write_all(&frames(&sent, 3)).unwrap();
     }
     store.signal("-TERM");
-    drop(store.0.stdin.take());
     store.signal("-CONT");
     assert_eq!(store.end(), Some(0));
     assert_eq!(stored(&dir), vec![sent; 24]);
@@ -174,6 +173,7 @@ fn a_disk_that_hangs_does_not_hold_the_endpoints_and_what_does_not_fit_is_counte
     );
     // A count that changed is saved within a second, and that save hangs.
     let mut peer = UnixStream::connect(socket(&dir, "app")).unwrap();
+    peer.set_write_timeout(Some(WAIT)).unwrap();
     peer.write_all(&frame("{}")).unwrap();
     std::thread::sleep(Duration::from_millis(2500));
     // More producers than are remembered, then three times what the queue takes. That is far more than the
@@ -186,17 +186,24 @@ fn a_disk_that_hangs_does_not_hold_the_endpoints_and_what_does_not_fit_is_counte
         };
         peer.write_all(&frame(&encode(&report))).unwrap();
     }
-    peer.set_write_timeout(Some(WAIT)).unwrap();
     let sent = event("app", "desktop.send");
     peer.write_all(&frames(&sent, 6000)).unwrap();
     drop(peer);
     assert!(stored(&dir).is_empty(), "the disk did not hang");
     fs::read(&disk).unwrap();
+    let kept = || {
+        let records = stored(&dir);
+        records.iter().filter(|r| r.component() == "app").count()
+    };
+    // The socket still holds frames, and of those a stop takes only the first 64 KiB.
+    until("count of every frame", || {
+        // For a moment the pipe has the name of the counters, and a read of it would not return.
+        let file = fs::metadata(dir.join("counters.json")).is_ok_and(|found| found.is_file());
+        let refused = || counters(&dir)["dropped"]["queue_full"].as_u64();
+        (file && kept() as u64 + refused().unwrap_or(0) == 6000 + 8).then_some(())
+    });
     store.stop();
-    let kept = stored(&dir)
-        .iter()
-        .filter(|r| r.component() == "app")
-        .count();
+    let kept = kept();
     assert!((1..6000).contains(&kept), "{kept}");
     assert_eq!(
         counters(&dir)["dropped"],
@@ -266,6 +273,31 @@ fn the_loss_reports_of_old_senders_are_counted_or_refused_as_the_shared_file_say
     drop(peer);
     store.stop();
     assert_eq!(counters(&dir)["dropped"], Value::Object(wanted));
+}
+
+#[test]
+fn what_a_producer_told_before_a_save_is_not_counted_again_after_it() {
+    let (_home, dir, mut store) = running();
+    let mut peer = UnixStream::connect(socket(&dir, "gate")).unwrap();
+    let mut wanted = 0;
+    // A total of 5 and a loss of 1, then a total of 7 and a loss of 1.
+    for (total, new) in [(5, 6), (7, 3)] {
+        for (producer, unavailable) in [(Some("0123456789abcdef".into()), total), (None, 1)] {
+            let report = Message::Dropped {
+                cumulative: producer.is_some(),
+                producer,
+                totals: [("unavailable", unavailable)].into(),
+            };
+            peer.write_all(&frame(&encode(&report))).unwrap();
+        }
+        wanted += new;
+        until("saved count", || {
+            (counters(&dir)["dropped"] == json!({"unavailable": wanted})).then_some(())
+        });
+    }
+    drop(peer);
+    store.stop();
+    assert_eq!(counters(&dir)["dropped"], json!({"unavailable": wanted}));
 }
 
 /// The registered event `telemetry.write`: the traces show the gap where it is.
