@@ -3143,7 +3143,6 @@ def test_a_session_here_holds_up_this_machines_lane_and_not_a_replicas(
             )
         ),
     )
-    monkeypatch.setattr(NightShiftRunner, "admit", classmethod(lambda cls, *args: None))
     monkeypatch.setattr(FakeHost, "sessions", [4242])  # someone is working here
     assert (
         NightShiftRunner.run(
