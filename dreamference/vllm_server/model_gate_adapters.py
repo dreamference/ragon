@@ -215,7 +215,9 @@ class ModelGateAdapters:
         )
 
     @classmethod
-    def unserved(cls, model: object, served: list[str]) -> tuple[int, dict[str, object]] | None:
+    def unserved(
+        cls, model: object, served: list[str] | None
+    ) -> tuple[int, dict[str, object]] | None:
         """The refusal of an adapter's name at a gate that serves no adapters (#1706).
 
         The engine of such a start was given none, and SGLang answers a name it does not know
@@ -224,14 +226,21 @@ class ModelGateAdapters:
 
         Args:
             model: The request's `model`.
-            served: The ids the engine lists.
+            served: The ids the engine lists, None when it did not answer: a 503 then, no 404.
 
         Returns:
             tuple[int, dict[str, object]] | None: The status and the body, or None.
         """
-        if not isinstance(model, str) or ADAPTER_SEPARATOR not in model or model in served:
+        if not isinstance(model, str) or ADAPTER_SEPARATOR not in model:
             return None
-        return cls.not_listed(model.partition(ADAPTER_SEPARATOR)[2], {"adapters": {}})
+        name = model.partition(ADAPTER_SEPARATOR)[2]
+        if served is None:
+            return cls.refusal(
+                503,
+                "adapter_unavailable",
+                f"The adapter {name} cannot be served now: the model server does not answer.",
+            )
+        return None if model in served else cls.not_listed(name, {"adapters": {}})
 
     # -- the loader ----------------------------------------------------------------------------
 

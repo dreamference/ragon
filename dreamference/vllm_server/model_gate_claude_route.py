@@ -432,13 +432,7 @@ class ModelGateClaudeRoute:
 
     async def chat(self, call: ClaudeCall, record: dict[str, Any], version: str) -> dict[str, Any]:
         """The engine's request for a Messages request; `call` learns its model and its thinking."""
-        ids = await self.gate.served_ids()
-        if not ids and call.for_nodes:  # The own engine is down; the nodes serve what it served.
-            ids = self.gate.ids or self.names_for_nodes(record)
-        if not ids:
-            raise ClaudeError(claude.OVERLOADED, "The model server is starting or not answering.")
-        served = {name: name for name in ids}
-        served |= {name: ids[0] for name in gate_compat.ALIASES if name not in served}
+        served = await self.served(call, record)
         call.thinking = ClaudeThinking(self.keys, record)
         if call.path == claude.MESSAGES_PATH:
             interleaved = claude_betas.INTERLEAVED in call.betas and bool(record.get("tools"))
@@ -464,6 +458,28 @@ class ModelGateClaudeRoute:
         # whose images are refused runs none.
         await self.images.fill(chat, call.fetched)
         return chat
+
+    async def served(self, call: ClaudeCall, record: dict[str, Any]) -> dict[str, str]:
+        """The names a request may give, each with the id the engine serves it by.
+
+        A name the kept list lacks is looked for in a fresh one before it is refused (#4932).
+        """
+        ids = await self.gate.served_ids()
+        if not ids and call.for_nodes:  # The own engine is down; the nodes serve what it served.
+            ids = self.gate.ids or self.names_for_nodes(record)
+        asked = record.get("model")
+        named = bool(ids) and isinstance(asked, str) and asked != ""
+        if named and Claude.served_model(asked, self.names(ids)) is None:
+            ids = await self.gate.ids_afresh()
+        if not ids:
+            raise ClaudeError(claude.OVERLOADED, "The model server is starting or not answering.")
+        return self.names(ids)
+
+    @classmethod
+    def names(cls, ids: list[str]) -> dict[str, str]:
+        """The served ids by their own names, and the first one by the aliases too."""
+        served = {name: name for name in ids}
+        return served | {name: ids[0] for name in gate_compat.ALIASES if name not in served}
 
     @classmethod
     def names_for_nodes(cls, record: dict[str, Any]) -> list[str]:
@@ -710,9 +726,7 @@ class ModelGateClaudeRoute:
             refusal, data, swapped = await self.gate.adapters.rewrite(data, listing)
             call.adapted = swapped is not None
         else:
-            refusal = gate_adapters.ModelGateAdapters.unserved(
-                chat["model"], await self.gate.served_ids()
-            )
+            refusal = await self.gate.unserved(chat["model"])
         if refusal is not None:
             return (refusal[0], json.dumps(refusal[1]).encode("utf-8")), b""
         return None, data

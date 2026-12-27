@@ -216,6 +216,8 @@ REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
 REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
 IDS_TTL_S: Final[float] = 5.0
+# How long the answer to a question for a missing name stands: wrong names ask no more often.
+ASK_AGAIN_S: Final[float] = 1.0
 
 # The primary's accounts service (`dreamference/accounts/accounts_service.py`, port `ACCOUNTS_PORT`)
 # answers the sign-in routes; the gate forwards them there, whatever its state, so a run holding the
@@ -525,6 +527,9 @@ class ModelGateService:
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
+        self.afresh: list[str] | None = None  # what the last question for a missing name found
+        self.afresh_until = 0.0
+        self.afresh_lock = asyncio.Lock()
 
     def load_telemetry(self) -> tuple[Any, Any] | None:
         """The tracing module and the gate's producer, loaded only while telemetry is on.
@@ -4401,19 +4406,42 @@ class ModelGateService:
 
     async def served_ids(self) -> list[str]:
         """The ids the engine serves, kept for a few seconds; empty when it does not answer."""
-        now = time.monotonic()
-        if self.ids_at and now - self.ids_at < IDS_TTL_S:
+        if self.ids_at and time.monotonic() - self.ids_at < IDS_TTL_S:
             return self.ids
+        return await self.ask_ids() or []
+
+    async def ask_ids(self) -> list[str] | None:
+        """Asks the engine for its ids and keeps them; None when it gives no list of models."""
+        now = time.monotonic()
         status, body = await self.adapters.engine_call("GET", gate_adapters.MODELS_PATH, None)
         if status != HTTP_OK_FLOOR:
-            return []
+            return None
         try:
             self.listed = json.loads(body)
             self.ids = GateCompat.served_ids(self.listed)
         except ValueError:
-            return []
+            return None
         self.ids_at = now
-        return self.ids
+        return self.ids or None
+
+    async def ids_afresh(self) -> list[str] | None:
+        """The engine's ids for a name the kept ones lack; None when it did not answer (#4932).
+
+        The kept list may be older than the name, and an engine that does not answer proves
+        nothing: a 404 needs this list. Requests that come while the engine is asked share the
+        answer, and so do those of the next `ASK_AGAIN_S`, so wrong names cannot flood the engine.
+        """
+        async with self.afresh_lock:
+            if time.monotonic() >= self.afresh_until:
+                self.afresh = await self.ask_ids()
+                self.afresh_until = time.monotonic() + ASK_AGAIN_S
+            return self.afresh
+
+    async def unserved(self, model: str) -> tuple[int, dict[str, Any]] | None:
+        """The refusal of an adapter's name while no adapters are served (#1706), or None."""
+        if GateAdapters.unserved(model, await self.served_ids()) is None:
+            return None
+        return GateAdapters.unserved(model, await self.ids_afresh())
 
     async def resolve_model(
         self, body: bytes, listing: dict[str, object] | None
@@ -4430,14 +4458,17 @@ class ModelGateService:
         adapter = isinstance(model, str) and any(sep in model for sep in ("+", ":"))
         if not isinstance(model, str) or (adapter and listing is not None):
             return None, body  # An adapter: the adapter rules decide.
-        ids = await self.served_ids()
         if adapter:
-            return GateAdapters.unserved(model, ids), body
+            return await self.unserved(model), body
+        ids = await self.served_ids()
         target = GateCompat.alias_target(model, ids)
         if target is not None:
             record["model"] = target
             return None, json.dumps(record).encode("utf-8")
-        if GateCompat.unknown(model, ids):
+        # A failed question refuses nothing: the engine decides, as while no list is known.
+        if GateCompat.unknown(model, ids) and GateCompat.unknown(
+            model, await self.ids_afresh() or []
+        ):
             return (HTTP_NOT_FOUND, GateCompat.unknown_model(model)), body
         return None, body
 
