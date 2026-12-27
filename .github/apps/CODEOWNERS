@@ -1890,6 +1890,8 @@
 /runs/4836.sh @dreamference/release
 /runs/4762.sh @dreamference/quality
 /runs/4757.sh @dreamference/release
+/runs/900.sh @dreamference/release
+/runs/900.ps1 @dreamference/release
 /runs/4821.sh @dreamference/quality
 /runs/4822.sh @dreamference/quality
 /tests/integration/openhands_keyless.py @dreamference/quality
@@ -1899,5 +1901,3 @@
 /runs/5050.sh                                   @dreamference/release
 /tests/test_approval_run_scope.py                @dreamference/release
 /runs/4838.sh                                   @dreamference/night-shift
-/runs/900.sh @dreamference/release
-/runs/900.ps1 @dreamference/release

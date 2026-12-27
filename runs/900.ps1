@@ -28,7 +28,8 @@ Invoke-IssueRun '900' 'RUN-RESULT issue={0} result={1} platform={2} head={3} nee
         [IO.File]::WriteAllText((Join-Path $folder 'ragon.json'), ($text -join "`n"))
     }
 
-    # A Scoop of this run's own. It also adds its folder to the user's PATH, which is put back at the end.
+    # A Scoop of this run's own. It also adds its folder to the user's PATH and links the 7-Zip it needs in
+    # the user's Start menu. Both are put back at the end.
     $env:SCOOP = Join-Path $fixture 'scoop'
     $env:SCOOP_CACHE = Join-Path $fixture 'scoop-cache'
     $env:SCOOP_GLOBAL = Join-Path $fixture 'scoop-global'
@@ -52,6 +53,10 @@ Invoke-IssueRun '900' 'RUN-RESULT issue={0} result={1} platform={2} head={3} nee
     $userKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
     $savedPath = $userKey.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
     $savedKind = if ($null -ne $savedPath) { $userKey.GetValueKind('Path') }
+    $menu = Join-Path ([Environment]::GetFolderPath('StartMenu')) 'Programs\Scoop Apps'
+    $savedMenu = Join-Path $fixture 'start-menu'
+    $hadMenu = Test-Path -LiteralPath $menu
+    if ($hadMenu) { Copy-Item -LiteralPath $menu -Destination $savedMenu -Recurse -Force }
     try {
         foreach ($folder in 'shims', 'buckets') { [void](New-Item -ItemType Directory -Force -Path (Join-Path $env:SCOOP $folder)) }
         Invoke-Logged 'scoop-fetch.log' git.exe @('clone', '--quiet', '--depth', '1', 'https://github.com/ScoopInstaller/Scoop', $scoopHome)
@@ -86,7 +91,12 @@ Invoke-IssueRun '900' 'RUN-RESULT issue={0} result={1} platform={2} head={3} nee
         # Scoop marks its folder links read-only, which stops the removal of the fixture.
         Get-ChildItem -LiteralPath $env:SCOOP -Recurse -Force -Directory -Attributes ReparsePoint -ErrorAction SilentlyContinue |
             ForEach-Object { & attrib.exe -R $_.FullName /L; [IO.Directory]::Delete($_.FullName) }
+        if (Test-Path -LiteralPath $menu) { Remove-Item -LiteralPath $menu -Recurse -Force }
+        if ($hadMenu) { Copy-Item -LiteralPath $savedMenu -Destination $menu -Recurse -Force }
         if ($null -eq $savedPath) { $userKey.DeleteValue('Path', $false) } else { $userKey.SetValue('Path', $savedPath, $savedKind) }
+        $pathNow = $userKey.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
         $userKey.Dispose()
     }
+    if ($pathNow -cne $savedPath) { throw "The user's PATH was not put back" }
+    if ((Test-Path -LiteralPath $menu) -ne $hadMenu) { throw "The user's Start menu was not put back" }
 }
