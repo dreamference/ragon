@@ -246,6 +246,10 @@ describe("managed worktrees", () => {
       fs.writeFileSync(path.join(upstream, "lib.py"), "one\n");
       run(upstream, "add", "-A");
       run(upstream, "commit", "-q", "-m", "lib");
+      // A release that only a tag names: a clone brings it, and no remote branch reaches it.
+      run(upstream, "commit", "-q", "--allow-empty", "-m", "release");
+      run(upstream, "tag", "v0");
+      run(upstream, "reset", "-q", "--hard", "HEAD~1");
       const checkout = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
       const ignored = path.join(checkout, "build", "lib");
       fs.mkdirSync(path.dirname(ignored), { recursive: true });
@@ -255,6 +259,11 @@ describe("managed worktrees", () => {
 
     it.each([
       ["an unpushed commit", (ignored: string) => commitIn(ignored)],
+      ["a commit only a tag of its own names", (ignored: string) => {
+        commitIn(ignored);
+        run(ignored, "tag", "kept");
+        run(ignored, "reset", "-q", "--hard", "HEAD~1");
+      }],
       ["an edit", (ignored: string) => fs.writeFileSync(path.join(ignored, "lib.py"), "two\n")],
     ])("are not removed while a repository in an ignored folder holds %s", async (_what, work) => {
       const { source, root, checkout, ignored } = await ignoredClone();
@@ -266,6 +275,7 @@ describe("managed worktrees", () => {
 
     it("are removed when a clone in an ignored folder is clean and every commit is on its remote", async () => {
       const { source, root, checkout, ignored } = await ignoredClone();
+      expect(run(ignored, "tag", "--no-merged", "origin/main")).toBe("v0");
       const marker = path.join(path.dirname(source), "ran-fsmonitor");
       const probe = path.join(path.dirname(source), "probe.mjs");
       fs.writeFileSync(probe, `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
