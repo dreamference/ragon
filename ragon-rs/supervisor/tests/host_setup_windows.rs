@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use ragon_supervisor::host_setup::{Console, Form, run};
+use ragon_supervisor::host_setup::{Console, Form, put_back, restore, run};
 use ragon_supervisor::host_setup_windows::{WindowsNode, connected, served};
 use ragon_supervisor::json::{self, Value};
 use ragon_supervisor::memory_setup::{Computer, Readings};
@@ -35,6 +35,8 @@ struct Windows {
     /// Name and words of the firewall rules.
     rules: Vec<(String, String)>,
     task: Option<Value>,
+    /// The task cannot be removed.
+    task_stays: bool,
     writes: Vec<String>,
     /// The record at the first write.
     record_then: String,
@@ -53,7 +55,7 @@ impl Windows {
         let bytes = (0..hex.len()).step_by(2).map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap()).collect();
         let request = json::parse(&String::from_utf8(bytes).unwrap()).unwrap();
         let operation = text(&request, "operation").to_string();
-        if ["Private", "AddRule", "TaskOn"].contains(&operation.as_str()) {
+        if ["Private", "AddRule", "TaskOn", "Public", "NoRule", "TaskOff"].contains(&operation.as_str()) {
             if self.writes.is_empty() {
                 self.record_then = std::fs::read_to_string(self.folder.join("host.json")).unwrap_or_default();
             }
@@ -88,6 +90,22 @@ impl Windows {
             "TaskOn" => {
                 self.task = Some(request);
                 quoted("on")
+            }
+            "Public" => {
+                let network = text(&request, "network").to_string();
+                self.links.iter_mut().find(|link| link.id.1 == network).unwrap().category = 0;
+                quoted("Public")
+            }
+            "NoRule" => {
+                let (name, words) = (text(&request, "ruleName").to_string(), text(&request, "words"));
+                assert_eq!(self.rule(&name), Some(words), "only the rule that Ragon made is removed");
+                self.rules.retain(|(found, _)| *found != name);
+                quoted("none")
+            }
+            "TaskOff" if self.task_stays => Err("Access is denied.".into()),
+            "TaskOff" => {
+                self.task = None;
+                quoted("off")
             }
             other => panic!("nothing else is asked: {other}"),
         }
@@ -189,6 +207,21 @@ impl Pc {
         let mut person = Person { answer, asked: 0, said: String::new() };
         let code = self.with(|node| run(&form, node, &mut person));
         (code, person)
+    }
+
+    /// `server setup --restore`.
+    fn restore(&self, form: Form, answer: Option<&'static str>) -> (i32, Person) {
+        let mut person = Person { answer, asked: 0, said: String::new() };
+        let code = self.with(|node| restore(&form, node, &mut person));
+        (code, person)
+    }
+
+    /// The part of `server uninstall`, which asks nothing.
+    fn uninstalled(&self) -> (bool, String) {
+        let mut nobody = Person { answer: None, asked: 0, said: String::new() };
+        let all = self.with(|node| put_back(node, &mut nobody));
+        assert_eq!(nobody.asked, 0);
+        (all, nobody.said)
     }
 
     /// What the scheduled task runs.
@@ -366,4 +399,69 @@ fn the_rule_is_for_the_engine_and_port_of_the_installed_service() {
     assert_eq!((rule.program(), rule.port()), (PROGRAM, 8123));
     assert!(served("ragon-node", "", &line("")).unwrap_err().contains("not offered to other computers"));
     assert!(served("ragon-node", "", r"C:\other\service.exe -run").is_err());
+}
+
+/// Tracker #4443: the uninstall puts back the networks of the set-up and of later, connected or not.
+#[test]
+fn the_uninstall_puts_the_networks_the_rules_and_the_task_back() {
+    let pc = Pc::new("back", vec![cable(), wifi()]);
+    pc.setup(Form::Yes, None);
+    pc.windows.borrow_mut().links[0].online = false;
+    pc.windows.borrow_mut().links.push(later());
+    pc.connected();
+    let (all, said) = pc.uninstalled();
+    assert!(all, "{said}");
+    assert_eq!((pc.category(CABLE), pc.category(LATER), pc.category(WIFI)), ("Public", "Public", "Public"));
+    let windows = pc.windows.borrow();
+    assert!(windows.rules.is_empty() && windows.task.is_none());
+    assert!(!pc.folder.join("host.json").exists());
+    // First the task: it would set the networks again.
+    let back = windows.writes.iter().position(|write| write == "TaskOff").unwrap();
+    assert!(windows.writes.iter().position(|write| write == "Public").unwrap() > back, "{:?}", windows.writes);
+}
+
+#[test]
+fn what_the_person_changed_since_stays_and_what_was_right_before_is_not_ragons() {
+    let pc = Pc::new("back-changed", vec![cable(), later()]);
+    pc.windows.borrow_mut().links[1].category = 1;
+    pc.setup(Form::Yes, None);
+    // A domain takes the first network over; its rule is opened to everybody.
+    pc.windows.borrow_mut().links[0].category = 2;
+    let name = pc.windows.borrow().rules[0].0.clone();
+    pc.windows.borrow_mut().rules[0].1 = "changed: TCP 8000 for everybody".into();
+    let (all, said) = pc.uninstalled();
+    assert!(all, "{said}");
+    assert_eq!((pc.category(CABLE), pc.category(LATER)), ("Domain", "Private"));
+    assert_eq!(pc.windows.borrow().rules.iter().map(|(name, _)| name).collect::<Vec<_>>(), [&name]);
+    assert!(said.contains("Domain; it was changed since, and was Public before Ragon"), "{said}");
+}
+
+#[test]
+fn as_long_as_the_task_stays_nothing_else_goes_back() {
+    let pc = Pc::new("back-task", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    let record = pc.record();
+    pc.windows.borrow_mut().task_stays = true;
+    let (all, said) = pc.uninstalled();
+    assert!(!all && said.contains("Access is denied."), "{said}");
+    assert_eq!((pc.category(CABLE), pc.record()), ("Private", record));
+    pc.windows.borrow_mut().task_stays = false;
+    assert!(pc.uninstalled().0);
+    assert_eq!((pc.category(CABLE), pc.record()), ("Public", Vec::new()));
+}
+
+#[test]
+fn the_way_back_by_hand_asks_once_and_a_network_that_is_gone_is_settled() {
+    let pc = Pc::new("back-hand", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    let (code, person) = pc.restore(Form::Plan(None), None);
+    assert_eq!((code, person.asked, pc.category(CABLE)), (3, 0, "Private"), "{}", person.said);
+    let (code, person) = pc.restore(Form::Ask, Some("no\n"));
+    assert_eq!((code, person.asked, pc.category(CABLE)), (3, 1, "Private"), "{}", person.said);
+    pc.windows.borrow_mut().links.clear();
+    let (code, person) = pc.restore(Form::Ask, Some("yes\n"));
+    assert_eq!((code, person.asked), (0, 1), "{}", person.said);
+    assert!(person.said.contains("  gone     network Office"), "{}", person.said);
+    assert_eq!(pc.record(), Vec::<[String; 3]>::new());
+    assert_eq!(pc.restore(Form::Ask, Some("yes\n")).0, 0);
 }

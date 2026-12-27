@@ -9,6 +9,7 @@ struct Pc {
     record: Option<String>,
     answer: Option<&'static str>,
     fails: &'static str,
+    graphics_set: Option<u64>,
     done: Vec<String>,
     said: String,
 }
@@ -29,7 +30,7 @@ impl Pc {
             encryption_on: Some(false),
             restart_pending: Some(false),
         };
-        Pc { readings, record: None, answer, fails: "", done: Vec::new(), said: String::new() }
+        Pc { readings, record: None, answer, fails: "", graphics_set: None, done: Vec::new(), said: String::new() }
     }
 
     fn step(&mut self, name: &str) -> Result<(), String> {
@@ -69,11 +70,15 @@ impl Computer for Pc {
         Ok(())
     }
     fn set_graphics(&mut self, mib: u64) -> Result<(), String> {
-        assert_eq!(mib, 98_304);
-        self.step("graphics")
+        self.step("graphics")?;
+        self.graphics_set = Some(mib);
+        Ok(())
     }
     fn restart(&mut self) -> Result<(), String> {
         self.step("restart")
+    }
+    fn tidy(&mut self) {
+        self.done.push("tidy".into());
     }
     fn ask(&mut self, _: &str) -> Option<String> {
         self.answer.map(String::from)
@@ -93,6 +98,7 @@ fn the_old_values_are_written_first_and_the_graphics_memory_comes_last() {
     assert_eq!(run(&Form::Ask, &mut pc), DONE, "{}", pc.said);
     // The driver's setter restarts the computer, so there is no second restart.
     assert_eq!(pc.done, ["record", "page file", "graphics"]);
+    assert_eq!(pc.graphics_set, Some(98_304));
     assert_eq!(pc.readings.page_files, Some(vec![r"C:\pagefile.sys 75776 75776".to_string()]));
     let record = json::parse(pc.record.as_deref().unwrap()).unwrap();
     let before = record.get("before").unwrap();
@@ -230,4 +236,80 @@ fn the_page_file_is_the_one_the_engine_names() {
         let half = planned[number("stage") as usize].as_u64().unwrap();
         assert_eq!(rule.page_file(half, number("left_without_page_file_mib")) as i64, number("page_file_mib"), "{case:?}");
     }
+}
+
+/// Tracker #4443. A PC that Ragon has set and that has restarted.
+fn set_and_restarted() -> Pc {
+    let mut pc = Pc::factory(Some("yes"));
+    assert_eq!(run(&Form::Ask, &mut pc), DONE, "{}", pc.said);
+    pc.restarted();
+    pc
+}
+
+#[test]
+fn the_way_back_sets_the_page_file_and_then_the_graphics_memory_as_before() {
+    let mut pc = set_and_restarted();
+    let back = look_back(&mut pc).unwrap().unwrap();
+    assert!(back.changes() && back.restarts() && back.hindered.is_empty(), "{back:?}");
+    assert!(back.lines()[0].contains("graphics memory: 96 GB now, 2 GB after; Windows restarts once"), "{:?}", back.lines());
+    assert_eq!(carry_back(&back, &mut pc), DONE, "{}", pc.said);
+    // The record goes last: a cut before that leaves the old values.
+    assert_eq!(pc.done, ["page file", "graphics", "record", "tidy"]);
+    assert_eq!((pc.graphics_set, pc.record.clone()), (Some(2048), None));
+    assert_eq!(pc.readings.page_files, Some(vec![r"?:\pagefile.sys".to_string()]));
+    assert_eq!(look_back(&mut pc), Ok(None));
+}
+
+#[test]
+fn a_memory_value_changed_since_stays() {
+    let mut pc = set_and_restarted();
+    pc.readings.page_files = Some(vec![r"C:\pagefile.sys 4096 4096".into()]);
+    pc.readings.graphics.as_mut().unwrap().0 = 32_768;
+    let back = look_back(&mut pc).unwrap().unwrap();
+    assert!(!back.changes(), "{back:?}");
+    let said = back.lines().join("\n");
+    assert!(said.contains("graphics memory: 32 GB; it was changed since, and was 2 GB before Ragon"), "{said}");
+    assert!(said.contains(r"page file: C:\pagefile.sys 4096 4096; it was changed since"), "{said}");
+    assert_eq!(carry_back(&back, &mut pc), DONE);
+    assert_eq!(pc.done, ["record", "tidy"]);
+}
+
+#[test]
+fn a_graphics_memory_that_was_right_before_ragon_is_not_put_back() {
+    let mut pc = Pc::factory(Some("yes"));
+    pc.readings.dedicated = Some(98_128);
+    pc.readings.physical = Some(32_426);
+    pc.readings.graphics.as_mut().unwrap().0 = 98_304;
+    assert_eq!(run(&Form::Ask, &mut pc), DONE, "{}", pc.said);
+    pc.done.clear();
+    let back = look_back(&mut pc).unwrap().unwrap();
+    assert!(back.changes() && !back.restarts(), "{back:?}");
+    assert_eq!(carry_back(&back, &mut pc), DONE);
+    assert_eq!(pc.done, ["page file", "record", "tidy"]);
+}
+
+#[test]
+fn a_way_back_that_fails_or_cannot_be_known_keeps_the_record() {
+    let mut pc = set_and_restarted();
+    let ours = pc.readings.page_files.clone();
+    let back = look_back(&mut pc).unwrap().unwrap();
+    pc.fails = "graphics";
+    assert_eq!(carry_back(&back, &mut pc), FAILED);
+    assert_eq!((pc.readings.page_files.clone(), pc.record.is_some()), (ours, true));
+    pc.fails = "";
+    pc.done.clear();
+    // Changed while the question stood.
+    pc.readings.graphics.as_mut().unwrap().0 = 65_536;
+    assert_eq!(carry_back(&back, &mut pc), FAILED);
+    assert!(pc.done.is_empty(), "{:?}", pc.done);
+    for hinder in [|r: &mut Readings| r.graphics = None, |r: &mut Readings| r.encryption_on = Some(true)] {
+        let mut pc = set_and_restarted();
+        hinder(&mut pc.readings);
+        let back = look_back(&mut pc).unwrap().unwrap();
+        assert_eq!(back.hindered.len(), 1, "{back:?}");
+        assert_eq!(carry_back(&back, &mut pc), FAILED);
+        assert!(pc.done.is_empty() && pc.record.is_some());
+    }
+    pc.record = Some("{".into());
+    assert!(look_back(&mut pc).is_err());
 }

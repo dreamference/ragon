@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use ragon_supervisor::held_folder::Folder;
-use ragon_supervisor::host_setup::{Console, Form, run};
+use ragon_supervisor::host_setup::{Console, Form, restore, run};
 use ragon_supervisor::host_setup_mac::MacNode;
 
 /// The power settings of a Mac on mains, and what was run against them.
@@ -64,6 +64,15 @@ impl Mac {
     }
 
     fn setup_as(&self, form: Form, person: &mut Person, no_rights: Option<&str>) -> i32 {
+        self.act(false, form, person, no_rights)
+    }
+
+    /// `server setup --restore`.
+    fn restore(&self, form: Form, person: &mut Person) -> i32 {
+        self.act(true, form, person, None)
+    }
+
+    fn act(&self, back: bool, form: Form, person: &mut Person, no_rights: Option<&str>) -> i32 {
         let (pmset, record) = (self.pmset.clone(), self.record_file());
         let answers = move |program: &str, args: &[String]| {
             let mut pmset = pmset.borrow_mut();
@@ -95,7 +104,7 @@ impl Mac {
             no_rights: no_rights.map(String::from),
             command: "`sudo ragon server setup`".into(),
         };
-        run(&form, &mut node, person)
+        if back { restore(&form, &mut node, person) } else { run(&form, &mut node, person) }
     }
 
     fn record_file(&self) -> PathBuf {
@@ -216,4 +225,37 @@ fn a_second_run_keeps_the_first_old_values() {
     assert_eq!(mac.setup(Form::Yes, &mut person(None)), 0);
     assert_eq!(mac.record().as_deref(), Some("sleep 45\nautorestart 0\n"));
     assert_eq!(mac.values(), "sleep 0, autorestart 1, womp 1");
+}
+
+/// Tracker #4443: only what the set-up changed goes back, and a value changed since stays.
+#[test]
+fn the_way_back_restores_the_old_values_and_leaves_what_was_changed_since() {
+    let mac = Mac::new("back", &FRESH);
+    assert_eq!(mac.setup(Form::Yes, &mut person(None)), 0);
+    mac.set("autorestart", "7");
+    let mut plan = person(None);
+    assert_eq!(mac.restore(Form::Plan(None), &mut plan), 3, "{}", plan.said);
+    assert_eq!(mac.values(), "sleep 0, autorestart 7, womp 1");
+    let mut person = person(Some("yes\n"));
+    assert_eq!(mac.restore(Form::Ask, &mut person), 0, "{}", person.said);
+    assert_eq!(person.asked, 1);
+    assert_eq!(mac.values(), "sleep 10, autorestart 7, womp 1");
+    assert_eq!(mac.record(), None);
+    assert!(person.said.contains("(pmset autorestart): 7; it was changed since, and was 0 before Ragon"), "{}", person.said);
+}
+
+#[test]
+fn the_way_back_needs_its_own_yes_and_keeps_what_it_could_not_restore() {
+    let mac = Mac::new("back-no", &FRESH);
+    assert_eq!(mac.restore(Form::Ask, &mut person(Some("yes\n"))), 0);
+    assert_eq!(mac.pmset.borrow().ran.len(), 0);
+    assert_eq!(mac.setup(Form::Yes, &mut person(None)), 0);
+    assert_eq!(mac.restore(Form::Ask, &mut person(Some("no\n"))), 3);
+    assert_eq!(mac.values(), "sleep 0, autorestart 1, womp 1");
+    mac.pmset.borrow_mut().refuses = "sleep";
+    let mut person = person(None);
+    assert_eq!(mac.restore(Form::Yes, &mut person), 1, "{}", person.said);
+    assert_eq!(mac.values(), "sleep 0, autorestart 0, womp 1");
+    assert_eq!(mac.record().as_deref(), Some("sleep 10\n"));
+    assert!(person.said.contains("pmset: not permitted. It was 10 before Ragon"), "{}", person.said);
 }
