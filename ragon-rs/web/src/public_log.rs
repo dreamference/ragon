@@ -78,48 +78,75 @@ pub(crate) async fn serve_socket(audit: Option<SocketAudit>, serve: impl Future<
     }
 }
 
+// These are the wire fields for the composer, thread/turn RPCs and settings editor.
+fn permission_choices(message: &serde_json::Value) -> (bool, bool) {
+    if message["type"] != "work/send" {
+        return (false, false);
+    }
+    let rpc = &message["message"];
+    let params = &rpc["params"];
+    let edit = |e: &serde_json::Value| {
+        (
+            e["keyPath"] == "sandbox_mode" && e["value"] == "danger-full-access",
+            e["keyPath"] == "approval_policy" && e["value"] == "never",
+        )
+    };
+    match rpc["method"].as_str() {
+        Some("thread/start" | "turn/start") => (
+            params["permissions"] == ":danger-full-access"
+                || params["sandbox"] == "danger-full-access"
+                || params["sandboxPolicy"]["type"] == "dangerFullAccess",
+            params["approvalPolicy"] == "never",
+        ),
+        Some("config/value/write") => edit(params),
+        Some("config/batchWrite") => params["edits"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(edit)
+            .fold((false, false), |(full, never), (f, n)| {
+                (full || f, never || n)
+            }),
+        _ => (false, false),
+    }
+}
+
 // The socket dispatch result is the relay's admission decision, before an upstream RPC reply.
 // Only fixed names enter the log. Never serialize the frame, parameters or error message.
 pub(crate) async fn relay_result(message: &serde_json::Value, admitted: bool) {
     let Ok(audit) = SOCKET.try_with(Clone::clone) else {
         return;
     };
-    let rpc = &message["message"];
-    let choice = if message["type"] == "work/send" && rpc["method"] == "config/value/write" {
-        match (
-            rpc["params"]["keyPath"].as_str(),
-            rpc["params"]["value"].as_str(),
-        ) {
-            (Some("sandbox_mode"), Some("danger-full-access")) => Some("full-access"),
-            (Some("approval_policy"), Some("never")) => Some("never-ask"),
-            _ => None,
-        }
-    } else {
-        None
+    let actions: &[Option<&str>] = match permission_choices(message) {
+        (true, true) => &[Some("full-access"), Some("never-ask")],
+        (true, false) => &[Some("full-access")],
+        (false, true) => &[Some("never-ask")],
+        (false, false) if !admitted => &[None],
+        _ => return,
     };
-    if admitted && choice.is_none() {
-        return;
+    let time = now();
+    for &action in actions {
+        let event = Event {
+            time,
+            address: audit.address,
+            account: audit.account.clone(),
+            route: "/ws".into(),
+            status: if admitted { 200 } else { 403 },
+            reason: Some(
+                if admitted {
+                    "RelayAdmitted"
+                } else {
+                    "RelayRefused"
+                }
+                .into(),
+            ),
+            action: action.map(str::to_owned),
+            burst: false,
+            lockout: false,
+            count: 1,
+        };
+        persist(audit.writer.clone(), event).await;
     }
-    let event = Event {
-        time: now(),
-        address: audit.address,
-        account: audit.account,
-        route: "/ws".into(),
-        status: if admitted { 200 } else { 403 },
-        reason: Some(
-            if admitted {
-                "RelayAdmitted"
-            } else {
-                "RelayRefused"
-            }
-            .into(),
-        ),
-        action: choice.map(str::to_owned),
-        burst: false,
-        lockout: false,
-        count: 1,
-    };
-    persist(audit.writer, event).await;
 }
 
 fn now() -> u64 {
@@ -167,22 +194,33 @@ impl Counts {
         let snapshot = Self::default();
         let day = now / 86400;
         for n in day.saturating_sub(1)..=day {
-            let file = match dir.regular(&format!("access-{n}.jsonl"), true) {
+            let base = match dir.regular(&format!("access-{n}.jsonl"), true) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 other => other?,
             };
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                if file.metadata()?.nlink() != 1 {
-                    return Err(io::Error::other("access log has additional links"));
+            // Every segment writer holds this same day's lock until its append completes.
+            base.lock_shared()?;
+            for suffix in SEGMENTS {
+                let file = if suffix.is_empty() {
+                    base.try_clone()?
+                } else {
+                    match dir.regular(&format!("access-{n}{suffix}.jsonl"), true) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                        other => other?,
+                    }
+                };
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if file.metadata()?.nlink() != 1 {
+                        return Err(io::Error::other("access log has additional links"));
+                    }
                 }
-            }
-            file.lock_shared()?;
-            for line in io::BufReader::new(file).lines() {
-                let row: Event = serde_json::from_str(&line?)?;
-                if row.time >= now.saturating_sub(86400) {
-                    snapshot.add(row.time, row.failures(), row.lockout);
+                for line in io::BufReader::new(file).lines() {
+                    let row: Event = serde_json::from_str(&line?)?;
+                    if row.time >= now.saturating_sub(86400) {
+                        snapshot.add(row.time, row.failures(), row.lockout);
+                    }
                 }
             }
         }
@@ -213,6 +251,20 @@ fn single(count: &u64) -> bool {
     *count == 1
 }
 impl Event {
+    fn important(&self) -> bool {
+        (self.route == "/auth/login"
+            && self
+                .reason
+                .as_deref()
+                .is_some_and(|why| why != "RequestRefused"))
+            || (!self.account.is_empty()
+                && matches!(self.route.as_str(), "/api/admin/*" | "/api/admin/run"))
+            || self.lockout
+            || self.burst
+            || self.action.is_some()
+            || self.reason.as_deref() == Some("RelayRefused")
+    }
+
     fn failures(&self) -> u64 {
         if self.route == "/auth/login" && self.status >= 400 {
             self.count
@@ -222,8 +274,19 @@ impl Event {
     }
 }
 
+// Keep space for sign-ins, limiter transitions, relay decisions and admin actions after
+// routine traffic has used its daily allowance. Check the actual length under the file lock
+// so concurrent listeners and restarts share the same allowance.
+const ROUTINE_DAY_BYTES: u64 = 4 * 1024 * 1024;
+const SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
+// Only fixed fields and bounded account names enter a row. Leave one row of headroom
+// so the primary file seals monotonically, even with multiple writers.
+const MAX_ROW_BYTES: u64 = 8192;
+const SEGMENTS: [&str; 3] = ["", ".older", ".recent"];
+
 struct AccessFile {
     day: u64,
+    directory: LogDirectory,
     file: fs::File,
     second: u64,
     // Offsets belong to this open file. Session and limiter transitions always get a separate row.
@@ -240,17 +303,33 @@ struct Writer {
 }
 
 fn expired(name: &str, today: u64) -> bool {
-    let Some(day) = name
+    let Some(stem) = name
         .strip_prefix("access-")
         .and_then(|n| n.strip_suffix(".jsonl"))
-        .and_then(|n| n.parse::<u64>().ok())
     else {
         return false;
     };
-    name == format!("access-{day}.jsonl") && day < today.saturating_sub(29)
+    let number = stem.split('.').next().unwrap_or_default();
+    let Ok(day) = number.parse::<u64>() else {
+        return false;
+    };
+    day < today.saturating_sub(29)
+        && SEGMENTS
+            .iter()
+            .any(|suffix| stem == format!("{day}{suffix}"))
 }
 
-impl AccessFile {
+// Pin the verified directory while opening and rotating its children.
+struct LogDirectory {
+    #[cfg(unix)]
+    dir: fs::File,
+    #[cfg(windows)]
+    _dir: crate::public_cert::InputDirectory,
+    #[cfg(windows)]
+    path: PathBuf,
+}
+
+impl LogDirectory {
     fn open(folder: &std::path::Path, day: u64) -> io::Result<Self> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
@@ -260,10 +339,9 @@ impl AccessFile {
             builder.mode(0o700);
         }
         builder.create(folder)?;
-        let name = format!("access-{day}.jsonl");
         #[cfg(unix)]
-        let file: fs::File = {
-            use rustix::fs::{AtFlags, Dir, Mode, OFlags, open, openat, unlinkat};
+        {
+            use rustix::fs::{AtFlags, Dir, Mode, OFlags, open, unlinkat};
             use std::os::unix::fs::MetadataExt;
             let dir: fs::File = open(
                 folder,
@@ -278,7 +356,6 @@ impl AccessFile {
             for entry in Dir::read_from(&dir)? {
                 let entry = entry?;
                 if entry.file_name().to_str().is_ok_and(|n| expired(n, day)) {
-                    // Relative unlink never follows a link and cannot remove a directory.
                     if let Err(e) = unlinkat(&dir, entry.file_name(), AtFlags::empty()) {
                         if e != rustix::io::Errno::NOENT {
                             return Err(e.into());
@@ -286,9 +363,34 @@ impl AccessFile {
                     }
                 }
             }
+            Ok(Self { dir })
+        }
+        #[cfg(windows)]
+        {
+            let dir = crate::public_cert::InputDirectory::open(folder)?;
+            for entry in folder.read_dir()? {
+                let entry = entry?;
+                if entry.file_name().to_str().is_some_and(|n| expired(n, day))
+                    && entry.file_type()?.is_file()
+                {
+                    fs::remove_file(entry.path())?;
+                }
+            }
+            Ok(Self {
+                _dir: dir,
+                path: folder.to_owned(),
+            })
+        }
+    }
+
+    fn file(&self, name: &str) -> io::Result<fs::File> {
+        #[cfg(unix)]
+        {
+            use rustix::fs::{Mode, OFlags, openat};
+            use std::os::unix::fs::MetadataExt;
             let file: fs::File = openat(
-                &dir,
-                name.as_str(),
+                &self.dir,
+                name,
                 OFlags::WRONLY
                     | OFlags::CREATE
                     | OFlags::CLOEXEC
@@ -305,39 +407,65 @@ impl AccessFile {
             {
                 return Err(io::Error::other("access log is not a private regular file"));
             }
-            file
-        };
+            Ok(file)
+        }
         #[cfg(windows)]
-        let file = {
+        {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-            let _directory = crate::public_cert::InputDirectory::open(folder)?;
-            for entry in folder.read_dir()? {
-                let entry = entry?;
-                if entry.file_name().to_str().is_some_and(|n| expired(n, day))
-                    && entry.file_type()?.is_file()
-                {
-                    fs::remove_file(entry.path())?;
-                }
-            }
             let file = fs::OpenOptions::new()
                 .write(true)
                 .create(true)
                 .truncate(false)
                 .custom_flags(0x0020_0000)
-                .open(folder.join(name))?;
+                .open(self.path.join(name))?;
             let metadata = file.metadata()?;
             if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
                 return Err(io::Error::other("access log is not a plain file"));
             }
             crate::windows_access::check(&file, crate::windows_access::Readers::OwnAndMachine)?;
-            file
-        };
+            Ok(file)
+        }
+    }
+
+    fn rotate(&self, current: &str, older: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            Ok(rustix::fs::renameat(&self.dir, current, &self.dir, older)?)
+        }
+        #[cfg(windows)]
+        {
+            fs::rename(self.path.join(current), self.path.join(older))
+        }
+    }
+}
+
+impl AccessFile {
+    fn open(folder: &std::path::Path, day: u64) -> io::Result<Self> {
+        let directory = LogDirectory::open(folder, day)?;
+        let file = directory.file(&format!("access-{day}.jsonl"))?;
         Ok(Self {
             day,
+            directory,
             file,
             second: 0,
             repeated: Default::default(),
         })
+    }
+
+    // The primary file's lock serializes segment selection across every listener. Routine
+    // traffic cannot rotate critical history. The primary inode never moves while in use.
+    fn append_critical_segment(&self, bytes: &[u8]) -> io::Result<()> {
+        let current = format!("access-{}.recent.jsonl", self.day);
+        let mut file = self.directory.file(&current)?;
+        if file.metadata()?.len().saturating_add(bytes.len() as u64) > SEGMENT_BYTES {
+            drop(file);
+            self.directory
+                .rotate(&current, &format!("access-{}.older.jsonl", self.day))?;
+            file = self.directory.file(&current)?;
+        }
+        file.lock()?;
+        file.seek(SeekFrom::End(0))?;
+        file.write_all(bytes)
     }
 
     fn append(&mut self, event: &Event) -> io::Result<()> {
@@ -353,30 +481,44 @@ impl AccessFile {
             self.repeated.clear();
         }
         let mut row = serde_json::to_vec(event)?;
-        if event.status >= 400 && !event.lockout && !event.burst && event.action.is_none() {
-            if let Some((offset, count)) = self.repeated.get_mut(&row) {
-                self.file.seek(SeekFrom::Start(*offset))?;
-                let next = *count + 1;
-                self.file.write_all(format!("{next:20}").as_bytes())?;
-                *count = next;
-                return Ok(());
-            }
-            if self.repeated.len() < 2048 {
-                // Fixed-width JSON number: identical refusals from one address in a second
-                // occupy one line, including their count, even if the listener restarts.
-                let key = row.clone();
-                row.pop();
-                row.extend_from_slice(b",\"count\":");
-                let offset = self.file.seek(SeekFrom::End(0))? + row.len() as u64;
-                row.extend_from_slice(b"                   1}\n");
-                self.file.write_all(&row)?;
-                self.repeated.insert(key, (offset, 1));
-                return Ok(());
-            }
+        let mergeable = !event.lockout
+            && !event.burst
+            && event.action.is_none()
+            && (event.status >= 400 || !event.important());
+        if mergeable && let Some((offset, count)) = self.repeated.get_mut(&row) {
+            self.file.seek(SeekFrom::Start(*offset))?;
+            let next = count.saturating_add(1);
+            self.file.write_all(format!("{next:20}").as_bytes())?;
+            *count = next;
+            return Ok(());
         }
-        self.file.seek(SeekFrom::End(0))?;
+        let start = self.file.seek(SeekFrom::End(0))?;
+        let mut repeat = None;
+        if mergeable && self.repeated.len() < 2048 {
+            let key = row.clone();
+            row.pop();
+            row.extend_from_slice(b",\"count\":");
+            repeat = Some((key, start + row.len() as u64));
+            row.extend_from_slice(b"                   1}");
+        }
         row.push(b'\n');
-        self.file.write_all(&row)
+        if !event.important() && start.saturating_add(row.len() as u64) > ROUTINE_DAY_BYTES {
+            return Ok(());
+        }
+        if row.len() as u64 > MAX_ROW_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "access event exceeds its field limits",
+            ));
+        }
+        if start >= SEGMENT_BYTES - MAX_ROW_BYTES {
+            return self.append_critical_segment(&row);
+        }
+        self.file.write_all(&row)?;
+        if let Some((key, offset)) = repeat {
+            self.repeated.insert(key, (offset, 1));
+        }
+        Ok(())
     }
 }
 
@@ -600,15 +742,23 @@ mod tests {
             }
         }
         let path = folder.join("access-42.jsonl");
-        let rows: Vec<Event> = fs::read_to_string(&path).unwrap().lines()
-            .map(|line| serde_json::from_str(line).unwrap()).collect();
-        assert_eq!(rows.iter().map(|row| row.count).collect::<Vec<_>>(), [3, 3, 3]);
+        let rows: Vec<Event> = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            rows.iter().map(|row| row.count).collect::<Vec<_>>(),
+            [3, 3, 3]
+        );
 
         // A pre-existing day's file at the routine budget. JSON accepts leading whitespace.
         let budget = 4 * 1024 * 1024;
         let old_len = log.file.metadata().unwrap().len();
         log.file.seek(SeekFrom::End(0)).unwrap();
-        log.file.write_all(&vec![b' '; (budget - old_len) as usize]).unwrap();
+        log.file
+            .write_all(&vec![b' '; (budget - old_len) as usize])
+            .unwrap();
         drop(log);
         let mut log = AccessFile::open(&folder, 42).unwrap();
         for status in [200, 303, 401, 403] {
@@ -630,8 +780,11 @@ mod tests {
         critical.action = Some("dashboard.summary".into());
         log.append(&critical).unwrap();
         let bytes = fs::read(path).unwrap();
-        let rows: Vec<Event> = std::str::from_utf8(&bytes[budget as usize..]).unwrap().lines()
-            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        let rows: Vec<Event> = std::str::from_utf8(&bytes[budget as usize..])
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].reason.as_deref(), Some("Signed"));
         assert!(rows[1].lockout);
@@ -676,6 +829,22 @@ mod tests {
         let counts = Counts::default();
         counts.restore(&folder, time + 2).unwrap();
         assert_eq!(counts.recent(time + 2), [2, 1]);
+        let mut action = event(time + 3);
+        action.route = "/api/admin/run".into();
+        action.status = 200;
+        action.action = Some("dashboard.summary".into());
+        seed(&current, limit, &lockout);
+        log.append(&action).unwrap();
+        let older: Event = serde_json::from_slice(&fs::read(&previous).unwrap()).unwrap();
+        let newest: Event = serde_json::from_slice(&fs::read(&current).unwrap()).unwrap();
+        assert!(older.lockout);
+        assert_eq!(newest.action.as_deref(), Some("dashboard.summary"));
+        assert_eq!(folder.read_dir().unwrap().count(), 3);
+        assert!(
+            [&base, &previous, &current]
+                .iter()
+                .all(|path| fs::metadata(path).unwrap().len() <= limit as u64)
+        );
         AccessFile::open(&folder, day + 30).unwrap();
         assert!(!base.exists() && !previous.exists() && !current.exists());
     }
