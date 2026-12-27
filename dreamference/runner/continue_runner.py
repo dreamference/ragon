@@ -5,22 +5,126 @@ vLLM OpenAI endpoint settings (including tab autocomplete models), verifies read
 and launches VS Code.
 """
 
+import itertools
 import json
-import shutil
+import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Final
 
 from dreamference.config import DreamferenceConfig
 from dreamference.runner.continue_installer import ContinueInstaller
 from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 from dreamference.vllm_server import VLLMServerManager
 
+DEFAULT_CONFIG_MODE: Final[int] = 0o666
+FILE_MODE_MASK: Final[int] = 0o777
+TEMP_TOKEN_BYTES: Final[int] = 8
+
 
 def _say(text: str) -> None:
     """Writes one line for the person launching Continue."""
     sys.stdout.write(text + "\n")
+
+
+def _create_exclusive_file(path: Path, content: bytes, mode: int) -> bool:
+    """Create a new file with `mode` and `content`, returning False if `path` exists."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    try:
+        descriptor = os.open(path, flags, mode)
+    except FileExistsError:
+        return False
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            if hasattr(os, "fchmod"):
+                os.fchmod(handle.fileno(), mode)
+            handle.write(content)
+            handle.flush()
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
+    return True
+
+
+def _backup_unmerged_config(config_path: Path, content: bytes, mode: int) -> Path:
+    """Save `content` to the first free `config.json.bak`, `config.json.bak.1`, ... path."""
+    for number in itertools.count():
+        suffix = f".bak.{number}" if number else ".bak"
+        candidate = config_path.with_name(f"{config_path.name}{suffix}")
+        if _create_exclusive_file(candidate, content, mode):
+            return candidate
+    raise AssertionError("unreachable")
+
+
+def _read_existing_config(config_path: Path) -> tuple[bytes, int] | None:
+    """Read raw bytes and permission bits from `config_path`, or return None if absent."""
+    try:
+        with Path(config_path).open("rb") as handle:
+            mode = os.fstat(handle.fileno()).st_mode & FILE_MODE_MASK
+            return handle.read(), mode
+    except FileNotFoundError:
+        return None
+
+
+def _merge_or_backup_existing(
+    config_path: Path, defaults: dict[str, object]
+) -> tuple[dict[str, object], int | None]:
+    """Merge endpoint keys into an existing JSON object, or back up unmergeable bytes."""
+    existing_file = _read_existing_config(config_path)
+    if existing_file is None:
+        return defaults, None
+    raw_bytes, mode = existing_file
+    try:
+        parsed = json.loads(raw_bytes.decode("utf-8"))
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        merged: dict[str, object] = {
+            **parsed,
+            "models": defaults["models"],
+            "tabAutocompleteModel": defaults["tabAutocompleteModel"],
+        }
+        return merged, mode
+    # Continue reads JSON with comments, which json.loads cannot: keep the user's file in a
+    # fresh exclusive backup rather than overwrite an earlier backup or lose it to ours.
+    _backup_unmerged_config(config_path, raw_bytes, mode)
+    return defaults, mode
+
+
+def _allocate_temp_config(config_path: Path, mode: int) -> Path:
+    """Reserve an exclusive temporary sibling path in `config_path`'s directory."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    pid = os.getpid()
+    for _ in itertools.count():
+        token = secrets.token_hex(TEMP_TOKEN_BYTES)
+        candidate = config_path.with_name(f".{config_path.name}.{pid}.{token}.tmp")
+        try:
+            descriptor = os.open(candidate, flags, mode)
+        except FileExistsError:
+            continue
+        os.close(descriptor)
+        return candidate
+    raise AssertionError("unreachable")
+
+
+def _write_config_atomically(
+    config_path: Path, config_data: dict[str, object], mode: int | None
+) -> None:
+    """Write `config_data` to a sibling temp file and atomically replace `config_path`."""
+    create_mode = DEFAULT_CONFIG_MODE if mode is None else mode
+    temp_path = _allocate_temp_config(config_path, create_mode)
+    try:
+        if mode is not None:
+            temp_path.chmod(mode)
+        with Path(temp_path).open("w", encoding="utf-8") as handle:
+            json.dump(config_data, handle, indent=2)
+            handle.flush()
+        temp_path.replace(config_path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
 
 
 class ContinueRunner:
@@ -51,7 +155,7 @@ class ContinueRunner:
         # every autocomplete request named a model that did not exist.
         tab_model = hf_model
 
-        config_data: dict[str, Any] = {
+        config_data: dict[str, object] = {
             "models": [
                 {
                     "title": f"Ragon local ({self.config.model})",
@@ -70,26 +174,8 @@ class ContinueRunner:
             },
         }
 
-        if config_path.exists():
-            merged = False
-            try:
-                with Path(config_path).open(encoding="utf-8") as f:
-                    existing = json.load(f)
-                if isinstance(existing, dict):
-                    existing["models"] = config_data["models"]
-                    existing["tabAutocompleteModel"] = config_data["tabAutocompleteModel"]
-                    config_data = existing
-                    merged = True
-            except (OSError, ValueError):
-                merged = False
-            if not merged:
-                # Continue reads JSON with comments, which json.load cannot: keep the user's file
-                # rather than lose it to ours.
-                shutil.copy2(config_path, config_path.with_name("config.json.bak"))
-
-        with Path(config_path).open("w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=2)
-
+        merged_data, existing_mode = _merge_or_backup_existing(config_path, config_data)
+        _write_config_atomically(config_path, merged_data, existing_mode)
         return config_path
 
     def run_session(self, prompt: str | None = None, debug: bool = False) -> int:
