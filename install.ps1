@@ -50,9 +50,10 @@ After "Add to my cluster", or with [features] node_pairing_v2 = true in the user
 Windows OpenSSH Server. Run -Role node -UndoSsh from an elevated local console to undo
 that choice. -NoSshd skips the offer.
 
-At its end a node install offers to set the graphics memory and the page file the Advisor needs. It
-asks once, and a yes restarts this PC once and closes the programs that are open. Without somebody to
-ask it changes nothing and says what is missing; -SetMemory sets them and restarts without asking.
+At its end a node install says in one report what the node needs of this PC (the graphics memory and the
+page file for the Advisor) and asks once. A yes to the memory restarts this PC once and closes the
+programs that are open. Without somebody to ask it changes nothing and says what is missing; -HostSetup
+is the yes to all of it, the restart too.
 
 RAGON_RELEASE_REPO names another repository (a fork), RAGON_RELEASE_API another API root (a
 test's stand-in server), RAGON_INSTALL_DIR another install folder. GH_TOKEN or GITHUB_TOKEN, when
@@ -76,7 +77,7 @@ param(
     [string]$WebPrimaryUrl = "",
     [switch]$WhatIf,
     [switch]$UndoSsh,
-    [switch]$SetMemory
+    [switch]$HostSetup
 )
 
 $ErrorActionPreference = "Stop"
@@ -305,7 +306,7 @@ $NodeInstallStepTexts = @(
     "place the client's programs and the engine, closed to users, and add the node's folder to the machine PATH",
     "create the job account and the ragon-node service, apply the state folder's access table",
     "add the job account's block to sshd's configuration, start the service, wait for it to be healthy",
-    "say which graphics memory and page file the Advisor needs, ask once, and only after a yes (or with -SetMemory) set them and restart this PC once"
+    "say what the node needs of this PC (graphics memory and page file for the Advisor), ask once, and only after a yes (or with -HostSetup) set it; new memory restarts this PC once"
 )
 
 # The ssh daemon's block for the job account (the text nw-pairing hands over): its own key file,
@@ -947,14 +948,14 @@ function Get-NodeServerUsage($Tools) {
     return ($script:NodeNativeOutput -join " ")
 }
 
-# The graphics memory and the page file for the Advisor (ragon-rs/supervisor/src/memory_setup.rs decides,
-# asks, writes the old values down and restarts). Only the placed ragon.exe, which no user can change, is
-# started. Its output goes to the console: it asks there. The exit code: 0 already right or restarting,
-# 1 failed, 3 nobody said yes, 4 something is missing, $null for a ragon.exe that does not know it.
-function Invoke-NodeMemory($Tools, [bool]$SetAndRestart, [bool]$CanAsk) {
-    if ((Get-NodeServerUsage $Tools) -notlike "*server memory*") { return $null }
-    $Words = "server memory"
-    if ($SetAndRestart) { $Words += " --set-and-restart" } elseif (-not $CanAsk) { $Words += " --plan" }
+# What the node needs of this PC (ragon-rs/supervisor/src/host_setup.rs decides, asks once, writes the
+# old values down and changes them). Only the placed ragon.exe, which no user can change, is started. Its
+# output goes to the console: it asks there. The exit code: 0 all right or restarting, 1 failed, 3 nobody
+# said yes, 4 something is missing, $null for a ragon.exe that does not know it.
+function Invoke-NodeSetup($Tools, [bool]$Yes, [bool]$CanAsk) {
+    if ((Get-NodeServerUsage $Tools) -notlike "*server setup*") { return $null }
+    $Words = "server setup"
+    if ($Yes) { $Words += " --yes" } elseif (-not $CanAsk) { $Words += " --plan" }
     return Invoke-NodeLook $Tools.Ragon $Words
 }
 
@@ -1764,7 +1765,7 @@ function Show-FitUnavailable([string]$Reason) {
 if ($Role -ne "node" -and ($Uninstall -or $RemoveData -or $UndoSsh)) {
     Fail "-Uninstall, -RemoveData and -UndoSsh belong to -Role node."
 }
-if ($SetMemory -and ($Role -ne "node" -or $Uninstall -or $UndoSsh)) { Fail "-SetMemory belongs to an install with -Role node." }
+if ($HostSetup -and ($Role -ne "node" -or $Uninstall -or $UndoSsh)) { Fail "-HostSetup belongs to an install with -Role node." }
 if ($UndoSsh -and ($Uninstall -or $RemoveData -or $WhatIf)) { Fail "Use -UndoSsh on its own with -Role node." }
 
 if ($WhatIf -and ($Role -ne "node" -or $Uninstall)) {
@@ -2818,6 +2819,7 @@ Say "  ragon node use <address> # if your network is marked Public and discovery
 # Last: a yes restarts this PC, and everything above is done and said by then.
 if ($Role -eq "node") {
     Say ""
-    $MemoryExit = Invoke-NodeMemory $NodeTools ([bool]$SetMemory) ([bool](& $NodeHooks.SshControl.CanAsk))
-    if ($SetMemory -and $MemoryExit -ne 0) { Fail "The node is installed, but its graphics memory and page file were not set." }
+    $SetupExit = Invoke-NodeSetup $NodeTools ([bool]$HostSetup) ([bool](& $NodeHooks.SshControl.CanAsk))
+    # 4: something is missing that Ragon cannot set, and the report has named it. The node works without it.
+    if ($HostSetup -and $SetupExit -notin 0, 4) { Fail "The node is installed, but not every setting of this PC was changed." }
 }

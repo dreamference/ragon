@@ -2,7 +2,7 @@
 # Installs Ragon from a release, with no checkout of the repository and nothing compiled.
 #
 #   ./install.sh [--role client|node] [--version X.Y.Z] [--no-advertise]
-#                [--from <dir>] [--no-host-setup] [--no-model] [--no-app] [--dry-run]
+#                [--from <dir>] [--host-setup | --no-host-setup] [--no-model] [--no-app] [--dry-run]
 #   ./install.sh --role node --undo-remote-login  # Mac only, from a local terminal
 #
 # What it installs depends on the machine:
@@ -46,6 +46,9 @@
 # _ragon, /Library/Application Support/Ragon, `ragon server install` (the LaunchDaemon
 # ai.dreamference.ragon-node) and the model (the NVFP4 snapshot, the DFlash2 drafter and its
 # sparse head, resumable, the free space checked first) into <state dir>/model and /drafter.
+# At the end `ragon server setup` says which of the Mac's settings the node needs changed (power) and
+# asks once. With nobody to ask nothing is changed, unless --host-setup is the yes; --no-host-setup
+# leaves the step out.
 #
 # You can run it on a fresh GB10 and leave. A node install changes the machine outside your home
 # folder, so it needs root, asked for once after the fit check: nothing at all when sudo needs no
@@ -138,6 +141,7 @@ VERSION=""
 ADVERTISE=1
 FROM=""
 HOST_SETUP=1
+HOST_SETUP_YES=0
 MODEL=1
 APP=1
 DRY_RUN=0
@@ -178,6 +182,7 @@ while [ $# -gt 0 ]; do
         --from)      [ $# -ge 2 ] || fail "--from needs a value (see --help)"; FROM="$2"; shift 2 ;;
         --from=*)    FROM="${1#*=}"; shift ;;
         --no-host-setup) HOST_SETUP=0; shift ;;
+        --host-setup) HOST_SETUP_YES=1; shift ;;
         --no-model)  MODEL=0; shift ;;
         --no-app)    APP=0; shift ;;
         --dry-run)   DRY_RUN=1; shift ;;
@@ -503,6 +508,29 @@ mac_change_remote_login() (
     mac_root rmdir "$MAC_SSH_RECEIPT"
 )
 
+# What the node needs of this Mac's settings, in one report with one question
+# (ragon-rs/supervisor/src/host_setup_mac.rs). With nobody to ask it is the report alone, unless
+# --host-setup is the yes. An earlier release's ragon has no such step and sets the power itself.
+mac_host_setup() {
+    local ragon="$MAC_PREFIX/bin/ragon" code=0
+    [ "$HOST_SETUP" = 1 ] || return 0
+    "$ragon" server --help 2>/dev/null < /dev/null | grep -q 'server setup' || return 0
+    say ""
+    if [ "$HOST_SETUP_YES" = 1 ]; then
+        $SUDO "$ragon" server setup --yes < /dev/null || code=$?
+    elif ( : < /dev/tty ) 2>/dev/null; then
+        $SUDO "$ragon" server setup < /dev/tty > /dev/tty 2>&1 || code=$?
+    else
+        "$ragon" server setup --plan < /dev/null || code=$?
+    fi
+    case "$code" in
+        0) step done "this Mac's settings are as the node needs them" ;;
+        3) step todo "this Mac's settings: nothing was changed. To set them, run \`sudo $ragon server setup\`" ;;
+        4) step todo "this Mac's settings: something is missing that Ragon cannot set (named above)" ;;
+        *) step failed "this Mac's settings were not all set (named above). Run \`sudo $ragon server setup\` again" ;;
+    esac
+}
+
 mac_offer_remote_login() {
     [ "$HOST_SETUP" = 1 ] || return 0
     [ "$INSTALL_KIND" = join ] || mac_pairing_enabled || return 0
@@ -694,6 +722,8 @@ mac_plan() {
     say "  8. run \`ragon server install\`: the LaunchDaemon $MAC_LABEL, started at every boot as $MAC_ROLE_USER;"
     say "     the model listens on port 8000 on the local network"
     [ "$MAC_MODE" = standard ] || say "     in the mode $MAC_MODE: $(mac_label_text)"
+    say "  9. say which settings of this Mac the node needs changed (power on mains) and ask once; without a"
+    say "     terminal it only says so (--host-setup is the yes, --no-host-setup leaves it out)"
     say "  (no egress audit on a Mac yet: \`ragon audit egress\` is the Windows one, strace is Linux's)"
     say ""
     say "Nothing was changed."
@@ -2643,6 +2673,7 @@ if [ "$MAC_NODE" = 1 ]; then
     case " ${STEPS[*]} " in
         *' failed|'*) ;;
         *)
+            mac_host_setup
             mac_offer_remote_login
             if [ "$INSTALL_KIND" = join ]; then
                 if [ "$PAIRED" = 0 ]; then mac_join_cluster; fi
