@@ -87,6 +87,8 @@ from dreamference.chat.speech_sidecar import SpeechSidecar  # noqa: E402
 # `server start` on a node also starts image search and speech-to-text when absent (ASK §19.6).
 REAL_IMAGE_SEARCH_START = ImageSearchSidecar.start
 REAL_SPEECH_START = SpeechSidecar.start
+# It also asks a speech server that runs to fetch a missing model: the machine may have one.
+REAL_SPEECH_FETCH = SpeechSidecar._fetch_model_in_background
 from dreamference.node.node_advertiser import NodeAdvertiser as _NodeAdvertiser  # noqa: E402
 
 # Runs a command through sudo; the fixture below replaces it, and a test of it restores it.
@@ -187,6 +189,7 @@ def _isolate_services(monkeypatch):
     monkeypatch.setattr(GoogleService, "start", classmethod(lambda cls: True))
     monkeypatch.setattr(ImageSearchSidecar, "start", classmethod(lambda cls, *a, **k: True))
     monkeypatch.setattr(SpeechSidecar, "start", classmethod(lambda cls, *a, **k: True))
+    monkeypatch.setattr(SpeechSidecar, "_fetch_model_in_background", lambda: True)
     monkeypatch.setattr(ForgeService, "setup", classmethod(lambda cls, show_password=True: True))
 
     # The forge's sign-in step asks the node's own accounts service on loopback; a test never

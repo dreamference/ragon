@@ -6,12 +6,14 @@ Only the `docker` executable is a stand-in: `server start`'s own step, the setti
 
 import importlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
 
+from dreamference.chat.api_sidecar import SPEECH
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
 from dreamference.chat.speech_sidecar import STT_IMAGE
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
@@ -19,6 +21,7 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.runner import docs_index_setup
 from dreamference.vllm_server import VLLMServerManager, model_gate
 from tests.fake_docker import FakeDocker
+from tests.fake_model_hub import FakeModelHub
 
 EMBEDDINGS, TTS = "dreamference-embeddings", "dreamference-tts"
 ON = "[features]\nclaude_api = true\n"
@@ -124,8 +127,31 @@ def test_text_to_speech_fetches_its_model_in_the_background(node):
     node.start()
     (fetch,) = [argv for argv in node.docker.argv() if argv[0] == "exec"]
     assert fetch[:3] == ["exec", "-d", TTS]
-    assert fetch[-1].endswith("/v1/models/speaches-ai/Kokoro-82M-v1.0-ONNX")
     assert "dreamference-tts-cache:/home/ubuntu/.cache/huggingface" in node.runs()[TTS]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fetch runs in a Linux container only")
+@pytest.mark.parametrize("left", [(), ("README.md",)])
+def test_the_speech_server_sees_its_model_whole_or_not_at_all(node, tmp_path, monkeypatch, left):
+    """Tracker #1384: it answers 500 for a folder that is not whole, 404 without one."""
+    hub = FakeModelHub.install(tmp_path / "model-hub", monkeypatch)
+    monkeypatch.setenv("FAKE_DOCKER_SERVER_PORT", "9")  # `docker exec` runs its command
+    if left:
+        hub.put(SPEECH.model, *left)
+    node.start()
+    assert node.docker.detached_exit() == 0
+    assert hub.seen_by_the_server() == []
+    assert hub.files(SPEECH.model) == {"model.onnx", "voices.bin", "README.md"}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the fetch runs in a Linux container only")
+def test_a_speech_model_that_lacks_a_file_does_not_reach_the_server(node, tmp_path, monkeypatch):
+    hub = FakeModelHub.install(tmp_path / "model-hub", monkeypatch)
+    hub.now("lacks voices.bin")
+    monkeypatch.setenv("FAKE_DOCKER_SERVER_PORT", "9")
+    node.start()
+    assert node.docker.detached_exit() != 0
+    assert hub.files(SPEECH.model) == set()
 
 
 def test_a_second_start_creates_them_anew(node):

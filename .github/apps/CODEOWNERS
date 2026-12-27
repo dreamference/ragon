@@ -1723,6 +1723,7 @@
 /tests/test_gate_vendor_sdks.py                  @dreamference/nodes @dreamference/models
 /tests/test_gate_api_services.py                 @dreamference/nodes @dreamference/models
 /tests/test_api_sidecars.py                      @dreamference/nodes @dreamference/models
+/tests/fake_model_hub.py                         @dreamference/nodes
 /tests/test_embedding_service.py                 @dreamference/nodes @dreamference/models
 /tests/fixtures/api_service.py                   @dreamference/nodes @dreamference/models
 /tests/vendor_sdks/                              @dreamference/nodes @dreamference/models

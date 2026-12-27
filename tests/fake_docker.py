@@ -112,6 +112,8 @@ if argv[0] == "exec":
     import subprocess
     detached = argv[1] == "-d"
     command = [word.replace(":8000", ":" + port) for word in argv[3 if detached else 2:]]
+    if command[0] == "python":
+        command[0] = sys.executable
     if detached:
         # As in Docker, the caller does not wait; the exit code is kept for `detached_exit`.
         quiet = subprocess.DEVNULL
