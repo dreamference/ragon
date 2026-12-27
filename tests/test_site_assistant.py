@@ -1476,6 +1476,34 @@ def test_a_translation_with_other_figures_is_not_shown(monkeypatch: pytest.Monke
     assert "de" not in passage.local and "es" in passage.local
 
 
+@pytest.mark.parametrize("title", ["Four node platforms", "Do I need a DGX Spark?"])
+@pytest.mark.parametrize("is_range", [False, True])
+def test_telugu_hardware_quote(
+    title: str, is_range: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    strings = builder.next_strings
+    english = "M3 or later with 48 GB or more; by hand on M5 from 32 GB"
+    telugu = "M3 లేదా కొత్తది, 48 GB+; M5: 32 GB+ చేత్తో"
+    if is_range:
+        english = "Reduce memory from 32 GB down to 16 GB"
+        telugu = "32 GB+ నుంచి 16 GBకి తగ్గించండి"
+
+    def hardware(code: str) -> dict[str, str]:
+        result = strings(code).copy()
+        if code in ("en", "te"):
+            wording = english if code == "en" else telugu
+            for key in ("platforms.type1", "faq.a1"):
+                result[key] = f"Apple silicon Mac ({wording}; M5)."
+        return result
+
+    monkeypatch.setattr(builder, "next_strings", hardware)
+    passage = next(p for p in SiteIndex.site(ROOT) if p.title == f"Ragon: {title}")
+    answer = service.Assistant.quoted([passage], "te")
+    assert (english if is_range else telugu) in answer
+    assert (telugu if is_range else english) not in answer
+
+
 # --- The prices of a translation (tracker #2856) ---
 
 OTHERS = [code for code in CODES if code != "en"]
