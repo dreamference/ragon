@@ -8,10 +8,30 @@ import { fileURLToPath } from "node:url";
 
 const CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 
+/**
+ * The Python the scripts of `checkout` run on, 3.11 or newer: the checkout's own, else the one on PATH (ragon-tracker#3026:
+ * it may be older, and does not read them). Null where there is none.
+ */
+export function checkoutPython(checkout: string = CHECKOUT, env: NodeJS.ProcessEnv = process.env): string | null {
+  const windows = process.platform === "win32";
+  const own = path.join(checkout, ".venv", ...(windows ? ["Scripts", "python.exe"] : ["bin", "python"]));
+  return [own, ...(windows ? ["python", "python3"] : ["python3", "python"])].find((python) => {
+    try {
+      const [major, minor] = execFileSync(python, ["-c", "import sys; print(*sys.version_info[:2])"],
+        { env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).trim().split(" ").map(Number);
+      return major > 3 || (major === 3 && minor >= 11);
+    } catch {
+      return false;
+    }
+  }) ?? null;
+}
+
 /** The build key `ragon-admin codex build` would write for this checkout, or null where it cannot be told. */
 export function checkoutKey(): string | null {
+  const python = checkoutPython();
+  if (!python) return null;
   try {
-    return execFileSync(process.platform === "win32" ? "python" : "python3", ["-c", "from scripts.engine_hand_run import checkout_key; print(checkout_key())"],
+    return execFileSync(python, ["-c", "from scripts.engine_hand_run import checkout_key; print(checkout_key())"],
       { cwd: CHECKOUT, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 30_000 }).trim() || null;
   } catch {
     return null;
