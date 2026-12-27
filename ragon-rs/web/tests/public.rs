@@ -272,6 +272,31 @@ async fn the_public_guard_retains_the_document_sandbox() {
 }
 
 #[tokio::test]
+async fn the_public_resume_page_keeps_its_single_script_hash_policy() {
+    use axum::{body::Body, http::{Request, StatusCode, header}};
+    use ragon_web_server::server::{self, Config, Server};
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut config = Config::for_test(home.path(), home.path().join("home"), 3100);
+    config.public_names.push(NAME.to_owned());
+    let inner = server::router(Server::new(config).unwrap());
+    let callback = || Request::get("/forge/user/oauth2/ragon/callback")
+        .header(header::HOST, NAME).header(header::ACCEPT, "text/html")
+        .body(Body::empty()).unwrap();
+    let resume = inner.clone().oneshot(callback()).await.unwrap();
+    assert_eq!(resume.status(), StatusCode::UNAUTHORIZED);
+    let policy = &resume.headers()[header::CONTENT_SECURITY_POLICY];
+    assert!(policy.to_str().unwrap().contains("script-src 'sha256-"));
+
+    let front = public::public_router(PublicConfig::new(NAME, false).unwrap(), inner);
+    let response = front.oneshot(callback()).await.unwrap();
+    assert_eq!(response.status(), resume.status());
+    let policies: Vec<_> = response.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().collect();
+    assert_eq!(policies, [policy]);
+}
+
+#[tokio::test]
 async fn the_public_app_keeps_its_blob_media_and_worker_policy() {
     use axum::{body::Body, http::{Request, header}};
     use tower::ServiceExt;
