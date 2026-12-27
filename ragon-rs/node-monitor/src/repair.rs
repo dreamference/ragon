@@ -120,6 +120,8 @@ pub trait ServiceManager {
     fn restart(&self, service: ServiceKey) -> io::Result<()>;
     /// Takes back a start of a service that its owner switched off in the same moment.
     fn stop(&self, service: ServiceKey) -> io::Result<()>;
+    /// Writes down one try that was asked of this manager, whoever asked for it.
+    fn audit(&self, _service: ServiceKey, _attempt: usize, _outcome: Outcome, _now: i64) {}
 }
 
 /// Who asks for a repair. All of them share one incident and its three tries.
@@ -810,7 +812,10 @@ impl Ledger {
             incident.lease_until = now + LEASE_S;
         }
         ledger.record.note(&target, &state, now);
-        ledger.save(now)?;
+        let saved = ledger.save(now);
+        // The start was asked for, so it is written down also when the record cannot be.
+        manager.audit(service, index + 1, outcome, now);
+        saved?;
         Ok(Reply::Attempted {
             attempt: index + 1,
             outcome,

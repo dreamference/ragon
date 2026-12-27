@@ -32,6 +32,7 @@ mod paired_probe;
 pub mod power;
 pub mod psi_trigger;
 pub mod repair;
+pub mod repair_audit;
 pub mod repair_run;
 #[cfg(test)]
 #[path = "tests/repair_tests.rs"]

@@ -24,6 +24,7 @@ struct Fake {
     /// After so many looks at one service, its state becomes this.
     turns: RefCell<Option<(usize, UnitState)>>,
     stops: Cell<usize>,
+    audits: RefCell<Vec<(ServiceKey, usize, Outcome)>>,
 }
 
 fn dead() -> UnitState {
@@ -48,6 +49,7 @@ impl Fake {
             dies: Cell::new(false),
             turns: RefCell::default(),
             stops: Cell::new(0),
+            audits: RefCell::default(),
         }
     }
 
@@ -77,6 +79,10 @@ impl Fake {
 }
 
 impl ServiceManager for Fake {
+    fn audit(&self, service: ServiceKey, attempt: usize, outcome: Outcome, _now: i64) {
+        self.audits.borrow_mut().push((service, attempt, outcome));
+    }
+
     fn states(&self) -> Vec<(Target, UnitState)> {
         self.units
             .borrow()
@@ -199,6 +205,16 @@ fn a_dead_service_gets_three_tries_and_one_terminal_alert_across_restarts() {
         monitor(&fake, dir.path(), 30, restarted);
         assert_eq!(fake.restarts(), 4);
     }
+}
+
+#[test]
+fn every_try_is_written_to_the_audit_and_the_fourth_failure_adds_no_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::new(&[ServiceKey::Web]);
+    monitor(&fake, dir.path(), 3 * 3600, true);
+    let tries: Vec<(ServiceKey, usize)> =
+        fake.audits.borrow().iter().map(|(key, try_, _)| (*key, *try_)).collect();
+    assert_eq!(tries, [1, 2, 3].map(|n| (ServiceKey::Web, n)));
 }
 
 #[test]

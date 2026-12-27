@@ -4,6 +4,7 @@
 use crate::fleet::health_inventory;
 use crate::health::enabled_on;
 use crate::host::{Host, RealHost};
+use crate::repair_audit;
 use crate::repair::{
     Caller, Ledger, Outcome, Reply, Request, SERVICES, ServiceKey, ServiceManager, Target,
     UnitState,
@@ -67,6 +68,8 @@ pub struct Systemd<'a> {
     /// A service that runs and does not answer, or that systemd starts again and again. It counts as
     /// dead until its one restart.
     hung: Cell<Option<ServiceKey>>,
+    /// Each try goes into the account's admin audit; only the monitor's own runs ask for it.
+    audited: bool,
 }
 
 impl<'a> Systemd<'a> {
@@ -76,7 +79,14 @@ impl<'a> Systemd<'a> {
             host,
             runtime_dir: format!("XDG_RUNTIME_DIR=/run/user/{uid}"),
             hung: Cell::new(None),
+            audited: false,
         }
+    }
+
+    /// Writes every try into the admin audit of this account.
+    pub fn audited(mut self) -> Self {
+        self.audited = true;
+        self
     }
 
     fn with_hung(self, service: Option<ServiceKey>) -> Self {
@@ -301,6 +311,22 @@ fn reported_only(state: UnitState) -> UnitState {
 }
 
 impl ServiceManager for Systemd<'_> {
+    fn audit(&self, service: ServiceKey, attempt: usize, outcome: Outcome, now: i64) {
+        let Some(home) = self.host.home().filter(|_| self.audited) else {
+            return;
+        };
+        let node = self
+            .host
+            .read_file(&format!("{home}/.config/dreamference/node-id"))
+            .unwrap_or_default();
+        let home = Path::new(&home);
+        if let Err(error) =
+            repair_audit::record(home, node.trim(), service, attempt, outcome, now)
+        {
+            eprintln!("a repair could not be written to the admin audit: {error}");
+        }
+    }
+
     fn states(&self) -> Vec<(Target, UnitState)> {
         let user = self.user_units();
         let mut states: Vec<_> = SERVICES
@@ -475,7 +501,9 @@ pub fn for_watchdog(
         restart,
     } = asked;
     let allowed = || watchdog_on(host);
-    let manager = Systemd::new(host, uid).with_hung(hung.then_some(service));
+    let manager = Systemd::new(host, uid)
+        .with_hung(hung.then_some(service))
+        .audited();
     let caller = Caller::PrimaryWatchdog;
     let Some(id) = restart else {
         return Ok(match ledger.look(caller, service, clock(), &manager)? {
@@ -567,7 +595,7 @@ pub fn run(host: &RealHost) -> io::Result<()> {
     let uid = unsafe { libc::getuid() };
     #[cfg(not(unix))]
     let uid = 0;
-    let manager = Systemd::new(host, uid);
+    let manager = Systemd::new(host, uid).audited();
     let clock = || i64::try_from(host.now_unix()).unwrap_or(i64::MAX);
     let primary = || health_inventory(host).is_some();
     let node = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
