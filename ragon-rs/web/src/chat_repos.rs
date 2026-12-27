@@ -9232,6 +9232,8 @@ mod tests {
         let thread = first["thread"].as_str().unwrap();
         let old_branch = first["branch"].as_str().unwrap();
         let wt_dir = PathBuf::from(first["cwd"].as_str().unwrap());
+        let base_git = root_dir(&server.config.codex_home).join("org/first/base.git");
+        let main_before = git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]);
         let nonce = get_nonce(&server, &cookie, thread, "main").await;
 
         let mut with_bad_sibling: Value = serde_json::from_slice(&good).unwrap();
@@ -9257,8 +9259,7 @@ mod tests {
             old_branch,
             "the worktree switched branches despite a damaged sibling record"
         );
-        let base_git = root_dir(&server.config.codex_home).join("org/first/base.git");
-        assert_eq!(git_stdout(&base_git, &["branch", "--list", "main"]).trim(), "");
+        assert_eq!(git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]), main_before, "the base's main moved");
 
         // Repairing the index allows retrying with the same confirmation nonce.
         std::fs::write(&index, &good).unwrap();
@@ -9342,6 +9343,8 @@ mod tests {
         );
         let branch_head = git_stdout(&wt_dir, &["rev-parse", "HEAD"]).trim().to_string();
 
+        let base_git = root_dir(&server.config.codex_home).join("org/first/base.git");
+        let main_before = git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]);
         let nonce = get_nonce(&server, &cookie, thread, "main").await;
         server.chat_repos.set_probe(Arc::new(UnreadableOnceProbe {
             path: index.clone(),
@@ -9377,8 +9380,7 @@ mod tests {
         assert_eq!(rec.branch.as_deref(), Some(actual_branch.as_str()));
         assert_eq!(git_stdout(&wt_dir, &["rev-parse", "HEAD"]).trim(), branch_head);
         assert!(wt_dir.join("branch-only.txt").exists());
-        let base_git = root_dir(&server.config.codex_home).join("org/first/base.git");
-        assert_eq!(git_stdout(&base_git, &["branch", "--list", "main"]).trim(), "");
+        assert_eq!(git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]), main_before, "the base's main moved");
     }
 
     #[test]
