@@ -36,7 +36,9 @@ def test_the_release_installs_bubblewrap_before_the_crate_and_desk_tests() -> No
         < text.index("- name: Desk sandbox PATH against the built ragon")
     )
     assert "apt-get install -y --no-install-recommends bubblewrap" in step
-    assert "apparmor_restrict_unprivileged_userns=0" in step
+    # A profile for each program, the rule left on (tests/test_ci_bubblewrap_permission.py).
+    assert "bash scripts/ci/userns_profiles.sh bwrap unshare" in step
+    assert "sysctl -w" not in step
 
 
 ROOT = WORKFLOW.parent.parent.parent
