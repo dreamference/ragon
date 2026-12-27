@@ -18,6 +18,13 @@ export function packagedExe(): string {
   return path.join(out, dir, "Ragon");
 }
 
+/** The launcher bundled with the packaged Electron executable. */
+export function packagedRagon(executable = packagedExe(), platform: NodeJS.Platform = process.platform): string {
+  const dir = path.dirname(executable);
+  const resources = platform === "darwin" ? path.join(dir, "..", "Resources") : path.join(dir, "resources");
+  return path.join(resources, platform === "win32" ? "ragon.exe" : "ragon");
+}
+
 /** The scratch profile's preferences: the first-run page (its own spec) is marked seen. */
 export function welcomed(home: string): void {
   const prefs = path.join(home, ".local", "share", "dev.dreamference.ragon");
@@ -73,7 +80,7 @@ export function welcomedWithChat(home: string): SeededChat {
 
 /** One turn in `chat.repo` through the bundled app-server, as the app's own chats are made. */
 export function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
-  const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
+  const ragon = packagedRagon();
   const env = { ...process.env, ...homeEnv(chat.home), CODEX_HOME: path.join(chat.home, ".ragon"), ...appEnv(modelUrl) };
   const server = spawn(ragon, ["app-server"], { cwd: chat.repo, env, stdio: ["pipe", "pipe", "ignore"] });
   const send = (message: object) => server.stdin.write(`${JSON.stringify(message)}\n`);
@@ -99,9 +106,7 @@ export function holdTurn(modelUrl: string, chat: SeededChat): Promise<void> {
 
 /** A second `ragon app-server` in the app's home, as the editor starts one beside the window; resolves, once it has answered, to what ends it. */
 export function startServerBeside(home: string, modelUrl: string): Promise<() => void> {
-  const dir = path.dirname(packagedExe());
-  const resources = process.platform === "darwin" ? path.join(dir, "..", "Resources") : path.join(dir, "resources");
-  const ragon = path.join(resources, process.platform === "win32" ? "ragon.exe" : "ragon");
+  const ragon = packagedRagon();
   const env = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), ...appEnv(modelUrl) };
   const server = spawn(ragon, ["-c", "features.code_mode_host=true", "app-server"], { cwd: home, env, stdio: ["pipe", "pipe", "ignore"] });
   return new Promise((resolve, reject) => {
@@ -143,7 +148,7 @@ export function processesRunning(args: string): number {
 
 /** The answers of a real app-server over `home`, started once the app is closed: a result, or null where it refused. */
 export async function serverAnswers(modelUrl: string, home: string, calls: { method: string; params: object }[]): Promise<(Record<string, unknown> | null)[]> {
-  const ragon = path.join(path.dirname(packagedExe()), "resources", "ragon");
+  const ragon = packagedRagon();
   const env = { ...process.env, ...homeEnv(home), CODEX_HOME: path.join(home, ".ragon"), ...appEnv(modelUrl) };
   const server = spawn(ragon, ["app-server"], { cwd: home, env, stdio: ["pipe", "pipe", "ignore"] });
   const lines = readline.createInterface({ input: server.stdout })[Symbol.asyncIterator]();

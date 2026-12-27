@@ -113,7 +113,8 @@ pub fn cut(thread: &str, message: &Value, length: usize) -> Value {
 
 /// Whether an answer may be given to a waiting request from another device, asked by the hub and by
 /// the device's own host. A refusal always may. An approval needs both sides to be [`Known`] to have
-/// handled the whole request, and the request's own list of answers, where it has one, to hold it.
+/// handled the whole request, and the request's own list of answers, where it has one, to hold it and
+/// nothing that is not read whole: what else is offered could not be told.
 pub fn may_answer(params: &Value, decision: &str, known: Known) -> bool {
     match decision {
         "decline" => true,
@@ -122,11 +123,35 @@ pub fn may_answer(params: &Value, decision: &str, known: Known) -> bool {
                 && known.shown
                 && match params.get("availableDecisions") {
                     None | Some(Value::Null) => true,
-                    Some(listed) => listed.as_array().is_some_and(|listed| listed.iter().any(|entry| entry == decision)),
+                    Some(listed) => listed.as_array().is_some_and(|listed| listed.iter().all(answer_read) && listed.iter().any(|entry| entry == decision)),
                 }
         }
         _ => false,
     }
+}
+
+/// The one field of an object that has no other besides nulls; None when it has.
+fn lone<'a>(value: Option<&'a Value>, field: &str) -> Option<&'a Value> {
+    let map = value?.as_object()?;
+    map.iter().all(|(key, entry)| key == field || entry.is_null()).then(|| map.get(field)).flatten()
+}
+
+/// Whether one answer of a request's list is read whole: a plain answer or one of a command's lasting
+/// rules, as `answerRead` of desktop/ui/src/approval-scope.ts reads it.
+fn answer_read(answer: &Value) -> bool {
+    if let Some(word) = answer.as_str() {
+        return ["accept", "acceptForSession", "decline", "cancel"].contains(&word);
+    }
+    if let Some(words) = lone(lone(Some(answer), "acceptWithExecpolicyAmendment"), "execpolicy_amendment").and_then(Value::as_array) {
+        return !words.is_empty() && words.iter().all(Value::is_string);
+    }
+    lone(lone(Some(answer), "applyNetworkPolicyAmendment"), "network_policy_amendment").and_then(Value::as_object).is_some_and(|rule| {
+        // The blanks of a script's `trim`, which also takes the byte order mark.
+        let blank = |c: char| c.is_whitespace() || c == '\u{feff}';
+        rule.iter().all(|(key, entry)| key == "host" || key == "action" || entry.is_null())
+            && rule.get("host").and_then(Value::as_str).is_some_and(|host| !host.trim_matches(blank).is_empty())
+            && matches!(rule.get("action").and_then(Value::as_str), Some("allow" | "deny"))
+    })
 }
 
 fn now_secs() -> u64 {

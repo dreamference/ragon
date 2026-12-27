@@ -3460,6 +3460,76 @@ def test_node_add_against_real_sshd_container_pairs_and_refuses_a_shell(
 
 @pytest.mark.sshd_container
 @pytest.mark.loopback_ssh
+def test_node_remove_command_against_real_sshd_container_keeps_other_keys_and_pins(
+    real_sshd_container, monkeypatch, tmp_path, capsys
+):
+    """#30: `ragon-admin node remove` takes back its own key line and host pin, and nothing else."""
+    from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
+    from dreamference.node.cluster_authority import ClusterAuthority
+
+    container = real_sshd_container["container"]
+    port = real_sshd_container["port"]
+    monkeypatch.setattr(ClusterAuthority, "revoke_node", lambda _node: "")  # no root helper here
+    monkeypatch.setattr(
+        NodeBrowser,
+        "browse",
+        classmethod(
+            lambda cls, **_kw: [{"node": NODE, "name": CONTAINER_HOST, "address": "127.0.0.1"}]
+        ),
+    )
+    real_sshd_container["set_password"](real_sshd_container["password"])
+    assert _run_node_add_cli(CONTAINER_HOST, "--user", CONTAINER_USER, "--ssh-port", str(port)) == 0
+    real_sshd_container["set_password"](None)
+    [record] = NodePairing.paired()
+
+    own_key = "ssh-ed25519 AAAAown the-users-own-key"
+    keys = f"/home/{CONTAINER_USER}/.ssh/authorized_keys"
+    seeded = _in_container(container, f"cat >> {keys}", own_key + "\n")
+    assert seeded.returncode == 0, seeded.stderr
+    before = _in_container(container, f"cat {keys}").stdout.splitlines()
+    assert len(before) == 2 and before[0].startswith('command="') and before[1] == own_key
+
+    other = tmp_path / "other-host-key"
+    subprocess.run(
+        ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(other)],
+        check=True,
+        capture_output=True,
+        timeout=SSH_TIMEOUT_S,
+    )
+    other_pin = "other-host " + " ".join(other.with_suffix(".pub").read_text().split()[:2])
+    known = NodePairing.known_hosts()
+    known.write_text(known.read_text() + other_pin + "\n")
+    alias = NodePairing.host_alias(NODE)
+    assert alias in known.read_text()
+
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exited:
+        DreamferenceCLIController.run_cli(["node", "remove", CONTAINER_HOST, "--yes"])
+    said = capsys.readouterr()
+    assert int(exited.value.code or 0) == 0, said.out + said.err
+
+    assert _in_container(container, f"cat {keys}").stdout == own_key + "\n"
+    assert alias not in known.read_text()
+    assert other_pin in known.read_text().splitlines()
+    assert NodePairing.paired() == []
+    assert not NodePairing.record_path(NODE).exists()
+    revoked = subprocess.run(
+        [
+            "ssh",
+            *NodePairing.ssh_options(record, accept_new=True),
+            f"{CONTAINER_USER}@127.0.0.1",
+            "info",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=SSH_TIMEOUT_S,
+    )
+    assert revoked.returncode == SSH_TRANSPORT_EXIT
+    assert "permission denied" in revoked.stderr.lower(), revoked.stderr
+
+
+@pytest.mark.sshd_container
+@pytest.mark.loopback_ssh
 def test_node_add_by_address_against_real_sshd_container_pairs_and_refuses_a_shell(
     real_sshd_container, monkeypatch
 ):

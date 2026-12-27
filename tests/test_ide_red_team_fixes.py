@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -84,6 +85,7 @@ def test_d2_the_signing_job_holds_the_key_and_runs_no_build_tool():
     assert jobs["smoke"]["needs"] == "build"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash step")
 def test_failed_signer_leaves_no_key_material(tmp_path):
     step = next(s for s in load(JETBRAINS)["jobs"]["publish"]["steps"] if s.get("id") == "sign")
     (tmp_path / "dist").mkdir()

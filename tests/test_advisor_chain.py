@@ -23,6 +23,9 @@ from dreamference.advisor import (
     AdvisorEnv,
     AdvisorState,
     HuggingFaceSource,
+    ManifestEntry,
+    ModelHashError,
+    ModelStore,
     ProcessAdvisorEngine,
     StubAdvisorEngine,
 )
@@ -40,6 +43,10 @@ IDS = tuple(f"{letter * 8}-0000-4000-8000-000000000000" for letter in "abcd")
 ON = "[features]\nadvisor_mac_chain = true\n"
 OFF = "[features]\nadvisor_mac_chain = false\n"
 WITHOUT = "Sessions can continue without advice."
+not_windows = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="Windows offers no chain of Macs: there setup takes no --machines, switch or not",
+)
 FOREIGN = (
     "token=made-up-for-this-test"  # starts a line that is none of the stage program's messages
 )
@@ -270,6 +277,7 @@ def test_a_stage_that_does_not_end_after_its_wait_is_stopped_and_its_reason_show
     assert "Cannot reach stage 2. Check that it is running" in said, said
 
 
+@not_windows
 def test_a_fourth_mini_stays_a_plain_node(minis) -> None:
     done = minis[3].chain()
     assert done.returncode == 1
@@ -460,6 +468,15 @@ def test_the_switch_is_off_unless_the_settings_say_true(
     assert "--machines" not in capsys.readouterr().out
 
 
+def test_on_windows_the_switch_offers_no_chain_of_macs(tmp_path, monkeypatch) -> None:
+    """The three-Mac chain is a Mac preview: on Windows the switch changes nothing."""
+    config = tmp_path / "ragon.toml"
+    config.write_text(ON)
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert not AdvisorCommand.chain_enabled(str(config))
+
+
+@not_windows
 def test_with_the_switch_on_the_shipped_command_takes_three_machines(
     tmp_path, monkeypatch, capsys
 ) -> None:
@@ -540,8 +557,8 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
         (tmp_path / name).write_text("key")
     engine = ProcessAdvisorEngine(tmp_path, lambda: "10.0.0.9")
     engine.layout = MAC_CHAIN
-    link = ["--link-key", f"{tmp_path}/link.key", "--link-peers", f"{tmp_path}/link.peers"]
-    behind = ["--next-link-peers", f"{tmp_path}/link.next"]
+    link = ["--link-key", str(tmp_path / "link.key"), "--link-peers", str(tmp_path / "link.peers")]
+    behind = ["--next-link-peers", str(tmp_path / "link.next")]
     cuts, dial, listen = (
         ["--stage-cuts", "16,32"],
         ["--peer", "10.0.0.9:7611", "--up-wait", str(NEXT_WAIT_S)],
@@ -553,14 +570,33 @@ def test_the_command_of_each_stage(tmp_path: Path) -> None:
         ["--layers", "32-47", *cuts, *listen, *link],
     ]
     for stage, words in enumerate(wanted):
-        start = ["ragon-mac-stage", "--ckpt", "/m", "--stage", str(stage)]
+        start = ["ragon-mac-stage", "--ckpt", str(Path("/m")), "--stage", str(stage)]
         assert engine.argv(Path("/m"), stage) == start + words
     assert GIVE_UP_S > 0  # setup hears the program say which stage is not there
 
 
+def test_mac_setup_accepts_only_the_release_manifest(tmp_path, monkeypatch) -> None:
+    config = tmp_path / "ragon.toml"
+    config.write_text(ON)
+    chain = AdvisorCommand.default_env(str(config)).chain
+    assert chain is not None
+    recorded = Path(__file__).parent / "fixtures" / "advisor" / "mac_chain_manifest.json"
+    entries = [ManifestEntry(*row) for row in json.loads(recorded.read_text())]
+    monkeypatch.setattr(chain.source, "manifest", lambda: entries)
+    store = ModelStore(tmp_path, chain.manifest_sha256)
+    for stage, expected in enumerate((106_390_811_518, 76_174_380_282, 76_174_380_282)):
+        wanted = store.wanted(chain.source, stage)
+        assert sum(entry.size for entry in wanted) == expected
+        assert {"config.json", "generation_config.json", "tokenizer.json"} <= {
+            entry.name for entry in wanted
+        }
+    entries.pop()
+    with pytest.raises(ModelHashError, match="not the one pinned"):
+        store.wanted(chain.source, 0)
+
+
 def test_no_file_of_a_model_without_a_pinned_manifest_is_asked_for(env, capsys) -> None:
-    assert MAC_CHAIN.manifest is None and PAIR.manifest
-    env.chain.manifest_sha256 = MAC_CHAIN.manifest
+    env.chain.manifest_sha256 = None
     env.source.manifest = lambda: pytest.fail("the source was asked")
     assert _asked(env, "setup", "--machines", *NAMES[:3]) == 1
     assert "are not pinned in this build yet" in capsys.readouterr().out

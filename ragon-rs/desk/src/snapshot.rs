@@ -103,7 +103,10 @@ pub fn run_hook_with_io(
         .is_ok()
         && let Ok(input) = serde_json::from_str::<Value>(&raw)
     {
-        if let Attempt::Unavailable(reason) = attempt(
+        // The hook never blocks the tool call (Codex's own approval and sandbox run unchanged),
+        // but a desk folder whose snapshot cannot be kept is said so: the user must not believe
+        // Undo covers this change. So are named streams that are not kept, once and not at each call.
+        let message = match attempt(
             &input,
             codex_home,
             cwd_fallback,
@@ -112,17 +115,29 @@ pub fn run_hook_with_io(
             desk_task_env,
             limits,
         ) {
-            // The hook never blocks the tool call (Codex's own approval and sandbox run unchanged),
-            // but a desk folder whose snapshot cannot be kept is said so: the user must not believe
-            // Undo covers this change.
-            let answer = serde_json::json!({
-                "systemMessage": format!("Undo is unavailable for this change: {reason} Changes made by this tool call cannot be undone."),
-            });
+            Attempt::Unavailable(reason) => Some(format!(
+                "Undo is unavailable for this change: {reason} Changes made by this tool call cannot be undone."
+            )),
+            Attempt::Taken(outcome) => unkept_message(&outcome.new_unkept_streams),
+            Attempt::Skipped => None,
+        };
+        if let Some(message) = message {
+            let answer = serde_json::json!({ "systemMessage": message });
             let _ = writeln!(stdout, "{answer}");
         }
     }
     let _ = stdout.flush();
     0
+}
+
+/// Says which named streams are not kept, the first three by name.
+fn unkept_message(paths: &[String]) -> Option<String> {
+    const NAMED: usize = 3;
+    let mut lines: Vec<_> = paths.iter().take(NAMED).map(|path| undo::unkept_streams_notice(path)).collect();
+    if let more @ 1.. = paths.len().saturating_sub(NAMED) {
+        lines.push(format!("The same holds for {more} more."));
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 /// Evaluates one `PreToolUse` hook event and captures a snapshot when applicable.
@@ -146,19 +161,14 @@ enum Attempt {
     /// Not a desk folder, not a write tool, or nothing changed since the last snapshot.
     Skipped,
     Taken(SnapshotOutcome),
-    /// A desk folder whose snapshot could not be kept (no verified private store on this
-    /// platform, or the store failed): the guarantee of Undo does not hold for this call.
+    /// A desk folder whose snapshot could not be kept, because the store failed: the guarantee of
+    /// Undo does not hold for this call.
     Unavailable(String),
 }
 
-/// The sentence the hook says when the snapshot is not kept.
-fn unavailable_reason(error: &undo::UndoError) -> String {
-    match error {
-        // Only the platform's own refusal is quoted; any other store error can carry a path.
-        #[cfg(not(unix))]
-        undo::UndoError::UnsafeStore(reason) => reason.clone(),
-        _ => "The folder's snapshot store could not be used.".to_string(),
-    }
+/// The sentence the hook says when the snapshot is not kept. The store's own error can carry a path.
+fn unavailable_reason(_: &undo::UndoError) -> String {
+    "The folder's snapshot store could not be used.".to_string()
 }
 
 fn attempt(
@@ -413,6 +423,11 @@ fn split_simple_shell_words(command: &str) -> Option<Vec<String>> {
     Some(words)
 }
 
+#[cfg(all(test, windows))]
+thread_local! {
+    pub(crate) static STREAM_QUERY_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -657,6 +672,176 @@ mod tests {
         (code, String::from_utf8(stdout).unwrap())
     }
 
+    // Regression for tracker #1076. Use the same hook and undo entry points as a desk session.
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_restores_document_after_a_tool_call() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let desk = home.join("Documents").join("Ragon");
+        let codex_home = home.join(".ragon");
+        fs::create_dir_all(&desk).unwrap();
+        fs::create_dir(&codex_home).unwrap();
+        let document = desk.join("budget.xlsx");
+        fs::write(&document, b"before").unwrap();
+
+        let (hook_code, hook_out) = run_bash_hook(&desk, &home, &codex_home);
+        assert_eq!(hook_code, 0);
+        fs::remove_file(&document).unwrap();
+
+        let mut undo_out = Vec::new();
+        let mut undo_err = Vec::new();
+        let undo_code = undo::run_cli_with_io(
+            &[],
+            Some(&desk),
+            Some(codex_home.as_os_str()),
+            Some(&home),
+            None,
+            None,
+            &mut undo_out,
+            &mut undo_err,
+        );
+        assert_eq!(
+            undo_code,
+            0,
+            "hook stdout: {hook_out}; undo stderr: {}",
+            String::from_utf8_lossy(&undo_err),
+        );
+        assert_eq!(fs::read(&document).unwrap(), b"before");
+    }
+
+    #[cfg(windows)]
+    const MARK_OF_THE_WEB: &[u8] = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    /// A desk folder with `report.docx`, which has a stream `notes` and the Mark of the Web.
+    #[cfg(windows)]
+    struct Marked {
+        _root: tempfile::TempDir,
+        home: PathBuf,
+        desk: PathBuf,
+        codex_home: PathBuf,
+        document: PathBuf,
+    }
+
+    #[cfg(windows)]
+    impl Marked {
+        fn new() -> Self {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("home");
+            let (desk, codex_home) = (home.join("Documents").join("Ragon"), home.join(".ragon"));
+            fs::create_dir_all(&desk).unwrap();
+            fs::create_dir(&codex_home).unwrap();
+            let document = desk.join("report.docx");
+            fs::write(&document, b"before").unwrap();
+            let marked = Self { _root: root, home, desk, codex_home, document };
+            fs::write(marked.stream("notes"), b"kept beside the text").unwrap();
+            fs::write(marked.stream("Zone.Identifier"), MARK_OF_THE_WEB).unwrap();
+            marked
+        }
+
+        fn stream(&self, name: &str) -> PathBuf {
+            let mut path = self.document.clone().into_os_string();
+            path.push(format!(":{name}"));
+            path.into()
+        }
+
+        fn undo(&self) {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let env = Some(self.codex_home.as_os_str());
+            let code = undo::run_cli_with_io(&[], Some(&self.desk), env, Some(&self.home), None, None, &mut out, &mut err);
+            assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+        }
+
+        fn assert_whole(&self) {
+            assert_eq!(fs::read(&self.document).unwrap(), b"before");
+            assert_eq!(fs::read(self.stream("notes")).expect("the stream `notes`"), b"kept beside the text");
+            assert_eq!(fs::read(self.stream("Zone.Identifier")).expect("the Mark of the Web"), MARK_OF_THE_WEB);
+        }
+    }
+
+    // Regressions for the review of tracker #1076: a document is more than its unnamed stream.
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_restores_the_named_streams_of_a_deleted_or_replaced_document() {
+        let fx = Marked::new();
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+        fs::remove_file(&fx.document).unwrap();
+        fx.undo();
+        fx.assert_whole();
+
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+        fs::remove_file(&fx.document).unwrap();
+        fs::write(&fx.document, b"another text").unwrap();
+        fx.undo();
+        fx.assert_whole();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_hook_reports_undo_unavailable_for_an_indeterminate_stream_inventory() {
+        use windows_sys::Win32::Foundation::{
+            ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED,
+        };
+
+        for error in [ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED] {
+            let fx = Marked::new();
+            assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+
+            STREAM_QUERY_ERROR.set(Some(error as i32));
+            let (code, out) = run_bash_hook(&fx.desk, &fx.home, &fx.codex_home);
+            STREAM_QUERY_ERROR.set(None);
+
+            assert_eq!(code, 0);
+            let answer: Value = serde_json::from_str(out.trim()).expect("one hook message");
+            let message = answer["systemMessage"].as_str().unwrap();
+            assert!(message.contains("Undo is unavailable"), "{message}");
+            fx.assert_whole();
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_restores_a_removed_mark_of_the_web() {
+        let fx = Marked::new();
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+        fs::remove_file(fx.stream("Zone.Identifier")).unwrap();
+        assert_eq!(fs::read(&fx.document).unwrap(), b"before");
+        fx.undo();
+        fx.assert_whole();
+    }
+
+    /// Undo does not bring back the streams of a folder. The user hears it before the tool runs, once,
+    /// and again from the undo.
+    #[cfg(windows)]
+    #[test]
+    fn windows_undo_says_that_the_named_streams_of_a_folder_are_not_kept() {
+        let fx = Marked::new();
+        let folder = fx.desk.join("pictures");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), b"a").unwrap();
+        let mut path = folder.clone().into_os_string();
+        path.push(":color");
+        fs::write(&path, b"red").unwrap();
+
+        let (code, out) = run_bash_hook(&fx.desk, &fx.home, &fx.codex_home);
+        assert_eq!(code, 0);
+        let answer: Value = serde_json::from_str(out.trim()).expect("one JSON object on stdout");
+        let message = answer["systemMessage"].as_str().unwrap();
+        assert!(message.contains("named streams of pictures"), "{message}");
+        assert!(!message.contains(fx.home.to_str().unwrap()), "no path in the message");
+        fs::remove_file(&fx.document).unwrap();
+        assert_eq!(run_bash_hook(&fx.desk, &fx.home, &fx.codex_home), (0, String::new()));
+
+        fs::remove_dir_all(&folder).unwrap();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let env = Some(fx.codex_home.as_os_str());
+        let code = undo::run_cli_with_io(&[], Some(&fx.desk), env, Some(&fx.home), None, None, &mut out, &mut err);
+        let err = String::from_utf8(err).unwrap();
+        assert_eq!(code, 0, "{err}");
+        assert!(err.contains("Note: The named streams of pictures"), "{err}");
+        assert_eq!(fs::read(folder.join("a")).unwrap(), b"a");
+    }
+
     /// A desk folder whose snapshot cannot be kept is said so on stdout (one `systemMessage`), the
     /// tool call is never blocked (exit 0), and a folder that is not a desk folder stays silent.
     #[test]
@@ -685,22 +870,6 @@ mod tests {
         let (code, out) = run_bash_hook(&project, &home, &broken_home);
         assert_eq!(code, 0);
         assert!(out.is_empty());
-    }
-
-    /// Where no verified private store exists (every non-Unix target) the refusal reaches the user
-    /// with its reason even though the codex home is fine.
-    #[cfg(not(unix))]
-    #[test]
-    fn where_the_private_store_is_unsupported_the_hook_names_the_refusal() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let desk = home.join("Documents/Ragon");
-        fs::create_dir_all(&desk).unwrap();
-        let codex_home = root.path().join("codex");
-        fs::create_dir_all(&codex_home).unwrap();
-        let (code, out) = run_bash_hook(&desk, &home, &codex_home);
-        assert_eq!(code, 0);
-        assert!(out.contains("Undo is not available on Windows yet"), "{out}");
     }
 
     #[cfg(unix)]
