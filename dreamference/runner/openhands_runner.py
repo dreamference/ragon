@@ -138,12 +138,12 @@ class OpenHandsRunner:
         key = ServiceKey.read() if local else None
         environment = os.environ.copy()
         connection: list[str] = []
-        if local:
+        if key:
             ca = ModelGateTls.directory() / CA_CERT
-            if not key or not ca.is_file():
+            if not ca.is_file():
                 return self._refuse(
-                    "The local model gate needs a readable service key and its CA certificate.",
-                    "Restore the node service key and start the node with TLS before launching OpenHands.",
+                    "The local model gate needs its CA certificate.",
+                    "Start the node with TLS before launching OpenHands.",
                 )
             name = ModelGateTls.names()[0]
             api_base = f"https://{name}:{urlsplit(host).port or 8000}/v1"
@@ -164,6 +164,10 @@ class OpenHandsRunner:
             api_base = DockerBridge.container_vllm_url(host)
             # LiteLLM requires a value even for an unauthenticated OpenAI-compatible server.
             environment["LLM_API_KEY"] = "unused"
+            if local:
+                _say(
+                    "💡 A gated node needs a service key. Using a nonsecret value for this launch."
+                )
 
         # Remove stale container if present
         subprocess.run(
