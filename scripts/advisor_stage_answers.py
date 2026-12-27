@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING
 from advisor_answer_record import (
     AnswerRecord,
     Key,
+    check_stop_tokens,
     hash_folders,
     read_answers,
     read_questions,
@@ -50,7 +51,6 @@ EFFORTS = ("low", "high")
 QUESTIONS = 60
 START_S = 900
 STOP_S = 60
-STOP_TOKENS = "generation_config.json"
 ENDED = "stop"  # how the program calls an answer that ended by itself
 SWITCH = {"RAGON_ADVISOR_MAC_CHAIN": "1"}
 
@@ -200,10 +200,7 @@ def run(args: argparse.Namespace) -> int:
     folders = [folder.resolve() for folder in args.ckpt]
     if len(folders) != (1 if args.peer else 3):
         raise ValueError("--ckpt names three folders, or with --peer the one of stage 0")
-    if not (folders[0] / STOP_TOKENS).is_file():
-        raise ValueError(
-            f"{folders[0]} has no {STOP_TOKENS}: answers would not end at the end of a turn"
-        )
+    check_stop_tokens(folders[0])
     until = None if args.minutes is None else time.monotonic() + args.minutes * 60
     end_when_told()
     others = [take_list(args.out, stage) for stage in (1, 2)] if args.peer else []

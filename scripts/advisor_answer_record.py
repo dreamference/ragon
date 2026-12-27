@@ -30,6 +30,9 @@ Row = dict[str, Any]
 Weights = dict[str, str]
 RUN = ("build", "model", "stages", "chunk", "stop")  # the program's own identity of a run
 STAGES = 3
+STOP_TOKENS = "generation_config.json"
+END_OF_TURN = 248046  # <|im_end|>; config.json names only <|endoftext|>, which ends no turn
+NO_END = "answers would not end at the end of a turn"
 READERS = 8  # hashlib lets go of Python's lock, so files are hashed side by side
 BLOCK = 4 << 20
 
@@ -63,6 +66,24 @@ def hash_folders(folders: list[Path]) -> list[Weights]:
     size = sum(path.stat().st_size for path in each) / 1e9
     print(f"{size:.1f} GB hashed in {time.monotonic() - began:.0f} s", file=sys.stderr, flush=True)
     return [{path.name: sums[path] for path in files[folder.resolve()]} for folder in folders]
+
+
+def check_stop_tokens(folder: Path) -> None:
+    """Refuses a stage 0 whose program would write on after its answer, before anything is asked.
+
+    The program reads its stop tokens from stage 0's folder only, and takes those of config.json when this
+    file is missing or names none.
+
+    Raises:
+        ValueError: The folder's generation_config.json is missing or does not name the end of a turn.
+    """
+    path = folder / STOP_TOKENS
+    if not path.is_file():
+        raise ValueError(f"{folder} has no {STOP_TOKENS}: {NO_END}")
+    config = json.loads(path.read_text(encoding="utf-8"))
+    named = config.get("eos_token_id") if isinstance(config, dict) else None
+    if END_OF_TURN not in (named if isinstance(named, list) else [named]):
+        raise ValueError(f"{path} does not name {END_OF_TURN}: {NO_END}")
 
 
 def _beside(answers: Path, what: str) -> Path:
@@ -132,7 +153,8 @@ def the_run(path: Path, answers: dict[Key, Row]) -> Row:
     """The one run that every answer in `path` names.
 
     Raises:
-        ValueError: An answer does not name its whole run, or not the same one as the first.
+        ValueError: An answer does not name its whole run, or not the same one as the first, or the run
+            did not stop at the end of a turn.
     """
     first: Row = {}
     for key, row in answers.items():
@@ -145,6 +167,8 @@ def the_run(path: Path, answers: dict[Key, Row]) -> Row:
         first = first or named
         if other := [field for field in {**first, **named} if named.get(field) != first.get(field)]:
             raise ValueError(f"{path} mixes two runs: {' '.join(key)} has another {other[0]}")
+    if first and END_OF_TURN not in first["stop"]:
+        raise ValueError(f"{path}: the run's stop tokens lack {END_OF_TURN}: {NO_END}")
     return first
 
 
