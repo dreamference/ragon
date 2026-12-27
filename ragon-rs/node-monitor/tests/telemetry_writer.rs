@@ -31,6 +31,10 @@ fn monitor(home: &Path) -> Monitor {
 }
 
 fn start(home: &Path, notify: Option<&Path>) -> Monitor {
+    start_with(home, notify, &[])
+}
+
+fn start_with(home: &Path, notify: Option<&Path>, more: &[(&str, &Path)]) -> Monitor {
     let root = home.join("root");
     std::fs::create_dir_all(&root).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"));
@@ -43,9 +47,10 @@ fn start(home: &Path, notify: Option<&Path>) -> Monitor {
         .args(["run", "--port", "1", "--engine-port", "2", "--root"])
         .arg(&root)
         .env("HOME", home)
+        .envs(more.iter().copied())
         .env_remove("CODEX_HOME")
         .env_remove("XDG_STATE_HOME")
-        .stderr(Stdio::null())
+        .stderr(File::create(home.join("stderr")).unwrap())
         .spawn()
         .unwrap();
     Monitor(child)
@@ -398,4 +403,118 @@ fn a_store_that_lets_go_of_the_first_start_after_the_switch_off_gets_no_endpoint
 #[test]
 fn a_store_that_lets_go_of_a_later_start_after_the_switch_off_gets_no_endpoint() {
     a_start_that_the_switch_overtakes_makes_no_endpoint(true);
+}
+
+/// Loaded before the C library: the named system call on the named path first waits at a named pipe,
+/// as on a disk that does not answer.
+const HELD_CALLS: &str = r#"
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+static void hold(const char *call, const char *path) {
+    const char *held = getenv("HELD_CALL"), *held_path = getenv("HELD_PATH");
+    if (!held || !held_path || strcmp(held, call) || strcmp(held_path, path)) return;
+    int fd = open(getenv("HELD_GATE"), O_RDONLY | O_CLOEXEC);
+    char c;
+    if (fd >= 0) { if (read(fd, &c, 1)) {} close(fd); }
+}
+int unlink(const char *path) {
+    int (*real)(const char *) = dlsym(RTLD_NEXT, "unlink");
+    hold("unlink", path);
+    return real(path);
+}
+int bind(int fd, const struct sockaddr *to, socklen_t size) {
+    int (*real)(int, const struct sockaddr *, socklen_t) = dlsym(RTLD_NEXT, "bind");
+    if (to->sa_family == AF_UNIX) hold("bind", ((const struct sockaddr_un *)to)->sun_path);
+    return real(fd, to, size);
+}
+"#;
+
+/// The switch goes off while the system call `call` of the start waits for the disk at the endpoint
+/// `name`; what appears in the folder from then on.
+fn appears_after_a_switch_off_during(call: &str, name: &str) -> Vec<String> {
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    let telemetry = home.path().join(".local/state/dreamference/logs/telemetry");
+    std::fs::create_dir_all(&telemetry).unwrap();
+    // Of a writer that was killed.
+    drop(std::os::unix::net::UnixListener::bind(telemetry.join(name)).unwrap());
+    let (source, library) = (home.path().join("held.c"), home.path().join("held.so"));
+    std::fs::write(&source, HELD_CALLS).unwrap();
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .args([&library, &source])
+        .arg("-ldl")
+        .status()
+        .unwrap();
+    assert!(built.success());
+    let gate = home.path().join("gate");
+    hang(&gate);
+    let notify = home.path().join("notify");
+    let manager = ServiceManager::listen(&notify);
+    switch(home.path(), "[features]\ntelemetry = true\n");
+    let monitor = start_with(
+        home.path(),
+        Some(&notify),
+        &[
+            ("LD_PRELOAD", &library),
+            ("HELD_CALL", Path::new(call)),
+            ("HELD_PATH", &telemetry.join(name)),
+            ("HELD_GATE", &gate),
+        ],
+    );
+
+    let held = writer_waits_at(&gate);
+    switch(home.path(), "[features]\ntelemetry = false\n");
+    manager.hears_three_rounds("switched off while the writer starts");
+    assert_eq!(threads(&monitor), ["telemetry"]);
+    let appearing = Appearing::watch(&telemetry);
+    std::fs::remove_file(&gate).unwrap();
+    drop(held);
+    wait_for("a thread stays", || threads(&monitor).is_empty());
+    manager.hears_three_rounds("off");
+    assert!(threads(&monitor).is_empty());
+    let left = std::fs::read_dir(&telemetry).unwrap();
+    let mut left: Vec<_> = left.map(|file| file.unwrap().file_name()).collect();
+    left.sort();
+    assert_eq!(left, ["traces", "writer.lock"]);
+    assert_eq!(stored(&telemetry), "");
+    let said = std::fs::read_to_string(home.path().join("stderr")).unwrap();
+    assert!(!said.contains("telemetry: on"), "{said}");
+    let appeared = appearing.names();
+
+    switch(home.path(), "[features]\ntelemetry = true\n");
+    wait_for("the writer did not start when switched on again", || {
+        UnixStream::connect(telemetry.join("engine.sock")).is_ok()
+    });
+    appeared
+}
+
+#[test]
+fn a_switch_off_while_the_first_dead_socket_is_removed_makes_no_endpoint() {
+    let appeared = appears_after_a_switch_off_during("unlink", "app.sock");
+    assert_eq!(appeared, [""; 0]);
+}
+
+#[test]
+fn a_switch_off_while_the_last_dead_socket_is_removed_makes_no_endpoint() {
+    let appeared = appears_after_a_switch_off_during("unlink", "sglang.sock");
+    assert_eq!(appeared, [""; 0]);
+}
+
+/// The kernel makes the one it was asked for; the next step removes it.
+#[test]
+fn a_switch_off_while_the_first_endpoint_is_made_leaves_none_and_makes_no_other() {
+    let appeared = appears_after_a_switch_off_during("bind", "app.sock");
+    assert_eq!(appeared, ["app.sock"]);
+}
+
+#[test]
+fn a_switch_off_while_the_last_endpoint_is_made_leaves_none_and_serves_none() {
+    let appeared = appears_after_a_switch_off_during("bind", "sglang.sock");
+    assert_eq!(appeared, ["sglang.sock"]);
 }
