@@ -2,7 +2,7 @@
 # est_minutes=4
 # Server start settings, context length and status: the saved drafter stays with its model, a named
 # drafter is fetched at its own commit, the node lists the context it holds, a busy server is not
-# called starting, and a container of another image is not a recipe match. No model, engine or
+# called starting nor a hung one busy, and a container of another image is not a recipe match. No model, engine or
 # container is started. Needs the development Python environment.
 set -euo pipefail
 
@@ -40,6 +40,15 @@ for name in \
     test_without_the_servers_own_word_a_slow_answer_is_not_busy \
     test_a_docker_that_does_not_answer_does_not_hold_the_status \
     test_the_model_list_names_the_smaller_of_the_setting_and_the_pool \
-    test_a_start_whose_pool_is_smaller_than_the_setting_says_it_once; do
+    test_a_start_whose_pool_is_smaller_than_the_setting_says_it_once \
+    test_a_configured_drafter_starts_only_with_the_model_of_its_own_source \
+    test_the_environments_pair_needs_no_file \
+    test_the_notice_names_the_model_the_saved_drafter_is_for \
+    test_only_an_sglang_start_asks_the_server_for_the_context_it_holds \
+    test_the_listed_length_is_exactly_the_longest_prompt_the_engine_takes \
+    test_a_server_that_served_and_makes_no_progress_is_neither_busy_nor_starting \
+    test_requests_that_only_arrive_are_no_progress \
+    test_a_silent_server_is_judged_by_what_its_log_says_last \
+    test_a_docker_that_lists_the_container_but_not_its_log_does_not_hold_the_status; do
     grep -Eq "^PASSED .*::$name(\[|$)" "$work/pytest.log" || { echo "did not pass: $name"; exit 1; }
 done
