@@ -6,8 +6,8 @@
 // request's `trace`, the app-server protocol's own field.
 //
 // A record holds numbers, generated IDs and words of closed tables, never text of the user. Records
-// go to the local writer (ragon-rs/log/src/telemetry) over its private endpoint for this component,
-// framed as its Rust producer frames them. Nothing waits for it: what does not fit in the bounded
+// go to the local telemetry store over its private endpoint for this component, as the OTLP JSON that
+// ragon-rs/log/src/telemetry/otlp.rs defines, framed as the Rust producer frames them. Nothing waits for it: what does not fit in the bounded
 // queue, or finds no writer, is dropped and counted.
 
 import { createHash, randomBytes } from "node:crypto";
@@ -90,6 +90,55 @@ export interface FirstWordRecord {
   severity: "info";
 }
 
+const text = (key: string, value: string) => ({ key: `ragon.${key}`, value: { stringValue: value } });
+/** OTLP writes 64-bit integers as text. */
+const number = (key: string, value: number) => ({ key: `ragon.${key}`, value: { intValue: String(BigInt(value)) } });
+const SERVICE = { key: "service.name", value: { stringValue: "ragon" } };
+/** The version of a scope is that of the records' schema. */
+const scope = (name: string) => ({ name, version: "1" });
+
+/** One record as one OTLP message. Fields are named one by one, so nothing else on the object is sent. */
+function otlp(record: SpanRecord | FirstWordRecord): object {
+  const ids = { traceId: record.trace_id, spanId: record.span_id };
+  const start = BigInt(record.ts);
+  if ("severity" in record) {
+    const event = {
+      ...ids, timeUnixNano: String(start), severityNumber: 9, severityText: "INFO", body: { stringValue: record.operation },
+      attributes: [text("operation", record.operation), number("duration_ns", record.duration_ns)],
+    };
+    return { resourceLogs: [{ resource: { attributes: [SERVICE] }, scopeLogs: [{ scope: scope(`ragon.${record.component}`), logRecords: [event] }] }] };
+  }
+  const span = {
+    ...ids,
+    ...(record.parent_span_id ? { parentSpanId: record.parent_span_id } : {}),
+    name: record.operation, kind: 1,
+    startTimeUnixNano: String(start), endTimeUnixNano: String(start + BigInt(record.duration_ns)),
+    attributes: [
+      text("outcome", record.outcome),
+      ...(record.error_kind ? [text("error_kind", record.error_kind)] : []),
+      ...(record.bytes === undefined ? [] : [number("bytes", record.bytes)]),
+      ...(record.count === undefined ? [] : [number("count", record.count)]),
+    ],
+    // A cancelled turn is no error.
+    status: record.outcome === "ok" ? { code: 1 } : record.outcome === "cancelled" ? {} : { code: 2 },
+  };
+  return { resourceSpans: [{ resource: { attributes: [SERVICE] }, scopeSpans: [{ scope: scope(`ragon.${record.component}`), spans: [span] }] }] };
+}
+
+/** What a producer dropped since its start, by reason: a cumulative sum under the producer's name. */
+function lossReport(producer: string, dropped: Dropped): object {
+  const dataPoints = Object.entries(dropped).map(([reason, count]) => ({ attributes: [text("reason", reason)], asInt: String(count) }));
+  return {
+    resourceMetrics: [{
+      resource: { attributes: [SERVICE, text("producer", producer)] },
+      scopeMetrics: [{
+        scope: scope("ragon"),
+        metrics: [{ name: "ragon.telemetry.dropped", unit: "{record}", sum: { dataPoints, aggregationTemporality: 2, isMonotonic: true } }],
+      }],
+    }],
+  };
+}
+
 function frame(value: object): Buffer | null {
   const payload = Buffer.from(JSON.stringify(value), "utf8");
   if (payload.length + 4 > RECORD_MAX_BYTES) return null;
@@ -115,14 +164,14 @@ export class Producer {
   constructor(private readonly address: string) {}
 
   emit(record: SpanRecord | FirstWordRecord): void {
-    const framed = frame(record);
+    const framed = frame(otlp(record));
     if (!framed) return this.drop("record_too_large");
     if (this.records >= QUEUE_MAX_RECORDS || this.bytes + framed.length > QUEUE_MAX_BYTES) return this.drop("queue_full");
     const socket = this.connected();
     if (!socket) return this.drop("unavailable");
     // Whether the last connection was read, or died with a report in its buffer, cannot be seen from
     // here: each one is told the totals, and the writer counts what is new (tracker #1577).
-    const report = this.untold && Object.keys(this.dropped).length > 0 ? frame({ producer: this.id, dropped: this.dropped }) : null;
+    const report = this.untold && Object.keys(this.dropped).length > 0 ? frame(lossReport(this.id, this.dropped)) : null;
     this.untold = false;
     if (report) socket.write(report);
     this.records += 1;
