@@ -11019,6 +11019,185 @@ mod tests {
         assert_eq!(status, StatusCode::OK);
         assert_eq!(searches(), 2 * first);
     }
+
+    #[tokio::test]
+    async fn an_unreadable_index_is_never_saved_over() {
+        let s = scratch("unreadable-index");
+        let bare1 = make_bare_repo(&s.dir, "org/widget");
+        let bare2 = make_bare_repo(&s.dir, "org/gadget");
+        let (forge_url, _forge, _forge_task) = start_fake_forge_with_state(json!([
+            {
+                "full_name": "org/widget",
+                "default_branch": "main",
+                "private": true,
+                "archived": false,
+                "mirror": false,
+                "updated_at": "2015-10-20T12:00:00Z",
+                "permissions": { "pull": true, "push": true, "admin": true },
+                "clone_url": format!("file://{}", bare1.display()),
+            },
+            {
+                "full_name": "org/gadget",
+                "default_branch": "main",
+                "private": true,
+                "archived": false,
+                "mirror": false,
+                "updated_at": "2015-10-20T12:00:00Z",
+                "permissions": { "pull": true, "push": true, "admin": true },
+                "clone_url": format!("file://{}", bare2.display()),
+            }
+        ]))
+        .await;
+
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        std::fs::write(
+            server.config.user_config.as_ref().unwrap(),
+            "[chat_repos]\nallow_main = [\"org/widget\"]\n",
+        )
+        .unwrap();
+        let cookie = owner_cookie(&server).await;
+
+        let (st, open1, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1" }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        let thread1 = open1["thread"].as_str().unwrap().to_string();
+        let wt1 = PathBuf::from(open1["cwd"].as_str().unwrap());
+        assert!(
+            server
+                .chat_repos
+                .record_app_thread(&server.config.codex_home, &wt1, "app-thr-1")
+                .unwrap()
+        );
+
+        let idx_path = index_path(&server.config.codex_home);
+        let saved_bytes = std::fs::read(&idx_path).unwrap();
+
+        // 1. On Unix non-root accounts, removing read permission on index.json while leaving
+        // chat-repos/ writable must neither overwrite index.json nor leave an unindexed worktree.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&idx_path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            let unreadable = std::fs::read_to_string(&idx_path).is_err();
+            if unreadable {
+                let (st2, _, body2) = post_json(
+                    &server,
+                    &cookie,
+                    "/api/repos/open",
+                    json!({ "repo": "org/gadget", "bridge": "signal", "chat": "c2" }),
+                )
+                .await;
+                assert_eq!(st2, StatusCode::INTERNAL_SERVER_ERROR, "{body2}");
+                assert!(body2.contains("index.json"), "{body2}");
+                assert!(
+                    !root_dir(&server.config.codex_home).join("org/gadget").exists(),
+                    "failed open must not create an unindexed checkout folder"
+                );
+
+                let (st_reopen, _, body_reopen) = post_json(
+                    &server,
+                    &cookie,
+                    "/api/repos/open",
+                    json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1", "thread": thread1 }),
+                )
+                .await;
+                assert_eq!(st_reopen, StatusCode::INTERNAL_SERVER_ERROR, "{body_reopen}");
+
+                assert!(
+                    server
+                        .chat_repos
+                        .record_app_thread(&server.config.codex_home, &wt1, "app-thr-2")
+                        .is_err()
+                );
+            }
+            std::fs::set_permissions(&idx_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            if unreadable {
+                assert_eq!(std::fs::read(&idx_path).unwrap(), saved_bytes);
+                let (st_ok, reopened, body_ok) = post_json(
+                    &server,
+                    &cookie,
+                    "/api/repos/open",
+                    json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1", "thread": thread1 }),
+                )
+                .await;
+                assert_eq!(st_ok, StatusCode::OK, "{body_ok}");
+                assert_eq!(reopened["thread"], thread1);
+                assert!(is_repo_thread(&server.config.codex_home, "app-thr-1"));
+            }
+        }
+
+        // Refresh saved_bytes after the successful reopen updated last_used.
+        let saved_bytes = std::fs::read(&idx_path).unwrap();
+
+        // 2. Corrupt JSON in index.json (works under every account, root and Windows included)
+        // must fail record_app_thread and /api/repos/open without replacing the file.
+        let corrupt = b"{not valid json".to_vec();
+        std::fs::write(&idx_path, &corrupt).unwrap();
+        assert!(record_app_thread(&server.config.codex_home, &wt1, "app-thr-3").is_err());
+        assert_eq!(std::fs::read(&idx_path).unwrap(), corrupt);
+
+        let (st_corrupt, _, body_corrupt) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/gadget", "bridge": "signal", "chat": "c2" }),
+        )
+        .await;
+        assert_eq!(st_corrupt, StatusCode::INTERNAL_SERVER_ERROR, "{body_corrupt}");
+        assert!(body_corrupt.contains("index.json"), "{body_corrupt}");
+        assert_eq!(std::fs::read(&idx_path).unwrap(), corrupt);
+
+        // 3. An unreadable entry alongside a valid entry is still visible to read-only lookups,
+        // while every read-then-save path (/api/repos/main, /api/repos/open, record_app_thread)
+        // refuses to drop the unreadable entry.
+        let saved_arr: Vec<Value> = serde_json::from_slice(&saved_bytes).unwrap();
+        let mixed_bytes = serde_json::to_vec_pretty(&json!([saved_arr[0], { "broken": true }])).unwrap();
+        std::fs::write(&idx_path, &mixed_bytes).unwrap();
+        assert_eq!(load_index(&server.config.codex_home).len(), 1);
+
+        let nonce = get_nonce(&server, &cookie, &thread1, "main").await;
+        let (st_main, _, body_main) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/main",
+            json!({ "thread": thread1, "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(st_main, StatusCode::INTERNAL_SERVER_ERROR, "{body_main}");
+        assert!(body_main.contains("index.json"), "{body_main}");
+        assert_eq!(std::fs::read(&idx_path).unwrap(), mixed_bytes);
+
+        assert!(record_app_thread(&server.config.codex_home, &wt1, "app-thr-4").is_err());
+        assert_eq!(std::fs::read(&idx_path).unwrap(), mixed_bytes);
+
+        let (st_open_mixed, _, body_open_mixed) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/gadget", "bridge": "signal", "chat": "c2" }),
+        )
+        .await;
+        assert_eq!(st_open_mixed, StatusCode::INTERNAL_SERVER_ERROR, "{body_open_mixed}");
+        assert_eq!(std::fs::read(&idx_path).unwrap(), mixed_bytes);
+
+        // Restoring index.json leaves the original checkout and app_thread intact.
+        std::fs::write(&idx_path, &saved_bytes).unwrap();
+        let (st_restored, reopened, body_restored) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/open",
+            json!({ "repo": "org/widget", "bridge": "signal", "chat": "c1", "thread": thread1 }),
+        )
+        .await;
+        assert_eq!(st_restored, StatusCode::OK, "{body_restored}");
+        assert_eq!(reopened["thread"], thread1);
+        assert!(is_repo_thread(&server.config.codex_home, "app-thr-1"));
+    }
 }
 
 #[cfg(test)]
