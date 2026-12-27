@@ -16,7 +16,7 @@ name = "ragon_web_server"
 path = "src/lib.rs"
 
 [dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws", "query", "form", "json"] }
 # Web Push's encryption and signature (phone_push.rs); the node's CA already builds it.
 aws-lc-rs = "1"
 hmac = "0.12"
