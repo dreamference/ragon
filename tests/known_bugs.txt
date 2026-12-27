@@ -13,7 +13,6 @@
 4250 tests/test_admin_route_commands.py::test_the_service_key_rotate_route_reaches_its_command
 4758 tests/test_release_install.py::test_install_stops_before_a_download_when_the_shared_update_lock_is_held
 4760 tests/test_admin_update_power_error_paths.py::test_update_check_does_not_offer_an_older_release
-4839 tests/test_night_shift_best_of_n.py::test_kept_attempt_patch_applies_without_changing_file_bytes
 4854 ragon-docs-rs/tests/index.rs::whole_sheet_read_requires_exact_name
 4855 ragon-docs-rs/tests/index.rs::remaining_session_indexes_files_after_first_parent_exits
 4856 ragon-docs-rs/src/search.rs::filtered_keyword_hit_below_cutoff

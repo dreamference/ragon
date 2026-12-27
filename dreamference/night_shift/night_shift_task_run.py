@@ -874,9 +874,12 @@ class NightShiftTaskRun:
 
     def _staged_change(self) -> dict[str, Any]:
         """An attempt's staged change: the diff written to `diff_path`, and its stat."""
-        diff = self._git(self.worktree, "diff", "--cached", "--binary")[1]
+        # Its bytes, as `git apply` wants them back: a file may have CRLF ends or be no UTF-8 at all.
+        diff = SafeGit.run(
+            [*NO_HOOKS, "diff", "--cached", "--binary"], self.worktree, text=False
+        ).stdout
         self.diff_path.parent.mkdir(parents=True, exist_ok=True)
-        self.diff_path.write_text(diff)
+        self.diff_path.write_bytes(diff)
         stat = self._git(self.worktree, "diff", "--cached", "--stat")[1].rstrip()
         return {
             "diff": str(self.diff_path),

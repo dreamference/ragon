@@ -262,9 +262,6 @@ def test_when_every_attempt_passes_the_judge_picks_and_the_report_names_every_at
     assert best["test_command"] == TEST
 
 
-@pytest.mark.xfail(
-    strict=True, reason="bug #4839: retained attempt patches lose CRLF and non-UTF-8 bytes"
-)
 def test_kept_attempt_patch_applies_without_changing_file_bytes(bon):
     repo = bon["repo"]
     assert git(repo, "config", "core.autocrlf", "false").returncode == 0
@@ -285,6 +282,7 @@ def test_kept_attempt_patch_applies_without_changing_file_bytes(bon):
     assert attempt._prepare_worktree() is None
     changed = b"caf\xe9\r\nnew line\r\n"
     (attempt.worktree / file.name).write_bytes(changed)
+    assert git(attempt.worktree, "add", "-A").returncode == 0
     kept = attempt._staged_change()
 
     applied = git(repo, "apply", kept["diff"])

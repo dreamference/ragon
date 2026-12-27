@@ -386,7 +386,7 @@ class NightShiftBestOfN:
             by_id[cid] = outcome
             result = outcome["result"]
             try:
-                patch = Path(result["diff"]).read_text(errors="replace")
+                patch = Path(result["diff"]).read_bytes().decode("utf-8", errors="replace")
             except (KeyError, OSError):
                 patch = ""
             pool.append(
