@@ -10019,7 +10019,7 @@
   {
    "id": "forge.on",
    "cli": "ragon-admin forge on",
-   "help": "Turn the forge on (and set it up)",
+   "help": "Set up the forge on the primary",
    "route": {
     "operationId": "forge.on",
     "method": "POST",
@@ -10105,7 +10105,7 @@
   {
    "id": "forge.move",
    "cli": "ragon-admin forge move",
-   "help": "Hand the forge of record to another (paired) node",
+   "help": "Disabled in primary-only mode",
    "route": {
     "operationId": "forge.move",
     "method": "POST",
@@ -10165,7 +10165,7 @@
   {
    "id": "forge.promote",
    "cli": "ragon-admin forge promote",
-   "help": "Make a node the forge of record from its newest backup (when the record is lost)",
+   "help": "Restore the newest backup on this node and make it the forge's only node",
    "route": {
     "operationId": "forge.promote",
     "method": "POST",
@@ -10180,7 +10180,7 @@
      "kind": "pick:node.list",
      "optional": true,
      "pageOnly": false,
-     "help": "A paired node, or none for this one",
+     "help": "This node only",
      "helpKey": "forge.promote.node"
     }
    },
@@ -10212,7 +10212,7 @@
   {
    "id": "forge.backup",
    "cli": "ragon-admin forge backup",
-   "help": "Take a backup now and send it to two other nodes",
+   "help": "Take a backup now and save it to one destination",
    "route": {
     "operationId": "forge.backup",
     "method": "POST",
@@ -18621,7 +18621,7 @@
   },
   {
    "path": "forge",
-   "help": "The node's Forgejo forge: status, on/off, move, promote, backups, keys, the GitHub mirror",
+   "help": "The node's Forgejo forge: status, on/off, restore on another node, backups, keys, the GitHub mirror",
    "options": [],
    "action": null
   },
@@ -18633,7 +18633,7 @@
   },
   {
    "path": "forge on",
-   "help": "Turn the forge on (and set it up)",
+   "help": "Set up the forge on the primary",
    "options": [
     {
      "name": "--record",
@@ -18644,6 +18644,16 @@
      "name": "--record-name",
      "dest": "record_name",
      "help": "The forge of record's host name"
+    },
+    {
+     "name": "--backup-dir",
+     "dest": "backup_dir",
+     "help": "Existing dedicated backup folder"
+    },
+    {
+     "name": "--backup-node",
+     "dest": "backup_node",
+     "help": "One paired node to receive the nightly backup"
     }
    ],
    "action": "forge.on"
@@ -18673,7 +18683,7 @@
   },
   {
    "path": "forge move",
-   "help": "Hand the forge of record to another (paired) node",
+   "help": "Disabled in primary-only mode",
    "options": [
     {
      "name": "node",
@@ -18690,19 +18700,24 @@
   },
   {
    "path": "forge promote",
-   "help": "Make a node the forge of record from its newest backup (when the record is lost)",
+   "help": "Restore the newest backup on this node and make it the forge's only node",
    "options": [
+    {
+     "name": "--yes",
+     "dest": "yes",
+     "help": "Restore without the question (unattended use)"
+    },
     {
      "name": "node",
      "dest": "node",
-     "help": "A paired node, or none for this one"
+     "help": "This node only"
     }
    ],
    "action": "forge.promote"
   },
   {
    "path": "forge backup",
-   "help": "Take a backup now and send it to two other nodes",
+   "help": "Take a backup now and save it to one destination",
    "options": [],
    "action": "forge.backup"
   },
@@ -18830,12 +18845,12 @@
   },
   {
    "path": "forge mirrors",
-   "help": "Mirror nodes",
+   "help": "Live mirrors are disabled",
    "options": [
     {
      "name": "mirrors_command",
      "dest": "mirrors_command",
-     "help": "sync: hand the record's plan to every paired node",
+     "help": "Disabled in primary-only mode",
      "choices": [
       "sync"
      ]
@@ -18853,7 +18868,7 @@
   },
   {
    "path": "forge tick",
-   "help": "(The forge's timer) storage budget, hooks, GitHub and node mirrors",
+   "help": "(The forge's timer) storage budget, hooks and GitHub mirrors",
    "options": [],
    "action": null,
    "noPage": "internal plumbing"
