@@ -16,7 +16,7 @@ TABLE = public_table.statuses(public_table.load_rows(), public_table.load_rules(
 
 def test_page_and_full_list_are_what_the_case_table_says():
     hint = "run tests/claude_api/public_table.py"
-    assert public_table.fields_file(TABLE) == FIELDS, hint
+    assert public_table.fields_file(TABLE, public_table.native_proof()) == FIELDS, hint
     assert public_table.rendered(PAGE, TABLE) == PAGE, hint
 
 
