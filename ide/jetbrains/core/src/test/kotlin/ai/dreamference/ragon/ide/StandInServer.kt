@@ -7,7 +7,8 @@ package ai.dreamference.ragon.ide
  * `args[0]` picks a behaviour: `normal`, `die-first` (exits at once the first time, marked by the file in
  * `args[1]`), `chatty` (a stderr line, a non-JSON line and a bridge diagnostic first), `waits` (says that it
  * waits for the primary, and answers `initialize` a second later), `composer` (starts
- * threads and echoes each turn) or `refuse-first-thread` (the same, but refuses the first thread).
+ * threads and echoes each turn), `refuse-first-thread` (the same, but refuses the first thread) or `late-refusal`
+ * (the refusal of `feedback/upload` comes after six seconds).
  */
 object StandInServer {
     @JvmStatic
@@ -50,6 +51,11 @@ object StandInServer {
                         "echoedCapabilities" to Json.asObject(message["params"])?.get("capabilities")))))
                 }
                 message["method"] == "initialized" -> println(Json.stringify(obj("method" to "stand-in/initialized-seen", "params" to obj())))
+                // As on a loaded machine: the refusal is late by more than the five seconds the test once allowed.
+                mode == "late-refusal" && message["method"] == "feedback/upload" -> {
+                    Thread.sleep(6_000)
+                    println(Json.stringify(obj(FAILED to "the Ragon UI does not send feedback/upload", "id" to id)))
+                }
                 message["method"] == "feedback/upload" -> println(Json.stringify(obj(FAILED to "the Ragon UI does not send feedback/upload", "id" to id)))
                 message["method"] == "thread/read" -> println(Json.stringify(obj("id" to id, "error" to obj("code" to -32000L, "message" to "no"))))
                 composer && message["method"] == "thread/start" -> {

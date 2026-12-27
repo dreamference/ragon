@@ -110,8 +110,12 @@ class AppServerSessionTest {
         assertTrue(messages.any { it["method"] == "item/tool/requestUserInput" })
     }
 
-    @Test fun aRefusalTheBridgeWritesReachesThePanelWithItsIdAndCompletesAnInternalRequest() {
-        val s = open()
+    @Test fun aRefusalTheBridgeWritesReachesThePanelWithItsIdAndCompletesAnInternalRequest() = refusalGoesBothWays("normal")
+
+    @Test fun aLateRefusalIsWaitedFor() = refusalGoesBothWays("late-refusal")
+
+    private fun refusalGoesBothWays(mode: String) {
+        val s = open(mode)
         awaitUntil("initialize") { reconnects.isNotEmpty() }
         // The panel's refused request: the refusal comes back as a line, with the id, and the call itself wrote it.
         assertEquals(null, s.send(obj("id" to 5L, "method" to "feedback/upload", "params" to obj())))
