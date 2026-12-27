@@ -1,27 +1,16 @@
-"""One accounts-service activation confirmed by a local choice of primary."""
+"""Accounts writer admission after emergency promotion."""
 
 import contextlib
-import os
-import re
 import sqlite3
-import subprocess
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Final
 
 from dreamference.accounts.accounts_error import AccountsError
 from dreamference.admin.backups import AdminBackups
-from dreamference.config.file_lock import FileLock
-
-CONFIRM: Final = (
-    "Cannot confirm this node is still the primary after an account backup or restore. "
-    "Pin the replacement with ragon-admin node primary <id>. Only after verifying this "
-    "node is the sole writer, run ragon-admin node primary --self."
-)
 
 
 class PrimaryWriter:
-    """A backup may travel offline. Only the operator can reassert an isolated writer."""
+    """Track the authority carried by the account store and check its paired peers."""
 
     @staticmethod
     def promotion(store: Path) -> tuple[str, int]:
@@ -40,10 +29,18 @@ class PrimaryWriter:
             return str(row[0]), int(row[1])
 
     @staticmethod
-    def promote(store: Path, writer: str, previous: int) -> None:
+    def replaces(store: Path) -> list[str]:
+        """The former writers of this restored store, including earlier generations."""
+        with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as db:
+            return [row[0] for row in db.execute("SELECT node FROM account_former_writers")]
+
+    @staticmethod
+    def promote(store: Path, writer: str, previous: int, former: str) -> None:
         """Advance the inherited term before this node starts its restored writer."""
         with contextlib.closing(sqlite3.connect(f"{store.as_uri()}?mode=rw", uri=True)) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS account_former_writers (node TEXT PRIMARY KEY)")
+            db.execute("INSERT OR IGNORE INTO account_former_writers VALUES (?)", (former,))
             db.execute(
                 "CREATE TABLE IF NOT EXISTS account_promotion "
                 "(id INTEGER PRIMARY KEY CHECK(id=1), writer TEXT NOT NULL, number INTEGER NOT NULL)"
@@ -69,22 +66,54 @@ class PrimaryWriter:
                 return False
         return True
 
-    @classmethod
-    def protected(cls, store: Path | None = None) -> bool:
-        """Whether an offline copy of this store could be serving on a different node."""
-        return cls.local_store(store) and AdminBackups().account_recovery_possible()
+    @staticmethod
+    def notice() -> str:
+        """The last observation made by the accounts process, shown in Admin."""
+        from dreamference.node.node_settings import NodeSettings
+
+        if NodeSettings.pinned_primary():
+            return ""
+        value = NodeSettings.read_value("account_writer_notice")
+        return value if isinstance(value, str) else ""
+
+    @staticmethod
+    def refusal() -> str:
+        """A proved later primary stays authoritative across process restarts and outages."""
+        from dreamference.node.node_settings import NodeSettings
+
+        replacement = NodeSettings.read_value("account_writer_replaced_by")
+        if not replacement:
+            return ""
+        return (
+            f"Local account writes and sign-in are closed. Paired node {replacement} "
+            f"was promoted later. Run ragon-admin node primary {replacement} to rejoin."
+        )
 
     @classmethod
-    @contextlib.contextmanager
-    def serving(cls, local: bool, confirmed: bool) -> Iterator[None]:
-        """Keep the live writer's authority until its accounts listener stops."""
-        if not local:
-            yield
-            return
-        if AdminBackups().account_recovery_possible() and not (confirmed or cls.admit()):
-            raise AccountsError(CONFIRM)
-        with cls.online():
-            yield
+    def check(cls, log: Callable[[str], None], *, startup: bool = False) -> None:
+        """Ask the known paired nodes before opening the store and during service."""
+        from dreamference.node.node_settings import NodeSettings
+        from dreamference.node.promotion_status import PromotionStatus
+
+        refusal = cls.refusal()
+        if refusal:
+            raise AccountsError(refusal)
+        store = AdminBackups().accounts_path
+        _, local_number = cls.promotion(store)
+        replies = PromotionStatus.peers()
+        for peer, number in replies:
+            if number > local_number:
+                NodeSettings.write_value("account_writer_replaced_by", peer)
+                refusal = cls.refusal()
+                NodeSettings.write_value("account_writer_notice", refusal)
+                raise AccountsError(refusal)
+        notice = "" if replies else "No other paired node could be asked. Local accounts are open."
+        if cls.notice() != notice:
+            NodeSettings.write_value("account_writer_notice", notice or None)
+            if notice:
+                log(notice)
+        elif startup and notice:
+            log(notice)
 
     @staticmethod
     @contextlib.contextmanager
@@ -97,69 +126,3 @@ class PrimaryWriter:
             lease.execute("CREATE TABLE IF NOT EXISTS writer (id INTEGER)")
             lease.execute("BEGIN EXCLUSIVE")
             yield
-
-    @staticmethod
-    def has_writer() -> bool:
-        """A read-only probe is busy only while the writer holds its exclusive transaction."""
-        path = AdminBackups().state_dir / "writer-online.db"
-        if not path.is_file():
-            return False
-        try:
-            with contextlib.closing(
-                sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True, timeout=0)
-            ) as probe:
-                probe.execute("SELECT id FROM writer").fetchone()
-        except sqlite3.OperationalError as error:
-            if error.sqlite_errorcode == sqlite3.SQLITE_BUSY:
-                return True
-            raise
-        return False
-
-    @staticmethod
-    @contextlib.contextmanager
-    def activation() -> Iterator[Path]:
-        """Serialize the operator's restart with admission of the new service process."""
-        folder = AdminBackups().state_dir
-        folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with (folder / "writer.lock").open("a+b") as lock:
-            FileLock.lock(lock)
-            yield folder / "writer-invocation"
-
-    @staticmethod
-    def valid(invocation: str) -> bool:
-        """Check the non-null ID systemd allocates for each service activation."""
-        return re.fullmatch(r"[a-f0-9]{32}", invocation) is not None and invocation != "0" * 32
-
-    @classmethod
-    def admit(cls) -> bool:
-        """Consume confirmation for this exact startup, including across simultaneous requests."""
-        invocation = os.environ.get("INVOCATION_ID", "")
-        if not cls.valid(invocation):
-            return False
-        with cls.activation() as receipt:
-            try:
-                if receipt.read_text(encoding="ascii") != invocation:
-                    return False
-                receipt.unlink()
-            except FileNotFoundError:
-                return False
-        return True
-
-    @classmethod
-    def confirm(cls, unit: str, start: Callable[[], bool]) -> None:
-        """Start the simple unit under the lock and authorize only its current invocation."""
-        with cls.activation() as receipt:
-            receipt.unlink(missing_ok=True)
-            if not start():
-                raise OSError("the accounts service could not start for primary confirmation")
-            answer = subprocess.run(
-                ["systemctl", "--user", "show", "--property=InvocationID", "--value", unit],
-                capture_output=True,
-                text=True,
-                timeout=15,
-                check=False,
-            )
-            invocation = answer.stdout.strip()
-            if answer.returncode or not cls.valid(invocation):
-                raise OSError("could not confirm the accounts service invocation")
-            receipt.write_text(invocation, encoding="ascii")

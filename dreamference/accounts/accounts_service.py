@@ -55,6 +55,9 @@ PRIMARY_FIRST_PAUSE_S: Final[float] = 5.0
 PRIMARY_LONGEST_PAUSE_S: Final[float] = 300.0
 
 
+WRITER_CHECK_SECONDS = 30.0
+
+
 class AccountsService:
     """Serves `AccountsOauth` over HTTP on loopback."""
 
@@ -222,14 +225,6 @@ class AccountsService:
         if not started:
             print(f"⚠️  The accounts service did not start: systemctl --user status {UNIT}")  # noqa: T201
         return started
-
-    @classmethod
-    def confirm_primary(cls) -> bool:
-        """Start the operator-confirmed writer, naming only this systemd activation."""
-        from dreamference.accounts.primary_writer import PrimaryWriter
-
-        PrimaryWriter.confirm(UNIT, cls.ensure_running)
-        return True
 
     @classmethod
     def follow_role(cls) -> bool:
@@ -443,6 +438,8 @@ class AccountsService:
         with server.account_request(
             callback=request.command == POST and route == CALLBACK_PATH
         ) as admitted:
+            if server.writer_refusal:
+                return AccountsOauth.api_error(503, "primary_replaced", server.writer_refusal)
             if not admitted:
                 return AccountsOauth.api_error(
                     503, "provider_busy", "Company sign-in is busy. Start again shortly."
@@ -477,11 +474,6 @@ class AccountsService:
             "--secondary", action="store_true", help="forward to the pinned primary"
         )
         parser.add_argument("--primary-url", default=None, help="the pinned primary's gate")
-        parser.add_argument(
-            "--confirm-primary",
-            action="store_true",
-            help="confirm this foreground activation after verifying this node is the sole writer",
-        )
         args = parser.parse_args(argv)
         from dreamference.accounts.primary_writer import PrimaryWriter
         from dreamference.node.cluster_archive import ClusterArchive
@@ -501,7 +493,9 @@ class AccountsService:
         if args.secondary or (local_store and NodeSettings.pinned_primary()):
             return cls.serve(cls.build_secondary(args.primary_url), args.port)
         try:
-            with PrimaryWriter.serving(local_store, args.confirm_primary):
+            if local_store:
+                PrimaryWriter.check(cls.log, startup=True)
+            with PrimaryWriter.online() if local_store else contextlib.nullcontext():
                 store = AccountsStore(args.store, primary_name=args.primary_name)
                 oauth = cls.build(store)
                 if args.store is None and NodeSettings.auth_primary():
@@ -510,6 +504,20 @@ class AccountsService:
         except (AccountsError, OSError, UnicodeError, sqlite3.Error) as error:
             cls.log(f"the accounts service stopped: {error}")
             return 1
+
+    @classmethod
+    def _watch_role(cls, stop: Event, httpd: HTTPServer) -> None:
+        from dreamference.accounts.primary_writer import PrimaryWriter
+
+        while not stop.wait(WRITER_CHECK_SECONDS):
+            try:
+                PrimaryWriter.check(cls.log)
+            except (AccountsError, OSError, sqlite3.Error) as error:
+                if isinstance(httpd, AccountsParallelServer):
+                    httpd.writer_refusal = str(error)
+                cls.log(f"the accounts service stopped: {error}")
+                httpd.shutdown()
+                return
 
     @classmethod
     def serve(cls, oauth: AccountsOauth | AccountsSecondary, port: int) -> int:
@@ -527,6 +535,15 @@ class AccountsService:
                     name="feedback-retention",
                     daemon=True,
                 ).start()
+                from dreamference.accounts.primary_writer import PrimaryWriter
+
+                if PrimaryWriter.local_store(oauth.store.path):
+                    Thread(
+                        target=cls._watch_role,
+                        args=(stop_feedback, httpd),
+                        name="accounts-primary-check",
+                        daemon=True,
+                    ).start()
             cls.log(f"accounts service on {LISTEN_HOST}:{httpd.server_address[1]}")
             with contextlib.suppress(KeyboardInterrupt):
                 httpd.serve_forever()

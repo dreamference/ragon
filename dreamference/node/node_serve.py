@@ -1307,6 +1307,7 @@ class NodeServe:
         from dreamference.night_shift.night_shift_host import NightShiftHost
         from dreamference.night_shift.night_shift_queue import NightShiftQueue
         from dreamference.node.node_advertiser import NodeAdvertiser
+        from dreamference.node.promotion_status import PromotionStatus
 
         available: int | None
         total: int | None
@@ -1317,6 +1318,7 @@ class NodeServe:
             available = total = None
         return {
             "node": NodeIdentity.read(),
+            "accounts_role": PromotionStatus.document(),
             "name": socket.gethostname(),
             "user": getpass.getuser(),
             "version": __version__,

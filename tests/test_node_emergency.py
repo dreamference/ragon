@@ -552,92 +552,124 @@ def test_the_module_is_imported_on_its_own():
     assert done.returncode == 0, done.stderr
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
-def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(tmp_path):
-    """A copied backup cannot carry a role change back to its offline source."""
+@pytest.fixture
+def returning_pair(tmp_path):
     fixture = Path(__file__).resolve().parents[1] / "scripts/qa/emergency_browser_fixture.py"
     source = tmp_path / "primary"
-
-    def run(home, *args):
-        return subprocess.check_output(
-            [sys.executable, "-I", str(fixture), *args],
-            env={"HOME": str(home), "PATH": os.defpath},
-            timeout=45,
-        )
-
-    credentials = run(
-        tmp_path,
-        "prepare-return",
-        "22222222-2222-4222-8222-222222222222",
-        "11111111-1111-4111-8111-111111111111",
+    env = {"HOME": str(tmp_path), "PATH": os.defpath}
+    credentials = subprocess.check_output(
+        [
+            sys.executable,
+            "-I",
+            str(fixture),
+            "prepare-return",
+            "22222222-2222-4222-8222-222222222222",
+            "11111111-1111-4111-8111-111111111111",
+        ],
+        env=env,
+        timeout=45,
     )
+    return fixture, source, credentials
+
+
+def promote_pair(home, credentials):
     result = subprocess.check_output(
-        [str(tmp_path / "ragon-admin-fixture"), "node", "emergency", "promote", "--json"],
+        [str(home / "ragon-admin-fixture"), "node", "emergency", "promote", "--json"],
         input=credentials,
         timeout=45,
     )
     assert json.loads(result)["ok"]
+    keys = home / ".ssh" / "authorized_keys"
+    assert not keys.exists() or not keys.read_text().strip()
 
-    def assert_closed(home, invocation):
-        env = {"HOME": str(home), "PATH": os.defpath, "INVOCATION_ID": invocation}
-        with subprocess.Popen(
-            [sys.executable, "-I", str(fixture), "serve-accounts"],
-            env=env,
-            stderr=subprocess.PIPE,
-        ) as service:
-            try:
-                _, diagnostic = service.communicate(timeout=10)
-            except subprocess.TimeoutExpired:
+
+@contextlib.contextmanager
+def scratch_process(fixture, home, mode, bin_dir):
+    with subprocess.Popen(
+        [sys.executable, "-I", str(fixture), mode],
+        env={"HOME": str(home), "PATH": f"{bin_dir}:{os.defpath}"},
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        bufsize=0,
+    ) as service:
+        try:
+            yield service
+        finally:
+            if service.poll() is None:
                 service.terminate()
-                service.communicate(timeout=5)
-                pytest.fail("an unconfirmed activation continued serving the account store")
-        assert service.returncode == 1
-        assert b"confirm" in diagnostic and b"primary" in diagnostic
+            service.wait(timeout=5)
 
-    invocation_file = tmp_path / "unit-invocation"
-    activation = invocation_file.read_text(encoding="ascii") if invocation_file.exists() else ""
+
+@contextlib.contextmanager
+def role_door(fixture, home):
+    import select
+
+    with scratch_process(fixture, home, "serve-role", home / "root" / "bin") as door:
+        assert select.select([door.stdout], [], [], 10)[0], "role listener did not start"
+        assert int(door.stdout.readline()) == int((home / "fixture-door-port").read_text())
+        yield
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
+def test_returning_primary_keeps_accounts_closed_after_emergency_promotion(
+    tmp_path, returning_pair
+):
+    fixture, source, credentials = returning_pair
+    promote_pair(tmp_path, credentials)
     helpers = runpy.run_path(str(fixture))
-    with helpers["_accounts"](tmp_path, tmp_path / "root" / "bin") as port:
+    bin_dir = tmp_path / "root" / "bin"
+    with helpers["_accounts"](tmp_path, bin_dir) as port, role_door(fixture, tmp_path):
         helpers["verify_promoted_writer"](port)
-        assert_closed(source, activation)
+        with scratch_process(fixture, source, "serve-accounts", bin_dir) as former:
+            _, diagnostic = former.communicate(timeout=10)
+        assert former.returncode == 1
+        assert b"was promoted later" in diagnostic and b"to rejoin" in diagnostic
         assert helpers["_sign_in"](port, "after-promotion")[0] == 200
-    assert_closed(tmp_path, activation)
-
-
-def test_legacy_account_backup_cannot_open_an_offline_writer():
-    from dreamference.accounts.accounts_error import AccountsError
-    from dreamference.accounts.accounts_store import AccountsStore
-
-    backup = AdminBackups()
-    AccountsStore().db.close()
-    backup.set_destination("this-node", "fixture backup passphrase")
-    assert backup.run()["ok"]
-    # Earlier kits had a backup key and state, including when the archive was moved away.
-    (backup.state_dir / "account-copy").unlink()
-    for name in backup.backups():
-        (backup.own_folder / name).unlink()
-    with pytest.raises(AccountsError, match="Cannot confirm"):
-        AccountsStore()
+    with scratch_process(fixture, source, "serve-accounts", bin_dir) as former:
+        assert former.wait(timeout=10) == 1
+        assert b"to rejoin" in former.stderr.read()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the service fixture needs Linux")
-def test_nightly_backup_allows_an_unattended_primary_restart(tmp_path):
-    """The source still signs in its existing user after a backup and a power cycle."""
-    fixture = Path(__file__).resolve().parents[1] / "scripts/qa/emergency_browser_fixture.py"
-    source = tmp_path / "primary"
-    subprocess.run(
-        [
-            sys.executable, "-I", str(fixture), "prepare-return",
-            "22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111",
-        ],
-        env={"HOME": str(tmp_path), "PATH": os.defpath},
-        stdout=subprocess.DEVNULL,
-        check=True,
-        timeout=45,
-    )
+def test_nightly_backup_allows_an_unattended_primary_restart(tmp_path, returning_pair):
+    fixture, source, _ = returning_pair
     helpers = runpy.run_path(str(fixture))
     with helpers["_accounts"](source, tmp_path / "root" / "bin") as port:
         assert helpers["_sign_in"](port, "fixture")[0] == 200
+        settings = json.loads((source / ".config/dreamference/node-advertise.json").read_text())
+        assert "No other paired node could be asked" in settings["account_writer_notice"]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
+def test_reachable_later_promotion_closes_the_running_writer(tmp_path, returning_pair):
+    fixture, source, credentials = returning_pair
+    promote_pair(tmp_path, credentials)
+    helpers = runpy.run_path(str(fixture))
+    bin_dir = tmp_path / "root" / "bin"
+    with scratch_process(fixture, source, "serve-accounts", bin_dir) as former:
+        port = helpers["_accounts_port"](former.stderr)
+        assert helpers["_sign_in"](port, "fixture")[0] == 200
+        with role_door(fixture, tmp_path):
+            former.wait(timeout=12)
+        assert b"to rejoin" in former.stderr.read()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="emergency promotion uses the Linux helper")
+def test_unverified_promotion_keeps_the_writer_open(tmp_path, returning_pair):
+    fixture, source, credentials = returning_pair
+    promote_pair(tmp_path, credentials)
+    binding = tmp_path / ".config/dreamference/accounts-role-binding.json"
+    data = json.loads(binding.read_text())
+    data["signatures"] = []
+    binding.write_text(json.dumps(data))
+    helpers = runpy.run_path(str(fixture))
+    with (
+        role_door(fixture, tmp_path),
+        helpers["_accounts"](source, tmp_path / "root" / "bin") as port,
+    ):
+        assert helpers["_sign_in"](port, "fixture")[0] == 200
+        settings = json.loads((source / ".config/dreamference/node-advertise.json").read_text())
+        assert not settings.get("account_writer_replaced_by")
 
 
 def test_promotion_number_advances_from_the_restored_backup(tmp_path):
@@ -647,12 +679,13 @@ def test_promotion_number_advances_from_the_restored_backup(tmp_path):
     with contextlib.closing(sqlite3.connect(source)) as db:
         db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY)")
     assert PrimaryWriter.promotion(source) == ("", 0)
-    PrimaryWriter.promote(source, "source", 0)
+    PrimaryWriter.promote(source, "source", 0, "original")
     restored = tmp_path / "restored.db"
     shutil.copyfile(source, restored)
-    PrimaryWriter.promote(restored, "receiver", 0)
+    PrimaryWriter.promote(restored, "receiver", 0, "source")
     assert PrimaryWriter.promotion(restored) == ("receiver", 2)
+    assert set(PrimaryWriter.replaces(restored)) == {"original", "source"}
     assert PrimaryWriter.promotion(source) == ("source", 1)
     shutil.copyfile(source, restored)
-    PrimaryWriter.promote(restored, "receiver", 2)
+    PrimaryWriter.promote(restored, "receiver", 2, "source")
     assert PrimaryWriter.promotion(restored) == ("receiver", 3)

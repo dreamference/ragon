@@ -22,6 +22,7 @@ class AccountsParallelServer(ThreadingHTTPServer):
         self, address: tuple[str, int], handler: Callable[..., BaseHTTPRequestHandler]
     ) -> None:
         """Reserve a bounded number of connection slots before starting any thread."""
+        self.writer_refusal: str | None = None
         self._connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._accounts = threading.Lock()
         self._callbacks = threading.BoundedSemaphore(MAX_CALLBACKS)

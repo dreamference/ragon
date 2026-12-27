@@ -178,6 +178,16 @@ class ClusterDoor:
             return
         method, path, headers = request
         head = ModelGateService.judged_head(head)
+        from dreamference.node.promotion_status import STATUS_PATH, PromotionStatus
+
+        if path == STATUS_PATH and method in READ_METHODS:
+            await ModelGateService.respond_raw(
+                writer,
+                (200, "OK", JSON_TYPE),
+                json.dumps(PromotionStatus.document()).encode(),
+                head_only=method != METHOD_GET,
+            )
+            return
         pem = ClusterTls.authority_pem()
         if path == CA_PATH and method in READ_METHODS:
             await ModelGateService.respond_raw(

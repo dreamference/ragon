@@ -15,5 +15,9 @@ interpreter=${PYTHON:-python3}
 if [[ -z ${PYTHON:-} && -x .venv/bin/python ]]; then
     interpreter=.venv/bin/python
 fi
-"$interpreter" -m pytest -q tests/test_node_emergency.py::test_returning_primary_keeps_accounts_closed_after_emergency_promotion || exit 1
+"$interpreter" -m pytest -q \
+    tests/test_node_emergency.py::test_returning_primary_keeps_accounts_closed_after_emergency_promotion \
+    tests/test_node_emergency.py::test_nightly_backup_allows_an_unattended_primary_restart \
+    tests/test_node_emergency.py::test_reachable_later_promotion_closes_the_running_writer \
+    tests/test_node_emergency.py::test_unverified_promotion_keeps_the_writer_open || exit 1
 result=PASS

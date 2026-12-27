@@ -248,11 +248,11 @@ class AccountsStore:
         Raises:
             AccountsError: When this node's accounts are aside for a change of its cluster.
         """
-        from dreamference.accounts.primary_writer import CONFIRM, PrimaryWriter
+        from dreamference.accounts.primary_writer import PrimaryWriter
 
         self.path = path or self.default_path()
-        if PrimaryWriter.protected(self.path) and not PrimaryWriter.has_writer():
-            raise AccountsError(CONFIRM)
+        if PrimaryWriter.local_store(self.path) and (refusal := PrimaryWriter.refusal()):
+            raise AccountsError(refusal)
         if self.path == self.default_path() and not self.path.exists():
             self._refuse_while_aside()
         self.primary_name = primary_name or socket.gethostname()
