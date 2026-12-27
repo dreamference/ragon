@@ -3133,8 +3133,6 @@ class VLLMServerManager:
         Returns:
             subprocess.Popen[str] | None: The log stream in background mode.
         """
-        from dreamference.vllm_server.adapter_serving import AdapterServing
-
         port = launch["port"]
         container_name = f"dreamference-vllm-{port}"
         in_docker = bool(cmd) and cmd[0] == DOCKER_BINARY
@@ -3149,8 +3147,7 @@ class VLLMServerManager:
                 replaced = self.old_engine_gone = True
                 cmd = self._hand_over_adapters(cmd, launch, gate)
                 cmd = self._take_public_port(cmd, launch, revision, gate)
-                if not AdapterServing.served_by(cmd):  # Also when the gate did not start.
-                    AdapterServing.unserve(self.adapter_start, port)
+                self._withdraw_unserved_adapters(cmd, port)
             _say(f"🚀 Starting GB10 vLLM Server: {' '.join(cmd)}")
             if in_docker:
                 if recorded:
@@ -3177,9 +3174,7 @@ class VLLMServerManager:
                 self._abandon_launch(port)
             else:
                 self._disarm(container_name)
-            # The list names what the removed engine had, or what this one was to have.
-            if self.old_engine_gone and self._proven_stopped(container_name):
-                AdapterServing.unserve(self.adapter_start, port)
+            self._withdraw_lost_adapters(container_name, port)
             raise
         if not background:
             self._disarm(container_name)
@@ -3196,6 +3191,32 @@ class VLLMServerManager:
         )
         self.streamer.start_streaming(self.process.stdout)
         return self.process
+
+    def _withdraw_unserved_adapters(self, cmd: list[str], port: int) -> None:
+        """Withdraws the gate's list from an engine without adapters, as when no gate started.
+
+        Args:
+            cmd: The engine's command.
+            port: The public port.
+        """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        if not AdapterServing.served_by(cmd):
+            AdapterServing.unserve(self.adapter_start, port)
+
+    def _withdraw_lost_adapters(self, container_name: str, port: int) -> None:
+        """Withdraws the gate's list once no engine is left of a start that broke off.
+
+        The list names what the removed engine had, or what this one was to have.
+
+        Args:
+            container_name: The engine's container.
+            port: The public port.
+        """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        if self.old_engine_gone and self._proven_stopped(container_name):
+            AdapterServing.unserve(self.adapter_start, port)
 
     def _hand_over_adapters(self, cmd: list[str], launch: dict[str, Any], gate: bool) -> list[str]:
         """Puts this start's adapters in place of the removed engine's: the gate's list, the names.
