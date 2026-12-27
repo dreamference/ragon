@@ -26,7 +26,19 @@ if [[ " $parts " == *" python "* ]]; then
     "$python" -m pytest -q -p no:cacheprovider --basetemp "$work/pytest" \
         tests/test_remote_records.py tests/test_remote_hooks.py tests/test_remote_hooks_closure.py \
         tests/test_remote_setup_keeps_hooks.py tests/test_remote_public_setup.py \
-        tests/test_remote_public_certificate.py
+        tests/test_remote_public_certificate.py tests/test_remote_access.py \
+        -rA > "$work/pytest.log" 2>&1 || { tail -n 200 "$work/pytest.log"; exit 1; }
+    tail -n 1 "$work/pytest.log"
+    # A renamed test must not leave its fault unproven: each of these has to be there and green.
+    for name in \
+        test_a_renewal_without_a_hooks_name_judges_the_cleanup_record \
+        test_a_switch_with_a_field_of_the_wrong_type_is_unusable \
+        test_hooks_off_recovers_a_wrong_field_when_no_name_is_recorded \
+        test_a_purge_leaves_its_lock_to_the_command_that_waits_for_it \
+        test_what_a_purge_left_outside_the_folder_is_tried_again; do
+        grep -Eq "^PASSED tests/test_remote_records.py::$name(\[|$)" "$work/pytest.log" ||
+            { echo "No green test $name"; exit 1; }
+    done
 fi
 
 if [[ " $parts " == *" rust "* ]]; then
@@ -51,7 +63,8 @@ PY
     source "$work/cargo-env"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
     # One call: the three crates build side by side. Every filter has to match a green test.
-    filters=(record_fault tunnel_run setup inventory public_cert overlay node_tls primary::tests node_request)
+    filters=(record_fault tunnel_run setup inventory public_cert overlay node_tls primary::tests node_request
+        an_overlay_field_of_the_wrong_type_is_said_and_the_certificate_stays_in_place)
     (cd "$work/source/codex-rs" && cargo test --release --no-fail-fast --lib \
         -p ragon-remote-node -p ragon-web-server -p ragon-launcher -- "${filters[@]}") 2>&1 | tee "$work/cargo.log"
     for name in "${filters[@]}"; do
