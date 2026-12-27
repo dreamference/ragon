@@ -113,3 +113,93 @@ def test_only_advisor_machines_leave_the_backup_here_and_nothing_is_chosen(fleet
     assert ForgeBackup.run() == 1
     assert ForgeBackup.status()["ok"] is False
     assert ForgeBackup.configured_destination() == ("", "")
+
+
+# -- the question at set-up ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def single(monkeypatch, tmp_path):
+    """A first node alone, with a person at its terminal; `answers` are typed in order."""
+    from dreamference.cli import dreamference_cli_controller as controller
+    from dreamference.node.node_advertiser import NodeAdvertiser
+
+    state = SimpleNamespace(answers=[], prompts=[], events=[], paired=[], terminal=True)
+
+    def answer(prompt=""):
+        state.prompts.append(prompt)
+        state.events.append("asked")
+        return state.answers.pop(0)
+
+    NodeIdentity.ensure()
+    tty = SimpleNamespace(isatty=lambda: state.terminal)
+    monkeypatch.setattr(sys, "stdin", tty)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: state.terminal, raising=False)
+    monkeypatch.delenv("SSH_ORIGINAL_COMMAND", raising=False)
+    monkeypatch.setattr("builtins.input", answer)
+    monkeypatch.setattr(NodePairing, "paired", classmethod(lambda cls: state.paired))
+    monkeypatch.setattr(NodeAdvertiser, "enable", classmethod(lambda cls, **k: True))
+    monkeypatch.setattr(controller, "_start_node_monitor", lambda: None)
+    monkeypatch.setattr(
+        ForgeService,
+        "setup",
+        classmethod(lambda cls, **k: state.events.append("setup") or True),
+    )
+
+    def enable(*flags):
+        with pytest.raises(SystemExit) as ended:
+            controller.DreamferenceCLIController.run_cli(["node", "enable", *flags])
+        assert ended.value.code == 0
+
+    state.enable = enable
+    return state
+
+
+def test_set_up_asks_a_single_node_once_for_a_place_outside_the_main_disk(
+    single, tmp_path, capsys
+):
+    disk = tmp_path / "usb-disk"
+    disk.mkdir()
+    single.answers = [str(tmp_path / "missing"), str(disk)]
+    single.enable()
+    assert single.events == ["asked", "asked", "setup"], "a wrong path is asked again"
+    assert "USB disk" in capsys.readouterr().out + "".join(single.prompts)
+    assert ForgeBackup.configured_destination() == ("folder", str(disk.resolve()))
+    single.enable()
+    assert single.events[3:] == ["setup"]
+
+
+def test_an_empty_answer_keeps_the_same_disk_and_is_not_asked_again(single, capsys):
+    single.answers = [""]
+    single.enable()
+    single.enable()
+    assert single.events == ["asked", "setup", "setup"]
+    assert ForgeBackup.configured_destination() == ("", "")
+    assert "disk failure" in capsys.readouterr().out
+
+
+def test_turning_the_forge_on_asks_too(single):
+    import argparse
+
+    from dreamference.forge.forge_command import ForgeCommand
+
+    single.answers = [""]
+    parser = argparse.ArgumentParser()
+    ForgeCommand.add_parser(parser.add_subparsers())
+    ForgeCommand.dispatch(parser.parse_args(["forge", "on"]))
+    assert single.events[:1] == ["asked"]
+
+
+@pytest.mark.parametrize("case", ["yes", "no terminal", "no forge", "paired", "secondary"])
+def test_nobody_is_asked_when_it_is_unattended_or_not_a_single_node(single, monkeypatch, case):
+    # Red without the question's own rules: the same set-up with a person asks.
+    single.answers = [""]
+    if case == "no terminal":
+        single.terminal = False
+    if case == "paired":
+        single.paired = nodes("node-b")
+    if case == "secondary":
+        monkeypatch.setattr(NodePrimaryOnly, "primary", classmethod(lambda cls: "first"))
+        monkeypatch.setattr(NodePrimaryOnly, "on", classmethod(lambda cls: True))
+    single.enable(*{"yes": ["--yes"], "no forge": ["--no-forge"]}.get(case, []))
+    assert "asked" not in single.events
