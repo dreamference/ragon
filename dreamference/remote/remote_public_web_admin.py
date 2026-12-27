@@ -25,7 +25,7 @@ OUTCOME_FAILED: Final[str] = "failed"
 DAY_SECONDS: Final = 86_400
 LOGIN_ROUTE: Final = "/auth/login"
 ERROR_STATUS: Final = 400
-LOG_NAME: Final = re.compile(r"access-(0|[1-9][0-9]{0,11})\.jsonl")
+LOG_NAME: Final = re.compile(r"access-(0|[1-9][0-9]{0,11})(?:\.older|\.recent)?\.jsonl")
 POSIX: Final = "posix"
 
 
