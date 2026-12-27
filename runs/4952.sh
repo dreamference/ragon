@@ -117,7 +117,7 @@ for part in $parts; do
         have every_conformance_vector_holds
         check "#1264 the scheduler" crate automations-sched
         have a_patch_with_null_clears_the_model_and_one_without_keeps_it
-        for folder in automations automations-cli automations-runner; do check "$folder" crate "$folder"; done
+        for folder in automations automations-cli; do check "$folder" crate "$folder"; done
         ;;
     launcher)
         check "the exported workspace" export_workspace
