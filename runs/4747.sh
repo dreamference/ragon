@@ -1,15 +1,15 @@
 #!/bin/bash
-# Run script for tracker #4747. est_minutes=1
-# platform-specific: Linux on AMD Strix Halo. Runs on any Linux: the machine is a made-up /sys and
-# /proc in a temporary folder, and nothing is installed or started outside temporary folders.
-# For each carve-out, the platform check, the installer's own memory rule and the planner must
-# agree: what is called a node starts at least one session, and nothing smaller is recommended.
-set -u
-cd "$(dirname "$0")/.." || exit 1
-python="${RAGON_TEST_PYTHON:-python3}"
-head="$(git rev-parse HEAD 2>/dev/null || echo "${RAGON_RUN_HEAD:-unknown}")"
-work="$(mktemp -d)" || exit 1
-trap 'rm -rf "$work"' EXIT
+# est_minutes=1 needs=none platform=linux scope=shared kit=none
+# The Linux installer and session planner see a made-up /sys and /proc.
+# For each carve-out they must agree on the tier, and every node must start at least one session.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 4747 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+require_linux
+
+cd "$RUN_REPO"
+prepare_run_python
+work="$fixture"
 result=PASS
 mkdir -p "$work/drm/card0/device"
 echo 0x1002 > "$work/drm/card0/device/vendor"
@@ -22,8 +22,8 @@ while read -r vram ram want; do
     echo $((vram << 30)) > "$work/drm/card0/device/mem_info_vram_total"
     echo "MemTotal: $((ram << 20)) kB" > "$work/meminfo"
     shell="$(RAGON_DRM_DIR="$work/drm" RAGON_MEMINFO="$work/meminfo" RAGON_CMDLINE="$work/cmdline" \
-        bash -c '. "$1"; strix_memory_facts >/dev/null; echo "$STRIX_TIER"; echo "$STRIX_WHY" >&2' _ "$work/rule.sh" 2> "$work/why")"
-    server="$("$python" - "$vram" "$ram" <<'PY'
+        bash -c '. "$1"; strix_memory_facts >/dev/null; echo "$STRIX_TIER"; echo "$STRIX_WHY" >&2' _ "$work/rule.sh" 2> "$work/why")" || result=FAIL
+    server="$(PYTHONPATH="$RUN_REPO" python3 - "$vram" "$ram" <<'PY'
 import sys
 from dreamference.hardware import gpu_platform as g
 vram, ram = (int(x) << 30 for x in sys.argv[1:])
@@ -37,7 +37,7 @@ PY
     [ "$want" = none ] || [ "${sessions:-0}" -ge 1 ] || ok=no
     ! grep -q '36-40' "$work/why" || ok=no
     [ "$ok" = yes ] || result=FAIL
-    echo "carve-out $vram GiB, RAM $ram GiB: installer=$shell server=$tier sessions=$sessions expected=$want ok=$ok"
+    echo "carve-out $vram GiB, RAM $ram GiB: installer=$shell server=$tier sessions=$sessions expected=$want ok=$ok" | tee -a "$RUN_EVIDENCE/carve-outs.log"
 done <<'CASES'
 36 26 none
 40 22 none
@@ -49,9 +49,6 @@ done <<'CASES'
 CASES
 # The whole installer with the fit.sh a release ships: 64 GB ends as a client by default and is refused
 # as a named node; 128 GB is a node. A stand-in release and root tools, in the tests' own folders.
-installs="$("$python" -m pytest -q -p no:cacheprovider tests/test_release_install.py \
-    -k "64_gb_strix_halo or 128_gb_strix_halo" 2>&1)" || result=FAIL
-echo "$installs"
-grep -q '^3 passed' <<< "$installs" || result=FAIL
-echo "RUN-RESULT issue=4747 result=$result platform=linux head=$head needs=none"
-[ "$result" = PASS ]
+run_pytest 3 tests/test_release_install.py -k "64_gb_strix_halo or 128_gb_strix_halo"
+[[ $result == PASS ]]
+finish_run

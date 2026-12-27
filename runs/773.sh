@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# est_minutes=2
-# The advisor's release label with `[features] advisor_out_of_preview` absent and off: the commands' output,
-# the list of switches, and the whole site (page, navigation, search, Markdown copy).
-# PYTHON names an interpreter with the repository's test packages.
-set -u
-cd "$(dirname "$0")/.." || exit 1
-python=${PYTHON:-python3}
-head=$(git rev-parse HEAD) || exit 1
-work=$(mktemp -d) || exit 1
-trap 'rm -rf "$work"' EXIT
-result=FAIL
+# est_minutes=2 needs=none platform=linux,mac scope=shared kit=none
+# Check the advisor release label with its switch absent and off in the commands,
+# switch list, and built site (page, navigation, search and Markdown copy).
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 773 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 
-site() { # NAME: builds the site with the settings of NAME.toml
-    DREAMFERENCE_CONFIG_PATH="$work/$1.toml" "$work/venv/bin/mkdocs" build --strict -q \
-        -d "$work/$1" >"$work/$1.log" 2>&1
+cd "$RUN_REPO"
+prepare_run_python mkdocs==1.6.1 mkdocs-material==9.7.7 mkdocs-redirects==1.2.3
+work="$fixture"
+
+site() {
+    DREAMFERENCE_CONFIG_PATH="$work/$1.toml" python3 -m mkdocs build --strict -q \
+        -d "$work/$1" 2>&1 | tee "$RUN_EVIDENCE/$1.log"
 }
 
 labels() { # the two built sites show the label, and only the one with the switch off
-    "$python" - "$work" <<'PY'
+    python3 - "$work" <<'PY'
 import json
 import re
 import sys
@@ -44,28 +43,13 @@ PY
 
 : >"$work/shipped.toml"
 printf '[features]\nadvisor_out_of_preview = false\n' >"$work/off.toml"
-"$python" -m pytest -q -p no:cacheprovider \
+# The source-only switch test imports a module that otherwise looks for a built
+# launcher using Git metadata. The selected tests never run that launcher.
+RAGON_BIN="$fixture/no-launcher" run_pytest 16 \
     tests/test_advisor_command.py::test_spark_pair_release_label \
     tests/test_docs_advisor_page.py \
-    tests/test_home_settings.py::test_every_switch_is_sorted_into_the_file_it_is_read_from \
-    >"$work/tests.log" 2>&1 &
-tests=$!
-if "$python" -m venv "$work/venv" && "$work/venv/bin/python" -m pip install -q \
-    mkdocs==1.6.1 mkdocs-material==9.7.7 mkdocs-redirects==1.2.3; then
-    site off &
-    off=$!
-    site shipped &
-    shipped=$!
-    wait "$off"; off=$?
-    wait "$shipped"; shipped=$?
-else
-    off=1 shipped=1
-fi
-wait "$tests"; tests=$?
-tail -n 15 "$work"/*.log
-printf 'tests=%s site-off=%s site-shipped=%s\n' "$tests" "$off" "$shipped"
-if [[ $tests$off$shipped == 000 ]] && labels; then
-    result=PASS
-fi
-printf 'RUN-RESULT issue=773 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)" "$head"
-[[ $result == PASS ]]
+    tests/test_home_settings.py::test_every_switch_is_sorted_into_the_file_it_is_read_from
+site off
+site shipped
+labels 2>&1 | tee "$RUN_EVIDENCE/labels.log"
+finish_run

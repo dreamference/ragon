@@ -1,13 +1,10 @@
 #!/usr/bin/env bash
-# est_minutes=1
-set -u
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
-result=FAIL
-status=1
-if python -m pytest -q tests/test_site_assistant.py -k test_telugu_hardware_quote; then
-    result=PASS
-    status=0
-fi
-printf 'RUN-RESULT issue=2856 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)" "$head"
-exit "$status"
+# est_minutes=1 needs=none platform=linux,mac scope=shared kit=none
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 2856 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+
+cd "$RUN_REPO"
+prepare_run_python
+run_pytest 4 tests/test_site_assistant.py::test_telugu_hardware_quote
+finish_run
