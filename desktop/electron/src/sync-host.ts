@@ -12,7 +12,7 @@
 // (under its own name, as `Host`), which must be on the user's own network: a rebind of the name
 // cannot send the device's secret anywhere else. Never in the egress audit's session
 // (`RAGON_APP_AUDIT`), which must connect to nothing. It talks to the hub and nothing else, with
-// Node's own http: no proxy, no redirect. Threads that stay on this device stay here too: a
+// Node's HTTP and HTTPS clients: no proxy, no redirect. Threads that stay on this device stay here too: a
 // throwaway thread (`ephemeral`), and a thread under a folder in `[sync] exclude` of the user's own
 // `~/.config/dreamference/config.toml` (§17.3), whose events, holding and folder are never posted.
 //
@@ -24,9 +24,11 @@ import { randomBytes } from "node:crypto";
 import dns from "node:dns";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import path from "node:path";
 
+import { machineCaFrom } from "./admin-connection";
 import { askRoot, canonicalRoot } from "./ask";
 import { mayAnswerFrom } from "../../ui/src/approval-scope";
 import { codexHome, oldHome, userHome } from "./bridge";
@@ -88,8 +90,10 @@ export interface HostedServer {
 export interface HostConfig {
   device: string;
   secret: string;
-  /** The hub's base URL (`http://hub.example:3100`), from `agent-status.json`. */
+  /** The agent's selected hub origin. */
   hub: string;
+  /** The paired node's machine CA for a remote hub. */
+  ca?: string;
   /** Folders whose threads stay on this device, absolute. */
   exclude: string[];
 }
@@ -123,18 +127,25 @@ interface Address {
 }
 
 /** A POST of `body` to `url` at `at` (its name still the `Host`): the status and the answer's text. */
-function postTo(url: URL, at: Address, headers: Record<string, string>, body: string, signal: AbortSignal): Promise<{ status: number; text: string }> {
+function postTo(url: URL, at: Address, headers: Record<string, string>, body: string, signal: AbortSignal, ca?: string): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     const lookup = ((_name: string, options: { all?: boolean }, callback: (...args: unknown[]) => void) => {
       if (options.all) callback(null, [at]);
       else callback(null, at.address, at.family);
     }) as unknown as net.LookupFunction;
-    const request = http.request(url, { method: "POST", headers: { ...headers, "Content-Length": String(Buffer.byteLength(body)) }, signal, lookup, agent: false }, (response) => {
+    const options: http.RequestOptions = {
+      method: "POST", headers: { ...headers, "Content-Length": String(Buffer.byteLength(body)) },
+      signal, lookup, agent: false,
+    };
+    const receive = (response: http.IncomingMessage) => {
       const chunks: Buffer[] = [];
       response.on("data", (chunk: Buffer) => chunks.push(chunk));
       response.on("end", () => resolve({ status: response.statusCode ?? 0, text: Buffer.concat(chunks).toString("utf8") }));
       response.on("error", reject);
-    });
+    };
+    const request = ca
+      ? https.request(url, { ...options, ca, rejectUnauthorized: true }, receive)
+      : http.request(url, options, receive);
     request.on("error", reject);
     request.end(body);
   });
@@ -193,8 +204,8 @@ export function privateIp(ip: string): boolean {
 }
 
 /**
- * The hub's base URL from what the agent wrote, or null: plain `http` on the hub's own origin. An
- * address must be the user's own network; a name was resolved and checked by the agent.
+ * The hub's origin from what the agent wrote. A remote hub must use HTTPS and resolve to the
+ * user's own network. Cleartext is allowed only at the agent's literal loopback address.
  */
 export function hubBase(value: unknown): string | null {
   if (typeof value !== "string" || value.trim() === "") return null;
@@ -204,8 +215,10 @@ export function hubBase(value: unknown): string | null {
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" || url.username || url.password) return null;
+  if (url.username || url.password || url.pathname !== "/" || url.search || url.hash) return null;
   const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (url.protocol === "http:") return host === "127.0.0.1" || host === "::1" ? url.origin : null;
+  if (url.protocol !== "https:") return null;
   if (net.isIP(host) && !privateIp(host)) return null;
   return url.origin;
 }
@@ -251,12 +264,20 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
   } catch {
     return null;
   }
-  const hub = hubBase(isObject(status) ? status.hub : null);
+  if (!isObject(status)) return null;
+  const hub = hubBase(status.hub);
   if (!hub) return null;
+  let ca: string | null = null;
+  if (hub.startsWith("https:")) {
+    const node = text(status.hub_node);
+    if (!node || !/^[A-Za-z0-9._-]+$/.test(node) || !/[^.]/.test(node) || status.device !== id) return null;
+    ca = machineCaFrom(home, node);
+    if (!ca) return null;
+  }
   const own = userHome(env, platform);
   // A folder excluded in the old home folder stays excluded.
   const exclude = [own, oldHome(env, platform)].flatMap((folder) => folder ? excluded(folder) : []);
-  return { device: id, secret, hub, exclude };
+  return { device: id, secret, hub, exclude, ...(ca ? { ca } : {}) };
 }
 
 /** Whether `folder` is `root` or inside it. */
@@ -482,7 +503,7 @@ export class SyncHost {
       const at = await this.hubAddress(config.hub);
       if (!this.running) return false;
       const headers = { Authorization: `Bearer ${config.secret}`, Origin: config.hub, "Content-Type": "application/json" };
-      const response = await postTo(new URL(`${config.hub}/api/sync/host?wait=${wait}`), at, headers, body, controller.signal);
+      const response = await postTo(new URL(`${config.hub}/api/sync/host?wait=${wait}`), at, headers, body, controller.signal, config.ca);
       if (response.status < 200 || response.status > 299) throw new Error(`the hub answered ${response.status}`);
       const answer = JSON.parse(response.text) as unknown;
       this.backoff = 0;
