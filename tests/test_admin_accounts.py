@@ -468,3 +468,39 @@ def test_usage_names_the_time_from_which_a_rotated_log_counts(
     assert partial["rows"][0]["tokens"] == 4 * len(kept)
     assert partial["since"] == f"2026-12-15T{16 - len(kept):02}:00:00Z"
     assert "since" not in later, "the log still has all of that period"
+
+
+def test_step_up_purge_erases_rows_and_owned_phone_files(primary_env) -> None:
+    uid = primary_env.ana_id
+    home = primary_env.store_path.parent.parent / "users" / uid
+    (home / "web").mkdir(parents=True)
+    (home / "web/served-account.json").write_text(json.dumps({"user_id": uid}))
+    (home / "ask").mkdir()
+    voice = home / "ask/voice"
+    voice.write_bytes(b"fixture")
+    assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
+    assert voice.exists()
+    answer = primary_env.run("node.user.purge", {"name": "ana"}, step_up=True)
+    assert answer["ok"], answer
+    assert not voice.exists()
+    store = primary_env.open_store()
+    try:
+        for table in ("users", "lifecycle_removed"):
+            assert not store.db.execute(
+                f"SELECT 1 FROM {table} WHERE user_id = ?", (uid,)
+            ).fetchone()
+    finally:
+        store.db.close()
+
+
+def test_admin_can_see_pending_private_home_and_retry_instructions(primary_env) -> None:
+    uid = primary_env.ana_id
+    assert primary_env.run("node.user.remove", {"name": "ana"}, step_up=True)["ok"]
+    store = primary_env.open_store()
+    with store.db:
+        store.db.execute("UPDATE lifecycle_removed SET purge_after = 0 WHERE user_id = ?", (uid,))
+    store.db.close()
+    answer = primary_env.run("node.user.list", {"sessions": False})
+    [entry] = answer["fields"]["removed"]
+    assert entry["name"] == "ana" and uid in entry["erasurePending"]
+    assert "root" in entry["erasurePending"] and "retry" in entry["erasurePending"]

@@ -322,3 +322,33 @@ def test_a_secondary_whose_primary_is_not_advertised_waits_with_growing_pauses(m
 
     assert secondary.primary_url == "https://192.0.2.1:8000"
     assert pauses == [5, 10, 20, 40, 80, 160, 300, 300]
+
+
+def test_primary_listener_erases_on_the_hour_without_requests(tmp_path, monkeypatch):
+    from dreamference.accounts import accounts_parallel_server
+
+    path = tmp_path / "accounts.db"
+    store = AccountsStore(path, primary_name="fixture", audit_sink=[].append)
+    store.create_user("admin", "adminpw")
+    uid = store.create_user("person", "personpw")["user_id"]
+    moment = 100.0
+    monkeypatch.setattr(accounts_parallel_server, "time", SimpleNamespace(monotonic=lambda: moment))
+    monkeypatch.setattr(
+        accounts_service.AccountsEnterpriseRecheckRunner, "start", lambda self: None
+    )
+    oauth = AccountsService.build(store)
+    monkeypatch.setattr(oauth.control_watch, "start_sweeper", lambda log: None)
+    monkeypatch.setattr(AccountsService, "build", classmethod(lambda cls, store: oauth))
+
+    def serve(server):
+        nonlocal moment
+        AccountLifecycle(store, clock=lambda: 1.0).remove("person", "admin")
+        moment += 3599
+        server.service_actions()
+        assert store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+        moment += 1
+        server.service_actions()
+        assert not store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+
+    monkeypatch.setattr(accounts_parallel_server.AccountsParallelServer, "serve_forever", serve)
+    assert AccountsService.main(["--port", "0", "--store", str(path)]) == 0
