@@ -3,7 +3,7 @@
 # Fixture: a built ragon (RAGON_BIN, else what CodexBrandedBuilder installed), Firefox and
 # geckodriver on PATH (the release build's step "Test that ragon browser pair pairs with a real
 # Firefox" names the pinned downloads). Scanned-page OCR, Homebrew and Scoop run only in their
-# lanes: "ragon" of release-build.yml, "build" of build-clients.yml on macOS, "checks" of
+# lanes: "ragon" of release-build.yml, "homebrew" of build-clients.yml, "checks" of
 # windows.yml.
 # est_minutes=5
 set -u
