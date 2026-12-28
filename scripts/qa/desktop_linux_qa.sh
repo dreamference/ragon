@@ -16,7 +16,8 @@
 # overlay; `ragon web` answering on both; and from a fresh clone of main, the Python package's wheel
 # and its test suite in a virtualenv, plus WAV dictation against the CPU speech sidecar. The
 # throwaway HOME, the clone and the virtualenv are deleted at the end; the pip cache stays
-# (~/.cache/ragon-qa/pip).
+# (~/.cache/ragon-qa/pip). Where `soffice --version` fails here, the suite leaves out desk check's
+# three office cases and says why; run_desktop_qa.py runs them on a guest (desk_office_guest.sh).
 set -uo pipefail
 
 REPO_URL="https://github.com/dreamference/ragon"
@@ -253,6 +254,23 @@ else
     result "ragon exec over the overlay" skip "the overlay is not connected here, or the node has no overlay name" 0
 fi
 
+# Desk check's office cases need a LibreOffice that starts. Where `soffice --version` fails, they are
+# deselected (DESK_DESELECT) and reported as skipped here, with the reason; the node runs them on a
+# guest. The PDF case and every other test stay.
+office_skip() {
+    DESK_DESELECT=()
+    local out code file
+    local test="tests/test_desk_check_real_tools.py::test_desk_check_opens_a_reference_output_with_the_real_tools"
+    out="$(timeout 60 soffice --version 2>&1)"
+    code=$?
+    [[ $code -eq 0 ]] && return 0
+    for file in lease_renewal_letter.docx sales_totals.xlsx ops_meeting.pptx; do
+        DESK_DESELECT+=(--deselect "$test[$file]")
+    done
+    result "Desk check: office files on this desktop" skip \
+        "docx, xlsx and pptx not run here: soffice --version failed (exit $code): $(tail -2 <<< "$out" | tr '\n' ' ')" 0
+}
+
 # 5. The Python package from a fresh clone of main: its wheel, and its test suite in a virtualenv.
 # PyTorch (sentence-transformers') comes from its CPU index: CUDA's wheels are gigabytes this
 # desktop does not need, and the suite never uses a GPU.
@@ -275,8 +293,9 @@ else
             echo "$out"
             result "Python package: wheel" fail "$(echo "$out" | tail -3)" "$(since "$t")"
         fi
+        office_skip
         t=$(started)
-        out="$(cd "$src" && "$py" -m pytest tests/ -q -p no:cacheprovider 2>&1)"
+        out="$(cd "$src" && "$py" -m pytest tests/ -q -p no:cacheprovider "${DESK_DESELECT[@]}" 2>&1)"
         code=$?
         echo "$out" | tail -40
         summary="$(echo "$out" | tail -1)"
