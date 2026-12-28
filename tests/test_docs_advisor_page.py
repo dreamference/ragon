@@ -142,6 +142,26 @@ def test_the_page_on_three_macs_promises_nothing_and_quotes_the_product() -> Non
     assert "not answering" in page and "set up differently; run its setup again" in service
 
 
+def test_the_page_on_three_macs_says_what_an_installed_mac_does() -> None:
+    """The model of the sessions, the password, the port, a restart, an update and the end of the node."""
+    page = (REPO / "docs" / "terminal" / "advisor-three-macs.md").read_text(encoding="utf-8")
+    advisor = REPO / "dreamference" / "advisor"
+    manager = (advisor / "native_model_server.py").read_text(encoding="utf-8")
+    service = (advisor / "service.py").read_text(encoding="utf-8")
+    stage = (REPO / "ragon-rs" / "supervisor" / "src" / "advisor_stage.rs").read_text("utf-8")
+    install = (REPO / "install.sh").read_text(encoding="utf-8")
+    top = page[: page.index("## What it will need")]
+
+    assert "sessions need a model from another node" in top
+    assert "`ragon node pair USER@MACHINE`" in page
+    assert "asks for your password" in page and "where sudo can ask for the password" in manager
+    assert "LINK_PORT: u16 = 7611" in stage and "port 7611" in page
+    assert "`ragon-mac-stage`" in page and "needs the same for ragon-mac-stage" in install
+    assert "After a restart" in page and "After an update" in page
+    assert "`sudo ragon server start` starts its model server" in service
+    assert "Before you uninstall" in page
+
+
 def test_the_disk_space_of_a_windows_half_is_what_the_pins_need() -> None:
     dev = (REPO / "docs" / "dev" / "advisor.md").read_text(encoding="utf-8")
     pins = WindowsPairPins.release()
