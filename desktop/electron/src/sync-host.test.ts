@@ -369,8 +369,8 @@ describe("what the host reads", () => {
     expect(readConfig(env)).toBeNull();
     fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "" }));
     expect(readConfig(env)).toBeNull();
-    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3100" }));
-    expect(readConfig(env)).toEqual({ device: "dev-1", secret: "abc", hub: "http://127.0.0.1:3100", exclude: [] });
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3101" }));
+    expect(readConfig(env)).toEqual({ device: "dev-1", secret: "abc", hub: "http://127.0.0.1:3101", exclude: [] });
     expect(readConfig({ ...env, RAGON_APP_AUDIT: "45" })).toBeNull();
     fs.mkdirSync(path.join(dir, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private", "/home/user/work", "relative"]\n`);
@@ -382,7 +382,7 @@ describe("what the host reads", () => {
     const home = path.join(dir, "codex-home");
     fs.mkdirSync(path.join(home, "sync"), { recursive: true });
     fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
-    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3100" }));
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3101" }));
     const profile = path.join(dir, "profile");
     fs.mkdirSync(path.join(profile, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(profile, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
@@ -395,7 +395,7 @@ describe("what the host reads", () => {
     const home = path.join(dir, "codex-home");
     fs.mkdirSync(path.join(home, "sync"), { recursive: true });
     fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
-    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3100" }));
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3101" }));
     const [profile, shell] = [path.join(dir, "profile"), path.join(dir, "shell-home")];
     fs.mkdirSync(path.join(shell, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(shell, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
