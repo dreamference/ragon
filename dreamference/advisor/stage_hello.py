@@ -4,13 +4,17 @@ import contextlib
 import datetime
 import json
 import secrets
+import selectors
 import socket
 import ssl
 import struct
 import tempfile
+import threading
 import time
+from collections import deque
+from concurrent.futures import Future
 from pathlib import Path
-from typing import Final
+from typing import Any, ClassVar, Final
 
 from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
@@ -27,6 +31,7 @@ ERROR: Final[int] = 22
 VERSION_MISMATCH: Final[bytes] = (3).to_bytes(4, "little")  # how an ERROR of that kind starts
 EPOCH: Final[int] = 1  # any number but 0; the stage's reply repeats it
 MAX_REPLY: Final[int] = 16 * 1024
+HEAD_START_S: Final[float] = 0.25  # what an address gets before the next one is asked beside it
 CERT_FROM: Final[datetime.datetime] = datetime.datetime(2020, 1, 1, tzinfo=datetime.UTC)
 CERT_UNTIL: Final[datetime.datetime] = datetime.datetime(2120, 1, 1, tzinfo=datetime.UTC)
 # No stage has rows or fragments of 0 bytes, so a stage always refuses this HELLO and says so. It must:
@@ -45,6 +50,10 @@ IDENTITY: Final[dict[str, str | int]] = {
 
 class StageHello:
     """One question to a listening stage: do you hold the pinned key and speak the stage link?"""
+
+    # The look-ups under way in this process, one an address at most.
+    _looking: ClassVar[dict[tuple[str, int], Future[list[Any]]]] = {}
+    _looking_lock: ClassVar[threading.Lock] = threading.Lock()
 
     def __init__(self, address: tuple[str, int], key: Path, peers: Path) -> None:
         """Binds the stage's address, this box's link key and the file of the keys it pins."""
@@ -111,27 +120,85 @@ class StageHello:
             raise TimeoutError("the stage took longer than the limit")
         return left
 
-    def _connect(self, deadline: float) -> socket.socket:
-        """The first address of the stage that takes the connection.
+    @classmethod
+    def _resolve(cls, address: tuple[str, int], found: Future[list[Any]]) -> None:
+        """Gives `found` what the system knows of `address`, or its error."""
+        entries: list[Any] = []
+        failed: Exception | None = None
+        try:
+            entries = socket.getaddrinfo(*address, type=socket.SOCK_STREAM)
+        except (OSError, ValueError) as error:  # a name that cannot be encoded is a ValueError
+            failed = error
+        finally:
+            with cls._looking_lock:
+                del cls._looking[address]
+        if failed is None:
+            found.set_result(entries)
+        else:
+            found.set_exception(failed)
 
-        Each address gets an equal share of the time that is left, so a dead one neither adds its own limit
-        nor keeps the next from being asked. The look-up of a name counts here too, but it
-        is not cut off: the system's call takes no timeout. A numeric address needs none.
+    def _look_up(self, deadline: float) -> list[Any]:
+        """The addresses of the stage, as `getaddrinfo` gives them.
+
+        The system's call takes no timeout, so it runs on a thread that is left behind at the deadline.
+        Whoever asks for the same address meanwhile waits for that call and starts no other.
         """
-        found = socket.getaddrinfo(*self.address, type=socket.SOCK_STREAM)
-        failed: OSError = ConnectionError("the stage has no address")
-        for at, (family, kind, protocol, _, address) in enumerate(found):
-            share = self._left(deadline) / (len(found) - at)
-            try:
-                with contextlib.ExitStack() as unless_connected:
-                    raw = unless_connected.enter_context(socket.socket(family, kind, protocol))
-                    raw.settimeout(share)
-                    raw.connect(address)
-                    unless_connected.pop_all()
+        with self._looking_lock:
+            found = self._looking.get(self.address)
+            if found is None:
+                found = Future()
+                # A daemon: a look-up that hangs must not keep the program from its end.
+                threading.Thread(
+                    target=self._resolve,
+                    args=(self.address, found),
+                    name="stage-look-up",
+                    daemon=True,
+                ).start()
+                self._looking[self.address] = found
+        return found.result(self._left(deadline))
+
+    @staticmethod
+    def _ask(entry: Any, asked: selectors.BaseSelector, opened: contextlib.ExitStack) -> bool:  # noqa: ANN401
+        """Begins a connection to one address and adds it to `asked`; False when it fails at once."""
+        family, kind, protocol, _, address = entry
+        with contextlib.suppress(OSError):
+            raw = opened.enter_context(socket.socket(family, kind, protocol))
+            raw.setblocking(False)
+            with contextlib.suppress(BlockingIOError):  # the connection goes on after the call
+                raw.connect(address)
+            asked.register(raw, selectors.EVENT_WRITE, raw)
+            return True
+        return False
+
+    @staticmethod
+    def _taken(asked: selectors.BaseSelector, wait: float) -> socket.socket | None:
+        """The connection an address took within `wait`; the addresses that refused leave `asked`."""
+        for key, _ in asked.select(wait):
+            raw: socket.socket = key.data
+            asked.unregister(raw)
+            if raw.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR) == 0:
+                # `_connect` closes all it opened: this connection moves to an object of its own.
+                return socket.socket(raw.family, raw.type, raw.proto, raw.detach())
+        return None
+
+    def _connect(self, deadline: float) -> socket.socket:
+        """The first connection that an address of the stage takes.
+
+        The addresses are asked in their order. The next one is asked as soon as one fails, or beside
+        those that have not answered after a short head start. So a dead address does not hold up the
+        others, and a slow one has until the deadline. All are asked in the first half of the time.
+        """
+        to_ask = deque(self._look_up(deadline))
+        head_start = min(HEAD_START_S, self._left(deadline) / 2 / max(len(to_ask), 1))
+        with selectors.DefaultSelector() as asked, contextlib.ExitStack() as opened:
+            while to_ask or asked.get_map():
+                if to_ask and not self._ask(to_ask.popleft(), asked, opened):
+                    continue
+                left = self._left(deadline)
+                raw = self._taken(asked, min(head_start, left) if to_ask else left)
+                if raw is not None:
                     return raw
-            except OSError as error:
-                failed = error
-        raise failed
+        raise ConnectionError("no address of the stage takes a connection")
 
     def _read(self, link: ssl.SSLSocket, size: int, deadline: float) -> bytes:
         data = b""
@@ -158,8 +225,9 @@ class StageHello:
     def answered(self, timeout: float) -> bool:
         """Whether the stage refused the question, as every live stage does, within `timeout` seconds.
 
-        That is one limit for the connection, the TLS handshake, the question and the reply together. The
-        timeout of an ssl socket holds for a whole handshake, however small the pieces it arrives in.
+        That is one limit for the look-up of the name, the connection, the TLS handshake, the question and
+        the reply together. The timeout of an ssl socket holds for a whole handshake, however small the
+        pieces it arrives in.
         """
         deadline = time.monotonic() + timeout
         try:
