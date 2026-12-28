@@ -52,11 +52,28 @@ FOREIGN = (
 )
 
 
+def test_chain_uses_the_installed_engine_even_with_another_stage_on_path(tmp_path, monkeypatch):
+    stage = tmp_path / "engine/bin" / MAC_CHAIN.program
+    stage.parent.mkdir(parents=True)
+    stage.touch(mode=0o755)
+    other = tmp_path / "bin"
+    other.mkdir()
+    (other / MAC_CHAIN.program).touch(mode=0o755)
+    monkeypatch.setenv("PATH", str(other))
+    monkeypatch.setenv("RAGON_MAC_PREFIX", str(tmp_path))
+    monkeypatch.setattr(sys, "platform", "darwin")
+    engine = ProcessAdvisorEngine(tmp_path, lambda: None)
+    engine.layout = MAC_CHAIN
+    assert engine.binary == str(stage) and engine.unavailable() == ""
+    stage.unlink()
+    assert engine.unavailable() == "its engine program (ragon-mac-stage) is not installed"
+
+
 class ChainBox(AdvisorBox):
     """One of four paired machines; the first three are named in the setup."""
 
     program_name = MAC_CHAIN.program
-    program_folder = "bin"  # on PATH: no release carries it
+    program_folder = "engine/bin" if sys.platform == "darwin" else "bin"
 
     def __init__(self, homes: list[Path], stage: int, ports: dict[str, int]) -> None:
         super().__init__(homes[stage], homes[max(stage - 1, 0)], stage, ports)

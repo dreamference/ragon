@@ -1447,6 +1447,8 @@ def _release_packed_engine(tmp_path):
     (stage / "bin").mkdir(parents=True)
     (stage / "lib").mkdir()
     (stage / "bin/ragon-serve").write_bytes(b"#!/bin/sh\n")
+    for name in ("ragon-mac-stage", "ragon-admin"):
+        (stage / "bin" / name).touch(mode=0o755)
     runtime = tmp_path / "runtime"
     (runtime / "python/bin").mkdir(parents=True)
     real = runtime / "python/bin/python3.12"
