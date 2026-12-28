@@ -39,6 +39,11 @@ pub(crate) struct BrowserReport {
 }
 
 impl BrowserReport {
+    /// The report of a run that has an app-server, and so a browser, of its own.
+    pub(crate) fn for_own_server() -> Self {
+        Self::default()
+    }
+
     pub(crate) fn mark_incomplete(&mut self) {
         self.incomplete = true;
     }
@@ -153,6 +158,30 @@ mod tests {
         );
         assert_eq!(lines[MAX_LINES], MORE);
         assert_eq!(lines[MAX_LINES + 1], INCOMPLETE);
+    }
+
+    #[test]
+    fn a_helpers_refusals_are_listed_when_the_server_is_this_runs_own() {
+        let mut helper = item(json!(["download on https://a.example denied"]));
+        helper["threadId"] = "helper-thread".into();
+        helper["turnId"] = "helper-turn".into();
+        // A shared server also carries other people's conversations: only this run's count.
+        let mut shared = BrowserReport::default();
+        shared.observe("item/completed", &helper, "t", Some("u"));
+        assert!(shared.finish().is_empty());
+
+        let mut own = BrowserReport::for_own_server();
+        own.observe("item/completed", &helper, "t", Some("u"));
+        let lines = own.finish();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("download on https://a.example denied"), "{lines:?}");
+
+        // The same item id in two conversations is two calls: one that never ended is noticed.
+        let mut own = BrowserReport::for_own_server();
+        own.observe("item/started", &helper, "t", Some("u"));
+        own.observe("item/started", &item(json!([])), "t", Some("u"));
+        own.observe("item/completed", &item(json!([])), "t", Some("u"));
+        assert_eq!(own.finish(), [INCOMPLETE]);
     }
 
     #[test]

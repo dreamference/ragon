@@ -81,3 +81,12 @@ pub fn browser_declaration(program: &Path, codex_home: &Path) -> Vec<std::ffi::O
     }
     out
 }
+
+/// [`browser_declaration`] for a run whose user keeps the configuration at `config_path`.
+pub fn browser_declaration_with(
+    program: &Path,
+    codex_home: &Path,
+    _config_path: Option<&Path>,
+) -> Vec<std::ffi::OsString> {
+    browser_declaration(program, codex_home)
+}

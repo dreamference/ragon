@@ -403,7 +403,7 @@ where
         && ctx.host.can_drive_browser()
         && crate::env::bridge_browser_enabled(input.store.codex_home());
     if unattended_browser {
-        ctx.browser_report = Some(BrowserReport::default());
+        ctx.browser_report = Some(BrowserReport::for_own_server());
     }
     let mut client = match connect(project, airgapped, unattended_browser) {
         Ok(c) => c,

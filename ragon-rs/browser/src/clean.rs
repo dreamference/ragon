@@ -15,7 +15,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::os::unix::process::CommandExt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -857,12 +857,14 @@ pub(crate) fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<
     require_trusted_directory(&directory.metadata()?)?;
     // Validate each parent before using it, and keep the verified home open for acquisition.
     // Resolving symlinks up front could hide a writable component of the configured path.
+    let mut walked = PathBuf::from("/");
     for component in path.components() {
         let name = match component {
             Component::RootDir | Component::CurDir => continue,
             Component::Normal(name) => name,
             Component::ParentDir | Component::Prefix(_) => return Err(untrusted_directory()),
         };
+        walked.push(name);
         directory = match openat(&directory, name, DIRECTORY, FileMode::empty()) {
             Ok(child) => File::from(child),
             Err(Errno::NOENT) if !create => return Ok(None),
@@ -876,7 +878,11 @@ pub(crate) fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<
             Err(Errno::LOOP | Errno::NOTDIR) => return Err(untrusted_directory()),
             Err(error) => return Err(error.into()),
         };
-        require_trusted_directory(&directory.metadata()?)?;
+        let metadata = directory.metadata()?;
+        require_trusted_directory(&metadata).map_err(|_| {
+            // SAFETY: geteuid has no arguments or preconditions.
+            untrusted_directory_at(&walked, metadata.uid() == unsafe { libc::geteuid() })
+        })?;
     }
     Ok(Some(directory))
 }
@@ -1009,6 +1015,11 @@ fn untrusted_directory() -> io::Error {
         io::ErrorKind::PermissionDenied,
         "The browser data path must be a directory owned by the current account with restricted permissions",
     )
+}
+
+/// The refusal for one folder on the way to the browser data path.
+fn untrusted_directory_at(_folder: &Path, _owned: bool) -> io::Error {
+    untrusted_directory()
 }
 
 fn remove_contents(parent: &File) -> io::Result<()> {
@@ -1797,6 +1808,27 @@ IFS= read -r -d '' request <&3
         ));
         assert!(!home.exists());
         assert!(!scratch.0.join("chromium-launched").exists());
+    }
+
+    #[test]
+    fn a_refused_browser_folder_is_named_with_the_way_to_fix_it() {
+        let scratch = Scratch::new();
+        let ancestor = scratch.0.join("ancestor");
+        fs::create_dir(&ancestor).unwrap();
+        fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o777)).unwrap();
+        let refused = open_browser_home(&ancestor.join("home"), true).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+        let text = refused.to_string();
+        assert!(text.contains(&format!("chmod go-w '{}'", ancestor.display())), "{text}");
+        assert!(!ancestor.join("home").exists());
+        // The suggested command is enough.
+        fs::set_permissions(&ancestor, fs::Permissions::from_mode(0o755)).unwrap();
+        open_browser_home(&ancestor.join("home"), true).unwrap().unwrap();
+
+        // Somebody else's folder is named, but a command that cannot work is not suggested.
+        let foreign = untrusted_directory_at(Path::new("/srv/theirs"), false).to_string();
+        assert!(foreign.contains("/srv/theirs belongs to another account"), "{foreign}");
+        assert!(!foreign.contains("chmod"), "{foreign}");
     }
 
     #[test]

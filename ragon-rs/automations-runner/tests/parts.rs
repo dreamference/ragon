@@ -179,6 +179,18 @@ fn the_browser_declaration_names_the_server_the_mode_and_the_home_before_app_ser
 }
 
 #[test]
+fn the_browser_declaration_hands_on_a_configuration_kept_elsewhere() {
+    use ragon_automations_runner::env::{browser_declaration, browser_declaration_with};
+    let (program, home) = (Path::new("/opt/ragon/ragon"), Path::new("/h"));
+    let flags = browser_declaration_with(program, home, Some(Path::new("/etc/my \"ragon\".toml")));
+    let text: Vec<String> = flags.iter().map(|f| f.to_string_lossy().into_owned()).collect();
+    assert_eq!(text.len(), 10, "{text:?}");
+    assert_eq!(text[8], "-c");
+    assert_eq!(text[9], r#"mcp_servers.ragon_browser.env.DREAMFERENCE_CONFIG_PATH="/etc/my \"ragon\".toml""#);
+    assert_eq!(browser_declaration_with(program, home, None), browser_declaration(program, home));
+}
+
+#[test]
 fn air_gap_level_fails_closed_for_a_run() {
     use ragon_airgapped::{FileRead, resolve_read};
     use ragon_automations_runner::run::level_counts_as_on;
