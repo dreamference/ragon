@@ -15,6 +15,7 @@ tests=(
     test_two_numbers_side_by_side_are_not_read_as_one
     test_a_measurement_given_to_the_wrong_thing_is_refused
     test_a_front_page_with_two_swapped_measurements_falls_back_to_english
+    test_a_benchmark_bar_under_another_product_falls_back_to_english
     test_two_counts_given_to_the_wrong_nouns_are_refused
     test_a_least_version_or_size_may_be_written_with_a_sign_or_in_words
     test_the_telugu_installation_answer_is_shown_in_telugu
@@ -27,5 +28,5 @@ tests=(
     test_a_footnote_between_two_tables_without_a_second_intro_stays_with_its_table
     test_the_guide_gives_the_number_of_passages_the_search_adds
 )
-run_pytest 119 "${tests[@]/#/tests/test_site_assistant.py::}"
+run_pytest 127 "${tests[@]/#/tests/test_site_assistant.py::}"
 finish_run
