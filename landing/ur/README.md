@@ -11,6 +11,8 @@
 
 Ragon ایک کوڈنگ ایجنٹ اور چیٹ معاون ہے، جو ٹرمینل میں بھی چلتا ہے اور اپنی الگ ونڈو والی ایپ میں بھی۔ یہ آپ کا پروجیکٹ پڑھتا ہے، اس میں ترمیم کرتا ہے اور ٹیسٹ چلاتا ہے۔ ماڈل ایک ایسے کمپیوٹر پر چلتا ہے جو آپ کے قابو میں ہو، جسے نوڈ کہا جاتا ہے۔ یا تو نوڈ پر ہی کام کریں، یا اپنے نیٹ ورک کے کسی دوسرے کمپیوٹر سے اس سے جڑیں۔
 
+یہ ان ڈویلپرز کے لیے ہے جو DGX Spark، AMD Ryzen AI Max+ 395 PC یا Apple silicon کمپیوٹر کے مالک ہیں یا انہیں چلانے کا منصوبہ رکھتے ہیں، اور جو اپنا کوڈ کسی کلاؤڈ پر نہیں بھیجنا چاہتے۔
+
 [**انسٹال کریں**](#install) | [**GitHub پر Ragon کو اسٹار کریں**](https://github.com/dreamference/ragon)
 
 </div>
@@ -152,6 +154,12 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 ## GitHub پر Ragon کو اسٹار کریں
 
 جب آپ کا ہارڈ ویئر تیار ہو جائے تو کیا آپ Ragon کو دوبارہ تلاش کرنا چاہیں گے؟ [dreamference/ragon](https://github.com/dreamference/ragon) کھولیں اور **Star** منتخب کریں۔
+
+</div>
+
+<div dir="rtl">
+
+[Ragon کچھ نہیں بھیجتا](https://ragon.dreamference.ai/ur/privacy/)
 
 </div>
 

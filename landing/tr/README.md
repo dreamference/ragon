@@ -9,6 +9,8 @@
 
 Ragon, terminalde ya da kendi penceresi olan bir uygulamada çalışan bir kodlama ajanı ve sohbet asistanıdır. Projenizi okur, düzenler ve testleri çalıştırır. Model ise kontrolünüz altındaki bir bilgisayarda çalışır; bu bilgisayara düğüm (node) denir. Doğrudan düğüm üzerinde çalışabileceğiniz gibi ağınızdaki başka bir bilgisayardan da düğüme bağlanabilirsiniz.
 
+DGX Spark, AMD Ryzen AI Max+ 395 işlemcili bir PC veya Apple silicon bir bilgisayar sahibi olan ya da bunları çalıştırmayı planlayan ve kodlarını buluta göndermek istemeyen geliştiriciler içindir.
+
 [**Kurulum**](#install) | [**GitHub'da Ragon'a yıldız verin**](https://github.com/dreamference/ragon)
 
 ## Neden Ragon?
@@ -90,7 +92,7 @@ Yazma hızı saniyede üretilen token sayısını gösterir. Okuma hızı, model
 
 ## Neler yapabilirsiniz?
 
-- **Terminal ajanı.** Sandbox ve onay ayarlarınıza göre dosyaları düzenler, komutları ve testleri çalıştırır. Model 262.144 tokena kadar bağlamı destekler. Bir oturumda kullanılabilen bağlam uzunluğu düğümünüzün yapılandırmasına bağlıdır.
+- **Terminal ajanı.** Sandbox ve onay ayarlarınıza göre dosyaları düzenler, komutları ve testleri çalıştırır. Model 262144 tokena kadar bağlamı destekler. Bir oturumda kullanılabilen bağlam uzunluğu düğümünüzün yapılandırmasına bağlıdır.
 - **Night Shift.** Linux düğümünüzde etkinleştirin, ardından `/night add` ile bir görevi kuyruğa ekleyin. Her yerel görev, inceleyip birleştirmeniz için bir dal bırakır.
 - **Sohbetler ve görseller.** 128 GB DGX Spark, [2026-11-30 tarihli testte](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md) on eşzamanlı sohbeti yürüttü. Modele görsel girişi DGX Spark üzerinde çalışır; AMD ve Apple silicon düğümler ise metin ve kod kabul eder.
 - **Becerileriniz.** Ragon, Claude Code, Gemini CLI, OpenClaw ve Hermes'ten uygun `SKILL.md` talimatlarını okur. `ragon skill list` hangilerinin kullanılabildiğini gösterir.
@@ -98,6 +100,8 @@ Yazma hızı saniyede üretilen token sayısını gösterir. Okuma hızı, model
 ## GitHub'da Ragon'a yıldız verin
 
 Donanımınız hazır olduğunda Ragon'u yeniden bulmak ister misiniz? [dreamference/ragon](https://github.com/dreamference/ragon) deposunu açın ve **Star** düğmesini seçin.
+
+[Ragon hiçbir şey göndermez](https://ragon.dreamference.ai/tr/privacy/)
 
 ---
 

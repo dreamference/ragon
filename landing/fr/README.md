@@ -9,6 +9,8 @@
 
 Ragon est un agent de codage et un assistant de conversation, dans un terminal ou dans une application dotée de sa propre fenêtre. Il lit et modifie votre projet, et exécute les tests. Le modèle s'exécute sur un ordinateur que vous contrôlez, appelé un nœud. Travaillez sur le nœud lui-même, ou connectez-vous-y depuis un autre ordinateur de votre réseau.
 
+C'est pour les développeurs qui possèdent, ou prévoient de faire tourner, un DGX Spark, un PC AMD Ryzen AI Max+ 395 ou un ordinateur Apple silicon, et qui ne veulent pas envoyer leur code dans le cloud.
+
 [**Installer**](#install) | [**Mettre une étoile à Ragon sur GitHub**](https://github.com/dreamference/ragon)
 
 ## Pourquoi Ragon
@@ -98,6 +100,8 @@ La vitesse d'écriture compte les tokens générés par seconde. La vitesse de l
 ## Mettre une étoile à Ragon sur GitHub
 
 Vous voulez retrouver Ragon quand votre matériel sera prêt ? Ouvrez [dreamference/ragon](https://github.com/dreamference/ragon) et sélectionnez **Star**.
+
+[Ragon n'envoie rien](https://ragon.dreamference.ai/fr/privacy/)
 
 ---
 

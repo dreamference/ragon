@@ -9,6 +9,8 @@
 
 Ragon na coding agent and chat assistant wey you fit use for terminal, abi inside app wey get im own window. E dey read your project, e dey edit am, and e dey run tests. Di model dey run for computer wey you dey control; dem dey call am node. You fit work for di node itself, abi you fit connect to am from anoda computer for your network.
 
+E dey for developers wey get, or dey plan to run, DGX Spark, AMD Ryzen AI Max+ 395 PC or Apple silicon computer, and wey no wan send dia code go any cloud.
+
 [**Install**](#install) | [**Star Ragon for GitHub**](https://github.com/dreamference/ragon)
 
 ## Why you go choose Ragon?
@@ -98,6 +100,8 @@ Writing speed dey count how many tokens dem generate per second. Reading speed d
 ## Star Ragon for GitHub
 
 You wan fit find Ragon again when your hardware don ready? Open [dreamference/ragon](https://github.com/dreamference/ragon) and choose **Star**.
+
+[Ragon no dey send anything](https://ragon.dreamference.ai/pcm/privacy/)
 
 ---
 

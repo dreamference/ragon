@@ -9,6 +9,8 @@
 
 Ragon là agent lập trình kiêm trợ lý trò chuyện, chạy trong terminal hoặc trong một ứng dụng có cửa sổ riêng. Nó đọc, chỉnh sửa dự án của bạn và chạy test. Mô hình chạy trên một máy tính do bạn kiểm soát, gọi là node. Bạn có thể làm việc ngay trên node đó, hoặc kết nối đến nó từ một máy tính khác trong mạng của bạn.
 
+Dành cho các nhà phát triển sở hữu hoặc dự định chạy DGX Spark, PC AMD Ryzen AI Max+ 395 hay máy tính Apple silicon, và không muốn gửi mã nguồn của mình lên đám mây.
+
 [**Cài đặt**](#install) | [**Star Ragon trên GitHub**](https://github.com/dreamference/ragon)
 
 ## Vì sao chọn Ragon
@@ -90,7 +92,7 @@ Tốc độ viết tính theo số token được sinh ra mỗi giây. Tốc đ�
 
 ## Bạn có thể làm gì với Ragon
 
-- **Agent trong terminal.** Nó chỉnh sửa tệp, chạy lệnh và chạy test theo cài đặt sandbox và phê duyệt của bạn. Mô hình hỗ trợ tối đa 262.144 token ngữ cảnh. Số token ngữ cảnh dùng được trong mỗi phiên phụ thuộc vào cấu hình node của bạn.
+- **Agent trong terminal.** Nó chỉnh sửa tệp, chạy lệnh và chạy test theo cài đặt sandbox và phê duyệt của bạn. Mô hình hỗ trợ tối đa 262144 token ngữ cảnh. Số token ngữ cảnh dùng được trong mỗi phiên phụ thuộc vào cấu hình node của bạn.
 - **Night Shift.** Bật tính năng này trên node Linux của bạn, rồi thêm một tác vụ vào hàng đợi bằng `/night add`. Mỗi tác vụ cục bộ để lại một nhánh để bạn xem xét và hợp nhất.
 - **Trò chuyện và hình ảnh.** Một DGX Spark 128 GB đã phục vụ mười cuộc trò chuyện đồng thời trong [đợt thử nghiệm ngày 2026-11-30](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md). Đầu vào hình ảnh cho mô hình hoạt động trên DGX Spark; các node AMD và Apple silicon nhận văn bản và mã nguồn.
 - **Skill của bạn.** Ragon đọc các chỉ dẫn `SKILL.md` đủ điều kiện từ Claude Code, Gemini CLI, OpenClaw và Hermes. `ragon skill list` cho thấy những skill nào khả dụng.
@@ -98,6 +100,8 @@ Tốc độ viết tính theo số token được sinh ra mỗi giây. Tốc đ�
 ## Star Ragon trên GitHub
 
 Muốn tìm lại Ragon khi phần cứng của bạn đã sẵn sàng? Hãy mở [dreamference/ragon](https://github.com/dreamference/ragon) và chọn **Star**.
+
+[Ragon không gửi gì cả](https://ragon.dreamference.ai/vi/privacy/)
 
 ---
 

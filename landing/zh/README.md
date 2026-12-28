@@ -9,6 +9,8 @@
 
 Ragon 既是编程智能体，也是聊天助手，可以在终端里使用，也可以在带独立窗口的应用里使用。它会读取和编辑你的项目，并运行测试。模型运行在一台由你控制的电脑上，这台电脑称为节点（node）。你可以直接在节点上工作，也可以从本地网络中的另一台电脑连接到它。
 
+它面向的是这样的开发者：拥有或计划使用 DGX Spark、搭载 AMD Ryzen AI Max+ 395 的 PC 或 Apple silicon 电脑，并且不想把自己的代码发送到云端。
+
 [**安装**](#install) | [**在 GitHub 上给 Ragon 加星**](https://github.com/dreamference/ragon)
 
 ## 为什么选 Ragon
@@ -98,6 +100,8 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 ## 在 GitHub 上给 Ragon 加星
 
 想等硬件准备好了还能找到 Ragon？打开 [dreamference/ragon](https://github.com/dreamference/ragon)，点击 **Star**。
+
+[Ragon 不发送任何数据](https://ragon.dreamference.ai/zh/privacy/)
 
 ---
 

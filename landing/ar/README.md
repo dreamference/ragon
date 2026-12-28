@@ -11,6 +11,8 @@
 
 Ragon وكيل برمجة ومساعد محادثة، يعمل في الطرفية أو في تطبيق له نافذته الخاصة. يقرأ مشروعك ويعدّله ويشغّل الاختبارات. ويعمل النموذج على حاسوب تتحكم فيه، يُسمّى عقدة (node). اعمل على العقدة نفسها، أو اتصل بها من حاسوب آخر على شبكتك.
 
+هو موجّه للمطورين الذين يملكون أو يخططون لتشغيل جهاز DGX Spark أو حاسوب بمعالج AMD Ryzen AI Max+ 395 أو حاسوب بشرائح Apple silicon، ولا يريدون إرسال شيفرتهم البرمجية إلى السحابة.
+
 [**التثبيت**](#install) | [**امنح Ragon نجمة على GitHub**](https://github.com/dreamference/ragon)
 
 ## لماذا Ragon؟
@@ -133,6 +135,12 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 ## امنح Ragon نجمة على GitHub
 
 تريد العودة إلى Ragon عندما يصبح عتادك جاهزًا؟ افتح [dreamference/ragon](https://github.com/dreamference/ragon) واختر **Star**.
+
+</div>
+
+<div dir="rtl">
+
+[Ragon لا يرسل شيئًا](https://ragon.dreamference.ai/ar/privacy/)
 
 </div>
 

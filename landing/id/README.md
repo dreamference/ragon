@@ -9,6 +9,8 @@
 
 Ragon adalah agen pemrograman dan asisten percakapan, baik di terminal maupun di aplikasi dengan jendela tersendiri. Ia membaca dan mengedit proyek Anda serta menjalankan tes. Modelnya berjalan di komputer yang Anda kendalikan. Komputer ini disebut node. Anda dapat bekerja langsung di node itu sendiri, atau terhubung ke node dari komputer lain di jaringan Anda.
 
+Ini ditujukan untuk pengembang yang memiliki, atau berencana menjalankan, DGX Spark, PC dengan AMD Ryzen AI Max+ 395, atau komputer Apple silicon, dan yang tidak ingin mengirim kode mereka ke cloud.
+
 [**Instal**](#install) | [**Beri bintang Ragon di GitHub**](https://github.com/dreamference/ragon)
 
 ## Mengapa Ragon
@@ -98,6 +100,8 @@ Kecepatan menulis menghitung token yang dihasilkan per detik. Kecepatan membaca 
 ## Beri bintang Ragon di GitHub
 
 Ingin menemukan Ragon lagi saat perangkat keras Anda siap? Buka [dreamference/ragon](https://github.com/dreamference/ragon) dan pilih **Star**.
+
+[Ragon tidak mengirim apa pun](https://ragon.dreamference.ai/id/privacy/)
 
 ---
 

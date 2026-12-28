@@ -9,6 +9,8 @@
 
 Ragon ni wakala wa uprogramu na msaidizi wa mazungumzo. Unaweza kuitumia kwenye terminal au katika programu yenye dirisha lake. Husoma na kuhariri mradi wako na kuendesha majaribio. Modeli huendeshwa kwenye kompyuta unayoidhibiti, inayoitwa nodi. Unaweza kufanya kazi moja kwa moja kwenye nodi au kuunganisha kompyuta nyingine kwenye nodi hiyo kupitia mtandao wako.
 
+Hii ni kwa wasanidi programu wanaomiliki au wanaopanga kuendesha DGX Spark, kompyuta yenye AMD Ryzen AI Max+ 395 au kompyuta yenye Apple silicon, na wasiotaka kutuma msimbo wao kwenye wingu.
+
 [**Sakinisha**](#install) | [**Ipe Ragon nyota kwenye GitHub**](https://github.com/dreamference/ragon)
 
 ## Kwa nini Ragon
@@ -98,6 +100,8 @@ Kasi ya kuandika huhesabu token zinazotengenezwa kwa sekunde. Kasi ya kusoma hup
 ## Ipe Ragon nyota kwenye GitHub
 
 Unataka kupata Ragon tena pale vifaa vyako vitakapokuwa tayari? Fungua [dreamference/ragon](https://github.com/dreamference/ragon) kisha uchague **Star**.
+
+[Ragon haitumi chochote](https://ragon.dreamference.ai/sw/privacy/)
 
 ---
 

@@ -9,6 +9,8 @@
 
 Ragon は、ターミナルでも専用ウィンドウを持つアプリでも使える、コーディングエージェント兼チャットアシスタントです。プロジェクトを読み込み、編集し、テストを実行します。モデルは「ノード」と呼ばれる、自分がコントロールできるコンピュータ上で動作します。ノード本体で作業することも、ネットワーク上の別のコンピュータから接続することもできます。
 
+これは、DGX Spark、AMD Ryzen AI Max+ 395 搭載 PC、Apple silicon 搭載コンピュータを所有している、または使う予定があり、自分のコードをクラウドに送信したくない開発者のためのものです。
+
 [**インストール**](#install) | [**GitHub で Ragon にスターを付ける**](https://github.com/dreamference/ragon)
 
 ## Ragon を選ぶ理由
@@ -98,6 +100,8 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 ## GitHub で Ragon にスターを付ける
 
 ハードウェアの準備ができたときに Ragon をすぐに見つけられるよう、今のうちに [dreamference/ragon](https://github.com/dreamference/ragon) を開いて **Star** を選択してください。
+
+[Ragon は何も送信しません](https://ragon.dreamference.ai/ja/privacy/)
 
 ---
 
