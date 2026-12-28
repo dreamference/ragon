@@ -5321,32 +5321,34 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         }
     };
     if let Some((status, err)) = save_err {
-        match prev_branch.as_deref() {
-            Some(branch) if branch == default_branch => {
-                let _ = run_git_checked(
-                    &server,
-                    Some(&worktree_dir),
-                    &["checkout", "-B", &default_branch, "--no-track", &prev_head],
-                    false,
-                )
-                .await;
+        let rollback = async {
+            let checkout: &[&str] = match prev_branch.as_deref() {
+                Some(branch) if branch == default_branch => &["checkout", "-B", branch, "--no-track", &prev_head],
+                Some(branch) => &["checkout", branch],
+                None => &["checkout", "--detach", &prev_head],
+            };
+            run_git_checked(&server, Some(&worktree_dir), checkout, false)
+                .await
+                .map_err(|detail| format!("git checkout of `{}`: {detail}", prev_branch.as_deref().unwrap_or(&prev_head)))?;
+            // Only restore the default ref after leaving it. Moving it under a still-attached
+            // worktree would make HEAD disagree with the files or leave the branch unborn.
+            if prev_branch.as_deref() != Some(default_branch.as_str()) {
+                let update: &[&str] = match prev_default_tip.as_deref() {
+                    Some(tip) => &["update-ref", &default_ref, tip],
+                    None => &["update-ref", "-d", &default_ref],
+                };
+                run_git_checked(&server, Some(&base_git), update, false)
+                    .await
+                    .map_err(|detail| format!("git update-ref of `{default_ref}`: {detail}"))?;
             }
-            Some(branch) => {
-                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", branch], false).await;
-                if let Some(ref tip) = prev_default_tip {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
-                } else {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
-                }
-            }
-            None => {
-                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", "--detach", &prev_head], false).await;
-                if let Some(ref tip) = prev_default_tip {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
-                } else {
-                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
-                }
-            }
+            Ok::<(), String>(())
+        }
+        .await;
+        if let Err(detail) = rollback {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": format!("{err}; rollback failed during {detail}") }),
+            );
         }
         return json_response(status, json!({ "error": err }));
     }
