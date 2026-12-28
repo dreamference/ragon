@@ -1123,6 +1123,10 @@ class FakeWindowsSCM:
 
 @pytest.fixture
 def windows_scm(env, monkeypatch, tmp_path):
+    # The host under the simulated service manager is no Mac: there `NativeModelServer` asks the
+    # installed `ragon` through `subprocess.run`, which this fake stands in for (tracker #4659).
+    for module in (serve_only, native_model_server):
+        monkeypatch.setattr(module, "sys", SimpleNamespace(platform="linux", stderr=sys.stderr))
     env.windows = True
     env.windows_service = WindowsServiceManager()
     env.windows_pair_enabled = True
