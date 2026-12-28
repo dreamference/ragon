@@ -1301,6 +1301,8 @@ mod tests {
             fs::create_dir_all(path).unwrap();
             fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
         };
+        // The folders above count too, and a temporary folder is open to the group under umask 002.
+        folder(dir.path(), 0o700);
         let status = |format: &str| {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "--nocapture", TEST])
