@@ -49,6 +49,19 @@ def test_no_part_reads_home_by_a_rule_of_its_own() -> None:
     assert sorted(MAY_READ_HOME.keys() - found) == [], "no longer needed here"
 
 
+def test_no_patch_adds_a_home_rule_of_its_own() -> None:
+    """Codex's crates have no Ragon crate for it: `std::env::home_dir` takes no `HOME` on Windows."""
+    patches = sorted((CRATES.parent / "codex-patches").glob("*.patch"))
+    assert patches, "the search no longer finds the patches"
+    reads = [
+        f"{patch.name}: {line[1:].strip()}"
+        for patch in patches
+        for line in patch.read_text(encoding="utf-8").splitlines()
+        if line.startswith("+") and READS_HOME.search(line.split("//")[0])
+    ]
+    assert reads == []
+
+
 #: A child process given a home of the test's own through `HOME`.
 GIVES_HOME = re.compile(r"""\.env\(\s*"HOME"\s*,""")
 GIVES_PROFILE = re.compile(r"""\s*[^\n]*\n\s*\.env\(\s*"USERPROFILE"\s*,""")
