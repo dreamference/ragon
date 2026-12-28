@@ -332,16 +332,19 @@ pub async fn transcribe(port: u16, cookie: &str, media: &str, bytes: &[u8]) -> R
 
 /// Asks one question in a new Ask thread; returns the answer, streaming it to stdout.
 pub async fn ask(state: &Path, port: u16, question: &str, limit: Duration) -> Result<String, String> {
-    let cookie = sign_in(state, port).await?;
-    let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
-    let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().map_err(|err| err.to_string())?;
-    let headers = request.headers_mut();
-    let origin = HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).map_err(|err| err.to_string())?;
-    headers.insert(header::ORIGIN, origin);
-    headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).map_err(|err| err.to_string())?);
-    let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| format!("ragon web refused the bridge: {err}"))?;
+    let deadline = tokio::time::Instant::now() + limit;
+    let (socket, _) = tokio::time::timeout_at(deadline, async {
+        let cookie = sign_in(state, port).await?;
+        let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
+        let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().map_err(|err| err.to_string())?;
+        let headers = request.headers_mut();
+        let origin = HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).map_err(|err| err.to_string())?;
+        headers.insert(header::ORIGIN, origin);
+        headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).map_err(|err| err.to_string())?);
+        tokio_tungstenite::client_async(request, stream).await.map_err(|err| format!("ragon web refused the bridge: {err}"))
+    }).await.map_err(|_| "no answer in time".to_string())??;
     let mut client = Client { socket, next_call: 0, thread: None, turn: None, backlog: Vec::new() };
-    match tokio::time::timeout(limit, conversation(&mut client, question)).await {
+    match tokio::time::timeout_at(deadline, conversation(&mut client, question)).await {
         Ok(result) => result,
         Err(_) => {
             if let Some(thread) = client.thread.clone() {
