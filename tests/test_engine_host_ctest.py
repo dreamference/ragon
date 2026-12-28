@@ -139,6 +139,18 @@ def test_build_targets_come_from_the_registered_commands(tmp_path: Path) -> None
     ]
 
 
+def test_the_test_of_all_check_programs_gets_them_built(tmp_path: Path) -> None:
+    (tmp_path / "CTestTestfile.cmake").write_text(
+        f'add_test(api "{tmp_path}/ragon-api-tests")\n'
+        f'add_test(check_programs "/usr/bin/python3" "/src/check_programs.py" "{tmp_path}")\n',
+        encoding="utf-8",
+    )
+    targets = {"check", "ragon-api-tests", "ragon-kernel-tests"}
+    built = classes.programs(tmp_path, ["api", "check_programs"], targets)
+    assert built == ["check", "ragon-api-tests"]
+    assert classes.programs(tmp_path, ["api"], targets) == ["ragon-api-tests"]
+
+
 def run_gate(tmp_path: Path, engine: Path, report: str) -> subprocess.CompletedProcess[str]:
     """The gate's own script, with TOOL in place of the downloads and build tools."""
     (engine / "scripts").mkdir()
