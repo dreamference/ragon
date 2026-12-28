@@ -461,6 +461,13 @@ class TestRequiredCIJobs(unittest.TestCase):
             {name for name in expected if name.startswith("build / release-note-row (")},
             {f"build / release-note-row ({locale})" for locale in locales},
         )
+        self.assertEqual(
+            {name for name in expected if name.startswith("build / ragon-clients / Homebrew")},
+            {
+                f"build / ragon-clients / Homebrew install - {processor}-apple-darwin"
+                for processor in ("aarch64", "x86_64")
+            },
+        )
         inputs.update({"client_targets": '["x86_64-unknown-linux-gnu"]', "dmg_arches": "[]"})
         staged = required_ci.release_build_jobs(
             inputs, mac_engine_staged="true", windows_runner_configured=False
