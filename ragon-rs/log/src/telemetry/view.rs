@@ -7,7 +7,7 @@
 //! of the writer before it, with one record on each line. `traces/` is read until 0.9.14, when none of it
 //! can be left.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -27,6 +27,9 @@ pub const SIGNALS: [&str; 2] = ["traces", "logs"];
 const OLD_FOLDER: &str = "traces";
 /// The longest line, with its newline: the store's queue closes a batch at 60 KiB.
 const LINE_MAX_BYTES: u64 = 60 * 1024 + 1;
+/// Segments the view holds, the newest. The writer begins one for each signal at a start, after a day and
+/// after 4 MiB, and keeps them for 14 days.
+const SEGMENTS_MAX: usize = 4096;
 
 /// Traces listed, the newest first.
 pub const LIST_MAX: usize = 100;
@@ -110,17 +113,24 @@ impl Segment {
 /// The segments of the store in `dir`, the oldest first; none when there is no store.
 pub fn segments(dir: &Path) -> io::Result<Vec<Segment>> {
     let mut found = Vec::new();
+    find_segments(dir, |segment| found.push(segment))?;
+    found.sort();
+    Ok(found)
+}
+
+/// Gives the segments of the store in `dir` to `take`, in no order.
+fn find_segments(dir: &Path, mut take: impl FnMut(Segment)) -> io::Result<()> {
     for folder in [FOLDER, OLD_FOLDER] {
         match fs::read_dir(dir.join(folder)) {
             Ok(entries) => {
-                found.extend(entries.filter_map(|entry| Segment::find(&entry.ok()?, folder)));
+                let found = entries.filter_map(|entry| Segment::find(&entry.ok()?, folder));
+                found.for_each(&mut take);
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
-    found.sort();
-    Ok(found)
+    Ok(())
 }
 
 /// Gives every unexpired record of the store in `dir` to `take`, oldest segment first.
@@ -128,7 +138,17 @@ fn each(dir: &Path, limits: Limits, now_ms: u64, mut take: impl FnMut(Record)) {
     let age = u64::try_from(limits.max_age.as_millis()).unwrap_or(u64::MAX);
     let cutoff = now_ms.saturating_sub(age);
     let mut left = limits.trace_bytes;
-    for segment in segments(dir).unwrap_or_default() {
+    let mut newest = BTreeSet::new();
+    let found = find_segments(dir, |segment| {
+        newest.insert(segment);
+        if newest.len() > SEGMENTS_MAX {
+            newest.pop_first();
+        }
+    });
+    if found.is_err() {
+        return;
+    }
+    for segment in newest {
         if segment.first_ms > cutoff {
             left -= segment.read(left, &mut take);
         }

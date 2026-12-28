@@ -20,10 +20,10 @@ mod turns;
 pub mod view;
 mod writer;
 
-pub use context::TraceContext;
+pub use context::{TraceContext, is_producer_id};
 pub use producer::Producer;
 pub use record::{ErrorKind, OPERATIONS, Operation, Outcome, Record, Severity, components};
-pub use storage::{COUNTERS_FILE, Limits};
+pub use storage::{COUNTERS_FILE, Limits, load_counters};
 pub use turns::{Channel, TurnTraces};
 pub use writer::Writer;
 

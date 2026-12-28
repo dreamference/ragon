@@ -5,7 +5,7 @@
 use super::context::is_producer_id;
 use super::{CONNECTIONS_MAX, Drops, RECORD_MAX_BYTES, reason};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,6 +14,8 @@ pub const COUNTERS_FILE: &str = "counters.json";
 /// The producers whose reports the store remembers, the last ones heard. Ones that lost nothing are
 /// not among them; one that is forgotten and still runs is counted again on its next connection.
 const REPORTS_MAX: usize = 4 * CONNECTIONS_MAX;
+/// The longest counters file that is read: one with [`REPORTS_MAX`] reports is far shorter.
+const COUNTERS_MAX_BYTES: u64 = 1 << 20;
 const TRACES: &str = "traces";
 /// How often the diagnostics directory is measured again: others write there too.
 const MEASURE_MS: u64 = 60_000;
@@ -279,9 +281,19 @@ fn list(traces: &Path) -> io::Result<Vec<Segment>> {
     Ok(found)
 }
 
+/// Reads a counters file. A damaged one is `InvalidData`, and so is one that is too long to be the
+/// store's.
+pub fn load_counters(path: &Path) -> io::Result<serde_json::Map<String, serde_json::Value>> {
+    let mut text = Vec::new();
+    File::open(path)?.take(COUNTERS_MAX_BYTES + 1).read_to_end(&mut text)?;
+    if text.len() as u64 > COUNTERS_MAX_BYTES {
+        return Err(io::Error::new(ErrorKind::InvalidData, "too long"));
+    }
+    serde_json::from_slice(&text).map_err(|e| io::Error::new(ErrorKind::InvalidData, e))
+}
+
 pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
-    let text = fs::read(path).unwrap_or_default();
-    let saved: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    let saved = serde_json::Value::Object(load_counters(path).unwrap_or_default());
     let count = |reason: &'static str| Some((reason, saved["dropped"][reason].as_u64()?));
     (
         saved["written"].as_u64().unwrap_or(0),
@@ -290,8 +302,7 @@ pub(super) fn read_counters(path: &Path) -> (u64, Drops) {
 }
 
 fn read_reported(path: &Path) -> Vec<(String, Drops)> {
-    let text = fs::read(path).unwrap_or_default();
-    let saved: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    let saved = serde_json::Value::Object(load_counters(path).unwrap_or_default());
     let one = |entry: &serde_json::Value| {
         let id = entry[0].as_str().filter(|id| is_producer_id(id))?;
         let count = |reason: &'static str| Some((reason, entry[1][reason].as_u64()?));

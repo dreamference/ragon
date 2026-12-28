@@ -48,8 +48,8 @@ pub(super) fn producer_id() -> io::Result<String> {
     Ok(hex(&random::<8>()?))
 }
 
-/// Whether `text` is such a name.
-pub(super) fn is_producer_id(text: &str) -> bool {
+/// Whether `text` is a name a [`super::Producer`] reports its drops under.
+pub fn is_producer_id(text: &str) -> bool {
     text.len() == 16 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
