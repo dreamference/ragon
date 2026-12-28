@@ -918,6 +918,38 @@ mod tests {
         }
     }
 
+    #[test]
+    async fn the_switched_off_hint_names_the_file_the_primary_reads_and_the_restart() {
+        let (base, seen) = stand_in_for(vec![
+            ("200 OK", PRIMARY_INFO),
+            ("404 Not Found", r#"{"detail":"Not Found"}"#),
+            ("404 Not Found", r#"{"detail":"Not Found"}"#),
+            ("404 Not Found", r#"{"detail":"Not Found"}"#),
+        ]);
+        let list_err = list_from(Some(base.clone()), None, |_| panic!("the gate is the primary"))
+            .await
+            .unwrap_err();
+        let claim_err = execute(&Request::Claim("ABCD-1234".into()), &base, "k")
+            .await
+            .unwrap_err();
+        let revoke_err = execute(&Request::Revoke("srv-1".into()), &base, "k")
+            .await
+            .unwrap_err();
+        for _ in 0..4 {
+            assert!(seen.recv_timeout(Duration::from_secs(5)).is_ok());
+        }
+        for error in [&list_err, &claim_err, &revoke_err] {
+            assert!(error.contains("switched off"), "{error}");
+            assert!(error.contains("remote_sessions = true"), "{error}");
+            assert!(error.contains("[features]"), "{error}");
+            assert!(error.contains("agent configuration"), "{error}");
+            assert!(error.contains("~/.ragon/config.toml"), "{error}");
+            assert!(error.contains("ragon server stop"), "{error}");
+            assert!(error.contains("ragon server start"), "{error}");
+            assert!(!error.contains("gate"), "{error}");
+        }
+    }
+
     const PRIMARY: &str = "11111111-aaaa";
     const OTHER: &str = "22222222-bbbb";
     const OVERLAY: &str = "ragon-11111111-aaaa.netbird.selfhosted";
