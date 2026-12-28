@@ -14,6 +14,8 @@
 # Record one: runs scripts/node_gate_probes/G<n>.sh (the only command it runs) with NODE_GATE_RUN_ID and NODE_GATE_CANDIDATE set, keeps its stdout's KEY=VALUE
 # lines, adds the provenance. A row with no probe script cannot be recorded and its check fails.
 #   NODE_GATE_RUN_ID=<id> NODE_GATE_CANDIDATE=<v> scripts/node_gate_evidence.sh record DIR G12
+# Add `mac` after the row to select G<n>-mac.sh. G12 and the shared long-row
+# dispatchers (G15, G16, G19 and G20) use their unsuffixed filenames.
 # Sourced by the gates: node_gate_prov_ok FILE.
 
 node_gate_sha256() { if command -v sha256sum > /dev/null 2>&1; then sha256sum; else shasum -a 256; fi | awk '{print $1}'; }
@@ -49,7 +51,7 @@ node_gate_prov_ok() {
 # Rows without a probe keep the supplied file, which must still carry this run's provenance.
 # Needs: work, dry_run, evidence_dir, candidate (the gate's variables); sets evidence_dir.
 node_gate_prepare() {
-  local here eff probe row
+  local here eff probe row name platform="${1:-amd}"
   [ "${dry_run:-0}" -eq 1 ] && return 0
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   [ -n "${NODE_GATE_RUN_ID:-}" ] || NODE_GATE_RUN_ID="gate-$$-$(date +%s)-$RANDOM"
@@ -60,29 +62,45 @@ node_gate_prepare() {
   if [ -n "${evidence_dir:-}" ] && [ -d "$evidence_dir" ]; then cp -R "$evidence_dir"/. "$eff"/ 2> /dev/null; fi
   for probe in "$here"/node_gate_probes/G*.sh; do
     [ -x "$probe" ] || continue
-    row="$(basename "$probe" .sh)"
+    name="$(basename "$probe" .sh)"
+    case "$platform:$name" in
+      *:G12|mac:G15|mac:G16|mac:G19|mac:G20) row="$name" ;;
+      mac:G[0-9]*-mac) row="${name%-mac}" ;;
+      amd:G[0-9]*) case "$name" in *-*) continue ;; esac; row="$name" ;;
+      *) continue ;;
+    esac
+    if [ "$platform" = mac ] && [ "${stage:-full}" = preview ]; then
+      case " ${ENGINE_CHECKS:-} " in *" $row "*) continue ;; esac
+    fi
     rm -f "$eff/$row.env" "$eff/$row.out"
-    node_gate_record "$eff" "$row" > /dev/null 2>&1 || true
+    # A failed measurement leaves its raw output for diagnosis and no gate evidence.
+    node_gate_record "$eff" "$row" "$platform" > /dev/null || rm -f "$eff/$row.env"
   done
   evidence_dir="$eff"
 }
 
 node_gate_record() {
-  local dir="$1" check="$2" probes script out rc here
+  local dir="$1" check="$2" platform="${3:-amd}" name="$2" probes script out rc here
+  case "$platform:$check" in
+    amd:G*|mac:G12|mac:G15|mac:G16|mac:G19|mac:G20|shared:G12) ;;
+    mac:G*) name="$check-mac" ;;
+    *) echo "invalid probe platform or row: $platform $check" >&2; return 2 ;;
+  esac
+  case "$check" in *[!G0-9]*|G|'') echo "invalid probe row: $check" >&2; return 2 ;; esac
   here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   probes="$here/node_gate_probes"
-  script="$probes/$check.sh"
+  script="$probes/$name.sh"
   [ -n "${NODE_GATE_RUN_ID:-}" ] && [ -n "${NODE_GATE_CANDIDATE:-}" ] || { echo "set NODE_GATE_RUN_ID and NODE_GATE_CANDIDATE" >&2; return 2; }
   [ -x "$script" ] || { echo "no probe for $check ($script)" >&2; return 2; }
   mkdir -p "$dir" || return 2
   out="$(mktemp)" || return 2
-  "$script" > "$out" 2> /dev/null
-  rc=$?
+  rc=0
+  "$script" > "$out" || rc=$?
   mv "$out" "$dir/$check.out"
   node_gate_keys "$dir/$check.out" > "$dir/$check.env.tmp"
   {
     cat "$dir/$check.env.tmp"
-    echo "probe_cmd=node_gate_probes/$check.sh"
+    echo "probe_cmd=node_gate_probes/$name.sh"
     echo "probe_script=$(node_gate_sha256 < "$script")"
     echo "probe_exit=$rc"
     echo "probe_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -97,6 +115,6 @@ node_gate_record() {
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
   case "${1:-}" in
     record) shift; node_gate_record "$@" ;;
-    *) echo "usage: node_gate_evidence.sh record DIR G<n>   (NODE_GATE_RUN_ID, NODE_GATE_CANDIDATE set)" >&2; exit 2 ;;
+    *) echo "usage: node_gate_evidence.sh record DIR G<n> [amd|mac]   (NODE_GATE_RUN_ID, NODE_GATE_CANDIDATE set)" >&2; exit 2 ;;
   esac
 fi
