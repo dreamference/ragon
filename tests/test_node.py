@@ -9,10 +9,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import socket
 import subprocess
 import sys
 import uuid
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -1253,6 +1256,7 @@ def test_a_browse_runs_avahi_browse_for_the_service_asked_and_returns_nothing_wi
 ):
     from dreamference.node import node_browser
 
+    monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(NodeBrowser, "browse", REAL_BROWSE)
     monkeypatch.setattr(NodeBrowser, "browse_service", REAL_BROWSE_SERVICE)
     ran = []
@@ -1276,6 +1280,166 @@ def test_a_browse_runs_avahi_browse_for_the_service_asked_and_returns_nothing_wi
 
     monkeypatch.setattr(node_browser.subprocess, "run", hang)
     assert NodeBrowser.browse() == [] and NodeBrowser.browse_service("_ssh._tcp") == []
+
+
+# What `dns-sd -Z _ragon-node._tcp local` prints on a Mac, with names and ids of our own.
+MAC_BROWSE = r"""Browsing for _ragon-node._tcp.local
+DATE: ---Mon 28 Dec 2026---
+20:17:10.221  ...STARTING...
+
+; To direct clients to browse a different domain, substitute that domain in place of '@'
+lb._dns-sd._udp                           PTR     @
+
+_ragon-node._tcp                          PTR     mac-one._ragon-node._tcp
+mac-one._ragon-node._tcp                  SRV     0 0 8000 mac-one.local. ; Replace with unicast FQDN of target host
+mac-one._ragon-node._tcp                  TXT     "proto=1" "node=id-one" "version=" "state=ready"
+
+_ragon-node._tcp                          PTR     mac-two._ragon-node._tcp
+mac-two._ragon-node._tcp                  SRV     0 0 8000 mac-two.local. ; Replace with unicast FQDN of target host
+mac-two._ragon-node._tcp                  TXT     "address=203.0.113.9" "port=1" "host=x" "node=id-two"
+
+_ragon-node._tcp                          PTR     mac-one._ragon-node._tcp
+mac-one._ragon-node._tcp                  SRV     0 0 8000 mac-one.local. ; Replace with unicast FQDN of target host
+mac-one._ragon-node._tcp                  TXT     "proto=1" "node=id-one" "version=" "state=ready"
+
+_ragon-node._tcp                          PTR     a;b\032c._ragon-node._tcp
+a;b\032c._ragon-node._tcp                 SRV     0 0 8001 gone.local. ; Replace with unicast FQDN of target host
+a;b\032c._ragon-node._tcp                 TXT     "node=id-gone"
+"""
+MAC_PORTS = """
+Hardware Port: Ethernet
+Device: en0
+Ethernet Address: none
+
+Hardware Port: Thunderbolt Bridge
+Device: bridge0
+Ethernet Address: none
+"""
+MAC_INTERFACES = """lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+	inet 127.0.0.1 netmask 0xff000000
+	inet6 fe80::1%lo0 prefixlen 64 scopeid 0x1
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	inet 192.0.2.10 netmask 0xffffff00 broadcast 192.0.2.255
+	media: autoselect
+bridge0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+	member: en2 flags=3<LEARNING,DISCOVER>
+"""
+
+
+@pytest.fixture
+def mac_network(monkeypatch, tmp_path):
+    """A Mac's own tools as programs that print recorded text; `dns-sd` never ends by itself."""
+    from dreamference.node import node_browser
+
+    tools = {
+        "DNS_SD": (
+            "dns-sd",
+            'echo $$ > "$0.pid"\n[ "$*" = "-Z _ragon-node._tcp local" ] || exit 1',
+        ),
+        "IFCONFIG": ("ifconfig", ":"),
+        "NETWORKSETUP": ("networksetup", '[ "$*" = -listallhardwareports ] || exit 1'),
+    }
+    for constant, (name, check) in tools.items():
+        end = f"exec {shutil.which('sleep')} 600" if name == "dns-sd" else ":"
+        (tmp_path / name).write_text(f'#!/bin/bash\n{check}\ncat "$0.txt"\n{end}\n')
+        (tmp_path / name).chmod(0o755)
+        monkeypatch.setattr(node_browser, constant, str(tmp_path / name), raising=False)
+    (tmp_path / "dns-sd.txt").write_text(MAC_BROWSE)
+    (tmp_path / "networksetup.txt").write_text(MAC_PORTS)
+    (tmp_path / "ifconfig.txt").write_text(MAC_INTERFACES)
+    addresses = {"mac-one.local": [["192.0.2.1"]], "mac-two.local": [["192.0.2.2"]]}
+    asked = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        asked.append(host)
+        if host not in addresses:
+            raise socket.gaierror(8, "nodename nor servname provided, or not known")
+        looks = addresses[host]
+        found = looks.pop(0) if len(looks) > 1 else looks[0]
+        v6, v4 = socket.AF_INET6, socket.AF_INET
+        return [
+            (v6, 1, 6, "", (at, 0, 0, 7)) if ":" in at else (v4, 1, 6, "", (at, 0)) for at in found
+        ]
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket, "if_indextoname", lambda index: {7: "en0"}[index])
+    monkeypatch.setattr(node_browser, "MAC_LISTEN_S", 1.0, raising=False)
+    monkeypatch.setattr(NodeBrowser, "browse", REAL_BROWSE)
+    return SimpleNamespace(folder=tmp_path, addresses=addresses, asked=asked)
+
+
+def _bridge(mac_network, address, mask="0xffffff00"):
+    with (mac_network.folder / "ifconfig.txt").open("a") as file:
+        file.write(f"\tinet {address} netmask {mask} broadcast 0.0.0.0\n")
+
+
+def test_a_mac_finds_the_nodes_with_its_own_tool_and_ends_it(mac_network):
+    """A node's record cannot move it, and one whose host does not answer is not listed."""
+    mac_network.addresses["mac-one.local"] = [["::1", "127.0.0.1", "fe80::5", "192.0.2.1"]]
+    assert NodeBrowser.browse() == [
+        {
+            "proto": "1", "node": "id-one", "version": "", "state": "ready", "interface": "en0",
+            "name": "mac-one", "host": "mac-one.local", "address": "192.0.2.1", "port": "8000",
+        },
+        {
+            "node": "id-two", "interface": "en0", "name": "mac-two", "host": "mac-two.local",
+            "address": "192.0.2.2", "port": "8000",
+        },
+    ]  # fmt: skip
+    assert sorted(mac_network.asked) == ["gone.local", "mac-one.local", "mac-two.local"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(int((mac_network.folder / "dns-sd.pid").read_text()), 0)
+
+
+def test_a_mac_takes_an_address_with_its_interface_when_there_is_no_other(mac_network):
+    mac_network.addresses["mac-one.local"] = [["fe80::5"]]
+    assert NodeBrowser.browse()[0]["address"] == "fe80::5%en0"
+
+
+@pytest.mark.parametrize(
+    ("bridge", "taken"),
+    [
+        (None, "192.0.2.2"),
+        ("198.51.100.1", "198.51.100.2"),
+        ("203.0.113.1", "192.0.2.2"),  # the next Mac has no address in the bridge's network
+        ("169.254.7.1", "192.0.2.2"),  # the bridge gave it to itself: macOS routes it elsewhere
+    ],
+)
+def test_a_mac_takes_the_thunderbolt_address_of_the_next_one(mac_network, bridge, taken):
+    if bridge:
+        _bridge(mac_network, bridge, "0xffff0000" if bridge.startswith("169") else "0xffffff00")
+    mac_network.addresses["mac-two.local"] = [["169.254.7.2", "192.0.2.2", "198.51.100.2"]]
+    found = {node["node"]: node for node in NodeBrowser.browse()}
+    assert found["id-two"]["address"] == taken
+    assert found["id-two"]["interface"] == ("bridge0" if taken == "198.51.100.2" else "en0")
+    assert found["id-one"]["address"] == "192.0.2.1"
+
+
+def test_a_mac_looks_again_for_an_answer_that_comes_later_over_the_bridge(mac_network):
+    _bridge(mac_network, "198.51.100.1")
+    mac_network.addresses["mac-two.local"] = [["192.0.2.2"], ["192.0.2.2", "198.51.100.2"]]
+    assert NodeBrowser.browse()[1]["address"] == "198.51.100.2"
+    assert (
+        mac_network.asked.count("mac-two.local") == 2 and mac_network.asked.count("gone.local") == 1
+    )
+
+
+def test_the_stage_of_a_mac_connects_to_the_next_mac_that_the_browse_found(mac_network):
+    """The pairing of a Mac keeps no address; the browse is where one comes from."""
+    from dreamference.node import NodePairing
+
+    record = {"node": "id-two", "name": "mac-two", "user": "someone", "ssh_port": 22}
+    assert NodePairing.resolve(record, store=False) == "192.0.2.2"
+
+
+@pytest.mark.parametrize("broken", ["missing", "silent"])
+def test_a_mac_without_an_answer_of_the_tool_lists_nothing(mac_network, broken):
+    if broken == "missing":
+        (mac_network.folder / "dns-sd").unlink()
+    else:
+        (mac_network.folder / "dns-sd.txt").write_text("Browsing for _ragon-node._tcp.local\n")
+    assert NodeBrowser.browse() == [] and mac_network.asked == []
 
 
 def test_rsync_brackets_an_ipv6_host(tmp_path, monkeypatch):
