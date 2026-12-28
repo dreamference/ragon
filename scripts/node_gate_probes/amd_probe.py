@@ -33,8 +33,6 @@ AGENTLONG_TURNS: Final = 16
 MIN_KERNEL_TESTS: Final = 25
 LONG_TURN_TOKENS: Final = 32_000
 NEEDLE_TOKENS: Final = 120_000
-# The needle runner calibrates tokens per line before adding the needle and final question.
-MIN_NEEDLE_TOKENS: Final = 119_000
 MIN_REFERENCE_DEPTHS: Final = 3
 MIN_PPL_RATIO: Final = 0.99
 MAX_PPL_RATIO: Final = 1.01
@@ -211,7 +209,9 @@ def junit(path, *, ctest=False):
 def greedy(path):
     """Compare exact prompt and completion bytes, excluding timing telemetry."""
     result = []
-    for row in records(path):
+    rows = records(path)
+    require(len(rows) == AGENTLONG_TURNS, f"{path.name} did not cover all agentlong turns")
+    for row in rows:
         ids, prompt_ids, text = row["ids"], row["prompt_ids"], row["text"]
         require(
             bool(ids)
@@ -328,7 +328,7 @@ def depths(path):
             and 0 < depth < 1
             and depth not in measured
             and case["tokens"] == NEEDLE_TOKENS
-            and case["prompt_tokens"] >= MIN_NEEDLE_TOKENS
+            and case["prompt_tokens"] >= NEEDLE_TOKENS
             and type(case["found"]) is bool
             and type(case["passed"]) is bool
             and case["passed"] == (case["found"] and not case["corrupted"]),
@@ -514,7 +514,10 @@ def sync(directory, _candidate):
         if path.suffix == WEIGHTS_SUFFIX and actual.stat().st_size:
             weights.add(path.parts[0])
     require(weights == required, "one or more transferred weight sets are missing")
-    model_ids(directory / "models.json")
+    require(
+        model_ids(directory / "gb10.models.json") <= model_ids(directory / "models.json"),
+        "the AMD node did not serve the transferred GB10 model after restart",
+    )
     return {"model_present": 1, "drafter_present": 1, "sparse_head_present": 1}
 
 

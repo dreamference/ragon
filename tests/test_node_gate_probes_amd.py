@@ -82,7 +82,12 @@ def decode(broken: bool) -> dict[str, str]:
             for check in ("graph", "spec", "prefix", "chunk", "batch")
         }
     )
-    ids = lines({"ids": [1, 2], "text": "ab", "prompt_ids": [15], "prefill_s": 1})
+    ids = lines(
+        *(
+            {"ids": [1, 2], "text": "ab", "prompt_ids": [token], "prefill_s": 1}
+            for token in range(16)
+        )
+    )
     result["greedy-1.jsonl"] = ids
     result["greedy-2.jsonl"] = ids if not broken else ids.replace('"ab"', '"ac"')
     result["ctest.xml"] = (
@@ -207,6 +212,7 @@ def sync(broken: bool) -> dict[str, str]:
         if not broken
         else manifest.replace(hashlib.sha256(b"sparse").hexdigest(), "0" * 64),
         "models.json": json.dumps(MODEL),
+        "gb10.models.json": json.dumps(MODEL),
     }
 
 
