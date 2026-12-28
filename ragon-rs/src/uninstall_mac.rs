@@ -40,6 +40,10 @@ pub const WATCHDOG_LABEL: &str = "ai.dreamference.ragon-primary-watchdog";
 pub const WATCHDOG_DATA: &str = "/Library/Application Support/ragon-primary-watchdog";
 const SSH_SETTINGS: &str = "System Settings > General > Sharing > Remote Login";
 
+/// Why the node stays while [`Mac::holds_a_stage`].
+pub const STAGE_IS_SET_UP: &str =
+    "a part of the advisor is set up on this Mac. Run `ragon-admin advisor remove` here first, then this again.";
+
 /// Where the node is and how its tools are called; a test names its own folders and stand-ins.
 pub struct Mac {
     /// `/usr/local/lib/ragon`
@@ -220,6 +224,11 @@ impl Mac {
     /// (`MAC_HOLD` in native_model_server.py); it leads into the home of whoever ran the setup.
     fn advisor_half(&self) -> PathBuf {
         self.sidecars().join("advisor-half")
+    }
+
+    /// Whether a stage of the advisor is set up on this Mac; it runs the node's program.
+    pub fn holds_a_stage(&self) -> bool {
+        is(&self.advisor_half()) != Is::Absent
     }
 
     /// The user's link to this node's `ragon-admin`; one that leads elsewhere is not the installer's.
@@ -572,6 +581,11 @@ impl Mac {
         }
         let record = self.record().unwrap_or_default();
         let made = self.made(record.as_ref());
+        // Once more, as the question and the password take their time.
+        if self.holds_a_stage() {
+            report.left.push(format!("the whole node: {STAGE_IS_SET_UP}"));
+            return report;
+        }
         // First: it would start the daemons again.
         self.unwatch(purge, &mut report);
         if report.left.is_empty() {
@@ -980,10 +994,6 @@ fn older(record: Option<&Record>) -> bool {
 /// `ragon uninstall --node` on a Mac: the exit code when the run ends here, or `None` when the
 /// user's client, whose files `client` names one a line, goes next.
 pub fn run(mac: &Mac, options: &Options, exe: &Path, client: Option<&str>) -> Option<i32> {
-    if is(&mac.advisor_half()) != Is::Absent {
-        eprintln!("❌ Nothing removed: a part of the advisor is set up on this Mac. Run `ragon-admin advisor remove` here first, then this again.");
-        return Some(1);
-    }
     let refused = mac.refusals();
     if !refused.is_empty() {
         eprintln!("❌ Nothing removed: this is not a node as `install.sh --role node` leaves it.");
