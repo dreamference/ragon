@@ -1072,14 +1072,14 @@ class RemoteAccess:
         """
         failed = False
         with RemoteHooks.lock():
-            record = RemoteSettings.read()
+            record = RemoteSettings.read() or {}
             fault = None
-            if record and not record.get("hooks_name"):
+            if not record.get("hooks_name"):
                 fault = RemoteHooks.nameless_fault(record)
             if fault:
                 print(f"❌ {fault}.")
                 failed = True
-            elif record is None or not (
+            elif not (
                 record.get("public_certificate")
                 or record.get("relay_name")
                 or record.get("hooks_name")
