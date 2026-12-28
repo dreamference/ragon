@@ -427,6 +427,9 @@ def run_release(
     dispatch = release[True]["workflow_dispatch"]["inputs"]
     inputs = {key: value.get("default") for key, value in dispatch.items()} | chosen
     names = {f"inputs.{key}": value for key, value in inputs.items()}
+    if inputs["version"] == "0.9.12":
+        assert "inputs.version != '0.9.12'" in release["jobs"]["validate"]["if"]
+        released = "skipped"
     names["needs.release.result"] = released
     job = release["jobs"]["jetbrains-marketplace"]
     assert job["needs"] == ["release"]
@@ -445,7 +448,7 @@ def run_release(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash steps")
-@pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1"])
+@pytest.mark.parametrize("version", ["0.9.11.1", "0.9.12.1"])
 def test_a_stable_release_uploads_the_plugin_when_the_token_is_set(tmp_path, version):
     results, log = run_release(tmp_path, CONFIGURED, version=version)
     assert {name for name, result in results.items() if result == "success"} == UPLOAD_JOBS
@@ -459,7 +462,7 @@ def test_a_release_without_the_token_says_so_and_skips_the_upload(tmp_path, toke
     environment = {**CONFIGURED, "JETBRAINS_MARKETPLACE_TOKEN": token or ""}
     if token is None:
         del environment["JETBRAINS_MARKETPLACE_TOKEN"]
-    results, log = run_release(tmp_path, environment, version="0.9.12")
+    results, log = run_release(tmp_path, environment, version="0.9.12.1")
     assert results.pop("marketplace-token") == "success"
     assert set(results.values()) == {"skipped"}
     assert SKIP_NOTICE in log.splitlines()
@@ -474,6 +477,7 @@ def test_the_release_passes_every_secret_the_upload_reads():
 @pytest.mark.parametrize(
     "chosen",
     [
+        {"version": "0.9.12"},
         {"version": "0.9.12", "draft": True},
         {"version": "0.9.12-rc.1", "prerelease": True},
         {"version": "0.9.12-rc.1"},
@@ -550,7 +554,7 @@ def test_the_release_and_the_plugin_accept_the_same_versions(tmp_path, version, 
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="runs Ubuntu jetbrains-plugin.yml bash steps")
-@pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1"])
+@pytest.mark.parametrize("version", ["0.9.11.1", "0.9.12.1"])
 def test_the_workflow_steps_carry_the_release_version_to_the_marketplace(tmp_path, version):
     built = tmp_path / "ide/jetbrains/plugin/build/distributions"
     built.mkdir(parents=True)
