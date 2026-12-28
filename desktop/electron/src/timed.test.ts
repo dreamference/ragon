@@ -26,7 +26,7 @@ import { holderStandIn, nodeScript } from "./test-ragon";
 // One started ahead and not yet told its order is ended where a test changes or refuses the holder: the next call starts its own.
 const holder = vi.hoisted(() => {
   const plain = (script: string) => script;
-  const started: { at: number; ended: number; told: boolean; child: { kill(): boolean; exitCode: number | null; signalCode: string | null } }[] = [];
+  const started: { at: number; ended: number; told: boolean; child: import("node:child_process").ChildProcess }[] = [];
   let [change, refuse] = [plain, false];
   const unused = () => { for (const one of started) if (!one.told) one.child.kill(); };
   return {
@@ -125,9 +125,19 @@ const ended = async (one: { exitCode: number | null; signalCode: string | null }
   for (const end = Date.now() + limit; Date.now() < end && one.exitCode === null && one.signalCode === null; ) await new Promise((resolve) => setTimeout(resolve, 100));
   return one.exitCode !== null || one.signalCode !== null;
 };
-/** Removes `folder` once `users`, who hold it, have ended, waiting `limit` ms for that. */
-const removeOnceEnded = async (folder: string, users: import("node:child_process").ChildProcess[], limit = 40_000, _closing = 10_000) => {
+/** Removes `folder` once `users`, who hold it, have ended. Those that have not in `limit` ms are ended here, and seen to
+ *  close within `closing` ms; where one is not, this fails and the folder stays. */
+const removeOnceEnded = async (folder: string, users: import("node:child_process").ChildProcess[], limit = 40_000, closing = 10_000) => {
   await Promise.all(users.map((one) => ended(one, limit)));
+  const left = users.filter((one) => one.exitCode === null && one.signalCode === null);
+  const open = (await Promise.all(left.map((one) => new Promise<number | undefined>((resolve) => {
+    const late = setTimeout(() => resolve(one.pid ?? 0), closing);
+    one.once("close", () => { clearTimeout(late); resolve(undefined); });
+    one.kill("SIGKILL");
+    // It closes only once our ends of its pipes are closed too.
+    for (const pipe of one.stdio) pipe?.destroy();
+  })))).filter((pid) => pid !== undefined);
+  if (open.length) throw new Error(`still running after it was ended (pid ${open.join(", ")}); ${folder} was not removed`);
   fs.rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 };
 
