@@ -12,17 +12,22 @@ import shutil
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
+from contextlib import AbstractContextManager
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from dreamference.accounts import accounts_service
+from dreamference.accounts.accounts_error import AccountsError
 from dreamference.accounts.accounts_feedback_store import FEEDBACK_DAYS
+from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_service import AccountsService
 from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
+from dreamference.accounts.primary_writer import PrimaryWriter
 from dreamference.node.node_settings import ACCOUNTS_ENABLED_VARIABLE, NodeSettings
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
@@ -297,6 +302,113 @@ def test_feedback_retention_runs_without_requests(
     assert snapshots == [[later, recent], [recent]]
     assert disk_ids() == [recent]
     assert store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone() is None
+
+
+class DueSweep:
+    """A served primary whose hourly erasure is due and waits for the held account lock."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.replaced = threading.Event()
+        self.refused = threading.Event()
+        self.statuses: list[int] = []
+        waiting = threading.Event()
+        serving = threading.Event()
+        store = AccountsStore(primary_name="test-node", audit_sink=lambda line: True)
+        self.store = store
+        store.create_user("admin", "adminpw")
+        self.uid = store.create_user("expired", "expiredpw")["user_id"]
+        home = store.path.parent.parent / "users" / self.uid
+        self.voice = home / "ask/voice"
+        self.voice.parent.mkdir(parents=True)
+        self.voice.write_bytes(b"fixture")
+        (home / "web").mkdir()
+        (home / "web/served-account.json").write_text(json.dumps({"user_id": self.uid}))
+
+        def check(log: object) -> None:
+            if self.replaced.is_set():
+                raise AccountsError("another node is the primary")
+
+        def log(line: str) -> None:
+            if line.startswith("accounts service on"):
+                serving.set()
+            elif line.startswith("the accounts service stopped"):
+                self.refused.set()
+
+        monkeypatch.setattr(PrimaryWriter, "check", check)
+        monkeypatch.setattr(accounts_service, "WRITER_CHECK_SECONDS", 0.01)
+        monkeypatch.setattr(AccountsService, "log", log)
+        monkeypatch.setattr(
+            accounts_service.AccountsEnterpriseRecheckRunner, "start", lambda self: None
+        )
+        oauth = AccountsService.build(store)
+        monkeypatch.setattr(oauth.control_watch, "start_sweeper", lambda log: None)
+        httpd = AccountsService.server(oauth, 0)
+        assert isinstance(httpd, AccountsParallelServer)
+        self.httpd = httpd
+        monkeypatch.setattr(AccountsService, "server", lambda oauth, port: httpd)
+        admit = httpd.account_request
+
+        def announced(*, callback: bool) -> AbstractContextManager[bool]:
+            waiting.set()
+            return admit(callback=callback)
+
+        monkeypatch.setattr(httpd, "account_request", announced)
+        self.thread = threading.Thread(
+            target=lambda: self.statuses.append(AccountsService.serve(oauth, 0)), daemon=True
+        )
+        self.httpd._accounts.acquire()
+        try:
+            self.thread.start()
+            assert serving.wait(10)
+            # Removed after the sweep at startup, so only the hourly one can erase it.
+            AccountLifecycle(store, clock=lambda: 1.0).remove("expired", "admin")
+            httpd._next_maintenance = 0
+            assert waiting.wait(10)
+        except BaseException:
+            self.httpd._accounts.release()
+            raise
+
+    def finish(self) -> int:
+        """Release the account lock and return the service's exit status once it has stopped."""
+        self.httpd._accounts.release()
+        self.httpd.shutdown()
+        self.thread.join(10)
+        assert not self.thread.is_alive()
+        return self.statuses[0]
+
+    def rows(self) -> list[int]:
+        """How many rows the account has in the user table and in the queue of removals."""
+        return [
+            self.store.db.execute(
+                f"SELECT COUNT(*) FROM {table} WHERE user_id = ?", (self.uid,)
+            ).fetchone()[0]
+            for table in ("users", "lifecycle_removed")
+        ]
+
+
+@pytest.fixture
+def due_sweep(monkeypatch: pytest.MonkeyPatch) -> Iterator[DueSweep]:
+    """The waiting sweep; the store is closed after the test."""
+    sweep = DueSweep(monkeypatch)
+    yield sweep
+    sweep.store.db.close()
+
+
+def test_a_replaced_primary_does_not_start_the_erasure_it_was_waiting_for(
+    due_sweep: DueSweep,
+) -> None:
+    due_sweep.replaced.set()
+    assert due_sweep.refused.wait(10)
+
+    assert due_sweep.finish() == 1
+    assert due_sweep.voice.read_bytes() == b"fixture"
+    assert due_sweep.rows() == [1, 1]
+
+
+def test_the_current_primary_erases_an_expired_account_hourly(due_sweep: DueSweep) -> None:
+    assert due_sweep.finish() == 0
+    assert not due_sweep.voice.exists()
+    assert due_sweep.rows() == [0, 0]
 
 
 def test_a_pinned_node_with_a_stray_store_is_not_its_own_primary(monkeypatch):
