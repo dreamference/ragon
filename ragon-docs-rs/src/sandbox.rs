@@ -30,11 +30,23 @@ pub struct Spec {
     pub argv: Vec<String>,
 }
 
-/// The bwrap command line for a spec.
+/// bwrap's full path: it is started without a `PATH`.
+pub fn bwrap() -> String {
+    ragon_safegit::programs::find("bwrap").map_or_else(
+        |_| "/usr/bin/bwrap".to_string(),
+        |path| path.to_string_lossy().into_owned(),
+    )
+}
+
+/// The bwrap command line for a spec. bwrap stays process 1 of the run with the environment it was
+/// started with, which `--clearenv` leaves alone: `env -i` gives it none.
 pub fn bwrap_args(spec: &Spec) -> Vec<String> {
     let s = |p: &Path| p.to_string_lossy().into_owned();
+    let bwrap = bwrap();
     let mut args: Vec<String> = [
-        "bwrap",
+        "/usr/bin/env",
+        "-i",
+        &bwrap,
         "--die-with-parent",
         "--new-session",
         "--unshare-net",
@@ -184,9 +196,11 @@ mod tests {
     fn every_namespace_and_every_hidden_folder_is_set_up_before_the_binds() {
         let args = bwrap_args(&spec());
         assert_eq!(
-            args[..14],
+            args[..16],
             [
-                "bwrap",
+                "/usr/bin/env",
+                "-i",
+                &bwrap(),
                 "--die-with-parent",
                 "--new-session",
                 "--unshare-net",
@@ -288,7 +302,16 @@ mod tests {
     fn process_one_has_no_variables_of_the_starter() {
         use std::process::Command;
         let works = Command::new("bwrap")
-            .args(["--unshare-net", "--unshare-pid", "--ro-bind", "/", "/", "--proc", "/proc", "true"])
+            .args([
+                "--unshare-net",
+                "--unshare-pid",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "true",
+            ])
             .output()
             .is_ok_and(|out| out.status.success());
         if !works {
