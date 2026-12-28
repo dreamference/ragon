@@ -215,8 +215,7 @@
       "family": "amd-gfx1151",
       "memory_gb": 64,
       "os": "linux",
-      "tier": "entry",
-      "source": "release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md"
+      "tier": "client"
     },
     {
       "family": "amd-gfx1151",

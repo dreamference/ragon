@@ -157,9 +157,12 @@ def _check_cell(root: Path, label: str, cell: Any) -> list[str]:
     return []
 
 
-def _expected_tier(fam: dict[str, Any], memory_gb: int) -> str:
+def _expected_tier(fam: dict[str, Any], memory_gb: int, os_name: str | None) -> str:
     """The tier a row must carry: a family's `warn_memory_gb` is a node with a little-room warning."""
     if not fam.get("engine"):
+        return "client"
+    # Ragon 0.9.12 supports 64 GB Strix Halo on Linux as a client (tracker #5248).
+    if fam.get("id") == "amd-gfx1151" and os_name == "linux" and memory_gb == 64:
         return "client"
     return "entry" if memory_gb == fam.get("warn_memory_gb") else tier_for(memory_gb, TIERS)
 
@@ -178,7 +181,7 @@ def _check_row(root: Path, index: int, row: Any, families: dict[str, dict[str, A
     if row.get("os") not in OS_VALUES:
         errors.append(f"{label}: os must be one of {sorted(OS_VALUES)}")
     if fam is not None and row.get("memory_gb") in NOMINAL_SIZES_GB:
-        expected = _expected_tier(fam, row["memory_gb"])
+        expected = _expected_tier(fam, row["memory_gb"], row.get("os"))
         if row.get("tier") != expected:
             errors.append(
                 f"{label}: tier {row.get('tier')!r} disagrees with the rule ({expected!r})"
