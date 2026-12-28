@@ -2351,6 +2351,49 @@ def test_a_front_page_with_two_swapped_measurements_falls_back_to_english(
         assert service.Assistant.quoted([one], "de").endswith(one.text)
 
 
+@pytest.mark.parametrize("code", ["de", "es"])
+@pytest.mark.parametrize(
+    "labels",
+    [
+        {"SGLang": "vLLM"},
+        {"SGLang": "llama.cpp"},
+        {"ragon-serve": "vLLM"},
+        {"SGLang": "ragon-serve", "ragon-serve": "SGLang"},
+    ],
+    ids=["another", "lowercase", "our-own", "swapped"],
+)
+def test_a_benchmark_bar_under_another_product_falls_back_to_english(
+    site: SiteIndex, monkeypatch: pytest.MonkeyPatch, code: str, labels: dict[str, str]
+) -> None:
+    # Only the labels of the bars change; every value stays where it was.
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    render = builder.render_next
+    bar = '<span class="bnm">{}</span>'
+    row = ("54.6 tok/s", "SGLang 44.1 tok/s")
+
+    def wrong(language: dict[str, Any], *others: Any) -> str:
+        page = str(render(language, *others))
+        if language["code"] != code:
+            return page
+        for number, old in enumerate(labels):
+            assert bar.format(old) in page
+            page = page.replace(bar.format(old), f"@{number}@", 1)
+        for number, new in enumerate(labels.values()):
+            page = page.replace(f"@{number}@", bar.format(new))
+        return page
+
+    right = [p for p in site.passages if p.url == "/#benchmarks" and all(x in p.text for x in row)]
+    # The unchanged translation is quoted.
+    assert right and all(code in one.local for one in right)
+    assert not service.Assistant.quoted(right[:1], code).endswith(right[0].text)
+    monkeypatch.setattr(builder, "render_next", wrong)
+    changed = [p for p in SiteIndex.site(ROOT) if p.text in [one.text for one in right]]
+    assert len(changed) == len(right)
+    for one in changed:
+        assert code not in one.local, one.local[code].text
+        assert service.Assistant.quoted([one], code).endswith(one.text)
+
+
 # "417 tasks in 6 slices", as the front page words it in the languages that turn the two around.
 SLICES = {
     "bn": "{b} স্লাইসে {a}টি কাজ",
