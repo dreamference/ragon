@@ -29,7 +29,7 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY, ModelGateTls
-from tests.test_cluster_door import MODEL_PORT, authority, door, primary, pytestmark  # noqa: F401
+from tests.test_cluster_door import DOOR, MODEL_PORT, authority, door, primary, pytestmark  # noqa: F401
 
 HOST = "127.0.0.1"
 OTHER = "99999999-2222-4333-8444-555555555555"
@@ -48,6 +48,12 @@ def closed():
 def machine():
     """The folder of the model port's own certificate and its authority."""
     return ModelGateTls.ensure(names=["spark-1.local", "localhost"])
+
+
+# `DOOR` for a machine that is not this one: the node's own settings do not close it.
+REMOTE_DOOR = DOOR.replace(
+    "door = ClusterDoor", "ClusterDoor.open_here = staticmethod(lambda: True)\ndoor = ClusterDoor"
+)
 
 
 @pytest.fixture
@@ -76,6 +82,10 @@ def at_door(door, machine, monkeypatch):  # noqa: F811
     server = http.server.ThreadingHTTPServer((HOST, 0), Accounts)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     door.gate.accounts = server.server_address[:2]
+    # The primary is another machine: its door stays open when the node in this home follows it.
+    door.process.terminate()
+    door.process.wait(10)
+    door.process = door.start(REMOTE_DOOR)
     yield seen
     server.shutdown()
     server.server_close()
@@ -268,6 +278,9 @@ def test_node_primary_pins_a_primary_whose_model_port_is_closed(
     monkeypatch.setattr(AccountsMigrate, "advertise", classmethod(lambda cls: None))
     monkeypatch.setattr(AccountsMigrate, "follow_role", classmethod(lambda cls: None))
     before = AccountsMigrate.describe(own)
+    # The door serves out of this home, and a primary that follows another leaves its cluster and
+    # drops its certificates (#3746): the follower in this test is not a primary.
+    NodeSettings.write_value("auth", None)
     assert AccountsMigrate.pin_named("box", OTHER, lambda: [advert(own, closed)]) == 0
     expected = known if held == "machine" else ClusterTls.authority_pem().encode()
     assert AccountsSecondary.ca_path(own).read_bytes() == expected
