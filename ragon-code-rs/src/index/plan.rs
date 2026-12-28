@@ -97,8 +97,9 @@ fn real_dir(dir: PathBuf) -> PathBuf {
 
 /// [`real_dir`] with the home directory given.
 fn real_dir_from(dir: PathBuf, home: &Path) -> PathBuf {
+    let real_home = std::fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     match std::fs::canonicalize(&dir) {
-        Ok(real) if cfg!(unix) && !home.starts_with(&real) => real,
+        Ok(real) if cfg!(unix) && !home.starts_with(&real) && !real_home.starts_with(&real) => real,
         _ => dir,
     }
 }
