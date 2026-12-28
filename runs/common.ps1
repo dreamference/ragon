@@ -76,11 +76,16 @@ function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) 
             }
         }
         if ($fixture) {
-            try {
-                Remove-Item -LiteralPath $fixture -Recurse -Force
-            } catch {
-                $result = 'FAIL'
-                Write-Host "Fixture cleanup failed: $_"
+            # A program that has just ended can hold its folder for some seconds more.
+            for ($attempt = 1; Test-Path -LiteralPath $fixture; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $fixture -Recurse -Force
+                } catch {
+                    if ($attempt -lt 15) { Start-Sleep -Seconds 1; continue }
+                    $result = 'FAIL'
+                    Write-Host "Fixture cleanup failed: $_"
+                    break
+                }
             }
         }
     }
