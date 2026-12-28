@@ -25,12 +25,12 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 3. The index holds `docs/` (not `docs/dev/`, not release notes) and the English front, companies and privacy
    pages **as the website builder renders them**, cut into passages at their own headings; a long section is cut
    between paragraphs. A table row keeps its column names, the paragraph above its own table, and the footnote
-   its mark points to; a table with other text below it stays whole up to 3000 characters. Slogans, comparisons
+   its mark points to, also when the next table follows it directly; a table with other text below it stays whole up to 3000 characters. Slogans, comparisons
    with other products and the examples of an option (`e.g.` in a table of options) are left out. A passage
    with an unfilled `[[...]]` stops the service at start.
 4. **What a visitor reads is passages of the pages, word for word, under their titles.** The model chooses them
    by number. It is offered every passage on prices, privacy and hardware (`CORE_DOCS` and the site's pages in
-   `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
+   `retrieval.py`; they stand first, so the model server reads them once) and the 16 the search finds. It names
    up to six likely ones, then up to three of those that answer, or `NONE`, and is then asked about each one
    alone, under its number. The passage is shown only when that reply is, as a whole, one of the written forms of
    yes with the same number (`YES` in `service.py`: `yes [2]` or `yes 2`, with a capital letter or a full stop). Every other
@@ -47,7 +47,10 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    is the lowest price, and compares paragraph by paragraph. It reads a price only in the phrases the pages use
    (`PRICES`). A sign, a unit or another word at a price makes it unread, and the English text is shown. So a new
    language, or new words around a price on the companies page, need their line there; the tests say which one is
-   missing. Every other figure is compared with its sign and its unit.
+   missing. Every other figure is compared with its sign, its unit and its lower bound, which may be a plus sign or
+   the language's words for "or later" (`OR_MORE`). Two figures of one kind must stand in the same order, with the same
+   names beside them; where a language turns two counts around, the words for what they count are in `COUNTED`. Words
+   that are in neither table send the visitor to the English text.
 6. `NONE` becomes the panel's "don't know, ask here" line with links to the likely pages. A reply the model did
    not finish (`finish_reason` other than `stop`) is dropped. One time limit (60 seconds) covers all calls; a
    `wait` event before each call, which the panel ignores, keeps it from giving up.
@@ -57,20 +60,23 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
 
 Some passages are true and still mislead alone: "nothing for the program" without the support plans, the plans
 without the free software, "nothing leaves the machine" without what the air gap does not cover. `BELONGS` in
-`retrieval.py` names the subjects (money, the air gap, 32 GB, company sign-in, what stays on the machine, users who
-are not billed) and for each the passage with the other half. Whatever the model picks, a passage on one of these subjects is shown **with** that passage, and the
+`retrieval.py` names the subjects (money, the air gap, 32 GB, company sign-in, what stays on the machine, users
+without a number or a fee) and for each the passage with the other half, by its address and the words it must have: the
+plans' passage has both what is free and the paid plans. Whatever the model picks, a passage on one of these subjects is shown **with** that passage, and the
 check reads the two together. The rule looks for the subject, not for known sentences, so it holds for a page
-that is written later. If a heading changes and a companion is no longer found, the service does not start.
+that is written later. If a heading changes and a companion is no longer found, or only half of it, the service does not start and
+says in one line which passage is missing at which address.
 It adds a passage too often rather than too seldom.
 
 ### Passages that hold for one machine only
 
 A passage whose page or heading names one machine, way in or app (`SCOPES`: Mac, Windows, AMD, a messenger,
 remote access, this website and so on) is offered only when the question names it too. Otherwise the general passages answer.
-A heading that names three or more counts as general.
+A heading that names three or more counts as general. In a heading "windows" with a small letter are those on a screen.
+`MEANT` has other words by which a question names one of them (Metal, WSL2, Tailscale); they limit no passage.
 
 **When you change a page:** a new subject with two halves needs a line in `BELONGS`, a new machine or app one in
-`SCOPES`. The index is built once, at start, so restart the service after the pages change.
+`SCOPES`, and in `MEANT` the other words visitors use for it. The index is built once, at start, so restart the service after the pages change.
 
 ### What is left
 
