@@ -1,5 +1,6 @@
 """The real advisor engine: one detached process per box over the stage program."""
 
+import calendar
 import json
 import os
 import re
@@ -21,6 +22,7 @@ from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.mac_processes import MACOS, MacProcesses
+from dreamference.advisor.native_model_server import NativeModelServer
 from dreamference.advisor.pair_settings import OFFERED as WEIGHTS_OFFERED
 from dreamference.advisor.pair_settings import OLD_PROGRAM as NO_EIGHT_BIT
 from dreamference.advisor.pair_settings import WEIGHTS, PairSettings
@@ -57,6 +59,9 @@ GATE: Final[tuple[str, ...]] = (
     "/bin/sh", "-c", 'read -r go || exit 1; exec "$@" </dev/null', "advisor-engine",
 )  # fmt: skip
 PS_TIMEOUT_S: Final[int] = 5
+PS_TIME: Final[str] = "%a %b %d %H:%M:%S %Y"  # `lstart` of `ps` in the C locale
+NUMBERS: Final[re.Pattern[str]] = re.compile(r"[\d:]+")
+CLOCK_S: Final[int] = 1  # `ps` says whole seconds
 PROBE_TIMEOUT_S: Final[float] = 3.0  # above the front's own 2 s probe of the peer
 STATE_READY: Final[str] = "ready"
 KILL_SIGNAL: Final[int] = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has no SIGKILL
@@ -217,11 +222,20 @@ class ProcessAdvisorEngine:
 
     @staticmethod
     def _start_identity(pid: int) -> str | None:
-        """The process's start time as the system reports it; a reused pid has another one."""
+        """The process's start time as the system reports it; a reused pid has another one.
+
+        On an installed Mac node it is in one language and zone: a request over ssh has others than the
+        terminal in which setup wrote it.
+        """
         try:
             return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[IDENTITY_FIELD]
         except (OSError, IndexError):
             pass
+        fixed = {"LC_ALL": "C", "TZ": "UTC0"} if NativeModelServer.installed_mac() else {}
+        return ProcessAdvisorEngine._ps_start(pid, fixed)
+
+    @staticmethod
+    def _ps_start(pid: int, setting: dict[str, str]) -> str | None:
         try:
             done = subprocess.run(
                 ["ps", "-o", "lstart=", "-p", str(pid)],
@@ -229,12 +243,33 @@ class ProcessAdvisorEngine:
                 text=True,
                 timeout=PS_TIMEOUT_S,
                 check=False,
-                # `ps` writes the time in the caller's language and zone, and a request over ssh has others.
-                env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"},
+                env={**os.environ, **setting},
             )
         except (OSError, subprocess.SubprocessError):
             return None
         return done.stdout.strip() or None
+
+    def _is_recorded(self, pid: int, started: str) -> bool:
+        """Whether the process `pid` is the one whose start the pid file gives as `started`.
+
+        On an installed Mac node an older build wrote that time in the zone and language of its shell,
+        and only the numbers are the same in every language. Two zones can give two processes one text,
+        so a process that started after the file was written is never the recorded one.
+        """
+        now = self._identity(pid)
+        if now is None or not NativeModelServer.installed_mac():
+            return now == started
+        try:
+            began = calendar.timegm(time.strptime(now, PS_TIME))
+            if began > (self.root / PID_NAME).stat().st_mtime + CLOCK_S:
+                return False
+        except ValueError:  # not from `ps`
+            return now == started
+        except OSError:
+            return False
+        local = self._ps_start(pid, {"LC_ALL": "C"}) or now
+        numbers = set(NUMBERS.findall(local))
+        return now == started or numbers <= set(NUMBERS.findall(started))
 
     def _stage_port(self) -> int:
         """The port of the stage link of the recorded setup."""
@@ -270,8 +305,8 @@ class ProcessAdvisorEngine:
 
     @staticmethod
     def _interpreter() -> list[str]:
-        """The front imports from where this program does: a packed Python runs both with -I and -B."""
-        return ["-I", "-B"] if sys.flags.isolated else []
+        """The packed Python of an installed Mac node runs the front as it runs setup, with -I and -B."""
+        return ["-I", "-B"] if NativeModelServer.installed_mac() and sys.flags.isolated else []
 
     def command(self, stage_argv: list[str], model_dir: Path, half: int) -> list[str]:
         """What is spawned: stage 0 runs the HTTP front over the stage command, any other itself."""
@@ -301,7 +336,7 @@ class ProcessAdvisorEngine:
         file without an identity, is stale: it is never signalled and never counts as healthy.
         """
         saved = self._saved()
-        return saved[0] if saved and self._identity(saved[0]) == saved[1] else None
+        return saved[0] if saved and self._is_recorded(*saved) else None
 
     def _group(self, leader: int) -> list[int]:
         """The running processes in the group `leader` started: half 0's stage program is in it."""
@@ -435,8 +470,9 @@ class ProcessAdvisorEngine:
         if saved is None:
             return None
         leader, started = saved
-        now = self._identity(leader)
-        alive = now == started or (now is None and self._left_behind(leader))
+        alive = self._is_recorded(leader, started) or (
+            self._identity(leader) is None and self._left_behind(leader)
+        )
         return leader if alive else None
 
     def unload(self) -> None:

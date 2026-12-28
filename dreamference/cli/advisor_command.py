@@ -182,16 +182,18 @@ class AdvisorCommand:
         """
         from dreamference.node.node_identity import NodeIdentity
 
-        names = [NodeIdentity.read() or "", socket.gethostname()]
+        host = socket.gethostname()
+        names = {NodeIdentity.read() or "", host, host.partition(".")[0]}
         if NativeModelServer.installed_mac():
-            names += subprocess.run(
+            said = subprocess.run(
                 [str(MAC_PROGRAM), "node", "id"],
                 capture_output=True,
                 text=True,
                 timeout=RECORD_S,
                 check=False,
             ).stdout.split()
-        return {part for name in names for part in (name, name.partition(".")[0])} - {""}
+            names |= {part for name in said for part in (name, name.partition(".")[0])}
+        return names - {""}
 
     @staticmethod
     def _parser(windows: bool, chain: bool) -> argparse.ArgumentParser:

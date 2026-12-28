@@ -38,6 +38,7 @@ ACTIVE_SERVICES: Final = {
 INACTIVE_SERVICES: Final = {STOPPED, "not installed", "not loaded", "waiting"}
 INACTIVE_SUPERVISORS: Final = {"absent", STOPPED, "stale"}
 NO_ANSWER: Final = "no answer"
+ANSWERS: Final = "ok"
 NATIVE_SERVER: Final = "native-model-server"
 MAC_NODE: Final = Path("/Library/Application Support/Ragon/node")
 MAC_HOLD: Final = MAC_NODE.parent / "advisor-half"
@@ -133,9 +134,9 @@ class NativeModelServer:
             keeper.join()
 
     @classmethod
-    def _command(cls, operation: str, *, as_root: bool = False) -> subprocess.CompletedProcess[str]:
+    def _command(cls, operation: str) -> subprocess.CompletedProcess[str]:
         """Runs `ragon server <operation>`; on an installed Mac root stops and starts it."""
-        sudo = (as_root or operation != STATUS) and cls._needs_sudo()
+        sudo = operation != STATUS and cls._needs_sudo()
         if sys.platform == WINDOWS:
             program = WindowsServiceManager.node_folder() / "bin" / "ragon.exe"
         else:
@@ -161,9 +162,9 @@ class NativeModelServer:
         return result
 
     @classmethod
-    def _state(cls, *, as_root: bool = False) -> str:
+    def _state(cls) -> str:
         """Read both the service manager and the supervisor, including a cold start."""
-        status = cls._command(STATUS, as_root=as_root)
+        status = cls._command(STATUS)
         fields = dict(
             line.split(FIELD_SEPARATOR, 1)
             for line in status.stdout.splitlines()
@@ -177,6 +178,10 @@ class NativeModelServer:
             return ANSWERING
         if supervisor == RUNNING:
             return RUNNING
+        if service == RUNNING and cls._needs_sudo():
+            # The supervisor's own record is in a folder that a user cannot read. launchd tells everybody
+            # that its job runs, which is the supervisor, and the model answers on its port.
+            return ANSWERING if fields.get("probe") == ANSWERS else RUNNING
         if service in ACTIVE_SERVICES:
             return SERVICE_ACTIVE
         if (
@@ -234,13 +239,29 @@ class NativeModelServer:
         if state == STOPPED:
             cls._command(START)
         if sys.platform == MACOS and state in (STOPPED, SERVICE_ACTIVE):
-            # On an installed Mac the supervisor's own record is in a folder that a user cannot read.
-            state = cls._state(as_root=True)
+            state = cls._state()
         if sys.platform != MACOS or state == ANSWERING:
             return True
         if state == RUNNING:
             return False
         raise OSError("ragon server status did not confirm that the native supervisor started.")
+
+    @classmethod
+    def folder_refusal(cls, root: Path) -> str:
+        """Why root may not make its link lead to this profile's folder, or ""; one still to come is fine.
+
+        The home is the account's own: a caller can set HOME.
+        """
+        if not cls._needs_sudo():
+            return ""
+        import pwd  # Windows has none
+
+        user, real = os.geteuid(), root.resolve()
+        home = Path(pwd.getpwuid(user).pw_dir).resolve()
+        fit = not root.is_symlink() and home in real.parents
+        if fit and real.exists():
+            fit = real.is_dir() and real.stat().st_uid == user
+        return "" if fit else f"{root} must be a real folder of yours inside your home folder."
 
     @classmethod
     def hold(cls, root: Path) -> None:
@@ -249,6 +270,8 @@ class NativeModelServer:
             return
         if MAC_HOLD.is_symlink() or MAC_HOLD.exists():
             raise OSError("Another profile holds the Advisor half on this Mac.")
+        if refusal := cls.folder_refusal(root):
+            raise OSError(refusal)
         if cls._needs_sudo():  # -n: a link that appears meanwhile is not followed, and this fails
             cls._change(["/bin/ln", "-sn", str(root.resolve()), str(MAC_HOLD)])
         else:
