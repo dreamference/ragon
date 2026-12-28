@@ -7,6 +7,7 @@ import filecmp
 import http.client
 import json
 import os
+import re
 import secrets
 import shutil
 import subprocess
@@ -264,7 +265,7 @@ class AdminUpdatePowerActions:
             else set()
         )
         signed = SUMS_ASSET in asset_names and SIG_ASSET in asset_names
-        update_available = tag != installed
+        update_available = tag != re.sub(r"\+g[0-9a-f]{12}$", "", installed)
         node_id = NodeIdentity.read() or "local"
         row = {
             "id": node_id,
