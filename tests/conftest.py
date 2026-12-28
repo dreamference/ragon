@@ -15,6 +15,7 @@ import ipaddress
 import itertools
 import os
 import re
+import shlex
 import shutil
 import socket
 import socketserver
@@ -770,12 +771,75 @@ def _refuse_real_docker(monkeypatch, request):
                     f"a test tried to run the installed {installed}: {argv!r}; use a stand-in, "
                     f"or mark the test `{INSTALLED_BINARY_MARK}` if it tests the built binary"
                 )
+            args, kwargs = _without_docker(request, program, argv, args, kwargs)
             return original(*args, **kwargs)
 
         return run
 
     for name in ("run", "call", "check_call", "check_output", "Popen"):
         monkeypatch.setattr(subprocess, name, guarded(getattr(subprocess, name)))
+
+
+# A read of the real docker is as much this machine's own as a change of it: the pairing, node
+# leave and Advisor link tests asked for the machine's search container, so their result was the
+# machine's (tracker #4470). Such a command is never run; the test sees a docker with nothing in it.
+REAL_WHICH = shutil.which
+SYSTEM_TMP: Path = Path(tempfile.gettempdir()).resolve()
+
+
+def _reads_the_machines_docker(request, program, argv, env: Mapping[str, str] | None) -> bool:
+    """A `docker` command of a test that has no container of its own, and no stand-in for docker."""
+    if Path(str(program)).name not in ("docker", "docker.exe"):
+        return False
+    marks = (
+        FORGE_CONTAINER_MARK,
+        UPDATE_CONTAINER_MARK,
+        MATRIX_CONTAINER_MARK,
+        KEYCLOAK_CONTAINER_MARK,
+        NIGHT_SYSTEMD_CONTAINER_MARK,
+        SSHD_CONTAINER_MARK,
+        REMOTE_CONTAINER_MARK,
+        OVERLAY_CONTAINER_MARK,
+    )
+    if any(request.node.get_closest_marker(mark) for mark in marks):
+        return False
+    own = (SYSTEM_TMP, request.config._tmp_path_factory.getbasetemp().resolve())
+
+    def of_the_test(path: str) -> bool:
+        return any(Path(path).resolve().is_relative_to(folder) for folder in own)
+
+    path = (os.environ if env is None else env).get("PATH", os.defpath)
+    found = REAL_WHICH(str(program), path=path)
+    if found:
+        return not of_the_test(found)
+    # No docker found: a PATH made of the test's own folders means that the test wants it missing.
+    return not all(of_the_test(entry) for entry in path.split(os.pathsep) if entry)
+
+
+def _without_docker(request, program, argv, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
+    """A read of this machine's docker is given a program that answers as an empty docker."""
+    import subprocess
+
+    if not _reads_the_machines_docker(request, program, argv, kwargs.get("env")):
+        return args, kwargs
+    words = [str(w) for w in argv] if isinstance(argv, (list, tuple)) else str(argv).split()
+    verbs = [word for word in words[1:] if not word.startswith("-")][:2]
+    empty = bool(verbs) and (verbs[0] in ("info", "version", "ps", "images") or verbs[1:] == ["ls"])
+    code = (
+        ""
+        if empty
+        else (
+            "import sys; sys.stderr.write('Error: No such object (a test never reaches the real "
+            "docker)\\n'); sys.exit(1)"
+        )
+    )
+    stand_in = [sys.executable, "-I", "-S", "-c", code]
+    if kwargs.get("shell"):
+        stand_in = subprocess.list2cmdline(stand_in) if os.name == "nt" else shlex.join(stand_in)
+    kwargs = {key: value for key, value in kwargs.items() if key != "executable"}
+    if args:
+        return (stand_in, *args[1:]), kwargs
+    return args, {**kwargs, "args": stand_in}
 
 
 # dockerd's control socket, where a connect is a request to the real daemon: the PSI watchdog kills
