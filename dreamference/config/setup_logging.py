@@ -49,9 +49,21 @@ def log_salt(directory: Path) -> bytes:
     return salt
 
 
+def under_journald(environ: Mapping[str, str]) -> bool:
+    """Whether `JOURNAL_STREAM` (`device:inode`) names the stream standard error is.
+
+    A program that a service starts inherits the variable, also when its standard error goes elsewhere.
+    """
+    try:
+        stderr = os.fstat(2)
+    except OSError:  # closed
+        return False
+    return environ.get("JOURNAL_STREAM") == f"{stderr.st_dev}:{stderr.st_ino}"
+
+
 def choose_sink(component: str, directory: Path, environ: Mapping[str, str]) -> LogSink:
     """Pick the one sink of §3.1: journald and Docker take stderr, everything else a file."""
-    if environ.get("JOURNAL_STREAM"):
+    if under_journald(environ):
         return LogStreamSink(journald=True)
     if environ.get("RAGON_LOG_SINK") == "stderr" or Path("/.dockerenv").exists():
         return LogStreamSink()

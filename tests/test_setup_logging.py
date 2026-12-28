@@ -1,5 +1,6 @@
 """Unit tests for dreamference.config.setup_logging."""
 
+import errno
 import os
 from importlib import metadata
 from pathlib import Path
@@ -9,12 +10,12 @@ import pytest
 
 import dreamference.config.dreamference_config as config_mod
 import dreamference.config.setup_logging as mod
+from dreamference.cli import main
 from dreamference.config.log_file_sink import LogFileSink
-from dreamference.config.log_sampler import LogSampler
 from dreamference.config.log_stream_sink import LogStreamSink
 from dreamference.config.setup_logging import ragon_log, setup_logging
 
-_KEYS = ["component", "sink", "redactor", "limit", "sampler", "queue_drops", "io_drops", "retry_at"]
+pytestmark = pytest.mark.usefixtures("fresh_log_writer")
 
 
 class RecordingSink:
@@ -27,23 +28,6 @@ class RecordingSink:
 
     def close(self) -> None:
         self.closed += 1
-
-
-@pytest.fixture(autouse=True)
-def _isolate_ragon_log():
-    ragon_log.flush()
-    saved = {key: getattr(ragon_log, key) for key in _KEYS}
-    ragon_log.component, ragon_log.sink, ragon_log.limit = "", None, -1
-    ragon_log.sampler = LogSampler()
-    ragon_log.queue_drops = ragon_log.io_drops = 0
-    ragon_log.retry_at = 0.0
-    yield
-    ragon_log.flush()
-    active = ragon_log.sink
-    for key, value in saved.items():
-        setattr(ragon_log, key, value)
-    if active is not None and active is not saved["sink"]:
-        active.close()
 
 
 def test_state_logs_dir_and_log_salt(tmp_path, monkeypatch):
@@ -69,7 +53,8 @@ def test_state_logs_dir_and_log_salt(tmp_path, monkeypatch):
 
 def test_choose_sink_selects_journald_stderr_docker_or_file(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "exists", lambda _self: False)
-    j_env = {"JOURNAL_STREAM": "8:99", "RAGON_LOG_SINK": "stderr"}
+    stream = os.fstat(2)
+    j_env = {"JOURNAL_STREAM": f"{stream.st_dev}:{stream.st_ino}", "RAGON_LOG_SINK": "stderr"}
     journal = mod.choose_sink("admin", tmp_path, j_env)
     assert isinstance(journal, LogStreamSink) and journal.journald is True
     stderr = mod.choose_sink("admin", tmp_path, {"RAGON_LOG_SINK": "stderr"})
@@ -79,6 +64,34 @@ def test_choose_sink_selects_journald_stderr_docker_or_file(tmp_path, monkeypatc
     monkeypatch.setattr(Path, "exists", lambda self: self == Path("/.dockerenv"))
     docker = mod.choose_sink("admin", tmp_path, {})
     assert isinstance(docker, LogStreamSink) and docker.journald is False
+
+
+@pytest.mark.parametrize("journal", ["8:17978", "8", ""])
+def test_a_command_with_the_journal_variable_of_another_process_logs_to_its_file(
+    journal, log_in_file, tmp_path, monkeypatch, capsys
+):
+    """A service's children inherit `JOURNAL_STREAM`; their own standard error may be no journal (#5179)."""
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("JOURNAL_STREAM", journal)
+    with pytest.raises(SystemExit) as stop:
+        main(["--help"])
+    ragon_log.flush()
+    assert stop.value.code == 0
+    log = tmp_path / "dreamference/logs/admin.log"
+    assert " admin INFO start version=" in log.read_text(encoding="utf-8")
+    assert "INFO start" not in capsys.readouterr().err
+
+
+def test_without_a_standard_error_there_is_no_journal(monkeypatch):
+    fstat = os.fstat
+
+    def closed(descriptor):
+        if descriptor == 2:
+            raise OSError(errno.EBADF, "Bad file descriptor")
+        return fstat(descriptor)
+
+    monkeypatch.setattr(mod.os, "fstat", closed)
+    assert mod.under_journald({"JOURNAL_STREAM": "8:17978"}) is False
 
 
 def test_setup_logging_level_selection_and_start_line(tmp_path, monkeypatch):
