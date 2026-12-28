@@ -53,7 +53,8 @@ PY
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$work/target}"
     # One call: the three crates build side by side. Every filter has to match a green test.
     filters=(node_state_folder installed_node primary_only state_folder_that_the_supervisor_names
-        state_folder_of_its_own_name installed_services_folders resolve_node_chat_dirs images::)
+        state_folder_of_its_own_name installed_services_folders resolve_node_chat_dirs images::
+        when_the_service_is_not_known)
     (cd "$work/source/codex-rs" && cargo test --release --no-fail-fast --lib \
         -p ragon-supervisor -p ragon-web-server -p ragon-launcher -- "${filters[@]}") 2>&1 | tee "$work/cargo.log"
     for name in "${filters[@]}"; do
