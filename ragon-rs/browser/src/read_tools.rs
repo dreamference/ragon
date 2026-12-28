@@ -7337,6 +7337,22 @@ mod tests {
     }
 
     #[test]
+    fn a_command_the_browser_never_answers_is_named_in_the_error() {
+        // The ends stay open: the browser is there and says nothing.
+        let (_from_client, writer) = io::pipe().unwrap();
+        let (reader, _to_client) = io::pipe().unwrap();
+        let mut pipe = DevToolsPipe::from_pipes(reader, writer).unwrap();
+        pipe.scope_session_for_test("tab", "target");
+        let mut session = BrowserSession::with_runtime(BrowserRuntime::Pipe { pipe, attached: false });
+        session.command_timeout = Duration::from_millis(50);
+        let error = session
+            .send_command("Input.dispatchKeyEvent", json!({"type": "keyUp", "key": "Enter"}), Some("tab"))
+            .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("Input.dispatchKeyEvent"), "{error}");
+    }
+
+    #[test]
     fn an_air_gap_switched_on_during_a_load_stops_its_next_request() {
         let gate = CountingGate::default();
         let events = [
