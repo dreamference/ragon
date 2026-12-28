@@ -74,6 +74,34 @@ describe("window-side git", () => {
     expect(execFileSync("git", ["show", ":" + file], { cwd: root, env: git.gitEnv() })).toEqual(Buffer.concat([line, line]));
   });
 
+  it("unstages and reverts one hunk without changing a legacy byte (#4770)", async () => {
+    const root = repo();
+    const file = "legacy.txt";
+    run(root, "config", "core.autocrlf", "false");
+    const text = (second: string, last: string) =>
+      Buffer.from(LINES.map((line, index) => (index === 1 ? second : index === 35 ? last : `${line} \xe9`)).join("\n") + "\n", "latin1");
+    const index = () => execFileSync("git", ["show", ":" + file], { cwd: root, env: git.gitEnv() });
+    const tree = () => fs.readFileSync(path.join(root, file));
+    const first = async (scope: "staged" | "unstaged") => {
+      const part = (await git.diff(root, scope)).diff.split(/(?=^diff --git )/m).find((each) => each.startsWith("diff --git a/legacy.txt "))!;
+      return hunkPatch(parseDiff(part)[0], 0);
+    };
+    fs.writeFileSync(path.join(root, file), text("apr\xe8s", "\xe9chec"));
+    run(root, "add", file);
+    run(root, "commit", "-q", "-m", "legacy");
+    const both = text("apr\xe8s \x81", "\xe9chec \xff");
+    const lastOnly = text("apr\xe8s", "\xe9chec \xff");
+    fs.writeFileSync(path.join(root, file), both);
+    run(root, "add", file);
+
+    await git.apply(root, await first("staged"), { cached: true, reverse: true });
+    expect(index()).toEqual(lastOnly);
+    expect(tree()).toEqual(both);
+    await git.apply(root, await first("unstaged"), { reverse: true });
+    expect(tree()).toEqual(lastOnly);
+    expect(index()).toEqual(lastOnly);
+  });
+
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("shows the other changes beside an untracked file it cannot read (#4770)", async () => {
     const root = repo();
     fs.writeFileSync(path.join(root, "readable.txt"), "seen\n");
