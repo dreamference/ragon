@@ -76,6 +76,7 @@ PAIR = StageLayout(
 # Three Macs with 64 GB each, behind `[features] advisor_mac_chain`.
 MAC_CHAIN = StageLayout(
     program="ragon-mac-stage",
+    released=True,
     model="qwen3.8-flash-next-advisor",
     layers=("0-15", "16-31", "32-47"),
     repo="local-inference-lab/Qwen3.8-Flash-Next-NVFP4",

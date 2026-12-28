@@ -1,0 +1,6 @@
+#!/bin/sh
+# `ragon-admin` of an installed Mac node: the packed Python runs the advisor's commands, the only ones here.
+# It lies in the engine's folder, and a link in a user's PATH leads to it, so its real place is asked for.
+engine="$(dirname "$(dirname "$(readlink -f "$0")")")"
+# -I: nothing of the caller's environment or folder is imported. -B: no .pyc files among the installed ones.
+exec "$engine/sidecars/python/bin/python3" -I -B -m dreamference.cli.mac_admin "$@"

@@ -10,6 +10,8 @@ blinker==1.9.0 --hash=sha256:ba0efaa9080b619ff2f3459d1d500c57bddea4a6b424b60a911
 certifi==2026.11.20 --hash=sha256:7422df25243767b9877031a2248cb14d09ddac9beee846f4cef3d5c9191d488f
 cffi==2.1.1 --hash=sha256:f81b3b8f3d4e343550fa4baa0e479bba9f2d29ce9c2e9b51d1ce1718d7442fcf
 click==8.5.1 --hash=sha256:8bb5376d2006950386f8c6427613334a2acadc5f559cb80e638d00b4df957e37
+# cryptography: Apache-2.0 OR BSD-3-Clause; the wheel includes its licence notices.
+cryptography==51.0.0 --hash=sha256:625b3525aa9d5d6533d3a4c6d16cbfc2fb399f6eebce03cce4bda4aa23ac6b13
 ctranslate2==4.9.4 --hash=sha256:88720832699ffd033c552fa1d05cf44b4fd50abc1901f0d876eac69fae1cf724
 curl-cffi==0.17.1 --hash=sha256:0750e2108a9feb614ebeaadba304b864b7cc89a24dcccd1bafd61e6205c02805
 faster-whisper==1.2.1 --hash=sha256:79a66ad50688c0b794dd501dc340a736992a6342f7f95e5811be60b5224a26a7

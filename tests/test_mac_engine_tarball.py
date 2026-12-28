@@ -7,6 +7,7 @@ SHA256SUMS checks install.sh makes. The build, the rewrite and the dyld check ru
 
 import hashlib
 import importlib.util
+import os
 import subprocess
 import sys
 import tarfile
@@ -132,6 +133,8 @@ def _stage(tmp_path):
     stage = tmp_path / "stage"
     (stage / "bin").mkdir(parents=True)
     (stage / "lib").mkdir()
+    for name in ("ragon-admin", "ragon-mac-stage"):
+        (stage / "bin" / name).touch(mode=0o755)
     (stage / "bin" / "ragon-serve").write_bytes(b"serve")
     (stage / "bin" / "ragon-serve").chmod(0o755)
     (stage / "lib" / "libpcre2-8.0.dylib").write_bytes(b"lib")
@@ -167,12 +170,48 @@ def test_members_outside_the_folder_are_refused(name):
         met.check_members(["bin/ragon-serve", "sidecars/python/bin/python3", name])
 
 
+def test_advisor_stage_is_required_in_the_engine_package(tmp_path):
+    stage = _stage(tmp_path)
+    (stage / "bin/ragon-mac-stage").unlink(missing_ok=True)
+    (stage / "bin/ragon-admin").touch()
+    with pytest.raises(SystemExit, match="bin/ragon-mac-stage"):
+        met.check_members(met.pack(stage, tmp_path / "engine.tar.gz"))
+
+
 def test_the_serve_must_be_there_and_nothing_beside_bin_and_lib():
     with pytest.raises(SystemExit, match="no bin/ragon-serve"):
         met.check_members(["lib/libx.dylib", "sidecars/python/bin/python3"])
     with pytest.raises(SystemExit, match="outside bin/, lib/ and sidecars/"):
         met.check_members(["bin/ragon-serve", "sidecars/python/bin/python3", "share/x"])
     assert not met.bad_member("lib/lib..x.dylib")
+
+
+@pytest.fixture
+def pack_inputs(tmp_path, monkeypatch):
+    stage = _stage(tmp_path)
+    # The Linux runner has no Apple tooling. Keep the staging, packing and member checks real.
+    monkeypatch.setattr(met, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(met, "verify", lambda *args: None)
+    return stage / met.SERVE, stage / "sidecars"
+
+
+def test_pack_serve_ships_the_checkout_wrapper_and_openssl_notice(tmp_path, pack_inputs):
+    serve, sidecars = pack_inputs
+    archive = met.pack_serve(serve, "0.9.12", tmp_path, sidecars=sidecars)
+    with tarfile.open(archive) as tar:
+        wrapper = tar.getmember("bin/ragon-admin")
+        assert wrapper.isfile() and wrapper.mode & 0o111
+        assert tar.extractfile(wrapper).read() == (REPO / "bin/ragon-admin").read_bytes()
+        notice = tar.extractfile("lib/notices/OpenSSL-LICENSE.txt").read()
+        assert notice == (REPO / "scripts/macos/notices/OpenSSL-LICENSE.txt").read_bytes()
+        assert b"END OF TERMS AND CONDITIONS" in notice
+
+
+def test_pack_serve_explains_a_missing_wrapper(tmp_path, monkeypatch):
+    monkeypatch.setattr(met, "__file__", str(tmp_path / "source/scripts/mac_engine_tarball.py"))
+    with pytest.raises(SystemExit, match=r"Cannot pack the Mac engine: bin/ragon-admin is missing"):
+        met.pack_serve(tmp_path / "missing-serve", "0.9.12", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
 
 
 def test_appledouble_files_are_refused(tmp_path):
@@ -373,14 +412,28 @@ def test_build_and_pack_refuse_to_run_without_the_sidecars(command):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in serve is a shell script")
-def test_verify_runs_on_a_tarball_from_the_command_line(tmp_path):
-    # No Mach-O member, so otool and codesign are not needed; the serve prints what dyld would.
+def test_verify_runs_on_a_tarball_from_the_command_line(tmp_path, monkeypatch):
+    # Exercise the cross-platform CLI; stand-ins supply macOS load commands and dyld output.
     stage = _stage(tmp_path)
     (stage / "bin" / "ragon-serve").write_text(
         "#!/bin/sh\n"
         'root=$(cd "$(dirname "$0")/.." && pwd)\n'
         'echo "dyld[1]: <0> $root/lib/libpcre2-8.0.dylib" >&2\n'
     )
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    otool = tools / "otool"
+    otool.write_text("#!/bin/sh\necho '    minos 26.0'\n")
+    otool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    (stage / met.STAGE).write_text(
+        (stage / met.SERVE).read_text()
+        + 'echo "ragon-mac-stage: stage 2 of the chain needs --ckpt" >&2\nexit 64\n'
+    )
+    (stage / met.ADMIN).write_text('#!/bin/sh\n[ "$1" = --help ] && echo "ragon-admin advisor"\n')
+    python = stage / met.SIDECAR_PYTHON
+    python.write_text('#!/bin/sh\n[ "$1" = -I ] && [ "$2" = -c ]\n')
+    python.chmod(0o755)
     tarball = tmp_path / met.asset_name("0.9.12")
     met.pack(stage, tarball)
     sums = tarball.with_name(tarball.name + ".sha256")

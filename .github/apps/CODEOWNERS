@@ -360,6 +360,7 @@
 /tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
+/scripts/macos/notices/OpenSSL-LICENSE.txt       @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
 /scripts/draft_release_notes.py                 @dreamference/release
 /tests/test_draft_release_notes.py              @dreamference/release
@@ -1019,6 +1020,10 @@
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
 /dreamference/cli/peer_command.py                 @dreamference/nodes
 /dreamference/cli/advisor_command.py              @dreamference/nodes
+/dreamference/cli/mac_admin.py                    @dreamference/nodes
+/bin/ragon-admin                                  @dreamference/nodes
+/tests/test_mac_admin.py                          @dreamference/nodes
+/tests/test_run_92.py                             @dreamference/nodes
 /dreamference/cli/emergency_cmds.py               @dreamference/nodes @dreamference/security
 /dreamference/node/emergency.py                   @dreamference/nodes @dreamference/security
 /tests/test_node_emergency.py                     @dreamference/nodes @dreamference/security
@@ -1926,6 +1931,7 @@
 /runs/1016.sh @dreamference/release
 /runs/945.sh @dreamference/release
 /runs/4700.sh @dreamference/release
+/runs/92-package.sh @dreamference/nodes
 /runs/920.sh @dreamference/nodes
 /runs/4253.sh @dreamference/nodes
 /runs/463.sh                                     @dreamference/web
@@ -1934,6 +1940,8 @@
 /runs/4587.sh                                            @dreamference/quality
 /runs/5086.sh                                    @dreamference/release
 /runs/4744.sh @dreamference/nodes
+/runs/92.py @dreamference/nodes
+/runs/92.sh @dreamference/nodes
 /runs/4746.sh @dreamference/nodes
 /scripts/promotion_checksums.py @dreamference/release
 /tests/test_promotion_checksums.py @dreamference/release

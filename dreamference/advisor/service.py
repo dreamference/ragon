@@ -115,6 +115,10 @@ LOST: Final = (
     "has no half of the advisor model, `ragon-admin server start` starts the model server and "
     "`ragon-admin forge on` the code forge, if it had one."
 )
+LOST_MAC: Final = (
+    "The record of the earlier setup cannot be read, so what it stopped is not known. Once this Mac has no "
+    "part of the advisor model, `sudo ragon server start` starts its model server."
+)
 LOST_DESKTOP: Final = (
     "A desktop that it turned off comes back with `sudo systemctl set-default graphical.target`."
 )
@@ -236,11 +240,11 @@ class AdvisorService:
     ) -> int:
         """Setup of stage `half`; `places` names the machine of every stage, "" for this one."""
         layout = self.env.layout
-        if refusal := self._refusal(len(places)):
+        if refusal := self._refusal(len(places)) or self._no_administrator():
             self.say(f"❌ {refusal} Nothing was changed.")
             return 1
         beside = [places[each] for each in (half - 1, half + 1) if 0 <= each < layout.stages]
-        prepared = self._fetch(half, beside) if keep_desktop or self._desktop_agreed() else None
+        prepared = self._prepare(half, beside) if keep_desktop or self._desktop_agreed() else None
         if prepared is None:
             return 1
         link, fetched = prepared
@@ -259,7 +263,7 @@ class AdvisorService:
             return 1
         # The engine dials the next stage; the last one dials nobody and is asked by the one before it.
         peer = machines[half + 1 if half + 1 < layout.stages else half - 1]
-        with LinkAuthorization.lock(self.env.root):
+        with NativeModelServer.administrator_kept(), LinkAuthorization.lock(self.env.root):
             if not self._unchanged():
                 return 1
             self._say_lost()
@@ -284,6 +288,29 @@ class AdvisorService:
         if self.env.weights and (why := self.env.engine.cannot_hold_8bit()):
             return why
         return RECORD_HERE if AdvisorServeOnly.holds_record() else ""
+
+    def _prepare(self, half: int, beside: list[str]) -> tuple[str, int] | None:
+        """As `_fetch`, and asks for the administrator again: sudo forgets one during a long download."""
+        prepared = self._fetch(half, beside)
+        if prepared and (refusal := self._no_administrator()):
+            self.say(f"❌ {refusal} Nothing was switched; the downloaded model is kept.")
+            return None
+        return prepared
+
+    def _no_administrator(self) -> str:
+        """Why the model server of an installed Mac cannot give way here, or ""; may ask for a password."""
+        root = self.env.root
+        if AdvisorServeOnly.on(root) and NativeModelServer.has_hold(root):
+            return ""  # it gave way to the earlier setup
+        return self._refused_by_sudo()
+
+    @staticmethod
+    def _refused_by_sudo() -> str:
+        try:
+            NativeModelServer.ask_administrator()
+        except STEP_ERRORS as error:
+            return str(error)
+        return ""
 
     def _desktop_agreed(self) -> bool:
         """Asks once, at a terminal, before the desktop goes off; a script that runs setup has decided."""
@@ -699,7 +726,15 @@ class AdvisorService:
         if self.windows_has_none():
             self.say(WINDOWS_DISABLED)
             return 0
-        with LinkAuthorization.lock(self.env.root) as box_held:
+        held = NativeModelServer.has_hold(self.env.root)
+        off = NATIVE_SERVER in AdvisorState.read(self.env.root).services_off
+        if (held or off) and (refusal := self._refused_by_sudo()):
+            self.say(f"❌ {refusal} Nothing was changed.")
+            return 1
+        with (
+            NativeModelServer.administrator_kept(),
+            LinkAuthorization.lock(self.env.root) as box_held,
+        ):
             if purge:
                 try:
                     self.store.announce_purge()
@@ -721,7 +756,7 @@ class AdvisorService:
     def _say_lost(self) -> None:
         """Before a record that cannot be read is replaced: says what nobody can put back from it."""
         if AdvisorState.damaged(self.env.root):
-            self.say(f"⚠️  {LOST}")
+            self.say(f"⚠️  {LOST_MAC if NativeModelServer.installed_mac() else LOST}")
             if self.env.layout.text_only:
                 self.say(LOST_DESKTOP)
 

@@ -28,6 +28,10 @@ def _tarball(path: Path, serve: bytes = b"serve") -> Path:
         info = tarfile.TarInfo("bin/ragon-serve")
         info.size = len(serve)
         tar.addfile(info, io.BytesIO(serve))
+        for name in ("bin/ragon-mac-stage", "bin/ragon-admin"):
+            info = tarfile.TarInfo(name)
+            info.mode = 0o755
+            tar.addfile(info)
     return path
 
 

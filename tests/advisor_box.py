@@ -42,6 +42,7 @@ import json, os, sys
 others = json.load(open({config!r}))["others"]
 home = next(others[node]["home"] for node in others if node in " ".join(sys.argv))
 os.environ["HOME"], os.environ["PATH"] = home, home + "/bin"
+os.environ["RAGON_MAC_PREFIX"] = home
 os.execv({python!r}, [{python!r}, {box!r}, "serve", sys.argv[-1], {tag!r}])
 """
 # A stage loads for `load_s` of box.json and, if it listens, says when that is over, in the program's words. Then it
@@ -260,6 +261,7 @@ class AdvisorBox:
         """This file as a program on this box."""
         env = {**os.environ, "HOME": str(self.home), "PATH": str(self.home / "bin")}
         env["PYTHONPATH"] = str(TESTS.parent)
+        env["RAGON_MAC_PREFIX"] = str(self.home)
         return subprocess.run(
             [sys.executable, __file__, *argv],
             env=env, capture_output=True, text=True, timeout=120, check=False,

@@ -6,6 +6,8 @@ has a `..` component, and unpacks it as /usr/local/lib/ragon/engine-<version> (l
 the firewall rule and the node's start path (ragon-rs/src/mac_engine.rs) run `engine/bin/ragon-serve`.
 So the archive holds, at its root:
 
+    bin/ragon-mac-stage      one stage of the three-Mac advisor
+    bin/ragon-admin          entry point for advisor setup with the packed Python
     bin/ragon-serve          the Metal serve (the kernels are compiled into it from source at
                              start, so there is no .metallib to ship)
     sidecars/                the packed sidecar runtime (python/bin/python3, platform.json): install.sh
@@ -21,7 +23,7 @@ Run on a Mac with the engine's build dependencies (cmake, nlohmann-json, pcre2, 
     mac_engine_tarball.py pack --serve BUILT_RAGON_SERVE --sidecars SIDECARS --version 0.9.10 --out DIR
     mac_engine_tarball.py verify DIR/ragon-engine-macos-arm64-0.9.10.tar.gz
 
-`build` configures and builds the `ragon-serve` target with RAGON_BACKEND=metal, then packs;
+`build` configures and builds the server and the advisor stage with RAGON_BACKEND=metal, then packs;
 `pack` takes a serve already built; both write the tarball and `<tarball>.sha256` (its SHA256SUMS
 line) to --out and verify the result. `verify` unpacks into a temporary directory and checks the
 members, that nothing loads from outside macOS and the bundle, and every signature. The pure parts
@@ -45,6 +47,9 @@ from pathlib import Path
 
 ASSET_PREFIX = "ragon-engine-macos-arm64-"
 SERVE = "bin/ragon-serve"
+STAGE = "bin/ragon-mac-stage"
+ADMIN = "bin/ragon-admin"
+PROGRAMS = (SERVE, STAGE)
 LIB_DIR = "lib"
 SIDECARS_DIR = "sidecars"
 # What install.sh hands to dreamference.chat.mac_sidecars: the packed runtime's interpreter.
@@ -53,7 +58,7 @@ TOP_DIRS = ("bin", LIB_DIR, SIDECARS_DIR)
 # Libraries every macOS has: never bundled.
 SYSTEM_PREFIXES = ("/usr/lib/", "/System/")
 # What the serve links but Homebrew provides; for the hint when cmake cannot find them.
-BREW_DEPS = ("cmake", "pkg-config", "nlohmann-json", "pcre2", "icu4c")
+BREW_DEPS = ("cmake", "pkg-config", "nlohmann-json", "pcre2", "icu4c", "openssl@3")
 
 
 def asset_name(version: str) -> str:
@@ -151,7 +156,10 @@ def bundle_names(libs: dict[Path, list[str]]) -> dict[Path, str]:
 
 
 def rewrite_plan(
-    serve_deps: list[str], lib_deps: dict[str, list[str]], names_by_load: dict[str, str]
+    serve_deps: list[str],
+    lib_deps: dict[str, list[str]],
+    names_by_load: dict[str, str],
+    program: str = SERVE,
 ) -> list[list[str]]:
     """install_name_tool calls (paths inside the stage) that make the bundle self-contained:
     bin/ragon-serve loads @executable_path/../lib/NAME, each lib loads its siblings from
@@ -164,7 +172,7 @@ def rewrite_plan(
         if dep in names_by_load:
             changes += ["-change", dep, f"@executable_path/../{LIB_DIR}/{names_by_load[dep]}"]
     if changes:
-        plan.append(["install_name_tool", *changes, SERVE])
+        plan.append(["install_name_tool", *changes, program])
     for name, deps in sorted(lib_deps.items()):
         args = ["-id", f"@rpath/{name}"]
         for dep in deps:
@@ -234,6 +242,9 @@ def check_members(names: list[str]) -> None:
     stray = [n for n in names if n.split("/")[0] not in TOP_DIRS]
     if stray:
         raise SystemExit(f"members outside bin/, lib/ and sidecars/: {stray[:3]}")
+    for path in (STAGE, ADMIN):
+        if path not in names:
+            raise SystemExit(f"the tarball has no {path}")
 
 
 def sums_line(tarball: Path) -> str:
@@ -340,8 +351,15 @@ def sign_sidecars(stage: Path, identity: str = "-", keychain: str | None = None)
 def stage_serve(serve: Path, stage: Path, identity: str = "-", keychain: str | None = None) -> None:
     (stage / "bin").mkdir(parents=True)
     (stage / LIB_DIR).mkdir()
-    shutil.copy2(serve, stage / SERVE)
-    libs = closure(serve, otool_deps, otool_rpaths)
+    libs: dict[Path, list[str]] = {}
+    for program in PROGRAMS:
+        source = serve if program == SERVE else serve.with_name(Path(program).name)
+        if not source.is_file():
+            raise SystemExit(f"missing engine program: {source}")
+        shutil.copy2(source, stage / program)
+        (stage / program).chmod(0o755)
+        for real, loads in closure(source, otool_deps, otool_rpaths).items():
+            libs.setdefault(real, []).extend(loads)
     names = bundle_names(libs)
     names_by_load = {load: names[real] for real, loads in libs.items() for load in loads}
     lib_deps = {}
@@ -350,11 +368,13 @@ def stage_serve(serve: Path, stage: Path, identity: str = "-", keychain: str | N
         shutil.copyfile(real, dst)
         dst.chmod(0o644)
         lib_deps[name] = otool_deps(real, True)
-    for cmd in rewrite_plan(otool_deps(serve, False), lib_deps, names_by_load):
+    for program in PROGRAMS:
+        for cmd in rewrite_plan(otool_deps(stage / program), {}, names_by_load, program):
+            run(cmd, cwd=stage)
+    for cmd in rewrite_plan([], lib_deps, names_by_load):
         run(cmd, cwd=stage)
-    for target in [stage / SERVE, *sorted((stage / LIB_DIR).iterdir())]:
+    for target in [*(stage / path for path in PROGRAMS), *sorted((stage / LIB_DIR).iterdir())]:
         run(codesign_cmd(target, identity, keychain))
-    (stage / SERVE).chmod(0o755)
 
 
 def check_dependency(name: str, dep: str, path: Path, rpaths: list[str], root: Path) -> None:
@@ -396,27 +416,62 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
                 for dep in otool_deps(path):
                     check_dependency(name, dep, path, rpaths, root)
                 run(["codesign", "--verify", "--strict", str(path)])
-            # dyld itself: the serve's --help loads every library and exits.
-            env = dict(os.environ, DYLD_PRINT_LIBRARIES="1")
-            out = subprocess.run(
-                [str(root / SERVE), "--help"], env=env, capture_output=True, text=True
+            minos = [
+                re.findall(
+                    r"^\s*minos (\S+)", run(["otool", "-l", str(root / program)]), re.MULTILINE
+                )
+                for program in PROGRAMS
+            ]
+            if not minos[0] or minos[0] != minos[1]:
+                raise SystemExit(
+                    f"server and advisor stage have different minimum macOS versions: {minos}"
+                )
+
+            # The chain parser rejects a missing checkpoint before opening a file, socket or GPU.
+            # A stage built without its chain backend instead reports an unknown argument.
+            env = dict(os.environ, DYLD_PRINT_LIBRARIES="1", RAGON_ADVISOR_MAC_CHAIN="1")
+            for program, args in (
+                (SERVE, ["--help"]),
+                (STAGE, ["--stage", "2", "--listen", "unused"]),
+            ):
+                out = subprocess.run(
+                    [str(root / program), *args], env=env, capture_output=True, text=True
+                )
+                if program == STAGE and (
+                    out.returncode != 64 or "stage 2 of the chain needs --ckpt" not in out.stderr
+                ):
+                    raise SystemExit(
+                        f"{program} did not start its chain parser: {out.stderr[-500:]}"
+                    )
+                loaded = dyld_loaded(out.stderr)
+                if not any(path.startswith(roots) and "/lib/" in path for path in loaded):
+                    raise SystemExit(f"dyld printed no library from the bundle for {program}")
+                outside = [
+                    path for path in loaded if not path.startswith((*roots, *SYSTEM_PREFIXES))
+                ]
+                if outside:
+                    raise SystemExit(
+                        f"{program} loaded libraries from outside the bundle: {outside[:3]}"
+                    )
+            run(
+                [
+                    str(root / SIDECAR_PYTHON),
+                    "-I",
+                    "-c",
+                    "import dreamference.advisor.service, dreamference.advisor.stage_hello; "
+                    "import dreamference.advisor.http_server, dreamference.advisor.hf_model_source; "
+                    "import dreamference.advisor.ssh_link_keys, dreamference.advisor.ssh_link_probe",
+                ]
             )
-            loaded = dyld_loaded(out.stderr)
-            if not any(l.startswith(roots) and "/lib/" in l for l in loaded):
-                raise SystemExit(
-                    "dyld printed no library from the bundle (was DYLD_PRINT_LIBRARIES honoured?)"
-                )
-            outside = [l for l in loaded if not l.startswith((*roots, *SYSTEM_PREFIXES))]
-            if outside:
-                raise SystemExit(
-                    f"the serve loaded libraries from outside the bundle: {outside[:3]}"
-                )
+            help_text = run([str(root / ADMIN), "--help"], cwd=root)
+            if "ragon-admin advisor" not in help_text:
+                raise SystemExit(f"{ADMIN} did not show the advisor commands")
     print(f"verified {tarball.name}: {len(names)} members, self-contained, signed")
 
 
 def build(engine_src: Path, build_dir: Path, jobs: int) -> Path:
     prefixes = []
-    for formula in ("icu4c", "pcre2", "nlohmann-json"):
+    for formula in ("icu4c", "pcre2", "nlohmann-json", "openssl@3"):
         try:
             prefixes.append(run(["brew", "--prefix", formula]).strip())
         except (OSError, subprocess.CalledProcessError):
@@ -433,7 +488,18 @@ def build(engine_src: Path, build_dir: Path, jobs: int) -> Path:
             f"-DCMAKE_PREFIX_PATH={';'.join(prefixes)}",
         ]
     )
-    run(["cmake", "--build", str(build_dir), "--target", "ragon-serve", "-j", str(jobs)])
+    run(
+        [
+            "cmake",
+            "--build",
+            str(build_dir),
+            "--target",
+            "ragon-serve",
+            "ragon-mac-stage",
+            "-j",
+            str(jobs),
+        ]
+    )
     serve = build_dir / "ragon-serve"
     if not serve.is_file():
         raise SystemExit(f"the build made no {serve}")
@@ -448,11 +514,20 @@ def pack_serve(
     keychain: str | None = None,
     sidecars: Path | None = None,
 ) -> Path:
+    scripts = Path(__file__).resolve().parent
+    wrapper = scripts.parent / ADMIN
+    if not wrapper.is_file():
+        raise SystemExit(f"Cannot pack the Mac engine: {ADMIN} is missing from the checkout.")
     out.mkdir(parents=True, exist_ok=True)
     tarball = out / asset_name(version)
     with tempfile.TemporaryDirectory(prefix="ragon-engine-stage-") as tmp:
         stage = Path(tmp) / "stage"
         stage_serve(serve, stage, identity, keychain)
+        shutil.copyfile(wrapper, stage / ADMIN)
+        (stage / ADMIN).chmod(0o755)
+        notices = stage / LIB_DIR / "notices"
+        notices.mkdir()
+        shutil.copy(scripts / "macos/notices/OpenSSL-LICENSE.txt", notices)
         if sidecars is None or not sidecars.is_dir():
             raise SystemExit(f"no sidecar runtime at {sidecars}: the Mac node needs --sidecars DIR")
         stage_sidecars(sidecars, stage)

@@ -5,6 +5,7 @@ a box the owner has paired (key and pinned host key); the link between them is t
 node pairing uses, limited to authenticated-encryption ciphers.
 """
 
+import sys
 from collections.abc import Callable
 from typing import Any, Final
 
@@ -12,6 +13,7 @@ from dreamference.advisor.pair_refused_error import PairRefusedError
 from dreamference.advisor.peer import Peer
 from dreamference.node.node_pairing import NodePairing
 
+MACOS: Final[str] = "darwin"
 REQUEST: Final[str] = "advisor-pair"
 CIPHERS: Final[str] = "chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com"
 
@@ -34,7 +36,8 @@ class AdvisorPair:
         for record in NodePairing.paired():
             if peer in (record["name"], record["node"]):
                 return self._pinned(record)
-        raise PairRefusedError(f"{peer} is not paired; pair it with ragon-admin node first")
+        how = "ragon node pair" if sys.platform == MACOS else "ragon-admin node"
+        raise PairRefusedError(f"{peer} is not paired; pair it with {how} first")
 
     @staticmethod
     def _pinned(record: dict[str, Any]) -> Peer:

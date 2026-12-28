@@ -86,6 +86,8 @@ def check_layout(out: Path) -> None:
         raise SystemExit("SearXNG is not installed in the packed runtime")
     if not any(out.glob("python/lib/python3.*/site-packages/dreamference/chat/mac_sidecars.py")):
         raise SystemExit("the dreamference package is not in the packed runtime")
+    if not any(out.glob("python/lib/python3.*/site-packages/cryptography/__init__.py")):
+        raise SystemExit("cryptography is not installed in the packed runtime")
     links = [p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_symlink()]
     if links:
         raise SystemExit(f"links left in the bundle: {links[:3]}")

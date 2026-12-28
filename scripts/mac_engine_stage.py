@@ -35,6 +35,7 @@ from typing import Final
 ROOT = Path(__file__).resolve().parent.parent
 PIN = ROOT / ".github" / "release-engine-macos.json"
 SERVE = "bin/ragon-serve"
+STAGE = "bin/ragon-mac-stage"
 HEX64 = re.compile(r"[0-9a-f]{64}")
 HEX40 = re.compile(r"[0-9a-f]{40}")
 PER_PAGE: Final[int] = 100
@@ -102,6 +103,13 @@ def check(tarball: Path, pin: dict) -> None:
         if member is None:
             raise SystemExit(f"{tarball.name} has no {SERVE}")
         serve = sha256(member.read())
+        for name in (STAGE, "bin/ragon-admin"):
+            try:
+                entry = tar.getmember(name)
+            except KeyError:
+                raise SystemExit(f"{tarball.name} has no {name}") from None
+            if not entry.isfile() or not entry.mode & 0o111:
+                raise SystemExit(f"{name} in {tarball.name} is not an executable file")
     if serve != pin["ragon_serve_sha256"]:
         raise SystemExit(
             f"{SERVE} in {tarball.name} is {serve}, the pin is {pin['ragon_serve_sha256']}"

@@ -24,6 +24,7 @@ def make_tarball(path: Path, members: dict[str, bytes]) -> Path:
     with tarfile.open(path, "w:gz") as tar:
         for name, data in members.items():
             info = tarfile.TarInfo(name)
+            info.mode = 0o755
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
     return path
@@ -44,14 +45,26 @@ def make_pin(tarball: Path, serve: bytes = b"serve") -> dict:
 
 @pytest.fixture
 def staged_files(tmp_path):
-    tarball = make_tarball(tmp_path / ASSET, {"bin/ragon-serve": b"serve"})
+    tarball = make_tarball(
+        tmp_path / ASSET,
+        {"bin/ragon-serve": b"serve", "bin/ragon-mac-stage": b"stage", "bin/ragon-admin": b"admin"},
+    )
     pin_path = tmp_path / "pin.json"
     pin_path.write_text(json.dumps(make_pin(tarball)))
     return tarball, pin_path
 
 
 def test_load_pin_names_every_missing_key(tmp_path):
-    pin = make_pin(make_tarball(tmp_path / ASSET, {"bin/ragon-serve": b"serve"}))
+    pin = make_pin(
+        make_tarball(
+            tmp_path / ASSET,
+            {
+                "bin/ragon-serve": b"serve",
+                "bin/ragon-mac-stage": b"stage",
+                "bin/ragon-admin": b"admin",
+            },
+        )
+    )
     del pin["minos"]
     pin["built_on"] = ""
     path = tmp_path / "pin.json"
@@ -61,7 +74,16 @@ def test_load_pin_names_every_missing_key(tmp_path):
 
 
 def test_load_pin_refuses_an_asset_of_another_version_and_a_short_commit(tmp_path):
-    pin = make_pin(make_tarball(tmp_path / ASSET, {"bin/ragon-serve": b"serve"}))
+    pin = make_pin(
+        make_tarball(
+            tmp_path / ASSET,
+            {
+                "bin/ragon-serve": b"serve",
+                "bin/ragon-mac-stage": b"stage",
+                "bin/ragon-admin": b"admin",
+            },
+        )
+    )
     path = tmp_path / "pin.json"
     path.write_text(json.dumps(dict(pin, asset="ragon-engine-macos-arm64-0.9.10.tar.gz")))
     with pytest.raises(SystemExit, match=r"is not the one of 0\.9\.11"):
@@ -75,7 +97,10 @@ def test_load_pin_refuses_an_asset_of_another_version_and_a_short_commit(tmp_pat
 
 
 def test_fetch_refuses_zero_or_two_stage_drafts_and_a_missing_asset(tmp_path, monkeypatch):
-    tarball = make_tarball(tmp_path / "src.tar.gz", {"bin/ragon-serve": b"serve"})
+    tarball = make_tarball(
+        tmp_path / "src.tar.gz",
+        {"bin/ragon-serve": b"serve", "bin/ragon-mac-stage": b"stage", "bin/ragon-admin": b"admin"},
+    )
     pin = make_pin(tarball)
     draft = {"draft": True, "name": pin["staged_release"], "assets": [{"name": ASSET, "id": 1}]}
     releases: list[dict] = []
@@ -169,4 +194,12 @@ def test_a_missing_subcommand_or_pin_is_refused(tmp_path):
 def test_a_tarball_without_the_serve_binary_does_not_pass(tmp_path):
     tarball = make_tarball(tmp_path / ASSET, {"bin/other": b"serve"})
     with pytest.raises(SystemExit, match=rf"{ASSET} has no bin/ragon-serve"):
+        stage.check(tarball, make_pin(tarball))
+
+
+def test_staged_archive_without_the_advisor_program_is_rejected(tmp_path):
+    tarball = make_tarball(
+        tmp_path / ASSET, {"bin/ragon-serve": b"serve", "bin/ragon-admin": b"admin"}
+    )
+    with pytest.raises(SystemExit, match="has no bin/ragon-mac-stage"):
         stage.check(tarball, make_pin(tarball))

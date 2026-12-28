@@ -41,6 +41,22 @@ def test_every_line_of_the_lock_is_pinned_by_hash():
     assert {"faster-whisper", "onnxruntime", "pillow", "numpy", "lxml"} <= names
 
 
+def test_advisor_certificate_wheel_is_in_the_mac_lock():
+    assert any(line.startswith("cryptography==") for line in msb.LOCK.read_text().splitlines())
+
+
+def test_sidecar_runtime_without_advisor_certificate_wheel_is_refused(tmp_path):
+    py = tmp_path / msb.PYTHON
+    py.parent.mkdir(parents=True)
+    py.touch(mode=0o755)
+    site = tmp_path / "python/lib/python3.12/site-packages"
+    for member in ("dreamference/chat/mac_sidecars.py", "searx/webapp.py"):
+        (site / member).parent.mkdir(parents=True)
+        (site / member).touch()
+    with pytest.raises(SystemExit, match="cryptography"):
+        msb.check_layout(tmp_path)
+
+
 def test_links_become_copies(tmp_path):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "python3.12").write_bytes(b"py")
@@ -71,6 +87,7 @@ def test_the_assembled_bundle_has_the_layout_the_installer_and_packer_need(tmp_p
     wheel = tmp_path / "w-1-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as z:
         z.writestr("wmod/__init__.py", "")
+        z.writestr("cryptography/__init__.py", "")
     repo = tmp_path / "repo"
     (repo / "dreamference" / "chat").mkdir(parents=True)
     (repo / "dreamference" / "chat" / "mac_sidecars.py").write_text("")
@@ -86,7 +103,8 @@ def test_the_assembled_bundle_has_the_layout_the_installer_and_packer_need(tmp_p
     spec.loader.exec_module(met)
     stage = tmp_path / "stage"
     (stage / "bin").mkdir(parents=True)
-    (stage / "bin" / "ragon-serve").write_bytes(b"s")
+    for name in ("ragon-serve", "ragon-mac-stage", "ragon-admin"):
+        (stage / "bin" / name).touch(mode=0o755)
     met.shutil.copytree(out, stage / "sidecars", symlinks=True)
     met.check_members(met.pack(stage, tmp_path / "e.tar.gz"))
 

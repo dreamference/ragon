@@ -283,6 +283,42 @@ def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -
     assert ADVICE in model.bodies[-1]  # type: ignore[attr-defined]
 
 
+def test_the_run_on_three_macs_reads_that_a_session_goes_on_without_advice(base: Path) -> None:
+    """runs/92.sh fails without this sentence, so its reader must get it from the real program."""
+    model = serve(Model, bodies=[])
+    home, work, setup = base / "home", base / "work", base / "setup"
+    home.mkdir()
+    changed_repository(work)
+    set_up(setup, "http://127.0.0.1:9")  # nobody listens there
+    state = json.loads((setup / "state.json").read_text())
+    state["machines"] = [{"name": name, "node": name, "key": ""} for name in ("a", "peer", "c")]
+    (setup / "state.json").write_text(json.dumps(state))
+    config = base / "dreamference.toml"
+    config.write_text("[features]\nadvisor_mac_chain = true\n")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(home),
+        "CODEX_HOME": str(home),
+        "RAGON_ADVISOR_STATE_DIR": str(setup),
+        "RAGON_ADVISOR_LEVEL": "auto",
+        "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{model.server_address[1]}",
+        "DREAMFERENCE_CONFIG_PATH": str(config),
+        "DREAMFERENCE_RAGON_GMAIL": "false",
+    }
+    reader = Path(__file__).resolve().parents[1] / "runs/92.py"
+    done = subprocess.run(
+        [sys.executable, str(reader), str(RAGON), str(work), "Add the flag."],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=4 * WAIT_S,
+        check=False,
+    )
+    lost = "hook stop: The advisor did not answer, so this session goes on without advice."
+    assert lost in done.stdout.splitlines(), done.stdout + done.stderr
+    assert done.returncode == 0 and "agent: Done, the flag works." in done.stdout
+
+
 class ByHand:
     """`ragon advise "<question>"` as typed, with a pipe as its terminal."""
 

@@ -7605,6 +7605,9 @@ def native_stage(env, request, monkeypatch, tmp_path, _no_real_advisor_machine_f
     native = NativeStage(env, argv, platform, tmp_path / "advisor-half", scm)
     monkeypatch.setattr(native_model_server, "MAC_NODE", node)
     monkeypatch.setattr(native_model_server, "MAC_HOLD", native.hold)
+    monkeypatch.setattr(
+        native_model_server.NativeModelServer, "_needs_sudo", classmethod(lambda cls: False)
+    )
     platform_view = SimpleNamespace(platform=platform, stderr=sys.stderr)
     monkeypatch.setattr(native_model_server, "sys", platform_view)
     monkeypatch.setattr(serve_only, "sys", platform_view)
@@ -7617,6 +7620,184 @@ def native_stage(env, request, monkeypatch, tmp_path, _no_real_advisor_machine_f
     monkeypatch.setattr(stage, method, lambda *args: native.load(load, *args))
     monkeypatch.setattr(subprocess, "run", native.command)
     return native
+
+
+class SudoStage:
+    """The installed Mac of a user who is not root: sudo alone changes the server and the hold."""
+
+    def __init__(self, native, program):
+        self.native, self.program = native, str(program)
+        self.password, self.terminal, self.remembered = True, True, False
+        self.asked = 0
+        self.root_steps = []
+
+    def isatty(self):
+        return self.terminal
+
+    def command(self, words, *args, **kwargs):
+        words = list(words)
+        if words[0] != "/usr/bin/sudo":
+            return self.as_user(words, *args, **kwargs)
+        if words[1] == "-v":
+            self.asked += 1
+            self.remembered = self.password
+            return subprocess.CompletedProcess(words, int(not self.password), "", "")
+        assert words[1] == "-n", "sudo may ask only in its own step"
+        if not self.remembered:
+            return subprocess.CompletedProcess(words, 1, "", "sudo: a password is required")
+        return self.as_root(words[2:], *args, **kwargs)
+
+    def as_user(self, words, *args, **kwargs):
+        if words[:2] != [self.program, "server"]:
+            return self.native.original_run(words, *args, **kwargs)
+        assert words[2] == "status", "root alone changes the server of an installed Mac"
+        report = self.native.command(words, *args, **kwargs).stdout
+        for state in ("running", "stopped"):  # its record is in a folder that this user cannot read
+            report = report.replace(f"supervisor: {state}", "supervisor: absent")
+        return subprocess.CompletedProcess(words, 3, report, "")
+
+    def as_root(self, step, *args, **kwargs):
+        done = subprocess.CompletedProcess(step, 0, "", "")
+        if step == ["/usr/bin/true"]:
+            return done
+        self.root_steps.append(step)
+        hold = self.native.hold
+        if step[0] == "/bin/ln":
+            assert step[1] == "-sn" and step[3] == str(hold)
+            hold.symlink_to(step[2])
+        elif step[0] == "/bin/rm":
+            assert step[1:] == [str(hold)]
+            hold.unlink()
+        else:
+            assert step[:2] == [self.program, "server"]
+            done = self.native.command(step, *args, **kwargs)
+        return done
+
+    def verbs(self):
+        return [
+            Path(step[0]).name if step[0] != self.program else step[2] for step in self.root_steps
+        ]
+
+
+@pytest.fixture
+def sudo_stage(native_stage, monkeypatch, tmp_path):
+    from dreamference.advisor import native_model_server
+
+    program = tmp_path / "root-owned-ragon"
+    program.touch()
+    stage = SudoStage(native_stage, program)
+    view = SimpleNamespace(platform="darwin", stderr=sys.stderr, stdin=stage)
+    monkeypatch.setattr(native_model_server, "sys", view)
+    monkeypatch.setattr(native_model_server, "MAC_PROGRAM", program)
+    monkeypatch.setattr(
+        native_model_server.NativeModelServer, "_needs_sudo", classmethod(lambda cls: True)
+    )
+    monkeypatch.setattr(subprocess, "run", stage.command)
+    return stage
+
+
+on_a_mac = pytest.mark.parametrize("native_stage", ["darwin"], indirect=True)
+
+
+@on_a_mac
+def test_a_mac_user_sets_up_and_removes_with_one_password(sudo_stage, capsys):
+    native = sudo_stage.native
+    assert native.setup() == 0, capsys.readouterr().out
+    assert sudo_stage.verbs() == ["ln", "stop"] and not native.running
+    assert native.remove() == 0
+    assert native.running and not native.hold.is_symlink()
+    assert sudo_stage.verbs() == ["ln", "stop", "rm", "start", "status"]
+    assert sudo_stage.asked == 1
+    assert not AdvisorState.read(native.env.root).services_off
+    assert "Could not start" not in capsys.readouterr().out
+
+
+@on_a_mac
+@pytest.mark.parametrize("obstacle", ["no terminal", "wrong password"])
+def test_a_mac_setup_without_an_administrator_changes_nothing(
+    sudo_stage, monkeypatch, capsys, obstacle
+):
+    """The refusal comes before the download, not after it."""
+    if obstacle == "no terminal":
+        sudo_stage.terminal = False
+    else:
+        sudo_stage.password = False
+    native = sudo_stage.native
+    monkeypatch.setattr(AdvisorService, "_fetch", lambda *a: pytest.fail("it downloaded first"))
+    assert native.setup() == 1
+    output = capsys.readouterr().out
+    assert "needs an administrator" in output and "Nothing was changed." in output
+    assert native.running and not native.actions and not sudo_stage.root_steps
+    assert AdvisorState.read(native.env.root).half is None
+    assert sudo_stage.asked == int(obstacle == "wrong password")
+
+
+@on_a_mac
+def test_a_password_forgotten_during_the_download_is_asked_for_again(sudo_stage, monkeypatch):
+    fetch = AdvisorService._fetch
+
+    def slow(*args):
+        done = fetch(*args)
+        sudo_stage.remembered = False
+        return done
+
+    monkeypatch.setattr(AdvisorService, "_fetch", slow)
+    assert sudo_stage.native.setup() == 0
+    assert sudo_stage.asked == 2
+
+
+@on_a_mac
+def test_a_mac_that_cannot_ask_keeps_its_stage_on_removal(sudo_stage, capsys):
+    native = sudo_stage.native
+    assert native.setup() == 0
+    sudo_stage.remembered = sudo_stage.terminal = False
+    capsys.readouterr()
+    assert native.remove() == 1
+    assert "Nothing was changed." in capsys.readouterr().out
+    assert AdvisorState.read(native.env.root).installed and native.hold.is_symlink()
+
+
+@on_a_mac
+def test_a_failed_load_gives_an_installed_mac_its_server_back(sudo_stage):
+    native = sudo_stage.native
+    native.failure = OSError("stage did not start")
+    assert native.setup() == 1
+    assert native.running and not native.hold.is_symlink()
+    assert sudo_stage.verbs() == ["ln", "stop", "rm", "start", "status"]
+
+
+@on_a_mac
+def test_setup_again_after_a_restart_needs_no_password(sudo_stage):
+    """The hold of the earlier setup kept the server off, so nothing is left for root to do."""
+    native = sudo_stage.native
+    assert native.setup() == 0
+    sudo_stage.remembered = sudo_stage.terminal = False
+    native.idle_service = "waiting"
+    assert native.setup() == 0
+    assert sudo_stage.asked == 1 and sudo_stage.verbs() == ["ln", "stop"]
+
+
+@on_a_mac
+def test_root_runs_only_the_program_that_root_installed(sudo_stage):
+    from dreamference.advisor import native_model_server
+
+    assert sudo_stage.native.setup() == 0
+    Path(sudo_stage.program).unlink()
+    with pytest.raises(OSError, match="root runs no other"):
+        native_model_server.NativeModelServer.stop()
+    assert sudo_stage.verbs() == ["ln", "stop"]
+
+
+@on_a_mac
+def test_the_password_is_kept_while_a_stage_loads(sudo_stage, monkeypatch):
+    from dreamference.advisor import native_model_server
+
+    monkeypatch.setattr(native_model_server, "SUDO_KEEP_S", 0.01)
+    kept = threading.Event()
+    server = native_model_server.NativeModelServer
+    monkeypatch.setattr(server, "_is_administrator", classmethod(lambda cls: kept.set() or True))
+    with server.administrator_kept():
+        assert kept.wait(5)
 
 
 def test_native_server_and_stage_never_hold_the_model_together(native_stage):
