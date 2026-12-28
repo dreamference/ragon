@@ -69,5 +69,5 @@ describe("the ragon a live test runs", () => {
   // Only a checkout with its Git directory can tell its key, and only with a Python its scripts run on.
   it.runIf(fs.existsSync(path.resolve(__dirname, "../../../../.git")) && checkoutPython())("reads this checkout's build key", () => {
     expect(checkoutKey()).toMatch(/^[0-9a-f]{12}-[0-9a-f]{12}$/);
-  });
+  }, 60_000); // It starts Python and Git, each slow on a loaded machine.
 });
