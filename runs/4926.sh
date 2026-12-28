@@ -57,7 +57,9 @@ from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 sys.exit(not CodexBrandedBuilder.prepare_source(sys.argv[1]))
 PY
 }
-launcher() {
+launcher() { workspace -p ragon-launcher --lib -- "$@"; }
+# `cargo test` there, of the package the arguments name.
+workspace() {
     (cd "$tree" && "$python" - "$work/export" "$work/target" "$@") <<'PY'
 import os
 import subprocess
@@ -65,11 +67,11 @@ import sys
 
 from dreamference.runner.codex_branded_builder import RELEASE_PROFILE_OVERRIDES, CodexBrandedBuilder
 
-export, target, *filters = sys.argv[1:]
+export, target, *wanted = sys.argv[1:]
 v8 = CodexBrandedBuilder.fetch_rusty_v8(export)
 if not v8:
     sys.exit("no V8")
-command = ["cargo", "test", "--release", "-p", "ragon-launcher", "--lib", "--target-dir", target, "--", *filters]
+command = ["cargo", "test", "--release", "--target-dir", target, *wanted]
 environment = {**os.environ, **v8, **RELEASE_PROFILE_OVERRIDES}
 sys.exit(subprocess.run(command, cwd=f"{export}/codex-rs", env=environment, check=False).returncode)
 PY
@@ -78,7 +80,7 @@ PY
 for part in $parts; do
     case $part in
     python)
-        check "#2615 install.sh writes through no link" 14 pytests tests/test_install_sh_links.py \
+        check "#2615 install.sh writes through no link" 16 pytests tests/test_install_sh_links.py \
             tests/test_install_sh_venv_folder.py::test_a_link_at_the_name_that_marks_a_folder_as_ours_is_refused
         check "#2703 and #2617 the locks of install.sh" 10 pytests tests/test_install_sh_lock.py
         ;;
@@ -86,6 +88,9 @@ for part in $parts; do
         check "#2454 VERSION names the version that runs" 5 crate update-rollback --test version_file
         check "#3731 the archive's own list stays in the tree" 1 crate node-package --lib -- \
             the_tree_keeps_the_archives_own_list
+        check "#3731 a failed unpacking takes back what it made" 2 crate node-package --lib -- \
+            a_bad_last_member_leaves_the_tree what_lies_at_a_name_of_the_archive
+        check "#2454 an interrupted or unsynced VERSION" 2 crate update-rollback --lib -- version_file::tests
         ;;
     launcher)
         rmdir "$tree/codex" 2>/dev/null
@@ -98,6 +103,8 @@ for part in $parts; do
         check "#1905 the delegate" 2 launcher \
             an_update_with_nothing_due_brings_a_delegate_that_is_missing_or_was_left_behind \
             a_delegate_that_the_lists_and_the_release_do_not_agree_on_ends_the_update
+        check "#1905 the delegate says its release" 1 workspace -p ragon-delegate --test commands -- \
+            version_names_the_release_the_program_was_built_as
         check "#2919 and #2454 VERSION" 2 launcher \
             an_update_names_the_version_at_its_own_place_beside_a_record_that_is_not_its_own \
             version_names_the_version_that_starts_after_an_update_and_a_rollback
