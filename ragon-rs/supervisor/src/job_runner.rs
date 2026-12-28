@@ -186,11 +186,9 @@ impl<S: Spawner> Runner<S> {
         let reason = done.watch.reason().or_else(|| done.job.memory_tripped().then_some(Reason::MemoryCap));
         let wall = done.started.elapsed().as_secs();
         let now = job_exec::now();
+        let dir = self.store.job_dir(&done.id);
         let mut repo_slug = None;
         let _ = self.store.update(&done.id, |r| {
-            if !jobs::result_unsaved(r) {
-                repo_slug = r.get("repo").and_then(Value::as_str).map(String::from);
-            }
             if let Some(peak) = peak {
                 r.set("peak_memory_bytes", Value::num(peak as f64));
             }
@@ -214,9 +212,19 @@ impl<S: Spawner> Runner<S> {
             } else if reason.is_some() && jobs::status_of(r) == "done" {
                 r.set("status", Value::str("failed"));
             }
+            if jobs::status_of(r) == "cancelled" {
+                r.set("result_unsaved", Value::Null);
+            }
+            if let Ok(dir) = &dir
+                && jobs::result_unsaved(r)
+            {
+                jobs::note_kept_tree(r, &dir.join(TREE_DIR));
+            } else {
+                repo_slug = r.get("repo").and_then(Value::as_str).map(String::from);
+            }
         });
-        // A killed job leaves its worktree; remove it as exec would have.
-        if let Ok(dir) = self.store.job_dir(&done.id) {
+        // A killed job leaves its worktree; remove it as exec would have, unless its result is only there.
+        if let Ok(dir) = dir {
             let tree = dir.join(TREE_DIR);
             if let Some(slug) = repo_slug
                 && tree.exists()

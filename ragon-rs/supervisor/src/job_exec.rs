@@ -244,6 +244,8 @@ enum Ended {
     Exited(i32),
     /// The runner asked the job to stop; the text is its note.
     Stopped(String),
+    /// [`Ended::Stopped`] before the command was started.
+    NotStarted(String),
 }
 
 fn exit_code(status: ExitStatus) -> i32 {
@@ -313,7 +315,7 @@ fn run(argv: &[String], tree: &Path, tmpdir: Option<&Path>, log: &File, job_id: 
         });
     }
     if let Err(note) = before_a_command(network, stop_file) {
-        return Ended::Stopped(note);
+        return Ended::NotStarted(note);
     }
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -532,15 +534,21 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
         }
     };
     let cut = record.get("airgapped").and_then(Value::as_str) == Some("on");
-    let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
-    if !jobs::result_unsaved(&record) {
+    let code = steps(store, &mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
+    if store.read(id).is_some_and(|r| jobs::status_of(&r) == "cancelled") {
+        record.set("result_unsaved", Value::Null);
+    }
+    if jobs::result_unsaved(&record) {
+        jobs::note_kept_tree(&mut record, &tree);
+    } else {
         remove_tree(&repo, &tree);
     }
     finish(store, id, &mut record, code, started);
     code
 }
 
-fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox, mut network: Network) -> i32 {
+#[allow(clippy::too_many_arguments)]
+fn steps(store: &Store, record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &Path, sandbox: &Sandbox, mut network: Network) -> i32 {
     let id = jobs::id_of(record).to_string();
     let commit_sha = record.get("commit").and_then(Value::as_str).unwrap_or_default().to_string();
     let added = git(&["--git-dir", &path_str(repo), "worktree", "add", "--detach", &path_str(tree), &commit_sha]);
@@ -582,14 +590,11 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
     } else {
         None
     };
-    let mut run_step = |label: &str, argv: Vec<String>| -> Result<i32, String> {
+    let mut run_step = |label: &str, argv: Vec<String>| {
         if !label.is_empty() {
             let _ = writeln!(&*log, "\n--- {label}");
         }
-        match run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file, &mut network) {
-            Ended::Exited(code) => Ok(code),
-            Ended::Stopped(note) => Err(note),
-        }
+        run(&sandbox.wrap(tree, &argv), tree, job_tmp.as_deref(), log, &id, stop_file, &mut network)
     };
     let script = |name: &str, command: &str| {
         shell(command, &stop_file.with_file_name(name)).map_err(|e| format!("cannot write the {name} script: {e}"))
@@ -603,13 +608,13 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
             }
         };
         match run_step(&format!("setup: {setup}"), argv) {
-            Ok(0) => {}
-            Ok(code) => {
+            Ended::Exited(0) => {}
+            Ended::Exited(code) => {
                 record.set("setup_exit_code", Value::num(code));
                 record.set("note", Value::str(format!("the setup command failed (exit {code})")));
                 return code;
             }
-            Err(note) => return stopped(record, note),
+            Ended::Stopped(note) | Ended::NotStarted(note) => return stopped(record, note),
         }
     }
     let command: Vec<String> = record
@@ -617,9 +622,20 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
         .and_then(Value::as_array)
         .map(|c| c.iter().filter_map(Value::as_str).map(String::from).collect())
         .unwrap_or_default();
+    // On disk before the command starts: this process can be killed at any time from here on.
+    record.set("result_unsaved", Value::Bool(true));
+    if let Err(e) = store.update(&id, |r| r.set("result_unsaved", Value::Bool(true))) {
+        record.set("result_unsaved", Value::Null);
+        record.set("note", Value::str(format!("cannot write the job's record: {e}")));
+        return 1;
+    }
     let mut code = match run_step("", command) {
-        Ok(code) => code,
-        Err(note) => return stopped(record, note),
+        Ended::Exited(code) => code,
+        Ended::Stopped(note) => return stopped(record, note),
+        Ended::NotStarted(note) => {
+            record.set("result_unsaved", Value::Null);
+            return stopped(record, note);
+        }
     };
     record.set("exit_code", Value::num(code));
     if code == 0
@@ -633,21 +649,21 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
             }
         };
         match run_step(&format!("test: {test}"), argv) {
-            Ok(test_code) => {
+            Ended::Exited(test_code) => {
                 record.set("test_exit_code", Value::num(test_code));
                 code = test_code;
             }
-            Err(note) => return stopped(record, note),
+            Ended::Stopped(note) | Ended::NotStarted(note) => return stopped(record, note),
         }
     }
     match commit(record, tree, &admin) {
         Ok(branch) => {
             record.set("branch", Value::opt_str(branch));
+            record.set("result_unsaved", Value::Null);
             code
         }
         Err(why) => {
-            record.set("result_unsaved", Value::Bool(true));
-            record.set("note", Value::str(format!("{why}; the job's files are kept on the node in {}", path_str(tree))));
+            record.set("note", Value::str(why));
             if code == 0 { 1 } else { code }
         }
     }

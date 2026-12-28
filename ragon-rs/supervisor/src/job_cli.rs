@@ -565,8 +565,10 @@ fn serve_list(store: &Store) -> i32 {
 
 /// One record projected to the keys `job-list` prints (`LISTED` + `prune_after`).
 pub fn list_entry(record: &Value) -> Value {
-    let mut listed: Vec<(String, Value)> =
-        LISTED.iter().map(|key| (key.to_string(), record.get(key).cloned().unwrap_or(Value::Null))).collect();
+    // Nothing is lost while the job still runs.
+    let hidden = |key: &str| key == "result_unsaved" && !jobs::is_final(jobs::status_of(record));
+    let value = |key: &str| record.get(key).filter(|_| !hidden(key)).cloned().unwrap_or(Value::Null);
+    let mut listed: Vec<(String, Value)> = LISTED.iter().map(|key| (key.to_string(), value(key))).collect();
     let after = prune_after(record).map(Value::str).unwrap_or(Value::Null);
     listed.push(("prune_after".into(), after));
     Value::Object(listed)
