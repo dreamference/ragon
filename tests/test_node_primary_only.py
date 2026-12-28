@@ -803,10 +803,29 @@ def test_an_update_that_cannot_read_the_accounts_leaves_the_ports_as_they_are(
         busy.execute("BEGIN EXCLUSIVE")
         for notice in (False, True):
             assert ClusterUpgrade.run(notice=notice) not in (0, NO_DOOR)
-            assert "cannot be read: database is locked" in capsys.readouterr().err
+            said = capsys.readouterr()
+            assert "cannot be read: database is locked" in (said.out if notice else said.err)
     # The accounts are free again, but the role is still not decided.
-    ClusterUpgrade.run(notice=True)
+    assert ClusterUpgrade.run(notice=True) not in (0, NO_DOOR)
+    assert "`ragon-admin node upgrade`" in capsys.readouterr().out
     assert machine.published == EVERY_INTERFACE and NodeSettings.path().read_bytes() == settings
+    # The next run settles it, and the notice has nothing against a primary that is open.
+    assert ClusterUpgrade.run() == 0 and NodeSettings.auth_primary()
+    assert ClusterUpgrade.run(notice=True) == 0 and machine.published == EVERY_INTERFACE
+
+
+def test_a_notice_leaves_the_ports_alone_while_the_settings_cannot_be_read(machine, added, capsys):
+    """#4749: broken settings do not say whose machine this is, so its people keep their ports."""
+    from dreamference.accounts.accounts_store import AccountsStore
+
+    (ClusterTls.directory() / PAIRED_FILE).unlink(missing_ok=True)
+    AccountsStore(AccountsStore.default_path()).create_user("alice", "correct horse battery")
+    machine.published = EVERY_INTERFACE
+    NodeSettings.path().write_text("{broken")
+    assert ClusterUpgrade.run(notice=True) not in (0, NO_DOOR)
+    assert "`ragon-admin node upgrade`" in capsys.readouterr().out
+    assert machine.published == EVERY_INTERFACE
+    assert NodeSettings.path().read_text() == "{broken"
 
 
 def test_remove_with_lost_pin_keeps_the_pairing_key(added, capsys):

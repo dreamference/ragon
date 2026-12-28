@@ -182,8 +182,10 @@ def test_accounts_that_cannot_be_read_stop_the_upgrade_before_a_change(
         for notice in (False, True):
             assert ClusterUpgrade.run(notice=notice) not in (0, NO_DOOR)
             said = capsys.readouterr()
-            assert "cannot be read: database is locked" in said.err and said.out == ""
-            assert "run `ragon-admin node upgrade`" in said.err
+            # `ragon update` runs the notice and shows only its standard output.
+            told, other = (said.out, said.err) if notice else (said.err, said.out)
+            assert "cannot be read: database is locked" in told and other == ""
+            assert "run `ragon-admin node upgrade`" in told
         assert (
             NodeSettings.path().read_bytes() if NodeSettings.path().exists() else None
         ) == before
