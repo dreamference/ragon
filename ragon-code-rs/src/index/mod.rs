@@ -28,6 +28,10 @@ use host::{Host, SystemdHost};
 
 /// `ragon-code index`: run the plan now when this process can create scopes, else queue it.
 pub fn request_or_run(repo: &Repo, settings: &Settings, exact: bool, wait: bool) -> Result<()> {
+    if let Some(why) = crate::file_limit::scope_hold(repo) {
+        println!("skipped: {why}");
+        return Ok(());
+    }
     if let Some(reason) = quiet_hours::refusal(&crate::paths::home()) {
         anyhow::bail!("{reason}");
     }

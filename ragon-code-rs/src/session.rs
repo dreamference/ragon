@@ -35,7 +35,7 @@ const ABSENT_PROBES: u32 = 2;
 const IDLE_FOR: Duration = Duration::from_secs(600);
 
 pub fn run(repo: Repo, settings: Settings, parent: Option<i32>) -> Result<()> {
-    if !settings.enabled || !repo.is_git {
+    if !settings.enabled || !repo.is_git || crate::file_limit::scope_hold(&repo).is_some() {
         return Ok(());
     }
     let state = repo.state_dir();

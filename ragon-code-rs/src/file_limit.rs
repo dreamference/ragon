@@ -22,8 +22,23 @@ const STATE_DIR: &str = ".dreamference";
 /// Why nothing of the repository is indexed, if that is so: its size without the user's yes, or its
 /// files.
 pub fn held(repo: &Repo, settings: &Settings) -> Option<String> {
-    submodules::large_repo_hold(repo, submodules::LARGE_REPO_BYTES)
+    scope_hold(repo)
+        .map(str::to_string)
+        .or_else(|| submodules::large_repo_hold(repo, submodules::LARGE_REPO_BYTES))
         .or_else(|| too_many_files(repo, settings))
+}
+
+/// Refuse roots that would expose a home directory or the entire filesystem.
+pub fn scope_hold(repo: &Repo) -> Option<&'static str> {
+    let home = crate::paths::home();
+    let home = home.canonicalize().unwrap_or(home);
+    [&repo.root, &repo.main_root]
+        .into_iter()
+        .any(|path| {
+            let root = path.canonicalize().unwrap_or_else(|_| path.clone());
+            (root.has_root() && root.parent().is_none()) || root == home
+        })
+        .then_some("repository: home directory or filesystem root, never indexed")
 }
 
 /// Why the repository is never indexed, if it is over `code_index_max_files` or its files cannot
