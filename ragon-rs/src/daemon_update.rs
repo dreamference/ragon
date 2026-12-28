@@ -334,12 +334,19 @@ fn elevated() -> std::io::Result<bool> {
 
 /// The installed `ragon` as the answer, the script's PATH and the restart name it.
 fn as_named(ragon: PathBuf) -> PathBuf {
-    ragon
+    crate::uninstall::strip_verbatim(&ragon)
 }
 
-/// A version the daemon gave, as `ragon --version` shows it.
+/// A version the daemon gave, as `ragon --version` shows it: Cargo's stamp of a patch release
+/// (`0.9.8+1`, a candidate's `0.9.9-rc.1+2`) is the release `0.9.8.1` (`0.9.9.2-rc.1`).
 fn as_shown(version: &str) -> String {
-    version.to_string()
+    let Some((release, fourth)) = version.split_once('+').filter(|(_, fourth)| fourth.parse::<u64>().is_ok()) else {
+        return version.to_string();
+    };
+    match release.split_once('-') {
+        Some((release, candidate)) => format!("{release}.{fourth}-{candidate}"),
+        None => format!("{release}.{fourth}"),
+    }
 }
 
 /// The last word of `ragon --version`.
