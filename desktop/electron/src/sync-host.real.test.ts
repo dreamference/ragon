@@ -240,10 +240,11 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const nodeConfig = path.join(nodeEnv.HOME!, ".config", "dreamference");
     fs.mkdirSync(nodeConfig, { recursive: true });
     fs.writeFileSync(path.join(nodeConfig, "node-id"), "11111111-1111-4111-8111-111111111111\n");
+    const runCli = (env: NodeJS.ProcessEnv, args: string[]) => spawnSync(ragon as string, args, {
+      env, cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
+    });
     const run = (env: NodeJS.ProcessEnv, ...args: string[]) => {
-      const result = spawnSync(ragon as string, args, {
-        env, cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
-      });
+      const result = runCli(env, args);
       if (result.status !== 0) {
         const reason = result.error?.name ?? result.signal ?? result.status;
         throw new Error(`ragon ${args.slice(0, 2).join(" ")} failed (${reason})`);
@@ -281,7 +282,12 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const pair = (env: NodeJS.ProcessEnv, name: string) => {
       const code = run(nodeEnv, "web", "pair").match(/type this code: (\d{4} \d{4})/)?.[1];
       if (!code) throw new Error("ragon web pair did not issue a sync pairing code");
-      run(env, "sync", "enable", "--no-unit", "--port", String(port), "--name", name, "--code", code);
+      const args = ["sync", "enable", "--no-unit", "--port", String(port), "--name", name, "--code", code];
+      const unsigned = runCli(env, args);
+      expect(unsigned.status).toBe(1);
+      expect(unsigned.stderr.includes("sign in to your primary")).toBe(true);
+      expect(fs.existsSync(path.join(env.CODEX_HOME!, "sync", "device.toml"))).toBe(false);
+      run(env, ...args);
       run(env, "sync", "agent", "--once");
       const config = readConfig(env);
       if (!config || config.hub !== base) throw new Error("SyncHost could not read the CLI's pairing and agent-status files");
