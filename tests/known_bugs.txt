@@ -2,6 +2,7 @@
 # One line per marked test:   <issue number> <repo path>::<test name>
 # Example:                    123 tests/test_example.py::test_the_reported_error
 # The fix removes its line together with the mark. tests/test_known_bugs.py checks both ways.
+355 tests/test_advisor_real.py::test_advisor_effort_reaches_stage
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_with_the_time_limit
 1730 ragon-rs/advise/tests/stream_stages.rs::a_skip_ends_a_silent_probe_without_the_time_limit
 3813 tests/test_ragon_commands_built.py::test_completion_offers_ragons_own_commands
