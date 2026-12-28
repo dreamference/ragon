@@ -56,7 +56,7 @@ impl Front {
     }
 
     /// The internet sign-in (`public_signin::router`) in front of `app`, which only a signed-in
-    /// session reaches. Its expired sessions are swept with every refresh of the names.
+    /// session reaches. Its expired sessions are swept as long as the server runs ([`keep_sessions`]).
     pub fn signin(service: Arc<crate::public_signin::Service>, app: axum::Router) -> Self {
         Self { router: crate::public_signin::router(service.clone(), app), signin: Some(service), server: None }
     }
@@ -88,7 +88,7 @@ pub const STORE: &str = ".config/dreamference/web-public";
 pub const TLS_PORT: u16 = 3443;
 pub const HTTP_PORT: u16 = 3480;
 const MAX_SETTINGS: u64 = 4096;
-const RELOAD_EVERY: Duration = Duration::from_secs(60);
+pub(crate) const RELOAD_EVERY: Duration = Duration::from_secs(60);
 const AIRGAP_CHECK: Duration = Duration::from_secs(5);
 /// How long a shutdown waits for an unwritten "off" record before it reports failure.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(30);
@@ -279,6 +279,8 @@ fn read_credential(home: &Path) -> Result<Vec<u8>, String> {
 pub struct Running {
     stop: tokio::sync::watch::Sender<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// Not one of `tasks`: it outlives the listeners, and a stop does not wait for the primary.
+    upkeep: Option<Upkeep>,
     permit: RestartPermit,
     tripped: Arc<AtomicBool>,
     /// The bound TLS and port-80 addresses.
@@ -289,6 +291,31 @@ pub struct Running {
     /// Set while the air gap closed the page but the "off" record could not be written (cleared when a
     /// retry succeeds): the page is closed either way, and the service says it.
     unrecorded: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+/// [`keep_sessions`], ended with the [`Running`] that holds it.
+#[derive(Debug)]
+struct Upkeep(tokio::task::JoinHandle<()>);
+
+impl Drop for Upkeep {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Ends the sessions past a lifetime (PW-30) and revokes their tokens; once the page is closed, whatever
+/// closed it, no session can be used again in this process and all of them end. It goes on after that:
+/// the primary may be away just then, and a sign-in that was under way may still make a session.
+async fn keep_sessions(signin: Arc<crate::public_signin::Service>, closed: tokio::sync::watch::Receiver<bool>, every: Duration) {
+    loop {
+        tokio::time::sleep(every).await;
+        let over = *closed.borrow();
+        if over {
+            signin.end_all().await;
+        } else {
+            signin.sweep().await;
+        }
+    }
 }
 
 impl Running {
@@ -321,6 +348,11 @@ impl Running {
                     let _ = task.await;
                 }
             }
+        }
+        // What is still owed to the primary stays in the journal for the next server.
+        if let Some(mut upkeep) = self.upkeep {
+            upkeep.0.abort();
+            let _ = (&mut upkeep.0).await;
         }
         if let Some(reason) = self.unrecorded.lock().map_err(|e| e.to_string())?.clone() {
             return Err(reason);
@@ -380,6 +412,7 @@ pub async fn start_on(
     airgap_check: Duration,
     reload_every: Duration,
 ) -> Result<Option<Running>, String> {
+    tokio::spawn(crate::public_log::keep_expiring(home.join(crate::public_log::FOLDER), reload_every));
     let signin = front.signin.clone();
     let started = serve_on(home, front, tls_addr, http_addr, airgap_on, airgap_check, reload_every).await;
     // A page that is off (`disable` restarts the server) still owes the primary the revocation of
@@ -466,9 +499,6 @@ async fn serve_on(
                     }
                     said = kept;
                 }
-                if let Some(signin) = &signin {
-                    signin.sweep().await;
-                }
             }
         }));
     }
@@ -527,7 +557,7 @@ async fn serve_on(
                 tripped.store(true, Ordering::Release);
                 eprintln!("/airgapped is on: the public page is closed");
                 let _ = stop.send(true);
-                // PW-55: every internet session ends, and its token is revoked.
+                // PW-55: every internet session ends, and its token is revoked (`keep_sessions` retries).
                 if let Some(signin) = closing.clone() {
                     tokio::spawn(async move { signin.end_all().await });
                 }
@@ -553,7 +583,8 @@ async fn serve_on(
             }
         }));
     }
-    Ok(Some(Running { stop, tasks, permit, tripped, tls_addr: bound_tls, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
+    let upkeep = signin.map(|signin| Upkeep(tokio::spawn(keep_sessions(signin, stopped, reload_every))));
+    Ok(Some(Running { stop, tasks, upkeep, permit, tripped, tls_addr: bound_tls, http_addr, name: settings.name, staging: settings.staging, unrecorded }))
 }
 
 #[cfg(all(test, unix))]

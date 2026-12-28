@@ -1526,6 +1526,11 @@ async fn serve_command(args: &[String], environment: &Environment, runner_gate: 
     // that cannot start is said once and the LAN server serves on without it.
     // Never on a secondary: the public page is a page too.
     let public = if elsewhere {
+        // What the page logged while this machine was a primary still expires.
+        tokio::spawn(crate::public_log::keep_expiring(
+            environment.home.join(crate::public_log::FOLDER),
+            crate::public_wiring::RELOAD_EVERY,
+        ));
         None
     } else {
         // The internet sign-in in front of this server's router; 401 everywhere when it cannot be built.
