@@ -2148,7 +2148,6 @@ fn dotnet_can_lock_under_the_account_home_when_home_is_elsewhere() {
 #[test]
 #[cfg(target_os = "linux")]
 fn index_runs_the_executing_indexers_only_with_exact() {
-    use std::os::unix::fs::PermissionsExt;
     let _env = env();
     let Some(cli) = Cli::new() else { return };
     let fake = cli.dir.path().join("fake");

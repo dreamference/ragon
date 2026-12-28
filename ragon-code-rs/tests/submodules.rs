@@ -5,7 +5,6 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use common::{fixture, git, Fixture};
 use ragon_code::changed::GitView;
