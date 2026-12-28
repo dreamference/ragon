@@ -113,8 +113,7 @@ pub fn engine_asset(tag: &str) -> String {
 /// Refuses when `exe` is the node's own `bin/ragon`: it must not replace itself (the daemon's copy
 /// is updated from the client's `ragon`, with `sudo -H ragon update`).
 pub fn refuse_node_own(exe: &Path, node: &MacNode) -> anyhow::Result<()> {
-    let resolved = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    if resolved(exe).starts_with(resolved(&node.prefix)) {
+    if crate::node_update::is_in(exe, &node.prefix, |place| place)? {
         bail!(
             "this ragon ({}) is the node daemon's own copy; nothing was changed. Update with the client's: \
              sudo -H ragon update (the one your shell finds, installed for your user)",

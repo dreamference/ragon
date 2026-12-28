@@ -100,7 +100,9 @@ fn fit(folder: &Path, home: &Path) -> Result<PathBuf, String> {
     if !real.is_dir() {
         return Err("it is not a folder".into());
     }
-    if home.canonicalize().unwrap_or_else(|_| home.to_path_buf()).starts_with(&real) {
+    let home = crate::node_update::resolved(home)
+        .map_err(|error| format!("whether it holds the home folder is not known: {}: {error}", home.display()))?;
+    if home.starts_with(&real) {
         return Err("it is the home folder, or one above it".into());
     }
     if is_mount_point(&real) {

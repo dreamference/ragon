@@ -80,10 +80,33 @@ pub fn parse_record(text: &str, root: &Path) -> Option<NodeInstall> {
     })
 }
 
-/// A path in the form two spellings of the same file share: resolved (junctions and links
-/// followed, when it exists), without Windows' `\\?\` prefix, and case-folded on Windows.
-fn comparable(path: &Path) -> PathBuf {
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+/// `path` with its junctions and links followed; as it is when it does not exist. Only "not found" says
+/// that: whatever else keeps it from being followed is an error (tracker #4313).
+pub(crate) fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    match path.canonicalize() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        other => other,
+    }
+}
+
+/// Whether `exe` is in the node's folder `own`, by the form of both that `spelled` gives.
+pub(crate) fn is_in(exe: &Path, own: &Path, spelled: fn(PathBuf) -> PathBuf) -> anyhow::Result<bool> {
+    let place = |path: &Path| {
+        let place = resolved(path).with_context(|| {
+            format!(
+                "could not tell whether this ragon ({}) is the node's own copy, so nothing was changed: {}",
+                exe.display(),
+                path.display()
+            )
+        });
+        place.map(spelled)
+    };
+    Ok(place(exe)?.starts_with(place(own)?))
+}
+
+/// A resolved path in the form two spellings of the same file share: without Windows' `\\?\` prefix, and
+/// case-folded on Windows.
+fn comparable(resolved: PathBuf) -> PathBuf {
     let text = resolved.to_string_lossy();
     let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
     PathBuf::from(if cfg!(windows) { text.to_lowercase() } else { text.to_string() })
@@ -91,7 +114,8 @@ fn comparable(path: &Path) -> PathBuf {
 
 /// Whether the launcher resolves into the node distribution, including through its PATH junction.
 pub(crate) fn launcher_is_under(exe: &Path, root: &Path) -> bool {
-    comparable(exe).starts_with(comparable(root))
+    let place = |path: &Path| comparable(resolved(path).unwrap_or_else(|_| path.to_path_buf()));
+    place(exe).starts_with(place(root))
 }
 
 /// Refuses when `exe` is one of the node's own files (under `%ProgramFiles%\Ragon`, reached
@@ -99,7 +123,7 @@ pub(crate) fn launcher_is_under(exe: &Path, root: &Path) -> bool {
 /// the running service's tree would put a new client beside the old engine with no job check,
 /// stop or rollback, so `ragon update` stops here, before anything is downloaded.
 pub fn refuse_node_own(exe: &Path, install: &NodeInstall) -> anyhow::Result<()> {
-    if launcher_is_under(exe, &install.root) {
+    if is_in(exe, &install.root, comparable)? {
         let client = std::env::var_os("LOCALAPPDATA")
             .map(|base| PathBuf::from(base).join(r"Programs\Ragon\bin\ragon.exe").display().to_string())
             .unwrap_or_else(|| r"%LOCALAPPDATA%\Programs\Ragon\bin\ragon.exe".to_string());
