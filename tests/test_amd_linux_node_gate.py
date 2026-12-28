@@ -446,6 +446,54 @@ def test_dry_run_default_full_and_preview_staging(tmp_path: Path, stand_in: str)
             assert status == "dry", (check, detail)
 
 
+@pytest.mark.parametrize("required_passes", [True, False])
+def test_short_stage_runs_only_required_amd_rows(
+    tmp_path: Path, stand_in: str, required_passes: bool
+) -> None:
+    """Short runs every G1-G18 row and never starts the deferred probes."""
+    _StandIn.expected_token = "test-gate-token"
+    token_file = tmp_path / "token"
+    token_file.write_text("test-gate-token\n", encoding="utf-8")
+    fs_root = _write_fake_strix_fs(tmp_path / "fs")
+    evidence = _write_full_evidence(tmp_path / "evidence")
+    probes = GATE.parent / "node_gate_probes"
+    for row in ("G18", "G19", "G20"):
+        probe = probes / f"{row}.sh"
+        fixture = evidence / f"{row}.env"
+        if row == "G18" and not required_passes:
+            fixture.write_text("", encoding="utf-8")
+        probe.write_text(
+            f'#!/bin/sh\ntouch "{tmp_path / row}"\ngrep -v "^probe_" "{fixture}"\n',
+            encoding="utf-8",
+        )
+        probe.chmod(0o755)
+
+    code, rows, report, output = _run_gate(
+        tmp_path,
+        "--stage",
+        "short",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        "--candidate",
+        CANDIDATE,
+        "--auth-token-file",
+        str(token_file),
+        env_overrides={"AMD_LINUX_FS": str(fs_root)},
+    )
+
+    assert list(rows) == ALL_CHECKS, output
+    assert code == (0 if required_passes else 1), report
+    for row in ALL_CHECKS[:17]:
+        assert rows[row][0] == "pass", rows[row]
+    assert rows["G18"][0] == ("pass" if required_passes else "fail")
+    assert (tmp_path / "G18").exists()
+    for row in ("G19", "G20"):
+        assert rows[row] == ("deferred", "0.9.13 (#5250)")
+        assert not (tmp_path / row).exists()
+
+
 def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in: str) -> None:
     """All 20 checks pass and exit 0 when Strix Halo hardware, node services and C1-C5 pass."""
     _StandIn.expected_token = "test-gate-token"
@@ -859,3 +907,29 @@ def test_the_g12_probe_is_the_live_sidecar_suite_and_fails_unarmed(tmp_path: Pat
         ["bash", str(probe)], env=env, capture_output=True, text=True, check=False
     )
     assert done.returncode != 0 and "search_ok=1" not in done.stdout
+
+
+@pytest.mark.parametrize(
+    "platform,gate",
+    [
+        ("amd", "amd_linux_node_gate.sh"),
+        ("mac", "mac_node_gate.sh"),
+    ],
+)
+def test_every_required_evidence_row_has_a_probe(platform: str, gate: str) -> None:
+    """The actual gate's full evidence checks have executable probes for their platform."""
+    scripts = REPO / "scripts"
+    source = (scripts / gate).read_text()
+    required = set(re.findall(r"^  need_evidence (G\d+) \|\| return", source, re.MULTILINE))
+    assert required
+    probes = scripts / "node_gate_probes"
+    split = {"G4", "G5", "G6", "G8"}
+    missing = {
+        row
+        for row in required
+        if not os.access(
+            probes / f"{row}{'-mac' if platform == 'mac' and row in split else ''}.sh",
+            os.X_OK,
+        )
+    }
+    assert not missing, f"{platform} lacks executable probes for {sorted(missing)}"
