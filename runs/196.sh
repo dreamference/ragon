@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# est_minutes=12 needs=none platform=linux,spark,mac scope=shared kit=none tools=cargo,python3
+# est_minutes=12 needs=none platform=linux,spark,mac scope=platform-specific kit=none tools=cargo,python3
+# hosted=true workflow=release-dry-run.yml,build-clients.yml,windows.yml
 # covers: the watchdog's kill and hang repairs, the record of its actions across a restart and the delivery of its
 # alert, as built. The hardware reset timer is not built and is not shown here (tracker #196 names where it moved).
 # Two halves. The tests run on this machine, against a stand-in for the computer and for the Matrix service. The real
