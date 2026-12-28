@@ -1033,18 +1033,17 @@ fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf,
         return None;
     }
     let file = install_dir.parent()?.join(APP_RECORD);
+    let record_is_absent = || file.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
     let text = match root {
         None => match std::fs::read_to_string(&file) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            // A dangling link is a record entry the user needs to fix.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound && record_is_absent() => return None,
             Err(error) => {
                 return app_left(format!("{} cannot be read ({error}). Make it readable and run `ragon update` again", file.display()));
             }
         },
-        // No record, no app: nothing to say. One that cannot be looked at is judged below.
-        Some(_) if std::fs::symlink_metadata(&file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {
-            return None;
-        }
+        Some(_) if record_is_absent() => return None,
         Some(root) => match roots_record(&file, root, false).and_then(|opened| Ok(std::io::read_to_string(opened)?)) {
             Ok(text) => text,
             Err(_) => {
