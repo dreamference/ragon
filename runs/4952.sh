@@ -2,7 +2,7 @@
 # est_minutes=40
 # Work package #4952, desktop approvals, scheduled tasks and sign-in messages: #2656, #1193, #1048, #1264,
 # #2778, #3932, #1188 and the unit tests of #2178. The tests of the committed head, in a copy of it.
-# PARTS picks some: python desktop crates launcher. PYTHON names an interpreter with the `dev` extra; the
+# PARTS picks some: python desktop approval-compat crates launcher. PYTHON names an interpreter with the `dev` extra; the
 # desktop part needs Node with npm, the crates Cargo, the launcher part the pinned codex checkout (CODEX).
 # WORK_DIR keeps the copy, the builds and the logs. Nothing outside is asked, no model is used.
 set -u
@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.." || exit 1
 head=$(git rev-parse HEAD) || exit 1
 pin=$(git ls-tree HEAD codex | awk '{ print $3 }')
 codex=$(cd "${CODEX:-codex}" 2>/dev/null && pwd)
-all="python desktop crates launcher"
+all="python desktop approval-compat crates launcher"
 parts=${PARTS:-$all}
 python=${PYTHON:-python3}
 [ -n "${PYTHON:-}" ] || [ ! -x .venv/bin/python ] || python=$PWD/.venv/bin/python
@@ -85,8 +85,51 @@ sys.exit(subprocess.run(command, cwd=f"{export}/codex-rs", env=environment, chec
 PY
 }
 
+saved_approvals() {
+    (cd "$tree" && node --input-type=module) <<'JS'
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ApprovalPolicies } from "./desktop/electron/src/approval-policies.ts";
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), "saved-approvals-"));
+try {
+    const granular = { granular: { sandbox_approval: false, rules: true, skill_approval: true,
+        request_permissions: true, mcp_elicitations: true } };
+    fs.writeFileSync(path.join(home, "desktop-approval-policies.json"), JSON.stringify({
+        plain: "never",
+        granular,
+    }));
+    for (const [threadId, ownPolicy] of Object.entries({ plain: "never", granular })) {
+        const policies = new ApprovalPolicies(home);
+        policies.incoming({ id: 1, result: { thread: { id: threadId },
+            approvalPolicy: "on-request", approvalsReviewer: "auto_review" } });
+        const leave = { threadId, permissions: ":workspace" };
+        policies.outgoing(2, "thread/settings/update", leave, false);
+        assert.deepEqual(leave.approvalPolicy, ownPolicy);
+        policies.incoming({ id: 2, result: {} });
+
+        const reopened = new ApprovalPolicies(home);
+        const turn = { threadId };
+        reopened.outgoing(3, "turn/start", turn, false);
+        assert.deepEqual(turn.approvalPolicy, ownPolicy);
+        reopened.incoming({ id: 3, result: {} });
+        const next = { threadId };
+        new ApprovalPolicies(home).outgoing(4, "turn/start", next, false);
+        assert.equal(next.approvalPolicy, undefined);
+    }
+} finally {
+    fs.rmSync(home, { recursive: true, force: true });
+}
+JS
+}
+
 for part in $parts; do
     case $part in
+    approval-compat)
+        check "saved approval policies survive an upgrade and restart (#1048)" saved_approvals
+        ;;
     python)
         check "#1193 the account service, #1264 the release job, the parity list" pytests tests/test_accounts_oauth.py \
             tests/test_desktop_real_launcher_gate.py tests/test_desktop_parity.py tests/test_desktop_work.py
