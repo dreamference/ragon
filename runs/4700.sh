@@ -9,6 +9,8 @@ export RUNNER_TEMP="$fixture/runner"
 export CARGO_TARGET_DIR="$fixture/target"
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4}
 mkdir "$RUNNER_TEMP"
+# The step copies crates and writes beside them; RUN_REPO is read only.
+copy_source .github ragon-rs contracts
 python3 - "$RUN_REPO/.github/workflows/windows.yml" > "$fixture/step.sh" <<'PY'
 import sys
 import yaml
@@ -20,7 +22,7 @@ if step.get("shell") != "bash":
     raise ValueError("Expected the standalone crate gate to use Bash")
 print(step["run"])
 PY
-(cd "$RUN_REPO" && bash -e -o pipefail "$fixture/step.sh") > "$RUN_EVIDENCE/standalone.log" 2>&1 || {
+(cd "$fixture/source" && bash -e -o pipefail "$fixture/step.sh") > "$RUN_EVIDENCE/standalone.log" 2>&1 || {
     tail -30 "$RUN_EVIDENCE/standalone.log" >&2
     exit 1
 }
