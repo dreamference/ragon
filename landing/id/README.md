@@ -101,4 +101,4 @@ Ingin menemukan Ragon lagi saat perangkat keras Anda siap? Buka [dreamference/ra
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX, dan DGX Spark adalah merek dagang NVIDIA Corporation. AMD dan Ryzen adalah merek dagang Advanced Micro Devices, Inc. Apple, Mac, dan macOS adalah merek dagang Apple Inc. Windows adalah merek dagang Microsoft Corporation. Ragon tidak berafiliasi dengan perusahaan-perusahaan tersebut dan tidak mendapat dukungan resmi dari satu pun di antaranya.

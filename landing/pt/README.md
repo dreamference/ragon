@@ -101,4 +101,4 @@ Quer encontrar o Ragon de novo quando seu hardware estiver pronto? Abra [dreamfe
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX e DGX Spark são marcas comerciais da NVIDIA Corporation. AMD e Ryzen são marcas comerciais da Advanced Micro Devices, Inc. Apple, Mac e macOS são marcas comerciais da Apple Inc. Windows é uma marca comercial da Microsoft Corporation. O Ragon não tem vínculo com nenhuma dessas empresas nem é endossado por elas.

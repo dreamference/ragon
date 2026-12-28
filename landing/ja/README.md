@@ -97,8 +97,8 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ## GitHub で Ragon にスターを付ける
 
-ハードウェアの準備ができたら、もう一度 Ragon を見つけたいですか？そのときは [dreamference/ragon](https://github.com/dreamference/ragon) を開いて、**Star** を選択してください。
+ハードウェアの準備ができたときに Ragon をすぐに見つけられるよう、今のうちに [dreamference/ragon](https://github.com/dreamference/ragon) を開いて **Star** を選択してください。
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA、DGX、DGX Spark は NVIDIA Corporation の商標です。AMD と Ryzen は Advanced Micro Devices, Inc. の商標です。Apple、Mac、macOS は Apple Inc. の商標です。Windows は Microsoft Corporation の商標です。Ragon はこれらのいずれの企業とも提携しておらず、いずれの企業からも推奨を受けていません。

@@ -11,7 +11,7 @@ Ragon na coding agent and chat assistant wey you fit use for terminal, abi insid
 
 [**Install**](#install) | [**Star Ragon for GitHub**](https://github.com/dreamference/ragon)
 
-## Why Ragon
+## Why you go choose Ragon?
 
 - **No cloud account.** Na your own node you dey sign in to. No bill per token, and no usage telemetry. [Di privacy details](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Web search na optional.** When you abi di agent ask for search, di query dey go to search engine, and e fit carry text from your project.
@@ -91,7 +91,7 @@ Writing speed dey count how many tokens dem generate per second. Reading speed d
 ## Wetin you fit use am do
 
 - **Terminal agent.** E dey edit files, and e dey run commands and tests under your sandbox and approval settings. Di model dey support up to 262,144 tokens of context; wetin session go get depend on di configuration of your node.
-- **Night Shift.** Turn am on for your Linux node, then queue task with `/night add`. Each local task dey leave branch wey you go review and merge.
+- **Night Shift.** Turn am on for your Linux node, then queue task with `/night add`. Each local task dey leave branch wey you fit review and merge.
 - **Chats and images.** 128 GB DGX Spark bin serve ten conversations at di same time for di [2026-11-30 test](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md). Image input to di model dey work for DGX Spark; AMD and Apple silicon nodes dey take text and code.
 - **Your skills.** Ragon dey read di `SKILL.md` instructions wey qualify from Claude Code, Gemini CLI, OpenClaw and Hermes. `ragon skill list` dey show di ones wey dey available.
 
@@ -101,4 +101,4 @@ You wan fit find Ragon again when your hardware don ready? Open [dreamference/ra
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX and DGX Spark na trademarks wey belong to NVIDIA Corporation. AMD and Ryzen na trademarks wey belong to Advanced Micro Devices, Inc. Apple, Mac and macOS na trademarks wey belong to Apple Inc. Windows na trademark wey belong to Microsoft Corporation. Ragon no get any official link with any of dem, and none of dem don endorse Ragon.

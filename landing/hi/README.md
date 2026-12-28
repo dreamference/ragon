@@ -101,4 +101,4 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX और DGX Spark, NVIDIA Corporation के ट्रेडमार्क हैं। AMD और Ryzen, Advanced Micro Devices, Inc. के ट्रेडमार्क हैं। Apple, Mac और macOS, Apple Inc. के ट्रेडमार्क हैं। Windows, Microsoft Corporation का ट्रेडमार्क है। Ragon इनमें से किसी भी कंपनी से संबद्ध नहीं है और इनमें से किसी ने भी Ragon का समर्थन नहीं किया है।

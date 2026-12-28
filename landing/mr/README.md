@@ -7,14 +7,14 @@
 
 # तुमच्या स्वतःच्या हार्डवेअरवर Anthropic आणि OpenAI च्या बरोबरीचे AI.
 
-Ragon हा एक कोडिंग एजंट आणि चॅट असिस्टंट आहे, जो टर्मिनलमध्ये किंवा स्वतःची विंडो असलेल्या अ‍ॅपमध्ये चालतो. तो तुमचा प्रोजेक्ट वाचतो, संपादित करतो आणि चाचण्या चालवतो. मॉडेल एका अशा संगणकावर चालतो जो तुमच्या नियंत्रणात आहे; त्याला नोड म्हणतात. त्या नोडवरच काम करा, किंवा तुमच्या नेटवर्कमधील दुसऱ्या संगणकावरून त्याशी कनेक्ट व्हा.
+Ragon हा एक कोडिंग एजंट आणि चॅट असिस्टंट आहे, जो टर्मिनलमध्ये किंवा स्वतःची विंडो असलेल्या अ‍ॅपमध्ये चालतो. तो तुमचा प्रोजेक्ट वाचतो, संपादित करतो आणि चाचण्या चालवतो. मॉडेल तुमच्या नियंत्रणात असलेल्या संगणकावर चालते. त्या संगणकाला नोड म्हणतात. त्या नोडवरच काम करा, किंवा तुमच्या नेटवर्कमधील दुसऱ्या संगणकावरून त्याशी कनेक्ट व्हा.
 
 [**इंस्टॉल**](#install) | [**GitHub वर Ragon ला स्टार द्या**](https://github.com/dreamference/ragon)
 
 ## Ragon का?
 
 - **कोणतेही क्लाउड खाते नाही.** तुम्ही तुमच्याच नोडवर साइन इन करता. प्रति टोकनचे शुल्क नाही, आणि वापराची टेलिमेट्री नाही. [गोपनीयतेची सविस्तर माहिती](https://ragon.dreamference.ai/docs/reference/privacy/).
-- **वेब शोध ऐच्छिक आहे.** तुम्ही किंवा एजंट शोध मागितला, तेव्हा क्वेरी एका शोध इंजिनकडे जाते आणि त्यात तुमच्या प्रोजेक्टमधला मजकूर असू शकतो.
+- **वेब शोध ऐच्छिक आहे.** तुमच्याकडून किंवा एजंटकडून शोधाची विनंती आली की क्वेरी एका शोध इंजिनकडे जाते आणि त्यात तुमच्या प्रोजेक्टमधला मजकूर असू शकतो.
 - **एजंटच्या कमांड्ससाठी नेटवर्क ब्लॉक करा.** Linux वर `/airgapped on` टाइप करा. macOS वर टर्मिनलमध्ये `ragon airgapped default on` चालवा, मग Ragon पुन्हा सुरू करा.
 - **जोडण्या तपासा.** `strace` इंस्टॉल असलेल्या Linux नोडवर, `ragon-admin audit egress` दाखवते की एका चाचणी सत्राने कोणकोणत्या नेटवर्क गंतव्यांशी संपर्क साधला.
 - **ओपन सोर्स, मोफत वजने.** Ragon AGPL v3 अंतर्गत परवानाकृत आहे. त्याचे डिफॉल्ट मॉडेल Qwen3.8-27B आहे, आणि मॉडेलची वजने मोफत डाउनलोड करता येतात.
@@ -22,19 +22,19 @@ Ragon हा एक कोडिंग एजंट आणि चॅट अस�
 <a name="install"></a>
 ## इंस्टॉल
 
-मॉडेल चालवायचे असेल, तर खाली तुमचा नोड निवडा. नोड आधीच तयार आहे? मग क्लायंटच्या कमांड्सकडे जा. नोडवर 44 GB मोकळी डिस्क गृहित ठेवा; Linux किंवा macOS नोड सुमारे 20 GB मॉडेलची वजने डाउनलोड करतो.
+मॉडेल चालवायचे असेल, तर खाली तुमचा नोड निवडा. नोड आधीच तयार आहे? मग क्लायंटच्या कमांड्सकडे जा. नोडच्या डिस्कवर 44 GB जागा मोकळी ठेवा. Linux किंवा macOS नोडवर मॉडेलच्या वजनांसाठी सुमारे 20 GB डेटा डाउनलोड होतो.
 
 नोडच्या सेटअपला अ‍ॅडमिनिस्ट्रेटर अ‍ॅक्सेस लागतो. तुम्ही आधी [Linux आणि macOS इंस्टॉलर](https://github.com/dreamference/ragon/releases/latest/download/install.sh) वाचू शकता.
 
 ### नोड: DGX Spark किंवा त्याला सुसंगत 128 GB सिस्टम
 
-DGX Spark वर DGX OS 7 किंवा समर्थित Ubuntu 24.04 वापरा, त्यासोबत Docker आणि NVIDIA Container Toolkit. Ubuntu 24.04 वर चालणाऱ्या 128 GB च्या AMD Ryzen AI Max+ 395 PC साठी, तोच कमांड चालवण्यापूर्वी ग्राफिक्स मेमरी आरक्षित करण्यासाठी आणि कर्नल व Docker Engine तपासण्यासाठी [AMD सेटअप मार्गदर्शक](https://ragon.dreamference.ai/docs/nodes/amd-linux/) फॉलो करा.
+DGX Spark वर DGX OS 7 किंवा समर्थित Ubuntu 24.04 वापरा. त्यासोबत Docker आणि NVIDIA Container Toolkit वापरा. Ubuntu 24.04 चालणाऱ्या आणि 128 GB मेमरी असलेल्या AMD Ryzen AI Max+ 395 पीसीवर तीच कमांड चालवण्यापूर्वी [AMD सेटअप मार्गदर्शकातील](https://ragon.dreamference.ai/docs/nodes/amd-linux/) सूचनांनुसार ग्राफिक्ससाठी मेमरी राखून ठेवा आणि कर्नल व Docker Engine तपासा.
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
 ```
 
-इंस्टॉलर सर्व्हर सुरू झाले असे सांगितले, की तुमच्या प्रोजेक्टमध्ये टर्मिनल उघडा आणि `ragon` चालवा:
+सर्व्हर सुरू झाल्याचा संदेश इंस्टॉलरने दाखवल्यावर तुमच्या प्रोजेक्टच्या फोल्डरमध्ये टर्मिनल उघडा आणि `ragon` चालवा:
 
 ```bash
 cd your-project && ragon
@@ -86,7 +86,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 | AMD Ryzen AI Max+ 395 वर Windows 11, 128 GB | 38 tok/s | 508 tok/s | 2026-11-30 | [पद्धत](../../release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md) |
 | AMD Ryzen AI Max+ 395 वर Linux, 128 GB | 38.1 tok/s | 450 tok/s | 2026-12-04 | [पद्धत](../../release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md) |
 
-लेखनाच्या वेगात प्रति सेकंद तयार होणाऱ्या टोकन्सची संख्या मोजली जाते. वाचनाच्या वेगात मोजले जाते की मॉडेल प्रॉम्प्ट किती जलद प्रक्रिया करतो. प्रत्येक पद्धतीच्या दुव्यावर त्या मशीनचे वर्कलोड वर्णनले आहे.
+लेखनाचा वेग म्हणजे दर सेकंदाला तयार होणाऱ्या टोकन्सची संख्या. मॉडेल प्रॉम्प्टवर किती वेगाने प्रक्रिया करते हे वाचनाच्या वेगावरून समजते. प्रत्येक पद्धतीच्या दुव्यावर संबंधित मशीनला चाचणीत कोणते काम दिले होते याचे वर्णन आहे.
 
 ## याचा वापर करून तुम्ही काय करू शकता
 
@@ -97,8 +97,8 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ## GitHub वर Ragon ला स्टार द्या
 
-तुमचे हार्डवेअर तयार झाले तेव्हा Ragon पुन्हा शोधायचे आहे? [dreamference/ragon](https://github.com/dreamference/ragon) उघडा आणि **Star** निवडा.
+तुमचे हार्डवेअर तयार झाल्यावर Ragon पुन्हा सहज सापडावे असे वाटते का? [dreamference/ragon](https://github.com/dreamference/ragon) उघडा आणि **Star** निवडा.
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX आणि DGX Spark हे NVIDIA Corporation चे ट्रेडमार्क आहेत. AMD आणि Ryzen हे Advanced Micro Devices, Inc. चे ट्रेडमार्क आहेत. Apple, Mac आणि macOS हे Apple Inc. चे ट्रेडमार्क आहेत. Windows हा Microsoft Corporation चा ट्रेडमार्क आहे. Ragon यापैकी कोणत्याही कंपनीशी संलग्न नाही आणि यापैकी कोणत्याही कंपनीने Ragon ला आपले समर्थन दिलेले नाही.

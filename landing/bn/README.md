@@ -28,7 +28,7 @@ Ragon একটি কোডিং এজেন্ট ও চ্যাট সহ
 
 ### নোড: DGX Spark বা সামঞ্জস্যপূর্ণ 128 GB সিস্টেম
 
-DGX Spark-এ DGX OS 7 ব্যবহার করুন, অথবা সমর্থিত Ubuntu 24.04—সঙ্গে Docker ও NVIDIA Container Toolkit। Ubuntu 24.04-এর 128 GB-এর AMD Ryzen AI Max+ 395 PC-তে একই কমান্ড চালানোর আগে [AMD সেটআপ গাইড](https://ragon.dreamference.ai/docs/nodes/amd-linux/) অনুসরণ করে গ্রাফিক্স মেমরি সংরক্ষণ করুন এবং কার্নেল ও Docker Engine পরীক্ষা করুন।
+DGX Spark-এ Docker ও NVIDIA Container Toolkit-এর সঙ্গে DGX OS 7 অথবা সমর্থিত Ubuntu 24.04 ব্যবহার করুন। আপনার AMD Ryzen AI Max+ 395 পিসিতে 128 GB মেমরি থাকলে এবং তাতে Ubuntu 24.04 চললে, একই কমান্ড চালানোর আগে [AMD সেটআপ গাইড](https://ragon.dreamference.ai/docs/nodes/amd-linux/) অনুসরণ করে গ্রাফিক্সের জন্য মেমরি বরাদ্দ করুন এবং কার্নেল ও Docker Engine পরীক্ষা করুন।
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
@@ -101,4 +101,4 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX ও DGX Spark হলো NVIDIA Corporation-এর ট্রেডমার্ক। AMD ও Ryzen হলো Advanced Micro Devices, Inc.-এর ট্রেডমার্ক। Apple, Mac ও macOS হলো Apple Inc.-এর ট্রেডমার্ক। Windows হলো Microsoft Corporation-এর ট্রেডমার্ক। Ragon এই কোম্পানিগুলোর কোনোটির সঙ্গে যুক্ত নয় এবং সেগুলোর কোনোটিই Ragon-কে আনুষ্ঠানিক সমর্থন দেয়নি।

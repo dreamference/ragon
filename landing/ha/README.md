@@ -22,7 +22,7 @@ Ragon wakilin shirye-shirye ne kuma mataimakin hira ne, yana aiki a cikin termin
 <a name="install"></a>
 ## Shigarwa
 
-Domin samfuri ya iya gudana, ka zaɓi node ɗinka a ƙasa. Kana da node tun? Ka je umarnin abokin ciniki. Ka shirya da 44 GB na sararin faifan da ba a yi amfani da shi ba a kan node; node ɗin Linux ko macOS yana sauke kimanin 20 GB na nauyin samfuri.
+Don gudanar da samfurin, ka zaɓi node ɗinka a ƙasa. Kana da node ɗinka tun da farko? Ka je sashen umarnin shigar da manhajar client. Ka tanadi sarari na 44 GB a faifan node ɗinka. Node ɗin Linux ko macOS yana sauke kimanin 20 GB na ma’aunan samfurin.
 
 Saitin node na buƙatar haƙƙin mai gudanarwa. Za ka iya [karanta mai shigarwa na Linux da macOS](https://github.com/dreamference/ragon/releases/latest/download/install.sh) da farko.
 
@@ -34,13 +34,13 @@ A kan DGX Spark, ka yi amfani da DGX OS 7 ko Ubuntu 24.04 da ake tallafawa, tare
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
 ```
 
-Lokacin da mai shigarwa ya sanar da cewa kumburi ya fara aiki, ka buɗe terminal a cikin aikinka, sannan ka gudanar da `ragon`:
+Idan manhajar shigarwa ta nuna cewa sabar ta fara aiki, ka buɗe terminal a babban fayil ɗin aikinka, sannan ka gudanar da `ragon`:
 
 ```bash
 cd your-project && ragon
 ```
 
-Idan na'urar ba ta cancanta zama node ba, mai shigarwa na iya shigar da abokin ciniki kawai, don haka ka karanta taƙaitaccen bayaninsa.
+Idan na’urar ba ta cika sharuɗɗan zama node ba, mai yiwuwa manhajar shigarwa ta shigar da manhajar client kawai. Don haka ka karanta taƙaitaccen bayanin da ta nuna.
 
 ### Node: Kwamfutar Apple silicon mai M5 ko sama da haka
 
@@ -58,7 +58,7 @@ Siga ta gwaji ce, ba a sa mata hannu ba: dole ne a kashe Smart App Control. Ka g
 & ([scriptblock]::Create((irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1))) -Role node
 ```
 
-### Abokin ciniki: Linux ko macOS
+### Manhajar client: Linux ko macOS
 
 Linux (x86-64 ko Arm64), ko macOS 12 ko sama da haka:
 
@@ -66,7 +66,7 @@ Linux (x86-64 ko Arm64), ko macOS 12 ko sama da haka:
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role client
 ```
 
-### Abokin ciniki: Windows 11
+### Manhajar client: Windows 11
 
 Siga ta gwaji ce, ba a sa mata hannu ba: dole ne a kashe Smart App Control.
 
@@ -92,7 +92,7 @@ Gudun rubutu yana ƙidaya yawan token da aka samar a kowace daƙiƙa. Gudun kara
 
 - **Wakilin terminal.** Yana gyara fayiloli, yana gudanar da umarni da gwaje-gwaje, bisa saitinka na sandbox da na amincewa. Samfuri yana goyon bayan mahalli mai token har zuwa 262,144; abin da zama zai samu ya danganta da saitunan node ɗinka.
 - **Night Shift.** Ka kunna shi a kan node ɗinka na Linux, sannan ka saka aiki a jere da `/night add`. Kowane aiki na gida yana barin reshe domin ka duba shi ka haɗa shi.
-- **Hirarraki da hotuna.** DGX Spark mai 128 GB ta yi hidimar hirarraki 10 a lokaci guda a [gwajin 2026-11-30](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md). Shigarwar hoto zuwa samfuri tana aiki a DGX Spark; nodi na AMD da na Apple silicon suna ɗaukar rubutu da lamba.
+- **Hirarraki da hotuna.** A [gwajin 2026-11-30](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md), DGX Spark mai ƙwaƙwalwar 128 GB ta gudanar da hirarraki goma a lokaci guda. A kan DGX Spark, za ka iya ba samfurin hoto. Node ɗin AMD da na Apple silicon suna karɓar rubutu da lambar shirin kwamfuta.
 - **Ƙwarewarka.** Ragon yana karanta umarnin `SKILL.md` da suka cancanta daga Claude Code, Gemini CLI, OpenClaw da Hermes. `ragon skill list` yana nuna waɗanda ke akwai.
 
 ## Ba Ragon tauraro a GitHub
@@ -101,4 +101,4 @@ Kana son sake samun Ragon lokacin da na'urarka ta shirya? Ka buɗe [dreamference
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA da DGX da DGX Spark alamomin kasuwanci ne na NVIDIA Corporation. AMD da Ryzen alamomin kasuwanci ne na Advanced Micro Devices, Inc. Apple da Mac da macOS alamomin kasuwanci ne na Apple Inc. Windows alamar kasuwanci ce ta Microsoft Corporation. Ragon ba shi da alaƙa da ko ɗaya daga cikin waɗannan kamfanoni, kuma babu wanda ya ba Ragon goyon bayansa.
