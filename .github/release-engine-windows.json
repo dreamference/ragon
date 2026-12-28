@@ -2,6 +2,7 @@
   "version": "0.9.12",
   "engine_commit": "242c6dde6bea2b5109533d5bc8df8a0d813cb55c",
   "input_dir": "C:\\ragon-release\\engine-242c6dde6bea",
+  "check_model_dir": "C:\\ragon-release\\Qwen3.8-27B-NVFP4",
   "proven_zip_sha256": "39e412403497a843ba359762b7cf586fc481663ff51ff796697982acc2a05fda",
   "files": {
     "amd_comgr.dll": "213db0bedaa07027ce136ba1797299a2b0cfa2c6bb33584ce3861be8be067937",

@@ -21,6 +21,13 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   ([release-notes.md](release-notes.md)). The release-note job fails without them.
 - The engine pins (`.github/release-engine-macos.json`, `.github/release-engine-windows.json`) name the
   version being drafted.
+- The Windows release runner holds the checkpoint the Windows pin's `check_model_dir` names (the default
+  model, readable by the runner's account), with its GPU free: the engine job serves one completion from
+  the packed zip (`scripts/ci/windows_engine_zip_check.py`) and fails without it.
+- The Windows pin moves at the cut: the release stages the engine built from its frozen engine line and changes
+  the pin's version, commit, `input_dir` and hashes together. That engine must contain ragon-engine `b0b78b91`:
+  the engine of 0.9.11 (`7014eb5d`) counts host memory instead of the GPU's own under the runner's service
+  account and refuses the model, so the completion fails and nothing is uploaded, in a dry run too.
 - The commit's `.github/workflows` equals the default branch's: GitHub refuses the run's token a release on
   any other commit (HTTP 403, the last job). The first job compares them
   (`scripts/release_workflow_files.py`); the repository variable `RELEASE_WORKFLOW_CHECK` is `off`,
@@ -44,6 +51,9 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
 
 1. **Every change that goes into the release is on main** before the steps below start. A change that lands
    later either waits for the next release or starts the rehearsal again.
+   The engine pins land in this step. For 0.9.12, PR 2004 (the Windows engine job's check that the packed
+   engine answers) lands together with the 0.9.12 Windows engine pin or after it, never before: with the
+   engine of 0.9.11 still pinned, every release dry run fails at that check.
 2. **The English notes are final**, then the 19 translations: Ragon rows first (one `ragon exec` row per
    language, the same prompt as the release-note job), the small model only for a row that Ragon cannot
    do. Each file passes `scripts/release_notes.py --check-row`, the folder passes `--check-bundle`, and a
