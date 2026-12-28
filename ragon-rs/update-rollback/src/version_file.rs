@@ -124,3 +124,68 @@ fn put(file: &Path, text: &str) -> Result<()> {
         said.lines().next().unwrap_or("no reason given")
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::PUT;
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+    use std::process::{Command, Stdio};
+
+    /// The helper as `put` starts it, told that `length` bytes come, and given `input`.
+    fn publish(file: &Path, length: usize, input: &[u8], path: &str) -> bool {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", PUT, "sh"])
+            .arg(file)
+            .arg(length.to_string())
+            .env("PATH", path)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        child.wait().unwrap().success()
+    }
+
+    /// A program that ends while it hands the text over leaves the helper a plain end of input (tracker #2454).
+    #[test]
+    fn a_publisher_that_ends_before_the_text_is_whole_changes_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("VERSION");
+        std::fs::write(&file, "v1\n").unwrap();
+        for part in [&b""[..], b"v"] {
+            assert!(!publish(&file, 3, part, "/usr/bin:/bin"), "{part:?}");
+            assert_eq!(std::fs::read(&file).unwrap(), b"v1\n", "{part:?}");
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1, "{part:?}");
+        }
+        assert!(publish(&file, 3, b"v2\n", "/usr/bin:/bin"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"v2\n");
+    }
+
+    /// The new file is on the disk before it takes the name, and the name after (tracker #2454).
+    #[test]
+    fn the_file_is_synced_before_and_the_folder_after_it_takes_the_name() {
+        let folder = tempfile::tempdir().unwrap();
+        let (file, stubs) = (folder.path().join("VERSION"), folder.path().join("stubs"));
+        std::fs::write(&file, "v1\n").unwrap();
+        std::fs::create_dir(&stubs).unwrap();
+        // Notes what it is asked to sync, and what the file holds then.
+        let log = stubs.join("log");
+        let stub = format!(
+            "#!/bin/sh\necho \"$1 $(cat '{}')\" >> '{}'\n",
+            file.display(),
+            log.display()
+        );
+        std::fs::write(stubs.join("sync"), stub).unwrap();
+        std::fs::set_permissions(stubs.join("sync"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!("{}:/usr/bin:/bin", stubs.display());
+        assert!(publish(&file, 3, b"v2\n", &path));
+        let log = std::fs::read_to_string(&log).unwrap_or_default();
+        let calls: Vec<&str> = log.lines().collect();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        let new = format!("{}.", file.display());
+        assert!(calls[0].starts_with(&new) && calls[0].ends_with(" v1"), "{calls:?}");
+        assert_eq!(calls[1], format!("{} v2", folder.path().display()));
+    }
+}

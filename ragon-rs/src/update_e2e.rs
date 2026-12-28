@@ -673,7 +673,8 @@ fn an_update_with_nothing_due_leaves_version_to_a_newer_release_that_got_in_firs
 #[cfg(target_os = "linux")]
 fn serve_delegate(signer: &SigningKey, carried: bool) -> Served {
     let asset = format!("{DELEGATE_COMMAND}-{}.gz", target().unwrap());
-    let archive = gz(&program("delegate from the release"));
+    let release = format!("#!/bin/sh\n# delegate from the release\necho 'ragon-delegate {OLD}'\n");
+    let archive = gz(release.as_bytes());
     let line = format!("{}  {asset}\n", hex_sha256(&archive));
     let (more, first) = if carried { (vec![(asset, archive)], line.as_str()) } else { (Vec::new(), "") };
     serve_listed(&format!("v{OLD}"), false, signer, None, more, first)
@@ -688,25 +689,37 @@ fn an_update_with_nothing_due_brings_a_delegate_that_is_missing_or_was_left_behi
     let key = SigningKey::from_bytes(&[7; 32]);
     let with = serve_delegate(&key, true);
     let without = serve_delegate(&key, false);
-    for left_behind in [false, true] {
+    // None at all; one from before it said its release, placed before, with and after the launcher; and one
+    // that names another release and lies there newer than the launcher.
+    let silent = "#!/bin/sh\n# delegate of an earlier release\nexit 2\n";
+    let other = "#!/bin/sh\necho 'ragon-delegate 0.0.1'\n";
+    let day = 24 * 3600;
+    for left_behind in [None, Some((silent, -day)), Some((silent, 0)), Some((silent, day)), Some((other, day))] {
         let (_root, bin) = installed_old();
         let (ragon, delegate) = (bin.join("ragon"), bin.join(DELEGATE_COMMAND));
-        if left_behind {
-            std::fs::write(&delegate, program("delegate of an earlier release")).unwrap();
+        let set_modified = |file: &Path, seconds: i64| {
+            let of_ragon = std::fs::metadata(&ragon).unwrap().modified().unwrap();
+            let by = std::time::Duration::from_secs(seconds.unsigned_abs());
+            let then = if seconds < 0 { of_ragon - by } else { of_ragon + by };
+            std::fs::File::options().write(true).open(file).unwrap().set_modified(then).unwrap();
+        };
+        if let Some((text, age)) = left_behind {
+            std::fs::write(&delegate, text).unwrap();
             std::fs::set_permissions(&delegate, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let day_before = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 3600);
-            std::fs::File::options().write(true).open(&delegate).unwrap().set_modified(day_before).unwrap();
+            set_modified(&delegate, age);
         }
         let inode = || std::fs::metadata(&ragon).unwrap().ino();
         // A release that has none changes nothing.
         let before = (inode(), std::fs::read(&delegate).ok());
         update(&without, &bin, &key, false).expect("nothing is due");
-        assert_eq!((inode(), std::fs::read(&delegate).ok()), before, "left behind: {left_behind}");
+        assert_eq!((inode(), std::fs::read(&delegate).ok()), before, "left behind: {left_behind:?}");
 
         update(&with, &bin, &key, false).expect("the delegate is due");
         let now = std::fs::read_to_string(&delegate).expect("the delegate came");
-        assert!(now.contains("delegate from the release"), "left behind: {left_behind}: {now}");
+        assert!(now.contains("delegate from the release"), "left behind: {left_behind:?}: {now}");
         let installed = inode();
+        // The right one stays, however much older than the launcher it looks.
+        set_modified(&delegate, -day);
         update(&with, &bin, &key, false).expect("nothing is due any more");
         assert_eq!(inode(), installed, "the second run installed again");
     }

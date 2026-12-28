@@ -126,6 +126,32 @@ def test_a_folder_at_the_name_of_a_program_is_refused_before_anything(
     assert server.requests == []
 
 
+def test_a_folder_at_the_name_of_a_program_the_release_does_not_carry_stays(
+    tmp_path,
+    release_server,
+    shared,
+):
+    (shared / "bin/ragon-rescue").mkdir()
+    result = install(tmp_path, release_server(binaries()))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert works(shared)
+    assert list((shared / "bin/ragon-rescue").iterdir()) == []
+
+
+def test_a_folder_at_the_name_of_an_optional_program_of_the_release_is_refused_before_any_write(
+    tmp_path,
+    release_server,
+    shared,
+):
+    (shared / "bin/ragon-rescue").mkdir()
+    names = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-rescue")
+    result = install(tmp_path, release_server(binaries(names)))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"{shared}/bin/ragon-rescue is a folder" in result.stderr
+    assert "Nothing was installed" in result.stderr
+    assert sorted(path.name for path in shared.rglob("*")) == ["bin", "ragon-rescue"]
+
+
 def test_a_linked_bin_folder_goes_on_working(tmp_path, release_server, shared):
     """A person who keeps the programs on another disk: that worked before, and it is their own link."""
     (shared / "bin").rmdir()

@@ -2276,6 +2276,18 @@ mod tests {
             lost.iter().zip(&kept).for_each(|(file, bytes)| std::fs::write(at(file), bytes).unwrap());
             assert!(!due(), "{lost:?} is back");
         }
+        // A tree from before the archive's list was kept: nothing says what should be there.
+        let list = at(ragon_node_package::manifest::MANIFEST);
+        let kept = std::fs::read(&list).unwrap();
+        std::fs::remove_file(&list).unwrap();
+        assert!(due(), "without the list");
+        let pair = ["bin/sidecars/index.json", "bin/index/ragon-index.exe"];
+        let bytes = pair.map(|file| std::fs::read(at(file)).unwrap());
+        pair.iter().for_each(|file| std::fs::remove_file(at(file)).unwrap());
+        assert!(due(), "without the list and one of two sidecars");
+        pair.iter().zip(&bytes).for_each(|(file, bytes)| std::fs::write(at(file), bytes).unwrap());
+        std::fs::write(&list, &kept).unwrap();
+        assert!(!due(), "the list is back");
         // One that was cut short.
         std::fs::write(at("bin/voice/ggml.dll"), "lib").unwrap();
         assert!(due(), "a library that is not whole");

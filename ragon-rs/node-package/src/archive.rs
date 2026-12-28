@@ -536,6 +536,53 @@ ef01 *two.zip
         assert_eq!(join(root, "bin/voice/a.dll"), root.join("bin").join("voice").join("a.dll"));
         assert_eq!(join(root, "bin"), root.join("bin"));
     }
+
+    /// Every entry below `dir`, folders too.
+    fn entries(dir: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_dir() {
+                found.extend(entries(&entry.path()));
+            }
+            found.push(entry.path());
+        }
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn a_bad_last_member_leaves_the_tree_as_it_was_with_its_own_folders() {
+        let dir = tmp();
+        let (zip, tree, models) = (dir.join("a.zip"), dir.join("staging"), dir.join("models"));
+        write_zip(&zip, &voice_files(), None);
+        let wrong = open(&zip).unwrap().manifest.to_json().replace(&crate::hex_sha256(b"MIT"), &"0".repeat(64));
+        write_zip(&zip, &voice_files(), Some(wrong));
+        std::fs::create_dir_all(tree.join("bin/sidecars")).unwrap();
+        std::fs::write(tree.join("bin/ragon.exe"), b"release").unwrap();
+        let before = entries(&tree);
+        assert!(stage(&zip, &tree, &models).unwrap_err().contains("does not match its checksum"));
+        assert_eq!(entries(&tree), before);
+        assert!(!models.exists(), "made by this call, so gone with it");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_lies_at_a_name_of_the_archive_is_neither_written_through_nor_removed() {
+        for name in [MANIFEST, "bin/voice/ggml.dll"] {
+            let dir = tmp();
+            let (zip, tree, models) = (dir.join("a.zip"), dir.join("staging"), dir.join("models"));
+            write_zip(&zip, &voice_files(), None);
+            std::fs::create_dir_all(tree.join("bin/voice")).unwrap();
+            std::os::unix::fs::symlink(dir.join("elsewhere"), tree.join(name)).unwrap();
+            let before = entries(&tree);
+            assert!(stage(&zip, &tree, &models).is_err(), "{name}");
+            assert!(!dir.join("elsewhere").exists(), "{name}: written through the link");
+            assert_eq!(entries(&tree), before, "{name}");
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
