@@ -859,3 +859,30 @@ def test_the_g12_probe_is_the_live_sidecar_suite_and_fails_unarmed(tmp_path: Pat
         ["bash", str(probe)], env=env, capture_output=True, text=True, check=False
     )
     assert done.returncode != 0 and "search_ok=1" not in done.stdout
+
+
+@pytest.mark.xfail(strict=False, reason="bug #5240")
+@pytest.mark.parametrize(
+    "platform,gate",
+    [
+        ("amd", "amd_linux_node_gate.sh"),
+        ("mac", "mac_node_gate.sh"),
+    ],
+)
+def test_every_required_evidence_row_has_a_probe(platform: str, gate: str) -> None:
+    """The actual gate's full evidence checks have executable probes for their platform."""
+    scripts = REPO / "scripts"
+    source = (scripts / gate).read_text()
+    required = set(re.findall(r"^  need_evidence (G\d+) \|\| return", source, re.MULTILINE))
+    assert required
+    probes = scripts / "node_gate_probes"
+    split = {"G4", "G5", "G6", "G8"}
+    missing = {
+        row
+        for row in required
+        if not os.access(
+            probes / f"{row}{'-mac' if platform == 'mac' and row in split else ''}.sh",
+            os.X_OK,
+        )
+    }
+    assert not missing, f"{platform} lacks executable probes for {sorted(missing)}"

@@ -1946,3 +1946,20 @@
 /runs/5088.sh @dreamference/release
 /runs/381.sh                                   @dreamference/quality
 /runs/4987.sh                                  @dreamference/quality
+
+/tests/test_node_gate_probes_amd.py @dreamference/nodes
+/scripts/node_gate_probes/G3.sh @dreamference/nodes
+/scripts/node_gate_probes/G4.sh @dreamference/nodes
+/scripts/node_gate_probes/G5.sh @dreamference/nodes
+/scripts/node_gate_probes/G6.sh @dreamference/nodes
+/scripts/node_gate_probes/G7.sh @dreamference/nodes
+/scripts/node_gate_probes/G8.sh @dreamference/nodes
+/scripts/node_gate_probes/G9.sh @dreamference/nodes
+/scripts/node_gate_probes/G10.sh @dreamference/nodes
+/scripts/node_gate_probes/G11.sh @dreamference/nodes
+/scripts/node_gate_probes/G13.sh @dreamference/nodes
+/scripts/node_gate_probes/G14.sh @dreamference/nodes
+/scripts/node_gate_probes/G18.sh @dreamference/nodes
+/scripts/node_gate_probes/amd_probe.py @dreamference/nodes
+/scripts/node_gate_probes/amd-inputs.md @dreamference/nodes
+/runs/5240-amd.sh @dreamference/nodes
