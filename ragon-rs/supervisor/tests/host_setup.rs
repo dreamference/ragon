@@ -3,6 +3,8 @@
 
 use std::process::{Command, Output};
 
+use ragon_supervisor::json::{self, Value};
+
 #[cfg(unix)]
 const LAPTOP: &str = r#""AC Power:\n Sleep On Power Button 1\n sleep                15\n womp                 0\nBattery Power:\n sleep                1\n""#;
 
@@ -105,4 +107,15 @@ fn readings_never_go_with_a_yes() {
     let out = setup("yes", PC, &["--yes", "--readings"]);
     assert_eq!(out.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&out.stderr).contains("--readings needs --plan"));
+}
+
+/// `install.sh` and `install.ps1` learn from this answer whether the program knows `server setup`. The test of
+/// the Mac install gives the same file in the program's place.
+#[test]
+fn server_help_is_as_the_installers_tests_have_it() {
+    let known = json::parse(include_str!("server-help.json")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ragon-supervisor")).args(["server", "--help"]).output().unwrap();
+    assert_eq!(out.status.code().map(i64::from), known.get("exit").and_then(Value::as_u64).map(|code| code as i64));
+    assert_eq!(String::from_utf8_lossy(&out.stderr), known.get("stderr").and_then(Value::as_str).unwrap());
+    assert!(out.stdout.is_empty());
 }

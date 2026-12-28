@@ -35,6 +35,8 @@ struct Windows {
     /// Name and words of the firewall rules.
     rules: Vec<(String, String)>,
     task: Option<Value>,
+    /// No firewall rule can be made.
+    rule_fails: bool,
     /// The task cannot be removed.
     task_stays: bool,
     writes: Vec<String>,
@@ -73,6 +75,7 @@ impl Windows {
                 self.links.iter_mut().find(|link| link.id.1 == network).unwrap().category = 1;
                 Ok("null".into())
             }
+            "AddRule" if self.rule_fails => Err("The firewall service does not answer.".into()),
             "AddRule" => {
                 let link = self.link(&request).unwrap();
                 let profile = if link.category == 2 { "Domain" } else { "Private" };
@@ -364,6 +367,98 @@ fn a_network_that_the_person_set_back_is_left_at_its_next_connection() {
     let writes = pc.windows.borrow().writes.len();
     assert_eq!(pc.connected().0, 0);
     assert_eq!((pc.category(CABLE), pc.windows.borrow().writes.len()), ("Public", writes));
+}
+
+/// The network is Private and its rule is missing: the next connection makes it, and what the person
+/// changes after that stays.
+#[test]
+fn a_rule_that_failed_at_the_first_connection_is_made_at_the_next() {
+    let pc = Pc::new("rule-later", vec![cable()]);
+    pc.setup(Form::Yes, None);
+    pc.windows.borrow_mut().links.push(later());
+    pc.windows.borrow_mut().rule_fails = true;
+    let (code, said) = pc.connected();
+    assert_eq!((code, pc.category(LATER), pc.windows.borrow().rules.len()), (1, "Private", 1), "{said}");
+    pc.windows.borrow_mut().rule_fails = false;
+    let (code, said) = pc.connected();
+    assert_eq!((code, pc.category(LATER)), (0, "Private"), "{said}");
+    let name = format!("Ragon-Node-ragon-node-TCP-Setup-{}-{}", LATER.0, LATER.1);
+    assert_eq!(pc.windows.borrow().rules.get(1), Some(&(name, cable_rule())), "{said}");
+    let record = pc.record();
+    assert!(record.contains(&[format!("network {}", LATER.1), "Public".into(), "Private".into()]), "{record:?}");
+    assert!(record.contains(&[format!("rule {} {}", LATER.0, LATER.1), "none".into(), cable_rule()]), "{record:?}");
+
+    let writes = pc.windows.borrow().writes.len();
+    pc.windows.borrow_mut().links[1].category = 0;
+    pc.windows.borrow_mut().rules.pop();
+    assert_eq!(pc.connected().0, 0);
+    assert_eq!((pc.category(LATER), pc.windows.borrow().writes.len(), pc.record()), ("Public", writes, record));
+}
+
+#[test]
+fn a_rule_that_failed_after_the_question_is_made_at_the_next_connection() {
+    let pc = Pc::new("rule-asked", vec![cable()]);
+    pc.windows.borrow_mut().rule_fails = true;
+    let (code, person) = pc.setup(Form::Ask, Some("yes\n"));
+    assert_eq!((code, pc.category(CABLE)), (1, "Private"), "{}", person.said);
+    pc.windows.borrow_mut().rule_fails = false;
+    let (code, said) = pc.connected();
+    assert_eq!((code, pc.windows.borrow().rules.len()), (0, 1), "{said}");
+    assert!(pc.record().contains(&[format!("network {}", CABLE.1), "Public".into(), "Private".into()]));
+    assert!(pc.uninstalled().0);
+    assert_eq!((pc.category(CABLE), pc.windows.borrow().rules.len()), ("Public", 0));
+}
+
+/// Its rule is still missing, but the network itself was set and the person has set it back.
+#[test]
+fn a_network_set_back_before_its_rule_was_made_is_left() {
+    let pc = Pc::new("rule-set-back", vec![cable()]);
+    pc.windows.borrow_mut().rule_fails = true;
+    pc.setup(Form::Yes, None);
+    pc.windows.borrow_mut().rule_fails = false;
+    pc.windows.borrow_mut().links[0].category = 0;
+    let writes = pc.windows.borrow().writes.len();
+    assert_eq!(pc.connected().0, 0);
+    assert_eq!((pc.category(CABLE), pc.windows.borrow().writes.len()), ("Public", writes));
+}
+
+/// The record as a power cut leaves it: every change is written down and none is marked as done.
+#[test]
+fn a_set_up_that_was_cut_is_finished_at_the_next_connection_and_then_is_the_persons() {
+    let pc = Pc::new("cut", vec![Link { category: 1, ..cable() }]);
+    write_record(&pc, r#", "pending": true"#);
+    assert_eq!(pc.connected().0, 0);
+    assert_eq!(pc.windows.borrow().writes, ["AddRule"]);
+    pc.windows.borrow_mut().links[0].category = 0;
+    assert_eq!(pc.connected().0, 0);
+    assert_eq!((pc.category(CABLE), pc.windows.borrow().writes.len()), ("Public", 1));
+}
+
+/// A record without the mark, as the first version wrote it: its settings count as done, and all go back.
+#[test]
+fn a_record_without_the_mark_is_read_whole_and_its_networks_are_left() {
+    let pc = Pc::new("no-mark", vec![Link { category: 1, ..cable() }]);
+    write_record(&pc, "");
+    let record = pc.record();
+    assert_eq!((pc.connected().0, pc.windows.borrow().writes.len(), pc.record()), (0, 0, record));
+    pc.windows.borrow_mut().rules.push((format!("Ragon-Node-ragon-node-TCP-Setup-{}-{}", CABLE.0, CABLE.1), cable_rule()));
+    pc.windows.borrow_mut().task = Some(Value::Null);
+    let (all, said) = pc.uninstalled();
+    assert!(all, "{said}");
+    assert_eq!((pc.category(CABLE), pc.windows.borrow().rules.len(), pc.record()), ("Public", 0, Vec::new()));
+}
+
+fn write_record(pc: &Pc, mark: &str) {
+    let row = |id: String, before: &str, after: String| {
+        format!(r#"{{"id": "{id}", "name": "a setting", "before": "{before}", "after": {}{mark}}}"#, Value::str(after).to_json())
+    };
+    let rows = [
+        row(format!("network {}", CABLE.1), "Public", "Private".into()),
+        row(format!("rule {} {}", CABLE.0, CABLE.1), "none", cable_rule()),
+        row("later-networks".into(), "off", "on".into()),
+    ];
+    std::fs::create_dir_all(&pc.folder).unwrap();
+    std::fs::write(pc.folder.join("host.json"), format!(r#"{{"changes": [{}]}}"#, rows.join(", "))).unwrap();
 }
 
 #[test]

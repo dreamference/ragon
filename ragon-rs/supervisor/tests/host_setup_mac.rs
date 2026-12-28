@@ -213,6 +213,18 @@ fn a_setting_the_mac_refuses_is_named_and_the_run_fails() {
     assert!(person.said.contains("  done     sleep on mains power"), "{}", person.said);
 }
 
+/// What a record names is not taken for set: each run reads the Mac.
+#[test]
+fn a_setting_the_mac_refused_is_set_by_the_next_run() {
+    let mac = Mac::new("refused-once", &FRESH);
+    mac.pmset.borrow_mut().refuses = "autorestart";
+    assert_eq!(mac.setup(Form::Yes, &mut person(None)), 1);
+    mac.pmset.borrow_mut().refuses = "";
+    assert_eq!(mac.setup(Form::Yes, &mut person(None)), 0);
+    assert_eq!(mac.values(), "sleep 0, autorestart 1, womp 1");
+    assert_eq!(mac.record().as_deref(), Some("sleep 10\nautorestart 0\n"));
+}
+
 /// The values from before the first change stay in the record, and a value that the person set since is
 /// the one to go back to.
 #[test]
