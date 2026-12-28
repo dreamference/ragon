@@ -20,7 +20,8 @@ Where the hub cannot be ragon-serve's library, every start fills a folder of its
   nothing is removed. Nor is anything written, mounted or removed through a library folder that
   leads out of the gate's own.
 
-Three locks, taken in this order and never the other way round:
+A start holds its port first (`adapter_intents.py`). Then three locks, taken in this order and
+never the other way round:
 
 1. `adapter-library.lock` (all gates of this folder): the library's folder. Filling and sweeping.
 2. `.locks/ragon-adapters.lock` in the hub (every gate of that hub): the names `lora.*` there. Only

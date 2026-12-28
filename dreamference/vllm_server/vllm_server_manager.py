@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeVar
+from typing import IO, TYPE_CHECKING, Any, ClassVar, Final, TypeVar
 
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
@@ -345,6 +345,8 @@ class VLLMServerManager:
         # adapters this one has.
         self.old_engine_gone = False
         self.adapter_start: bool | AdapterStart = False
+        # The start file of the port, locked while the launch is under way (`AdapterServing.starting`).
+        self.start_held: IO[str] | None = None
 
         from dreamference.vllm_server.diagnostics import ContainerDiagnostics
 
@@ -2838,7 +2840,6 @@ class VLLMServerManager:
         from dreamference.hardware import (
             download_model,
             get_model_launch_overrides,
-            resolve_model_hf_repo,
         )
 
         tensorize = use_tensorizer
@@ -2937,12 +2938,79 @@ class VLLMServerManager:
         if platform_sessions and platform_sessions < QWEN38_RAGON_SESSIONS:
             ragon_sessions = min(ragon_sessions or platform_sessions, platform_sessions)
 
-        # The compile cache persists across container lifetimes now, which means it also outlives
-        # the recipe that produced it. Reconcile the two before the graph is loaded rather than
-        # after.
-        # vLLM's cache only: SGLang keeps its own under a separate directory, and running the
-        # reset for an SGLang model would re-stamp the signature and cost vLLM its graph when
-        # the default model comes back.
+        # Step 2: Build launch command
+        launch: dict[str, Any] = {
+            "ragon_sessions": ragon_sessions,
+            "model": model,
+            "port": port,
+            "quantization": quantization,
+            "draft_model": draft_model,
+            "num_speculative_tokens": num_speculative_tokens,
+            "hf_token": hf_token,
+            "enable_prefix_caching": enable_prefix_caching,
+            "enable_chunked_prefill": enable_chunked_prefill,
+            "num_scheduler_steps": num_scheduler_steps,
+            "attention_backend": attention_backend,
+            "kv_cache_dtype": kv_cache_dtype,
+            "api_key": api_key,
+            "enable_auto_tool_choice": enable_auto_tool_choice,
+            "tool_call_parser": tool_call_parser,
+            "reasoning_parser": reasoning_parser,
+            "moe_backend": moe_backend,
+            "max_num_batched_tokens": max_num_batched_tokens,
+            "guided_decoding_backend": guided_decoding_backend,
+            "use_tensorizer": use_tensorizer,
+            "docker_image": docker_image,
+            "engine": engine,
+            "max_model_len": max_context,
+            "no_draft": no_draft,
+        }
+        # From the first file it writes to the last thing its engine gets, the port is this start's.
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        with AdapterServing.starting(
+            port, lambda: self._engine_exists(f"dreamference-vllm-{port}")
+        ) as self.start_held:
+            self._patch_engine_files(model, docker_image, overrides)
+            # The compile cache persists across container lifetimes now, which means it also outlives
+            # the recipe that produced it. Reconcile the two before the graph is loaded rather than
+            # after.
+            # vLLM's cache only: SGLang keeps its own under a separate directory, and running the
+            # reset for an SGLang model would re-stamp the signature and cost vLLM its graph when
+            # the default model comes back.
+            if ModelMatrixRegistry.engine_of(overrides) == ENGINE_VLLM:
+                self._reset_stale_compile_cache(
+                    model,
+                    docker_image=docker_image,
+                    draft_model=draft_model,
+                    num_speculative_tokens=num_speculative_tokens,
+                )
+            # What serving adapters needs, before the engine starts: the patched /v1/responses and
+            # the library. If they cannot be prepared, this start serves the base alone. The engine
+            # that runs keeps its names and its gate's list until `_launch()` has removed it.
+            serve_adapters = AdapterServing.prepare(
+                model, docker_image, gate and not api_key, engine, port=port
+            )
+            try:
+                return self._start_prepared(launch, overrides, serve_adapters, gate, background)
+            finally:
+                # The engine's container, if there is one, keeps the library from here on.
+                AdapterServing.release(serve_adapters)
+
+    @staticmethod
+    def _patch_engine_files(model: str, docker_image: str, overrides: dict[str, Any]) -> None:
+        """Writes the patched files of the recipe that the engine's container mounts.
+
+        Args:
+            model: The model to serve.
+            docker_image: The engine's image.
+            overrides: The recipe's launch overrides.
+
+        Raises:
+            SystemExit: A patch no longer matches the file it was written for.
+        """
+        from dreamference.hardware import resolve_model_hf_repo
+
         # The recipe's chat-template patches, written before the launch names the file. A missing
         # anchor means the checkpoint's template is not the one the recipe was written for, and
         # serving it unpatched would bring back the refusals the patches exist to remove.
@@ -2986,56 +3054,6 @@ class VLLMServerManager:
                     "   model_matrix_registry.py before serving it."
                 )
 
-        if ModelMatrixRegistry.engine_of(overrides) == ENGINE_VLLM:
-            self._reset_stale_compile_cache(
-                model,
-                docker_image=docker_image,
-                draft_model=draft_model,
-                num_speculative_tokens=num_speculative_tokens,
-            )
-
-        # Step 2: Build launch command
-        launch: dict[str, Any] = {
-            "ragon_sessions": ragon_sessions,
-            "model": model,
-            "port": port,
-            "quantization": quantization,
-            "draft_model": draft_model,
-            "num_speculative_tokens": num_speculative_tokens,
-            "hf_token": hf_token,
-            "enable_prefix_caching": enable_prefix_caching,
-            "enable_chunked_prefill": enable_chunked_prefill,
-            "num_scheduler_steps": num_scheduler_steps,
-            "attention_backend": attention_backend,
-            "kv_cache_dtype": kv_cache_dtype,
-            "api_key": api_key,
-            "enable_auto_tool_choice": enable_auto_tool_choice,
-            "tool_call_parser": tool_call_parser,
-            "reasoning_parser": reasoning_parser,
-            "moe_backend": moe_backend,
-            "max_num_batched_tokens": max_num_batched_tokens,
-            "guided_decoding_backend": guided_decoding_backend,
-            "use_tensorizer": use_tensorizer,
-            "docker_image": docker_image,
-            "engine": engine,
-            "max_model_len": max_context,
-            "no_draft": no_draft,
-        }
-        # What serving adapters needs, before the engine starts: the patched /v1/responses and the
-        # library. If they cannot be prepared, this start serves the base alone. The engine that
-        # runs keeps its names and its gate's list until `_launch()` has removed it.
-        from dreamference.vllm_server.adapter_serving import AdapterServing
-
-        AdapterServing.settle(port, lambda: self._engine_exists(f"dreamference-vllm-{port}"))
-        serve_adapters = AdapterServing.prepare(
-            model, docker_image, gate and not api_key, engine, port=port
-        )
-        try:
-            return self._start_prepared(launch, overrides, serve_adapters, gate, background)
-        finally:
-            # The engine's container, if there is one, keeps the library from here on.
-            AdapterServing.release(serve_adapters)
-
     def _start_prepared(
         self,
         launch: dict[str, Any],
@@ -3067,26 +3085,20 @@ class VLLMServerManager:
 
         # From here to `docker run` this command and an advisor setup keep each other out: the setup
         # sees the container and stops it, or this start sees the setup's half and refuses.
-        from dreamference.vllm_server.adapter_serving import AdapterServing
-
         port = launch["port"]
-
-        def launched() -> "subprocess.Popen[str] | None":
-            try:
-                return self._launch(
-                    cmd, launch, overrides.get("revision"), gate, background, serve_adapters
-                )
-            finally:
-                AdapterServing.suspend(self.adapter_start)
 
         if not background:
             with self._admitted(gate):
-                return launched()
+                return self._launch(
+                    cmd, launch, overrides.get("revision"), gate, background, serve_adapters
+                )
         with PortTransition.locked(port) as transition, self._admitted(gate):
             self._require_fallback_origin(port, transition.generation())
             self._require_current_start(transition.generation())
             self.launch_generation = transition.advance()
-            return launched()
+            return self._launch(
+                cmd, launch, overrides.get("revision"), gate, background, serve_adapters
+            )
 
     @contextlib.contextmanager
     def _admitted(self, gate: bool) -> Iterator[None]:
@@ -3269,7 +3281,7 @@ class VLLMServerManager:
         """
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
-        self.adapter_start = AdapterServing.announce(self.adapter_start, port)
+        self.adapter_start = AdapterServing.announce(self.adapter_start, port, self.start_held)
 
     def _conclude_adapters(self, port: int) -> None:
         """Ends that: the gate's list has its engine, or it is gone.

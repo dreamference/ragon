@@ -1,35 +1,44 @@
-"""What a start is about to do to its gate's list, on record before it does it.
+"""One start of a port at a time, and what it is about to do to its gate's list, on record.
 
-A start removes the port's engine, writes its own list and runs its own engine. Cut off in between,
-it leaves a list whose engine never came or is gone. The intent, `adapters-<port>.json.start` beside
-the list, tells whoever comes next that this may be so, and of which lists:
+A start patches files, removes the port's engine, writes its own list and runs its own engine. The
+file `adapters-<port>.json.start` beside the list is its own for all of that:
 
-- It is there from before the old engine is removed until the start has its engine, or has none and
-  has withdrawn the list. A start that ends well leaves no intent.
-- The start keeps it open and locked. The system ends that lock with the process, so an intent
-  nobody holds is one of a start that broke off.
-- It holds the stamps of the lists in question, one to a line: the one the start found, and its own,
-  written down before that is put in place. A list with another stamp is not in question.
+- Its lock says that a start runs on this port. The start holds it from before it changes the first
+  file until it has its engine or has given up, and a second start waits for it or ends. The system
+  ends the lock with the process, so a start that was killed keeps nobody away.
+- What it holds are the stamps of the lists in question, one to a line: the one the start found, and
+  its own, written down before that is put in place. They are there from before the old engine is
+  removed until the start has its engine, or has none and has withdrawn the list. A list with
+  another stamp is not in question.
 
-It is made, written, asked for and removed under the lock of its list; a start that is refused that
-lock still makes it, so that the list is not left to nobody. Whether the list goes
-depends on the engine, which only Docker knows (`AdapterServing.settle`).
+A start cut off in between leaves a list whose engine never came or is gone. A file that names lists
+and that nobody holds tells whoever comes next that this may be so; one that names none is only
+removed. A start that ends well leaves no file.
+
+The start's lock is taken before the lock of its list, never while that one is held. What the file
+holds is written, asked for and removed under the lock of the list. Whether a list goes depends on
+the engine, which only Docker knows (`AdapterServing.settle`).
 """
 
 import json
 import os
+import time
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import IO, Final
 
 from dreamference.config.file_lock import FileLock
-from dreamference.vllm_server.adapter_generations import AdapterGenerations
+from dreamference.vllm_server.adapter_generations import LOCK_POLL_S, AdapterGenerations
 from dreamference.vllm_server.adapter_lists import NOT_KNOWN, Stamp
 
 SUFFIX: Final[str] = ".start"
+# How often a start opens the file again when the start before it has just removed it.
+REMOVED_MAX: Final[int] = 100
 
 
 class AdapterIntents:
-    """Makes, reads and ends the intents of starts. Under the lock of the list, if it can be had."""
+    """Takes, reads and removes the start file of a port."""
 
     @staticmethod
     def path_for(listed: Path) -> Path:
@@ -37,26 +46,65 @@ class AdapterIntents:
         return listed.with_name(f"{listed.name}{SUFFIX}")
 
     @classmethod
-    def begin(cls, listed: Path, found: Stamp | None) -> IO[str]:
-        """Puts a start's intent on record. What a start that broke off left there is kept.
+    def hold(cls, listed: Path, wait_s: float, waiting: Callable[[], None]) -> IO[str]:
+        """Takes a port for one start. What a start that broke off left on record is kept.
+
+        Not under the lock of the list: this may wait.
 
         Args:
             listed: The gate's list.
-            found: The stamp of the list the start found; None when there was none.
+            wait_s: How long another start may keep the port; 0 asks once.
+            waiting: Called once when another start has it.
 
         Returns:
-            IO[str]: The intent, the start's while it is open.
+            IO[str]: The file, the start's while it is open.
 
         Raises:
-            OSError: It cannot be written, or a start that still runs has it.
+            BlockingIOError: Another start still has the port.
+            OSError: The file cannot be opened or locked.
         """
-        intent = cls._held(cls.path_for(listed), "a+")
-        try:
-            cls.note(intent, found)
-        except BaseException:
+        path = cls.path_for(listed)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        until = time.monotonic() + wait_s
+        told = False
+        for _ in range(REMOVED_MAX):
+            while (intent := cls._free(path)) is None:
+                if time.monotonic() >= until:
+                    raise BlockingIOError(f"{path} stayed locked")
+                if not told:
+                    waiting()
+                    told = True
+                time.sleep(LOCK_POLL_S)
+            if cls._is_at(intent, path):
+                cls._keep_first_byte(intent)
+                return intent
+            # The start before this one removed it between the opening and the lock.
             intent.close()
-            raise
-        return intent
+        raise OSError(f"{path} was removed again and again")
+
+    @classmethod
+    def _free(cls, path: Path) -> IO[str] | None:
+        """The start file, locked; None while another start holds it."""
+        try:
+            return cls._held(path, "a+")
+        except BlockingIOError:
+            return None
+
+    @staticmethod
+    def _is_at(intent: IO[str], path: Path) -> bool:
+        """Whether the open file is still the one with that name."""
+        try:
+            return os.path.samestat(os.fstat(intent.fileno()), path.stat())
+        except FileNotFoundError:
+            return False
+
+    @classmethod
+    def _keep_first_byte(cls, intent: IO[str]) -> None:
+        """Has a line that names nothing under the lock, which on Windows is the first byte's."""
+        with suppress(OSError):
+            if not cls.text(intent):
+                intent.write("\n")
+                intent.flush()
 
     @classmethod
     def left(cls, listed: Path) -> IO[str] | None:
@@ -158,10 +206,44 @@ class AdapterIntents:
             if in_question:
                 cls.note(intent, after)
 
+    @classmethod
+    def clear(cls, intent: IO[str]) -> None:
+        """Takes every list off the record; the file stays its holder's.
+
+        Args:
+            intent: The open file.
+
+        Raises:
+            OSError: It cannot be written; the lists then stay in question.
+        """
+        intent.seek(0)
+        intent.truncate(0)
+        intent.write("\n")
+        intent.flush()
+
+    @classmethod
+    def names_any(cls, intent: IO[str]) -> bool:
+        """Whether a start left something on record, also when the line was cut off."""
+        return bool(cls.text(intent).strip())
+
     @staticmethod
-    def end(intent: IO[str] | None) -> None:
-        """Removes an intent: no list is in question any more. One that has ended is left alone."""
-        AdapterGenerations.release(intent)
+    def remove(intent: IO[str]) -> None:
+        """Removes a start file and lets go of it: no list is in question and no start holds it.
+
+        The name goes while the lock is still held, so whoever takes the lock next sees that its
+        file is none any more. Windows removes no open file; there the name goes right after.
+        """
+        path = Path(intent.name)
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            intent.close()
+        except OSError:
+            intent.close()
+            with suppress(OSError):
+                path.unlink()
+        else:
+            intent.close()
 
 
 __all__ = ["AdapterIntents"]

@@ -16,12 +16,12 @@ import os
 import re
 import secrets
 import shutil
-from collections.abc import Callable, Collection, Sequence
-from contextlib import AbstractContextManager, suppress
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import AbstractContextManager, contextmanager, suppress
 from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
-from typing import Any, ClassVar, Final
+from typing import IO, Any, ClassVar, Final
 
 from dreamference.hardware.adapter_engine_rules import AdapterEngineRules
 from dreamference.hardware.adapter_installer import AdapterInstaller
@@ -72,6 +72,9 @@ CONTAINER_OWN_LIBRARY: Final[str] = "/ragon-adapters"
 LIBRARY_WAIT_S: Final[float] = 300.0
 HUB_WAIT_S: Final[float] = 30.0
 LIST_WAIT_S: Final[float] = 10.0
+# How long a start waits for another one on its port.
+START_WAIT_S: Final[float] = 10.0
+STAYS: Final[str] = "⚠️  The adapter list of a start that broke off stays: {error}."
 # What only a launch line with adapters has, on either engine.
 ADAPTERS_FLAG: Final[str] = "--lora-paths"
 # One word, as a header and a launch line carry it.
@@ -1044,7 +1047,64 @@ class AdapterServing:
         }
 
     @classmethod
-    def announce(cls, prepared: bool | AdapterStart, port: int) -> bool | AdapterStart:
+    @contextmanager
+    def starting(cls, port: int, runs: Callable[[], bool | None]) -> Iterator[IO[str] | None]:
+        """Holds the port for one start, from before it changes a file until it is over.
+
+        A second start on the port waits a little and then ends, before it has changed anything:
+        the patched files, the libraries, the list and the engine are never of two starts. What a
+        start that broke off left is settled first. No other lock may be held when this is entered.
+
+        Args:
+            port: The gate's public port.
+            runs: As in `settle()`.
+
+        Yields:
+            IO[str] | None: The start file, for `announce()`; None when it cannot be locked at all,
+            and the start then goes on without adapters.
+
+        Raises:
+            SystemExit: Another start runs on this port.
+        """
+        path = cls.list_path(port)
+        another = f"Another start is running on port {port}"
+        held: IO[str] | None
+        try:
+            held = AdapterIntents.hold(
+                path, START_WAIT_S, lambda: say(f"⏳ {another}. Waiting for it to end.")
+            )
+        except BlockingIOError:
+            raise SystemExit(
+                f"❌ {another}. This one ended before it changed anything on that port.\n"
+                "   Run it again once the other start has ended."
+            ) from None
+        except OSError:
+            held = None
+        if held is None:
+            yield None
+            return
+        try:
+            cls._settle_held(path, held, runs)
+            yield held
+        finally:
+            cls._leave_port(path, held)
+
+    @classmethod
+    def _leave_port(cls, path: Path, held: IO[str]) -> None:
+        """Ends a start's hold. What it could not settle stays on record for the next command."""
+        try:
+            with cls._list_locked(path):
+                if not AdapterIntents.names_any(held):
+                    AdapterIntents.remove(held)
+        except OSError:
+            pass  # An unlocked file that names no list keeps nobody away.
+        finally:
+            held.close()
+
+    @classmethod
+    def announce(
+        cls, prepared: bool | AdapterStart, port: int, held: IO[str] | None
+    ) -> bool | AdapterStart:
         """Puts on record that this start takes the port, before it removes the engine there.
 
         From here until `conclude()` the gate's list is in question: whoever comes after a start that
@@ -1054,6 +1114,7 @@ class AdapterServing:
         Args:
             prepared: `prepare()`'s answer.
             port: The gate's public port.
+            held: `starting()`'s answer.
 
         Returns:
             bool | AdapterStart: The answer to go on with: `prepared` with the intent, or a refused
@@ -1069,15 +1130,21 @@ class AdapterServing:
             return prepared
         path = cls.list_path(port)
         try:
+            if held is None:
+                raise OSError(f"{AdapterIntents.path_for(path)} cannot be locked")
             with cls._list_locked(path):
-                return replace(prepared, intent=AdapterIntents.begin(path, prepared.found))
+                AdapterIntents.note(held, prepared.found)
+            return replace(prepared, intent=held)
         except OSError as error:
             problem = error
         intent = None
         if prepared.found is not None:
             # The intent has a lock of its own: a refused list lock must not leave the list to nobody.
             try:
-                intent = AdapterIntents.begin(path, prepared.found)
+                if held is None:
+                    raise problem
+                AdapterIntents.note(held, prepared.found)
+                intent = held
             except OSError as error:
                 raise SystemExit(
                     "❌ The engine was not replaced: the adapter list of an earlier start cannot "
@@ -1100,29 +1167,18 @@ class AdapterServing:
         """
         if not isinstance(answer, AdapterStart) or answer.intent is None:
             return
-        try:
-            with cls._list_locked(cls.list_path(port)):
-                AdapterIntents.end(answer.intent)
-        except OSError:
-            cls.suspend(answer)  # The next command on this port asks for the engine and ends it.
-
-    @classmethod
-    def suspend(cls, answer: object) -> None:
-        """Lets go of an intent this start could not conclude; it stays for whoever comes next.
-
-        Args:
-            answer: The start's latest answer. An intent that was concluded is left alone.
-        """
-        if isinstance(answer, AdapterStart) and answer.intent is not None:
-            answer.intent.close()
+        # Failed: the next command on this port asks for the engine and ends it.
+        with suppress(OSError), cls._list_locked(cls.list_path(port)):
+            AdapterIntents.clear(answer.intent)
 
     @classmethod
     def settle(cls, port: int, exists: Callable[[], bool | None]) -> None:
         """Withdraws the list of a start that broke off, if its engine is gone.
 
-        Every start, stop and removal asks this first, while the engine is as the start left it. A
-        list is withdrawn only when it is one of those in question and Docker says that no engine of
-        the port exists. Nothing is asked when no start broke off, nor while it still runs.
+        Every stop and removal asks this first, and every start once it has the port (`starting()`),
+        while the engine is as the start left it. A list is withdrawn only when it is one of those
+        in question and Docker says that no engine of the port exists. Nothing is asked when no start
+        broke off, nor while it still runs.
 
         Args:
             port: The gate's public port.
@@ -1135,14 +1191,30 @@ class AdapterServing:
         try:
             with cls._list_locked(path):
                 left = cls._left_text(path)
-            if left is None or (present := exists()) is None:
+            if left is None:
+                return
+            present = exists() if left.strip() else True
+            if present is None:
                 return
             with cls._list_locked(path):
                 # Another start may have come while docker was asked.
                 if cls._left_text(path) == left:
                     cls._settle_left(path, present)
         except OSError as error:
-            say(f"⚠️  The adapter list of a start that broke off stays: {error}.")
+            say(STAYS.format(error=error))
+
+    @classmethod
+    def _settle_held(cls, path: Path, held: IO[str], runs: Callable[[], bool | None]) -> None:
+        """What `settle()` does, by the start that has the port now; the file stays its own."""
+        try:
+            if not AdapterIntents.names_any(held) or (running := runs()) is None:
+                return
+            with cls._list_locked(path):
+                if not running:
+                    cls._remove_list(path, AdapterIntents.stamps(held))
+                AdapterIntents.clear(held)
+        except OSError as error:
+            say(STAYS.format(error=error))
 
     @classmethod
     def _settle_left(cls, path: Path, present: bool) -> None:
@@ -1153,7 +1225,7 @@ class AdapterServing:
         with intent:
             if not present:
                 cls._remove_list(path, AdapterIntents.stamps(intent))
-            AdapterIntents.end(intent)
+            AdapterIntents.remove(intent)
 
     @staticmethod
     def _left_text(path: Path) -> str | None:
