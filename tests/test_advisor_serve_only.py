@@ -9,6 +9,7 @@ remembers the forge's unit; the commands are the shipped ones.
 import contextlib
 import io
 import json
+import multiprocessing
 import os
 import shlex
 import signal
@@ -913,18 +914,21 @@ def test_a_server_start_that_a_setup_overtook_starts_no_model_server(box, monkey
     assert box.launched == 0 and AdvisorState.read(box.root).installed
 
 
-def launch_for_real(monkeypatch, at_the_gate=lambda: None) -> None:
+def launch_for_real(monkeypatch, at_the_gate=lambda: None, before_docker_run=lambda: None) -> None:
     """`VLLMServerManager.start_server` with the host's checks stood in, on the stand-in docker.
 
     Args:
         monkeypatch: The pytest fixture.
         at_the_gate: Runs after the old container was removed and before the new one is created.
+        before_docker_run: Runs just before Docker receives the new launch.
     """
     real = subprocess.run
     manager = VLLMServerManager(host="http://localhost:8000")
     _quiet_start(monkeypatch, manager, gate_starts=True)
 
     def docker_only(argv, *args, **kwargs):
+        if argv[:2] == ["docker", "run"]:
+            before_docker_run()
         if argv[0] == "docker":
             return real(argv, *args, **kwargs)
         return subprocess.CompletedProcess(argv, 0, "", "")
@@ -1024,12 +1028,73 @@ def held(box):
     holder.join(timeout=30)
 
 
-def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, held, guard):
-    """That server has its guard before its container, so docker lists none yet."""
-    guard.watches = SERVER
+@contextlib.contextmanager
+def child_process(context, command):
+    child = context.Process(target=command)
+    child.start()
+    try:
+        yield child
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join(timeout=10)
+        child.close()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="the PSI user unit and fork are Linux fixtures")
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("killed", [False, True], ids=["continues", "killed"])
+def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, monkeypatch, killed):
+    """Stop one server while a separate start has armed the guard but has yet to ask Docker."""
+    context = multiprocessing.get_context("fork")
+    armed, continue_starting = context.Event(), context.Event()
     box.set_containers({OTHER_PORT: "running"})
-    VLLMServerManager(host="http://localhost:8011").stop_server(port=8011)
-    assert box.states() == {OTHER_PORT: "exited"} and guard.watches == SERVER
+    active = box.asked.with_name("guard-active")
+
+    def systemctl(verb, *_args, **_kwargs):
+        if verb == "restart":
+            active.touch()
+        elif verb == "stop":
+            active.unlink(missing_ok=True)
+        return True
+
+    monkeypatch.setattr(PsiGuardUnit, "_systemctl", staticmethod(systemctl))
+
+    def start():
+        def pressure_available():
+            monkeypatch.setattr(psi_watchdog, "read_memory_pressure_full", lambda: (0.0, 0.0))
+
+        def wait_after_arming():
+            assert PsiGuardUnit.container() == SERVER and active.exists()
+            armed.set()
+            assert continue_starting.wait(30)
+
+        launch_for_real(monkeypatch, pressure_available, wait_after_arming)
+
+    def stop():
+        assert VLLMServerManager(host="http://localhost:8011").stop_server(port=8011)
+
+    with child_process(context, start) as launch:
+        assert armed.wait(20)
+        assert box.states() == {OTHER_PORT: "running"}
+        with child_process(context, stop) as stopping:
+            stopping.join(timeout=15)
+            assert stopping.exitcode == 0
+        assert box.states() == {OTHER_PORT: "exited"}
+        assert PsiGuardUnit.container() == SERVER and active.exists()
+        expected = {OTHER_PORT: "exited"}
+        if killed:
+            launch.kill()
+            exit_code = -signal.SIGKILL
+        else:
+            continue_starting.set()
+            expected[SERVER] = "running"
+            exit_code = 0
+        launch.join(timeout=20)
+        assert launch.exitcode == exit_code
+        assert box.states() == expected
+        with LinkAuthorization.lock(box.root, wait_s=0):
+            assert PsiGuardUnit.container() == SERVER and active.exists()
 
 
 @pytest.mark.usefixtures("airgap_off")
