@@ -19,8 +19,8 @@ from dreamference.node.node_service_file import NodeServiceFile
 from dreamference.runner import codex_branded_builder
 from dreamference.vllm_server import sandbox_prerequisite
 from dreamference.vllm_server.host_safety_setup import HostSafetySetup
-from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
+from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
 
 
 @pytest.fixture
