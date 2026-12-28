@@ -14,7 +14,7 @@ import socket
 import sqlite3
 import sys
 from contextlib import closing
-from typing import Final
+from typing import Final, TextIO
 
 from dreamference.node.accounts_unread_error import AccountsUnreadError
 from dreamference.node.node_settings import NodeSettings
@@ -62,6 +62,10 @@ UNREAD: Final[str] = (
     "   program that uses {path}, then run `ragon-admin node upgrade` and\n"
     "   `ragon-admin node door --install`.\n"
 )
+STILL_OPEN: Final[str] = (
+    "❌ Whether this machine is the primary is not decided yet, and nothing was changed. Run\n"
+    "   `ragon-admin node upgrade`, then `ragon-admin node door --install`.\n"
+)
 UNREADABLE: Final[str] = (
     "⚠️  The settings of this node cannot be read: {path}. They stay as they are and no new address "
     "was opened, because they say whether this machine follows a primary. "
@@ -92,13 +96,14 @@ class ClusterUpgrade:
             try:
                 return cls.decide()
             except AccountsUnreadError as error:
-                return cls._undecided(error)
+                return cls._undecided(error, sys.stderr)
         from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
         try:
             return cls.tell()
         except AccountsUnreadError as error:
-            return cls._undecided(error)
+            # `ragon update` shows only what this one writes to its standard output.
+            return cls._undecided(error, sys.stdout)
         finally:
             PsiGuardUnit.tell()  # On every machine, whatever its role, and last.
 
@@ -149,7 +154,8 @@ class ClusterUpgrade:
             and NodePrimaryOnly.on()
             and cls._left_open_with_people()
         ):
-            # `decide` would have made it the primary, and could not: its ports stay as they are.
+            # `decide` would make it the primary, and did not yet: its ports stay as they are.
+            sys.stdout.write(STILL_OPEN)
             return UNDECIDED
         # A node that an earlier build paired and left open closes here: its primary has the link.
         NodePrimaryOnly.apply()
@@ -170,10 +176,10 @@ class ClusterUpgrade:
     # -- what it says ----------------------------------------------------------------------------
 
     @staticmethod
-    def _undecided(error: AccountsUnreadError) -> int:
+    def _undecided(error: AccountsUnreadError, output: TextIO) -> int:
         from dreamference.accounts.accounts_store import AccountsStore
 
-        sys.stderr.write(UNREAD.format(error=error, path=AccountsStore.default_path()))
+        output.write(UNREAD.format(error=error, path=AccountsStore.default_path()))
         return UNDECIDED
 
     @staticmethod
