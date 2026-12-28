@@ -16,6 +16,7 @@ surfaces).
 """
 
 import ast
+import errno
 import json
 import os
 import pathlib
@@ -487,7 +488,15 @@ def main() -> None:  # pragma: no cover - the container entrypoint
 
     runner = DiffusionModelRunner(model_id)
     # The port first: without it nothing is loaded.
-    server = ThreadingHTTPServer((BIND_ADDRESS, port), build_handler(runner))
+    try:
+        server = ThreadingHTTPServer((BIND_ADDRESS, port), build_handler(runner))
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        target = f"port {port} is already in use" if port else "no free port is left"
+        raise OSError(
+            error.errno, f"{target}. Stop the program that holds a port, then start again."
+        ) from error
     _say(f"{SERVING} {model_id} on :{port}")
     threading.Thread(target=runner.load, name="diffusion-load", daemon=True).start()
     server.serve_forever()

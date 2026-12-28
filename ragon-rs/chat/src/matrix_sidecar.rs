@@ -186,7 +186,9 @@ pub(crate) async fn health(config: Option<Health>) -> std::io::Result<()> {
             _ = &mut sync => Err(std::io::Error::other("Matrix sync stopped")),
         };
     }
-    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+        .await
+        .map_err(|err| crate::listener_error(port, err))?;
     tokio::select! {
         result = axum::serve(listener, Router::new().route("/healthz", get(probe))).into_future() => result,
         _ = &mut sync => Err(std::io::Error::other("Matrix sync stopped")),

@@ -134,7 +134,7 @@ pub fn serve(listen: SocketAddr, mut observe: impl FnMut() -> Observed + Send + 
     if !listen.ip().is_loopback() {
         return Err(format!("the watcher listens on loopback only, not {listen}"));
     }
-    let listener = TcpListener::bind(listen).map_err(|error| format!("cannot listen on {listen}: {error}"))?;
+    let listener = TcpListener::bind(listen).map_err(|error| ragon_supervisor::firewall::listener_error(listen.port(), error))?;
     let latest = Arc::new(Mutex::new(crate::peer::status_body(&Observed::NoClient("not asked yet".to_string()))));
     let writer = latest.clone();
     std::thread::spawn(move || {

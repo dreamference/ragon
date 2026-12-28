@@ -263,6 +263,9 @@ def main(argv: list[str]) -> int:
             image_search_service.serve(int(options[IMAGE_SEARCH_OPTION]))
         except KeyboardInterrupt:
             interrupted = True
+        except OSError as error:
+            sys.stderr.write(f"{error}\n")
+            sys.stderr.flush()
         finally:
             server.server_close()
             if not interrupted:  # the 8768 service ended or raised: take the embedder down too

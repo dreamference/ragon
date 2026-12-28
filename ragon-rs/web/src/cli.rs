@@ -1378,7 +1378,12 @@ pub async fn prepare_accounts_forward(
 ) -> Result<(tokio::net::TcpListener, crate::accounts_forward::Upstream, std::sync::Arc<rustls::ClientConfig>), String> {
     let upstream = crate::accounts_forward::upstream(home, codex_home)?;
     let tls = crate::accounts_forward::tls_config(&upstream).map_err(|why| format!("the primary's {why}"))?;
-    let listener = tokio::net::TcpListener::bind(accounts_addr).await.map_err(|err| format!("port {accounts_addr} is taken ({err})"))?;
+    let listener = tokio::net::TcpListener::bind(accounts_addr).await.map_err(|err| {
+        match accounts_addr.rsplit_once(':').and_then(|(_, port)| port.parse().ok()) {
+            Some(port) => ragon_supervisor::firewall::listener_error(port, err),
+            None => format!("cannot listen on {accounts_addr}: {err}"),
+        }
+    })?;
     Ok((listener, upstream, tls))
 }
 
@@ -1472,7 +1477,7 @@ pub async fn open_listeners(
         (tls, vec!["localhost".to_string()])
     };
     drop(generation);
-    let listeners = bind(port, lan).await.map_err(|err| format!("Could not listen on port {port}: {err}"))?;
+    let listeners = bind(port, lan).await.map_err(|err| ragon_supervisor::firewall::listener_error(port, err))?;
     Ok(OpenListeners { listeners, tls, names })
 }
 
@@ -3050,7 +3055,7 @@ exit 0
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{stdout}{stderr}");
         assert!(!stdout.contains("Ragon web server started"), "{stdout}");
-        assert!(stderr.contains("Could not listen on port"), "{stderr}");
+        assert!(stderr.contains("is already in use."), "{stderr}");
         assert!(stderr.contains("exited before it became ready"), "{stderr}");
     }
 

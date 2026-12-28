@@ -18,7 +18,10 @@ pub async fn serve(
     ctx: EngineCtx,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let app = router(engines, ctx)?;
-    let socket = tokio::net::TcpListener::bind(args.listen).await?;
+    let socket = tokio::net::TcpListener::bind(args.listen).await.map_err(|err| {
+        let listen = args.listen;
+        format!("cannot listen on {listen}: {err}. If the port is in use, stop the program that holds it or choose another with --listen.")
+    })?;
     if args.listen.port() == 0 {
         println!("listening http://{}", socket.local_addr()?);
     }

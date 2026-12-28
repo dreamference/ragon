@@ -30,7 +30,20 @@ pub fn port_beside(model: u16, offset: u16) -> u16 {
 
 /// What a start says about a port that another program holds, as dreamference/config/port_claim.py.
 pub fn port_taken(port: u16) -> String {
+    if port == 0 {
+        return "No free port is left. Stop a program that holds a port, then start again.".into();
+    }
     format!("port {port} is already in use. Stop the program that holds it, then start again.")
+}
+
+/// Gives the configured port and recovery step when a TCP bind finds it held.
+pub fn listener_error(port: u16, error: std::io::Error) -> String {
+    use std::io::ErrorKind;
+    match error.kind() {
+        ErrorKind::AddrInUse => port_taken(port),
+        ErrorKind::PermissionDenied if cfg!(windows) => port_taken(port),
+        _ => format!("cannot listen on port {port}: {error}"),
+    }
 }
 
 /// A single-quoted PowerShell string.

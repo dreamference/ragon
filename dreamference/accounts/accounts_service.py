@@ -35,6 +35,7 @@ from dreamference.accounts.accounts_store import AccountsStore
 from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.dreamference_config import DreamferenceConfig
+from dreamference.config.port_claim import PortClaim
 from dreamference.config.ports import ACCOUNTS_PORT, DEFAULT_MODEL_PORT
 from dreamference.node.node_identity import NodeIdentity
 
@@ -459,9 +460,10 @@ class AccountsService:
     ) -> HTTPServer:
         """An HTTP server on 127.0.0.1:`port`, not yet serving (port 0 picks one)."""
         handler = cls.handler_class(oauth)
-        if isinstance(oauth, AccountsOauth):
-            return AccountsParallelServer((LISTEN_HOST, port), handler)
-        return HTTPServer((LISTEN_HOST, port), handler)
+        with PortClaim.named(port):
+            if isinstance(oauth, AccountsOauth):
+                return AccountsParallelServer((LISTEN_HOST, port), handler)
+            return HTTPServer((LISTEN_HOST, port), handler)
 
     @classmethod
     def _sweep_removed(cls, life: AccountLifecycle) -> None:
@@ -540,13 +542,12 @@ class AccountsService:
     @classmethod
     def serve(cls, oauth: AccountsOauth | AccountsSecondary, port: int) -> int:
         """Run the HTTP listener and its background services until stopped."""
-        if isinstance(oauth, AccountsOauth):
-            AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
-            oauth.control_watch.start_sweeper(cls.log)
         httpd = cls.server(oauth, port)
         stop_feedback = Event()
         try:
             if isinstance(oauth, AccountsOauth):
+                AccountsEnterpriseRecheckRunner(oauth.store, cls.log).start()
+                oauth.control_watch.start_sweeper(cls.log)
                 life = AccountLifecycle(oauth.store)
                 if isinstance(httpd, AccountsParallelServer):
                     httpd.maintenance = lambda: cls._maintain_primary(oauth, life)

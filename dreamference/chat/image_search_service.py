@@ -25,6 +25,7 @@ therefore stay a single self-contained file.
 
 import base64
 import contextlib
+import errno
 import hashlib
 import hmac
 import io
@@ -1387,16 +1388,26 @@ def serve(port: int = SERVICE_PORT, secret: str | None = None) -> None:
             with contextlib.suppress(Exception):  # a failed sweep is retried next hour
                 service.store.collect_garbage()
 
-    threading.Thread(target=gc_loop, daemon=True).start()
-
     class Handler(_Handler):
         pass
 
     Handler.service = service
     Handler.expected = expected
-    ThreadingHTTPServer(
-        (os.environ.get(BIND_HOST_ENV, CONTAINER_BIND_HOST), port), Handler
-    ).serve_forever()
+    try:
+        server = ThreadingHTTPServer(
+            (os.environ.get(BIND_HOST_ENV, CONTAINER_BIND_HOST), port), Handler
+        )
+    except OSError as error:
+        if error.errno != errno.EADDRINUSE:
+            raise
+        target = f"port {port} is already in use" if port else "no free port is left"
+        raise OSError(
+            error.errno, f"{target}. Stop the program that holds a port, then start again."
+        ) from error
+
+    with server:
+        threading.Thread(target=gc_loop, daemon=True).start()
+        server.serve_forever()
 
 
 if __name__ == "__main__":

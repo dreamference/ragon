@@ -37,7 +37,7 @@ fn main() {
         std::process::exit(1);
     }
     let listener = std::net::TcpListener::bind(&listen).unwrap_or_else(|e| {
-        eprintln!("cannot listen on {listen}: {e}");
+        eprintln!("cannot listen on {listen}: {e}. If the port is in use, stop the program that holds it or choose another with --listen.");
         std::process::exit(1);
     });
     let svc = Arc::new(Mutex::new(svc));

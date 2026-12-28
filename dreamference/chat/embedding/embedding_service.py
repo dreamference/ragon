@@ -1,6 +1,7 @@
 """Turns the texts of a request into embeddings, one text at a time."""
 
 import base64
+import errno
 import select
 import socket
 import struct
@@ -139,6 +140,14 @@ class EmbeddingService:
         """The listening server, not yet serving."""
         handler = type("Handler", (EmbeddingHandler,), {"service": self})
         listener = type("Listener", (ThreadingHTTPServer,), {"request_queue_size": limits.BACKLOG})
-        server = listener((host, port), handler)
+        try:
+            server = listener((host, port), handler)
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            target = f"port {port} is already in use" if port else "no free port is left"
+            raise OSError(
+                error.errno, f"{target}. Stop the program that holds a port, then start again."
+            ) from error
         server.daemon_threads = True
         return server

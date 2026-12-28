@@ -50,6 +50,7 @@ import email
 import email.errors
 import email.header
 import email.utils
+import errno
 import hashlib
 import hmac
 import html
@@ -1775,7 +1776,17 @@ class GmailSearchService:
     def _http_server(cls, address: tuple[str, int], secret: str | None) -> ThreadingHTTPServer:
         """Binds the HTTP service and returns it to its owner for shutdown."""
         expected = secret or os.environ.get("RAGON_GMAIL_SECRET", "")
-        return ThreadingHTTPServer(address, cls._make_handler(expected))
+        try:
+            return ThreadingHTTPServer(address, cls._make_handler(expected))
+        except OSError as error:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            target = (
+                f"port {address[1]} is already in use" if address[1] else "no free port is left"
+            )
+            raise OSError(
+                error.errno, f"{target}. Stop the program that holds a port, then start again."
+            ) from error
 
 
 class _RequestHandler(BaseHTTPRequestHandler):

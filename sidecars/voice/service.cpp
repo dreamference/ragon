@@ -144,7 +144,8 @@ int serve(const std::vector<std::string> &args) {
     loopback.s_addr = htonl(INADDR_LOOPBACK);
     char address[INET_ADDRSTRLEN]{};
     if (!inet_ntop(AF_INET, &loopback, address, sizeof(address)) || !server.bind_to_port(address, port))
-        throw std::runtime_error("cannot bind loopback speech port " + std::to_string(port));
+        throw std::runtime_error("cannot bind loopback speech port " + std::to_string(port) +
+                                 ". If it is in use, stop the program that holds it or choose another with --port.");
     Inference inference(modules, model.u8string(), allow_gpu, data_dir);
     std::mutex slot;
     using Clock = std::chrono::steady_clock;

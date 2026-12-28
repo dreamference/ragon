@@ -376,7 +376,9 @@ async fn drive_with_peer<F: Future<Output = Option<Peer>>>(
     environment: &Environment,
     discover: impl Fn() -> F,
 ) -> io::Result<i32> {
-    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, args.health)).await?;
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, args.health))
+        .await
+        .map_err(|err| crate::listener_error(args.health, err))?;
     let (status, rx) = watch::channel(Status::up("waiting for NetBird"));
     tokio::select! {
         result = listener(socket, rx) => result.map(|()| 0),

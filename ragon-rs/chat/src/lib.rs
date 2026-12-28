@@ -47,3 +47,16 @@ pub use cli::run_cli;
 pub use cli::run_cli_supervised;
 pub use cli::run_cli_with_browse;
 pub use cli::run_cli_with_browse_supervised;
+
+/// Adds the requested listener port while retaining the I/O error kind.
+fn listener_error(port: u16, error: std::io::Error) -> std::io::Error {
+    use std::io::ErrorKind;
+    let occupied = error.kind() == ErrorKind::AddrInUse
+        || (cfg!(windows) && error.kind() == ErrorKind::PermissionDenied);
+    let reason = match (occupied, port) {
+        (true, 0) => "No free port is left. Stop a program that holds a port, then start again.".into(),
+        (true, _) => format!("port {port} is already in use. Stop the program that holds it, then start again ({error})."),
+        (false, _) => format!("cannot listen on port {port}: {error}"),
+    };
+    std::io::Error::new(error.kind(), reason)
+}

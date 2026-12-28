@@ -60,7 +60,7 @@ fn serve(port: Option<u16>, home: Option<PathBuf>) -> Result<(), String> {
     );
     let (embedder, detail) = embedder(&config);
     let ranker = VisionRanker::from_config(&config);
-    let listener = http::bind(config.port).map_err(|e| format!("cannot listen on 127.0.0.1:{}: {e}", config.port))?;
+    let listener = http::bind(config.port).map_err(|e| format!("cannot listen on port {}: {e}. If the port is in use, stop the program that holds it or choose another with --port.", config.port))?;
     let gc_store = store.clone();
     std::thread::spawn(move || {
         loop {

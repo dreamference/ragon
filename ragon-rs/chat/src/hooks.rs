@@ -439,7 +439,9 @@ pub async fn start_with_media(config: HooksConfig, handler: Handler, media: Opti
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "the hooks certificate or key does not load"))?;
     let tls = rustls::ServerConfig::builder().with_no_client_auth().with_cert_resolver(Arc::new(resolver));
     let acceptor = TlsAcceptor::from(Arc::new(tls));
-    let listener = TcpListener::bind(("127.0.0.1", config.port)).await?;
+    let listener = TcpListener::bind(("127.0.0.1", config.port))
+        .await
+        .map_err(|err| crate::listener_error(config.port, err))?;
     let address = listener.local_addr()?;
     let expected: Arc<str> = Arc::from(format!("{PATH_PREFIX}{}", config.secret));
     let permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));

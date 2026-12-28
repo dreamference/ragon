@@ -9,6 +9,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BufferedIOBase
 from typing import Final, cast
 
+from dreamference.config.port_claim import PortClaim
+
 IPV6_MARK: Final[str] = ":"
 ADMISSION_SECONDS: Final[float] = 0.05
 READ_SECONDS: Final[float] = 15.0
@@ -62,7 +64,8 @@ class SidecarHTTPServer(ThreadingHTTPServer):
         # An IPv6 loopback literal needs an IPv6 listener; the default family is IPv4.
         if IPV6_MARK in address[0]:
             self.address_family = socket.AF_INET6
-        super().__init__(address, handler)
+        with PortClaim.named(address[1]):
+            super().__init__(address, handler)
 
     def process_request(
         self, request: socket.socket | tuple[bytes, socket.socket], client_address: tuple[str, int]

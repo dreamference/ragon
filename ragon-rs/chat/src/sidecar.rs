@@ -422,10 +422,7 @@ pub async fn run_cli(args: &[String], environment: &Environment, dirs: &Supervis
     let listener = match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], options.port))).await {
         Ok(listener) => listener,
         Err(err) => {
-            eprintln!(
-                "bridge-telegram: could not listen on 127.0.0.1:{}: {err}",
-                options.port
-            );
+            eprintln!("bridge-telegram: {}", crate::listener_error(options.port, err));
             return 1;
         }
     };

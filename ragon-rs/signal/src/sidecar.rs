@@ -36,7 +36,7 @@ async fn status(State(phase): State<watch::Receiver<Phase>>) -> Json<Value> {
 pub(crate) async fn run(state: &Path, port: u16) -> Result<(), Stop> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
-        .map_err(|err| Stop::Failed(format!("cannot bind Signal health port {port}: {err}")))?;
+        .map_err(|err| Stop::Failed(format!("cannot bind Signal health port {port}: {err}. If the port is in use, stop the program that holds it or choose another with --port.")))?;
     run_on(state, listener).await
 }
 

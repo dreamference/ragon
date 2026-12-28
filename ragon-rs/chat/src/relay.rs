@@ -547,8 +547,12 @@ fn acceptor(config: &RelayConfig) -> io::Result<TlsAcceptor> {
 pub async fn start(config: RelayConfig) -> io::Result<Relay> {
     let tls = acceptor(&config)?;
     let registry = Registry::open(&config.state)?;
-    let public = TcpListener::bind(config.public_listen).await?;
-    let tunnel = TcpListener::bind(config.tunnel_listen).await?;
+    let public = TcpListener::bind(config.public_listen)
+        .await
+        .map_err(|err| crate::listener_error(config.public_listen.port(), err))?;
+    let tunnel = TcpListener::bind(config.tunnel_listen)
+        .await
+        .map_err(|err| crate::listener_error(config.tunnel_listen.port(), err))?;
     let (public_address, tunnel_address) = (public.local_addr()?, tunnel.local_addr()?);
     let shared = Arc::new(Shared::new(config.domain.to_ascii_lowercase(), registry));
     let public_permits = Arc::new(Semaphore::new(MAX_CONNECTIONS));

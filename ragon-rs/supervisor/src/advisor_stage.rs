@@ -395,7 +395,7 @@ fn serve(
     stage.check_engine()?;
     let mut other = format!(":{link}");
     if stage.half == 0 {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, front)).map_err(|e| format!("port {front} on this box is not free: {e}"))?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, front)).map_err(|err| crate::firewall::listener_error(front, err))?;
         let served = shared.clone();
         std::thread::spawn(move || {
             for caller in listener.incoming().flatten() {
