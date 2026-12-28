@@ -155,6 +155,37 @@ fn rows_in_deleted_files_are_dropped_and_counted() {
     assert!(out.contains("changed since snapshot: 1 files"), "{out}");
 }
 
+#[cfg(unix)]
+#[test]
+fn unreadable_changed_file_reports_partial_scan() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = fixture();
+    f.append("shapes/report.py", "\nHIDDEN = make_circle(2)\n");
+    f.write("shapes/extra.py", "VISIBLE = make_circle(3)\n");
+    let path = f.repo.root.join("shapes/report.py");
+    let permissions = std::fs::metadata(&path).unwrap().permissions();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let access = std::fs::File::open(&path);
+    let (_, out) = f.run(&["refs", "make_circle"]);
+    std::fs::set_permissions(&path, permissions).unwrap();
+    assert_eq!(access.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    assert!(out.contains("heuristic (text) shapes/extra.py:1"), "{out}");
+    assert!(out.contains("not checked") && out.contains("shapes/report.py"), "{out}");
+    assert!(!out.contains("all searched"), "{out}");
+}
+
+#[test]
+fn a_file_replaced_by_a_directory_is_counted_as_deleted() {
+    let f = fixture();
+    let path = f.repo.root.join("shapes/cli.py");
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let (_, out) = f.run(&["refs", "make_circle"]);
+    assert!(!out.contains("exact shapes/cli.py:"), "{out}");
+    assert!(out.contains("dropped 2 rows in files deleted since the snapshot"), "{out}");
+}
+
 #[test]
 fn too_many_changed_files_print_not_checked() {
     let f = fixture();
