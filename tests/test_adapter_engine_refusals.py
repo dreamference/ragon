@@ -71,7 +71,7 @@ RAGON_REFUSES = [
 ]
 RAGON_LOADS = [
     {},
-    {"peft_type": "LORA"},
+    {"peft_type": ABSENT},
     {"lora_alpha": 12.5},
     {"use_rslora": True},
     {"use_dora": False, "fan_in_fan_out": False},
@@ -150,11 +150,6 @@ def base(engine=None):
     return known if engine is None else {**known, "engine": engine}
 
 
-def with_peft_type(change):
-    """What peft writes always names its type; SGLang asks for it."""
-    return {"peft_type": "LORA", **change}
-
-
 def record_unchecked(keys, change=None, name="rust"):  # noqa: F811
     """An adapter in the installed set as an earlier release recorded it."""
     folder = base_snapshot().parents[2] / f"models--{ADAPTER_REPO.replace('/', '--')}"
@@ -196,7 +191,7 @@ def test_install_refuses_what_sglang_refuses_at_load(
     change,
     reason,
 ):
-    publish(with_peft_type(change))
+    publish(change)
     with pytest.raises(ValueError, match=reason) as refused:
         AdapterInstaller.install("rust", None, base(ENGINE_SGLANG))
     assert "SGLang" in str(refused.value)
@@ -205,7 +200,7 @@ def test_install_refuses_what_sglang_refuses_at_load(
 
 @pytest.mark.parametrize("change", SGLANG_LOADS, ids=named)
 def test_install_takes_what_sglang_loads(publish, change):
-    publish(with_peft_type(change))
+    publish(change)
     AdapterInstaller.install("rust", None, base(ENGINE_SGLANG))
     assert list(AdapterStore.entries()) == ["rust"]
 
