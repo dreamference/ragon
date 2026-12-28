@@ -584,7 +584,7 @@ pub(crate) fn require_direct(url: &str, home: &Path) -> Result<CheckedRoute> {
 
 /// This thread's test sees a computer without a VPN: the host's own program can take longer than
 /// its 2-second limit on a busy test host, and every node check then fails closed.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) fn without_vpn() {
     tests::NO_VPN.with(|slot| slot.set(true));
 }
@@ -604,16 +604,12 @@ pub(crate) fn fake_vpn_nothing_resolves(domain: &str, ip: IpAddr) {
 /// What `netbird status --json` prints. A test that called [`without_vpn`] sees a computer whose
 /// client says nothing, and never runs the host's own `netbird` from the PATH (tracker #2511).
 pub(crate) fn netbird_status() -> Option<String> {
-    #[cfg(all(test, unix))]
+    #[cfg(test)]
     if tests::NO_VPN.with(std::cell::Cell::get) {
         return None;
     }
     locator::netbird_status()
 }
-
-/// Windows tests run no VPN client of the host's either way: nothing to switch off.
-#[cfg(all(test, not(unix)))]
-pub(crate) fn without_vpn() {}
 
 /// This thread's test gets these as its installed VPN client's answers, one per question and the
 /// last one again after that; `None` is a question that got no answer. No process is started, so

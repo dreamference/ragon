@@ -1644,7 +1644,8 @@ fn an_engine_that_never_answers_is_given_up_after_the_start_timeout() {
 }
 
 /// `program` for a drill's own set-up: none of the account's Git settings or `GIT_*` variables
-/// reach it or what it starts (tracker #4043).
+/// reach it or what it starts (tracker #4043). Its home is a folder that does not exist, so no
+/// `git/ignore` or `git/attributes` is read either (tracker #4342).
 fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     for (name, _) in std::env::vars_os() {
@@ -1652,6 +1653,8 @@ fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
             command.env_remove(name);
         }
     }
+    let nowhere = std::env::temp_dir().join(format!("ragon-supervisor-no-home-{}", std::process::id()));
+    command.env("HOME", &nowhere).env("USERPROFILE", &nowhere).env_remove("XDG_CONFIG_HOME");
     command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
     command
 }
