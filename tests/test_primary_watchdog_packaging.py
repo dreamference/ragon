@@ -115,7 +115,7 @@ def test_the_installer_brings_it_and_neither_links_nor_starts_it():
     text = (ROOT / "install.sh").read_text(encoding="utf-8")
     everywhere = re.search(r'^OPTIONAL="([^"]*)"$', text, re.M)
     assert everywhere and WATCHDOG in everywhere.group(1).split()
-    unlinked = re.search(r'case "\$name" in ([a-z|-]+)\) ;; \*\) link', text)
+    unlinked = re.search(r'case "\$name" in ([a-z0-9|-]+)\) ;; \*\) link', text)
     assert unlinked and WATCHDOG in unlinked.group(1).split("|")
     assert not re.search(rf"{WATCHDOG}\S* (install|setup)", text)
 
