@@ -21,6 +21,9 @@ from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER
 PRIMARY = "fixture-primary"
 RENEWED = "renewed-access"
 
+# Every test here starts the built program, which a release build leaves in its install folder.
+pytestmark = pytest.mark.installed_binary
+
 
 def token(org, expires_in):
     """An unsigned token of the primary `org`; `None` is a sign-in of somebody else's service."""

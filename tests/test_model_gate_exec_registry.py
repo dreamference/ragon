@@ -386,6 +386,7 @@ def registration(base):
     return ("--remote", base, "--environment-id", ENVIRONMENT, "--remote-transport", "noise")
 
 
+@pytest.mark.installed_binary
 def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypatch):
     async def scenario():
         async with (
@@ -414,6 +415,7 @@ async def separate_executor(case):
         yield executor, url
 
 
+@pytest.mark.installed_binary
 def test_forward_registers_a_running_executor_until_the_forwarder_exits(tmp_path, monkeypatch):
     async def scenario():
         async with (
@@ -446,6 +448,7 @@ def test_forward_registers_a_running_executor_until_the_forwarder_exits(tmp_path
     asyncio.run(asyncio.wait_for(scenario(), 55))
 
 
+@pytest.mark.installed_binary
 @pytest.mark.parametrize("enabled", [None, False], ids=["default", "explicit"])
 def test_forward_registers_nothing_with_the_switch_off(tmp_path, monkeypatch, enabled):
     async def scenario():
