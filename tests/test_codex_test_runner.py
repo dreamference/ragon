@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from unittest.mock import patch
 
 import pytest
@@ -48,6 +49,24 @@ def test_every_skipped_package_and_target_exists_in_the_pinned_codex():
         assert pathlib.Path(
             os.fspath(pathlib.Path(packages[entry["package"]], "tests", f"{entry['test']}.rs"))
         ).is_file()
+
+
+def test_every_ragon_test_program_with_a_main_of_its_own_answers_nextests_listing():
+    """One that runs its tests when asked for their names ends the run for the whole workspace (#5089)."""
+    crates = pathlib.Path(CODEX_SUBMODULE_DIR).parent / "ragon-rs"
+    found, silent = 0, []
+    for manifest in [crates / "Cargo.toml", *crates.glob("*/Cargo.toml")]:
+        for target in tomllib.loads(manifest.read_text(encoding="utf-8")).get("test", []):
+            # The run turns on no optional feature, so a target that needs one is never listed.
+            if target.get("harness", True) or target.get("required-features"):
+                continue
+            found += 1
+            path = manifest.parent / target.get("path", f"tests/{target['name']}.rs")
+            source = path.read_text(encoding="utf-8")
+            if "own_main::run(" not in source and '"--list"' not in source:
+                silent.append(str(path.relative_to(crates)))
+    assert found
+    assert not silent, f"use tests/support/own_main.rs in {silent}"
 
 
 def test_a_skip_without_a_reason_is_refused(tmp_path):
