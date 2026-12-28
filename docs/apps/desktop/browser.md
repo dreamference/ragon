@@ -14,6 +14,29 @@ Ragon's own browser use is on Linux and macOS only. On Windows you can still [op
 
 Browser tools are unavailable in air-gapped sessions. Your workspace's policy can also disable the tools.
 
+### Card fields on a page
+
+Ragon does not type into password, one-time-code or card fields, and it does not show their values. It finds a card
+field by the mark the page gives it (an `autocomplete` value that starts with `cc-`, such as `cc-number`) or, when the
+page gives none, by the field's label, name or id. A card field with no mark and with a label Ragon does not know,
+for example “Your 16 digits”, is treated like any other text field: its value can appear in the chat. Do not ask
+Ragon to work on a payment page you have already filled in.
+
+### Close a browser nobody uses
+
+Ragon normally leaves its browser open until the session ends. To have it closed after ten minutes without use, add
+this to `~/.ragon/config.toml`:
+
+```toml
+[features]
+browser_idle_close = true
+```
+
+It is off by default. In your own browser only the pages Ragon opened are closed. The next page you ask for opens a
+browser again, and Ragon says that the earlier one was closed. The setting also limits memory on Linux: a separate
+browser that Ragon starts may use about 2.5 GB, and Ragon does not start one when less than about 5 GB of memory is
+free.
+
 ## Let scheduled tasks read web pages
 
 [Scheduled tasks](../../night-shift/scheduled-tasks.md) run while nobody is there to approve a site, so they
