@@ -194,7 +194,8 @@ async fn ask(stream: codex_uds::UnixStream) -> anyhow::Result<Daemon> {
     let hello = call(&mut socket, 0, "initialize", client).await?;
     // `<client>/<version> (<system>) …`
     let agent = hello["userAgent"].as_str().unwrap_or_default();
-    let version = agent.split_once('/').and_then(|(_, rest)| rest.split_whitespace().next()).context("it named no version")?.to_string();
+    let version = agent.split_once('/').and_then(|(_, rest)| rest.split_whitespace().next()).context("it named no version")?;
+    let version = as_shown(version);
     socket.send(Message::Text(json!({ "method": "initialized" }).to_string().into())).await?;
     let mut id = 0;
     let mut chats = working(&mut socket, &mut id).await?;
@@ -255,6 +256,7 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
     if home.join("packages").canonicalize().is_ok_and(|packages| ragon.starts_with(packages)) {
         bail!("run this with the installed ragon, not with the daemon's own copy");
     }
+    let ragon = as_named(ragon);
     let host = crate::node::resolve_host(false).await?;
     let primary = auth::commands::connect(&host, home).await?;
     if auth::plain_to_another_machine(&primary.gate) {
@@ -330,6 +332,16 @@ fn elevated() -> std::io::Result<bool> {
     if read == 0 { Err(std::io::Error::last_os_error()) } else { Ok(elevation.TokenIsElevated != 0) }
 }
 
+/// The installed `ragon` as the answer, the script's PATH and the restart name it.
+fn as_named(ragon: PathBuf) -> PathBuf {
+    ragon
+}
+
+/// A version the daemon gave, as `ragon --version` shows it.
+fn as_shown(version: &str) -> String {
+    version.to_string()
+}
+
 /// The last word of `ragon --version`.
 fn version_of(ragon: &Path) -> Option<String> {
     let output = Command::new(ragon).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
@@ -387,7 +399,7 @@ fn restart(ragon: &Path) -> anyhow::Result<Option<String>> {
         bail!("`ragon app-server daemon restart` failed ({})", output.status);
     }
     let answer: Value = serde_json::from_slice(&output.stdout).unwrap_or_default();
-    Ok(answer["appServerVersion"].as_str().map(str::to_string))
+    Ok(answer["appServerVersion"].as_str().map(as_shown))
 }
 
 #[cfg(test)]
@@ -559,6 +571,42 @@ mod tests {
         let working = answering(home(&[]).await.path(), |method, params| two_pages("active", method, params)).await;
         assert_eq!(working, Daemon::Working { version, chats: 1 });
         assert_eq!(daemon(home(&[]).await.path()).await, Daemon::Stopped);
+    }
+
+    /// #1357: the daemon names Cargo's stamp of a patch release, `ragon --version` the release. Taken for
+    /// two versions, an idle daemon would be restarted by every update.
+    #[cfg(unix)]
+    #[test]
+    async fn a_patch_releases_daemon_has_the_installed_version() {
+        let idle = answering(home(&[]).await.path(), |method, params| match method {
+            "initialize" => json!({ "result": { "userAgent": "ragon-daemon-update/0.9.8+1 (Linux) x" } }),
+            _ => two_pages("idle", method, params),
+        })
+        .await;
+        assert_eq!(idle, Daemon::Idle { version: "0.9.8.1".into() });
+    }
+
+    #[test]
+    fn a_version_is_compared_in_its_shown_form() {
+        for (stamp, shown) in [
+            ("0.9.8", "0.9.8"),
+            ("0.9.8+1", "0.9.8.1"),
+            ("0.9.9-rc.1", "0.9.9-rc.1"),
+            ("0.9.9-rc.1+2", "0.9.9.2-rc.1"),
+            ("0.9.8.1", "0.9.8.1"),
+            ("0.9.8+abc", "0.9.8+abc"),
+        ] {
+            assert_eq!(as_shown(stamp), shown);
+        }
+    }
+
+    /// #1357: Codex and the install script know the folder without the prefix a resolved path has on Windows.
+    #[test]
+    fn the_installed_ragon_is_named_without_the_verbatim_prefix() {
+        assert_eq!(as_named(PathBuf::from(r"\\?\C:\Users\a\ragon.exe")), Path::new(r"C:\Users\a\ragon.exe"));
+        // A share has no shorter name that is the same place for every program.
+        assert_eq!(as_named(PathBuf::from(r"\\?\UNC\server\share\ragon.exe")), Path::new(r"\\?\UNC\server\share\ragon.exe"));
+        assert_eq!(as_named(PathBuf::from("/usr/bin/ragon")), Path::new("/usr/bin/ragon"));
     }
 
     #[cfg(unix)]
