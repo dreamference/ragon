@@ -1,0 +1,20 @@
+diff --git a/codex-rs/.config/nextest.toml b/codex-rs/.config/nextest.toml
+--- a/codex-rs/.config/nextest.toml
++++ b/codex-rs/.config/nextest.toml
+@@ -41,6 +41,16 @@ slow-timeout = { period = "1m", terminate-after = 3 }
+ filter = 'package(ragon-browser) & binary(real_chromium_smoke) & test(=real_chromium_gates_hold_over_the_devtools_pipe)'
+ slow-timeout = { period = "1m", terminate-after = 4 }
+ 
++[[profile.default.overrides]]
++# Starts a recovery anew for every operation that a power loss can stop: 145 s measured, alone.
++filter = 'package(ragon-update-rollback) & binary(rollback) & test(=b4_a_recovery_that_loses_power_anywhere_ends_whole)'
++slow-timeout = { period = "1m", terminate-after = 8 }
++
++[[profile.default.overrides]]
++# Stops a set-up and its undo at every operation in turn: 110 s measured, alone.
++filter = 'package(ragon-update-rollback) & binary(units) & test(=a_set_up_and_its_undo_can_stop_anywhere_and_lose_no_container)'
++slow-timeout = { period = "1m", terminate-after = 6 }
++
+ [profile.default.junit]
+ path = "junit.xml"
+ 
