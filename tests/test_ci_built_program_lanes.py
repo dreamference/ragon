@@ -105,6 +105,41 @@ def test_the_package_channels_install_this_build(
         assert found["if"] == "${{ contains(matrix.target, 'apple-darwin') }}"
 
 
+@posix
+def test_the_homebrew_check_preserves_an_existing_tap(tmp_path: Path) -> None:
+    found = step(
+        "build-clients.yml", "build", "Install this build with Homebrew from a stand-in release"
+    )
+    tap = tmp_path / "Library" / "Taps" / "dreamference" / "homebrew-release-check"
+    tap.mkdir(parents=True)
+    sentinel = tap / "local-notes"
+    sentinel.write_text("existing tap", encoding="utf-8")
+    runner_temp = tmp_path / "runner"
+    runner_temp.mkdir()
+    brew = tmp_path / "brew"
+    brew.write_text(
+        '#!/bin/sh\ncase "$1" in --repository) printf "%s\\n" "$BREW_REPOSITORY";; *) exit 1;; esac\n',
+        encoding="utf-8",
+    )
+    python = tmp_path / "python"
+    python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for executable in (brew, python):
+        executable.chmod(0o700)
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", found["run"]],
+        env={
+            "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+            "BREW_REPOSITORY": str(tmp_path),
+            "RUNNER_TEMP": str(runner_temp),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert sentinel.read_text(encoding="utf-8") == "existing tap"
+    assert done.returncode == 1
+    assert "cannot reserve the Homebrew test tap" in done.stdout
+
+
 def packaged(folder: Path, target: str, names: tuple[str, ...]) -> Path:
     folder.mkdir()
     lines = []
