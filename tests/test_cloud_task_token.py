@@ -38,7 +38,9 @@ OTHER_ROUTES = [
     ("POST", "/v1/messages"),
     ("POST", "/v1/embeddings"),
     ("POST", "/v1/responses/compact"),
-    ("POST", "/v1/responses/"),
+    ("POST", "/v1/responses//"),
+    ("GET", "/v1/responses/"),
+    ("POST", "/v1/embeddings/"),
     ("POST", "/v1//responses"),
     ("GET", "/v1/responses"),
     ("DELETE", "/v1/responses"),
@@ -103,7 +105,13 @@ def test_a_running_tasks_token_asks_the_model_for_its_sender(tmp_path):
         token = (await rig.task())[mgc.MODEL_TOKEN]
         assert status(await rig.ask(token)) == 200
         assert status(await rig.ask(token, ("POST", "/v1/chat/completions"))) == 200
-        assert [path for _, path in rig.engine.calls] == ["/v1/responses", "/v1/chat/completions"]
+        # One slash at the end is the same route: the gate drops it before it judges the call.
+        assert status(await rig.ask(token, ("POST", "/v1/responses/"))) == 200
+        assert [path for _, path in rig.engine.calls] == [
+            "/v1/responses",
+            "/v1/chat/completions",
+            "/v1/responses",
+        ]
         assert any("user=alice" in line and "/v1/responses" in line for line in lines)
         assert token not in "\n".join(lines)
         caller = rig.store.model_caller(token, {"P"})

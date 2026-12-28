@@ -257,7 +257,8 @@ def test_with_the_switch_off_no_route_of_the_suite_is_claudes(tmp_path, monkeypa
         suite = conformance.Conformance(gate)
         for path in ("/v1/messages", "/v1/messages/count_tokens", "/v1/messages/batches"):
             reply = suite.ask("POST", path, conformance.ASK)
-            assert (reply.status, reply.body) == (404, {"error": {"message": "no route"}})
+            assert (reply.status, reply.body["error"]["code"]) == (404, "unknown_url")
+            assert "type" not in reply.body  # which Claude's own refusal has
             assert not {"request-id", "ragon-compat"} & set(reply.headers)
         listed = suite.ask("GET", "/v1/models").body
         assert listed["object"] == "list" and "has_more" not in json.dumps(listed)

@@ -172,6 +172,21 @@
                 "                        tool_call_constraint=(\n                            processed_messages.tool_call_constraint\n                            if processed_messages\n                            else None\n                        ),\n                    )\n                    if (\n                        request.max_output_tokens is None\n                        and processed_messages\n                        and processed_messages.image_data\n                    ):\n                        sampling_params[\"max_new_tokens\"] = None\n                    if processed_messages is not None:\n"
               ]
             ]
+          },
+          {
+            "image": "lmsysorg/sglang@sha256:b1259f3ea3275f66237c498ea388919729018bc9f01c3d638391e06e2cf3f469",
+            "path": "/sgl-workspace/sglang/python/sglang/srt/entrypoints/http_server.py",
+            "sha256": "1fbb46671e86d0ebf23046efa09e8e03d251754e681ba03b818dbb7a75c79c55",
+            "substitutions": [
+              [
+                "                id=served_model_name,\n                root=served_model_name,\n                max_model_len=_global_state.tokenizer_manager.model_config.context_len,\n",
+                "                id=served_model_name,\n                root=served_model_name,\n                max_model_len=(\n                    _global_state.tokenizer_manager.model_config.context_len\n                    if (_global_state.scheduler_info or {}).get(\"max_total_num_tokens\", _global_state.tokenizer_manager.model_config.context_len)\n                    >= _global_state.tokenizer_manager.model_config.context_len\n                    else (_global_state.scheduler_info or {}).get(\n                        \"max_req_input_len\", _global_state.tokenizer_manager.model_config.context_len + 1\n                    )\n                    - 1\n                ),\n"
+              ],
+              [
+                "        id=model,\n        root=model,\n        max_model_len=_global_state.tokenizer_manager.model_config.context_len,\n",
+                "        id=model,\n        root=model,\n        max_model_len=(\n            _global_state.tokenizer_manager.model_config.context_len\n            if (_global_state.scheduler_info or {}).get(\"max_total_num_tokens\", _global_state.tokenizer_manager.model_config.context_len)\n            >= _global_state.tokenizer_manager.model_config.context_len\n            else (_global_state.scheduler_info or {}).get(\n                \"max_req_input_len\", _global_state.tokenizer_manager.model_config.context_len + 1\n            )\n            - 1\n        ),\n"
+              ]
+            ]
           }
         ],
         "speculative_config": {
