@@ -57,8 +57,44 @@ def slow_unlink(path, *args, **options):
         said("removing")
     unlink(path, *args, **options)
 
+create, replace, steps = os.open, os.replace, 0
+
+def slow_open(path, flags, *args, **options):
+    # The holder has not made its new state file yet.
+    if str(path).startswith(str(Path(store) / mgc.STATE_FILE) + "."):
+        os.open = create
+        said("writing")
+    return create(path, flags, *args, **options)
+
+
+def slow_replace(source, target, **options):
+    # The very last step: all that comes before it is done.
+    if Path(target).name == mgc.STATE_FILE:
+        os.replace = replace
+        said("replacing")
+    replace(source, target, **options)
+
+
+def dying(call):
+    # Its process ends before the step with the number `pause` that changes the folder.
+    def step(path, *args, **options):
+        global steps
+        if call is not create or args[0] & os.O_EXCL:
+            steps += 1
+            if steps == int(pause):
+                os._exit(9)
+        return call(path, *args, **options)
+    return step
+
+
 if pause == "slow":
     os.unlink = slow_unlink
+elif pause == "writing":
+    os.open = slow_open
+elif pause == "replacing":
+    os.replace = slow_replace
+elif pause:
+    os.open, os.replace, os.unlink = dying(create), dying(replace), dying(unlink)
 tasks = mgc.CloudTasks(store)
 said("ready")
 try:
@@ -137,6 +173,20 @@ def age(claim: Path) -> None:
     os.utime(claim, (time.time() - LATER,) * 2)
 
 
+def age_all(store: Path) -> None:
+    """Nobody has touched a claim, or a right to one, for longer than it lives."""
+    for path in store.glob(mgc.CLAIM_FILE + "*"):
+        age(path)
+
+
+def files(store: Path) -> list[str]:
+    return sorted(path.name for path in store.iterdir())
+
+
+def saved_by(store: Path) -> list[str]:
+    return sorted(CloudTasks(str(store)).load()["environments"])
+
+
 def claims(store: Path) -> list[str]:
     return sorted(path.name for path in store.glob(mgc.CLAIM_FILE + "*"))
 
@@ -170,6 +220,103 @@ def test_a_holder_that_lost_its_claim_writes_nothing(tmp_path, sides, slow, othe
     assert list(json.loads((tmp_path / mgc.STATE_FILE).read_text())["environments"]) == [other]
     assert taker.goes_on() == "in" and taker.goes_on() == "out"
     assert claims(tmp_path) == []
+
+
+@pytest.mark.parametrize("step", ["writing", "replacing"])
+@pytest.mark.parametrize(("slow", "other"), [("linux", "windows"), ("windows", "linux")])
+def test_a_writer_that_stood_still_in_its_save_replaces_nothing(tmp_path, sides, slow, other, step):
+    """#2713: its claim and its right to it were too old, and it wrote over its successor's state."""
+    first, second = sides(slow, step), sides(other)
+    assert first.goes_on() == "in" and first.goes_on("save") == step
+    age_all(tmp_path)
+    assert second.goes_on() == "in"
+    assert second.goes_on("save") == "saved"
+    assert second.goes_on() == "in" and second.goes_on() == "out"
+    assert first.goes_on() == "not saved"
+    assert first.goes_on() == "in" and first.goes_on() == "out"
+    assert saved_by(tmp_path) == [other]
+    assert files(tmp_path) == [mgc.LOCK_FILE, mgc.STATE_FILE]
+
+
+@pytest.mark.parametrize(("slow", "other"), [("linux", "windows"), ("windows", "linux")])
+def test_a_slow_taker_that_removes_a_living_claim_loses_no_change(tmp_path, sides, slow, other):
+    """The right to remove a claim grows too old as well: then the claim of a writer goes away."""
+    dead_claim(tmp_path, other)
+    taker, writer = sides(slow, "slow"), sides(other, "replacing")
+    assert taker.goes_on() == "removing"
+    age_all(tmp_path)
+    assert writer.goes_on() == "in" and writer.goes_on("save") == "replacing"
+    assert taker.goes_on() == "in"
+    assert taker.goes_on("save") == "saved"
+    assert writer.goes_on() == "not saved"
+    assert writer.goes_on() == "in" and writer.goes_on() == "out"
+    assert taker.goes_on() == "in" and taker.goes_on() == "out"
+    assert saved_by(tmp_path) == [slow]
+
+
+def test_the_first_windows_host_at_a_store_loses_nothing_to_a_writer_without_a_claim(
+    tmp_path, sides
+):
+    """A container alone at its store makes no claim; the host comes while it writes."""
+    (tmp_path / mgc.LOCK_FILE).unlink()
+    container, host = sides("linux", "replacing"), sides("windows")
+    assert container.goes_on() == "in" and container.goes_on("save") == "replacing"
+    assert host.goes_on() == "in" and host.goes_on("save") == "saved"
+    assert container.goes_on() == "not saved"
+    assert saved_by(tmp_path) == ["windows"]
+
+
+@pytest.mark.parametrize("next_one", ["linux", "windows"])
+@pytest.mark.parametrize("dying", ["linux", "windows"])
+def test_a_writer_that_dies_at_any_step_leaves_a_whole_store(tmp_path, sides, dying, next_one):
+    """The next turn gets in, finds the old state or the new one, and clears what was left."""
+    for step in range(1, 40):
+        (tmp_path / mgc.STATE_FILE).write_text('{"environments": {"before": {}}, "tasks": {}}')
+        writer = sides(dying, str(step))
+        heard = []
+        for line in ("", "save", "", "", ""):
+            with contextlib.suppress(BrokenPipeError):
+                writer.tell(line)
+            heard.append(writer.hears())
+        ended = writer.process.wait(timeout=30)
+        assert saved_by(tmp_path) in (["before"], sorted(["before", dying]))
+        if "saved" in heard:
+            assert dying in saved_by(tmp_path)
+        if next_one != dying:  # It cannot know of the death before the claim's time is over.
+            age_all(tmp_path)
+        after = sides(next_one)
+        assert after.goes_on() == "in" and after.goes_on("save") == "saved", (step, heard)
+        assert after.goes_on() == "in" and after.goes_on() == "out"
+        assert {"before", next_one} <= set(saved_by(tmp_path))
+        age_all(tmp_path)
+        last = sides(next_one)
+        assert last.goes_on() == "in" and last.goes_on() == "out"
+        assert files(tmp_path) == [mgc.LOCK_FILE, mgc.STATE_FILE], (step, heard)
+        if ended == 0:
+            break
+        assert ended == 9
+    assert step > 6 and heard == ["in", "saved", "in", "out", ""], "every step was tried"
+
+
+def test_a_turn_does_not_begin_while_an_older_writers_file_cannot_be_removed(tmp_path, monkeypatch):
+    """Windows keeps an open file: its writer could still put it in place of the state."""
+    (tmp_path / mgc.LOCK_FILE).touch()
+    left = tmp_path / f"{mgc.STATE_FILE}.0123abcd"
+    left.touch()
+    unlink = os.unlink
+
+    def refusing(path, *args, **options):
+        if Path(path) == left:
+            raise PermissionError(13, "in use")
+        unlink(path, *args, **options)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", refusing)
+        with pytest.raises(BlockingIOError), CloudTasks(str(tmp_path)).changing(wait=0.05):
+            pass
+    assert claims(tmp_path) == []
+    with CloudTasks(str(tmp_path)).changing(wait=0.05):
+        assert not left.exists()
 
 
 @pytest.mark.parametrize("next_one", ["linux", "windows"])
