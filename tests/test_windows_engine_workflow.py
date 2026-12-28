@@ -275,7 +275,8 @@ def supervisor_drills() -> dict:
 def check_the_supervisor_drills(drills: dict) -> None:
     """Fail unless one step of the job runs each Windows drill that needs an administrator."""
     # The self-hosted runner is no administrator, so never the runner a variable names.
-    assert drills["runs-on"] == "windows-latest" and "if" not in drills
+    assert drills["runs-on"] == "windows-latest"
+    assert drills["if"] == "${{ !inputs.engine_proof }}"
     # Found by the test program it runs: other steps come before and after it (tracker #4246).
     steps = [s for s in drills["steps"] if re.search(r"--test drills\b", s.get("run", ""))]
     assert len(steps) == 1, "one step runs the supervisor drills"
@@ -299,7 +300,8 @@ def test_the_supervisor_drills_run_as_an_administrator_and_exist():
 
 
 @pytest.mark.parametrize(
-    "broken", ["one drill gone", "no such step", "other runner", "step skipped", "no count"]
+    "broken",
+    ["one drill gone", "no such step", "other runner", "job skipped", "step skipped", "no count"],
 )
 def test_supervisor_drills_that_do_not_all_run_are_refused(broken):
     """Tracker #4246: finding the step by what it runs lets nothing through that was red before."""
@@ -313,6 +315,8 @@ def test_supervisor_drills_that_do_not_all_run_are_refused(broken):
         drills["steps"].remove(step)
     elif broken == "other runner":
         drills["runs-on"] = "${{ vars.WINDOWS_RUNNER }}"
+    elif broken == "job skipped":
+        drills["if"] = "false"
     elif broken == "step skipped":
         step["if"] = "false"
     else:
