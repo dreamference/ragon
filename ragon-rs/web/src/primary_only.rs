@@ -77,7 +77,7 @@ pub enum Role {
 /// This machine's role: a node that its service paired follows the pinned primary, any other has
 /// the role in `<home>/.config/dreamference/node-advertise.json`.
 pub fn role(home: &Path) -> Role {
-    role_beside(node_primary(home, installed_now), home)
+    role_beside(node_primary(home, installed), home)
 }
 
 fn role_beside(node: Option<String>, home: &Path) -> Role {
@@ -167,7 +167,7 @@ pub(crate) fn state_folder_in(node_dir: &Path) -> Result<PathBuf, Unsure> {
 /// started. The supervisor names it to its sidecars; one from before 0.9.12 names only the folder it is in.
 fn service_folder() -> Option<Result<PathBuf, Unsure>> {
     let root = node_sidecars::node_dir_from(std::env::var_os(node_sidecars::NODE_DIR_VAR))?;
-    Some(node_state_folder::judge(&root, node_state_folder::named(), true, installed_now))
+    Some(node_state_folder::judge(&root, node_state_folder::named(), true, installed))
 }
 
 fn settings_role(home: &Path) -> Role {
@@ -198,7 +198,7 @@ fn settings_role(home: &Path) -> Role {
 /// key and no role: it is closed to other machines, and its own person keeps the page.
 /// A node paired before 0.9.12 has no certificate and stays as it was until it gets one (R57).
 pub fn only_primary(home: &Path) -> Option<String> {
-    only_primary_beside(node_primary(home, installed_now), home)
+    only_primary_beside(node_primary(home, installed), home)
 }
 
 fn only_primary_beside(node: Option<String>, home: &Path) -> Option<String> {
@@ -270,6 +270,10 @@ static INSTALLED: OnceLock<InstalledFinder> = OnceLock::new();
 /// go by this machine's (tests/primary_only.rs). Once per process; without it this machine is asked.
 pub fn set_installed(find: InstalledFinder) {
     let _ = INSTALLED.set(find);
+}
+
+fn installed() -> Installed {
+    INSTALLED.get().map_or_else(installed_now, |find| find())
 }
 
 /// The primary's page now, or `None`. Runs the launcher's blocking discovery and verification.
@@ -402,7 +406,7 @@ impl Primary {
     }
 
     fn node_primary(&self, home: &Path) -> Option<String> {
-        node_primary(home, self.installed.get().copied().unwrap_or(installed_now))
+        node_primary(home, self.installed.get().copied().unwrap_or(installed))
     }
 
     /// This machine's place in the installation, read now.

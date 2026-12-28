@@ -183,17 +183,26 @@ impl Node {
         Node { log: dir.join(format!("{name}.log")), home, child: None, port: pick_port(), node_dir: None, installed: None, given: Vec::new() }
     }
 
+    /// The node sees this test's own home, and of the caller's environment only what a program needs
+    /// to start: no setting of the person who runs the tests (tracker #3996).
     fn command(&self, args: &str, pages: &str) -> Command {
+        const KEPT: [&str; 13] = [
+            "PATH", "SystemRoot", "SystemDrive", "windir", "COMSPEC", "PATHEXT", "TEMP", "TMP", "TMPDIR",
+            "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "DYLD_FALLBACK_LIBRARY_PATH", "LLVM_PROFILE_FILE",
+        ];
         let mut command = Command::new(std::env::current_exe().unwrap());
         command
             .args(["node_child", "--exact", "--nocapture", "--test-threads", "1"])
+            .env_clear()
+            .envs(KEPT.iter().filter_map(|name| Some((name, std::env::var_os(name)?))))
             .env(CHILD_HOME, &self.home)
             .env(CHILD_ARGS, args)
             .env(CHILD_PAGES, pages)
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
-            .env_remove("RAGON_NODE_DIR")
-            .env_remove("RAGON_NODE_STATE_DIR")
+            .env("ProgramData", self.home.join("ProgramData"))
+            .env("APPDATA", self.home.join("AppData/Roaming"))
+            .env("LOCALAPPDATA", self.home.join("AppData/Local"))
             .envs(self.given.iter().cloned())
             .stdin(Stdio::null());
         if let Some(dir) = &self.node_dir {
