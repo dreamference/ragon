@@ -464,6 +464,18 @@ pub(crate) fn installation_of(
     admin: Option<PathBuf>,
     trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
 ) -> anyhow::Result<Option<Here>> {
+    installation_for(exe, folders, config, admin, trusted, ragon_update_rollback::is_administrator())
+}
+
+/// [`installation_of`] with whether this process has an administrator's rights.
+fn installation_for(
+    exe: &Path,
+    folders: Folders,
+    config: Option<PathBuf>,
+    admin: Option<PathBuf>,
+    trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
+    _administrator: bool,
+) -> anyhow::Result<Option<Here>> {
     if let Some(kept) = below_generations(exe, &folders.generations) {
         return match Place::of_generation(&folders, &kept, trusted).map_err(anyhow::Error::msg)? {
             KeptBy::Installation(place) => Ok(Some(Here::new(folders, place))),
@@ -989,6 +1001,34 @@ mod tests {
             expect("an app that is a link to nothing", true);
         }
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Tracker #4268: a set-up with root's rights takes over the app that the record names, so a record that
+    /// others can write does not name it.
+    #[cfg(unix)]
+    #[test]
+    fn a_set_up_with_root_rights_does_not_take_the_app_from_a_record_that_others_can_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path().canonicalize().unwrap();
+        test_install(&root);
+        let record = root.join("client").join(crate::update::APP_RECORD);
+        let ask = |trusted: fn(&Path) -> ragon_update_rollback::Result<()>, administrator| {
+            let folders = Folders { generations: root.join("generations"), state: root.join("state") };
+            let found = installation_for(&root.join("client/bin/ragon"), folders, None, None, trusted, administrator);
+            let here = Here { fetch: Box::new(|_| anyhow::bail!("no release here")), ..found.unwrap().unwrap() };
+            asked_to_set_up(&[SET_UP], true, here, Some(N)).1
+        };
+        let refusal = format!("{} can be changed without administrator rights", record.display());
+        assert!(!ask(only_administrators_write, true).contains(&refusal), "without a record there is none to judge");
+
+        std::fs::write(&record, format!("path={}\nversion=v{N}\n", root.join("Ragon.app").display())).unwrap();
+        std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let out = ask(only_administrators_write, true);
+        assert!(out.contains(&refusal) && out.contains("Nothing was changed") && !out.contains("[y/N]"), "{out}");
+        assert!(!root.join("state").exists() && !root.join("generations").exists());
+        assert!(!ask(only_administrators_write, false).contains(&refusal), "a start without root's rights says nothing");
+        assert!(!ask(|_| Ok(()), true).contains(&refusal), "a record that only root can change counts");
     }
 
     /// Tracker #2664: a kept version looks for its installation before anything is started, stopped or
