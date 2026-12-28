@@ -61,6 +61,12 @@ pub fn run(args: &[String]) -> i32 {
     };
 
     match sub.as_str() {
+        // `ragon update` asks the program beside `ragon` for this (tracker #1905).
+        "--version" => {
+            let release = option_env!("RAGON_VERSION").filter(|v| !v.is_empty());
+            println!("ragon-delegate {}", release.unwrap_or("source"));
+            0
+        }
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             0
