@@ -135,6 +135,7 @@ pub mod remote_wait;
 mod removed_runners;
 pub mod request_class;
 pub mod sandbox_share;
+pub mod seatbelt_rule;
 #[cfg(any(target_os = "linux", windows))]
 pub mod signal;
 pub mod threads;
