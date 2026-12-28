@@ -10,8 +10,10 @@ copy_source . || exit 1
 cd "$fixture/source"
 export RAGON_REQUIRE_BWRAP=1
 file=tests/test_night_shift_sandbox_start.py
-run_pytest 4 "$file::test_the_command_line_of_a_remote_task" \
+run_pytest 7 "$file::test_the_command_line_of_a_remote_task" \
     "$file::test_the_sandbox_command_takes_a_key_only_with_a_descriptor" \
     "$file::test_a_remote_task_in_the_real_sandbox" \
+    "$file::test_a_key_larger_than_a_pipe" \
+    "$file::test_a_key_that_cannot_be_handed_over_leaves_nothing_open" \
     tests/test_night_shift_remote_gate_authority.py::test_a_remote_task_sandbox_carries_a_key_the_enforcing_gate_accepts
 finish_run

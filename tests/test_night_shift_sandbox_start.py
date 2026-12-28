@@ -1,6 +1,7 @@
 """What a night task from another machine is started with, and what its sandbox gives it."""
 
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -28,16 +29,51 @@ for line in /proc/[0-9]*/cmdline; do
 done
 # Into a file first: the shell reads a `$(...)` through a pipe of its own.
 ls -l /proc/$$/fd >descriptors
-pipes=$(grep -c 'pipe:' descriptors)
+handed=$(grep -c -e 'pipe:' -e 'memfd:' descriptors)
 [ "$processes" -ge 2 ] && several=yes || several=no
 echo "key=${KEY_VARIABLE} outside=${{{OUTSIDE_NAME}-unset}} several=$several" >seen.part
-echo "shown=$shown pipes=$pipes" >>seen.part
+echo "shown=$shown handed=$handed" >>seen.part
 mv seen.part seen
 tries=0
 while [ ! -e looked ] && [ "$tries" -lt 600 ]; do
     tries=$((tries + 1))
     sleep 0.05
 done
+"""
+
+
+# A key too large to sit in a pipe nobody reads yet, and still small enough for one argument of a
+# program (32 pages). In a process of its own, so that a start that hangs can be ended. It says
+# only yes or no: never the key.
+LARGE_KEY: Final[str] = f"""
+import fcntl, hashlib, os, subprocess, sys
+from pathlib import Path
+from dreamference.node.node_job import NodeJob
+
+reading, writing = os.pipe()
+key = "k" * (fcntl.fcntl(writing, fcntl.F_GETPIPE_SZ) + 4096)
+os.close(reading)
+os.close(writing)
+descriptors = []
+argv = NodeJob.sandbox_command(
+    Path(sys.argv[1]),
+    ["sh", "-c", 'printf %s "${KEY_VARIABLE}" | sha256sum'],
+    True,
+    "j",
+    environment={{"{KEY_VARIABLE}": key}},
+    descriptors=descriptors,
+)
+print("small=", len(key) < 32 * os.sysconf("SC_PAGE_SIZE"))
+print("in_arguments=", any(key in word for word in argv))
+if sys.argv[2] == "start":
+    ran = subprocess.run(argv, pass_fds=descriptors, capture_output=True, timeout=30)
+    got = ran.stdout.decode().split()[:1]
+    print("delivered=", got == [hashlib.sha256(key.encode()).hexdigest()])
+else:
+    with os.fdopen(descriptors[0], "rb") as handed:
+        block = handed.read()
+    wanted = "\\0".join(["--setenv", "{KEY_VARIABLE}", key, ""]).encode()
+    print("delivered=", block == wanted)
 """
 
 
@@ -68,7 +104,7 @@ def remote_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> NightShiftTas
     return run
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows hands no descriptor to a child")
+@pytest.mark.skipif(sys.platform != "linux", reason="bubblewrap is Linux only")
 def test_the_command_line_of_a_remote_task(
     remote_run: NightShiftTaskRun, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -144,6 +180,46 @@ def test_a_remote_task_in_the_real_sandbox(
     assert ended == ["ok"], remote_run.log_path.read_text(encoding="utf-8")
     assert sandboxes >= 1, "the sandbox was there to be seen"
     assert seen.read_text(encoding="utf-8") == (
-        f"key={MADE_UP} outside=unset several=yes\nshown=0 pipes=0\n"
+        f"key={MADE_UP} outside=unset several=yes\nshown=0 handed=0\n"
     )
     assert shown == 0
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="bubblewrap is Linux only")
+@pytest.mark.parametrize("how", ["read", "start"])
+def test_a_key_larger_than_a_pipe(tmp_path: Path, how: str) -> None:
+    if how == "start":
+        _require_bwrap_netns()
+    child = subprocess.run(
+        [sys.executable, "-c", LARGE_KEY, str(tmp_path), how],
+        cwd=Path(__file__).resolve().parents[1],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    wanted = "small= True\nin_arguments= False\ndelivered= True\n"
+    assert child.stdout == wanted, child.stderr[-2000:]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="bubblewrap is Linux only")
+def test_a_key_that_cannot_be_handed_over_leaves_nothing_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fails(*_given: Any) -> NoReturn:
+        raise OSError("no room")
+
+    descriptors: list[int] = []
+    before = {entry.name for entry in Path("/proc/self/fd").iterdir()}
+    monkeypatch.setattr(os, "lseek", fails)
+    with pytest.raises(OSError, match="no room"):
+        NodeJob.sandbox_command(
+            tmp_path,
+            ["true"],
+            True,
+            "j",
+            environment={KEY_VARIABLE: MADE_UP},
+            descriptors=descriptors,
+        )
+    monkeypatch.undo()
+    assert descriptors == []
+    assert {entry.name for entry in Path("/proc/self/fd").iterdir()} == before
