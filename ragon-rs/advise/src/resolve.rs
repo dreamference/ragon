@@ -230,6 +230,11 @@ pub fn shell_word(word: &str) -> String {
     }
 }
 
+/// When Codex runs the `SessionStart` hook: a session that begins, not one that is resumed, forked or compacted.
+pub const START_MATCHER: &str = "startup|clear";
+/// How long Codex waits for that hook, in seconds. The hook gives git two.
+const START_TIMEOUT_SECS: u64 = 10;
+
 /// The hook entries the launcher registers for the main session, each running the installed binary
 /// as `ragon advise --hook <event>` with an explicit `timeout_sec`. With no advisor resolved there
 /// are none, so a session without an advisor sees no hook at all (ADV-N2); `off` registers none either.
@@ -244,7 +249,13 @@ pub fn hook_registration(resolved: Option<&Resolved>, level: Level, binary: &str
             "statusMessage": status_message(&resolved.peer.name, minutes),
         })
     };
-    vec![entry("PostToolUse"), entry("Stop")]
+    // It asks nobody, so no line says that a review runs.
+    let start = json!({
+        "event": "SessionStart",
+        "command": format!("{} advise --hook SessionStart", shell_word(binary)),
+        "timeout_sec": START_TIMEOUT_SECS,
+    });
+    vec![entry("PostToolUse"), entry("Stop"), start]
 }
 
 /// ADV-N4: printed by `ragon node use` before a coding session starts on a node that advertises `advisor=1`.

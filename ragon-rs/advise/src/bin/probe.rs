@@ -1,6 +1,6 @@
 //! The session side of the platform gate (row AD9), without the launcher: reads the same
 //! `RAGON_ADVISOR_*` environment as `ragon advise` and makes one consult.
-//! `ragon-advise-probe ask "<question>"` asks once; `ragon-advise-probe hook <PostToolUse|Stop>` reads a
+//! `ragon-advise-probe ask "<question>"` asks once; `ragon-advise-probe hook <PostToolUse|Stop|SessionStart>` reads a
 //! hook's JSON on stdin and prints its answer. Exit 0 with advice, 1 when no advice came.
 use std::io::Read;
 
@@ -29,7 +29,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: ragon-advise-probe ask <question> | hook <PostToolUse|Stop>");
+            eprintln!("usage: ragon-advise-probe ask <question> | hook <PostToolUse|Stop|SessionStart>");
             std::process::exit(2);
         }
     }

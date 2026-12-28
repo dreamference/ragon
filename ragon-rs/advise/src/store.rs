@@ -254,6 +254,11 @@ impl Store {
         Ok(State::from_json(&value, written))
     }
 
+    /// Whether nothing usable is saved for the session. A state that cannot be read may hold answers: not new.
+    pub(crate) fn is_new(&self, session: &str) -> bool {
+        self.load(session).is_err_and(|error| matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData))
+    }
+
     /// The saved state, or a new one that starts at `head` when nothing usable is saved. A file that cannot be
     /// read may hold answers, so it stays an error: a new state in its place would ask about them again.
     pub(crate) fn resume(&self, session: &str, head: impl FnOnce() -> String) -> io::Result<State> {

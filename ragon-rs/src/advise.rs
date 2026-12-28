@@ -2,7 +2,7 @@
 //! section 3). The logic is the `ragon-advise` crate; this file reads stdin and the environment and adds
 //! the compaction ledger to the packet.
 //!
-//! `ragon advise --hook <PostToolUse|Stop>` is a hook command: JSON on stdin, JSON on stdout, exit 0
+//! `ragon advise --hook <PostToolUse|Stop|SessionStart>` is a hook command: JSON on stdin, JSON on stdout, exit 0
 //! always, so a failing advisor never shows up in a session. `ragon advise "<question>"` asks once.
 
 use std::cell::RefCell;
@@ -79,7 +79,7 @@ fn skip_key_to(key: char, shown: &str, remote: bool, file: &Path) -> bool {
     key.eq_ignore_ascii_case(&SKIP_KEY) && waits && !remote && ragon_advise::press_skip(file).is_ok()
 }
 
-const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
+const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop|SessionStart> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
 pub fn run_cli(args: &[String]) -> i32 {
     use ragon_advise::setup;
@@ -556,7 +556,7 @@ pub fn register(codex_home: &Path, interactive: bool) {
     }
 }
 
-/// `config.toml` text with the advisor's `PostToolUse` and `Stop` groups present as `hooks` says
+/// `config.toml` text with the advisor's `PostToolUse`, `Stop` and `SessionStart` groups present as `hooks` says
 /// (the entries of `hook_registration`), or absent when `hooks` is empty or `enabled` is false.
 pub fn with_advisor_hooks(
     existing: &str,
@@ -567,14 +567,14 @@ pub fn with_advisor_hooks(
     windows: bool,
 ) -> anyhow::Result<String> {
     let mut text = existing.to_string();
-    for event in ["PostToolUse", "Stop"] {
+    for (event, matcher) in [("PostToolUse", ""), ("Stop", ""), ("SessionStart", resolve::START_MATCHER)] {
         let entry = hooks.iter().find(|h| h["event"] == event).filter(|_| enabled);
         let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
-        // The group is recognised by this launcher's program and `advise --hook <event>`; the matcher is empty.
+        // The group is recognised by this launcher's program and `advise --hook <event>` under its matcher.
         let hook = crate::compaction::SessionHook {
             subcommand: leak(&format!("advise --hook {event}")),
             takes_argument: false,
-            matcher: "",
+            matcher,
             timeout: entry.and_then(|h| h["timeout_sec"].as_i64()).unwrap_or(30),
             event: leak(event),
             status_message: leak(entry.and_then(|h| h["statusMessage"].as_str()).unwrap_or("")),

@@ -15,6 +15,8 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant, SystemTime};
 
 const TIME_LIMIT: Duration = Duration::from_secs(90);
+/// How long the start of a session waits for git, for all it asks together.
+const START_LIMIT: Duration = Duration::from_secs(2);
 const NO_ANSWER: &str = "The advisor did not answer. Continuing without advice.";
 /// The same for a chain of Macs, which is down as soon as one of its machines is.
 const CHAIN_LOST: &str = "The advisor did not answer, so this session goes on without advice.";
@@ -23,6 +25,7 @@ const CHAIN_LOST: &str = "The advisor did not answer, so this session goes on wi
 pub enum Event {
     PostToolUse,
     Stop,
+    SessionStart,
 }
 
 impl Event {
@@ -30,6 +33,7 @@ impl Event {
         match name.to_lowercase().replace(['-', '_'], "").as_str() {
             "posttooluse" => Some(Event::PostToolUse),
             "stop" => Some(Event::Stop),
+            "sessionstart" => Some(Event::SessionStart),
             _ => None,
         }
     }
@@ -482,7 +486,12 @@ struct Diff {
     hash: String,
     /// The time limit ended before git did: there is no diff, not an empty one.
     late: bool,
+    /// The diff names a submodule. Git says only that one is changed, so another edit in it may not show.
+    submodule: bool,
 }
+
+/// How git shows a submodule in a diff, after the `+` or `-`.
+const SUBMODULE_LINE: &[u8] = b"Subproject commit ";
 
 /// Keep just the two ends of the diff. Hash the whole decoded stream so changes in the omitted
 /// middle still trigger a verdict and existing gate fingerprints remain valid.
@@ -491,6 +500,8 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
     let mut head = String::new();
     let mut tail = VecDeque::new();
     let mut chars = 0;
+    // How much of the line was read, and whether it still reads like a submodule's.
+    let (mut column, mut matching, mut submodule) = (0, true, false);
     let mut hash: u64 = 0xcbf29ce484222325;
     let mut buf = [0; 8192];
     let mut pending = 0;
@@ -527,6 +538,16 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
                         tail.push_back(ch);
                     }
                     chars += 1;
+                    if ch == '\n' {
+                        (column, matching) = (0, true);
+                        continue;
+                    }
+                    // The first character of a line only says whether the line is new.
+                    if matching && column > 0 {
+                        matching = SUBMODULE_LINE.get(column - 1).is_some_and(|byte| char::from(*byte) == ch);
+                        submodule |= matching && column == SUBMODULE_LINE.len();
+                    }
+                    column += 1;
                 }
             }
         }
@@ -540,7 +561,7 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
         head.push_str(&packet::cut_marker(chars - packet::DIFF_CAP_CHARS));
     }
     head.extend(tail);
-    Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false })
+    Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false, submodule })
 }
 
 /// What git prints in `cwd`, for the parts of a consult that are collected before it asks: `None`
@@ -569,6 +590,32 @@ fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
         Ok(diff) => diff.unwrap_or_default(),
         Err(error) => Diff { late: error.kind() == io::ErrorKind::TimedOut, ..Diff::default() },
     }
+}
+
+/// Saves what a session finds in the checkout as it begins: the commit, and a mark of the changes that are not in
+/// it. The review at the end of a turn compares with the mark, so only later changes count as the session's.
+///
+/// Only a session that is new takes one: the changes that a resumed or forked one finds may be its own. What git
+/// does not say within [`START_LIMIT`], and changes git cannot tell apart later, leave the mark out;
+/// [`written_since`] then decides by the files' times.
+fn remember_start(source: Option<&str>, session: &str, cwd: &Path, store: &Store, limit: Option<Instant>) {
+    if !matches!(source, Some("startup" | "clear")) || !store.is_new(session) {
+        return;
+    }
+    let by = Instant::now() + START_LIMIT;
+    let by = limit.map_or(by, |limit| limit.min(by));
+    let head = git_head(cwd, Some(by));
+    let found = git_diff(cwd, &head, Some(by));
+    let mark = if found.late || found.submodule { String::new() } else { found.hash };
+    if head.is_empty() && mark.is_empty() {
+        return;
+    }
+    store.update(session, &head, |saved| {
+        // Another hook may have saved a state meanwhile: its commit and its mark stay.
+        if saved.diff_hash.is_empty() && saved.head == head {
+            saved.diff_hash = mark;
+        }
+    });
 }
 
 /// Whether a file that differs from `head` was written since the session began. What git or the file's
@@ -668,6 +715,10 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     found.note_old_skip();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
     let store = Store::new(&env.home);
+    if event == Event::SessionStart {
+        remember_start(data["source"].as_str(), &session, &cwd, &store, env.collect_by);
+        return None;
+    }
     if env.level == Level::Verdict && event == Event::PostToolUse {
         // Nothing is asked here; the review at the end of the turn needs the commit from before it.
         let _ = store.begin(&session, || git_head(&cwd, env.collect_by));
@@ -713,6 +764,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let captured_diff = std::cell::OnceCell::new();
     let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by));
     let (kind, consult_kind, round, question, event_name) = match event {
+        Event::SessionStart => return None,
         Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
             Some(Consult::Stuck { key, round, prior }) => {
                 let question = packet::stuck_question(&key, prior.as_deref(), env.short_context);
@@ -744,7 +796,8 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             gate::verdict(items, &state, active, true).ok()?;
             let current = diff();
             // A diff that git did not finish may hold a change: the review is due, and ends below.
-            // Before the first consult nothing says which edits the session found when it began.
+            // Without a mark from the session's start or an earlier consult, the files' times say which edits
+            // the session found.
             let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty()
                 && (!state.diff_hash.is_empty() || written_since(rollout.began.as_deref(), &cwd, &state.head, env.collect_by)));
             match gate::verdict(items, &state, active, changed) {
