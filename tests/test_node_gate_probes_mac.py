@@ -1,0 +1,215 @@
+"""Exercise the checked-in Mac probes against raw measurements and engine fixtures."""
+
+import hashlib
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+CANDIDATE = "test-candidate"
+ENV = {"NODE_GATE_RUN_ID": "fixture-run", "NODE_GATE_CANDIDATE": CANDIDATE}
+
+
+def _record(tmp_path: Path, row: str, **settings: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [
+            "bash",
+            str(ROOT / "scripts/node_gate_evidence.sh"),
+            "record",
+            str(tmp_path / "evidence"),
+            row,
+            "mac",
+        ],
+        env={**os.environ, **ENV, **settings},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def _keys(tmp_path: Path, row: str) -> dict[str, str]:
+    return dict(
+        line.split("=", 1)
+        for line in (tmp_path / "evidence" / f"{row}.out").read_text().splitlines()
+    )
+
+
+def _json(path: Path, value: object) -> str:
+    path.write_text(json.dumps(value), encoding="utf-8")
+    return str(path)
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_g4_measures_decode_and_compares_complete_token_runs(tmp_path: Path, broken: bool) -> None:
+    trace = {
+        "candidate": CANDIDATE,
+        "workload": "agentlong",
+        "streams": 1,
+        "byte_model_tokens_per_s": 100,
+        "turns": [
+            {
+                "plain_ids": list(range(97)),
+                "spec_ids": list(range(97)),
+                "repeat_ids": list(range(97)),
+                "steps": [
+                    {"tokens": 6, "wall_ms": 62.5, "host_wait_ms": [0.125, 0.375]}
+                    for _ in range(16)
+                ],
+            }
+        ],
+    }
+    if broken:
+        trace["turns"][0]["repeat_ids"][-1] = 100
+    result = _record(tmp_path, "G4", NODE_GATE_MAC_DECODE_TRACE=_json(tmp_path / "trace", trace))
+    assert result.returncode == 0, result.stderr
+    assert _keys(tmp_path, "G4") == {
+        "host_gap_ms": "0.5",
+        "decode_byte_model_fraction": "0.96",
+        "spec_equals_plain": "1",
+        "repeat_identical": str(int(not broken)),
+    }
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_g5_uses_cold_prefill_and_matched_gb10_reference(tmp_path: Path, broken: bool) -> None:
+    prompt = tmp_path / "prefill.ids"
+    prompt.write_text("1," * 34999 + "1\n", encoding="utf-8")
+    digest = hashlib.sha256(prompt.read_bytes()).hexdigest()
+    reference = _json(
+        tmp_path / "gb10",
+        {
+            "candidate": CANDIDATE,
+            "prompt_sha256": "wrong prompt" if broken else digest,
+            "prefill_prompt_tokens": 35000,
+            "prefill_seconds": 14,
+        },
+    )
+    runner = tmp_path / "ragon-metal-run"
+    runner.write_text(
+        "#!/bin/bash\n"
+        '[[ "$*" == *"--max-tokens 1"* ]] || exit 3\n'
+        "echo 'prompt 0: 35000 prompt tokens, prefill 70.000 s (500.0 tok/s), "
+        "decode 1 tokens 0.00 tok/s, min top1-top2 gap 1.0'\n",
+        encoding="utf-8",
+    )
+    runner.chmod(0o755)
+    result = _record(
+        tmp_path,
+        "G5",
+        NODE_GATE_METAL_RUN=str(runner),
+        NODE_GATE_METAL_MODEL=str(tmp_path),
+        NODE_GATE_MAC_PREFILL_IDS=str(prompt),
+        NODE_GATE_MAC_GB10_PREFILL=reference,
+    )
+    if broken:
+        assert result.returncode != 0
+        assert "prompt" in result.stderr
+    else:
+        assert result.returncode == 0, result.stderr
+        assert _keys(tmp_path, "G5") == {
+            "prefill_prompt_tokens": "35000",
+            "prefill_tokens_per_s": "500",
+            "gb10_prefill_tokens_per_s": "2500",
+        }
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_g6_compares_candidate_against_pinned_gb10_observations(
+    tmp_path: Path, broken: bool
+) -> None:
+    def write_side(name: str, flip: bool) -> Path:
+        path = tmp_path / name
+        meta = {"candidate": CANDIDATE, "held_out_nll": [8, 12], "held_out_tokens": [10, 10]}
+        meta["agentlong"] = [[50, 10], [60, 10]] if name == "gb10" else [[55, 10], [55, 10]]
+        with path.open("w", encoding="utf-8") as output:
+            print(json.dumps(meta), file=output)
+            for i in range(2490):
+                # The real checker aligns each teacher-forced prompt and position before scoring.
+                logits = [2, 3, 1, 0, -1, -2] if flip and i == 0 else [3, 2, 1, 0, -1, -2]
+                row = [i % 54, (25000 if i < 1245 else 64000) + i // 54, logits]
+                print(json.dumps(row), file=output)
+        return path
+
+    reference = write_side("gb10", False)
+    capture = write_side("metal", broken)
+    result = _record(
+        tmp_path,
+        "G6",
+        NODE_GATE_MAC_L3_CAPTURE=str(capture),
+        NODE_GATE_MAC_L3_REFERENCE=str(reference),
+        NODE_GATE_MAC_L3_REFERENCE_SHA256=hashlib.sha256(reference.read_bytes()).hexdigest(),
+    )
+    assert result.returncode == 0, result.stderr
+    keys = _keys(tmp_path, "G6")
+    assert set(keys) == {
+        "candidate",
+        "top1_flips",
+        "max_flip_gap_nats",
+        "top5_agreement",
+        "mean_kl_nats",
+        "kl_grows_with_position",
+        "ppl_ratio",
+        "acceptance_within_spread",
+    }
+    assert keys["candidate"] == CANDIDATE
+    assert keys["top1_flips"] == str(int(broken))
+    assert keys["max_flip_gap_nats"] == str(int(broken))
+    assert keys["top5_agreement"] == "1"
+    assert (float(keys["mean_kl_nats"]) > 0) == broken
+    assert keys["kl_grows_with_position"] == "0"
+    assert keys["ppl_ratio"] == "1"
+    assert keys["acceptance_within_spread"] == "1"
+
+
+@pytest.mark.parametrize("failure", ["", "vision-skip", "structured-fail", "batch-fail"])
+def test_g8_requires_vision_structured_and_batch_of_two(tmp_path: Path, failure: str) -> None:
+    server_tests = tmp_path / "tests/server"
+    server_tests.mkdir(parents=True)
+    (server_tests / "test_vision.py").write_text(
+        "import os\nimport pytest\n"
+        "def test_fixture_vision():\n"
+        "    if os.environ.get('FIXTURE_FAILURE') == 'vision-skip':\n"
+        "        pytest.skip('no vision')\n"
+        "    assert os.environ['RAGON_SERVE_URL'].endswith(':9999')\n",
+        encoding="utf-8",
+    )
+    (server_tests / "test_structured.py").write_text(
+        "import os\n"
+        "def test_fixture_structured():\n"
+        "    assert os.environ.get('FIXTURE_FAILURE') != 'structured-fail'\n",
+        encoding="utf-8",
+    )
+    runner = tmp_path / "ragon-run"
+    runner.write_text(
+        "#!/bin/bash\n"
+        '[[ "$*" == *"--batch-check --sessions 2"* ]] || exit 3\n'
+        '[[ "$FIXTURE_FAILURE" != batch-fail ]] || exit 4\n'
+        "echo 'batch check passed'\n",
+        encoding="utf-8",
+    )
+    runner.chmod(0o755)
+    prompts = tmp_path / "prompts"
+    prompts.write_text('"one"\n"two"\n', encoding="utf-8")
+    result = _record(
+        tmp_path,
+        "G8",
+        FIXTURE_FAILURE=failure,
+        NODE_GATE_MAC_ENGINE_TESTS=str(server_tests),
+        NODE_GATE_ENGINE_URL="http://127.0.0.1:9999",
+        NODE_GATE_PYTHON=sys.executable,
+        NODE_GATE_METAL_BATCH_RUN=str(runner),
+        NODE_GATE_METAL_MODEL=str(tmp_path),
+        NODE_GATE_METAL_DRAFT=str(tmp_path),
+        NODE_GATE_MAC_BATCH_PROMPTS=str(prompts),
+    )
+    if failure:
+        assert result.returncode != 0
+        assert _keys(tmp_path, "G8") == {}
+    else:
+        assert result.returncode == 0, result.stderr
+        assert _keys(tmp_path, "G8") == {"server_tests_pass": "1"}
