@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=10 needs=none platform=linux kit=none
+# est_minutes=10 needs=none platform=linux kit=none tools=cargo
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 4907 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
