@@ -101,6 +101,7 @@ for record, workflows in (("runs", ("w.yml", "release-dry-run.yml")), ("windows"
     for line in (stub / record).read_text().splitlines():
         number, head, status, branch, repo, event, attempt = line.split()
         runs.append({"id": int(number), "head_sha": head, "status": status, "head_branch": branch, "event": event,
+                     "created_at": f"2026-01-01T00:00:{int(number):02}Z",
                      "head_repository": None if repo == "gone" else {"full_name": repo}, "run_attempt": int(attempt)})
         (stub / "api" / f"runs_{number}").write_text(json.dumps(runs[-1]))
     for workflow in workflows:
@@ -210,6 +211,9 @@ fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" success success 'Node en
 expect '689 proof without the self-hosted runner' 75
 fresh; run 1 "$pinned"; windows_job 1 "$pinned" success success 'build / windows / Node engine - windows-gfx1151'
 expect '689 dry run proof' 0
+fresh; run 1 "$wrong_pin"; windows_job 1 "$wrong_pin" success success 'build / windows / Node engine - windows-gfx1151'
+expect '689 dry run wrong pin' 75
+fresh; expect '689 no hosted run' 75
 fresh; run 1 "$pinned"; windows_job 1 "$pinned" success success 'build / windows / Node engine - windows-gfx1151'
 windows_run 2 "$pinned"; windows_job 2 "$pinned" skipped skipped
 expect '689 newer skipped dispatch beside a dry run proof' 0

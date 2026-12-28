@@ -1,5 +1,6 @@
 # Public Actions receipts. Job specifications use job-name|step-name|step-name.
 # A job-name@runner-label specification also requires that exact runner label.
+# --also-workflow accepts another workflow and its job spec as workflow.yml|job|step.
 # Optional workflow source checks use path[#job[#step]]|literal; these must hold at the CI SHA.
 # --red checks one named older run instead: run-id|job|step, where that step had to fail.
 # A step marked ~ runs far more than the issue's own tests, so its failure is no verdict on the issue.
@@ -20,14 +21,20 @@ import subprocess
 import sys
 
 fixture, evidence, workflow, fix, *requirements = sys.argv[1:]
-groups = {"": [], "--source": [], "--red": []}
+groups = {"": [], "--source": [], "--red": [], "--also-workflow": []}
 group = ""
 for item in requirements:
     if item in groups:
         group = item
     else:
         groups[group].append(item)
-jobs, source_checks, red_checks = groups.values()
+jobs, source_checks, red_checks, alternatives = groups.values()
+workflows = {workflow: jobs}
+for alternative in alternatives:
+    filename, _, job = alternative.partition("|")
+    if not job:
+        sys.exit("Invalid alternate hosted proof configuration")
+    workflows.setdefault(filename, []).append(job)
 
 repo = "dreamference/ragon"
 branch = "next/0.9.12"
@@ -70,16 +77,25 @@ def ancestor(older, newer):
 
 
 def check_run():
-    if not sha.fullmatch(fix) or not re.fullmatch(r"[a-z0-9-]+\.yml", workflow) or not jobs:
+    if not sha.fullmatch(fix) or any(
+        not re.fullmatch(r"[a-z0-9-]+\.yml", filename) or not specs
+        for filename, specs in workflows.items()
+    ):
         sys.exit("Invalid hosted proof configuration")
-    runs = get(f"/workflows/{workflow}/runs?branch=next%2F0.9.12&per_page=30", "workflow-runs.json")
-    candidates = [
-        run for run in runs["workflow_runs"]
-        if run["head_branch"] == branch
-        and (run["head_repository"] or {}).get("full_name") == repo
-        and run["event"] in ("push", "workflow_dispatch")
-        and sha.fullmatch(run["head_sha"])
-    ]
+    candidates = []
+    for filename, specs in workflows.items():
+        evidence_name = "workflow-runs.json" if filename == workflow else f"{filename}-runs.json"
+        runs = get(f"/workflows/{filename}/runs?branch=next%2F0.9.12&per_page=30", evidence_name)
+        candidates.extend(
+            (run, specs) for run in runs["workflow_runs"]
+            if run["head_branch"] == branch
+            and (run["head_repository"] or {}).get("full_name") == repo
+            and run["event"] in ("push", "workflow_dispatch")
+            and sha.fullmatch(run["head_sha"])
+        )
+    if len(workflows) > 1:
+        candidates.sort(key=lambda candidate: (candidate[0]["created_at"], candidate[0]["id"]),
+                        reverse=True)
     if not candidates:
         pending("no release-branch run found")
 
@@ -100,16 +116,16 @@ def check_run():
     for spec in red_checks:
         check_red(spec, release)
     qualifying = []
-    for run in candidates:
+    for run, specs in candidates:
         head = run["head_sha"]
         if git("cat-file", "-e", f"{head}^{{commit}}", check=False).returncode == 0:
             if ancestor(head, release) and ancestor(fix, head):
-                qualifying.append(run)
+                qualifying.append((run, specs))
     if not qualifying:
         pending("no listed release-branch run contains the named fix")
     reasons = []
-    for run in qualifying[:MAX_RUNS]:
-        reason = judge(run)
+    for run, specs in qualifying[:MAX_RUNS]:
+        reason = judge(run, specs)
         if reason is None:
             return
         reasons.append(f"run {run['id']}: {reason}")
@@ -152,7 +168,7 @@ def missing_source(head):
     return None
 
 
-def judge(run):
+def judge(run, specs):
     """None when the run shows every requirement, else why it does not. Exits 1 on a failed requirement."""
     head = run["head_sha"]
     if run["status"] != "completed":
@@ -166,7 +182,7 @@ def judge(run):
     if response["total_count"] > len(response["jobs"]):
         return "the run exceeds the single jobs page"
     incomplete = []
-    for spec in jobs:
+    for spec in specs:
         job_spec, *steps = spec.split("|")
         name, _, runner_label = job_spec.partition("@")
         matches = [job for job in response["jobs"] if job["name"] == name]
