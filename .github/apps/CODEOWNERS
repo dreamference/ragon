@@ -1978,6 +1978,7 @@
 /runs/900.sh @dreamference/release
 /runs/900.ps1 @dreamference/release
 /runs/4821.sh @dreamference/quality
+/runs/5094.sh @dreamference/quality
 /runs/426.sh @dreamference/quality
 /runs/4773.sh @dreamference/release
 /runs/4774.sh @dreamference/desktop
