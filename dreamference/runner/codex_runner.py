@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config import DreamferenceConfig
+from dreamference.config.dreamference_config import DEFAULT_AGENT_RUNNER
 from dreamference.node.service_key import ServiceKey
 from dreamference.runner.codex_installer import CodexInstaller
 
@@ -79,7 +80,7 @@ class CodexRunner:
         env["DREAMFERENCE_VLLM_HOST"] = self.config.vllm_host
         # ragon-admin has already said that a removed runner was named; the launcher would say it
         # again (ragon-rs/src/removed_runners.rs).
-        env["DREAMFERENCE_AGENT"] = self.config.agent_runner
+        env["DREAMFERENCE_AGENT"] = DEFAULT_AGENT_RUNNER
         ServiceKey.apply(env)
         # Same for the Gmail prompt opt-out, which the launcher reads the same way.
         env["DREAMFERENCE_RAGON_GMAIL"] = "true" if self.config.ragon_gmail else "false"
