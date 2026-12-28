@@ -2870,6 +2870,20 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     forgetPreviews(files);
   };
 
+  // Draft attachments survive a failed send. Keep each in-flight or successful upload with its
+  // attachment so a retry in the same question can use it without writing another copy.
+  const askUploads = useRef(new WeakMap<PendingFile, { threadId: string; path: Promise<string> }>());
+  const uploadAskFile = (threadId: string, file: PendingFile): Promise<string> => {
+    const cached = askUploads.current.get(file);
+    if (cached?.threadId === threadId) return cached.path;
+    const path = bridge.upload(threadId, file.file, file.kind, file.name).then((saved) => saved.path);
+    askUploads.current.set(file, { threadId, path });
+    void path.catch(() => {
+      if (askUploads.current.get(file)?.path === path) askUploads.current.delete(file);
+    });
+    return path;
+  };
+
   /** Sends a question, in the chat it was asked in or in a new one, which opens while `front` holds. */
   const sendAsk = async (entry: Outgoing, mode: "default" | "steer" | "queue", front: Front, joins: (chat: string) => void) => {
     const { words: message, files, tenure: of, incognito } = entry.message;
@@ -2880,7 +2894,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     await stillTheirs(of, thread);
     // Attachments go into the thread's own folder, which exists once the thread does.
     const attached: Attached[] = await Promise.all(
-      files.map(async (item) => ({ kind: item.kind, name: item.name, path: (await bridge.upload(thread.id, item.file, item.kind, item.name)).path })),
+      files.map(async (item) => ({ kind: item.kind, name: item.name, path: await uploadAskFile(thread.id, item) })),
     );
     await sendTurn(thread, entry, [...turnInput(message, attached), ...pluginMentions(message, plugins)], mode, {}, starting);
     recallLater(message, of, thread);
