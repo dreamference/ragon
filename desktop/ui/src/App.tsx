@@ -13,7 +13,7 @@ import { isImeKey } from "./ime";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type ReactNode } from "react";
 
 import { checkAttachmentSize } from "../../shared/attachment-limits";
-import { ASK_PROMPT, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
+import { ASK_PROMPT, askDownloadHref, askThreads, askTitle, attachmentKind, attachmentName, baseName, fileKindLabel, insideFolder, isAskThread, turnInput, viewTabs, within, type Attached } from "./ask";
 import * as bridge from "./bridge";
 import { chipSummary } from "./ideContext";
 import { mayLackLocalNetwork, modelWait, needsNodeChoice, pickable, primaryWait } from "./nodechoice";
@@ -6273,10 +6273,12 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           ) : (
             artifactKind(tab.path) && !tab.line ? (
               <ArtifactView path={tab.path} line={tab.line} root={composeRoot} client={client} listen={listen} editor={prefs.editor} notice={notice}
+                downloadHref={HOST === "web" && view === "ask" && selected && !selected.thread.ephemeral && airgap?.level !== "on" ? askDownloadHref(selected.thread, tab.path) : undefined}
                 onMention={(path) => setDraft((text) => `${text}${text && !text.endsWith(" ") ? " " : ""}@${path} `)} onOpenFile={(path) => openFile(path)}
                 onPreview={bridge.preview.available() ? (path) => openPreview(path) : undefined} />
             ) : (
               <FileView path={tab.path} line={tab.line} root={composeRoot} client={client} listen={listen} editor={prefs.editor} notice={notice}
+                downloadHref={HOST === "web" && view === "ask" && selected && !selected.thread.ephemeral && airgap?.level !== "on" ? askDownloadHref(selected.thread, tab.path) : undefined}
                 onMention={(path) => setDraft((text) => `${text}${text && !text.endsWith(" ") ? " " : ""}@${path} `)} />
             )
           )}

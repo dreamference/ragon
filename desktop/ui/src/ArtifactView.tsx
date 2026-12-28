@@ -78,7 +78,12 @@ export function ArtifactView(props: ArtifactViewProps) {
         </span>
       ) : null}
       {kind === "latex" ? <p className="artifact-note">A LaTeX source: its PDF preview needs the <code>tectonic</code> compiler, which this build does not bundle. Compile it in the terminal and open the PDF.</p> : null}
-      {mode === "source" ? <FileView {...props} /> : <Rendered {...props} kind={kind} />}
+      {mode === "source" ? <FileView {...props} /> : (
+        <>
+          {props.downloadHref ? <div className="file-tools"><a className="link-button" href={props.downloadHref} download>Download</a></div> : null}
+          <Rendered {...props} kind={kind} />
+        </>
+      )}
     </div>
   );
 }

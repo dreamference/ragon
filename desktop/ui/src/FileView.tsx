@@ -32,6 +32,7 @@ export interface FileViewProps {
   client: RpcClient;
   listen: Listen;
   editor: string | null;
+  downloadHref?: string;
   onMention: (path: string) => void;
   notice: (error: unknown) => void;
 }
@@ -150,6 +151,7 @@ export function FileView(props: FileViewProps) {
         <span className="file-path" title={path}>{shown}</span>
         {loaded.status === "text" ? <span className="file-meta">{lines.toLocaleString()} lines · {sizeLabel(loaded.bytes)}{language ? ` · ${language}` : ""}</span> : null}
         <span className="spacer" />
+        {props.downloadHref ? <a className="link-button" href={props.downloadHref} download>Download</a> : null}
         <button className="link-button" title="Name this file in the composer" onClick={() => props.onMention(marked ? `${path}:${marked}` : path)}>Mention</button>
         {bridge.git.available() ? <button className="link-button" title="Open in the editor chosen in Settings" onClick={openEditor}>Open in editor</button> : null}
         {edit ? (

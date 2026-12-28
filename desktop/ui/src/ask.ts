@@ -102,6 +102,19 @@ export function sameOrInside(path: string, folder: string): boolean {
   return root !== "" && (spelled(path) === root || within(spelled(path), root));
 }
 
+/** The browser route names a question and a file relative to it. */
+export function askDownloadHref(thread: Pick<Thread, "id" | "cwd">, file: string): string | undefined {
+  const clean = (path: string) => {
+    const plain = plainPath(path);
+    return fromSlash(plain) ? plain : plain.replace(/\\/g, "/");
+  };
+  const root = clean(thread.cwd).replace(/\/+$/, "");
+  const path = clean(file);
+  if (!root || !sameOrInside(path, root) || path.length <= root.length + 1) return undefined;
+  const name = path.slice(root.length + 1);
+  return `/api/ask/download?${new URLSearchParams({ thread: thread.id, name })}`;
+}
+
 /** Whether a path is inside an Ask scratch folder: under the host's Ask root, or of the folder's shape. */
 export function isAskPath(path: string, askRoot: string | null): boolean {
   if (askRoot) return insideFolder(path, askRoot);
