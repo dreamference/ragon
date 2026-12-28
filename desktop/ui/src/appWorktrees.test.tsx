@@ -4874,7 +4874,8 @@ describe("worktrees", { timeout: 120_000 }, () => {
     await until(() => !fs.existsSync(path.join(one, "a.txt")), "the oldest checkout is removed");
     expect(fs.existsSync(path.join(two, "a.txt"))).toBe(true);
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
-    expect(checkedOut()).not.toContain(one);
+    // The folder is moved aside before Git forgets it.
+    await until(() => !checkedOut().includes(one), "Git forgets the oldest checkout");
   });
 
   it("the clean-up keeps a checkout with a repository of its own, says so, and still removes the next (#4773)", async () => {

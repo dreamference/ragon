@@ -248,12 +248,12 @@ export async function create(options: CreateOptions): Promise<Created> {
     if (options.snapshot) branch = await restoreSnapshot(root, options.snapshot, headSha);
     if (options.permanent) await userFs.writeText(await permanentFile(root), JSON.stringify({ version: 1 }));
   } catch (error) {
-    await removeChecked(sourceRoot, root, null).catch(() => {});
+    await removeUnpublished(sourceRoot, root).catch(() => {});
     throw new GitError(`cannot populate managed worktree: ${(error as Error).message}`);
   }
   const cwd = path.join(root, relative);
   if (!(await userFs.exists(cwd))) {
-    await removeChecked(sourceRoot, root, null).catch(() => {});
+    await removeUnpublished(sourceRoot, root).catch(() => {});
     throw new GitError(`the base does not contain the working directory ${relative}`);
   }
   await userFs.removeFile(pendingCreation(root));
@@ -368,7 +368,7 @@ export async function checkManaged(sourceCwd: string, checkout: unknown, worktre
 }
 
 /**
- * Removes a managed worktree of `sourceCwd` after a snapshot of its work or clean HEAD (null when unnamed);
+ * Removes a managed worktree of `sourceCwd` after a snapshot of its work, or of its clean HEAD when named (else null);
  * `name` names the snapshot. Anything that is not one of the source's managed worktrees is refused, and so is a permanent one,
  * and one in which a session of the agent home `home` has a turn running, or in which that cannot be told (tracker #5155).
  */
@@ -377,6 +377,54 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
   const permanent = await isPermanent(checkout);
   if (permanent === "unknown") throw new GitError(`cannot tell whether ${checkout} is a permanent worktree: it is not removed`);
   if (permanent) throw new GitError(`${checkout} is a permanent worktree: it is not removed`);
+  checkout = await userFs.realPath(checkout);
+  await requireIdle(home, checkout);
+  const before = await checkoutEntries(checkout);
+  const { saved, links, beginDeletion } = await saveAndCheck(sourceRoot, checkout, name ?? `removal-${crypto.randomUUID()}`, name !== null);
+
+  // Take the checkout off its published path before the final checks. A turn opening that path
+  // can no longer reach these files. The contents and Git registration are recoverable until removal.
+  const holding = await fsp.mkdtemp(path.join(path.dirname(checkout), ".ragon-remove-"));
+  const aside = path.join(holding, path.basename(checkout));
+  let moved = false;
+  let repairAttempted = false;
+  try {
+    await fsp.rename(checkout, aside);
+    moved = true;
+    await requireIdle(home, checkout);
+    const after = await checkoutEntries(aside);
+    if (after.size !== before.size || [...after].some(([file, stat]) => before.get(file) !== stat)) {
+      throw new GitError(`${checkout} changed during removal. Try again when work has stopped.`);
+    }
+    // Repair the backlink so Git removes only the directory we moved, never a new entry at the old path.
+    repairAttempted = true;
+    await git(sourceRoot, ["worktree", "repair", aside]);
+    await requireIdle(home, checkout);
+    await requireIdle(home, aside);
+    await beginDeletion();
+    // Inside the rollback: what an interrupted deletion leaves goes back to its place, where removing it can be tried again.
+    await deleteCheckout(sourceRoot, aside, new Set([...links].map((link) => path.join(aside, path.relative(checkout, link)))));
+  } catch (error) {
+    if (moved && (await userFs.present(aside)) !== false) {
+      try {
+        if ((await userFs.present(checkout)) !== false) throw new Error(`${checkout} is occupied or cannot be checked`);
+        await fsp.rename(aside, checkout);
+        if (repairAttempted) await git(sourceRoot, ["worktree", "repair", checkout]);
+      } catch (restoreError) {
+        const keptAt = (await userFs.present(aside)) === false ? checkout : aside;
+        throw new GitError(`${(error as Error).message}. The checkout was kept at ${keptAt}; restoring it failed (${(restoreError as Error).message}).`);
+      }
+    }
+    await removeEmptyBucket(aside);
+    throw error;
+  }
+
+  await removeEmptyBucket(aside);
+  await removeEmptyBucket(checkout);
+  return saved;
+}
+
+async function requireIdle(home: string | null, checkout: string): Promise<void> {
   let busy: string | null;
   try {
     busy = await turnRunningIn(home, checkout);
@@ -384,7 +432,24 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
     throw new GitError(`cannot tell whether a session is working in ${checkout}: it is not removed (${(error as Error).message})`);
   }
   if (busy) throw new GitError(`${checkout} is not removed: thread ${busy} has a turn running there, in a window or a terminal (or ended without saying so)`);
-  return removeChecked(sourceRoot, checkout, name);
+}
+
+/** Record entries including ignored ones and links. Renaming the root changes its own ctime. */
+async function checkoutEntries(root: string): Promise<Map<string, string>> {
+  const found = new Map<string, string>();
+  async function visit(relative: string): Promise<void> {
+    const folder = path.join(root, relative);
+    for (const entry of await userFs.readdir(folder)) {
+      const file = path.join(relative, entry.name);
+      const place = path.join(root, file);
+      const stat = await userFs.lstatOrNull(place);
+      if (!stat) throw new GitError(`cannot read ${place}: the worktree is not removed`);
+      found.set(file, [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs].join(":"));
+      if (stat.isDirectory() && !stat.isSymbolicLink()) await visit(file);
+    }
+  }
+  await visit("");
+  return found;
 }
 
 /** The folders `tree` holds only as another repository's commit id (`-d`: the files, which may be very many, are not listed). */
@@ -568,7 +633,20 @@ async function managedDirectories(sourceRoot: string, checkout: string) {
   return { root, admin, sourceCommon };
 }
 
-async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
+interface Checked {
+  /** The snapshot that holds the checkout's work; null when it had none. */
+  saved: string | null;
+  /** The checkout's own junctions, which Git for Windows may leave behind. */
+  links: Set<string>;
+  /** Notes in the Git directory that the files are being deleted, so that a retry can tell deleted from missing work. */
+  beginDeletion: () => Promise<void>;
+}
+
+/**
+ * Snapshots the checkout's work under `name` (null: no snapshot), and refuses when anything else in it would be lost.
+ * `recordClean`: a checkout without work gets a record of its HEAD instead.
+ */
+async function saveAndCheck(sourceRoot: string, checkout: string, name: string | null, recordClean = false): Promise<Checked> {
   const { root, admin, sourceCommon } = await managedDirectories(sourceRoot, checkout);
   // Git refuses a locked worktree with one --force, before removing any files.
   // Leave the interrupted-removal record for attempts that can reach deletion.
@@ -619,9 +697,10 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   if (only) throw new GitError(`${checkout} is not removed: a worktree commit has no surviving ref. Create a branch or tag first.`);
   // Record clean HEAD only after the history check, so the new ref cannot make
   // an otherwise unreferenced commit pass that check.
-  if (name) saved ??= await snapshotCleanHead(root, name);
+  if (name && recordClean) saved ??= await snapshotCleanHead(root, name);
   const record = head && `${head} ${saved ?? "-"}`;
-  if (record && refresh && record !== pending) {
+  const beginDeletion = async () => {
+    if (!record || !refresh || record === pending) return;
     // Publish a complete record before Git starts deleting. Keep the old record until its replacement is ready.
     const temporary = `${marker}.${crypto.randomUUID()}.tmp`;
     try {
@@ -631,11 +710,20 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
     } finally {
       await userFs.removeFile(temporary);
     }
-  }
-  await git(sourceRoot, ["worktree", "remove", "--force", checkout], undefined, 300_000);
-  if (process.platform === "win32") await removeJunctionRemnants(root, removal.checkoutLinks);
+  };
+  return { saved, links: removal.checkoutLinks, beginDeletion };
+}
+
+async function deleteCheckout(sourceRoot: string, checkout: string, links: Set<string>): Promise<void> {
+  await git(sourceRoot, ["worktree", "remove", "--force", "--force", checkout], undefined, 300_000);
+  if (process.platform === "win32") await removeJunctionRemnants(checkout, links);
+}
+
+/** Cleanup for a new checkout that failed before it was handed to a caller. */
+async function removeUnpublished(sourceRoot: string, checkout: string): Promise<void> {
+  const { links } = await saveAndCheck(sourceRoot, checkout, null);
+  await deleteCheckout(sourceRoot, checkout, links);
   await removeEmptyBucket(checkout);
-  return saved;
 }
 
 const CLEAN_SNAPSHOT = "Ragon clean worktree: ";

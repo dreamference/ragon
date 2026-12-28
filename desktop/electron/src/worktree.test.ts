@@ -667,7 +667,8 @@ describe("managed worktrees", () => {
     nodeScript(shim, "git", `
       const args = process.argv.slice(2);
       if (args.includes("worktree") && args.includes("remove") && args.includes("--force")) {
-        require("node:fs").unlinkSync(${JSON.stringify(tracked)});
+        // The checkout was moved aside: git gets its place there.
+        require("node:fs").unlinkSync(require("node:path").join(args.at(-1), "src", "main.py"));
         process.stderr.write("simulated interrupted worktree removal\\n");
         process.exit(1);
       }
@@ -935,7 +936,8 @@ describe("managed worktrees", () => {
     const realGit = gitModule.git;
     const interrupted = vi.spyOn(gitModule, "git").mockImplementation(async (cwd, args, ...rest) => {
       if (args[0] === "worktree" && args[1] === "remove") {
-        fs.unlinkSync(tracked);
+        // The checkout was moved aside: git gets its place there.
+        fs.unlinkSync(path.join(args[args.length - 1], "src", "main.py"));
         throw new gitModule.GitError("simulated interrupted worktree removal");
       }
       return realGit(cwd, args, ...rest);
@@ -1884,14 +1886,14 @@ describe("a worktree with a session at work", () => {
     fs.writeFileSync(file, "before the snapshot\n");
     let wrote = false;
     userFs.setUserFs({
-      readFile: async (place) => {
-        // madeAt reads the HEAD log after the snapshot, before the nested-work scan.
-        if (path.basename(place) === "HEAD" && path.basename(path.dirname(place)) === "logs" && !wrote) {
+      readdir: async (place) => {
+        // The surviving refs are listed after the snapshot, before the checkout is moved aside.
+        if (path.basename(place) === "refs" && path.basename(path.dirname(place)) === ".git" && !wrote) {
           wrote = true;
           if (running) fs.appendFileSync(rollout(home), event("task_started") + "\n");
           fs.writeFileSync(file, "work written during removal\n");
         }
-        return fs.promises.readFile(place, "utf8");
+        return fs.promises.readdir(place, { withFileTypes: true });
       },
     });
     try {

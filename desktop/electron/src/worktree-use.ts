@@ -1,4 +1,4 @@
-// Whether any session works in a worktree now, wherever it runs: this window, another window or a terminal
+// Check persisted writer locks and rollouts in the configured agent home, including terminal sessions.
 // (tracker #5155). The agent keeps `$CODEX_HOME/thread-writer-locks/<thread>.lock` while a process has the
 // thread open (codex-rs/rollout `writer_lock.rs`), and writes each turn's start and end into the thread's
 // rollout. A thread left open between turns does not count: the app-server keeps idle threads open.
@@ -35,16 +35,12 @@ async function rollouts(folder: string, threads: Set<string>, found: { thread: s
 
 /** Whether a rollout ends inside a turn, and the folder that turn works in. */
 function turnOf(text: string): { running: boolean; cwd: string | null } {
+  if (!text.endsWith("\n")) throw new Error("the rollout ends with an incomplete record");
   let running = false;
   let cwd: string | null = null;
   for (const line of text.split("\n")) {
-    if (!/"(session_meta|turn_context|event_msg)"/.test(line)) continue;
-    let record: { type?: string; payload?: { type?: string; cwd?: unknown } };
-    try {
-      record = JSON.parse(line);
-    } catch {
-      continue; // A line still being written.
-    }
+    if (!line.trim()) continue;
+    const record = JSON.parse(line) as { type?: string; payload?: { type?: string; cwd?: unknown } };
     if (record.type === "event_msg") {
       if (STARTED.has(record.payload?.type ?? "")) running = true;
       else if (ENDED.has(record.payload?.type ?? "")) running = false;
@@ -55,28 +51,45 @@ function turnOf(text: string): { running: boolean; cwd: string | null } {
   return { running, cwd };
 }
 
-/**
- * The thread whose running turn works in `checkout`, null when there is none. Throws when that cannot be
- * told: no agent home, something in it that cannot be read, or a running turn that names no folder.
- */
-export async function turnRunningIn(home: string | null, checkout: string): Promise<string | null> {
-  if (!home) throw new Error("there is no agent home to look for running turns in");
+async function lockedThreads(home: string): Promise<Set<string>> {
   const threads = new Set<string>();
   for (const entry of await entries(path.join(home, "thread-writer-locks"))) {
     const thread = LOCK.exec(entry.name)?.[1];
     if (thread) threads.add(thread);
   }
-  if (!threads.size) return null;
+  return threads;
+}
+
+/** A running writer in `checkout`, null if none is visible, or an error if a lock cannot be resolved. */
+export async function turnRunningIn(home: string | null, checkout: string): Promise<string | null> {
+  if (!home) throw new Error("there is no agent home to look for running turns in");
+  const threads = await lockedThreads(home);
   const found: { thread: string; file: string }[] = [];
-  for (const folder of ["sessions", "archived_sessions"]) await rollouts(path.join(home, folder), threads, found);
+  if (threads.size) {
+    for (const folder of ["sessions", "archived_sessions"]) await rollouts(path.join(home, folder), threads, found);
+  }
   const root = await userFs.pathKey(checkout);
-  // A thread with no rollout has written no turn yet.
+  const inside = (place: string) => place === root || place.startsWith(root + path.sep);
+  const resolved = new Set<string>();
   for (const { thread, file } of found) {
-    const { running, cwd } = turnOf(await userFs.readText(file));
+    let turn: ReturnType<typeof turnOf>;
+    try {
+      turn = turnOf(await userFs.readText(file));
+    } catch (error) {
+      throw new Error(`the rollout for writer ${thread} cannot be read to its end (${(error as Error).message})`);
+    }
+    const { running, cwd } = turn;
+    if (!cwd || !path.isAbsolute(cwd)) throw new Error(`the rollout for writer ${thread} does not name its working folder`);
+    resolved.add(thread);
     if (!running) continue;
-    if (!cwd) throw new Error(`thread ${thread} has a turn running in a folder it does not name`);
-    const folder = await userFs.pathKey(cwd);
-    if (folder === root || folder.startsWith(root + path.sep)) return thread;
+    const spelled = path.resolve(cwd);
+    if (inside(process.platform === "win32" ? spelled.toLowerCase() : spelled)) return thread;
+    // A symlink or an alternate spelling may have stopped resolving when removal moved the checkout aside.
+    const real = await userFs.realPath(cwd);
+    if (inside(process.platform === "win32" ? real.toLowerCase() : real)) return thread;
+  }
+  for (const thread of await lockedThreads(home)) {
+    if (!resolved.has(thread)) throw new Error(`writer ${thread} has no readable rollout`);
   }
   return null;
 }
