@@ -51,6 +51,9 @@ struct Made {
     tries: u32,
     /// The container that had its name when it was wanted back.
     replaces: Option<String>,
+    /// The last start of that container, noted right before it is stopped here: only this tells our stop from
+    /// the one of a person.
+    halted: Option<String>,
     /// This one itself, when it was wanted back. What differs later is the choice of a person.
     seen: Option<Seen>,
     models: Vec<Model>,
@@ -142,6 +145,7 @@ pub(crate) fn want(data: &Path, layout: &Layout, folder: &Path, left: &Path) -> 
     for (name, last) in left.into_iter().flat_map(|left| left.containers) {
         if let Some(made) = kept.containers.get_mut(&name) {
             (made.starts, made.ran, made.started) = (last.starts, last.ran, last.started);
+            made.halted = last.halted;
         }
     }
     let notes = Notes::read(state)?;
@@ -216,7 +220,7 @@ pub(super) fn put_back(
     let names: Vec<String> = wanted.containers.keys().cloned().collect();
     for name in names {
         may()?;
-        let made = &wanted.containers[&name];
+        let made = wanted.containers[&name].clone();
         let present = named(data, &name)?;
         let done = match present {
             Some(found) if made.is(&found, &wanted.generation) => Ok(Some(found)),
@@ -226,8 +230,9 @@ pub(super) fn put_back(
                 ));
                 Ok(None)
             }
-            present => made
-                .check(docker)
+            present => halts(&mut wanted, present.as_ref(), data, state, false)
+                .and_then(|()| made.check(docker))
+                .and_then(|()| halts(&mut wanted, present.as_ref(), data, state, true))
                 .and_then(|()| made.put(&name, &wanted.generation, present.as_ref(), docker))
                 .and_then(|()| named(data, &name)?.ok_or("Docker does not show it".into()))
                 .map(Some)
@@ -252,8 +257,38 @@ pub(super) fn put_back(
     Ok(left)
 }
 
+/// Note that the container in the place of an entry is stopped now to make room, if it is up. One that is up
+/// while nothing is stopped yet has no such note: the run that wrote it was cut off before the stop, and the
+/// next stop is the choice of a person.
+fn halts(
+    wanted: &mut Kept,
+    present: Option<&Container>,
+    data: &Path,
+    state: &Path,
+    now: bool,
+) -> Result<()> {
+    let Some(present) = present else {
+        return Ok(());
+    };
+    let Some((found, notes)) = present.now(data, state)? else {
+        return Ok(());
+    };
+    let due = |restart: String| found.is_due(&restart, &notes);
+    let runs = found.config.state.running && !found.is_stopped(&notes);
+    if !runs && !found.restart(&notes).is_some_and(due) {
+        return Ok(());
+    }
+    let note = now.then(|| found.config.state.started_at.clone());
+    match wanted.containers.get_mut(&found.name) {
+        Some(made) if made.halted != note => made.halted = note,
+        _ => return Ok(()),
+    }
+    write(&state.join(WANTED), wanted)
+}
+
 /// For the last run of the undo: an entry goes whose place still has the container that it would replace, and
-/// that one stays. An entry whose place is empty is all that is known of its container, so it never goes here.
+/// that one stays, and runs again if a run that was cut off had stopped it. If it does not start, the entry stays
+/// for the next try. An entry whose place is empty is all that is known of its container, so it never goes here.
 /// Returns what is lost.
 pub(super) fn give_up(
     data: &Path,
@@ -271,13 +306,21 @@ pub(super) fn give_up(
     let mut wanted = read::<Kept>(&path)?.unwrap_or_default();
     for found in all(data)? {
         let made = wanted.containers.get(&found.name);
-        if made.is_some_and(|made| made.replaces.as_ref() == Some(&found.id)) {
-            wanted.containers.remove(&found.name);
-            let why = left.missing.remove(&found.name).unwrap_or_default();
-            lost.push(format!(
-                "{why}. This was the last try, and the container that is there stays"
+        let Some(made) = made.filter(|made| made.replaces.as_ref() == Some(&found.id)) else {
+            continue;
+        };
+        if let Err(stays_down) = made.start_again(&found, data, state, docker) {
+            let why = left.missing.entry(found.name).or_default();
+            why.push_str(&format!(
+                ". The container that is there was stopped for it, and {stays_down}"
             ));
+            continue;
         }
+        wanted.containers.remove(&found.name);
+        let why = left.missing.remove(&found.name).unwrap_or_default();
+        lost.push(format!(
+            "{why}. This was the last try, and the container that is there stays"
+        ));
     }
     if wanted.containers.is_empty() {
         files::forget(&path)?;
@@ -388,6 +431,7 @@ impl Made {
             started: found.config.state.started_at.clone(),
             tries: found.tries(notes),
             replaces: None,
+            halted: None,
             seen: None,
             models,
             create,
@@ -458,6 +502,25 @@ impl Made {
         found.start(data, state, docker, &restart, notes)
     }
 
+    /// Start the container that this one was to replace, if it is down only because it was stopped here.
+    fn start_again(
+        &self,
+        present: &Container,
+        data: &Path,
+        state: &Path,
+        docker: Tool,
+    ) -> Result<()> {
+        let Some((found, mut notes)) = present.now(data, state)? else {
+            return Ok(());
+        };
+        let ours = self.halted.as_ref() == Some(&found.config.state.started_at);
+        if !ours || !found.config.has_been_manually_stopped || found.is_killed(&notes) {
+            return Ok(());
+        }
+        let restart = found.restart(&notes).unwrap_or_default();
+        found.start(data, state, docker, &restart, &mut notes)
+    }
+
     /// Refuses, with its name, what Docker or the engine would otherwise make empty or look for elsewhere.
     fn check(&self, docker: Tool) -> Result<()> {
         for name in named_volumes(&self.create) {
@@ -485,7 +548,7 @@ impl Made {
                 ));
             }
         }
-        Ok(())
+        docker(&["image", "inspect", "--format", "{{.Id}}", self.image()]).map(|_| ())
     }
 
     fn put(
@@ -495,8 +558,6 @@ impl Made {
         present: Option<&Container>,
         docker: Tool,
     ) -> Result<()> {
-        // Before the other one goes.
-        docker(&["image", "inspect", "--format", "{{.Id}}", self.image()])?;
         if let Some(present) = present {
             // Docker removes none that runs.
             docker(&["stop", &present.id])?;
