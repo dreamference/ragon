@@ -93,6 +93,25 @@ describe("the one rule of the account gate (#4314)", () => {
     expect(open.map(accountConfirmed)).toEqual(open.map(() => false));
   });
 
+  it("binds project changes to a confirmed bare model server (#4683)", () => {
+    const bare = state({ accounts: false, primaryId: undefined, primary: "model.example", node: "model.example" });
+    const owner = windowOwner(bare);
+    expect(owner).not.toBeNull();
+    expect(windowOwner({ ...bare, primary: null })).toBe(owner);
+    expect(windowOwner({ ...bare, primary: "other.example" })).not.toBe(owner);
+    expect(windowOwner({ ...bare, primaryId: "model.example" })).not.toBe(owner);
+    expect([
+      { ...bare, reachable: false },
+      { ...bare, error: "refused" },
+      { ...bare, replaced: { name: "model.example", certificate: "0f" } },
+      { ...bare, accounts: true },
+      { ...bare, accounts: true, setup: true },
+      { ...bare, signedIn: true, user: "member" },
+      { ...bare, apiKey: true, apiKeyId: "key-id" },
+      { ...bare, primary: " ", node: null },
+    ].map(windowOwner)).toEqual(Array(8).fill(null));
+  });
+
   it("names the account of the window, or says that it cannot be told", async () => {
     const ann = state({ signedIn: true, user: "ann" });
     expect(windowOwner(ann)).not.toBeNull();
