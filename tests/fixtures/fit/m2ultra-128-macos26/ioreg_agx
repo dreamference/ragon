@@ -1,6 +1,0 @@
-+-o AGXAcceleratorG17X  <class AGXAcceleratorG17X>
-    {
-      "IOPlatformSerialNumber" = "C02XQ9ZZ1234"
-      "gpu-core-count" = 76
-      "IOUserName" = "jane"
-    }

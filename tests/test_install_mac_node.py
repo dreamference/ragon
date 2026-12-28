@@ -543,7 +543,7 @@ def test_m2_ultra_uses_the_untested_confirmation_and_older_mode(tmp_path, releas
         **terminal,
     )
     assert installer_constant("MAC_UNTESTED_NOTE") in result.stdout
-    assert result.stdout.count(CONFIRM) == (1 if terminal else 0)
+    assert result.stdout.count(CONFIRM) == int(bool(terminal))
     if consent in ("no", "unattended"):
         nothing_was_installed(tmp_path, result)
         return

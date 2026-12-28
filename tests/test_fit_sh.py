@@ -454,7 +454,7 @@ def test_an_entry_node_on_older_silicon_does_not_claim_the_full_speed(tmp_path):
     gib = 1073741824
     got = _variant("m3-16-macos27", tmp_path, memsize=str(64 * gib) + "\n")
     assert got["json"]["tier"] == "entry"
-    assert "at the slower speed of this chip" in got["text"]
+    assert "using the older Apple silicon mode" in got["text"]
     assert "the same speed per conversation as the 128 GB model" not in got["text"]
 
 
