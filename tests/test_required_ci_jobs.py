@@ -557,12 +557,12 @@ class TestRequiredCIJobs(unittest.TestCase):
         steps = release["jobs"]["validate"]["steps"]
         step = next(s for s in steps if s.get("name") == "Require release CI jobs")
         self.assertNotIn("if", step)
-        self.assertIs(
-            release[True]["workflow_dispatch"]["inputs"]["build_clients"]["default"], True
-        )
+        inputs = release[True]["workflow_dispatch"]["inputs"]
+        self.assertIs(inputs["build_clients"]["default"], True)
         core = ("RUN_TESTS", "BUILD_RAGON", "BUILD_DESKTOP")
         platforms = ("BUILD_CLIENTS", "BUILD_MAC_PREVIEW", "BUILD_DESK", "BUILD_WINDOWS")
         enabled = dict.fromkeys((*core, *platforms), "true")
+        runner = {"RAGON_RUNNER": inputs["ragon_runner"]["default"]}
         for version, candidate, required in (
             ("0.9.12", "false", core),
             ("0.9.12", "true", (*core, *platforms)),
@@ -571,7 +571,7 @@ class TestRequiredCIJobs(unittest.TestCase):
         ):
             for disabled in ("", *enabled):
                 with self.subTest(version=version, candidate=candidate, disabled=disabled):
-                    env = {**enabled, "CANDIDATE": candidate, "VERSION": version}
+                    env = {**enabled, **runner, "CANDIDATE": candidate, "VERSION": version}
                     env.update(dict.fromkeys(filter(None, [disabled]), "false"))
                     result = subprocess.run(
                         ["bash", "-c", step["run"]], env=env, capture_output=True, check=False

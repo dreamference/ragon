@@ -184,7 +184,7 @@ def test_both_installers_take_it_where_a_release_carries_it():
     sh = (ROOT / "install.sh").read_text(encoding="utf-8")
     assert RESCUE in re.search(r'^OPTIONAL="([^"$]*)"$', sh, re.M).group(1).split()
     # It asks for administrator rights at one fixed path, so the copy in the client is not on PATH.
-    unlinked = re.search(r'case "\$name" in ([a-z|-]+)\) ;; \*\) link', sh).group(1)
+    unlinked = re.search(r'case "\$name" in ([a-z0-9|-]+)\) ;; \*\) link', sh).group(1)
     assert RESCUE in unlinked.split("|")
     ps1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
     assert f'"{RESCUE}"' in re.search(r"\$Optional = @\((.*)\)", ps1).group(1)

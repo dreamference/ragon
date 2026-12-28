@@ -362,7 +362,7 @@ def test_workflows_installers_updater_and_bundles_ship_ragon_name_off_path() -> 
     install_sh = (ROOT / "install.sh").read_text(encoding="utf-8")
     optional_sh = re.search(r'^OPTIONAL="([^"]*)"$', install_sh, re.M)
     assert optional_sh and NAME_BIN in optional_sh.group(1).split()
-    unlinked = re.search(r'case "\$name" in ([a-z|-]+)\) ;; \*\) link', install_sh)
+    unlinked = re.search(r'case "\$name" in ([a-z0-9|-]+)\) ;; \*\) link', install_sh)
     assert unlinked and NAME_BIN in unlinked.group(1).split("|")
 
     install_ps1 = (ROOT / "install.ps1").read_text(encoding="utf-8")
