@@ -24,6 +24,7 @@ from dreamference.forge.forge_app_ini import ForgeAppIni
 from dreamference.forge.forge_container import ForgeContainer
 from dreamference.forge.forge_settings import CONTAINER_HTTP_PORT, CONTAINER_SSH_PORT, ROLE_RECORD
 from dreamference.hardware import model_disk_check
+from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import QWEN38_RAGON_SESSIONS
 from dreamference.vllm_server.vllm_server_manager import (
     RAGON_SERVE_HOST_RESERVE_GB,
@@ -343,6 +344,9 @@ def node_manager(
         manager = _gb10_manager(mp, available=available_gb, side=None, transient=TRANSIENT_GB)
         mp.setattr(HostMountSources, "prepare", lambda: None)
         mp.setattr(model_disk_check, "check_model_disk", lambda _model: None)
+        # The stand-in holds its weights: this air-gapped node would otherwise refuse the start
+        # before the launch boundary these probes measure.
+        mp.setattr(ModelDownloader, "is_model_complete", lambda *_args, **_kwargs: True)
         yield manager, mp
 
 
