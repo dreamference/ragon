@@ -1,5 +1,6 @@
 """Asks the peer's stage for a reply over the stage link's own protocol (mutual TLS 1.3, `GLMS` frames)."""
 
+import contextlib
 import datetime
 import json
 import secrets
@@ -103,10 +104,39 @@ class StageHello:
         )
 
     @staticmethod
-    def _read(link: ssl.SSLSocket, size: int, deadline: float) -> bytes:
+    def _left(deadline: float) -> float:
+        """The seconds until `deadline`; every step takes its timeout from here, so none starts after it."""
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("the stage took longer than the limit")
+        return left
+
+    def _connect(self, deadline: float) -> socket.socket:
+        """The first address of the stage that takes the connection.
+
+        Each address gets an equal share of the time that is left, so a dead one neither adds its own limit
+        nor keeps the next from being asked. The look-up of a name counts here too, but it
+        is not cut off: the system's call takes no timeout. A numeric address needs none.
+        """
+        found = socket.getaddrinfo(*self.address, type=socket.SOCK_STREAM)
+        failed: OSError = ConnectionError("the stage has no address")
+        for at, (family, kind, protocol, _, address) in enumerate(found):
+            share = self._left(deadline) / (len(found) - at)
+            try:
+                with contextlib.ExitStack() as unless_connected:
+                    raw = unless_connected.enter_context(socket.socket(family, kind, protocol))
+                    raw.settimeout(share)
+                    raw.connect(address)
+                    unless_connected.pop_all()
+                    return raw
+            except OSError as error:
+                failed = error
+        raise failed
+
+    def _read(self, link: ssl.SSLSocket, size: int, deadline: float) -> bytes:
         data = b""
         while len(data) < size:
-            link.settimeout(max(deadline - time.monotonic(), 0.001))
+            link.settimeout(self._left(deadline))
             chunk = link.recv(size - len(data))
             if not chunk:
                 raise ConnectionError("the stage closed the link before its reply")
@@ -115,6 +145,7 @@ class StageHello:
 
     def _exchange(self, link: ssl.SSLSocket, deadline: float) -> bool:
         payload = json.dumps(IDENTITY).encode()
+        link.settimeout(self._left(deadline))
         link.sendall(
             HEADER.pack(MAGIC, VERSION, HELLO, 0, 0, EPOCH, 0, 0, 0, len(payload)) + payload
         )
@@ -125,14 +156,17 @@ class StageHello:
         return self._read(link, size, deadline).startswith(VERSION_MISMATCH)
 
     def answered(self, timeout: float) -> bool:
-        """Whether the stage refused the question, as every live stage does, within `timeout` seconds."""
+        """Whether the stage refused the question, as every live stage does, within `timeout` seconds.
+
+        That is one limit for the connection, the TLS handshake, the question and the reply together. The
+        timeout of an ssl socket holds for a whole handshake, however small the pieces it arrives in.
+        """
         deadline = time.monotonic() + timeout
         try:
             context = self._tls()
-            with (
-                socket.create_connection(self.address, timeout=timeout) as raw,
-                context.wrap_socket(raw) as link,
-            ):
-                return self._pinned(link) and self._exchange(link, deadline)
+            with self._connect(deadline) as raw:
+                raw.settimeout(self._left(deadline))
+                with context.wrap_socket(raw) as link:
+                    return self._pinned(link) and self._exchange(link, deadline)
         except (OSError, ValueError, UnsupportedAlgorithm):
             return False
