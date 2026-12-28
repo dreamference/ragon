@@ -145,7 +145,11 @@ def test_only_the_switched_pairing_route_starts_the_bridge():
         )
 
     assert users("ExtensionServer::bind()") == ["browser/src/ext_pair.rs"]
-    assert users("ext_pair::") == ["browser/src/mcp.rs"]
+    # The idle close (#4948) is handed the route that mcp.rs made: it names the type, and makes none.
+    assert users("ext_pair::") == ["browser/src/mcp.rs", "browser/src/read_tools.rs"]
+    closes = (REPO / "ragon-rs/browser/src/read_tools.rs").read_text(encoding="utf-8")
+    assert closes.count("ext_pair::") == closes.count("Arc<crate::ext_pair::ExtensionRoute>")
+    assert users("ExtensionRoute::new(") == ["browser/src/ext_pair.rs", "browser/src/mcp.rs"]
     source = (REPO / "ragon-rs/browser/src/ext_pair.rs").read_text(encoding="utf-8")
     assert source.count("browser_firefox_enabled()") == 2
 
