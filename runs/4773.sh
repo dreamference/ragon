@@ -35,7 +35,7 @@ check() {
     # RUN_REPO is read only, and the copy would be too.
     chmod -R u+rwX "$fixture/desktop" "$fixture/ragon-rs" || return 1
     local electron ui failed=0
-    suite electron src/worktree.test.ts 20 & electron=$!
+    suite electron src/worktree.test.ts 30 & electron=$!
     suite ui src/appWorktrees.test.tsx 5 & ui=$!
     wait "$electron" || failed=1
     wait "$ui" || failed=1
