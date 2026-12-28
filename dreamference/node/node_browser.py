@@ -14,7 +14,11 @@ URL there cannot carry the scope.
 import ipaddress
 import re
 import shutil
+import socket
 import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Final
 
 from dreamference.node.node_service_file import SERVICE_TYPE
@@ -36,6 +40,29 @@ BROWSE_RESOLVED_MARK: Final[str] = "="
 
 # The loopback interface: not a real network, no client sits behind it.
 LOOPBACK_INTERFACE: Final[str] = "lo"
+
+# macOS has no Avahi. Its own tools: `dns-sd` never ends by itself, so it is heard for this long.
+MACOS: Final[str] = "darwin"
+DNS_SD: Final[str] = "/usr/bin/dns-sd"
+IFCONFIG: Final[str] = "/sbin/ifconfig"
+NETWORKSETUP: Final[str] = "/usr/sbin/networksetup"
+MAC_LISTEN_S: Final[float] = 3.0
+
+# How long a second look at a name waits for the answer that comes over the Thunderbolt Bridge.
+MAC_BRIDGE_ANSWER_S: Final[float] = 0.5
+
+# One service in the output of `dns-sd -Z`: name, port, `.local` host and TXT record.
+MAC_SERVICE: Final[re.Pattern] = re.compile(
+    rf"^(\S+)\.{re.escape(SERVICE_TYPE)}\s+SRV\s+\d+ \d+ (\d+) ([^\s;]+\.local)\. .*\n"
+    rf'\1\.{re.escape(SERVICE_TYPE)}\s+TXT\s+(".*")\n',
+    re.MULTILINE,
+)
+MAC_NETWORK: Final[re.Pattern] = re.compile(
+    r"^(\S+): flags|^\s+inet (\S+) .*?netmask 0x([0-9a-f]{8})", re.MULTILINE
+)
+MAC_BRIDGE: Final[re.Pattern] = re.compile(
+    r"^Hardware Port: Thunderbolt Bridge\nDevice: (\S+)$", re.M
+)
 
 
 class NodeBrowser:
@@ -214,6 +241,8 @@ class NodeBrowser:
         Returns:
             List[Dict[str, str]]: See `parse`; empty when `avahi-browse` is missing or times out.
         """
+        if sys.platform == MACOS:
+            return cls.parse(cls._mac_lines(min(MAC_LISTEN_S, timeout)), merge=merge)
         if not shutil.which("avahi-browse"):
             return []
         command = ["avahi-browse", "-rtp"]
@@ -230,3 +259,101 @@ class NodeBrowser:
         except (OSError, subprocess.SubprocessError):
             return []
         return cls.parse(result.stdout, merge=merge)
+
+    @classmethod
+    def _mac_lines(cls, listen_s: float) -> str:
+        """What macOS sees, written as `avahi-browse -rtp` writes it, so that `parse` decides."""
+        text = cls._mac_output([DNS_SD, "-Z", SERVICE_TYPE, "local"], listen_s)
+        services = dict.fromkeys(MAC_SERVICE.findall(text))  # it names one more than once
+        if not services:
+            return ""
+        networks, device = [], ""
+        for name, address, mask in MAC_NETWORK.findall(cls._mac_output([IFCONFIG], listen_s)):
+            device = name or device
+            if address:
+                bits = int(mask, 16).bit_count()
+                networks.append((device, ipaddress.IPv4Interface(f"{address}/{bits}").network))
+        found = MAC_BRIDGE.search(
+            cls._mac_output([NETWORKSETUP, "-listallhardwareports"], listen_s)
+        )
+        # A network that the bridge gave itself does not count: macOS routes it to another port.
+        bridge = [
+            (name, network)
+            for name, network in networks
+            if found and name == found[1] and not network.is_link_local
+        ]
+        networks = [*bridge, *networks]
+        hosts = sorted({host for _, _, host, _ in services})
+        with ThreadPoolExecutor(len(hosts)) as pool:  # a host that is gone takes seconds
+            looked_up = pool.map(
+                lambda host: cls._mac_addresses(host, networks, len(bridge)), hosts
+            )
+            addresses = dict(zip(hosts, looked_up, strict=True))
+        return "\n".join(
+            ";".join(
+                (
+                    BROWSE_RESOLVED_MARK,
+                    interface,
+                    "",
+                    name.replace(";", r"\059"),
+                    SERVICE_TYPE,
+                    "local",
+                    host,
+                    address,
+                    port,
+                    txt,
+                )
+            )
+            for name, port, host, txt in services
+            for interface, address in addresses[host]
+        )
+
+    @classmethod
+    def _mac_addresses(
+        cls, host: str, networks: list[tuple[str, ipaddress.IPv4Network]], bridges: int
+    ) -> list[tuple[str, str]]:
+        """The interface and address of each way to a host, one over the Thunderbolt Bridge first.
+
+        `networks` are this Mac's own; the first `bridges` of them are the bridge's.
+        """
+        ways: dict[tuple[int, str, str], None] = {}
+        for again in (False, True):
+            if again and (not bridges or any(order == 0 for order, _, _ in ways)):
+                break
+            time.sleep(MAC_BRIDGE_ANSWER_S if again else 0)
+            try:
+                answers = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+            except (OSError, UnicodeError):
+                break  # a host that is gone is not asked again
+            for family, _, _, _, place in answers:
+                address = ipaddress.ip_address(str(place[0]).split("%", 1)[0])
+                if address.is_loopback:
+                    continue
+                if family == socket.AF_INET6:
+                    name = socket.if_indextoname(int(place[-1])) if place[-1] else ""
+                    order = 1
+                else:
+                    at = next((i for i, (_, net) in enumerate(networks) if address in net), None)
+                    name = "" if at is None else networks[at][0]
+                    order = 0 if at is not None and at < bridges else 1
+                if not name.startswith(LOOPBACK_INTERFACE):
+                    order = 2 if order and address.is_link_local else order
+                    ways[order, name, str(address)] = None
+        return [(name, address) for _, name, address in sorted(ways, key=lambda way: way[0])]
+
+    @classmethod
+    def _mac_output(cls, argv: list[str], timeout: float) -> str:
+        """What a tool prints until it ends, or until `run` ends it after `timeout` seconds."""
+        try:
+            output = subprocess.run(
+                argv,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                timeout=timeout,
+                check=False,
+            ).stdout
+        except subprocess.TimeoutExpired as ended:
+            output = ended.stdout or b""
+        except OSError:
+            return ""
+        return output.decode(errors="replace")
