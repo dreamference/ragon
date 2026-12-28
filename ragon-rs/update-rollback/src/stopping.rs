@@ -105,10 +105,16 @@ fn to_start_by(
     saved: &Path,
     entry: impl FnOnce() -> Result<Entry>,
 ) -> Result<Option<Entry>> {
-    if !layout.record().exists() && !saved.exists() {
+    // Only "not found" counts. The record goes last, so it is looked at last.
+    let undone = || files::is_gone(saved) && files::is_gone(&layout.record());
+    if undone() {
         return Ok(None);
     }
-    entry().map(Some)
+    match entry() {
+        // The undo can end between the look and the reading of the record.
+        Err(_) if undone() => Ok(None),
+        entry => entry.map(Some),
+    }
 }
 
 /// The record is settled: every entry asks it again.
