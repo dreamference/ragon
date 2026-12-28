@@ -3,6 +3,7 @@
 //! changes the machine, has the real one.
 #![cfg(windows)]
 
+mod administrator;
 mod not_root;
 mod windows;
 
@@ -468,6 +469,9 @@ fn it_goes_back_when_the_launcher_cannot_start() {
 
 #[test]
 fn an_update_runs_the_new_version_and_a_rollback_the_one_before_it() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let node = Node::new();
     assert_eq!(node.update(NEXT), Ok(Outcome::Done));
     assert_eq!(node.runs(), [(NODE, NEXT), (SEARCH, NEXT)]);

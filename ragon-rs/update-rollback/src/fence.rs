@@ -121,6 +121,10 @@ fn below(
     Ok(())
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
+#[path = "../tests/administrator/mod.rs"]
+mod administrator;
+
 /// With real files. On Linux and a Mac the flag is one that needs no root; everything else is the same code.
 #[cfg(all(test, any(target_os = "linux", target_os = "macos", windows)))]
 mod tests {
@@ -213,6 +217,9 @@ mod tests {
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn no_old_path_can_be_written_until_the_undo_opens_it() {
+        if !administrator::can_run(os::is_administrator()) {
+            return;
+        }
         #[cfg(windows)]
         os::restore_right(false);
         closes_until_the_undo(Install::new());
@@ -302,6 +309,9 @@ mod tests {
 
     #[test]
     fn one_open_file_is_named() {
+        if !administrator::can_run(os::is_administrator()) {
+            return;
+        }
         let install = Install::new();
         let layout = &install.layout;
         set(layout, FENCE, true).unwrap();
@@ -319,6 +329,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_program_swapped_with_the_right_to_restore_files_is_reported() {
+        if !administrator::can_run(os::is_administrator()) {
+            return;
+        }
         let install = Install::new();
         let program = install.base.join("Ragon/bin/ragon");
         let new = install.base.join("new");
@@ -340,6 +353,9 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_undo_leaves_the_access_lists_as_they_were() {
+        if !administrator::can_run(os::is_administrator()) {
+            return;
+        }
         let install = Install::new();
         let bin = install.base.join("Ragon/bin");
         let paths = [

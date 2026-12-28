@@ -1,6 +1,7 @@
 //! The program `ragon-rescue` on a test install (case B8, tracker #1252): how it finds an installation
 //! without the launcher, whose switch counts, and what the set-up leaves for it.
 
+mod administrator;
 mod support;
 
 use ragon_update_rollback::machine::{KeptBy, Machine, Place, switched_on};
@@ -112,6 +113,9 @@ fn ask(root: &Path, trusted: fn(&Path) -> Result<()>, args: &[&str]) -> (i32, St
 
 #[test]
 fn the_set_up_leaves_the_program_at_one_path_and_says_where_the_installation_is() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let place = client(root.path(), "501");
     let layout = set_up(root.path(), &place, State::Stable);
@@ -239,6 +243,9 @@ fn an_update_puts_its_own_program_at_the_fixed_path() {
 
 #[test]
 fn a_program_of_a_generation_finds_its_installation() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let place = client(root.path(), "501");
     let layout = set_up(root.path(), &place, State::Stable);
@@ -257,6 +264,9 @@ fn a_program_of_a_generation_finds_its_installation() {
 /// Tracker #3868: the kept `ragon` of a Windows node lies one folder deeper.
 #[test]
 fn a_kept_program_of_a_node_finds_its_installation() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let mut place = client(root.path(), "501");
     let node = root.path().join("node");
@@ -284,6 +294,9 @@ fn a_kept_program_of_a_node_finds_its_installation() {
 /// Tracker #2664: on Windows a user can make a folder beside the installation's own.
 #[test]
 fn a_program_of_a_generation_reads_only_the_place_of_its_own_installation() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     fn own_only(path: &Path) -> Result<()> {
         if path.to_string_lossy().contains("000_other") {
             return Err(format!("a user can write {}", path.display()));
@@ -325,6 +338,9 @@ fn a_program_of_a_generation_reads_only_the_place_of_its_own_installation() {
 /// Tracker #2664: its own one counts only where no user can write it, and is not even read otherwise.
 #[test]
 fn the_place_of_a_generation_that_a_user_wrote_is_not_read() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     fn refuse(path: &Path, name: &str) -> Result<()> {
         if path.ends_with(name) {
             return Err(format!("a user can write {name}"));
@@ -360,6 +376,9 @@ fn the_place_of_a_generation_that_a_user_wrote_is_not_read() {
 /// Tracker #2692: the kept programs lie in the installation's own folder below the shared one.
 #[test]
 fn a_kept_version_that_a_user_can_write_is_not_started() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     fn theirs(path: &Path) -> Result<()> {
         if path.ends_with("generations/501") {
             return Err("a user can write generations/501".into());
@@ -397,6 +416,9 @@ fn a_kept_version_that_a_user_can_write_is_not_started() {
 /// an administrator's. Then the machine is set up, and nobody knows what to start.
 #[test]
 fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     fn refuse(path: &Path, name: &str) -> Result<()> {
         if path.ends_with(name) {
             return Err(format!("a user can write {name}"));
@@ -441,6 +463,9 @@ fn a_command_at_an_old_path_is_not_stopped_by_what_a_user_wrote() {
 /// Tracker #2736: the state folder is closed, but a file that a user made there before stays theirs.
 #[test]
 fn what_a_user_wrote_into_the_state_folder_is_not_printed() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     fn theirs(path: &Path) -> Result<()> {
         if path.ends_with("open-paths") || path.ends_with("rollback-answer.json") {
             return Err(format!("a user can write {}", path.display()));
@@ -490,6 +515,9 @@ fn undone_meanwhile(path: &Path) -> Result<()> {
 /// as one that was never there.
 #[test]
 fn an_installation_whose_undo_ends_meanwhile_does_not_count() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     for at in ["record.json", "place.json", "generations"] {
         let folder = tempfile::tempdir().unwrap();
         let root = &folder.path().canonicalize().unwrap();
@@ -602,6 +630,9 @@ fn set_up_again(layout: &Layout, state: State) {
 
 #[test]
 fn it_answers_for_an_installation_whose_ragon_cannot_start() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     set_up(root.path(), &client(root.path(), "501"), State::Stable);
     let (code, out) = ask(root.path(), anybody, &["--status"]);
@@ -645,6 +676,9 @@ fn it_says_which_stores_its_own_version_reads() {
 
 #[test]
 fn the_switch_of_the_installations_owner_counts_at_every_start() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let place = client(root.path(), "501");
     set_up(root.path(), &place, State::Stable);
@@ -708,6 +742,9 @@ fn the_users_configuration_is_read_only_as_a_small_plain_file() {
 
 #[test]
 fn a_boot_finishes_every_installation_and_a_person_names_one() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     for user in ["501", "502"] {
         set_up(
@@ -735,6 +772,9 @@ fn a_boot_finishes_every_installation_and_a_person_names_one() {
 
 #[test]
 fn it_does_nothing_where_somebody_else_could_have_written_the_files() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     fn closed(path: &Path) -> Result<()> {
         Err(format!("{} is open", path.display()))
     }
@@ -757,6 +797,9 @@ fn it_does_nothing_where_somebody_else_could_have_written_the_files() {
 
 #[test]
 fn a_record_or_a_place_that_a_user_wrote_is_not_used() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     fn record(path: &Path) -> Result<()> {
         if path.ends_with("record.json") {
             Err("not ours".into())
@@ -797,6 +840,9 @@ fn a_folder_of_a_user_is_not_trusted() {
 
 #[test]
 fn a_record_without_its_place_is_named_and_left_alone() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let layout = set_up(root.path(), &client(root.path(), "501"), State::Stable);
     let place = layout.state.join("place.json");

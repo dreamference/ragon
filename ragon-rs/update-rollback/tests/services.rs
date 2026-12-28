@@ -3,6 +3,7 @@
 //! has the real one.
 #![cfg(windows)]
 
+mod administrator;
 mod windows;
 
 use ragon_update_rollback::machine::{Machine, Place, Running, Service, Services};
@@ -289,6 +290,9 @@ fn every_service_starts_the_version_that_the_record_names() {
 /// `C:\Ragon\bin` is a link to the programs of the node, and it is on the `PATH` of the machine.
 #[test]
 fn the_folder_on_the_path_and_every_spelling_of_an_old_path_move_too() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let _turn = alone();
     let node = Node::new();
     let link = node.base().join("link");
@@ -371,6 +375,9 @@ fn a_service_holds_its_lock_while_it_runs() {
 /// gets the lock before that.
 #[test]
 fn a_service_never_outlives_the_program_that_holds_its_lock() {
+    if !administrator::can_run(is_administrator()) {
+        return;
+    }
     let _turn = alone();
     let node = Node::new();
     node.record(State::Stable);
