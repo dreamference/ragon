@@ -225,14 +225,20 @@ def _asked_about(user: str) -> str:
     return found[1] if found else "?"
 
 
+NOTE = "The model's own words on the passage."
+
+
 class FakeModel:
     """A model server that gives the test's replies, by what it is asked for, and remembers what it was asked.
 
     ``chooses`` answers the call for the likely passages; of those it then picks all, or ``picks``. ``says``
     answers the call for free text, ``checks`` the check of one chosen passage, ``kind`` the call for the
     question's kind and ``reads`` the call that names the question's language and translates it: without it, the
-    question is English. ``#`` in ``checks`` stands for the number of the passage the check is asked about.
+    question is English. ``#`` in ``checks`` stands for the number of the passage the check is asked about, and
+    ``notes`` answers the call for the note the check goes by.
     """
+
+    notes = NOTE
 
     def __init__(
         self,
@@ -261,6 +267,7 @@ class FakeModel:
             ("LIST_PROMPT", "chooses"),
             ("CHOOSE_PROMPT", "picks"),
             ("FREE_PROMPT", "says"),
+            ("NOTE_PROMPT", "notes"),
             ("CHECK_PROMPT", "checks"),
             ("KIND_PROMPT", "kind"),
             ("READ_PROMPT", "reads"),
@@ -543,12 +550,14 @@ def test_no_word_of_the_model_is_ever_shown(site: SiteIndex, question: str, tmp_
             ("1, 2", "1, 2"),
         ):
             model = FakeModel(chooses, claim, "OTHER", f"en: {question}", picks, claim)
+            model.notes = claim
             events = list(_assistant(tmp_path, model, site).answer(question, "en"))
             assert _text(events) == "" and _done(events) == UNSURE, (chooses, _text(events))
             assert claim not in json.dumps(events, ensure_ascii=False)
         # A check that writes anything beside its yes is no yes (tracker #4220), and nothing is shown.
         for checks in (f"Answer: {claim}", f"yes [#] {claim}", f"{claim} yes [#]", "yes [#]"):
             model = FakeModel("1", claim, "OTHER", f"en: {question}", "1", checks)
+            model.notes = claim
             events = list(_assistant(tmp_path, model, site).answer(question, "en"))
             shown = f"{site.core[0].title}\n{site.core[0].text}" if claim not in checks else ""
             assert _text(events) == shown
@@ -1193,6 +1202,81 @@ def test_a_chosen_passage_that_misses_the_question_is_not_shown(
         ]
         assert first.text in checked[0] and second.text not in checked[0]
         assert all(question in user for user in checked)
+
+
+class LikeTheRealOne(FakeModel):
+    """Replies to the check as Qwen3.8-27B did to the landed service (tracker #2948, 40 questions).
+
+    It copies the form of yes it is shown an example of; without one it leaves the brackets out. And a passage by
+    which the visitor cannot do what they ask is "none" to it, unless it wrote that down before; it does so only
+    when it is told that this is an answer.
+    """
+
+    cannot = "You cannot: the audit does not run on a Mac."
+
+    def complete(self, system: str, user: str, tokens: int, seconds: float = 25.0) -> str:
+        said = super().complete(system, user, tokens, seconds)
+        against = "runs on those two systems only" in user
+        if self.asked[-1] == "notes" and against:
+            return self.cannot if "cannot be checked is an answer" in system else "None follows."
+        if self.asked[-1] != "checks":
+            return said
+        if against and self.cannot not in user:
+            return "none"
+        number = _asked_about(user)
+        example = re.search(r"such as (\S+ \S+) for PASSAGE \[(\d+)\]", system)
+        return example[1].replace(example[2], number) if example else f"yes {number}"
+
+
+@pytest.mark.parametrize(
+    ("question", "title", "fact"),
+    [
+        (
+            "if the agent searches the web where does my question go",
+            "Privacy and security: What reaches the network, and when",
+            "public search engines",
+        ),
+        (
+            "How can I verify that on my mac nothing is sent out",
+            "Apple silicon Mac: Mac node limitations",
+            "a Mac node has no machine-checked proof",
+        ),
+        (
+            "can our staff log in with microsoft entra",
+            "Enterprise sign-in: Entra ID and Okta",
+            "Entra ID. Register a web application",
+        ),
+    ],
+)
+def test_the_three_questions_are_answered_by_a_model_that_writes_as_the_real_one(
+    site: SiteIndex, question: str, title: str, fact: str, tmp_path: Path
+) -> None:
+    # tracker #2948: the check's prompt did not show the only reply that is taken, so nothing was ever answered
+    found = site.search(question, service.SEARCHED)
+    offered = [*site.core, *(one for one in found if not one.core)]
+    number = next(n for n, one in enumerate(offered, 1) if one.title == title and fact in one.text)
+    # Second in the list of the check, so its number is not the example's.
+    model = LikeTheRealOne(chooses=f"{number % len(offered) + 1}, {number}", picks="2")
+    events = list(_assistant(tmp_path, model, site).answer(question, "en"))
+    assert fact in _text(events) and "unknown" not in events[-1]
+
+
+def test_the_note_goes_to_the_check_only(tmp_path: Path) -> None:
+    model = FakeModel(chooses="1, 2", picks="2, 1")
+    events = list(_assistant(tmp_path, model, INDEX).answer("Install the voice model", "en"))
+    assert model.asked == ["chooses", "picks", "notes", "checks", "notes", "checks"]
+    assert model.users[3] == f"{model.users[2]}\n\nNOTE\n\n{NOTE}"
+    assert model.users[5] == f"{model.users[4]}\n\nNOTE\n\n{NOTE}"
+    assert _text(events) and NOTE not in json.dumps(events)
+
+
+@pytest.mark.parametrize("notes", ["", " \n"])
+def test_without_a_note_nothing_is_shown(notes: str, tmp_path: Path) -> None:
+    model = FakeModel()
+    model.notes = notes
+    events = list(_assistant(tmp_path, model, INDEX).answer("Install the voice model", "en"))
+    assert model.asked == ["chooses", "picks", "notes"]
+    assert _text(events) == "" and _done(events) == UNSURE and events[-1]["sources"]
 
 
 # All the ways to write that the passage of the check answers the question; ``#`` is its number.
@@ -1861,9 +1945,11 @@ def model_server() -> Iterator[tuple[service.ModelServer, dict[str, Any]]]:
         def do_POST(self) -> None:
             asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             check = asked["messages"][0]["content"] == getattr(service, "CHECK_PROMPT", None)
+            note = asked["messages"][0]["content"] == getattr(service, "NOTE_PROMPT", None)
             number = _asked_about(asked["messages"][1]["content"])
             text = reply.get("check", "yes [#]").replace("#", number) if check else reply["text"]
             end = reply.get("check_end", reply["end"]) if check else reply["end"]
+            end = reply.get("note_end", end) if note else end
             choice = {"finish_reason": end, "message": {"content": text}}
             data = json.dumps({"choices": [choice]}).encode()
             self.send_response(200)
@@ -1925,6 +2011,18 @@ def test_a_check_that_was_cut_off_or_overruled_shows_nothing(
         assert bool(_text(events)) is shown and ("unknown" in events[-1]) is not shown, (text, end)
 
 
+def test_a_note_that_was_cut_off_shows_nothing(
+    model_server: tuple[service.ModelServer, dict[str, Any]], tmp_path: Path
+) -> None:
+    model, reply = model_server
+    for end, shown in (("stop", True), ("length", False), (None, False)):
+        reply.update(end="stop", text="1", note_end=end)
+        events = list(
+            _assistant(tmp_path, model, INDEX).answer("What does it cost to install Ragon?", "en")
+        )
+        assert bool(_text(events)) is shown and ("unknown" in events[-1]) is not shown
+
+
 def test_the_panel_hears_from_every_call_and_one_limit_covers_all(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1932,8 +2030,8 @@ def test_the_panel_hears_from_every_call_and_one_limit_covers_all(
     assert service.CALL_SECONDS < 30
     model = FakeModel(says="NOANSWER", reads="en: Which command opens the list?")
     events = list(_assistant(tmp_path, model, GUIDES).answer("command list?", "en"))
-    assert model.asked == ["reads", "chooses", "picks", "checks"]
-    assert [event["type"] for event in events] == ["wait"] * 5 + ["delta", "done"]
+    assert model.asked == ["reads", "chooses", "picks", "notes", "checks"]
+    assert [event["type"] for event in events] == ["wait"] * 6 + ["delta", "done"]
 
     given: list[float] = []
 

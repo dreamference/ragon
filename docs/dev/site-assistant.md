@@ -30,12 +30,16 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    with an unfilled `[[...]]` stops the service at start.
 4. **What a visitor reads is passages of the pages, word for word, under their titles.** The model chooses them
    by number. It is offered every passage on prices, privacy and hardware (`CORE_DOCS` and the site's pages in
-   `retrieval.py`; they stand first, so the model server reads them once) and the 12 the search finds. It names
+   `retrieval.py`; they stand first, so the model server reads them once) and the 16 the search finds. It names
    up to six likely ones, then up to three of those that answer, or `NONE`, and is then asked about each one
-   alone, under its number. The passage is shown only when that reply is, as a whole, one of the written forms of
-   yes with the same number (`YES` in `service.py`: `yes [2]`, with a capital letter or a full stop). Every other
-   reply counts as not known; there is no list of the ways to be unsure. The two rules below apply in code, whatever the model
-   says. **Nothing it writes is shown**, on any subject: the
+   alone, under its number: first for a note of the answer in its own words, then, with the note, for a yes or
+   none. Without the note it takes "no, you cannot" for no answer; the note goes back to the model only, and
+   without a finished one the passage is not shown. The passage is shown only when the last reply is, as a
+   whole, one of the written forms of yes with the same number (`YES` in `service.py`: `yes [2]`, with a capital
+   letter or a full stop). Every other reply counts as not known; there is no list of the ways to be unsure.
+   After a change to one of these prompts run `runs/2948.sh` with the real model: it asks the questions and also
+   shows the check near passages that do not answer. The two rules below apply in code, whatever the model says.
+   **Nothing it writes is shown**, on any subject: the
    service holds no text of the model that could be cut, wrong or in the wrong language. Sentences of the pages
    that say more than is true, or read as if they did, are listed with their tracker issues (`BLANKET`), and the
    passages that hold them are left out; a test fails when a page is put right and its line can go.
