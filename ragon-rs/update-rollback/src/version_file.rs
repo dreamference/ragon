@@ -21,8 +21,10 @@ const BEFORE: &str = "version-before";
 const NAME_LIMIT: u64 = 1 << 10;
 const RECORD_LIMIT: u64 = 1 << 22;
 /// Puts the input in place as `$1`, whole or not at all, through a new file whose name nothing has: the folder
-/// may be shared. The file's mode and owner stay. The same as `PUT` in src/install_record.rs of the launcher.
-const PUT: &str = r#"new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && if [ -f "$1" ] && [ ! -L "$1" ]; then set -- "$1" $(stat -c "%u:%g %a" "$1" 2>/dev/null || stat -f "%u:%g %Lp" "$1") && chown "$2" "$new" && chmod "$3" "$new"; else chmod 0644 "$new"; fi && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }"#;
+/// may be shared. The file's mode and owner stay. Like `PUT` in src/install_record.rs of the launcher, and:
+/// `$2` is the number of bytes that come, so a sender that ended early changes nothing; the new file is on the
+/// disk before it takes the name, and the folder after.
+const PUT: &str = r#"new="$(mktemp "$1.XXXXXX")" || exit 1; cat > "$new" && [ "$(wc -c < "$new")" -eq "${2:--1}" ] && if [ -f "$1" ] && [ ! -L "$1" ]; then set -- "$1" $(stat -c "%u:%g %a" "$1" 2>/dev/null || stat -f "%u:%g %Lp" "$1") && chown "$2" "$new" && chmod "$3" "$new"; else chmod 0644 "$new"; fi && { sync "$new" 2>/dev/null || sync; } && mv -f "$new" "$1" || { rm -f "$new"; exit 1; }; sync "${1%/*}" 2>/dev/null || sync"#;
 
 /// The installed version is `version` now. The first change keeps what the file held.
 pub(crate) fn name(layout: &Layout, version: &str) {
@@ -89,7 +91,7 @@ fn ours(layout: &Layout) -> Option<(PathBuf, String)> {
 fn put(file: &Path, text: &str) -> Result<()> {
     let folder = file.parent().ok_or("it has no folder")?;
     let mut shell = Command::new("/bin/sh");
-    shell.args(["-c", PUT, "sh"]).arg(file);
+    shell.args(["-c", PUT, "sh"]).arg(file).arg(text.len().to_string());
     shell
         .current_dir("/")
         .env_clear()
