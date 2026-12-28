@@ -149,3 +149,11 @@ fn classes_prints_one_row_for_each_class_plain_and_as_json() {
     assert_eq!(code, Some(2));
     assert!(err.contains("unknown option"), "{err}");
 }
+
+/// `ragon update` asks the delegate beside `ragon` for its release (tracker #1905).
+#[test]
+fn version_names_the_release_the_program_was_built_as() {
+    let release = option_env!("RAGON_VERSION").filter(|v| !v.is_empty()).unwrap_or("source");
+    let (code, out, err) = run(&std::env::temp_dir(), &["--version"]);
+    assert_eq!((code, out), (Some(0), format!("ragon-delegate {release}\n")), "{err}");
+}
