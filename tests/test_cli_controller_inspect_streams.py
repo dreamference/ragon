@@ -368,3 +368,48 @@ def test_status_names_remote_access_only_when_it_is_set_up(monkeypatch, capsys):
     monkeypatch.setattr(RemoteAccess, "summary", classmethod(lambda cls: facts))
     out = _status(monkeypatch, capsys, online, None, True)
     assert "Remote Access" in out and "box.example.org" in out and "tunnel active" in out
+
+
+def test_status_uses_the_selected_config(monkeypatch, capsys, tmp_path):
+    from rich.console import Console
+
+    path = tmp_path / "selected.toml"
+    host = "http://localhost:9123"
+    path.write_text(f'vllm_host = "{host}"\nagent_runner = "custom"\n', encoding="utf-8")
+    calls = []
+    containers = []
+    from dreamference.context_engine import ContextEngine
+
+    monkeypatch.setattr(
+        ctl,
+        "detect_gb10_hardware",
+        lambda: {
+            "is_gb10": True,
+            "gpu_name": "example",
+            "driver_version": "1",
+            "total_unified_memory_gb": 128,
+            "used_memory_gb": 1,
+            "available_memory_gb": 127,
+            "arch": "aarch64",
+        },
+    )
+    monkeypatch.setattr(ContextEngine, "load_index", lambda self: False)
+    monkeypatch.setattr(ctl, "rich_console", lambda: Console(width=200))
+    monkeypatch.setattr(
+        ctl,
+        "VLLMServerManager",
+        lambda host: (
+            calls.append(host)
+            or MagicMock(get_server_status=lambda: {"healthy": False, "models": []})
+        ),
+    )
+    monkeypatch.setattr(C, "_container_config", lambda name: containers.append(name))
+
+    C.run_cli(["--config", str(path), "status"])
+
+    assert calls == [host]
+    assert containers == ["dreamference-vllm-9123"]
+    out = capsys.readouterr().out
+    assert str(path) in out
+    assert "CUSTOM" in out
+    assert f"Offline ({host})" in out

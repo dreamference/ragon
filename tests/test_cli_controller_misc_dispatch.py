@@ -128,10 +128,12 @@ def test_clear_model_cache_and_tensorize_cache_remove_only_their_own_directories
 def test_status_command(monkeypatch, tmp_path):
     called = []
     monkeypatch.setattr(
-        ctl.DreamferenceCLIController, "handle_status", classmethod(lambda cls: called.append(1))
+        ctl.DreamferenceCLIController,
+        "handle_status",
+        classmethod(lambda cls, config=None: called.append(config)),
     )
     ctl.DreamferenceCLIController.run_cli(["--config", str(tmp_path / "d.toml"), "status"])
-    assert called
+    assert [config.config_file_path for config in called] == [tmp_path / "d.toml"]
 
 
 def _wheel_only(monkeypatch, tmp_path, *, source: bool, binary: bool):
