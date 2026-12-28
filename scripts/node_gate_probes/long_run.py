@@ -3,6 +3,7 @@
 import sys
 
 import long_amd_linux
+import long_gate4
 import long_mac
 from long_night import night
 from long_records import journal, require
@@ -10,16 +11,21 @@ from long_records import journal, require
 
 def main(row, platform):
     require(platform in ("Linux", "Darwin"), "unsupported node platform")
-    candidate, records, archive = journal(row, platform)
+    candidate, records, archive, start, end = journal(row, platform)
     probe = long_amd_linux if platform == "Linux" else long_mac
-    if row == "G15":
-        values = probe.memory(records)
-        if platform == "Linux":
-            values["candidate"] = candidate
+    if platform == "Linux" and row in ("G15", "G19"):
+        trial = long_gate4.Gate4(records, archive, candidate, start, end)
+        values = (
+            dict(candidate=candidate, **long_gate4.memory(trial))
+            if row == "G15"
+            else long_gate4.soak(trial)
+        )
+    elif row == "G15":
+        values = long_mac.memory(records)
     elif row == "G16":
         values = probe.restart(records)
     elif row == "G19":
-        values = probe.soak(records)
+        values = long_mac.soak(records)
     elif row == "G20":
         values = night(records, platform, candidate, archive)
     else:

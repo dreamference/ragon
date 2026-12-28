@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -17,37 +18,9 @@ GIB = 1024**3
 
 
 def observations(row, platform):
-    if row == "G15" and platform == "Linux":
-        return (
-            [
-                {
-                    "event": "load",
-                    "available_bytes": GIB,
-                    "required_bytes": 2 * GIB,
-                    "exit": 1,
-                    "error": "insufficient memory",
-                },
-                {"event": "request", "status": 503, "pressure": True},
-                *[
-                    {
-                        "event": "watchdog",
-                        "engine_before": 10 + i,
-                        "engine_after": 20 + i,
-                        "signal": 9,
-                        "health": 200,
-                        "heartbeat_gap_s": 1,
-                        "available_bytes": 9 * GIB,
-                        "vram_before": 50,
-                        "vram_after": 55,
-                        "gtt_before": 20,
-                        "gtt_after": 28,
-                    }
-                    for i in range(3)
-                ],
-            ],
-            "max_leaked_vram_bytes",
-            "5",
-        )
+    if platform == "Linux" and row in ("G15", "G19"):
+        key, value = ("restarts", "0") if row == "G19" else ("max_leaked_vram_bytes", "5")
+        return [{"event": "gate4", "directory": "serving"}], key, value
     if row == "G15":
         return (
             [
@@ -170,6 +143,7 @@ def save_nights(archive, body, spacing):
                 record["run"] + "/grading.json",
                 json.dumps({"results": record.pop("results")}).encode(),
             )
+            record["call_count"] = len(record["calls"])
             record["call_log"] = save(
                 archive,
                 record["run"] + "/calls.jsonl",
@@ -177,11 +151,151 @@ def save_nights(archive, body, spacing):
             )
 
 
+def native_step(root, manifest, rep, step, **measurements):
+    data = {"done": True, "step": step, "rep": rep, **measurements}
+    manifest.setdefault(step, []).append(data)
+    path = root / "run" / f"rep{rep}" / f"{step}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+
+
+def native_requests(root, rep, name, streams, at):
+    directory = root / "run" / f"rep{rep}" / name
+    directory.mkdir()
+    rows = [
+        {"header": True, "streams": streams, "t": at},
+        {
+            "id": "turn",
+            "rep": 0,
+            "t0": at,
+            "t_end": at + 1,
+            "error": None,
+            "status": "completed",
+            "out": 10,
+        },
+    ]
+    (directory / "requests.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def native_cycle(root, rep, at):
+    cycle = root / "cycles" / str(rep)
+    cycle.mkdir(parents=True)
+    output = {"text_sha256": "a" * 64}
+    (cycle / "result.json").write_text(
+        json.dumps(
+            {
+                "cycle": rep,
+                "image": "fixture",
+                "boot_id": "boot",
+                "exit": 137,
+                "oom_killed": False,
+                "trip": {"reason": "avg60"},
+                "before_trip": output,
+                "after_restart": output,
+            }
+        )
+    )
+    release = {
+        "baseline": {"card0": {"vram_used": 10, "gtt_used": 20}},
+        "after": {"card0": {"vram_used": 15, "gtt_used": 25}},
+    }
+    for name in ("killed", "stopped"):
+        (cycle / (name + ".json")).write_text(json.dumps(release))
+    (cycle / "samples.jsonl").write_text(
+        json.dumps({"t": at, "gap_s": 1, "mem_available_mb": 12000})
+    )
+
+
+def native_memory(root, manifest, rep, at):
+    native_cycle(root, rep, at)
+    refusals = [
+        {"case": c, "exit": 3, "loading_seen": False, "reason": "refused to start: short by 8 MiB"}
+        for c in ("sessions-beyond-device", "pool-larger-than-host")
+    ]
+    native_step(root, manifest, rep, "P1", refusals=refusals)
+    native_step(
+        root,
+        manifest,
+        rep,
+        "P2",
+        probe={"status": 503, "code": "host_memory_low"},
+        streams_across_pressure=3,
+    )
+    native_requests(root, rep, "P2+P4", 4, at)
+
+
+def native_soak(root, manifest, rep, at):
+    native_step(root, manifest, rep, "L4", idle_s=3600, server={"exit": None})
+    for count in (4, 8, 16):
+        for temperature in ("cold", "warm"):
+            name = f"L2-{count}-{temperature}"
+            native_step(root, manifest, rep, name, exit=0, server={"exit": None})
+            native_requests(root, rep, name, count, at)
+
+
+def save_serving(archive, row, start, end):
+    root = archive / "serving"
+    manifest = {}
+    for rep in range(1, 4):
+        native_step(root, manifest, rep, "L1", outputs={"turn#0": "a" * 64})
+        if row == "G15":
+            native_memory(root, manifest, rep, start + rep)
+        else:
+            native_soak(root, manifest, rep, start + rep)
+    samples = []
+    for offset in range(0, end - start + 1, 10):
+        rep = min(3, offset // 9600 + 1)
+        phase = (
+            "P2"
+            if row == "G15"
+            else "L4"
+            if offset < 28800 and offset % 9600 <= 3600
+            else "L2-4-cold"
+        )
+        samples.append(
+            {"t": start + offset, "gap_s": 10, "mem_available_mb": 10000, "step": f"{phase}#{rep}"}
+        )
+    (root / "run/samples.jsonl").write_text("".join(json.dumps(r) + "\n" for r in samples))
+    (root / "result.json").write_text(
+        json.dumps({"gate_exit": 0, "image": "fixture", "boot_id": "boot"})
+    )
+    (root / "run/summary.json").write_text(
+        json.dumps(
+            {
+                "platform": "strix_linux",
+                "build": {"commit": CANDIDATE},
+                "written": datetime.fromtimestamp(end, UTC).isoformat(),
+                "repetitions": 3,
+                "complete": True,
+                "records": manifest,
+            }
+        )
+    )
+
+
+def corrupt_serving(archive, row):
+    root = archive / "serving"
+    if row == "G15":
+        path = root / "cycles/3/killed.json"
+        release = json.loads(path.read_text())
+        release["after"]["card0"]["vram_used"] += 2 * GIB
+        path.write_text(json.dumps(release))
+        return "max_leaked_vram_bytes", 2 * GIB + 5
+    path = root / "run/rep3/L4.json"
+    rec = json.loads(path.read_text())
+    rec["server"]["exit"] = 137
+    path.write_text(json.dumps(rec))
+    summary_path = root / "run/summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary["records"]["L4"][2] = rec
+    summary_path.write_text(json.dumps(summary))
+    return "restarts", 1
+
+
 def failed_measurements(row, platform, archive, body):
     changed = [dict(record) for record in body]
-    if row == "G15" and platform == "Linux":
-        changed[-1]["vram_after"] += 2 * GIB
-        failed_key, measured = "max_leaked_vram_bytes", 2 * GIB + 5
+    if platform == "Linux" and row in ("G15", "G19"):
+        failed_key, measured = corrupt_serving(archive, row)
     elif row == "G15":
         changed[0]["killed"] = [12, 56]
         failed_key, measured = "others_killed", 1
@@ -214,6 +328,9 @@ def test_finished_run(tmp_path, row, platform):
     end = int(time.time()) - 1
     spacing = {"G15": 3600, "G16": 10, "G19": 60, "G20": 3600}[row]
     start = end - (len(records) - 1) * spacing
+    serving = platform == "Linux" and row in ("G15", "G19")
+    if serving:
+        start = end - 8 * 3600
     header = {
         "event": "start",
         "at": start - spacing if row == "G20" else start,
@@ -228,6 +345,9 @@ def test_finished_run(tmp_path, row, platform):
     archive.mkdir(parents=True)
     path = archive / f"{row}.jsonl"
 
+    if serving:
+        body[0]["at"] = end
+        save_serving(archive, row, start, end)
     if row == "G20":
         save_nights(archive, body, spacing)
     uname = tmp_path / "uname"

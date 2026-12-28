@@ -70,7 +70,7 @@ def night(records, platform, candidate, archive):
             else []
         )
         if linux:
-            require(isinstance(calls, list) and calls, "missing tool-call parse observations")
+            require(len(calls) == integer(r, "call_count", 1), "incomplete tool-call parser log")
         parsed = sum(integer(call, "parse_exit") == 0 for call in calls)
         runs[role].append((grades, parsed, len(calls), build))
     require(len(environments) == 1, "inconsistent night image or checkpoint")

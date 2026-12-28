@@ -93,7 +93,7 @@ def journal(row, platform):
             ),
             "night outside trial interval",
         )
-    return candidate, records, path.parent
+    return candidate, records, path.parent, stamps[0], stamps[-1]
 
 
 def grouped(records, *events):

@@ -1959,3 +1959,4 @@
 /scripts/node_gate_probes/long_amd_linux.py @dreamference/nodes
 /scripts/node_gate_probes/long_mac.py @dreamference/nodes
 /scripts/node_gate_probes/long_trials.md @dreamference/nodes
+/scripts/node_gate_probes/long_gate4.py @dreamference/nodes
