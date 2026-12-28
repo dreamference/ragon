@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# est_minutes=9 needs=none platform=mac scope=shared
+# est_minutes=9 needs=screen platform=mac scope=shared
 # covers: Packaged Ask reaches a bare model API after its info 404. Remembered-primary behavior is separate.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
-start_run 4663 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+start_run 4663 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=screen' || exit 1
 
 require_mac_session || exit 1
 require_kit || exit 1

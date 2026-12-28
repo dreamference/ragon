@@ -93,6 +93,36 @@ copy_source() {
     chmod -R u+rwX "$fixture/source"
 }
 
+# export_codex: the patched codex workspace with the launcher crate in $fixture/src/codex-rs, and the pinned V8 in the
+# environment. The checkout of a run has no codex source, so the release tag it names is fetched into a copy.
+export_codex() {
+    copy_source . || return 1
+    local codex=$fixture/source/codex tag url
+    tag=$(cd "$fixture/source" && python3 -c \
+        'from dreamference.runner.codex_branded_builder import CODEX_RELEASE_TAG as t; print(t)') || return 1
+    url=$(git config -f "$fixture/source/.gitmodules" submodule.codex.url) || return 1
+    git init -q "$codex" || return 1
+    git -C "$codex" fetch -q --depth 1 "$url" "refs/tags/$tag" || return 1
+    git -C "$codex" checkout -q --detach FETCH_HEAD || return 1
+    (cd "$fixture/source" && HOME="$fixture" python3 - "$fixture" <<'PYTHON') || return 1
+import shlex
+import sys
+from pathlib import Path
+
+from dreamference.runner.codex_branded_builder import CodexBrandedBuilder, RELEASE_PROFILE_OVERRIDES
+
+fixture = Path(sys.argv[1])
+if not CodexBrandedBuilder.prepare_source(str(fixture / "src")):
+    sys.exit("Could not prepare the launcher workspace")
+v8 = CodexBrandedBuilder.fetch_rusty_v8(str(fixture / "src"))
+if not v8:
+    sys.exit("Could not verify the V8 build input")
+settings = {**RELEASE_PROFILE_OVERRIDES, **v8}
+(fixture / "codex.env").write_text("".join(f"export {k}={shlex.quote(v)}\n" for k, v in settings.items()))
+PYTHON
+    source "$fixture/codex.env"
+}
+
 install_js() {
     npm ci --ignore-scripts --no-audit --no-fund
 }
