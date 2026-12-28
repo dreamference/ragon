@@ -258,6 +258,17 @@ APART: Final[frozenset[str]] = frozenset({"\u2014", "/"})
 
 # The languages that may group the digits above a thousand in pairs.
 PAIRED: Final[frozenset[str]] = frozenset({"bn", "hi", "mr", "te", "ur"})
+# Two bare counts of one sentence that a language says in the other order, and the words that tell them apart: Hindi has
+# "in 4 slices 357 tasks". Where one of these words follows a count, it is part of what is compared.
+COUNTED: Final[dict[str, dict[str, str]]] = {
+    "en": {"tasks": "task", "slices": "slice"},
+    "bn": {"কাজ": "task", "স্লাইসে": "slice"},
+    "hi": {"कार्य": "task", "हिस्सों": "slice"},
+    "mr": {"कामे": "task", "भागांत": "slice"},
+    "te": {"పనులు": "task", "భాగాల్లో": "slice"},
+    "tr": {"görev": "task", "dilimde": "slice"},
+    "ur": {"کام": "task", "حصوں": "slice"},
+}
 
 
 @dataclass(frozen=True)
@@ -292,14 +303,15 @@ class Figure(NamedTuple):
     letters: str
     units: frozenset[str]
     after: str
+    noun: str
 
     def means(self, other: Figure) -> bool:
         """Return True when a translated figure can be read as this one, with all that stands on it."""
         return (
             self.values <= other.values
             and self.units <= other.units
-            and (self.before, self.name, self.letters, self.after)
-            == (other.before, other.name, other.letters, other.after)
+            and (self.before, self.name, self.letters, self.after, self.noun)
+            == (other.before, other.name, other.letters, other.after, other.noun)
         )
 
 
@@ -431,7 +443,15 @@ def after(text: str) -> str:
     return "" if joined else first
 
 
-def figures(text: str, style: Style, pattern: re.Pattern[str]) -> list[Figure]:
+def counted(tail: str, code: str) -> str:
+    """Return what a bare count counts, or nothing when its word is not one of those that tell two counts apart."""
+    word = re.match(rf"(?:টি)?[{SPACES}]([^\s\d.,;:()]+)", tail)
+    return COUNTED.get(code, {}).get(word[1], "") if word else ""
+
+
+def figures(
+    text: str, style: Style, pattern: re.Pattern[str], *, nouns: bool = True
+) -> list[Figure]:
     """Return the figures of a text that are no prices, each with its sign, its unit and what else stands on it."""
     # The pages keep the English full stop of a measurement in every language.
     marks = (style.mark, ENGLISH_MARK)
@@ -455,6 +475,7 @@ def figures(text: str, style: Style, pattern: re.Pattern[str]) -> list[Figure]:
                     {UNITS[unit[1]], *([""] if unit[1] == UNSURE else [])} if unit else {""}
                 ),
                 after=after(text[end:]),
+                noun=counted(text[end:], style.code) if nouns and not unit else "",
             )
         )
     return found
@@ -474,7 +495,8 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
         telugu = f"(M2 లేదా కొత్తది, {mac[1]} GB+; M5: {mac[2]} GB+ చేత్తో;"
         if telugu in other:
             text, other = text.replace(mac[0], "(", 1), other.replace(telugu, "(", 1)
-    english = figures(text, style, READINGS[0])
+    nouns = other_style.code in COUNTED
+    english = figures(text, style, READINGS[0], nouns=nouns)
     # A space between two groups of digits may stand between thousands, or between two figures.
     for pattern in READINGS:
         left = figures(other, other_style, pattern)
