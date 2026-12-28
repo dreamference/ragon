@@ -40,8 +40,9 @@ def _run_install(
     bin_dir, home, setup = tmp_path / "bin", tmp_path / "home", tmp_path / "setup.txt"
     (home / ".cargo/bin").mkdir(parents=True)
     bin_dir.mkdir()
-    stubs = {bin_dir / name: "true" for name in ("sudo", "curl")}
-    stubs[bin_dir / "sha256sum"] = "cat >/dev/null"
+    stubs = {bin_dir / "curl": "true"}
+    # Both take piped text: one that ends unread breaks the pipe, and the step stops there with 141 (tracker #4471).
+    stubs |= {bin_dir / name: "cat >/dev/null" for name in ("sudo", "sha256sum")}
     stubs[bin_dir / "uname"] = f"echo {machine}"
     stubs[bin_dir / "ragon-admin"] = f'echo "$JAVA_HOME $*" >"{setup}"'
     stubs[home / ".cargo/bin/rustup"] = "true"
