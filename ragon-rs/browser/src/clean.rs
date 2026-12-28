@@ -177,7 +177,7 @@ impl KillSwitch {
 }
 
 impl Allowed {
-    const fn permits(self, contained: bool) -> bool {
+    pub(crate) const fn permits(self, contained: bool) -> bool {
         match self {
             Self::Any => true,
             Self::Contained => contained,
@@ -391,10 +391,37 @@ impl CleanBrowser {
         }
     }
 
-    /// The browser's own process, which leads its process group (tests).
-    #[cfg(test)]
+    /// The browser's own process, which leads its process group.
     pub(crate) fn pid(&self) -> libc::pid_t {
         self.child.as_ref().expect("a started browser").id() as libc::pid_t
+    }
+
+    /// Whether this browser is no use any more: its end of the pipe is closed, or no process of
+    /// its group runs. A wrapper that only started the browser may have ended before it.
+    pub(crate) fn is_dead(&self) -> bool {
+        self.pipe.as_ref().is_none_or(DevToolsPipe::is_lost) || !self.is_running().unwrap_or(true)
+    }
+
+    /// How the browser's own process ended, or nothing while it runs. It stays unreaped, so its
+    /// process group is still this browser's when the rest of it is ended.
+    pub(crate) fn how_it_ended(&self) -> Option<String> {
+        let child = self.child.as_ref()?;
+        // SAFETY: `info` is a valid out-pointer, and the fields are read only when a state change
+        // of this child was reported (`si_pid` is zero otherwise).
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+            if libc::waitid(libc::P_PID, child.id() as libc::id_t, &mut info, options) != 0 || info.si_pid() == 0 {
+                return None;
+            }
+            let kind = if info.si_code == libc::CLD_EXITED { "exit code" } else { "signal" };
+            Some(format!("{kind} {}", info.si_status()))
+        }
+    }
+
+    /// Ends what is left of a dead browser at once: it cannot answer a request to close.
+    pub(crate) fn clear_away(mut self) -> io::Result<()> {
+        self.shutdown(Duration::ZERO)
     }
 
     /// Ends the clean browser while keeping its profile for the next session.

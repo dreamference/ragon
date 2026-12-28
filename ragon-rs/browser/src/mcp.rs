@@ -446,6 +446,7 @@ pub(crate) fn dispatch_with_firefox<W: Write>(
             Ok(switches) => switches,
             Err(refusal) => return refusal,
         };
+        dispatcher.clear_dead_browser();
         let before = summaries.then(|| call_place(&dispatcher));
         let output = dispatcher
             .dispatch_read_tool_with_summaries(name, arguments, call, summaries)

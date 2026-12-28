@@ -145,6 +145,21 @@ impl DevToolsPipe {
         self.scope.is_attached()
     }
 
+    /// Whether nothing more can come over this connection: it broke, or the other end of the
+    /// pipe is closed. A command that only took too long does not count.
+    pub(crate) fn is_lost(&self) -> bool {
+        self.failed
+            || match &self.link {
+                #[cfg(unix)]
+                Link::Pipe(link) => {
+                    let mut fd = libc::pollfd { fd: link.reader.get_ref().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                    // SAFETY: `fd` is one valid descriptor entry, and a zero timeout never waits.
+                    unsafe { libc::poll(&mut fd, 1, 0) == 1 && fd.revents & (libc::POLLHUP | libc::POLLERR) != 0 }
+                }
+                Link::Socket(_) => false,
+            }
+    }
+
     /// How many targets the agent owns now.
     pub fn owned_target_count(&self) -> usize {
         self.scope.owned_count()

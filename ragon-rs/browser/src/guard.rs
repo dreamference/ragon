@@ -197,8 +197,15 @@ pub enum CapStatus {
 
 impl CapStatus {
     /// What holds once the browser `pid` runs, from the text of its `/proc/<pid>/cgroup`.
-    pub fn once_running(self, _pid: u32, _cgroup: &str) -> Self {
-        self
+    /// Chromium moves its main process into a scope named after it when it can.
+    pub fn once_running(self, pid: u32, cgroup: &str) -> Self {
+        let own_scope = format!("app-org.chromium.Chromium-{pid}.scope");
+        match self {
+            Self::Capped(mib) if cgroup.lines().any(|line| line.rsplit('/').next() == Some(own_scope.as_str())) => {
+                Self::PagesOnly(mib)
+            }
+            status => status,
+        }
     }
 
     /// The line for the first tool output, when the cap failed.
@@ -207,6 +214,10 @@ impl CapStatus {
             Self::Failed(reason) => Some(format!(
                 "the clean browser runs without a memory cap: {reason}; the tab limit and the \
                  idle close still apply"
+            )),
+            Self::PagesOnly(mib) => Some(format!(
+                "the clean browser's memory cap of {mib} MiB holds its pages; its main process \
+                 moved out of it and is not capped"
             )),
             _ => None,
         }
@@ -294,7 +305,7 @@ impl MemoryCap {
                 io::ErrorKind::NotFound => "systemd-run is not installed".to_owned(),
                 _ => format!("systemd-run could not start ({error})"),
             })?;
-        let deadline = Instant::now() + SCOPE_PROBE_TIMEOUT;
+        let deadline = Instant::now() + self.probe_timeout;
         loop {
             match child.try_wait() {
                 Ok(Some(status)) if status.success() => return Ok(()),

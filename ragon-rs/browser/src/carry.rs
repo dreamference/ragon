@@ -63,6 +63,15 @@ pub(crate) fn ask_query<W: Write>(
     Ok(())
 }
 
+/// Whether [`ask_query`] would put a question to the user. A record that cannot be trusted asks
+/// nothing: `ask_query` refuses it.
+pub(crate) fn query_would_ask(handle: Option<&CarryHandle>, url: &str, thread: Option<&str>) -> bool {
+    url.split('#').next().is_some_and(|url| url.contains('?'))
+        && handle
+            .and_then(|handle| handle.lock().ok())
+            .is_some_and(|carry| carry.pending(thread, url).is_ok_and(|pairs| !pairs.is_empty()))
+}
+
 impl CarryOver {
     /// The conversation delivered the content of the page at `url` to the model.
     pub fn record_read(&mut self, thread: Option<&str>, url: &str) {

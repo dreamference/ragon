@@ -220,11 +220,20 @@ pub fn attach_route_browser(home: std::path::PathBuf, requirements: std::path::P
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn client_dispatcher(
     home: &std::path::Path,
-    _requirements: &std::path::Path,
+    requirements: &std::path::Path,
     session: crate::read_tools::BrowserSession,
     gate: crate::read_tools::ConfigNavigationGate,
 ) -> Arc<crate::read_tools::BrowserDispatcher> {
-    Arc::new(crate::read_tools::BrowserDispatcher::with_session_and_gate(home.to_path_buf(), session, gate))
+    let mut dispatcher = crate::read_tools::BrowserDispatcher::with_session_and_gate(home.to_path_buf(), session, gate);
+    let closes_idle = crate::config::BrowserConfig::load(home, requirements).is_ok_and(|config| config.idle_close_enabled());
+    if closes_idle {
+        dispatcher.enable_idle_close();
+    }
+    let dispatcher = Arc::new(dispatcher);
+    if closes_idle {
+        crate::read_tools::watch_idle(Arc::downgrade(&dispatcher), crate::guard::IDLE_CHECK_EVERY);
+    }
+    dispatcher
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

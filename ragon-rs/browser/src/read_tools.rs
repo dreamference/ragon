@@ -763,13 +763,29 @@ impl BrowserSession {
         codex_home: &Path,
         requirements_file: &Path,
     ) -> Self {
-        self.browser_user_rules = crate::config::BrowserConfig::load(codex_home, requirements_file)
-            .is_ok_and(|config| config.browser_user_rules_enabled());
+        match crate::config::BrowserConfig::load(codex_home, requirements_file) {
+            Ok(config) => self.browser_user_rules = config.browser_user_rules_enabled(),
+            Err(_) => {
+                self.browser_user_rules = false;
+                self.add_choice_notice(
+                    "the browser configuration could not be read, so browser_user_rules is off \
+                     until the browser tool starts again with a file that can be read"
+                        .to_owned(),
+                );
+            }
+        }
         self
     }
 
     pub(crate) fn browser_user_rules_enabled(&self) -> bool {
         self.browser_user_rules
+    }
+
+    fn add_choice_notice(&mut self, line: String) {
+        self.choice_notice = Some(match self.choice_notice.take() {
+            Some(earlier) => format!("{earlier}\n{line}"),
+            None => line,
+        });
     }
 
     /// The line to show on the first tool output when the clean browser was not asked for.
@@ -872,7 +888,46 @@ impl BrowserSession {
         self.approved_downloads.clear();
         self.window = None;
         self.resolving = false;
+        self.note("the browser was closed after ten minutes without use; it starts again with the next page you open");
         closed.map(|()| true)
+    }
+
+    /// Clears away a browser that died since the last call and says so. Nothing is started here:
+    /// the call that opens a page starts one new browser, as the first one did. What a
+    /// conversation read stays on record.
+    fn clear_dead_browser(&mut self) {
+        let what = match &self.runtime {
+            // One the air gap ended, or is about to end, is the air gap's to report.
+            Some(BrowserRuntime::Clean(browser))
+                if self.kill.allowed().permits(browser.contained()) && browser.is_dead() =>
+            {
+                match browser.how_it_ended() {
+                    Some(how) => format!("the browser had ended on its own ({how})"),
+                    None => "the browser had ended on its own".to_owned(),
+                }
+            }
+            Some(BrowserRuntime::Pipe { pipe, attached: true }) if pipe.is_lost() => {
+                "the connection to your browser was lost".to_owned()
+            }
+            _ => return,
+        };
+        // Its processes go by the group this session started; the person's browser is not touched.
+        if let Some(BrowserRuntime::Clean(browser)) = self.runtime.take()
+            && let Err(error) = browser.clear_away()
+        {
+            self.note(format!("what was left of the browser could not be ended: {error}"));
+        }
+        for tab in std::mem::take(&mut self.tabs) {
+            self.snapshots.forget(&tab.session_id);
+        }
+        self.active_tab = None;
+        self.hardened = false;
+        self.popups.clear();
+        self.held.clear();
+        self.approved_downloads.clear();
+        self.window = None;
+        self.resolving = false;
+        self.note(format!("{what}; its tabs are closed, and a new one starts with the next page you open"));
     }
 
     /// Where `Downloads/Ragon` lives, instead of `$HOME` (tests).
@@ -1192,16 +1247,17 @@ impl BrowserSession {
                 .and_then(|chooser| chooser.lock().ok())
                 .and_then(|mut chooser| chooser.take_notice())
             {
-                self.choice_notice = Some(notice);
+                self.add_choice_notice(notice);
             }
-            // A cap that could not be made is said to the person, in Ragon's own words (§5.4).
-            if let Some(BrowserRuntime::Clean(browser)) = &self.runtime
-                && let Some(line) = browser.cap_status().notice()
-            {
-                self.choice_notice = Some(match self.choice_notice.take() {
-                    Some(earlier) => format!("{earlier}\n{line}"),
-                    None => line,
-                });
+            // A cap that could not be made, or that the browser left, is said to the person, in
+            // Ragon's own words (§5.4).
+            if let Some(BrowserRuntime::Clean(browser)) = &self.runtime {
+                let pid = browser.pid();
+                let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).unwrap_or_default();
+                let status = browser.cap_status().clone().once_running(pid.unsigned_abs(), &cgroup);
+                if let Some(line) = status.notice() {
+                    self.add_choice_notice(line);
+                }
             }
         }
         Ok(())
@@ -1465,9 +1521,24 @@ impl BrowserSession {
             }
             Ok(validated) => {
                 let target_origin = validated.policy_origin();
+                let thread = ctx.call.scope().thread_id.as_deref();
+                let embedded_asks = self.browser_user_rules
+                    && !is_main_frame
+                    && crate::carry::query_would_ask(self.carry_handle().as_ref(), validated.as_str(), thread);
+                // One page load asks about its embedded frames once. The others stay off the
+                // network, and the result names them: fewer questions never load more.
+                let asked_before = embedded_asks && ctx.embedded_asked;
+                ctx.embedded_asked |= embedded_asks;
                 // Check the paused destination even if its origin was permitted for navigation.
                 // This covers lazy attachment, redirect hops, and subframe documents.
-                if self.browser_user_rules
+                if asked_before {
+                    let origin = target_origin.unwrap_or("another site");
+                    let line = format!("the embedded frame of {origin} was not loaded; open it directly to be asked");
+                    if !self.notes.contains(&line) {
+                        self.note(line);
+                    }
+                    Err(ToolOutput::error("an embedded frame was not loaded"))
+                } else if self.browser_user_rules
                     && let Err(refused) =
                         crate::carry::ask_query(self.carry_handle(), validated.as_str(), ctx.call)
                 {
@@ -1477,6 +1548,7 @@ impl BrowserSession {
                     && target_origin == ctx.current_permitted_origin.as_deref()
                     && !ctx.call.is_cancelled()
                     && ctx.call.is_turn_live()
+                    && !ctx.gate.airgapped(thread)
                 {
                     Ok(())
                 } else {
@@ -2899,9 +2971,16 @@ pub(crate) fn watch_airgap<G: NavigationGate + 'static>(
 /// Closes the browser of an idle session, looking every `every`, for as long as its dispatcher
 /// lives.
 pub(crate) fn watch_idle<G: NavigationGate + 'static>(
-    _dispatcher: std::sync::Weak<BrowserDispatcher<G>>,
-    _every: Duration,
+    dispatcher: std::sync::Weak<BrowserDispatcher<G>>,
+    every: Duration,
 ) {
+    std::thread::spawn(move || {
+        while let Some(dispatcher) = dispatcher.upgrade() {
+            dispatcher.close_if_idle();
+            drop(dispatcher);
+            std::thread::sleep(every);
+        }
+    });
 }
 
 /// Thread-safe dispatcher wiring the ten `BU8` tools into `mcp::serve` and leaving a clean
@@ -3016,6 +3095,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
     fn enable_host_safety(&mut self, probe: Box<dyn HostProbe>) {
         self.session.get_mut().unwrap().set_host_probe(probe);
+        self.idle_close_enabled = true;
+    }
+
+    /// Lets the idle close end the session, without the memory check of a browser Ragon starts.
+    pub(crate) fn enable_idle_close(&mut self) {
         self.idle_close_enabled = true;
     }
 
@@ -3182,6 +3266,13 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             if self.kill.switches() == switches {
                 return Ok(switches);
             }
+        }
+    }
+
+    /// Notices, before a call uses it, a browser that died since the last one.
+    pub(crate) fn clear_dead_browser(&self) {
+        if let Ok(mut session) = self.session.lock() {
+            session.clear_dead_browser();
         }
     }
 

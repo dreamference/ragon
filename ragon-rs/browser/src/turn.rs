@@ -41,10 +41,22 @@ pub(crate) fn ensure_macos_fd_headroom() {
     });
 }
 
-/// Resolve a turn socket without allowing either identifier to select a path.
+/// The folder every account can write to and that is never a link itself.
+const SHORT_BASE: &str = if cfg!(target_os = "macos") { "/private/tmp" } else { "/tmp" };
+/// The room for a socket's path and the zero byte after it.
+const SOCKET_PATH_ROOM: usize = if cfg!(target_os = "macos") { 104 } else { 108 };
+
+/// Resolve a turn socket without allowing either identifier to select a path. A home folder too
+/// long for a socket gets its sockets in a short folder that only this account can enter.
 pub fn socket_path(channel: &str, turn_id: &str) -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     ensure_macos_fd_headroom();
+    // SAFETY: `geteuid` has no preconditions.
+    socket_path_below(channel, turn_id, Path::new(SHORT_BASE), unsafe { libc::geteuid() })
+}
+
+/// [`socket_path`], with the folder that holds the short paths and the account that owns them.
+fn socket_path_below(channel: &str, turn_id: &str, base: &Path, uid: u32) -> Option<PathBuf> {
     let channel = Path::new(channel);
     let nonce = channel.file_name()?.to_str()?;
     if !channel.is_absolute() || nonce.len() != 24 || !nonce.bytes().all(|c| c.is_ascii_hexdigit())
@@ -61,12 +73,33 @@ pub fn socket_path(channel: &str, turn_id: &str) -> Option<PathBuf> {
     }
     let mut hash = DefaultHasher::new();
     (nonce, turn_id).hash(&mut hash);
-    Some(channel.parent()?.join(format!("{:016x}", hash.finish())))
+    let name = format!("{:016x}", hash.finish());
+    let path = channel.parent()?.join(&name);
+    if path.as_os_str().len() < SOCKET_PATH_ROOM {
+        return Some(path);
+    }
+    // Two homes of one account can hold the same nonce only by chance: it is random.
+    Some(private_folder(base, uid)?.join(name))
 }
 
-/// [`socket_path`], with the folder that holds the short paths and the account that owns them.
-fn socket_path_below(channel: &str, turn_id: &str, _base: &Path, _uid: u32) -> Option<PathBuf> {
-    socket_path(channel, turn_id)
+/// `<base>/ragon-turns-<uid>`, made when missing. `None` unless it is a real folder of this
+/// account that nobody else can enter, in a base where nobody else can swap it.
+fn private_folder(base: &Path, uid: u32) -> Option<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let above = std::fs::symlink_metadata(base).ok()?;
+    let others_write = above.mode() & 0o022 != 0;
+    let sticky = above.mode() & 0o1000 != 0;
+    if !above.is_dir() || !(above.uid() == 0 || above.uid() == uid) || (others_write && !sticky) {
+        return None;
+    }
+    let folder = base.join(format!("ragon-turns-{uid}"));
+    match std::fs::DirBuilder::new().mode(0o700).create(&folder) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => return None,
+        _ => {}
+    }
+    // Looked at after the creation and without following a link.
+    let found = std::fs::symlink_metadata(&folder).ok()?;
+    (found.is_dir() && found.uid() == uid && found.mode() & 0o7777 == 0o700).then_some(folder)
 }
 
 type EndHandler = Box<dyn FnOnce() + Send>;
