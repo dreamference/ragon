@@ -759,6 +759,26 @@ fn runtime_dir() -> Option<PathBuf> {
         .or_else(|| login_runtime_dir().filter(|dir| dir.is_dir()))
 }
 
+/// Every runtime directory there is: the one [`runtime_dir`] takes, and on Linux also the login's own
+/// (`/run/user/<uid>`) where the environment names another. The login's sockets stay where they are
+/// when `XDG_RUNTIME_DIR` changes, and so do the seals written before it did (tracker #3561).
+#[cfg(not(windows))]
+fn runtime_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for dir in [configured_runtime_dir(), login_runtime_dir()].into_iter().flatten() {
+        if dir.is_dir() && !dirs.contains(&dir) {
+            dirs.push(dir);
+        }
+    }
+    dirs
+}
+
+/// Every runtime directory there is: the one of [`runtime_dir`].
+#[cfg(windows)]
+fn runtime_dirs() -> Vec<PathBuf> {
+    runtime_dir().into_iter().collect()
+}
+
 /// The folder that the environment names.
 #[cfg(not(windows))]
 fn configured_runtime_dir() -> Option<PathBuf> {
@@ -785,7 +805,7 @@ fn login_runtime_dir() -> Option<PathBuf> {
 /// What [`runtime_dir`] leaves out when it finds none.
 #[derive(Debug)]
 enum RuntimeDir {
-    There(PathBuf),
+    There,
     /// No place is named here: none can hold a seal.
     Nowhere,
     /// The environment names a place, or a login has one, that cannot be looked at. What came and went
@@ -797,14 +817,14 @@ enum RuntimeDir {
 #[cfg(windows)]
 fn known_runtime_dir() -> RuntimeDir {
     // Every account has `LOCALAPPDATA`; where it was taken away, the seals are somewhere else.
-    runtime_dir().map_or(RuntimeDir::NotKnown, RuntimeDir::There)
+    runtime_dir().map_or(RuntimeDir::NotKnown, |_| RuntimeDir::There)
 }
 
 /// [`runtime_dir`] for who has to know what it did not find.
 #[cfg(not(windows))]
 fn known_runtime_dir() -> RuntimeDir {
     match configured_runtime_dir().or_else(login_runtime_dir) {
-        Some(dir) if dir.is_dir() => RuntimeDir::There(dir),
+        Some(dir) if dir.is_dir() => RuntimeDir::There,
         None if !cfg!(target_os = "linux") => RuntimeDir::Nowhere,
         _ => RuntimeDir::NotKnown,
     }
@@ -825,19 +845,17 @@ pub fn seal_file(id: &str) -> Option<PathBuf> {
     Some(seal_dir()?.join(id))
 }
 
-/// Whether any of `ids` is held at `on` by a seal. Seals are read in the runtime directory
-/// wherever this process works: [`seal_dir`] judges by the working directory where seals may be
+/// Whether any of `ids` is held at `on` by a seal. Seals are read in every runtime directory
+/// ([`runtime_dirs`]), wherever this process works: [`seal_dir`] judges by the working directory where seals may be
 /// written, and Codex's sandbox helper runs in each command's own folder, which the model
 /// chooses, so a command started in `/` would not have seen the seal `ragon` wrote. A seal only
 /// ever tightens the level, so one is honoured wherever it could have come from, and one that cannot
 /// be read counts too.
 pub fn sealed(ids: &[&str]) -> bool {
-    let Some(seals) = runtime_dir().map(|dir| dir.join(SEAL_DIR)) else {
-        return false;
-    };
+    let folders = runtime_dirs();
     ids.iter()
         .filter(|id| seal_file_name(id))
-        .any(|id| read_file(&seals.join(id)).is_some())
+        .any(|id| folders.iter().any(|dir| read_file(&dir.join(SEAL_DIR).join(id)).is_some()))
 }
 
 /// Whether a seal written by process `pid` holds a session at `on`. A seal's content is its
@@ -845,7 +863,7 @@ pub fn sealed(ids: &[&str]) -> bool {
 /// server whose parent is that process, can find it without knowing the thread id. Read wherever
 /// seals may be, as [`sealed`] reads them.
 pub fn sealed_by(pid: u32) -> bool {
-    runtime_dir().is_some_and(|dir| sealed_in(&dir.join(SEAL_DIR), pid))
+    runtime_dirs().iter().any(|dir| sealed_in(&dir.join(SEAL_DIR), pid))
 }
 
 /// [`sealed_by`] for the seals in `dir`.
@@ -1680,19 +1698,20 @@ impl Open {
     }
 
     /// The files of the level, and whether the folder of each is made when it is first needed. `None`
-    /// when it is not known where one of them would be.
+    /// when it is not known where one of them would be. A login's runtime directory that is missing
+    /// while the environment names another one that is there is not waited for.
     fn files(&self) -> Option<Vec<(PathBuf, bool)>> {
         let sessions = self.ids.iter().filter_map(|id| session_file(id));
-        let seals = match known_runtime_dir() {
-            RuntimeDir::There(dir) => Some(dir.join(SEAL_DIR)),
-            RuntimeDir::Nowhere => None,
+        let folders = match known_runtime_dir() {
+            RuntimeDir::There => runtime_dirs(),
+            RuntimeDir::Nowhere => Vec::new(),
             RuntimeDir::NotKnown => return None,
         };
         let seals = self
             .ids
             .iter()
             .filter(|id| seal_file_name(id))
-            .filter_map(|id| Some(seals.as_ref()?.join(id)));
+            .flat_map(|id| folders.iter().map(move |dir| dir.join(SEAL_DIR).join(id)));
         let configs = self.folders.iter().flat_map(|folder| config_files(folder));
         let on_demand = sessions.chain(seals).map(|file| (file, true));
         Some(on_demand.chain(configs.map(|file| (file, false))).collect())
@@ -1835,10 +1854,11 @@ pub fn refusal(
 /// rootless), Podman, the D-Bus system and session buses (systemd's API, which starts units),
 /// the systemd user manager's own sockets, snapd, and Ragon's runtime folder (`ragon web`'s
 /// app-server socket, which starts threads with any permissions), and the model gate's runtime
-/// folder (its relays to that socket and to `ragon web`'s). Whatever exists and this user
+/// folder (its relays to that socket and to `ragon web`'s), NetBird's daemon (it changes the host's
+/// network), and the sockets of the Ragon home ([`HOST_SOCKETS_IN_CODEX_HOME`]). Whatever exists and this user
 /// can reach is returned, canonical; Codex's sandbox helper denies each one (patch 0019), so
 /// bubblewrap masks it. The air-gap seals' folder is not one of them: commands read the seals.
-pub const HOST_SOCKETS: [&str; 7] = [
+pub const HOST_SOCKETS: [&str; 9] = [
     "run/docker.sock",
     "run/containerd/containerd.sock",
     "run/podman",
@@ -1846,9 +1866,11 @@ pub const HOST_SOCKETS: [&str; 7] = [
     "var/run/dbus/system_bus_socket",
     "run/snapd.socket",
     "run/snapd-snap.socket",
+    "run/netbird.sock",
+    "var/run/netbird.sock",
 ];
 
-/// The same, under the user's runtime folder (`$XDG_RUNTIME_DIR`, else `/run/user/<uid>`).
+/// The same, under the user's runtime folders (`$XDG_RUNTIME_DIR` and `/run/user/<uid>`).
 pub const HOST_SOCKETS_IN_RUNTIME_DIR: [&str; 7] = [
     "bus",
     "systemd",
@@ -1864,14 +1886,38 @@ pub const HOST_SOCKETS_IN_RUNTIME_DIR: [&str; 7] = [
 /// folder with its web socket (`dreamference/node/cluster_door.py`, `WEB_SOCKET`; tracker #2409).
 pub const HOST_SOCKETS_IN_HOME: [&str; 2] = [".local/state/dreamference/model-gate/runtime", ".local/state/dreamference/door"];
 
-/// [`HOST_SOCKETS`], [`HOST_SOCKETS_IN_RUNTIME_DIR`] and [`HOST_SOCKETS_IN_HOME`] that exist here.
+/// The same, under the Ragon home (`$CODEX_HOME`): the folder of the browser's link to its extension,
+/// the job supervisor's socket (it starts jobs outside a command's sandbox), the app-server's own
+/// control socket and the one `ragon web` starts when it finds no other place. Of the last three only
+/// the socket: the jobs' logs beside it stay readable. A socket made after a command started is not
+/// masked for that command (tracker #3563).
+pub const HOST_SOCKETS_IN_CODEX_HOME: [&str; 4] = [
+    "browser/ext",
+    "jobs/supervisor.sock",
+    "app-server-control/app-server-control.sock",
+    "web/run/app-server.sock",
+];
+
+/// The variable that moves the job supervisor's folder (`ragon-rs/supervisor`).
+#[cfg(not(windows))]
+const JOBS_DIR_VAR: &str = "RAGON_JOBS_DIR";
+
+/// All of the lists above that exist here, in every runtime directory there is.
 #[cfg(not(windows))]
 pub fn host_sockets() -> Vec<PathBuf> {
-    host_sockets_in(
-        Path::new("/"),
-        runtime_dir().as_deref(),
-        home_dir().as_deref(),
-    )
+    let home = home_dir();
+    let mut found = host_sockets_in(Path::new("/"), None, home.as_deref());
+    for dir in runtime_dirs() {
+        found.extend(reachable(HOST_SOCKETS_IN_RUNTIME_DIR.iter().map(|name| dir.join(name))));
+    }
+    if let Some(home) = codex_home() {
+        found.extend(reachable(HOST_SOCKETS_IN_CODEX_HOME.iter().map(|path| home.join(path))));
+    }
+    let jobs = std::env::var_os(JOBS_DIR_VAR).filter(|dir| !dir.is_empty());
+    found.extend(reachable(jobs.map(|dir| Path::new(&dir).join("supervisor.sock"))));
+    found.sort();
+    found.dedup();
+    found
 }
 
 /// The control sockets Codex's sandbox helper denies to one command (patch 0019): every one of
@@ -1885,7 +1931,7 @@ pub fn host_sockets_at(on: bool) -> Vec<PathBuf> {
 
 /// [`host_sockets`] under another root, runtime folder and home, for tests.
 pub fn host_sockets_in(root: &Path, runtime: Option<&Path>, home: Option<&Path>) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = HOST_SOCKETS
+    let paths = HOST_SOCKETS
         .iter()
         .map(|path| root.join(path))
         .chain(runtime.into_iter().flat_map(|dir| {
@@ -1896,14 +1942,21 @@ pub fn host_sockets_in(root: &Path, runtime: Option<&Path>, home: Option<&Path>)
         .chain(
             home.into_iter()
                 .flat_map(|dir| HOST_SOCKETS_IN_HOME.iter().map(move |path| dir.join(path))),
-        )
-        // A folder this user cannot open (root's /run/containerd) holds nothing it can reach.
-        .filter(|path| path.exists() && (!path.is_dir() || std::fs::read_dir(path).is_ok()))
-        .filter_map(|path| std::fs::canonicalize(path).ok())
-        .collect();
+        );
+    let mut found = reachable(paths);
     found.sort();
     found.dedup();
     found
+}
+
+/// Those of `paths` that exist and that this user can reach, canonical. A folder this user cannot
+/// open (root's /run/containerd) holds nothing it can reach.
+fn reachable(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    paths
+        .into_iter()
+        .filter(|path| path.exists() && (!path.is_dir() || std::fs::read_dir(path).is_ok()))
+        .filter_map(|path| std::fs::canonicalize(path).ok())
+        .collect()
 }
 
 const CLOUD_URL_ERR: &str = "CODEX_CLOUD_TASKS_BASE_URL must name a non-vendor HTTPS primary origin (or loopback HTTP), without user information, a query, or a fragment";
