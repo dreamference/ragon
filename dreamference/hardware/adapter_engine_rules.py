@@ -5,8 +5,9 @@ start: the model server does not come up at all. So `install` refuses such an ad
 engine's reason, and `server start` leaves out one that is installed already. Only what an engine
 really refuses is refused here, by reading its loader at the version the recipes pin:
 
-- ragon-serve: `load_lora_weights` in `src/core/lora.cpp`. It reads `drafter/adapter_config.json`
-  by the same rules. A key it does not know is ignored.
+- ragon-serve: `load_lora_weights` in `src/core/lora.cpp`. Beside a drafter it reads
+  `drafter/adapter_config.json` by the same rules; started without one it never opens that file.
+  A key it does not know is ignored.
 - SGLang v0.5.21: `python/sglang/srt/lora/` (`lora_config.py`, `lora.py`, `lora_manager.py`), as it
   is launched, with `--lora-strict-loading`. It never reads `rank_pattern`, `alpha_pattern`,
   `bias`, `modules_to_save`, `fan_in_fan_out` or `layers_to_transform`.
@@ -34,6 +35,8 @@ DRAFTER_FOLDER: Final[str] = "drafter"
 RAGON_MAX_RANK: Final[int] = 16
 LORA: Final[str] = "LORA"
 NO_BIAS: Final[str] = "none"
+# In a base's `drafter`: the engine is started without one. A base that says nothing has one.
+NO_DRAFTER: Final[str] = "none"
 
 
 class AdapterEngineRules:
@@ -69,7 +72,8 @@ class AdapterEngineRules:
 
         Args:
             folder: The adapter's snapshot folder, its files already verified.
-            base: The base (`AdapterVerifier.base_for()`), with `engine` where one is chosen.
+            base: The base (`AdapterVerifier.base_for()`), with `engine` where one is chosen and
+                `drafter` as `NO_DRAFTER` where it is launched without one.
 
         Returns:
             str | None: The reason, or None when the engine loads it or its rules are not known.
@@ -80,7 +84,8 @@ class AdapterEngineRules:
         if engine == ENGINE_RAGON:
             reason = cls._checked(folder / CONFIG_FILE, cls._ragon)
             drafter = folder / DRAFTER_FOLDER / CONFIG_FILE
-            if reason is None and drafter.is_file():
+            drafts = base.get("drafter") != NO_DRAFTER
+            if reason is None and drafts and drafter.is_file():
                 reason = cls._checked(drafter, cls._ragon)
                 reason = reason and f"{DRAFTER_FOLDER}/{reason}"
             return reason and f"ragon-serve refuses it at load: {reason}"
@@ -212,21 +217,60 @@ class AdapterEngineRules:
     def _tokens(cls, folder: Path, base: dict[str, str]) -> str | None:
         """SGLang's rule for added tokens: it cannot grow the base's vocabulary.
 
+        It goes on without a file that is missing or no JSON, asks an object for its items when
+        there is anything in it, and compares every ID with the size of the vocabulary as Python
+        does: `100.0` as 100, and a string ends it.
+
         Args:
             folder: The adapter's snapshot folder.
             base: The base, whose `snapshot` holds its configuration.
 
         Returns:
-            str | None: The reason, or None; also when either file says nothing about it.
+            str | None: The reason, or None; also when the base's vocabulary is not known.
         """
-        tokens = cls._object(folder / ADDED_TOKENS_FILE)
-        size = cls._object(Path(base.get("snapshot") or "") / BASE_CONFIG_FILE).get("vocab_size")
-        if not isinstance(size, int):
+        try:
+            tokens = json.loads((folder / ADDED_TOKENS_FILE).read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError):
             return None
-        beyond = [name for name, at in tokens.items() if isinstance(at, int) and at >= size]
-        if not beyond:
-            return None
-        return f"{ADDED_TOKENS_FILE} adds {beyond[0]!r} beyond the base's {size} tokens"
+        except (OSError, ValueError, RecursionError) as error:
+            return f"{ADDED_TOKENS_FILE} cannot be read ({error})"
+        reason = None if tokens in (None, "", [], {}) else cls._token_ids(tokens, base)
+        return reason and f"{ADDED_TOKENS_FILE} {reason}"
+
+    @classmethod
+    def _token_ids(cls, tokens: object, base: dict[str, str]) -> str | None:
+        """The rule for what the file holds.
+
+        Args:
+            tokens: What `json.loads` answered, with something in it.
+            base: The base, whose `snapshot` holds its configuration.
+
+        Returns:
+            str | None: The reason, or None.
+        """
+        if not isinstance(tokens, dict):
+            return "is not a JSON object"
+        for name, at in tokens.items():
+            if not isinstance(at, int | float):
+                return f"gives {name!r} {json.dumps(at)[:60]}, not a number"
+        size = cls._vocabulary(base)
+        beyond = [name for name, at in tokens.items() if size is not None and at >= size]
+        return f"adds {beyond[0]!r} beyond the base's {size} tokens" if beyond else None
+
+    @classmethod
+    def _vocabulary(cls, base: dict[str, str]) -> int | None:
+        """The size SGLang compares with: the text model's, where the base has more than one.
+
+        Args:
+            base: The base, whose `snapshot` holds its configuration.
+
+        Returns:
+            int | None: None when the configuration does not say.
+        """
+        config = cls._object(Path(base.get("snapshot") or "") / BASE_CONFIG_FILE)
+        text = config.get("text_config", config)
+        size = text.get("vocab_size") if isinstance(text, dict) else None
+        return size if isinstance(size, int) else None
 
     @classmethod
     def _object(cls, path: Path) -> dict[str, object]:

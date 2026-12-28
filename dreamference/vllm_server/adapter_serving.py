@@ -23,7 +23,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import IO, Any, ClassVar, Final
 
-from dreamference.hardware.adapter_engine_rules import AdapterEngineRules
+from dreamference.hardware.adapter_engine_rules import NO_DRAFTER, AdapterEngineRules
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_manifest import MANIFEST_FILE, SIGNATURE_FILE
 from dreamference.hardware.adapter_store import TRUST_THIRD_PARTY, AdapterStore
@@ -124,7 +124,12 @@ class AdapterServing:
 
     @classmethod
     def for_launch(
-        cls, model_key: str, port: int, answer: bool | AdapterStart, own_library: bool = True
+        cls,
+        model_key: str,
+        port: int,
+        answer: bool | AdapterStart,
+        own_library: bool = True,
+        drafts: bool = True,
     ) -> AdapterStart:
         """What a launch line gives its engine: for a start, exactly what it prepared.
 
@@ -135,6 +140,7 @@ class AdapterServing:
                 what is installed and the library the gate's list names; False for no adapters.
             own_library: Whether the engine reads a library (ragon-serve); a rebuild for one that
                 does not leaves the gate's list alone.
+            drafts: Whether the engine is launched with a drafter; asked for a rebuild.
 
         Returns:
             AdapterStart: The adapters, their library and the engine's key.
@@ -148,20 +154,24 @@ class AdapterServing:
                 return AdapterStart()
             library = cls.listed_library(port) if own_library else None
             engine = ENGINE_RAGON if own_library else ENGINE_SGLANG
-            return AdapterStart(tuple(cls._adapters_for(model_key, engine)), library)
+            return AdapterStart(tuple(cls._adapters_for(model_key, engine, drafts)), library)
         if answer.adapters and cls._read_key() != answer.key:
             # The gate reads the file at every request and would send the engine another key.
             raise OSError(f"{cls.gate_dir() / KEY_FILE} changed while the adapters were prepared")
         return answer
 
     @classmethod
-    def launch_adapters(cls, model_key: str, engine: str | None = None) -> list[dict[str, object]]:
+    def launch_adapters(
+        cls, model_key: str, engine: str | None = None, drafts: bool = True
+    ) -> list[dict[str, object]]:
         """The installed adapters a launch of a model serves: those that pass every check.
 
         Args:
             model_key: The model being launched.
             engine: The engine it is launched with; None is the one that serves its adapters by
                 default.
+            drafts: Whether it is launched with a drafter; what an adapter has for one is then
+                checked too.
 
         Returns:
             list[dict[str, object]]: Their installed entries, by name; empty when the model's
@@ -175,6 +185,8 @@ class AdapterServing:
         chosen_engine = AdapterEngineRules.engine_for(model_key, engine)
         if chosen_engine is not None:
             base["engine"] = chosen_engine
+        if not drafts:
+            base["drafter"] = NO_DRAFTER
         try:
             installed = AdapterStore.read()
         except ValueError as error:
@@ -195,19 +207,23 @@ class AdapterServing:
         return chosen
 
     @classmethod
-    def _adapters_for(cls, model_key: str, engine: str | None) -> list[dict[str, object]]:
-        """`launch_adapters()` for an engine, named only where it is not the default.
+    def _adapters_for(
+        cls, model_key: str, engine: str | None, drafts: bool
+    ) -> list[dict[str, object]]:
+        """`launch_adapters()` for a launch, told only what is not as by default.
 
         Args:
             model_key: The model being launched.
             engine: The engine it is launched with; None is the model's default.
+            drafts: Whether it is launched with a drafter.
 
         Returns:
             list[dict[str, object]]: `launch_adapters()`'s answer.
         """
-        if engine is None or engine == AdapterEngineRules.engine_for(model_key):
-            return cls.launch_adapters(model_key)
-        return cls.launch_adapters(model_key, engine)
+        named = None if engine == AdapterEngineRules.engine_for(model_key) else engine
+        if not drafts:
+            return cls.launch_adapters(model_key, named, drafts=False)
+        return cls.launch_adapters(model_key, named) if named else cls.launch_adapters(model_key)
 
     @classmethod
     def problem(cls, entry: dict[str, object], base: dict[str, str]) -> str | None:
@@ -215,7 +231,8 @@ class AdapterServing:
 
         Args:
             entry: Its installed entry.
-            base: The base being launched, with the `engine` that will load it.
+            base: The base being launched, with the `engine` that will load it, and its `drafter`
+                where there will be none.
 
         Returns:
             str | None: Why it is not served, or None.
@@ -224,7 +241,7 @@ class AdapterServing:
         if inputs is None:  # Never answered from memory: what was read once may not be there now.
             return AdapterInstaller.verify(entry, base)
         pin, trust = entry.get("manifest_sha256"), entry.get("trust")
-        served = (base["repo"], base["revision"], base.get("engine"))
+        served = (base["repo"], base["revision"], base.get("engine"), base.get("drafter"))
         key = (entry.get("name"), pin, trust, *served, inputs)
         if key not in cls.checked:
             found = AdapterInstaller.verify(entry, base)
@@ -859,7 +876,14 @@ class AdapterServing:
 
     @classmethod
     def prepare(
-        cls, model_key: str, docker_image: str, gated: bool, engine: str | None = None, *, port: int
+        cls,
+        model_key: str,
+        docker_image: str,
+        gated: bool,
+        engine: str | None = None,
+        *,
+        port: int,
+        drafts: bool = True,
     ) -> AdapterStart:
         """Before the engine starts: writes the runtime patches and makes the adapters' library.
 
@@ -874,6 +898,7 @@ class AdapterServing:
             engine: The engine it is launched with; None is the model's default. Only a recipe
                 with a `lora` key serves adapters (SGLang's), or a ragon-serve recipe listing the adapters feature.
             port: The model server's public port: whose list this start will write or withdraw.
+            drafts: Whether it is launched with a drafter.
 
         Returns:
             AdapterStart: What the launch line, the gate's list and the library's hold are made
@@ -881,7 +906,7 @@ class AdapterServing:
         """
         own = cls.list_path(port)
         before = AdapterLists.stamp(own)  # A list that is written later is another start's.
-        adapters = cls._adapters_for(model_key, engine) if gated else []
+        adapters = cls._adapters_for(model_key, engine, drafts) if gated else []
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
         ragon = cls.ragon_serves(recipe)
         if not adapters or not (ragon or isinstance(recipe.get("lora"), dict)):
@@ -1048,7 +1073,7 @@ class AdapterServing:
 
     @classmethod
     @contextmanager
-    def starting(cls, port: int, runs: Callable[[], bool | None]) -> Iterator[IO[str] | None]:
+    def starting(cls, port: int, runs: Callable[[], bool | None]) -> Iterator[IO[str]]:
         """Holds the port for one start, from before it changes a file until it is over.
 
         A second start on the port waits a little and then ends, before it has changed anything:
@@ -1060,15 +1085,14 @@ class AdapterServing:
             runs: As in `settle()`.
 
         Yields:
-            IO[str] | None: The start file, for `with_port()`; None when it cannot be locked at all,
-            and the start then goes on without adapters.
+            IO[str]: The start file, locked, for `with_port()`.
 
         Raises:
-            SystemExit: Another start runs on this port.
+            SystemExit: Another start runs on this port, or the file cannot be locked: also a start
+                without adapters might then change what another one is using.
         """
         path = cls.list_path(port)
         another = f"Another start is running on port {port}"
-        held: IO[str] | None
         try:
             held = AdapterIntents.hold(
                 path, START_WAIT_S, lambda: say(f"⏳ {another}. Waiting for it to end.")
@@ -1078,11 +1102,13 @@ class AdapterServing:
                 f"❌ {another}. This one ended before it changed anything on that port.\n"
                 "   Run it again once the other start has ended."
             ) from None
-        except OSError:
-            held = None
-        if held is None:
-            yield None
-            return
+        except OSError as error:
+            raise SystemExit(
+                f"❌ The start file of port {port} cannot be locked: {AdapterIntents.path_for(path)}"
+                f" ({error}).\n   This start ended before it changed anything on that port, for"
+                " another one may be running there.\n"
+                "   Make sure that you can write to that file and its folder, then run it again."
+            ) from error
         try:
             cls._settle_held(path, held, runs)
             yield held

@@ -75,9 +75,13 @@ class AdapterIntents:
                     waiting()
                     told = True
                 time.sleep(LOCK_POLL_S)
-            if cls._is_at(intent, path):
-                cls._keep_first_byte(intent)
-                return intent
+            try:
+                if cls._is_at(intent, path):
+                    cls._keep_first_byte(intent)
+                    return intent
+            except BaseException:
+                intent.close()
+                raise
             # The start before this one removed it between the opening and the lock.
             intent.close()
         raise OSError(f"{path} was removed again and again")
@@ -126,8 +130,8 @@ class AdapterIntents:
 
     @staticmethod
     def _held(path: Path, mode: str) -> IO[str]:
-        """Opens an intent and locks it, or raises."""
-        handle: IO[str] = path.open(mode, encoding="utf-8")
+        """Opens an intent and locks it, or raises. Bytes that are no text spoil only their line."""
+        handle: IO[str] = path.open(mode, encoding="utf-8", errors="replace")
         try:
             FileLock.lock(handle, wait=False)
         except BaseException:
@@ -179,7 +183,7 @@ class AdapterIntents:
                 match json.loads(line):
                     case [int(inode), int(changed), int(size)]:
                         found.add((inode, changed, size))
-            except ValueError:
+            except (ValueError, RecursionError):
                 continue
         return frozenset(found)
 
@@ -198,7 +202,7 @@ class AdapterIntents:
         path = cls.path_for(listed)
         if AdapterGenerations.missing(path):
             return
-        with path.open("a+", encoding="utf-8") as intent:
+        with path.open("a+", encoding="utf-8", errors="replace") as intent:
             try:
                 in_question = before in cls.stamps(intent)
             except OSError:  # Windows: its start runs and has it locked, and this is that list.

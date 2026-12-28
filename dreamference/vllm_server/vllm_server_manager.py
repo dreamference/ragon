@@ -1202,7 +1202,8 @@ class VLLMServerManager:
 
             adapter_args: list[str] = []
             if gate and serve_adapters:
-                start = AdapterServing.for_launch(model, port, serve_adapters)
+                drafts = RagonServeLaunchBuilder.drafts(recipe)
+                start = AdapterServing.for_launch(model, port, serve_adapters, drafts=drafts)
                 adapter_args = AdapterServing.ragon_args(
                     model, recipe, start.adapters, start.library, start.key
                 )
@@ -2986,8 +2987,15 @@ class VLLMServerManager:
             # What serving adapters needs, before the engine starts: the patched /v1/responses and
             # the library. If they cannot be prepared, this start serves the base alone. The engine
             # that runs keeps its names and its gate's list until `_launch()` has removed it.
+            # Told of the drafter only when ragon-serve gets none: it then reads nothing for one.
+            alone = {"drafts": False} if RagonServeLaunchBuilder.runs_alone(overrides) else {}
             serve_adapters = AdapterServing.prepare(
-                model, docker_image, gate and not api_key, engine, port=port
+                model,
+                docker_image,
+                gate and not api_key,
+                engine,
+                port=port,
+                **alone,
             )
             try:
                 serve_adapters = AdapterServing.with_port(serve_adapters, held)
