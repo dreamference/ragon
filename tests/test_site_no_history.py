@@ -314,7 +314,7 @@ def test_platform_and_machine_labels_are_plain_supported_names() -> None:
     )
     assert plat_en["platforms.type1"] == (
         "Apple silicon Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB; "
-        "full speed on M5; macOS 27.2+)"
+        "full speed on M5; M3 and M4 untested; macOS 27.2+)"
     )
     assert plat_en["platforms.type2"] == (
         "Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)"
@@ -480,6 +480,66 @@ def test_every_text_on_which_macs_can_be_a_node_says_what_the_installer_accepts(
                 name,
                 part,
             )
+
+
+# "Untested" in the clause on M3 and M4, and the ways each language called those Macs supported.
+UNTESTED_AND_SUPPORTED = {
+    "ar": ("غير مختبَرتين", "تُدعم|مدعوم"),
+    "bn": ("অপরীক্ষিত", "সমর্থিত"),
+    "de": ("ungetestet", "unterstützt"),
+    "en": ("untested", "supported"),
+    "es": ("no probados", "soporte|compatibles"),
+    "fr": ("non testées", "pris en charge|prises en charge"),
+    "ha": ("ba a gwada su ba", "tallafi"),
+    "hi": ("जाँच नहीं हुई", "समर्थित"),
+    "id": ("belum diuji", "didukung"),
+    "ja": ("未検証", "サポート"),
+    "mr": ("चाचणी झालेली नाही", "समर्थित"),
+    "pcm": ("we never test", "supported"),
+    "pt": ("não testados", "suporte|suportad"),
+    "ru": ("не проверены", "поддерж"),
+    "sw": ("hazijajaribiwa", "zinaungwa mkono"),
+    "te": ("పరీక్షించలేదు", "మద్దతు"),
+    "tr": ("test edilmedi", "desteklen"),
+    "ur": ("غیر آزمودہ", "سپورٹ"),
+    "vi": ("chưa được kiểm thử", "hỗ trợ"),
+    "zh": ("未经测试", "支持"),
+}
+
+
+@pytest.mark.parametrize("code", LANGUAGES)
+def test_the_site_calls_m3_and_m4_untested_and_never_supported(code: str) -> None:
+    """The texts and the built page admitted M3 and M4 with no word on it (tracker #5073)."""
+    untested, supported = UNTESTED_AND_SUPPORTED[code]
+    page = html.unescape((WEBSITE / code / "index.html").read_text(encoding="utf-8"))
+    for folder, key in (("platforms", "platforms.type1"), ("faq", "faq.a1")):
+        path = WEBSITE / "i18n" / "next" / folder / f"{code}.json"
+        text = json.loads(path.read_text(encoding="utf-8"))[key]
+        clauses = re.split(r"[;\u061b\uff1b\u3001]", text)
+        labelled = [one for one in clauses if "M3" in one and "M4" in one and untested in one]
+        assert len(labelled) == 1, f"{folder}: {text}"
+        assert not re.search(supported, text), f"{folder}: {text}"
+        assert text in page, f"{folder}: the built page is older than its text"
+
+
+def test_the_guides_and_the_readme_never_admit_an_m3_without_calling_it_untested() -> None:
+    """Five texts gave M3 and M4 Macs as nodes with no word on it, one as supported (#5073)."""
+    docs = ROOT / "docs"
+    pages = [ROOT / "README.md", docs / "index.md"]
+    pages += sorted((docs / "get-started").glob("*.md")) + sorted((docs / "nodes").glob("*.md"))
+    admitting = [
+        (page.relative_to(ROOT).as_posix(), line)
+        for page in pages
+        for line in page.read_text(encoding="utf-8").splitlines()
+        if re.search(r"\bM3\b", line) and "48 GB" in line
+    ]
+    named = {name for name, _ in admitting}
+    assert {"README.md", "docs/index.md", "docs/get-started/will-it-run.md"} <= named
+    assert "docs/get-started/installation.md" in named
+    bare = [f"{name}: {line[:160]}" for name, line in admitting if "untested" not in line]
+    assert not bare, "\n".join(bare)
+    readme = [line for name, line in admitting if name == "README.md"]
+    assert not any("supported" in line for line in readme)
 
 
 def test_the_installer_guides_give_the_macs_and_memory_the_installer_takes() -> None:
