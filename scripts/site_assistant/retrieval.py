@@ -73,9 +73,9 @@ FREE: Final[str] = (
     r"(?! (?:at|when|waits?|chat|memory|disk|space)\b)"
 )
 # Passages that belong together: whatever speaks of the subject on the left is shown with the passage on the right
-# (its address, and a part of its title or text), which has the other half or the conditions. The rule goes by
+# (its address, and the parts its title and text must have), which has the other half or the conditions. The rule goes by
 # the subject and not by the sentence, so it holds for a sentence that is written later.
-BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
+BELONGS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = (
     (
         re.compile(
             rf"/#procurement\b|{FREE}|[$€£]\d|\b(?:gratis|pric(?:e[sd]?|ing)|paid|pay(?:s|ing|ments?)?|money|usd|"
@@ -84,17 +84,18 @@ BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
             re.IGNORECASE | re.MULTILINE,
         ),
         f"/en/companies/#{PLANS}",
-        "",
+        # What costs nothing, and the paid plans: with one half gone, the other would mislead.
+        ("the software is free and open source", "\nBusiness\n", "\nEnterprise\n", " USD a month"),
     ),
     (
         re.compile(r"air.?gap", re.IGNORECASE),
         "/docs/reference/privacy/",
-        ": Air-gapped sessions\n",
+        (": Air-gapped sessions\n",),
     ),
     (
         re.compile(r"\b(?:32|36)[ -]?(?:gi?b|gigabytes?)\b", re.IGNORECASE),
         "/docs/get-started/system-requirements/",
-        ": Memory tiers and 32 GiB refusal\n",
+        (": Memory tiers and 32 GiB refusal\n",),
     ),
     (
         re.compile(
@@ -102,7 +103,7 @@ BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
             re.IGNORECASE,
         ),
         "/en/companies/#features",
-        "OpenID Connect provider",
+        ("OpenID Connect provider",),
     ),
     (
         re.compile(
@@ -114,13 +115,18 @@ BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
             re.IGNORECASE,
         ),
         "/docs/reference/privacy/",
-        ": What reaches the network, and when\n",
+        (": What reaches the network, and when\n",),
     ),
     # No limit on the bill is not a promise that one machine serves everybody.
     (
-        re.compile(r"\busers (?:are )?(?:not )?counted\b", re.IGNORECASE),
+        re.compile(
+            r"\busers (?:are )?(?:not )?counted\b|\bunlimited (?:\w+ )?(?:users|people)\b|"
+            r"\b(?:users|people)\b[^.\n]{0,40}\b(?:unlimited|without (?:a )?limit)\b|"
+            r"\b(?:per|for each|for every)[ -](?:user|person)\b",
+            re.IGNORECASE,
+        ),
         "/en/companies/#sizing",
-        ": Sizing\n",
+        (": Sizing\n",),
     ),
 )
 # What a title or a question may name: one kind of machine, one way in, one app. A passage whose title names one is
@@ -494,7 +500,7 @@ class SiteIndex:
                     raise ValueError(f"unfilled place in the passage {one.title!r} ({one.url})")
         self.passages = passages
         self.belongs = [
-            (subject, self.other_half(url, part)) for subject, url, part in BELONGS if belongs
+            (subject, self.other_half(url, parts)) for subject, url, parts in BELONGS if belongs
         ]
         self._scopes = [scope(passage.title) for passage in passages]
         self.core = [passage for passage in passages if passage.core]
@@ -505,12 +511,13 @@ class SiteIndex:
         for counts in self._terms:
             self._frequency.update(counts.keys())
 
-    def other_half(self, url: str, part: str) -> Passage:
+    def other_half(self, url: str, parts: tuple[str, ...]) -> Passage:
         """Return a passage of ``BELONGS``; without it, the service must not start."""
         for one in self.passages:
-            if one.url == url and part in f"{one.title}\n{one.text}":
+            if one.url == url and all(part in f"{one.title}\n{one.text}" for part in parts):
                 return one
-        raise ValueError(f"no passage {part.strip(': \n')!r} at {url}, which belongs to others")
+        needed = " and ".join(repr(part.strip(": \n")) for part in parts)
+        raise ValueError(f"no passage with {needed} at {url}, which belongs to others")
 
     def together(self, passages: list[Passage]) -> list[Passage]:
         """Return the passages, and after them those without which they would mislead."""
@@ -552,8 +559,8 @@ class SiteIndex:
                 general = core and not scope(part.title)
                 pieces = part.pieces()
                 if any(
-                    url == part.url and key == f": {part.title.partition(': ')[2]}\n"
-                    for _, url, key in BELONGS
+                    url == part.url and f": {part.title.partition(': ')[2]}\n" in keys
+                    for _, url, keys in BELONGS
                 ):
                     pieces = [tuple(range(len(part.blocks)))]
                 passages.extend(replace(part.passage(piece), core=general) for piece in pieces)
