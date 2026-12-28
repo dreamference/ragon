@@ -80,6 +80,31 @@ expect wrong-kit 1
 expect matching-kit 0
 expect cleanup 1
 test -s "$RUN_EVIDENCE/cleanup"
+# The running script's header and its final PATH decide availability.
+{
+    printf '# tools=run-tool-5086,pytest,python3.11\n'
+    printf '%s\n' 'source "$RUN_REPO/runs/common.bash"' \
+        'start_run 1234 "RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none" || exit 1' \
+        'echo proof-ran' 'finish_run'
+} > "$scratch/tools.bash"
+mkdir -p "$scratch/home/.cargo/bin"
+printf '#!/bin/sh\nexit "$PYTHON_CHECK_STATUS"\n' > "$scratch/python"
+chmod +x "$scratch/python"
+export HOME="$scratch/home" RUN_PYTHON="$scratch/python" RUN_ISSUE=1234
+rc=0
+PYTHON_CHECK_STATUS=1 "$BASH" "$scratch/tools.bash" > "$scratch/out" 2>&1 || rc=$?
+if [[ $rc != 75 || $(tail -n 1 "$scratch/out") != 'TOOLS-MISSING run-tool-5086 pytest python3.11' ]] ||
+   grep -Eq 'RUN-RESULT|proof-ran' "$scratch/out"; then
+    tail -n 8 "$scratch/out" >&2
+    exit 1
+fi
+printf '#!/bin/sh\nexit 0\n' > "$HOME/.cargo/bin/run-tool-5086"
+chmod +x "$HOME/.cargo/bin/run-tool-5086"
+PYTHON_CHECK_STATUS=0 "$BASH" "$scratch/tools.bash" > "$scratch/out" 2>&1
+grep -Fxq proof-ran "$scratch/out"
+grep -q 'RUN-RESULT issue=1234 result=PASS' "$scratch/out"
+unset RUN_PYTHON
+
 # A Linux script must refuse a kit built from another commit before it uses it.
 if [[ $(uname -s) == Linux ]]; then
     mkdir "$scratch/other-kit"
