@@ -43,7 +43,8 @@ again and pair with a new code after each restart.
 2. The page script is injected on demand into agent tabs only (no `content_scripts` in the
    manifest) and answers messages from its own extension only.
 3. It never reads or types into secret fields (password, one-time code, card number, expiry and
-   CVC, judged by type, `autocomplete` token and name, id or label words), never reads the value
+   CVC, judged by type, `autocomplete` token and name, id or label words; a card field with no
+   `cc-*` token and no such word is not recognised), never reads the value
    of any text field, and never clicks a file input.
 4. A pop-up from an agent tab is adopted once per command, the rest are closed; an agent tab that
    reaches an internal page (redirect) is blanked and reported.
