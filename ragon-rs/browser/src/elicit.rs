@@ -1779,6 +1779,8 @@ mod tests {
         let waiter = cancel_elicitor.clone();
         let prompt_clone = prompt.clone();
         let handle = std::thread::spawn(move || {
+            // A loaded machine starts the thread late (tracker #2749).
+            std::thread::sleep(Duration::from_millis(100));
             let mut wire = Vec::new();
             let res = waiter.authorize(&guard3, &prompt_clone, |msg| {
                 wire.push(msg.clone());
