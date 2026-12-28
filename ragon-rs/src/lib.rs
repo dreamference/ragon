@@ -1433,7 +1433,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let (args, mcp_plan) = compat_mcp::prepare(args, &codex_home, &dir, configured.level == airgapped::Level::On);
         if tui {
             notice::say(&compat::read_summary(&dir, &codex_home, &hook_plan, agents, agent_notes.len() + mcp_plan.notes.len(), mcp_plan.offered.len()));
-            for note in mcp_plan.notes.iter().filter(|note| note.contains("waits for your approval")) {
+            for note in mcp_plan.notes.iter().filter(|note| note.contains("waits for your approval") || note.contains("bwrap")) {
                 notice::say(&format!("⚠️  {note}."));
             }
         }

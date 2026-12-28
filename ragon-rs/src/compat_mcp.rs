@@ -18,8 +18,8 @@
 //! place. The wrapper reads the definition again, checks its approval, expands `${VAR}` and
 //! `${VAR:-default}` in `command`, `args` and `env` (Codex forwards only the variables named in
 //! `env_vars`, so the values never appear on a command line), and replaces itself with the server.
-//! At `/airgapped on` it runs the server under `bwrap --unshare-net`, so it has no network; without
-//! `bwrap` the server is not started.
+//! At `/airgapped on` it runs the server under `bwrap`, without network and in a process space that
+//! ends with `bwrap`; where `bwrap` is missing or cannot give both, the server is not started.
 //!
 //! **HTTP servers** (`type: http` or `streamable-http`) are connected by Codex itself. A header
 //! that is `${VAR}` becomes `env_http_headers`, an `Authorization: Bearer ${VAR}` becomes
@@ -378,8 +378,15 @@ pub fn plan(servers: &BTreeMap<String, Server>, approved: &[String], exe: &Path,
     plan
 }
 
-fn bwrap_installed() -> bool {
-    ragon_safegit::programs::find("bwrap").is_ok()
+/// The one `bwrap` that is asked and that then runs the server: from the full folders of this
+/// process's own `PATH`, by its whole path, and never one that lies in the project.
+fn find_bwrap(path: Option<std::ffi::OsString>, project: &Path) -> Option<PathBuf> {
+    let project = project.canonicalize().unwrap_or_else(|_| project.to_path_buf());
+    let in_project = |file: &Path| project.parent().is_some() && file.starts_with(&project);
+    ragon_safegit::programs::folders(path.as_deref())
+        .into_iter()
+        .filter_map(|folder| folder.join("bwrap").canonicalize().ok())
+        .find(|file| ragon_safegit::programs::runnable(file) && !in_project(file))
 }
 
 /// The session's MCP settings in the mode.
@@ -392,7 +399,16 @@ pub fn prepare(args: Vec<std::ffi::OsString>, codex_home: &Path, cwd: &Path, air
     let root = crate::compat_tui::project_root(cwd);
     let trusted = ragon_skills::catalog::is_trusted(codex_home, &root);
     let (servers, notes) = discover(&root, ragon_node_locator::home_dir().as_deref(), trusted);
-    let mut plan = plan(&servers, &approved(codex_home), &exe, &root, airgapped_on, bwrap_installed());
+    let bwrap = find_bwrap(std::env::var_os("PATH"), &root);
+    let mut plan = plan(&servers, &approved(codex_home), &exe, &root, airgapped_on, bwrap.is_some());
+    // At /airgapped on every offered server is one that `bwrap` runs.
+    if airgapped_on
+        && !plan.offered.is_empty()
+        && let Some(reason) = bwrap.as_deref().and_then(offline_refusal)
+    {
+        plan.settings.clear();
+        plan.notes.extend(plan.offered.drain(..).map(|name| format!("MCP server {name} is not offered: {reason}")));
+    }
     plan.notes.splice(0..0, notes);
     let mut args = args.into_iter();
     let mut out: Vec<std::ffi::OsString> = args.next().into_iter().collect();
@@ -403,12 +419,27 @@ pub fn prepare(args: Vec<std::ffi::OsString>, codex_home: &Path, cwd: &Path, air
     (out, plan)
 }
 
+/// How a server is started.
+enum Start<'a> {
+    Plain,
+    /// Under `bwrap`, by this same command with [`INSIDE`].
+    Offline,
+    /// By `bwrap`: in none of these spaces, which are those outside it.
+    Inside(&'a [String]),
+}
+
+const INSIDE: &str = "--inside";
+
 /// `ragon compat mcp-run <scope> <name> <file> <project root> [--offline]`: starts one approved
 /// stdio server, in the project's root as Claude Code does.
+///
+/// Offline, `bwrap` starts this command once more and only that one reads the definition's variables
+/// and starts the server: nothing of the definition reaches `bwrap` itself, nor its command line.
 pub fn run_server(args: &[String]) -> i32 {
-    let (scope, name, file, root, offline) = match args {
-        [scope, name, file, root] => (scope, name, file, root, false),
-        [scope, name, file, root, flag] if flag == "--offline" => (scope, name, file, root, true),
+    let (scope, name, file, root, start) = match args {
+        [scope, name, file, root] => (scope, name, file, root, Start::Plain),
+        [scope, name, file, root, flag] if flag == "--offline" => (scope, name, file, root, Start::Offline),
+        [scope, name, file, root, flag, outside @ ..] if flag == INSIDE => (scope, name, file, root, Start::Inside(outside)),
         _ => {
             eprintln!("usage: ragon compat mcp-run <scope> <name> <file> <project root> [--offline]");
             return 2;
@@ -445,6 +476,32 @@ pub fn run_server(args: &[String]) -> i32 {
         eprintln!("MCP server {name}: its definition changed since you approved it; run `ragon compat mcp approve {name}`");
         return 1;
     }
+    if let Start::Offline = start {
+        let refused = |reason: String| {
+            eprintln!("MCP server {name}: not started: {reason}");
+            1
+        };
+        let Some(bwrap) = find_bwrap(std::env::var_os("PATH"), &root) else {
+            return refused("at /airgapped on a server runs only without network, under bwrap, which is not installed".to_string());
+        };
+        if let Some(reason) = offline_refusal(&bwrap) {
+            return refused(reason);
+        }
+        return match (std::env::current_exe(), spaces()) {
+            (Ok(exe), Some(outside)) => {
+                let again = ["compat".to_string(), "mcp-run".to_string()].into_iter().chain(args[..4].iter().cloned());
+                let again: Vec<String> = again.chain([INSIDE.to_string()]).chain(outside).collect();
+                replace_with(offline_command(&bwrap, &exe, &again), name, "bwrap")
+            }
+            _ => refused("this system does not name the network and the process space of a program".to_string()),
+        };
+    }
+    if let Start::Inside(outside) = start
+        && !spaces().is_some_and(|own| own.len() == outside.len() && own.iter().zip(outside).all(|(own, outside)| own != outside))
+    {
+        eprintln!("MCP server {name}: not started: bwrap gave it no network and process space of its own");
+        return 1;
+    }
     let env = |var: &str| std::env::var(var).ok();
     let expanded = (|| -> Result<(String, Vec<String>, Vec<(String, String)>), String> {
         let command = expand(server.definition["command"].as_str().unwrap_or_default(), &env)?;
@@ -465,20 +522,19 @@ pub fn run_server(args: &[String]) -> i32 {
             return 1;
         }
     };
-    // Looked up before the sandbox, which would look a name up again, in this folder's environment.
+    // Looked up here, with the search path that the server gets.
     let own = vars.iter().rev().find(|(name, _)| if cfg!(windows) { name.eq_ignore_ascii_case("PATH") } else { name == "PATH" });
     let path = own.map(|(_, path)| path.into()).or_else(|| std::env::var_os("PATH"));
-    let started = ragon_safegit::programs::chosen_with(command.as_ref(), &root, path.as_deref()).and_then(|program| {
-        let mut process = if offline {
-            let mut process = ragon_safegit::programs::start("bwrap");
-            process.args(["--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--"]).arg(program);
-            process
-        } else {
-            ragon_safegit::programs::given(program)?
-        };
+    let process = ragon_safegit::programs::chosen_with(command.as_ref(), &root, path.as_deref()).and_then(|program| {
+        let mut process = ragon_safegit::programs::given(program)?;
         process.args(&arguments).envs(vars).current_dir(&root);
         Ok(process)
     });
+    replace_with(process, name, &command)
+}
+
+/// Runs `process` in the place of this one; returns only when that fails (Windows: when it ends).
+fn replace_with(process: std::io::Result<ragon_safegit::programs::Given>, name: &str, command: &str) -> i32 {
     let failed = |error: std::io::Error| {
         eprintln!("MCP server {name}: could not start {command}: {error}");
         1
@@ -486,18 +542,68 @@ pub fn run_server(args: &[String]) -> i32 {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        match started.and_then(|process| process.into_program()) {
+        match process.and_then(|process| process.into_program()) {
             Ok(mut process) => failed(process.exec()),
             Err(error) => failed(error),
         }
     }
     #[cfg(not(unix))]
     {
-        match started.and_then(|mut process| process.status()) {
+        match process.and_then(|mut process| process.status()) {
             Ok(status) => status.code().unwrap_or(1),
             Err(error) => failed(error),
         }
     }
+}
+
+/// The names of this process's network and process space.
+fn spaces() -> Option<Vec<String>> {
+    let name = |kind: &str| Some(std::fs::read_link(format!("/proc/self/ns/{kind}")).ok()?.to_string_lossy().into_owned());
+    Some(vec![name("net")?, name("pid")?])
+}
+
+/// `command` under `bwrap`, without network and in a process space whose first process is bwrap's:
+/// it and all it starts end when `bwrap` ends, and `bwrap` ends with the session. `--die-with-parent`
+/// alone does not reach past an AppArmor profile change at the command's start, nor to what the
+/// command started.
+fn offline_command(
+    bwrap: &Path,
+    command: impl AsRef<std::ffi::OsStr>,
+    arguments: &[String],
+) -> std::io::Result<ragon_safegit::programs::Given> {
+    let mut process = ragon_safegit::programs::given(bwrap)?;
+    process.args(["--dev-bind", "/", "/", "--unshare-net", "--die-with-parent", "--unshare-pid", "--proc", "/proc", "--"]);
+    process.arg(command).args(arguments);
+    Ok(process)
+}
+
+/// Why no server may be started at /airgapped on: this system does not let `bwrap` give it a process
+/// space of its own. None when it does, which a short command run that way shows.
+fn offline_refusal(bwrap: &Path) -> Option<String> {
+    let space = "/proc/self/ns/pid";
+    let ran = ragon_safegit::programs::find("readlink")
+        .and_then(|readlink| offline_command(bwrap, readlink, &[space.to_string()]))
+        .and_then(|mut process| process.stdin(std::process::Stdio::null()).output());
+    let missing = match ran {
+        Err(err) => format!("it cannot be started: {err}"),
+        Ok(ran) if !ran.status.success() => {
+            let said = String::from_utf8_lossy(&ran.stderr);
+            said.lines().rfind(|line| !line.trim().is_empty()).unwrap_or("it gave no reason").trim().to_string()
+        }
+        Ok(ran) => {
+            let inside = String::from_utf8_lossy(&ran.stdout).trim().to_string();
+            match std::fs::read_link(space) {
+                Ok(outside) if inside.starts_with("pid:") && outside != Path::new(&inside) => return None,
+                Ok(_) => "the command ran in the process space of the system".to_string(),
+                Err(err) => format!("{space} cannot be read: {err}"),
+            }
+        }
+    };
+    Some(format!(
+        "at /airgapped on a server must have no network and must end with its session; for that bwrap gives it a \
+         process space of its own (--unshare-pid), which it cannot do here ({missing}). On Ubuntu, \
+         `ragon-admin host setup` installs the AppArmor profile that bwrap needs"
+    ))
 }
 
 /// `ragon compat mcp [list | approve <name>|--all | revoke <name>]`, for the folder it runs in.
@@ -731,6 +837,113 @@ mod tests {
         assert!(sse.contains("SSE"));
         let odd = setting(&server(json!({"type": "carrier-pigeon"})), exe, root, false, true).unwrap_err();
         assert!(odd.contains("carrier-pigeon"));
+    }
+
+    /// Whether a process whose command line has `word` in it still runs.
+    #[cfg(target_os = "linux")]
+    fn runs(word: &str) -> bool {
+        std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+            std::fs::read(entry.path().join("cmdline")).is_ok_and(|line| String::from_utf8_lossy(&line).contains(word))
+        })
+    }
+
+    /// Shows that an offline server has no network and that it and its child end once the process that
+    /// started `bwrap` is killed. Where `bwrap` cannot give that, shows that no server is started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_offline_server_has_no_network_and_ends_with_its_session_or_is_refused() {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let Some(bwrap) = find_bwrap(std::env::var_os("PATH"), Path::new("/no/project")) else {
+            assert!(offline_refusal(Path::new("/no/bwrap")).is_some());
+            return;
+        };
+        if let Some(reason) = offline_refusal(&bwrap) {
+            assert!(reason.contains("--unshare-pid"), "{reason}");
+            let ran = offline_command(&bwrap, "echo", &["ran".to_string()]).unwrap().output();
+            assert!(ran.is_err() || ran.is_ok_and(|ran| ran.stdout.is_empty()), "refused, and yet it runs: {reason}");
+            return;
+        }
+        let interfaces = "tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' '";
+        let listed = offline_command(&bwrap, "sh", &["-c".to_string(), interfaces.to_string()]).unwrap().output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&listed.stdout).trim(), "lo");
+        // This test's own process is one of the system's: its number names nothing in there, nor does
+        // its command line.
+        let processes = "for each in /proc/[0-9]*; do tr '\\0' ' ' < $each/cmdline; echo; done";
+        let seen = offline_command(&bwrap, "sh", &["-c".to_string(), processes.to_string()]).unwrap().output().unwrap();
+        let (seen, this) = (String::from_utf8_lossy(&seen.stdout).into_owned(), std::env::current_exe().unwrap());
+        assert!(seen.contains("cmdline") && !seen.contains(&*this.to_string_lossy()), "the server sees the system's processes: {seen}");
+        // Sleep lengths no other process has: the server's own and that of what it started. Neither
+        // reads its input, so its end does not end them.
+        let (own, child) = (format!("301.{}", std::process::id()), format!("300.{}", std::process::id()));
+        let script = format!("sleep {child} >/dev/null 2>&1 & echo up; exec sleep {own}");
+        let server = offline_command(&bwrap, "sh", &["-c".to_string(), script]).unwrap().into_program().unwrap();
+        // The session: it starts `bwrap` and is killed with nothing to clean up after itself.
+        let mut session = Command::new("sh")
+            .args(["-c", "\"$@\" & wait", "session"])
+            .arg(server.get_program())
+            .args(server.get_args())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(session.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        assert_eq!(line, "up\n");
+        let left = || [&own, &child].into_iter().filter(|nap| runs(&format!("sleep\0{nap}\0"))).count();
+        let wait_for = |count: usize| {
+            let started = std::time::Instant::now();
+            while left() != count && started.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            left()
+        };
+        assert_eq!(wait_for(2), 2, "the server and its child run");
+        session.kill().unwrap();
+        session.wait().unwrap();
+        assert_eq!(wait_for(0), 0, "the session was killed and its server or the server's child still runs");
+    }
+
+    /// `bwrap` that is missing, refuses the process space, or leaves it out without a word.
+    #[cfg(unix)]
+    #[test]
+    fn no_offline_server_starts_where_bwrap_gives_no_process_space() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new("no-space");
+        let stand_in = |name: &str, body: &str| {
+            f.write(name, &format!("#!/bin/sh\n{body}\n"));
+            let path = f.root.join(name);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path
+        };
+        let refuses = stand_in("refuses", "case \"$*\" in *--unshare-pid*) echo 'bwrap: no new pid namespace' >&2; exit 1;; esac");
+        let ignores = stand_in("ignores", "while [ \"$1\" != -- ]; do shift; done; shift; exec \"$@\"");
+        let absent = f.root.join("absent");
+        for (bwrap, said) in [(refuses, "no new pid namespace"), (ignores, "of the system"), (absent, "cannot be started")] {
+            let reason = offline_refusal(&bwrap).unwrap_or_else(|| panic!("{bwrap:?} was taken for a working bwrap"));
+            assert!(reason.contains("--unshare-pid") && reason.contains("/airgapped on"), "{reason}");
+            // `ignores` on a system without /proc names no space at all.
+            assert!(reason.contains(said) || cfg!(not(target_os = "linux")), "{reason}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bwrap_is_taken_by_its_whole_path_and_never_from_the_project() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new("which-bwrap");
+        let project = f.root.join("repo");
+        for (folder, mode) in [("repo/tools", 0o755), ("text", 0o644), ("tools", 0o755)] {
+            std::fs::create_dir_all(f.root.join(folder)).unwrap();
+            f.write(&format!("{folder}/bwrap"), "#!/bin/sh\n");
+            std::fs::set_permissions(f.root.join(folder).join("bwrap"), std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        std::os::unix::fs::symlink(project.join("tools"), f.root.join("link")).unwrap();
+        let found = |folders: &[PathBuf]| find_bwrap(Some(std::env::join_paths(folders).unwrap()), &project);
+        let (own, link, text, tools) = (project.join("tools"), f.root.join("link"), f.root.join("text"), f.root.join("tools"));
+        assert_eq!(found(&[own.clone(), link.clone(), text.clone(), PathBuf::from("tools"), PathBuf::new()]), None);
+        assert_eq!(found(&[own, link, text, tools.clone()]), Some(tools.join("bwrap").canonicalize().unwrap()));
+        assert_eq!(find_bwrap(None, &project), None);
     }
 
     #[test]
