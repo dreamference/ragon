@@ -27,6 +27,13 @@ COMMAND_EXECUTION_TEXT: Final[str] = "command_execution"
 COMPACTED_TEXT: Final[str] = "compacted"
 COMPACTION_GAP_SECONDS: Final[int] = 2
 ITEM_COMPLETED_TEXT: Final[str] = "item.completed"
+LEGACY_SETUP_FAILURE_NOTES: Final[tuple[str, ...]] = (
+    "the image could not be pulled",
+    "docker run failed:",
+    "scrubbing /testbed failed",
+    "preparing /testbed failed",
+)
+STATUS_ERROR: Final[str] = "error"
 MCP_TOOL_CALL_TEXT: Final[str] = "mcp_tool_call"
 NEWLINE_BYTE: Final[bytes] = b"\n"
 TURN_COMPLETED_TEXT: Final[str] = "turn.completed"
@@ -319,6 +326,52 @@ class SweBenchRunStore:
             if isinstance(record, dict) and record.get("instance_id"):
                 predictions.append(record)
         return predictions
+
+    def discard_setup_failures(self, variants: tuple[str, ...]) -> None:
+        """Remove legacy setup failures before retrying their instances.
+
+        Args:
+            variants: Named grading series that may have counted an old empty patch.
+        """
+        with _PREDICTIONS_LOCK:
+            predictions = self.predictions()
+            retry = {
+                prediction["instance_id"]
+                for prediction in predictions
+                if prediction.get("model_patch") == ""
+                and self._legacy_setup_failure(prediction["instance_id"])
+            }
+            if not retry:
+                return
+            # Empty patches never entered the harness cache. Remove their synthetic verdicts
+            # first so an interruption here can safely repeat the cleanup on the next resume.
+            for variant in (None, *variants):
+                self._forget_empty_grades(retry, variant)
+            staging = self.predictions_path.with_suffix(".jsonl.retry")
+            staging.write_text(
+                "".join(
+                    json.dumps(prediction) + "\n"
+                    for prediction in predictions
+                    if prediction["instance_id"] not in retry
+                ),
+                encoding="utf-8",
+            )
+            staging.replace(self.predictions_path)
+
+    def _forget_empty_grades(self, retry: set[str], variant: str | None) -> None:
+        for number in self.gradings(variant):
+            record = self.grading(number, variant)
+            stale = retry & record["results"].keys()
+            if stale:
+                for instance_id in stale:
+                    del record["results"][instance_id]
+                self.write_grading(number, record, variant)
+
+    def _legacy_setup_failure(self, instance_id: str) -> bool:
+        state = self.state(instance_id) or {}
+        return state.get("status") == STATUS_ERROR and any(
+            note.startswith(LEGACY_SETUP_FAILURE_NOTES) for note in state.get("notes", [])
+        )
 
     def append_prediction(self, instance_id: str, model_name: str, patch: str) -> None:
         """Appends one prediction.

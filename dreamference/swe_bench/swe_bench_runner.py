@@ -1279,6 +1279,7 @@ class SweBenchRunner:
             else []
         )
 
+        store.discard_setup_failures(VARIANTS)
         finished = set(store.finished())
         pending = [i for i in manifest["instances"] if i not in finished]
         rows = {row["instance_id"]: row for row in SweBenchHarness.rows(manifest["dataset"])}
@@ -1806,7 +1807,6 @@ class SweBenchRunner:
                     "notes": ["the image could not be pulled"],
                 },
             )
-            run.store.append_prediction(run.instance_id, run.model_name, "")
             _say(f"   {run.instance_id}: error (the image could not be pulled)")
             return
         # The clock starts once the image is here: a pull is not the agent's time.

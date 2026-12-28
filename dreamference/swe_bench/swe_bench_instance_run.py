@@ -213,6 +213,7 @@ OUTCOME_TIMEOUT: Final[str] = "timeout"
 OUTCOME_RESTART: Final[str] = "restart"
 
 # The status of an instance the run stopped: it adds no prediction.
+STATUS_ERROR: Final[str] = "error"
 STATUS_INTERRUPTED: Final[str] = "interrupted"
 
 # The nudge for a turn that announced work and changed nothing (`_nudge_kind`).
@@ -542,6 +543,7 @@ class SweBenchInstanceRun:
         # model, and its systemd scope. A container has no scope, so the check assumes it may
         # still grow to its full memory cap, which is the conservative reading.
         self.in_model = False
+        self.agent_started = False
         self.current_unit: str | None = None
         self.stop_event = threading.Event()
 
@@ -764,7 +766,7 @@ class SweBenchInstanceRun:
             last_message=self._last_message()[:LAST_MESSAGE_LIMIT],
             notes=self.notes,
         )
-        if status != STATUS_INTERRUPTED:
+        if status != STATUS_INTERRUPTED and (status != STATUS_ERROR or self.agent_started):
             self.store.append_prediction(self.instance_id, self.model_name, patch)
         self.store.write_state(self.instance_id, state)
         return status
@@ -1505,7 +1507,9 @@ class SweBenchInstanceRun:
         self.in_model = True
         try:
             with Path(self.log_path).open("ab") as sink:
-                code = self._wait_turn(SweBenchDocker.popen(command, sink))
+                process = SweBenchDocker.popen(command, sink)
+                self.agent_started = True
+                code = self._wait_turn(process)
         finally:
             self.in_model = False
         session = NightShiftTaskRun.thread_id_in(self.log_path, offset)
