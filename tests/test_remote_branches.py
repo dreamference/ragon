@@ -425,7 +425,7 @@ def _caa_cloudflare(monkeypatch, existing, delete_status=200):
         if path.startswith("/zones?"):
             return 200, {"result": [{"id": "z1"}]}
         if method == "GET":
-            return 200, {"result": existing, "result_info": {"total_count": len(existing)}}
+            return 200, {"result": existing}
         if method == "DELETE":
             return delete_status, {}
         return 200, {}

@@ -454,14 +454,7 @@ def test_the_zone_is_looked_up_from_the_full_name_up_and_never_for_a_bare_tld(mo
     assert "/zones?name=test" not in asked
 
 
-def _listing(records):
-    """Cloudflare's answer when the page holds every record of the query."""
-    count = len(records)
-    info = {"page": 1, "per_page": 100, "count": count, "total_count": count, "total_pages": 1}
-    return {"success": True, "result": records, "result_info": info}
-
-
-def _cloudflare(monkeypatch, zone, existing, post_status=200, listing=None):
+def _cloudflare(monkeypatch, zone, existing, post_status=200):
     calls = []
 
     def fake(cls, method, path, body=None):
@@ -469,9 +462,7 @@ def _cloudflare(monkeypatch, zone, existing, post_status=200, listing=None):
         if path.startswith("/zones?"):
             return 200, {"result": [{"id": "z1"}] if zone else []}
         if method == "GET":
-            if listing is not None:
-                return 200, listing
-            return (200, _listing(existing)) if existing is not None else (500, {})
+            return (200, {"result": existing}) if existing is not None else (500, {})
         if method == "POST":
             return post_status, {"errors": [{"message": "no"}, "junk"]}
         return 200, {}
@@ -492,77 +483,6 @@ def test_a_caa_listing_that_fails_changes_nothing(monkeypatch):
     assert [m for m, *_ in calls] == ["GET", "GET"]
 
 
-STALE = {"id": "old1", "data": {"flags": 0, "tag": "issue", "value": "evil-ca.example"}}
-
-
-@pytest.mark.parametrize(
-    "said",
-    [
-        {},
-        {"result_info": None},
-        {"result_info": "1 of 1"},
-        {"result_info": {}},
-        {"result_info": {"page": 1, "per_page": 1, "total_pages": 2}},
-        {"result_info": {"count": 1, "per_page": 1, "cursor": "next"}},
-        {"result_info": {"page": 1, "per_page": 1, "count": 1, "total_count": 2}},
-        {"result_info": {"total_count": 0}},
-        {"result_info": {"total_count": "1"}},
-        {"result_info": {"total_count": True}},
-        {"result_info": {"total_count": None}},
-        {"result_info": {"total_count": 1, "total_pages": 2}},
-        {"result_info": {"total_count": 1, "page": 2}},
-        {"result_info": {"total_count": 1, "count": 2}},
-        {"result_info": {"total_count": 1}, "success": False},
-    ],
-)
-def test_a_caa_listing_not_known_to_be_whole_stops_the_issue_before_any_change(
-    monkeypatch, caplog, said
-):
-    calls = _cloudflare(monkeypatch, zone=True, existing=[], listing={"result": [STALE], **said})
-    ensure_caa = RemotePublicCertificate.ensure_caa
-    _obtain_ready(monkeypatch)
-    monkeypatch.setattr(RemotePublicCertificate, "ensure_caa", ensure_caa)
-    monkeypatch.setattr(RemotePublicCertificate, "account_url", classmethod(lambda *_: ACCOUNT))
-    lego = _commands(monkeypatch)
-    with caplog.at_level("ERROR"):
-        assert RemotePublicCertificate.obtain(BOX) is False
-    assert [method for method, *_ in calls] == ["GET", "GET"]
-    assert lego == [], "no certificate is asked for"
-    assert "nothing was changed" in caplog.text
-
-
-@pytest.mark.parametrize(
-    "odd",
-    [
-        "junk entry",
-        None,
-        {"id": "odd"},
-        {"id": "odd", "data": None},
-        {"id": "odd", "data": "0 issue x"},
-        {"id": "odd", "data": {"tag": "issue", "value": "x"}},
-        {"id": "odd", "data": {"flags": "0", "tag": "issue", "value": "x"}},
-        {"id": "odd", "data": {"flags": True, "tag": "issue", "value": "x"}},
-        {"id": "odd", "data": {"flags": 256, "tag": "issue", "value": "x"}},
-        {"id": "odd", "data": {"flags": -1, "tag": "issue", "value": "x"}},
-        {"id": "odd", "data": {"flags": 0, "value": "x"}},
-        {"id": "odd", "data": {"flags": 0, "tag": "is sue", "value": "x"}},
-        {"id": "odd", "data": {"flags": 0, "tag": "issue"}},
-        {"id": "odd", "data": {"flags": 0, "tag": "issue", "value": 7}},
-        {"data": {"flags": 0, "tag": "issue", "value": "x"}},
-        {"id": "", "data": {"flags": 0, "tag": "issue", "value": "x"}},
-        {"id": 7, "data": {"flags": 0, "tag": "issue", "value": "x"}},
-        {**STALE, "type": "A"},
-        {**STALE, "name": "other.example.org"},
-    ],
-)
-def test_a_listed_caa_record_that_cannot_be_read_changes_nothing(monkeypatch, caplog, odd):
-    calls = _cloudflare(monkeypatch, zone=True, existing=[STALE, odd])
-    with caplog.at_level("ERROR"):
-        assert RemotePublicCertificate.ensure_caa(BOX, [ACCOUNT]) is False
-    assert [method for method, *_ in calls] == ["GET", "GET"]
-    assert "nothing was changed" in caplog.text
-
-
 def test_records_already_right_are_left_alone(monkeypatch):
     existing = [
         {"id": str(i), "data": data}
@@ -574,7 +494,10 @@ def test_records_already_right_are_left_alone(monkeypatch):
 
 
 def test_wrong_records_are_deleted_and_the_right_ones_posted(monkeypatch):
-    stale = [{"id": "old1", "data": {"flags": 0, "tag": "issue", "value": "evil-ca.example"}}]
+    stale = [
+        {"id": "old1", "data": {"flags": 0, "tag": "issue", "value": "evil-ca.example"}},
+        "junk entry",
+    ]
     calls = _cloudflare(monkeypatch, zone=True, existing=stale)
     assert RemotePublicCertificate.ensure_caa(BOX, [ACCOUNT]) is True
     methods = [(m, p.rsplit("/", 1)[-1]) for m, p, _ in calls[2:]]

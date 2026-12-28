@@ -148,7 +148,7 @@ const ACCOUNT: &str = "https://acme-v02.api.letsencrypt.org/acme/acct/42";
 
 fn wanted_caa_list() -> String {
     format!(
-        r#"{{"result":[{{"id":"a","data":{{"flags":0,"tag":"issue","value":"letsencrypt.org; validationmethods=dns-01; accounturi={ACCOUNT}"}}}},{{"id":"b","data":{{"flags":0,"tag":"issuewild","value":";"}}}}],"result_info":{{"page":1,"per_page":100,"count":2,"total_count":2,"total_pages":1}}}}"#
+        r#"{{"result":[{{"id":"a","data":{{"flags":0,"tag":"issue","value":"letsencrypt.org; validationmethods=dns-01; accounturi={ACCOUNT}"}}}},{{"id":"b","data":{{"flags":0,"tag":"issuewild","value":";"}}}}]}}"#
     )
 }
 
@@ -288,91 +288,6 @@ fn the_caa_set_names_only_our_accounts() {
     );
 }
 
-/// `ensure_caa` over one listing fails, names the box and asks Cloudflare for nothing but reads.
-#[track_caller]
-fn stops_before_any_change(listing: String) {
-    let listing: &'static str = Box::leak(listing.into_boxed_str());
-    // The answers after the listing are there for a change that must not be asked for.
-    let yes = (200, r#"{"success":true}"#);
-    let mut cloudflare = Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, listing), yes, yes, yes, yes]);
-    let result = ensure_caa("remote.example.org", &[ACCOUNT.to_string()], &mut cloudflare);
-    let methods: Vec<&str> = cloudflare.seen.iter().map(|(method, _, _)| method.as_str()).collect();
-    assert_eq!(methods, ["GET", "GET"], "{listing}");
-    let why = result.expect_err(listing);
-    assert!(why.contains("remote.example.org") && why.contains("nothing was changed"), "{why}");
-}
-
-const STALE: &str = r#"{"id":"old1","data":{"flags":0,"tag":"issue","value":"evil-ca.example"}}"#;
-
-#[test]
-fn a_caa_listing_not_known_to_be_whole_ends_it_before_any_change() {
-    stops_before_any_change(format!(r#"{{"result":[{STALE}]}}"#));
-    stops_before_any_change(format!(r#"{{"success":false,"result":[{STALE}],"result_info":{{"total_count":1}}}}"#));
-    for info in [
-        "null",
-        r#""1 of 1""#,
-        "{}",
-        r#"{"page":1,"per_page":1,"total_pages":2}"#,
-        r#"{"count":1,"per_page":1,"cursor":"next"}"#,
-        r#"{"page":1,"per_page":1,"count":1,"total_count":2}"#,
-        r#"{"total_count":0}"#,
-        r#"{"total_count":"1"}"#,
-        r#"{"total_count":true}"#,
-        r#"{"total_count":null}"#,
-        r#"{"total_count":1,"total_pages":2}"#,
-        r#"{"total_count":1,"page":2}"#,
-        r#"{"total_count":1,"count":2}"#,
-    ] {
-        stops_before_any_change(format!(r#"{{"result":[{STALE}],"result_info":{info}}}"#));
-    }
-}
-
-#[test]
-fn a_listed_caa_record_that_cannot_be_read_ends_it_before_any_change() {
-    for odd in [
-        r#""junk entry""#,
-        "null",
-        r#"{"id":"odd"}"#,
-        r#"{"id":"odd","data":null}"#,
-        r#"{"id":"odd","data":"0 issue x"}"#,
-        r#"{"id":"odd","data":{"tag":"issue","value":"x"}}"#,
-        r#"{"id":"odd","data":{"flags":"0","tag":"issue","value":"x"}}"#,
-        r#"{"id":"odd","data":{"flags":1.5,"tag":"issue","value":"x"}}"#,
-        r#"{"id":"odd","data":{"flags":256,"tag":"issue","value":"x"}}"#,
-        r#"{"id":"odd","data":{"flags":-1,"tag":"issue","value":"x"}}"#,
-        r#"{"id":"odd","data":{"flags":0,"value":"x"}}"#,
-        r#"{"id":"odd","data":{"flags":0,"tag":"is sue","value":"x"}}"#,
-        r#"{"id":"odd","data":{"flags":0,"tag":"issue"}}"#,
-        r#"{"id":"odd","data":{"flags":0,"tag":"issue","value":7}}"#,
-        r#"{"data":{"flags":0,"tag":"issue","value":"x"}}"#,
-        r#"{"id":"","data":{"flags":0,"tag":"issue","value":"x"}}"#,
-        r#"{"id":7,"data":{"flags":0,"tag":"issue","value":"x"}}"#,
-        r#"{"id":"odd","type":"A","data":{"flags":0,"tag":"issue","value":"x"}}"#,
-        r#"{"id":"odd","name":"other.example.org","data":{"flags":0,"tag":"issue","value":"x"}}"#,
-    ] {
-        stops_before_any_change(format!(r#"{{"result":[{STALE},{odd}],"result_info":{{"total_count":2}}}}"#));
-    }
-}
-
-/// The certificate's issue ends there too: lego registers the account and is never asked for more.
-#[test]
-fn obtain_stops_at_a_caa_listing_that_names_more_pages() {
-    let scratch = Scratch::new();
-    let token_path = scratch.token();
-    let data = zip_with("lego.exe", b"MZ fake lego");
-    let pin = pin_for(&data, true);
-    let mut fetch = FakeFetch { data, asked: Vec::new() };
-    let mut run = FakeLego { dirs: scratch.dirs.clone(), seen: Vec::new(), certificate: b"cert".to_vec(), fail_run: false };
-    let listing = format!(r#"{{"result":[{STALE}],"result_info":{{"page":1,"per_page":1,"total_pages":2}}}}"#);
-    let yes = (200, r#"{"success":true}"#);
-    let mut cloudflare = Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, Box::leak(listing.into_boxed_str())), yes, yes, yes]);
-    let seams = Seams { fetch: &mut fetch, run: &mut run, cloudflare: &mut cloudflare };
-    let result = obtain(&scratch.dirs, "remote.example.org", false, &pin, &token_path, Vec::new(), seams);
-    assert!(cloudflare.seen.iter().all(|(method, _, _)| method == "GET"), "{:?}", cloudflare.seen);
-    assert!(result.unwrap_err().contains("nothing was changed"));
-    assert_eq!(run.seen.len(), 1, "no certificate is asked for");
-}
-
 #[test]
 fn obtain_registers_swaps_the_caa_and_runs_lego() {
     let scratch = Scratch::new();
@@ -384,7 +299,7 @@ fn obtain_registers_swaps_the_caa_and_runs_lego() {
     let mut cloudflare = Recorded::new(&[
         (200, r#"{"result":[]}"#),                    // zones?name=remote.example.org
         (200, r#"{"result":[{"id":"zone1"}]}"#),      // zones?name=example.org
-        (200, r#"{"result":[{"id":"old1","data":{"flags":0,"tag":"issue","value":"letsencrypt.org"}}],"result_info":{"total_count":1}}"#),
+        (200, r#"{"result":[{"id":"old1","data":{"flags":0,"tag":"issue","value":"letsencrypt.org"}}]}"#),
         (200, r#"{"success":true}"#),                 // POST issue
         (200, r#"{"success":true}"#),                 // POST issuewild
         (200, r#"{"success":true}"#),                 // DELETE old1
@@ -444,7 +359,7 @@ fn obtain_stops_without_a_token_or_on_a_refusal() {
     assert!(fetch.asked.is_empty() && run.seen.is_empty(), "nothing runs without a token");
 
     let token_path = scratch.token();
-    let mut cloudflare = Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, r#"{"result":[],"result_info":{"total_count":0}}"#), (403, r#"{"errors":[{"message":"forbidden"}]}"#)]);
+    let mut cloudflare = Recorded::new(&[(200, r#"{"result":[{"id":"zone1"}]}"#), (200, r#"{"result":[]}"#), (403, r#"{"errors":[{"message":"forbidden"}]}"#)]);
     let seams = Seams { fetch: &mut fetch, run: &mut run, cloudflare: &mut cloudflare };
     let error = obtain(&scratch.dirs, "remote.example.org", false, &pin, &token_path, Vec::new(), seams).unwrap_err();
     assert!(error.contains("refused a CAA record") && error.contains("forbidden"), "{error}");

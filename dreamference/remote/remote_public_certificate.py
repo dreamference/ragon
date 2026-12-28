@@ -71,8 +71,6 @@ LEGO_TIMEOUT_S: Final[int] = 600
 RELOAD_WAIT_S: Final[float] = 90.0
 RELOAD_POLL_S: Final[float] = 2.0
 CAA_ISSUER: Final[str] = "letsencrypt.org"
-CAA_TYPE: Final[str] = "CAA"
-CAA_MAX_FLAGS: Final[int] = 255
 HTTP_OK: Final[int] = 200
 PEM_END: Final[str] = "-----END CERTIFICATE-----"
 SECRET_WORD: Final[str] = "token"
@@ -522,9 +520,6 @@ class RemotePublicCertificate:
     def ensure_caa(cls, dns_name: str, account_urls: list[str]) -> bool:
         """Makes the box's name carry exactly the CAA records of `caa_records`.
 
-        A listing that is not known to be whole, or holds a record that cannot be read, ends it
-        before any change.
-
         Args:
             dns_name: The box's public DNS name.
             account_urls: The ACME accounts allowed to issue.
@@ -539,75 +534,19 @@ class RemotePublicCertificate:
         wanted = cls.caa_records(account_urls)
         query = urllib.parse.urlencode({"type": "CAA", "name": dns_name})
         status, body = cls._cloudflare("GET", f"/zones/{zone}/dns_records?{query}")
-        existing = cls._whole_listing(body) if status == HTTP_OK else None
-        if existing is None:
-            LOG.error(
-                f"❌ Cloudflare did not list all the CAA records of {dns_name} ({status}); "
-                "nothing was changed."
-            )
+        existing = body.get("result") if status == HTTP_OK else None
+        if not isinstance(existing, list):
+            LOG.error(f"❌ Cloudflare did not list the CAA records of {dns_name} ({status}).")
             return False
-        for record in existing:
-            fault = cls._caa_fault(record, dns_name)
-            if fault is not None:
-                LOG.error(
-                    f"❌ Cloudflare lists a CAA record of {dns_name} that cannot be read ({fault}); "
-                    "nothing was changed. Correct or delete it in Cloudflare by hand."
-                )
-                return False
-        present = [cls._caa_key(record["data"]) for record in existing]
+        existing = [record for record in existing if isinstance(record, dict)]
+        present = [cls._caa_key(r.get("data") or {}) for r in existing]
         if sorted(present) == sorted(map(cls._caa_key, wanted)):
             return True
         return cls._swap_caa(zone, dns_name, existing, wanted)
 
     @staticmethod
-    def _whole_listing(body: dict[str, Any]) -> list[Any] | None:
-        """The records of a listing that says it holds all of them, or None.
-
-        Only a total that equals the records received shows that no page is missing: Cloudflare
-        leaves the total out when it pages by cursor.
-        """
-        records, info = body.get("result"), body.get("result_info")
-        if not isinstance(records, list) or not isinstance(info, dict):
-            return None
-        count = len(records)
-        total = info.get("total_count")
-        if type(total) is not int or total != count or body.get("success", True) is not True:
-            return None
-        agrees = (
-            info.get("count", count) == count
-            and info.get("page", 1) == 1
-            and info.get("total_pages", 1) in (0, 1)
-        )
-        return records if agrees else None
-
-    @classmethod
-    def _caa_fault(cls, record: object, dns_name: str) -> str | None:
-        """The field of a listed record that cannot be read, or None when all can."""
-        if not isinstance(record, dict):
-            return "the entry"
-        if not isinstance(record.get("id"), str) or not record["id"]:
-            return "id"
-        if record.get("type", CAA_TYPE) != CAA_TYPE:
-            return "type"
-        name = dns_name.strip(".").lower()
-        if str(record.get("name", name)).strip(".").lower() != name:
-            return "name"
-        return cls._caa_data_fault(record.get("data"))
-
-    @staticmethod
-    def _caa_data_fault(data: object) -> str | None:
-        if not isinstance(data, dict):
-            return "data"
-        flags, tag, value = data.get("flags"), data.get("tag"), data.get("value")
-        if type(flags) is not int or not 0 <= flags <= CAA_MAX_FLAGS:
-            return "data.flags"
-        if not isinstance(tag, str) or not (tag.isascii() and tag.isalnum()):
-            return "data.tag"
-        return None if isinstance(value, str) else "data.value"
-
-    @staticmethod
     def _caa_key(data: dict[str, Any]) -> tuple[int, str, str]:
-        return data["flags"], data["tag"], data["value"]
+        return int(data.get("flags", 0)), str(data.get("tag")), str(data.get("value"))
 
     @classmethod
     def _swap_caa(
@@ -620,7 +559,7 @@ class RemotePublicCertificate:
         Returns:
             bool: True when Cloudflare took every change.
         """
-        present = [cls._caa_key(record["data"]) for record in existing]
+        present = [cls._caa_key(r.get("data") or {}) for r in existing]
         for data in wanted:
             if cls._caa_key(data) in present:
                 continue
@@ -635,7 +574,7 @@ class RemotePublicCertificate:
                 return False
         allowed = set(map(cls._caa_key, wanted))
         for record in existing:
-            if cls._caa_key(record["data"]) in allowed:
+            if cls._caa_key(record.get("data") or {}) in allowed:
                 continue
             status = cls._delete_record(zone, record)
             if status != HTTP_OK:

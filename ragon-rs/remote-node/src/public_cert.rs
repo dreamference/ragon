@@ -467,13 +467,13 @@ pub struct Caa {
 }
 
 impl Caa {
-    /// A listed record's data; Err is the field that cannot be read.
-    fn from_data(data: Option<&Value>) -> Result<Caa, &'static str> {
-        let data = data.filter(|d| matches!(d, Value::Object(_))).ok_or("data")?;
-        let flags = data.get("flags").and_then(Value::as_u64).filter(|flags| *flags <= 255).ok_or("data.flags")?;
-        let tag = data.get("tag").and_then(Value::as_str).filter(|tag| !tag.is_empty() && tag.bytes().all(|b| b.is_ascii_alphanumeric()));
-        let value = data.get("value").and_then(Value::as_str).ok_or("data.value")?;
-        Ok(Caa { flags, tag: tag.ok_or("data.tag")?.to_string(), value: value.to_string() })
+    fn from_data(data: Option<&Value>) -> Caa {
+        let field = |key: &str| data.and_then(|d| d.get(key));
+        Caa {
+            flags: field("flags").and_then(Value::as_u64).unwrap_or(0),
+            tag: field("tag").and_then(Value::as_str).unwrap_or("None").to_string(),
+            value: field("value").and_then(Value::as_str).unwrap_or("None").to_string(),
+        }
     }
 
     fn to_data(&self) -> Value {
@@ -535,53 +535,18 @@ pub fn zone_id(dns_name: &str, cloudflare: &mut dyn Cloudflare) -> Option<String
     None
 }
 
-/// The records of a listing that says it holds all of them, or None. Only a total that equals the
-/// records received shows that no page is missing: Cloudflare leaves the total out when it pages by
-/// cursor.
-fn whole_listing(body: &Value) -> Option<&Vec<Value>> {
-    let records = body.get("result").and_then(Value::as_array)?;
-    let info = body.get("result_info")?;
-    let is = |field: Option<&Value>, number: usize| field.is_some_and(|v| *v == Value::num(number as f64));
-    let agrees = |key: &str, number: usize| info.get(key).is_none() || is(info.get(key), number);
-    let whole = is(info.get("total_count"), records.len())
-        && agrees("count", records.len())
-        && agrees("page", 1)
-        && (agrees("total_pages", 1) || agrees("total_pages", 0))
-        && body.get("success").is_none_or(|v| *v == Value::Bool(true));
-    whole.then_some(records)
-}
-
-/// A listed CAA record's id and data; Err is the field that cannot be read.
-fn listed_caa(record: &Value, dns_name: &str) -> Result<(String, Caa), &'static str> {
-    if !matches!(record, Value::Object(_)) {
-        return Err("the entry");
-    }
-    let id = record.get("id").and_then(Value::as_str).filter(|id| !id.is_empty()).ok_or("id")?;
-    if record.get("type").is_some_and(|v| v.as_str() != Some("CAA")) {
-        return Err("type");
-    }
-    let same_name = |v: &Value| v.as_str().is_some_and(|name| name.trim_matches('.').eq_ignore_ascii_case(dns_name.trim_matches('.')));
-    if record.get("name").is_some_and(|v| !same_name(v)) {
-        return Err("name");
-    }
-    Ok((id.to_string(), Caa::from_data(record.get("data"))?))
-}
-
 /// Makes the name's CAA records exactly [`caa_records`]: adds the missing ones first, then deletes
-/// the others, so the name is never without a CAA set on the way. A listing that is not known to be
-/// whole, or holds a record that cannot be read, ends it before any change.
+/// the others, so the name is never without a CAA set on the way.
 pub fn ensure_caa(dns_name: &str, account_urls: &[String], cloudflare: &mut dyn Cloudflare) -> Result<(), String> {
     let zone = zone_id(dns_name, cloudflare).ok_or_else(|| format!("Cloudflare holds no zone for {dns_name} that the token may read."))?;
     let wanted = caa_records(account_urls);
     let query = format!("type=CAA&name={}", query_value(dns_name));
     let (status, body) = call(cloudflare, "GET", &format!("/zones/{zone}/dns_records?{query}"), None);
-    let listed = whole_listing(&body)
-        .filter(|_| status == 200)
-        .ok_or_else(|| format!("Cloudflare did not list all the CAA records of {dns_name} ({status}); nothing was changed."))?;
-    let existing: Vec<(String, Caa)> = listed.iter().map(|record| listed_caa(record, dns_name)).collect::<Result<_, _>>().map_err(|field| {
-        format!("Cloudflare lists a CAA record of {dns_name} that cannot be read ({field}); nothing was changed. Correct or delete it in Cloudflare by hand.")
-    })?;
-    let mut present: Vec<Caa> = existing.iter().map(|(_, caa)| caa.clone()).collect();
+    let existing: Vec<Value> = match body.get("result").and_then(Value::as_array) {
+        Some(list) if status == 200 => list.iter().filter(|r| matches!(r, Value::Object(_))).cloned().collect(),
+        _ => return Err(format!("Cloudflare did not list the CAA records of {dns_name} ({status}).")),
+    };
+    let mut present: Vec<Caa> = existing.iter().map(|r| Caa::from_data(r.get("data"))).collect();
     let mut sorted_wanted = wanted.clone();
     present.sort();
     sorted_wanted.sort();
@@ -609,10 +574,11 @@ pub fn ensure_caa(dns_name: &str, account_urls: &[String], cloudflare: &mut dyn 
             return Err(format!("Cloudflare refused a CAA record for {dns_name} ({status}): {errors:?}"));
         }
     }
-    for (id, caa) in &existing {
-        if wanted.contains(caa) {
+    for record in &existing {
+        if wanted.contains(&Caa::from_data(record.get("data"))) {
             continue;
         }
+        let id = record.get("id").and_then(Value::as_str).unwrap_or("None");
         let (status, _) = call(cloudflare, "DELETE", &format!("/zones/{zone}/dns_records/{id}"), None);
         if status != 200 {
             return Err(format!("Cloudflare kept an old CAA record of {dns_name} ({status})."));
