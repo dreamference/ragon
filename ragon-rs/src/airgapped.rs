@@ -280,9 +280,11 @@ pub(crate) fn process_alive(pid: u32) -> bool {
 fn still_runs(answer: Result<Option<u32>, u32>) -> bool {
     /// `STILL_ACTIVE`: the exit code of a process that has not ended.
     const RUNNING: u32 = 259;
+    /// `ERROR_ACCESS_DENIED`: it is there, and belongs to another account or a service.
+    const ACCESS_DENIED: u32 = 5;
     match answer {
-        Ok(code) => code == Some(RUNNING),
-        Err(_) => false,
+        Ok(code) => code.is_none_or(|code| code == RUNNING),
+        Err(error) => error == ACCESS_DENIED,
     }
 }
 
