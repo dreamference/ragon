@@ -646,7 +646,6 @@ def test_the_terminal_session_shows_the_arriving_advice_in_its_status_line(base:
     changed_repository(work)
     set_up(base / "setup", f"http://127.0.0.1:{pair.server_address[1]}")
     config.write_text("[features]\nadvisor_stream = true\n")
-    (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "sk-test-seeded"}))
     (home / "config.toml").write_text(
         f'model_provider = "openai-custom"\n\n[projects."{work}"]\ntrust_level = "trusted"\n'
     )
@@ -654,6 +653,7 @@ def test_the_terminal_session_shows_the_arriving_advice_in_its_status_line(base:
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
         "CODEX_HOME": str(home),
+        "RAGON_API_KEY": "sk-ragon-test-seeded",
         "TERM": "xterm-256color",
         "RAGON_ADVISOR_STATE_DIR": str(base / "setup"),
         "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{model.server_address[1]}",

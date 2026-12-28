@@ -987,6 +987,8 @@ pub struct Hub {
     owner: Option<Box<dyn Fn() -> Option<String> + Send + Sync>>,
     /// Binding keys `ragon web` refused with 403, and when: their chats are told once a day.
     refused: HashMap<String, Instant>,
+    /// The computer is signed in to another primary than this bridge was set up with, and its chats were told.
+    stopped: bool,
     /// Binding keys of the owner that the primary said still stand, at the last time it was asked:
     /// `bindings.json` alone does not learn of a binding revoked on the Account page.
     confirmed: HashSet<String>,
@@ -1251,6 +1253,7 @@ impl Hub {
             factory: None,
             owner: None,
             refused: HashMap::new(),
+            stopped: false,
             confirmed: HashSet::new(),
             primary_silent: None,
             threads,
@@ -1407,6 +1410,33 @@ impl Hub {
         }
     }
 
+    /// Whether this bridge has stopped: it was set up under another primary than the one its home is signed in to
+    /// now. Its links and turns end, and each of its chats is told, until `ragon pair` sets it up again.
+    fn stops(&mut self) -> bool {
+        let stopped = self.factory.is_some() && crate::bindings::set_up_elsewhere(&self.config.dir);
+        if stopped && !self.stopped {
+            self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+            self.turns.clear();
+            self.queued.clear();
+            self.approvals.clear();
+            let mut chats = crate::bindings::Bindings::all_chats(&self.config.dir);
+            chats.sort();
+            chats.dedup();
+            for chat in chats {
+                self.tell_stopped(&chat);
+            }
+        }
+        self.stopped = stopped;
+        stopped
+    }
+
+    /// Once a day per chat.
+    fn tell_stopped(&self, chat: &str) {
+        if crate::bindings::hint_due(&self.config.dir, &format!("stopped:{}", base_of(chat)), crate::store::now_secs()) {
+            self.notice(chat, crate::bindings::stopped_line(adapter_of(chat)));
+        }
+    }
+
     /// Whether `ragon web` refused this chat's binding key lately (it serves another account).
     fn chat_refused(&self, chat: &str) -> bool {
         let Some(binding) = crate::bindings::Bindings::load(&self.config.dir).for_chat(base_of(chat)).cloned() else { return false };
@@ -1549,7 +1579,7 @@ impl Hub {
                     self.look_again().await;
                 }
                 _ = pairs.tick() => self.push_pending_pairs().await,
-                _ = node_pairs.tick() => self.push_node_pairs().await,
+                _ = node_pairs.tick() => if !self.stops() { self.push_node_pairs().await },
                 _ = repo_notices.tick() => self.push_repo_notices().await,
                 _ = reports.tick() => {
                     self.push_reports().await;
@@ -1583,6 +1613,12 @@ impl Hub {
     pub async fn on_inbound(&mut self, message: Inbound) {
         // CHAT §3: read every minute and at every message. `airgap_read` stays the tick's clock.
         self.airgapped = (self.airgap)();
+        if self.stops() {
+            if let Inbound::Text { chat, .. } | Inbound::Media { chat, .. } | Inbound::Group { chat, .. } = &message {
+                self.tell_stopped(chat);
+            }
+            return;
+        }
         // A group is only spoken to through `Inbound::Group`: any other message naming an allowed
         // group's key would get a turn with no sender role, so it is dropped here.
         let named = match &message {
@@ -2157,12 +2193,12 @@ impl Hub {
     /// account's any more, and without its answer nothing is said of whose it is.
     async fn whoami(&mut self, chat: &str) -> String {
         let kind = adapter_of(chat);
-        let Some((identity, binding)) = self.bound(chat) else { return crate::bindings::instruction(kind) };
+        let Some((identity, binding)) = self.bound(chat) else { return crate::bindings::instruction_in(&self.config.dir, kind) };
         match self.binding_stands(&binding.key).await {
             Some(true) => crate::bindings::whoami(&binding.username, &crate::bindings::node_name(&self.config.dir)),
             Some(false) => {
                 self.forget_binding(kind, &identity, &binding.key);
-                crate::bindings::instruction(kind)
+                crate::bindings::instruction_in(&self.config.dir, kind)
             }
             None => ACCOUNTS_SILENT.to_string(),
         }
@@ -2172,7 +2208,7 @@ impl Hub {
     async fn sessions(&mut self, chat: &str, args: &[&str]) -> String {
         let dir = self.config.dir.clone();
         let Some(binding) = crate::bindings::Bindings::load(&dir).for_chat(base_of(chat)).cloned() else {
-            return crate::bindings::instruction(adapter_of(chat));
+            return crate::bindings::instruction_in(&self.config.dir, adapter_of(chat));
         };
         let home = dir.parent().and_then(std::path::Path::parent).map(std::path::Path::to_path_buf).unwrap_or_default();
         let Some(primary) = crate::bindings::Primary::load(&dir, &home) else { return "The accounts server is not known to this bridge.".to_string() };
@@ -2214,7 +2250,7 @@ impl Hub {
         {
             let kind = adapter_of(chat);
             self.forget_binding(kind, &identity, &binding.key);
-            self.notice(chat, crate::bindings::instruction(kind));
+            self.notice(chat, crate::bindings::instruction_in(&self.config.dir, kind));
             return;
         }
         self.notice(chat, "This chat is already paired.");

@@ -7,6 +7,11 @@ extern crate ragon_test_home_macros;
 #[path = "../test_home.rs"]
 mod launcher_test_home;
 
+#[cfg(test)]
+#[path = "support/tls_gate.rs"]
+#[allow(dead_code)]
+mod tls_gate;
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::Path;
@@ -106,7 +111,12 @@ async fn an_interactive_start_against_another_node_with_no_account_runs_without_
     let gate = serve("200 OK", NO_ACCOUNT_YET_ELSEWHERE);
     let dir = std::env::temp_dir().join(format!("ragon-first-remote-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    assert!(!auth::start(&gate, &dir, true).await.unwrap(), "no form that the node would refuse");
+    let refused = auth::start(&gate, &dir, true).await.unwrap_err().to_string();
+    assert!(refused.contains("https only"), "a gate without TLS cannot prove itself: {refused}");
+    let front = tls_gate::TlsGate::before(&gate);
+    // SAFETY: every test here runs in a process of its own.
+    unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", auth::pin::fingerprint(&front.ca_pem)) };
+    assert!(!auth::start(&front.gate, &dir, true).await.unwrap(), "no form that the node would refuse");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -115,6 +125,11 @@ async fn an_unattended_start_against_a_node_with_no_account_is_unchanged() {
     let gate = serve("200 OK", NO_ACCOUNT_YET_ELSEWHERE);
     let dir = std::env::temp_dir().join(format!("ragon-first-unattended-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    assert!(auth::start(&gate, &dir, false).await.unwrap(), "as before the setup existed: the node is in account mode");
+    let refused = auth::start(&gate, &dir, false).await.unwrap_err().to_string();
+    assert!(refused.contains("https only"), "a gate without TLS cannot prove itself: {refused}");
+    let front = tls_gate::TlsGate::before(&gate);
+    // SAFETY: every test here runs in a process of its own.
+    unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", auth::pin::fingerprint(&front.ca_pem)) };
+    assert!(auth::start(&front.gate, &dir, false).await.unwrap(), "as before the setup existed: the node is in account mode");
     let _ = std::fs::remove_dir_all(&dir);
 }

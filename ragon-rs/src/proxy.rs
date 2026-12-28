@@ -218,6 +218,13 @@ pub(crate) fn trust_only_at(gate: &str, trust: Trust) {
     }
 }
 
+/// [`trust_only_at`] for the primary of this session: the direct clients trust it too until this process
+/// meets a node of its own, so a start at a plain address reaches the TLS gate of that primary.
+pub(crate) fn trust_session_at(gate: &str, trust: Trust) {
+    NODE_CA.write().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert_with(|| trust.clone());
+    trust_only_at(gate, trust);
+}
+
 /// What this process trusts of the machine at `gate`, whomever it met since; `None` when it met none there.
 pub(crate) fn trust_at(gate: &str) -> Option<Trust> {
     MET.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&origin(gate)?).cloned()

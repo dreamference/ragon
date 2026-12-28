@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import remote_conform
+import test_remote_control_box_proof as box_proof
 import test_remote_control_t15 as t15
 import yaml
 
@@ -39,6 +40,35 @@ def test_release_build_runs_remote_conform_and_control_with_zero_skips_enforced(
     assert '--junitxml="$junit"' in run_script
     assert "junit_counts(Path(sys.argv[1]))" in run_script
     assert "if tests == 0 or skipped or bad:" in run_script
+
+
+def test_the_box_proof_gets_the_unmodified_codex_that_the_release_check_pins() -> None:
+    def pinned(workflow: str) -> tuple[dict, dict]:
+        data = yaml.safe_load((WORKFLOW.parent / workflow).read_text(encoding="utf-8"))
+        steps = [step for job in data["jobs"].values() for step in job.get("steps", [])]
+        [step] = [
+            step for step in steps if step.get("name") == "Unmodified Codex of the pinned tag"
+        ]
+        return step, step["env"]
+
+    step, pin = pinned("release-build.yml")
+    checked, same_pin = pinned("release-check-suites.yml")
+    assert pin == same_pin
+    # Under a name of its own: with RAGON_CONFORM_CODEX the conformance suites would leave the ragon.
+    renamed = checked["run"].replace("RAGON_CONFORM_CODEX=", "RAGON_BOX_PROOF_CODEX=")
+    assert step["run"] == renamed != checked["run"]
+    steps = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]["ragon"]["steps"]
+    assert steps.index(step) < steps.index(_remote_step())
+
+
+def test_the_box_proof_fails_without_an_unmodified_codex_where_it_is_required(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in ("RAGON_BOX_PROOF_CODEX", "RAGON_CONFORM_CODEX"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("RAGON_REQUIRE_CONFORM", "1")
+    with pytest.raises(pytest.fail.Exception, match="names no unmodified Codex"):
+        box_proof._unmodified_codex()
 
 
 def test_conform_and_t15_fail_closed_under_require_flags(monkeypatch: pytest.MonkeyPatch) -> None:

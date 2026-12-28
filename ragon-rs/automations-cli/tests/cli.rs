@@ -1741,22 +1741,154 @@ fn tls_config_of(ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>, organization: 
         .unwrap()
 }
 
-/// Tracker #2507: a certificate that no cluster signed passes under the authority a person wrote down for
-/// it, whatever organization it is of, with another primary signed in to.
+/// The record of the one primary this home is bound to, and its authority.
+fn bind_to(home: &Path, primary: &str, ca: &rcgen::CertifiedIssuer<'_, rcgen::KeyPair>) {
+    use sha2::Digest;
+    let authority: String = sha2::Sha256::digest(ca.der()).iter().map(|byte| format!("{byte:02x}")).collect();
+    let record = json!({"primary_id": primary, "primary_name": primary, "authority_sha256": authority, "kind": null});
+    std::fs::write(home.join("primary.json"), record.to_string()).unwrap();
+}
+
+/// A home bound to one primary asks no other one it once joined, neither over HTTPS nor over the plain HTTP that the
+/// address is configured with; without a record the join alone counts.
 #[test]
-fn a_primary_with_a_certificate_of_ones_own_is_still_asked() {
-    let h = Harness::new();
-    let ca = fixture_ca();
-    std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();
-    std::fs::write(h.env.codex_home.join("web/primary-ca.pem"), ca.pem()).unwrap();
-    std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"primary-node","entries":{}}"#).unwrap();
-    let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
-    let mut env = h.env.clone();
-    env.primary_api_url = Some(format!("https://{}", listener.local_addr().unwrap()));
-    env.api_cookie = Some("ragon_device=synthetic-fixture".into());
-    let _request = serve_tls_once(listener, tls_config_of(&ca, "Example", vec![lan_ip().to_string()]));
-    let reply = ApiClient::primary(&env).unwrap().unwrap().request("GET", "/api/automations", None).unwrap();
-    assert_eq!(reply.body["automations"][0]["id"], "tls-only-job");
+fn a_joined_node_that_is_not_the_bound_primary_gets_no_cookie() {
+    for case in ["no record", "bound", "another primary", "another authority", "damaged"] {
+        for scheme in ["https", "http"] {
+            let h = Harness::new();
+            let ca = fixture_ca();
+            let pin = h.env.codex_home.join("nodes/first-node");
+            std::fs::create_dir_all(&pin).unwrap();
+            std::fs::write(pin.join("ca.pem"), ca.pem()).unwrap();
+            // An older file names nobody, whatever it says.
+            std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"third-node","entries":{}}"#).unwrap();
+            match case {
+                "bound" => bind_to(&h.env.codex_home, "first-node", &ca),
+                "another primary" => bind_to(&h.env.codex_home, "second-node", &fixture_ca()),
+                "another authority" => bind_to(&h.env.codex_home, "first-node", &fixture_ca()),
+                "damaged" => std::fs::write(h.env.codex_home.join("primary.json"), "{").unwrap(),
+                _ => {}
+            }
+            let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+            let mut env = h.env.clone();
+            env.primary_api_url = Some(format!("{scheme}://{}", listener.local_addr().unwrap()));
+            env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+            let _request = serve_tls_once(listener, cluster_tls_config(&ca, "first-node"));
+            let reply = ApiClient::primary(&env).and_then(|client| client.unwrap().request("GET", "/api/automations", None));
+            assert_eq!(reply.is_ok(), matches!(case, "no record" | "bound"), "{case}, {scheme}: {reply:?}");
+        }
+    }
+}
+
+/// A primary that answers plain HTTP only is not the bound one, which has an authority: it gets nothing.
+#[test]
+fn a_bound_home_sends_nothing_over_plain_http_on_the_network() {
+    for damaged in [false, true] {
+        let h = Harness::new();
+        bind_to(&h.env.codex_home, "first-node", &fixture_ca());
+        if damaged {
+            std::fs::write(h.env.codex_home.join("primary.json"), "{").unwrap();
+        }
+        let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+        let mut env = h.env.clone();
+        env.primary_api_url = Some(format!("http://{}", listener.local_addr().unwrap()));
+        env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+        let seen = plain_primary(listener);
+        let reply = ApiClient::primary(&env).and_then(|client| client.unwrap().request("GET", "/api/automations", None));
+        assert!(reply.is_err(), "{reply:?}");
+        assert!(seen.lock().unwrap().iter().all(|request| !request.contains("synthetic-fixture")));
+    }
+}
+
+/// Over loopback the cookie of the bound primary is not sent in plain HTTP either: `ragon web` of this home
+/// is asked with a sign-in of its own, and a server that does not take one learns nothing. Without a record
+/// the cookie goes as before.
+#[test]
+fn a_bound_home_signs_in_to_its_own_web_instead_of_sending_the_cookie() {
+    for case in ["no record", "bound", "damaged"] {
+        for from in ["disk", "environment"] {
+            let h = Harness::new();
+            let web = h.env.codex_home.join("web");
+            std::fs::create_dir_all(&web).unwrap();
+            match case {
+                "bound" => bind_to(&h.env.codex_home, "first-node", &fixture_ca()),
+                "damaged" => std::fs::write(h.env.codex_home.join("primary.json"), "{").unwrap(),
+                _ => {}
+            }
+            let mut env = h.env.clone();
+            if from == "disk" {
+                std::fs::write(web.join("device-cookie"), "synthetic-fixture\n").unwrap();
+            } else {
+                env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+            }
+            let ask = |env: &Environment, port: u16| {
+                let primary = Environment { primary_api_url: Some(format!("http://127.0.0.1:{port}")), ..env.clone() };
+                let local = Environment { local_web_port: port, ..env.clone() };
+                [ApiClient::primary(&primary).unwrap().unwrap(), ApiClient::local_web(&local).unwrap()]
+                    .map(|mut client| client.request("GET", "/api/automations", None))
+            };
+
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let seen = plain_primary(listener);
+            let replies = ask(&env, port);
+            let told = seen.lock().unwrap().iter().filter(|request| request.contains("synthetic-fixture")).count();
+            assert_eq!(told, if case == "no record" { 2 } else { 0 }, "{case}, {from}: {replies:?}");
+            assert_eq!(replies.iter().filter(|reply| reply.is_ok()).count(), told, "{case}, {from}: {replies:?}");
+            if case == "no record" {
+                continue;
+            }
+
+            let (port, calls) = spawn_http_fixture("ragon_session=own-fixture", |_, _, _| ApiResponse { status: 200, body: json!({"automations": []}) });
+            for reply in ask(&env, port) {
+                assert_eq!(reply.unwrap().status, 200, "{case}, {from}");
+            }
+            assert_eq!(calls.lock().unwrap().len(), 2);
+        }
+    }
+}
+
+/// Tracker #2507: a certificate that no cluster signed passes under the authority a person wrote down for
+/// it, whatever organization it is of. With a record the file counts only for the authority the record names.
+#[test]
+fn an_authority_written_down_counts_beside_a_record_only_when_it_is_that_one() {
+    for case in ["no record", "bound to it", "bound to its machine", "bound to another", "damaged"] {
+        for scheme in ["https", "http"] {
+            let h = Harness::new();
+            let home = &h.env.codex_home;
+            let ca = fixture_ca();
+            std::fs::create_dir_all(home.join("web")).unwrap();
+            std::fs::write(home.join("web/primary-ca.pem"), ca.pem()).unwrap();
+            match case {
+                "bound to it" => bind_to(home, "primary-node", &ca),
+                "bound to its machine" => {
+                    use sha2::Digest;
+                    bind_to(home, "primary-node", &fixture_ca());
+                    let file = home.join("primary.json");
+                    let mut record: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+                    let machine: String = sha2::Sha256::digest(ca.der()).iter().map(|byte| format!("{byte:02x}")).collect();
+                    record["machine_sha256"] = json!(machine);
+                    std::fs::write(file, record.to_string()).unwrap();
+                }
+                "bound to another" => bind_to(home, "primary-node", &fixture_ca()),
+                "damaged" => std::fs::write(home.join("primary.json"), "{").unwrap(),
+                _ => {}
+            }
+            let listener = TcpListener::bind((lan_ip(), 0)).unwrap();
+            let mut env = h.env.clone();
+            env.primary_api_url = Some(format!("{scheme}://{}", listener.local_addr().unwrap()));
+            env.api_cookie = Some("ragon_device=synthetic-fixture".into());
+            // What the primary itself shows names it; the other is of a machine of the person's own.
+            let shown = if case.starts_with("bound to it") {
+                cluster_tls_config(&ca, "primary-node")
+            } else {
+                tls_config_of(&ca, "Example", vec![lan_ip().to_string()])
+            };
+            let _request = serve_tls_once(listener, shown);
+            let reply = ApiClient::primary(&env).and_then(|client| client.unwrap().request("GET", "/api/automations", None));
+            assert_eq!(reply.is_ok(), matches!(case, "no record" | "bound to it" | "bound to its machine"), "{case}, {scheme}: {reply:?}");
+        }
+    }
 }
 
 /// Tracker #2507: a former primary still has a certificate with the cluster's names. It gets no cookie,
@@ -1776,7 +1908,7 @@ fn a_former_primary_of_the_cluster_gets_no_cookie() {
                 std::fs::write(nodes.join(node).join("ca.pem"), ca.pem()).unwrap();
             }
             if case != "joined" {
-                std::fs::write(h.env.codex_home.join("auth.json"), r#"{"version":2,"active":"primary-node","entries":{}}"#).unwrap();
+                bind_to(&h.env.codex_home, "primary-node", &ca);
             }
             if case == "written down" {
                 std::fs::create_dir_all(h.env.codex_home.join("web")).unwrap();

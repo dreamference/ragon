@@ -29,6 +29,10 @@ use crate::bridge::ApprovalKind;
 /// `Authorization` value. Anything else is the device cookie (`ragon_device=…`).
 pub const BEARER: &str = "Bearer ";
 
+/// Why a connection failed when `ragon web` knows the bridge and serves it no more: its account is not
+/// the one served, or the computer was signed in to another primary.
+pub const NOT_SERVED: &str = "ragon web on this machine does not serve this bridge (403)";
+
 /// The header line that carries the bridge's credential to `ragon web`: the binding key the primary
 /// minted for this Signal account (AUTH §14.1) as a Bearer, or the 0.9.8 device cookie.
 pub fn credential_line(credential: &str) -> String {
@@ -610,7 +614,10 @@ impl Connection {
             Some(_) => headers.insert(header::AUTHORIZATION, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
             None => headers.insert(header::COOKIE, HeaderValue::from_str(cookie).map_err(|err| err.to_string())?),
         };
-        let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| format!("ragon web refused the bridge: {err}"))?;
+        let (socket, _) = tokio_tungstenite::client_async(request, stream).await.map_err(|err| match err {
+            tokio_tungstenite::tungstenite::Error::Http(response) if response.status().as_u16() == 403 => NOT_SERVED.to_string(),
+            err => format!("ragon web refused the bridge: {err}"),
+        })?;
         let (sink, mut stream) = socket.split();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         tokio::spawn(async move {

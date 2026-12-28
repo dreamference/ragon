@@ -105,6 +105,7 @@ Test commands: the launcher and the crates built into `ragon` run in the export 
 | `ragon-rs/digest` | agent | 3,088 | 46 | P |
 | `ragon-rs/advise` | agent | 2,528 | 55 | P |
 | `ragon-rs/node-locator` (byte-identical copy in `ragon-web-rs`) | nodes | 2,377 | 48 | S |
+| `ragon-rs/primary-store` | security | 1,082 | 14 | S |
 | `ragon-rs/names` | web | 2,294 | 40 | P |
 | `ragon-rs/log` | agent | 2,106 | 20 | P |
 | `ragon-rs/node-package` | release | 2,059 | 50 | P |

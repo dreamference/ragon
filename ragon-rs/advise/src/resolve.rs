@@ -246,11 +246,3 @@ pub fn hook_registration(resolved: Option<&Resolved>, level: Level, binary: &str
     };
     vec![entry("PostToolUse"), entry("Stop")]
 }
-
-/// ADV-N4: printed by `ragon node use` before a coding session starts on a node that advertises `advisor=1`.
-pub fn forced_use_warning(node: &str) -> String {
-    format!(
-        "Warning: {node} is the advisor node. A coding session there fights the advisor's page cache and slows every consult; \
-         the session will run, and the advisor's queue rule still applies. Use another node for coding."
-    )
-}

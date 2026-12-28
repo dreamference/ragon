@@ -424,6 +424,7 @@ def test_rust_only_table_and_json_with_windows_source_root(tmp_path):
         "rust:ragon-launcher:update",
         "rust:ragon-masking",
         "rust:ragon-node-locator",
+        "rust:ragon-primary-store",
         "rust:ragon-remote-node",
         "rust:ragon-safegit",
         "rust:ragon-same-file",

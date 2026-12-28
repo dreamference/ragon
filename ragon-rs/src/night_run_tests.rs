@@ -362,9 +362,13 @@ fn model_server_stub(listing_size: usize) -> (String, std::thread::JoinHandle<Ve
         let mut asked = Vec::new();
         loop {
             let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
             let mut reader = BufReader::new(stream);
             let mut request = String::new();
-            reader.read_line(&mut request).unwrap();
+            // A TLS greeting is no request of a client that speaks plain HTTP.
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
             let mut length = 0;
             loop {
                 let mut header = String::new();
@@ -411,4 +415,56 @@ fn a_model_list_over_the_byte_limit_gives_no_judge() {
         assert_eq!(asked, expected.map(|_| "served".to_string()).into_iter().collect::<Vec<_>>());
     }
     std::fs::remove_dir_all(logs).unwrap();
+}
+
+#[test]
+fn with_a_sign_in_only_its_proven_primary_is_asked_to_judge() {
+    use std::io::Write as _;
+    let logs = scratch("judge-bound");
+    let home = crate::auth::ragon_home().unwrap();
+    let record = crate::auth::store::Primary {
+        primary_id: "p1".into(), primary_name: "p1".into(), authority_sha256: "ab".repeat(32),
+        machine_sha256: None, kind: None, generation: None, key_mark: None,
+    };
+    crate::auth::store::bind(&home, None, record, false).unwrap();
+    let (host, handle) = model_server_stub(4096);
+    let judge = server_judge(&host, &logs).unwrap();
+    assert_eq!(judge("issue", "a", "b"), None);
+    let mut stop = std::net::TcpStream::connect(host.trim_start_matches("http://")).unwrap();
+    stop.write_all(b"GET /stop HTTP/1.1\r\n\r\n").unwrap();
+    assert!(handle.join().unwrap().is_empty(), "nothing was sent to a server that proved nothing");
+}
+
+#[test]
+fn the_primary_signed_in_to_judges_and_gets_its_own_bearer() {
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+    let server = runtime.block_on(async {
+        let server = MockServer::start().await;
+        let models = json!({"data": [{"id": "served"}]});
+        Mock::given(method("GET")).and(path("/v1/models")).respond_with(ResponseTemplate::new(200).set_body_json(models)).mount(&server).await;
+        let rated = json!({"choices": [{"message": {"content": "RATING_A: 3\nRATING_B: 8"}}]});
+        Mock::given(method("POST")).and(path("/v1/chat/completions")).and(header("authorization", "Bearer night-account"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(rated)).mount(&server).await;
+        server
+    });
+    let info = json!({"node_id": "p1", "primary_id": "p1", "accounts": true, "follows": null});
+    let gate = crate::test_tls_gate::TlsGate::with_info(&server.uri(), Some(info.to_string()));
+    let home = crate::auth::ragon_home().unwrap();
+    let entry = crate::auth::test_sign_in::account_entry("p1", "night-account", "refresh");
+    crate::auth::test_sign_in::sign_in(&home, "p1", &gate.ca_pem, Some(&entry));
+    crate::proxy::trust_node_ca(gate.ca_pem.as_bytes(), Some("p1"), &gate.gate);
+    let logs = scratch("judge-proven");
+    let judge = server_judge(&gate.gate, &logs).unwrap();
+    assert_eq!(judge("issue", "a", "b"), Some((3.0, 8.0)));
+
+    // A key of the run binds as a sign-in does: a server that proves nothing gets no question.
+    let signed_in = crate::auth::store::primary(&home).unwrap().unwrap();
+    assert!(crate::auth::store::sign_out(&home, &signed_in).unwrap());
+    // SAFETY: every test here runs in a process of its own.
+    unsafe { std::env::set_var("RAGON_API_KEY", "sk-ragon-night") };
+    let asked = runtime.block_on(server.received_requests()).unwrap().len();
+    assert_eq!(judge("issue", "a", "b"), None);
+    assert_eq!(runtime.block_on(server.received_requests()).unwrap().len(), asked);
 }

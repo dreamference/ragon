@@ -144,7 +144,8 @@ class NodeAdvertiser:
         ):
             _say(
                 "❌ Avahi is not installed, so this node cannot be advertised: `sudo apt install avahi-daemon`, "
-                "then run this again. Until then a client reaches it with RAGON_NODE=<this machine's address>."
+                "then run this again. Until then sign in to it by address: "
+                "ragon login --primary https://<this machine's address>:8000."
             )
             return False
         node_id = NodeIdentity.ensure()

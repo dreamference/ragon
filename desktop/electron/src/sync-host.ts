@@ -28,7 +28,7 @@ import https from "node:https";
 import net from "node:net";
 import path from "node:path";
 
-import { machineCaFrom } from "./admin-connection";
+import { authorityAt, boundPrimary } from "./stored-sign-in";
 import { askRoot, canonicalRoot } from "./ask";
 import { mayAnswerFrom } from "../../ui/src/approval-scope";
 import { codexHome, oldHome, userHome } from "./bridge";
@@ -267,14 +267,17 @@ export function readConfig(env: NodeJS.ProcessEnv = process.env, platform: NodeJ
   if (!isObject(status)) return null;
   const hub = hubBase(status.hub);
   if (!hub) return null;
+  const own = userHome(env, platform);
   let ca: string | null = null;
   if (hub.startsWith("https:")) {
     const node = text(status.hub_node);
     if (!node || !/^[A-Za-z0-9._-]+$/.test(node) || !/[^.]/.test(node) || status.device !== id) return null;
-    ca = machineCaFrom(home, node);
+    // The hub is the web page of the primary in the record; another machine gets nothing.
+    const primary = boundPrimary(home);
+    if (!own || primary?.id !== node) return null;
+    ca = authorityAt(home, own, primary, new URL(hub));
     if (!ca) return null;
   }
-  const own = userHome(env, platform);
   // A folder excluded in the old home folder stays excluded.
   const exclude = [own, oldHome(env, platform)].flatMap((folder) => folder ? excluded(folder) : []);
   return { device: id, secret, hub, exclude, ...(ca ? { ca } : {}) };

@@ -199,17 +199,69 @@ fn a_stop_request_from_the_supervisor_ends_the_server_cleanly_within_its_grace()
 }
 
 /// `GET /ragon/v1/ca.pem` of a real `ragon web serve` that holds a certificate of its own answers
-/// the node authority's certificate, to anybody: a client pins it at its first contact.
+/// the node authority's certificate, to anybody: a client pins it at its first contact. The line
+/// `x-ragon-authority` beside it names the authority a sign-in is bound to: the machine's own.
 #[test]
 fn a_served_node_hands_out_its_certificate_authority_to_a_client_with_no_sign_in() {
     if std::env::var_os(CHILD_HOME).is_some() {
         return;
     }
+    let (head, body, authority) = served_authority(|_| {});
+    assert!(head.to_ascii_lowercase().contains("content-type: application/x-pem-file"), "{head}");
+    assert_eq!(body, authority);
+    assert!(!body.contains("PRIVATE KEY"), "{body}");
+    assert_eq!(named_authority(&head), Some(sha256_of(&authority)), "{head}");
+}
+
+/// In a cluster the line names the cluster's authority, the first certificate of what its machines
+/// trust; the certificate in the answer stays the machine's. A cluster authority that cannot be read
+/// leaves the line out: the machine's never stands in for it.
+#[test]
+fn a_served_node_of_a_cluster_names_the_authority_of_the_cluster() {
+    if std::env::var_os(CHILD_HOME).is_some() {
+        return;
+    }
+    let trust = |home: &Path| {
+        let dir = home.join(".local/share/dreamference/cluster-tls");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("trust.pem")
+    };
+    let cluster = tempfile::tempdir().unwrap();
+    let certificate = |name: &str| {
+        let dir = cluster.path().join(name);
+        ragon_web_server::node_tls::ensure(&dir, name, &ragon_web_server::node_tls::names(name, None)).unwrap();
+        std::fs::read_to_string(dir.join(ragon_web_server::node_tls::CA_CERT)).unwrap()
+    };
+    let (first, former) = (certificate("cluster"), certificate("former"));
+    let (head, body, authority) = served_authority(|home| std::fs::write(trust(home), format!("{first}{former}")).unwrap());
+    assert_eq!(body, authority);
+    assert_ne!(first, authority);
+    assert_eq!(named_authority(&head), Some(sha256_of(&first)), "{head}");
+    let (head, body, authority) = served_authority(|home| std::fs::write(trust(home), "cut short").unwrap());
+    assert_eq!(body, authority);
+    assert_eq!(named_authority(&head), None, "{head}");
+}
+
+/// The SHA-256 of the certificate in `pem`, in lowercase hex.
+fn sha256_of(pem: &str) -> String {
+    use rustls::pki_types::pem::PemObject;
+    let der = rustls::pki_types::CertificateDer::from_pem_slice(pem.as_bytes()).unwrap();
+    <sha2::Sha256 as sha2::Digest>::digest(&der).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn named_authority(head: &str) -> Option<String> {
+    head.lines().filter_map(|line| line.split_once(": ")).find(|(name, _)| name.eq_ignore_ascii_case("x-ragon-authority")).map(|(_, value)| value.trim().to_string())
+}
+
+/// What `GET /ragon/v1/ca.pem` answers on a node whose home `prepare` completed: its head and body,
+/// and the certificate of the node's own authority.
+fn served_authority(prepare: impl FnOnce(&Path)) -> (String, String, String) {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let tls_dir = home.join(ragon_web_server::tls::TLS_DIR);
     ragon_web_server::node_tls::ensure(&tls_dir, "node-ca", &ragon_web_server::node_tls::names("node-ca", None)).unwrap();
     let authority = std::fs::read_to_string(tls_dir.join(ragon_web_server::node_tls::CA_CERT)).unwrap();
+    prepare(&home);
     let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
     let log_path = dir.path().join("server.log");
     let log = std::fs::File::create(&log_path).unwrap();
@@ -237,9 +289,7 @@ fn a_served_node_hands_out_its_certificate_authority_to_a_client_with_no_sign_in
     let answer = answer.unwrap_or_else(|why| panic!("no answer: {why}\n{log}"));
     let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_else(|| panic!("no answer: {answer}\n{log}"));
     assert!(head.starts_with("HTTP/1.1 200 "), "{head}\n{body}\n{log}");
-    assert!(head.to_ascii_lowercase().contains("content-type: application/x-pem-file"), "{head}");
-    assert_eq!(body, authority);
-    assert!(!body.contains("PRIVATE KEY"), "{body}");
+    (head.to_string(), body.to_string(), authority)
 }
 
 const STOP_HOME: &str = "RAGON_WEB_STOP_COMMAND_TEST_HOME";

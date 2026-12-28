@@ -36,6 +36,9 @@ def fixture(directory):
     requests = []
 
     class Gate(BaseHTTPRequestHandler):
+        # As the gate, which keeps a connection: a client looks the name up once.
+        protocol_version = "HTTP/1.1"
+
         def do_GET(self):
             body = routes[self.path]
             requests.append((self.headers["Host"], self.path))
@@ -60,7 +63,7 @@ def fixture(directory):
         subprocess.run(sys.argv[1:], env=env, check=True, timeout=120)
         name = f"fixture.local:{gate.server_port}"
         assert [path for host, path in requests if host == name] == [
-            *["/ragon/v1/info"] * 5, "/v1/models", "/ragon/v1/info", "/ragon/v1/ca.pem", "/ragon/v1/setup",
+            *["/ragon/v1/info"] * 5, "/v1/models", "/ragon/v1/info", "/ragon/v1/ca.pem", "/ragon/v1/info", "/ragon/v1/setup",
         ], requests
 
 

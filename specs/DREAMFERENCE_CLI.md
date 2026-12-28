@@ -690,7 +690,6 @@ A `sandbox = …` line left in an older file is ignored: the option was removed.
 | `DREAMFERENCE_RAGON_DRIVE` / `_CALENDAR` | on when connected | Switch Drive or Calendar off for a session in `/apps`, as `DREAMFERENCE_RAGON_GMAIL` does Gmail ([RAGON_APPS](./DREAMFERENCE_RAGON_APPS.md) §7) |
 | `DREAMFERENCE_SEARXNG_URL` | `http://127.0.0.1:8888` | SearXNG instance used by `ragon-search` and the MCP server's `web_search` |
 | `CODEX_HOME` | `~/.ragon` | `ragon`'s home folder: sessions, config, skills (`skills/`), the Night Shift queue (`night/`), audit results (`audit/`) |
-| `RAGON_NODE` | (unset) | On a client: the node one `ragon` command uses, by name, address or id, instead of the remembered one |
 | `RAGON_RELEASE_REPO` | `dreamference/ragon` | Where `ragon update` looks for releases, e.g. a fork |
 | `RAGON_RELEASE_API` | GitHub's API | Another API root for `install.sh` (the tests' stand-in server, or a draft release's) |
 | `RAGON_INSTALL_DIR`, `RAGON_VENV` | `~/.local/share/dreamference/ragon`, `~/.local/share/dreamference/venv` | Where `install.sh` puts the binaries and `ragon-admin`'s virtualenv. `RAGON_VENV` names a folder that is new, empty or the virtualenv of an earlier install; any other is refused before anything is written |

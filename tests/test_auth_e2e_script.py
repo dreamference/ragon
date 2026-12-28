@@ -820,7 +820,8 @@ def _local_read(
     """Runs E15's helper with `ragon` faked: the account read answers, the turn as given."""
     helper = _helper()
     (tmp_path / "home").mkdir()
-    (tmp_path / "home" / "auth.json").write_text("{}")
+    for name in ("auth.json", "primary.json"):
+        (tmp_path / "home" / name).write_text("{}")
     (tmp_path / "user").write_text("ann\n")
     calls: list[list[str]] = []
 
@@ -916,21 +917,21 @@ def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> No
     # The observation is the running app-server's account/read, not the gate (which reads auth.json).
     assert "account/read" in spec and "const serverAccount" in spec
     assert "account?.email" in spec and "username ??" not in spec
-    # A sign-out empties the active entry of auth.json and keeps the file.
+    # Signed in is the sign-in together with the record of its primary, not a file that is there.
     assert "existsSync(authFile), " not in spec and spec.count("expect(loginStored()") == 3
     assert "expect.poll(serverAccount" in spec
-    restore = spec.index("fs.writeFileSync(authFile, stored")
+    restore = spec.index("putBack(stored)")
     order = [
         restore,
         spec.index("signInThenReload(user, `${password}x-wrong`)", restore),
         spec.index("toBeNull()", spec.index("while (Date.now() < until)")),
-        spec.index("fs.rmSync(authFile", restore),
+        spec.index("putBack(signedOut)", restore),
         spec.index("signInThenReload(user, password)", restore),
         spec.index("Sign out last"),
     ]
     assert order == sorted(order)
     # Between the restored login and its removal the gate would read the file: the page is not reloaded
     # except by the in-flight sign-in itself.
-    stale = spec[restore : spec.index("fs.rmSync(authFile", restore)]
+    stale = spec[restore : spec.index("putBack(signedOut)", restore)]
     assert "page.reload()" not in stale and "expectSignedOut()" not in stale
     assert "gate-signin" in SCRIPT.read_text()

@@ -9,6 +9,9 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
+#[path = "support/tls_gate.rs"]
+#[allow(dead_code)]
+mod tls_gate;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
@@ -18,7 +21,7 @@ use std::sync::{Arc, Mutex};
 
 use ragon_launcher::auth::commands::{self, Cmd};
 use ragon_launcher::auth::signin_rpc::{self, NAME_TAKEN, REFUSED_IN_WORDS, UNREACHABLE, WRONG_CREDENTIALS};
-use ragon_launcher::auth::switcher;
+use ragon_launcher::auth::{pin, store};
 use serde_json::{Value, json};
 
 /// The issuer is a process variable: the tests that set it run one at a time.
@@ -34,7 +37,7 @@ fn tempdir(name: &str) -> PathBuf {
 fn token(user: &str, role: &str) -> String {
     use base64::Engine;
     let enc = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "https://api.openai.com/auth": {"chatgpt_plan_type": role}})))
+    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"sub": format!("uid-{user}"), "preferred_username": user, "https://ragon.dev/auth": {"org": "p1"}, "https://api.openai.com/auth": {"chatgpt_plan_type": role}})))
 }
 
 fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
@@ -72,7 +75,7 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
             let name = parsed["username"].as_str().unwrap_or("");
             let tokens = |user: &str, role: &str| json!({"id_token": token(user, role), "access_token": "at", "refresh_token": "rt"});
             let (status, answer) = match (method.as_str(), path.as_str()) {
-                ("GET", "/ragon/v1/info") => (200, json!({"node_id": "n1", "node_name": "box", "primary_id": "p1", "primary_name": "main-box"})),
+                ("GET", "/ragon/v1/info") => (200, json!({"node_id": "p1", "node_name": "box", "primary_id": "p1", "primary_name": "main-box", "accounts": true, "follows": null})),
                 ("GET", "/ragon/v1/setup") => (200, json!({"setup": false, "accounts": true, "password_login": true, "local": false, "node": "main-box", "company": false})),
                 ("POST", "/api/accounts/deviceauth/usercode") => (200, json!({"device_auth_id": "d1", "user_code": "ABCD-1234", "interval": "0"})),
                 ("POST", "/api/accounts/deviceauth/token") => {
@@ -104,39 +107,32 @@ fn start_stub(approve_after: usize) -> (String, Arc<Mutex<Vec<String>>>) {
             let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
         }
     });
-    (gate, seen)
+    let front = tls_gate::TlsGate::before(&gate);
+    // SAFETY: each test runs in a process of its own.
+    unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&front.ca_pem)) };
+    (front.gate, seen)
+}
+
+fn access_token(home: &std::path::Path) -> String {
+    let entry: Value = serde_json::from_slice(&std::fs::read(home.join("auth.json")).unwrap()).unwrap();
+    entry["tokens"]["access_token"].as_str().unwrap().to_string()
 }
 
 #[test]
-async fn the_device_form_is_forwarded_with_the_issuer_and_the_stub_answers_in_codexs_shape() {
+async fn the_device_form_waits_for_the_approval_and_stores_the_sign_in() {
     let (gate, seen) = start_stub(2);
-    let args: Vec<String> = vec!["--device-auth".into()];
-    let Ok(Cmd::Forward(forward)) = commands::parse_login(&args) else { panic!("device auth is forwarded to Codex") };
-    assert_eq!(commands::with_issuer(forward, &gate), ["login", "--device-auth", "--experimental_issuer", gate.as_str()]);
-
-    // What Codex's unpatched client does: user code, poll through 403, exchange the code.
-    let client = reqwest::Client::new();
-    let code: Value = client.post(format!("{gate}/api/accounts/deviceauth/usercode")).json(&json!({"client_id": "c"})).send().await.unwrap().json().await.unwrap();
-    assert_eq!(code["user_code"], "ABCD-1234");
-    let mut pending = 0;
-    let approved = loop {
-        let answer = client
-            .post(format!("{gate}/api/accounts/deviceauth/token"))
-            .json(&json!({"device_auth_id": code["device_auth_id"], "user_code": code["user_code"]}))
-            .send()
-            .await
-            .unwrap();
-        if answer.status() == 403 {
-            pending += 1;
-            continue;
-        }
-        break answer.json::<Value>().await.unwrap();
-    };
-    assert_eq!(pending, 2);
-    let body = json!({"grant_type": "authorization_code", "code": approved["authorization_code"], "redirect_uri": format!("{gate}/deviceauth/callback"), "code_verifier": approved["code_verifier"]});
-    let tokens: Value = client.post(format!("{gate}/oauth/token")).json(&body).send().await.unwrap().json().await.unwrap();
-    assert_eq!(tokens["access_token"], "at");
-    assert!(seen.lock().unwrap().iter().any(|line| line.contains("/deviceauth/callback")));
+    let home = tempdir("form");
+    let (mut input, mut out) = (std::io::Cursor::new(Vec::new()), Vec::new());
+    let mut io = commands::Io { input: &mut input, out: &mut out, tty: false };
+    let outcome = commands::run("login", &["--device-auth".to_string()], &gate, &home, &mut io).await.unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!((outcome.code, outcome.forward), (0, None), "{out}");
+    assert!(out.contains("ABCD-1234") && out.contains(&format!("{gate}/codex/device")), "{out}");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.iter().filter(|line| line.contains("/deviceauth/token")).count(), 3, "two refusals, then the approval");
+    assert!(seen.iter().any(|line| line.contains("/deviceauth/callback")));
+    assert_eq!(access_token(&home), "at");
+    assert_eq!(store::primary(&home).unwrap().unwrap().primary_id, "p1");
 }
 
 #[test]
@@ -150,16 +146,19 @@ async fn the_signin_rpc_keeps_the_text_as_typed_and_writes_the_active_entry() {
     assert_eq!((ok.username.as_str(), ok.role.as_str(), ok.must_change_password), (" ann ", "admin", false));
     assert_eq!(ok.issuer, gate);
     assert!(seen.lock().unwrap().iter().any(|line| line.contains(r#""username":" ann ""#) && line.contains(r#""password":" pw ""#)));
-    let state = switcher::read_state(&home).unwrap();
-    assert_eq!(state.entries["p1"]["tokens"]["access_token"], "at");
+    assert_eq!(access_token(&home), "at");
 
-    let empty = signin_rpc::sign_in(&home, false, "empty", "").await.unwrap();
+    // Another account takes its place only after a sign-out: here each has a home of its own.
+    let empty = signin_rpc::sign_in(&tempdir("signin-empty"), false, "empty", "").await.unwrap();
     assert_eq!(empty.username, "empty");
 
     assert_eq!(signin_rpc::sign_in(&home, false, "ann", "wrong").await.unwrap_err().code, WRONG_CREDENTIALS);
-    assert_eq!(signin_rpc::sign_in(&home, true, "taken", "x").await.unwrap_err().code, NAME_TAKEN);
-    assert_eq!(signin_rpc::sign_in(&home, true, "bad name", "x").await.unwrap_err().code, NAME_TAKEN);
-    assert_eq!(signin_rpc::sign_in(&home, true, "newbie", "x").await.unwrap().username, "newbie");
+    // Beside a sign-in the question of the replacement comes first, and nothing is asked for at the primary.
+    assert_eq!(signin_rpc::sign_in(&home, true, "taken", "x").await.unwrap_err().code, REFUSED_IN_WORDS);
+    assert!(!seen.lock().unwrap().iter().any(|line| line.contains("taken")), "an account was asked for before the question");
+    assert_eq!(signin_rpc::sign_in(&tempdir("signin-taken"), true, "taken", "x").await.unwrap_err().code, NAME_TAKEN);
+    assert_eq!(signin_rpc::sign_in(&tempdir("signin-bad-name"), true, "bad name", "x").await.unwrap_err().code, NAME_TAKEN);
+    assert_eq!(signin_rpc::sign_in(&tempdir("signin-newbie"), true, "newbie", "x").await.unwrap().username, "newbie");
 }
 
 #[test]
@@ -185,7 +184,7 @@ async fn the_signin_rpc_requires_replacement_before_storing_the_account() {
     let signed_in = signin_rpc::sign_in_with_replacement(&home, false, "reset", "fixture-temporary", Some(" fixture-new ")).await.unwrap();
     assert_eq!(signed_in.username, "reset");
     assert!(!signed_in.must_change_password);
-    assert_eq!(switcher::read_state(&home).unwrap().entries["p1"]["tokens"]["access_token"], "at");
+    assert_eq!(access_token(&home), "at");
 }
 
 #[test]

@@ -146,7 +146,6 @@ def terminal(tmp_path: Path):
         directory.mkdir()
     subprocess.run(["git", "init", "-q", str(work)], check=True)
     _paired_home(home, server.server_address[1])
-    (codex_home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "sk-test-seeded"}))
     (codex_home / "config.toml").write_text(
         f'model_provider = "openai-custom"\n\n[projects."{work}"]\ntrust_level = "trusted"\n'
     )
@@ -154,6 +153,7 @@ def terminal(tmp_path: Path):
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
         "CODEX_HOME": str(codex_home),
+        "RAGON_API_KEY": "sk-ragon-test-seeded",
         "TERM": "xterm-256color",
         "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{server.server_address[1]}",
         "DREAMFERENCE_CONFIG_PATH": str(tmp_path / "none.toml"),

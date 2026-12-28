@@ -126,9 +126,14 @@ fn secure_server_named(dir: &Path, node_id: &str, san: &str) -> Option<(Server, 
     std::fs::create_dir_all(root.join("v1")).ok()?;
     std::fs::create_dir_all(root.join("ragon").join("v1")).ok()?;
     std::fs::write(root.join("v1").join("models"), MODELS).ok()?;
-    std::fs::write(root.join("ragon").join("v1").join("info"), format!(r#"{{"node_id":"{node_id}","accounts":true}}"#)).ok()?;
+    std::fs::write(root.join("ragon").join("v1").join("info"), format!(r#"{{"node_id":"{node_id}","primary_id":"{node_id}","accounts":true,"follows":null}}"#)).ok()?;
     std::fs::copy(dir.join("ca.pem"), root.join("ragon").join("v1").join("ca.pem")).ok()?;
     let port = free_port();
+    Some((serve(dir, port)?, format!("https://localhost:{port}"), dir.join("ca.pem")))
+}
+
+/// The server of [`secure_server_named`] at `port`, from the files it made.
+fn serve(dir: &Path, port: u16) -> Option<Server> {
     let child = Command::new("openssl")
         .args(["s_server", "-WWW", "-quiet", "-accept"])
         .arg(port.to_string())
@@ -136,7 +141,7 @@ fn secure_server_named(dir: &Path, node_id: &str, san: &str) -> Option<(Server, 
         .arg(dir.join("cert.pem"))
         .arg("-key")
         .arg(dir.join("key.pem"))
-        .current_dir(&root)
+        .current_dir(dir.join("www"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -145,7 +150,7 @@ fn secure_server_named(dir: &Path, node_id: &str, san: &str) -> Option<(Server, 
         .ok()?;
     for _ in 0..50 {
         if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            return Some((child, format!("https://localhost:{port}"), dir.join("ca.pem")));
+            return Some(child);
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -348,9 +353,13 @@ async fn the_start_trusts_the_pinned_ca_before_the_readiness_wait() {
     assert!(std::env::var_os(super::auth::CA_ENV).is_none());
     assert!(wait_for_model_within(&host, Duration::from_secs(1), Duration::from_millis(200), &|| false).await.is_err());
     let pinned = pin::path(&codex_home, "t-node");
-    assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), Some(pinned.clone()));
-    // The pin has the lines of a PEM file; openssl on Windows ends its lines with CR LF.
-    assert_eq!(std::fs::read_to_string(&pinned).unwrap(), std::fs::read_to_string(&ca).unwrap().replace("\r\n", "\n"));
+    // Before anybody confirmed it, this process alone trusts what the node shows.
+    assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), None);
+    assert!(!codex_home.join("nodes").exists() && std::env::var_os(super::auth::CA_ENV).is_none());
+    let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
+    assert_eq!(model.id, "t-model");
+    std::fs::create_dir_all(pinned.parent().unwrap()).unwrap();
+    std::fs::copy(&ca, &pinned).unwrap();
     assert_eq!(super::auth::trust_pinned_ca(&host, &codex_home).await.unwrap(), Some(pinned.clone()));
     assert_eq!(std::env::var_os(super::auth::CA_ENV), Some(pinned.into_os_string()));
     let (model, _) = wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
@@ -388,9 +397,12 @@ fn bare_machine(dir: &Path) -> PathBuf {
     codex_home
 }
 
-/// The pairing of an earlier start: the primary `id` met at the name `label`, its CA pinned.
+/// The sign-in of an earlier start: the primary `id` met at the name `label`, its CA pinned.
 fn pair_with(codex_home: &Path, label: &str, id: &str, ca: &Path) -> PathBuf {
-    pin::meet(codex_home, label, id, &std::fs::read_to_string(ca).unwrap().replace("\r\n", "\n")).unwrap();
+    use super::auth::test_sign_in::{account_entry, sign_in};
+    let pem = std::fs::read_to_string(ca).unwrap().replace("\r\n", "\n");
+    pin::meet(codex_home, label, id, &pem).unwrap();
+    sign_in(codex_home, id, &pem, Some(&account_entry(id, "access", "refresh")));
     pin::path(codex_home, id)
 }
 
@@ -398,12 +410,11 @@ fn ca_env() -> Option<std::ffi::OsString> {
     std::env::var_os(super::auth::CA_ENV)
 }
 
-/// Codex is handed `pinned` and no other file. A folder can have two names, and the launcher resolves
-/// the one it is given: a link's target on Unix, on Windows the long name of a short one, such as
-/// `RUNNER~1` in GitHub's temporary folder (tracker #4067). So the files are compared, not the names.
+/// Codex is handed the certificate in `pinned`, from the pin or from the store of authorities.
 fn assert_trusts(pinned: &Path) {
     let handed = PathBuf::from(ca_env().expect("Codex is handed no CA"));
-    assert_eq!(std::fs::canonicalize(&handed).unwrap(), std::fs::canonicalize(pinned).unwrap());
+    let mark = |file: &Path| pin::fingerprint(&std::fs::read_to_string(file).unwrap());
+    assert_eq!(mark(&handed), mark(pinned));
 }
 
 fn set_env(name: &str, value: impl AsRef<std::ffi::OsStr>) {
@@ -494,11 +505,11 @@ async fn exec_server_remote_keeps_a_ca_the_caller_set() {
     assert_eq!(ca_env(), Some(ca.into_os_string()));
 }
 
-/// Bug #2685: with the primary away, exec-server still starts (its own loop retries the
-/// registration), with the CA already pinned for that address; nothing asks the primary.
+/// Bug #2685: with the primary away, exec-server does not fail. The saved sign-in waits until the
+/// primary is back and proved itself; a key of the caller starts at once under the pinned CA.
 #[test]
-async fn exec_server_remote_with_the_primary_away_uses_the_pinned_ca() {
-    let Some(dir) = in_child("exec_server_remote_with_the_primary_away_uses_the_pinned_ca", "execaway") else {
+async fn exec_server_remote_waits_for_a_primary_that_is_away_and_goes_on_when_it_is_back() {
+    let Some(dir) = in_child("exec_server_remote_waits_for_a_primary_that_is_away_and_goes_on_when_it_is_back", "execaway") else {
         return;
     };
     let Some((server, host, ca)) = secure_server(&dir, "t-primary") else {
@@ -506,8 +517,23 @@ async fn exec_server_remote_with_the_primary_away_uses_the_pinned_ca() {
         return;
     };
     let codex_home = bare_machine(&dir);
+    super::destination::without_vpn();
     let pinned = pair_with(&codex_home, "localhost", "t-primary", &ca);
+    let stored = std::fs::read(codex_home.join("auth.json")).unwrap();
     drop(server);
+    let waiting = prepare_exec_server(&host);
+    tokio::pin!(waiting);
+    assert!(tokio::time::timeout(Duration::from_secs(3), &mut waiting).await.is_err(), "it waits");
+    assert!(ca_env().is_none(), "nothing is handed over before the proof");
+    assert_eq!(std::fs::read(codex_home.join("auth.json")).unwrap(), stored, "the sign-in is kept");
+    let port: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
+    let server = serve(&dir, port).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), waiting).await.expect("it goes on").unwrap();
+    assert_trusts(&pinned);
+    drop(server);
+    // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
+    unsafe { std::env::remove_var(super::auth::CA_ENV) }
+    set_env("CODEX_API_KEY", "key");
     prepare_exec_server(&host).await.unwrap();
     assert_trusts(&pinned);
 }
@@ -526,6 +552,7 @@ async fn exec_server_remote_with_an_unresolved_name_uses_the_pinned_ca() {
     let codex_home = bare_machine(&dir);
     let pinned = pair_with(&codex_home, "away.lan.invalid", "t-primary", &ca);
     super::destination::fake_vpn_nothing_resolves("vpn.invalid", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
+    set_env("CODEX_API_KEY", "key");
     prepare_exec_server("https://away.lan.invalid:8000").await.unwrap();
     assert_trusts(&pinned);
 }
@@ -553,26 +580,28 @@ async fn exec_server_remote_never_pins_a_host_at_first_use() {
 }
 
 /// Bug #2761, scheme: the saved sign-in is never sent over plain HTTP to a host that is not this
-/// machine; a loopback address and a key or SigV4 of the caller are not the saved sign-in.
+/// machine, nor to a loopback address, which proves nothing; a key or SigV4 of the caller is not the
+/// saved sign-in.
 #[test]
-async fn exec_server_remote_sends_the_saved_sign_in_only_over_https_or_loopback() {
-    let Some(dir) = in_child("exec_server_remote_sends_the_saved_sign_in_only_over_https_or_loopback", "execscheme") else {
+async fn exec_server_remote_sends_the_saved_sign_in_only_over_https() {
+    let Some(dir) = in_child("exec_server_remote_sends_the_saved_sign_in_only_over_https", "execscheme") else {
         return;
     };
     let _ = bare_machine(&dir);
     assert!(prepare_exec_server("http://192.0.2.7:8000").await.is_err());
     assert!(prepare_exec_server("https://registry.example:8000").await.is_err(), "no pin for the host");
-    prepare_exec_server("http://127.0.0.1:8000").await.unwrap();
+    assert!(prepare_exec_server("http://127.0.0.1:8000").await.is_err());
+    prepare_exec_server_with("http://127.0.0.1:8000", &["--aws-sigv4"]).await.unwrap();
     prepare_exec_server_with("http://192.0.2.7:8000", &["--aws-sigv4"]).await.unwrap();
     set_env("CODEX_API_KEY", "key");
     prepare_exec_server("http://192.0.2.7:8000").await.unwrap();
 }
 
-/// Bug #2761, account: with two primaries signed in, the one whose address is given is the active
-/// entry, so the other's credential is never sent to it.
+/// Bug #2761, account: the saved sign-in belongs to one primary. At another one, known by its pin or
+/// not, nothing starts and the sign-in stays as it is.
 #[test]
-async fn exec_server_remote_uses_the_saved_sign_in_of_the_primary_it_is_given() {
-    let Some(dir) = in_child("exec_server_remote_uses_the_saved_sign_in_of_the_primary_it_is_given", "execscope") else {
+async fn exec_server_remote_never_uses_the_saved_sign_in_at_another_primary() {
+    let Some(dir) = in_child("exec_server_remote_never_uses_the_saved_sign_in_at_another_primary", "execscope") else {
         return;
     };
     let Some((_server, host, ca)) = secure_server(&dir, "t-b") else {
@@ -580,11 +609,14 @@ async fn exec_server_remote_uses_the_saved_sign_in_of_the_primary_it_is_given() 
         return;
     };
     let codex_home = bare_machine(&dir);
+    super::destination::without_vpn();
     pair_with(&codex_home, "localhost", "t-b", &ca);
-    std::fs::write(codex_home.join("auth.json"), r#"{"version":2,"active":"t-a","entries":{"t-a":{},"t-b":{}}}"#).unwrap();
-    prepare_exec_server(&host).await.unwrap();
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).unwrap()).unwrap();
-    assert_eq!(saved["active"], "t-b");
+    pair_with(&codex_home, "a.lan.invalid", "t-a", &ca);
+    let stored = std::fs::read(codex_home.join("auth.json")).unwrap();
+    assert!(prepare_exec_server(&host).await.is_err());
+    assert!(ca_env().is_none());
+    assert_eq!(std::fs::read(codex_home.join("auth.json")).unwrap(), stored);
+    assert_eq!(super::auth::store::primary(&codex_home).unwrap().unwrap().primary_id, "t-a");
 }
 
 /// Bug #2762: a destination on the VPN is used only after the launcher proved the node under its
@@ -609,8 +641,8 @@ async fn exec_server_remote_refuses_the_saved_sign_in_at_an_unproven_vpn_destina
 }
 
 /// Bug #2762: a paired primary with a valid pin is reached over the VPN: the launcher proves the node
-/// under its pin (the name bound to the addresses the proof used, the pin the only root), makes its
-/// entry the active one and hands Codex the pin.
+/// under its pin (the name bound to the addresses the proof used, the pin the only root) and hands
+/// Codex the pin.
 #[test]
 async fn exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proof() {
     let Some(dir) = in_child("exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proof", "execproof") else {
@@ -624,15 +656,15 @@ async fn exec_server_remote_reaches_a_paired_primary_over_the_vpn_after_the_proo
     let port: u16 = host.rsplit(':').next().unwrap().parse().unwrap();
     let codex_home = bare_machine(&dir);
     let pinned = pair_with(&codex_home, NAME, "t-primary", &ca);
-    std::fs::write(codex_home.join("auth.json"), r#"{"version":2,"active":"t-a","entries":{"t-a":{},"t-primary":{}}}"#).unwrap();
+    let record = super::auth::store::primary(&codex_home).unwrap().unwrap();
+    let machine = record.authority_sha256.clone();
+    super::auth::store::update_authority(&codex_home, &record, machine.clone(), machine).unwrap();
     let remembered = ragon_node_locator::Node { node: "t-primary".into(), name: "primary".into(), remote: NAME.into(), address: NAME.into(), model_port: port, ..Default::default() };
     std::fs::write(codex_home.join(ragon_node_locator::NODE_FILE), remembered.render()).unwrap();
     let here = |_: &str, port: u16| vec![std::net::SocketAddr::from(([127, 0, 0, 1], port))];
     super::destination::fake_vpn_nothing_resolves("netbird.selfhosted", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
     super::exec_server::prepare_exec_server_remote(&format!("https://{NAME}:{port}"), &[], &here).await.unwrap();
     assert_trusts(&pinned);
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).unwrap()).unwrap();
-    assert_eq!(saved["active"], "t-primary");
     assert!(super::proxy::overlay_binding().is_some_and(|bound| bound.covers(&format!("https://{NAME}:{port}"))));
 }
 
@@ -689,6 +721,8 @@ async fn exec_server_remote_trusts_only_the_pin_of_a_paired_primary() {
     pair_with(&codex_home, "localhost", "t-primary", &ca);
     set_env("SSL_CERT_FILE", &other_ca);
     set_env(super::auth::CA_ENV, &other_ca);
+    assert!(prepare_exec_server(&impostor).await.is_err(), "the saved sign-in");
+    set_env("CODEX_API_KEY", "key");
     prepare_exec_server(&impostor).await.unwrap();
     assert!(!registration_arrives(&impostor).await, "another authority vouched for the server");
     // The WebSocket's configuration, which carries no sign-in, follows the same rule.
@@ -737,6 +771,7 @@ async fn exec_server_remote_never_looks_up_a_name_that_had_no_address_at_the_sta
     let here = |name: &String| std::net::ToSocketAddrs::to_socket_addrs(&(name.as_str(), 1)).is_ok_and(|mut found| found.any(|a| a.is_ipv4()));
     let (port, count) = decoy();
     let codex_home = bare_machine(&dir);
+    set_env("CODEX_API_KEY", "key");
     super::destination::fake_vpn_nothing_resolves("vpn.invalid", std::net::Ipv4Addr::new(100, 64, 0, 1).into());
     if let Some(name) = own.into_iter().chain(["later.localhost".to_string()]).find(here) {
         pair_with(&codex_home, &name, "t-primary", &ca);
@@ -768,6 +803,7 @@ async fn exec_server_remote_never_uses_a_proxy_for_the_primary_or_this_machine()
     super::destination::without_vpn();
     pair_with(&codex_home, "box.lan.invalid", "t-primary", &ca);
     let (port, count) = decoy();
+    set_env("CODEX_API_KEY", "key");
     let proxy = format!("http://127.0.0.1:{port}");
     let closed = free_port();
     let remotes = [
@@ -847,10 +883,8 @@ async fn exec_server_remote_renews_the_saved_sign_in_at_the_same_server() {
     // SAFETY: the test runs alone in its own child process, on a single-threaded runtime.
     unsafe { std::env::remove_var("CODEX_API_KEY") }
     pair_with(&codex_home, "localhost", "t-primary", &ca);
-    for remote in [host.as_str(), "http://127.0.0.1:8000"] {
-        prepare_exec_server(remote).await.unwrap();
-        assert_eq!(renewed_at(), format!("{remote}/oauth/token"));
-    }
+    prepare_exec_server(&host).await.unwrap();
+    assert_eq!(renewed_at(), format!("{host}/oauth/token"));
 }
 
 /// `--remote` twice (before and after `forward`) is never checked for one address and used for the
@@ -932,15 +966,33 @@ async fn on_the_nodes_own_machine_the_start_trusts_its_own_ca_before_the_wait() 
     assert_eq!(model.id, "t-model");
 }
 
+/// What `ragon login <line>` prints and its exit status, with `input` typed.
+async fn login_says(line: &str, host: &str, home: &Path, input: &str, tty: bool) -> (i32, String) {
+    use super::auth::commands::{Io, Login};
+    let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+    let mut out = Vec::new();
+    let mut io = Io { input: &mut input.as_bytes(), out: &mut out, tty };
+    let outcome = Login::parse(&words).unwrap().run(host, home, &mut io).await.unwrap();
+    (outcome.code, String::from_utf8(out).unwrap())
+}
+
+/// [`login_says`] of a form that answers one JSON line, whose exit status is always 0.
+async fn login_answers(line: &str, host: &str, home: &Path) -> serde_json::Value {
+    let (code, said) = login_says(line, host, home, "", false).await;
+    assert_eq!((code, said.lines().count()), (0, 1), "{said}");
+    serde_json::from_str(&said).unwrap()
+}
+
 /// FRONTDOOR R13 and OP24 in the paths every client uses: the start of the terminal and of the
-/// app-server (`reach_primary`), and the desktop app's and the editor extension's `login status
-/// --json` and `login --reset-pin --certificate`. Remembered silently, silent again after a
-/// renewal by the same authority, one question when another primary holds the name.
+/// app-server (`reach_primary`), and the windows' `login status --json`, `login --look --json` and
+/// `login --fingerprint --replace --json`. Silent again after a renewal by the same authority;
+/// another primary under the name changes nothing until the user agreed to that one.
 #[test]
-async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_one_does_not() {
-    use super::auth::commands::{Io, Met, ask_replaced, met_replaced, parse_login, status_json};
+async fn a_replaced_primary_stops_every_client_until_the_user_agrees_and_a_renewed_one_does_not() {
+    use super::auth::commands::{Login, status_json};
+    use super::auth::store;
     use super::auth::strings::Lang;
-    let Some(dir) = in_child("a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_one_does_not", "replaced") else {
+    let Some(dir) = in_child("a_replaced_primary_stops_every_client_until_the_user_agrees_and_a_renewed_one_does_not", "replaced") else {
         return;
     };
     let (first, second) = (dir.join("first"), dir.join("second"));
@@ -949,108 +1001,169 @@ async fn a_replaced_primary_stops_every_client_with_one_question_and_a_renewed_o
         std::fs::create_dir_all(folder).unwrap();
     }
     let set = |host: &str| unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", host) };
-    let Some((server, host, _)) = secure_server(&first, "t-first") else {
+    let without_accounts = |dir: &Path, id: &str| {
+        std::fs::write(dir.join("www/ragon/v1/info"), format!(r#"{{"node_id":"{id}","accounts":false}}"#)).unwrap();
+    };
+    let Some((server, host, ca)) = secure_server(&first, "t-first") else {
         eprintln!("no openssl on this machine: not run");
         return;
     };
+    without_accounts(&first, "t-first");
     set(&host);
-    // First connect, and again: silent.
     for _ in 0..2 {
         assert_eq!(super::reach_primary(false, false, &codex_home).await.unwrap(), host);
-        assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
     }
-    wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
+    // Until somebody confirmed it, only this process trusts what the primary showed.
+    let kept = || (codex_home.join("nodes").exists(), pin::user_certificate_copy(&dir, "t-first").exists());
+    let on_linux = cfg!(target_os = "linux");
+    assert_eq!(kept(), (false, false));
+    assert!(super::auth::start(&host, &codex_home, false).await.is_err());
+    assert_eq!(kept(), (false, false));
+
+    // A look says who is there and writes nothing.
+    let known = pin::fingerprint(&std::fs::read_to_string(&ca).unwrap());
+    let look = login_answers("--look --json", &host, &codex_home).await;
+    assert_eq!((look["id"].as_str(), look["certificate"].as_str()), (Some("t-first"), Some(known.as_str())), "{look}");
+    assert!(look["current"].is_null() && look["error"].is_null() && look["accounts"] == false, "{look}");
+    let status = status_json(&host, &codex_home, Lang::En).await;
+    assert_eq!(status["firstTrust"]["certificate"], known.as_str(), "{status}");
+    assert!(store::primary(&codex_home).unwrap().is_none());
+
+    // A first contact is confirmed once: without a terminal by its fingerprint only.
+    let (code, said) = login_says("--replace", &host, &codex_home, "y\n", false).await;
+    assert!(code == 1 && said.contains(&super::auth::prove::short_fingerprint(&known)), "{said}");
+    let wrong = login_answers(&format!("--fingerprint {} --json", "0".repeat(64)), &host, &codex_home).await;
+    assert_eq!(wrong["ok"], false, "{wrong}");
+    assert!(store::primary(&codex_home).unwrap().is_none());
+    let done = login_answers(&format!("--fingerprint {known} --json"), &host, &codex_home).await;
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(kept(), (true, on_linux));
+    let bound = store::primary(&codex_home).unwrap().unwrap();
+    assert_eq!((bound.primary_id.as_str(), bound.authority_sha256.as_str()), ("t-first", known.as_str()));
     let leaf = std::fs::read(first.join("cert.pem")).unwrap();
     drop(server);
 
     // Renewed by the same authority: another certificate, the same trust, no question.
     let (server, host, _) = secure_server(&first, "t-first").unwrap();
+    without_accounts(&first, "t-first");
     assert_ne!(std::fs::read(first.join("cert.pem")).unwrap(), leaf);
     set(&host);
     super::reach_primary(false, false, &codex_home).await.unwrap();
-    wait_for_model_within(&host, Duration::from_secs(5), Duration::from_millis(100), &|| false).await.unwrap();
-    assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
+    let status = status_json(&host, &codex_home, Lang::En).await;
+    assert!(status["replaced"].is_null() && status["firstTrust"].is_null() && status["reachable"] == true, "{status}");
     drop(server);
 
-    // A fresh primary under the old name: another id, another authority.
+    // A sign-in is stored there; then a fresh primary holds the name, with another id and authority.
+    let entry = serde_json::json!({"auth_mode":"apikey","OPENAI_API_KEY":"sk-ragon-fixture"});
+    let signed_in = store::replace(&codex_home, Some(&bound), store::Primary { generation: None, ..bound.clone() }, &entry, true).unwrap();
     let (server, host, ca) = secure_server(&second, "t-second").unwrap();
+    without_accounts(&second, "t-second");
     set(&host);
     let wanted = pin::fingerprint(&std::fs::read_to_string(&ca).unwrap());
     let started = std::time::Instant::now();
     let error = super::reach_primary(false, false, &codex_home).await.unwrap_err();
     assert!(started.elapsed() < Duration::from_secs(10), "said before the wait for the model");
-    assert!(error.to_string().contains("localhost was replaced") && error.to_string().contains("ragon login --reset-pin"), "{error}");
-    let replaced = error.downcast_ref::<pin::Replaced>().unwrap().clone();
-    let doc = status_json(&host, &codex_home, Lang::En).await;
-    assert_eq!(doc["replaced"], serde_json::json!({ "name": "localhost", "certificate": wanted }));
-    assert_eq!(doc["reachable"], false);
-    // One that does not show its authority is not reached either, though this system trusts it.
-    let shown = second.join("www").join("ragon").join("v1").join("ca.pem");
-    std::fs::remove_file(&shown).unwrap();
-    let store = std::env::var_os("SSL_CERT_FILE").unwrap();
-    unsafe { std::env::set_var("SSL_CERT_FILE", &ca) };
-    let doc = status_json(&host, &codex_home, Lang::En).await;
-    assert!(doc["reachable"] == false && doc["error"].as_str().is_some_and(|error| error.contains("not with the certificate")), "{doc}");
-    // Nor when the remembered certificate cannot be read: a folder in its place.
-    let held = pin::path(&codex_home, "t-first");
-    let kept = std::fs::read(&held).unwrap();
-    std::fs::remove_file(&held).unwrap();
-    std::fs::create_dir(&held).unwrap();
-    let doc = status_json(&host, &codex_home, Lang::En).await;
-    assert!(doc["reachable"] == false && doc["error"].as_str().unwrap().contains("remembered certificate"), "{doc}");
-    std::fs::remove_dir(&held).unwrap();
-    std::fs::write(&held, kept).unwrap();
-    // Nor when the record of who is trusted at this name is damaged.
-    let record = codex_home.join("nodes").join(".names").join("localhost.id");
-    let kept = std::fs::read(&record).unwrap();
-    std::fs::write(&record, "").unwrap();
-    let doc = status_json(&host, &codex_home, Lang::En).await;
-    assert!(doc["reachable"] == false && doc["error"].as_str().is_some_and(|error| error.contains("localhost.id")), "{doc}");
-    std::fs::write(&record, kept).unwrap();
-    unsafe { std::env::set_var("SSL_CERT_FILE", store) };
-    std::fs::copy(&ca, &shown).unwrap();
+    assert!(error.is::<pin::Replaced>() && error.to_string().contains("ragon login"), "{error}");
     assert!(super::auth::start(&host, &codex_home, false).await.is_err());
+    let status = status_json(&host, &codex_home, Lang::En).await;
+    assert_eq!(status["replaced"]["certificate"], wanted.as_str(), "{status}");
+    assert_eq!((&status["primaryId"], &status["apiKey"]), (&"t-first".into(), &true.into()), "{status}");
+    let look = login_answers("--look --json", &host, &codex_home).await;
+    assert_eq!(look["current"]["id"], "t-first", "{look}");
 
-    // Neither a no, an empty answer nor an ended input changes anything; each is one question.
-    for answer in ["n\n", "\n", ""] {
-        let mut out = Vec::new();
-        assert!(!ask_replaced(&replaced, &codex_home, &mut answer.as_bytes(), &mut out).unwrap());
-        assert_eq!(String::from_utf8(out).unwrap().matches("[y/N]").count(), 1);
-    }
-    assert!(!pin::path(&codex_home, "t-second").exists());
-
-    let words = |text: &str| text.split(' ').map(str::to_string).collect::<Vec<_>>();
-    let mut met = |line: &str, input: &str, tty: bool| {
-        let mut out = Vec::new();
-        let error = anyhow::Error::from(replaced.clone());
-        let met = met_replaced("login", &words(line), error, &codex_home, &mut Io { input: &mut input.as_bytes(), out: &mut out, tty });
-        (met, String::from_utf8(out).unwrap())
+    // Neither a no, an empty answer nor an ended input changes anything; each is one question. Nor
+    // does a call that leaves out the agreement, or that agreed to replace another primary.
+    let unchanged = || {
+        assert_eq!(store::primary(&codex_home).unwrap(), Some(signed_in.clone()));
+        assert_eq!(store::read_bound(&codex_home, &signed_in).unwrap(), Some(entry.clone()));
     };
-    // Without a terminal nothing is asked and nothing is read; the status stays one line of JSON.
-    let (refused, said) = met("--username ann --password-stdin", "y\n", false);
-    assert!(refused.is_err() && said.is_empty(), "{said}");
-    let (done, said) = met("status --json", "", false);
-    assert_eq!(done.unwrap(), Met::Done(0));
-    assert_eq!(serde_json::from_str::<serde_json::Value>(said.trim()).unwrap()["replaced"]["certificate"], wanted.as_str());
-    // The answer of a window names the certificate it was asked about: another one is not trusted.
-    let (done, _) = met(&format!("--reset-pin --certificate {}", "0".repeat(64)), "", false);
-    assert!(done.unwrap_err().to_string().contains("another certificate"));
-    assert!(!pin::path(&codex_home, "t-second").exists());
-    let (done, _) = met(&format!("--reset-pin --certificate {wanted}"), "", false);
-    assert_eq!(done.unwrap(), Met::Done(0));
-    assert!(parse_login(&words("--reset-pin --username ann")).is_err());
+    for answer in ["n\n", "\n", ""] {
+        let (code, said) = login_says(&format!("--fingerprint {wanted}"), &host, &codex_home, answer, true).await;
+        assert_eq!((code, said.matches("[y/N]").count()), (1, 1), "{said}");
+        unchanged();
+    }
+    for line in ["", " --replace --replaces t-other"] {
+        let refused = login_answers(&format!("--fingerprint {wanted}{line} --json"), &host, &codex_home).await;
+        assert_eq!(refused["ok"], false, "{refused}");
+        unchanged();
+    }
+    let words = |line: &str| line.split(' ').map(str::to_string).collect::<Vec<_>>();
+    assert!(Login::parse(&words("--replaces t-first --json")).is_err());
+    let mut out = Vec::new();
+    let mut io = super::auth::commands::Io { input: &mut "".as_bytes(), out: &mut out, tty: false };
+    let (_, former) = super::login_command("login", &words("--reset-pin --certificate x"), &codex_home, &mut io).await.unwrap();
+    let said = String::from_utf8(out).unwrap();
+    assert!(former.code == 1 && said.contains("ragon login --primary") && said.lines().count() == 1, "{said}");
+    unchanged();
 
-    // Trusted: silent from now on, in every path.
-    // (No wait for the model here: a process trusts one node CA, and this one met the first
-    // primary. desktop/electron/src/real-ragon.test.ts connects a new process to the new one.)
+    // Agreed: the old sign-in is gone, and every path is silent from now on.
+    let done = login_answers(&format!("--fingerprint {wanted} --replace --replaces t-first --json"), &host, &codex_home).await;
+    assert_eq!(done["ok"], true, "{done}");
+    assert_eq!(store::primary(&codex_home).unwrap().unwrap().primary_id, "t-second");
+    assert!(!codex_home.join("auth.json").exists());
     super::reach_primary(false, false, &codex_home).await.unwrap();
     assert!(status_json(&host, &codex_home, Lang::En).await["replaced"].is_null());
     super::auth::start(&host, &codex_home, false).await.unwrap();
-    // A yes at the terminal does the same.
-    assert!(pin::reset(&codex_home, "t-second"));
-    assert!(ask_replaced(&replaced, &codex_home, &mut "y\n".as_bytes(), &mut Vec::new()).unwrap());
-    super::reach_primary(false, false, &codex_home).await.unwrap();
     drop(server);
+}
+
+/// Signed in already, `ragon login --primary <address>` at the same primary keeps the sign-in and
+/// remembers the address that was named. A look, a wrong fingerprint and another primary do not.
+#[test]
+async fn a_new_address_of_the_same_primary_is_remembered() {
+    use super::auth::store;
+    let Some(dir) = in_child("a_new_address_of_the_same_primary_is_remembered", "new-address") else {
+        return;
+    };
+    let codex_home = dir.join("codex-home");
+    let (first, second) = (dir.join("first"), dir.join("second"));
+    for folder in [&first, &second, &codex_home] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    unsafe { std::env::set_var("CODEX_HOME", &codex_home) };
+    let Some((_server, host, ca)) = secure_server(&first, "t-first") else {
+        eprintln!("no openssl on this machine: not run");
+        return;
+    };
+    let (_other_server, other, other_ca) = secure_server(&second, "t-second").unwrap();
+    for (dir, id) in [(&first, "t-first"), (&second, "t-second")] {
+        std::fs::write(dir.join("www/ragon/v1/info"), format!(r#"{{"node_id":"{id}","accounts":true}}"#)).unwrap();
+    }
+    let fingerprint = |ca: &Path| pin::fingerprint(&std::fs::read_to_string(ca).unwrap());
+    let (known, foreign) = (fingerprint(&ca), fingerprint(&other_ca));
+    super::auth::test_sign_in::sign_in(&codex_home, "t-first", &std::fs::read_to_string(&ca).unwrap(),
+        Some(&serde_json::json!({"auth_mode":"apikey","OPENAI_API_KEY":"sk-ragon-fixture"})));
+    let bound = store::primary(&codex_home).unwrap();
+    let node_file = ragon_node_locator::node_file().unwrap();
+    let old = r#"{"node":"t-first","name":"t-first","address":"old.local","model_port":8000}"#;
+    std::fs::write(&node_file, old).unwrap();
+    let login = async |line: String| {
+        let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+        let mut out = Vec::new();
+        let mut io = super::auth::commands::Io { input: &mut "".as_bytes(), out: &mut out, tty: false };
+        let code = super::login_command("login", &words, &codex_home, &mut io).await.map_or(1, |(_, outcome)| outcome.code);
+        (code, String::from_utf8(out).unwrap())
+    };
+    for line in [
+        format!("--primary {host} --look --json"),
+        format!("--primary {host} --fingerprint {} --json", "0".repeat(64)),
+        format!("--primary {host} --fingerprint {}", "0".repeat(64)),
+        format!("--primary {other} --fingerprint {foreign}"),
+        format!("--primary {other} --fingerprint {foreign} --json"),
+    ] {
+        let (_, said) = login(line.clone()).await;
+        assert_eq!(std::fs::read_to_string(&node_file).unwrap(), old, "{line}: {said}");
+        assert_eq!(store::primary(&codex_home).unwrap(), bound, "{line}: {said}");
+    }
+    for json in ["", " --json"] {
+        std::fs::write(&node_file, old).unwrap();
+        let (code, said) = login(format!("--primary {host} --fingerprint {known}{json}")).await;
+        assert_eq!(code, 0, "{said}");
+        let kept: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&node_file).unwrap()).unwrap();
+        let port: u64 = host.rsplit(':').next().unwrap().parse().unwrap();
+        assert_eq!((kept["node"].as_str(), kept["address"].as_str(), kept["model_port"].as_u64()), (Some("t-first"), Some("localhost"), Some(port)), "{said}: {kept}");
+        assert_eq!(store::primary(&codex_home).unwrap(), bound);
+    }
 }
 
 /// A plain HTTP host trusts no CA at all.

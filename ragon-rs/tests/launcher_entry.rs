@@ -511,13 +511,13 @@ impl Primary {
                     let json = |value: serde_json::Value| ("200 OK", value.to_string());
                     let (status, text) = match head.split(' ').take(2).collect::<Vec<_>>()[..] {
                         ["GET", "/v1/models"] => json(serde_json::json!({"object": "list", "data": [{"id": "m", "object": "model", "max_model_len": 32768}]})),
-                        ["GET", "/ragon/v1/info"] => json(serde_json::json!({"node_id": id, "node_name": id, "primary_id": id, "primary_name": id, "accounts": true})),
+                        ["GET", "/ragon/v1/info"] => json(serde_json::json!({"node_id": id, "node_name": id, "primary_id": id, "primary_name": id, "accounts": true, "follows": null})),
                         ["GET", "/ragon/v1/ca.pem"] => ("200 OK", ca),
                         ["GET", "/ragon/v1/setup"] => json(serde_json::json!({"setup": false, "local": false, "node": id})),
                         ["POST", "/oauth/token"] => {
                             let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
                             passwords.lock().unwrap().push((id.to_string(), asked["password"].as_str().unwrap_or_default().to_string()));
-                            json(serde_json::json!({"id_token": id_token(), "access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "Bearer"}))
+                            json(serde_json::json!({"id_token": id_token(id), "access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "Bearer"}))
                         }
                         _ => ("404 Not Found", "{}".to_string()),
                     };
@@ -560,72 +560,61 @@ fn request(stream: &mut impl Read) -> Option<(String, String)> {
     }
 }
 
-/// An unsigned id token of the user `ann`.
+/// An unsigned id token of the user `ann` of `primary`.
 #[cfg(target_os = "linux")]
-fn id_token() -> String {
+fn id_token(primary: &str) -> String {
     use base64::Engine as _;
     let part = |value: serde_json::Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
-    let claims = serde_json::json!({"preferred_username": "ann", "https://api.openai.com/auth": {"chatgpt_plan_type": "user", "chatgpt_account_id": "uid-ann"}});
+    let claims = serde_json::json!({"sub": "uid-ann", "preferred_username": "ann", "https://ragon.dev/auth": {"org": primary}, "https://api.openai.com/auth": {"chatgpt_plan_type": "user", "chatgpt_account_id": "uid-ann"}});
     format!("{}.{}.sig", part(serde_json::json!({"alg": "none"})), part(claims))
 }
 
-/// Tracker #3046: the primary at a known address is another one. Until `login --reset-pin` trusts
-/// it, no password goes there; with `--certificate` only the certificate that was asked about is
-/// trusted, and without it the one shown now.
+/// Tracker #3046: the primary at a known address is another one. No password goes there until
+/// `login --replace` names it by its fingerprint, and then only to that one.
 #[cfg(target_os = "linux")]
 #[test]
-fn login_reset_pin_trusts_the_primary_that_took_the_place_of_the_known_one() {
-    use ragon_launcher::auth::pin;
+fn login_sends_a_password_only_to_the_primary_that_was_confirmed() {
+    use ragon_launcher::auth::{pin, store};
 
     let project = home().join("project");
     std::fs::create_dir_all(&project).unwrap();
     let codex_home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
-    let pinned = |id: &str| std::fs::read_to_string(pin::path(&codex_home, id)).ok().map(|pem| pin::fingerprint(&pem));
-    let sign_in = || {
-        let mut child = started(&project, &["login", "--username", "ann", "--password-stdin"], std::process::Stdio::piped());
+    let signed_in_at = || store::primary(&codex_home).unwrap().map(|record| (record.primary_id, record.authority_sha256));
+    let sign_in = |more: &[&str]| {
+        let words = [&["login", "--username", "ann", "--password-stdin"], more].concat();
+        let mut child = started(&project, &words, std::process::Stdio::piped());
         // A login that is refused may end before it reads this.
         let _ = child.stdin.take().unwrap().write_all(b"right\n");
         ended(child)
     };
     let sent_to = |id: &str| vec![(id.to_string(), "right".to_string())];
     let ok = |run: &Run| assert_eq!(run.code, Some(0), "{}{}", run.out, run.err);
+    let refused = |run: &Run| assert_ne!(run.code, Some(0), "{}{}", run.out, run.err);
 
     let first = shown("first");
     let first_mark = pin::fingerprint(&first.ca);
     let (gate, primary) = Primary::start(first);
     set_env("DREAMFERENCE_VLLM_HOST", &gate);
-    ok(&sign_in());
+    refused(&sign_in(&[]));
+    assert_eq!((primary.asked(), signed_in_at()), (vec![], None));
+    ok(&sign_in(&["--fingerprint", &first_mark]));
     assert_eq!(primary.asked(), sent_to("first"));
-    assert_eq!(pinned("first"), Some(first_mark));
+    let at_first = Some(("first".to_string(), first_mark));
+    assert_eq!(signed_in_at(), at_first);
 
     let second = shown("second");
     let second_mark = pin::fingerprint(&second.ca);
     primary.replace(second);
-    let refused = sign_in();
-    assert_ne!(refused.code, Some(0), "{}{}", refused.out, refused.err);
-    assert!(refused.err.contains("ragon login --reset-pin"), "{}{}", refused.out, refused.err);
-    let other = ragon(&project, &["login", "--reset-pin", "--certificate", &"0".repeat(64)]);
-    assert_ne!(other.code, Some(0), "{}{}", other.out, other.err);
-    assert!(other.err.contains("another certificate than the one you were asked about"), "{}{}", other.out, other.err);
-    assert_eq!(pinned("second"), None);
-    assert_eq!(primary.asked(), []);
-
-    let named = ragon(&project, &["login", "--reset-pin", "--certificate", &second_mark.to_ascii_uppercase()]);
-    ok(&named);
-    assert!(named.out.contains("The new certificate of 127.0.0.1 is remembered."), "{}", named.out);
-    assert_eq!(pinned("second"), Some(second_mark));
-    ok(&sign_in());
+    let wrong = "0".repeat(64);
+    for more in [&[][..], &["--fingerprint", &second_mark], &["--replace"], &["--replace", "--fingerprint", &wrong]] {
+        refused(&sign_in(more));
+        assert_eq!((primary.asked(), signed_in_at()), (vec![], at_first.clone()), "{more:?}");
+    }
+    ok(&sign_in(&["--replace", "--fingerprint", &second_mark]));
     assert_eq!(primary.asked(), sent_to("second"));
-
-    let third = shown("third");
-    let third_mark = pin::fingerprint(&third.ca);
-    primary.replace(third);
-    let bare = ragon(&project, &["login", "--reset-pin"]);
-    ok(&bare);
-    assert!(bare.out.contains("The new certificate of 127.0.0.1 is remembered."), "{}", bare.out);
-    assert_eq!(pinned("third"), Some(third_mark));
-    ok(&sign_in());
-    assert_eq!(primary.asked(), sent_to("third"));
+    assert_eq!(signed_in_at(), Some(("second".to_string(), second_mark)));
+    ok(&sign_in(&[]));
+    assert_eq!(primary.asked(), sent_to("second"));
 }
 
 /// The update check, a terminal pet's art, feedback and plugin sharing.

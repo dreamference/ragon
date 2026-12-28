@@ -23,8 +23,11 @@ use std::path::Path;
 use axum::http::HeaderMap;
 use axum::http::HeaderValue;
 use axum::http::header;
+use rustls::pki_types::ServerName;
 use serde_json::Value;
 use serde_json::json;
+use tokio::net::TcpStream;
+use tokio_rustls::client::TlsStream;
 
 /// The page and its script, compiled in.
 pub const PHONE_HTML: &str = include_str!("../static/phone.html");
@@ -241,18 +244,47 @@ pub fn cloud_primary(state: &Path, accounts_url: Option<&str>) -> Option<String>
     crate::account::upstream(accounts_url).filter(|authority| is_loopback(authority))
 }
 
+/// This machine's own gate, and the only authority it is believed by.
+pub(crate) struct Gate {
+    authority: String,
+    host: ServerName<'static>,
+    tls: std::sync::Arc<rustls::ClientConfig>,
+}
+
+/// The gate at [`cloud_primary`] when this machine is the primary. None sends nothing.
+pub(crate) fn gate(server: &crate::server::Server) -> Option<Gate> {
+    let config = &server.config;
+    let authority = cloud_primary(&config.state_dir, config.accounts_url.as_deref())?;
+    let (host, port) = authority.rsplit_once(':')?;
+    let host = host.trim_matches(['[', ']']).to_string();
+    let tls = server.primary.here(&config.codex_home)?.gate_tls(&host, port.parse().ok()?)?;
+    Some(Gate { host: ServerName::try_from(host).ok()?, tls: std::sync::Arc::new(tls), authority })
+}
+
+impl Gate {
+    pub(crate) fn authority(&self) -> &str {
+        &self.authority
+    }
+
+    /// A connection to it, once it has shown its certificate. Nothing is sent before that.
+    pub(crate) async fn connect(&self) -> std::io::Result<TlsStream<TcpStream>> {
+        let stream = TcpStream::connect(&self.authority).await?;
+        tokio_rustls::TlsConnector::from(self.tls.clone()).connect(self.host.clone(), stream).await
+    }
+}
+
 /// POSTs the create call to the primary on loopback and returns its status and JSON answer.
 /// `credential` is the node's own `Authorization` value ([`crate::server::Server::primary_credential`]).
-pub async fn post_to_primary(authority: &str, credential: HeaderValue, payload: &Value) -> Result<(u16, Value), String> {
-    ask_primary("POST", "/backend-api/wham/tasks", authority, credential, Some(payload)).await
+pub(crate) async fn post_to_primary(gate: &Gate, credential: HeaderValue, payload: &Value) -> Result<(u16, Value), String> {
+    ask_primary("POST", "/backend-api/wham/tasks", gate, credential, Some(payload)).await
 }
 
 /// One call to the primary on loopback, signed as this node: its status and JSON answer.
-pub(crate) async fn ask_primary(method: &str, path: &str, authority: &str, credential: HeaderValue, payload: Option<&Value>) -> Result<(u16, Value), String> {
+pub(crate) async fn ask_primary(method: &str, path: &str, gate: &Gate, credential: HeaderValue, payload: Option<&Value>) -> Result<(u16, Value), String> {
     use axum::body::Body;
     use hyper_util::rt::TokioIo;
     let wait = std::time::Duration::from_secs(10);
-    let stream = tokio::time::timeout(wait, tokio::net::TcpStream::connect(authority))
+    let stream = tokio::time::timeout(wait, gate.connect())
         .await
         .map_err(|_| "the primary did not answer in time".to_string())?
         .map_err(|_| "the primary is not answering".to_string())?;
@@ -264,7 +296,7 @@ pub(crate) async fn ask_primary(method: &str, path: &str, authority: &str, crede
     let request = axum::http::Request::builder()
         .method(method)
         .uri(path)
-        .header(header::HOST, authority)
+        .header(header::HOST, gate.authority())
         .header(header::AUTHORIZATION, credential)
         .header(header::CONTENT_TYPE, "application/json")
         .body(payload.map_or_else(Body::empty, |payload| Body::from(payload.to_string())))

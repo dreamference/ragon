@@ -23,6 +23,8 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tower::ServiceExt;
 
+mod own_primary;
+
 const HOST: &str = "127.0.0.1:3100";
 
 struct Scratch(PathBuf);
@@ -761,6 +763,73 @@ async fn a_session_jwt_is_not_refused_for_not_being_a_binding_and_an_unattested_
     }
 }
 
+/// Once the home is signed in to another primary, the bridges set up at this one stop: a binding key, a
+/// Signal bridge's device cookie and a socket that is open. The person's own sign-in here stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bridge_set_up_at_this_primary_stops_once_the_home_belongs_to_another() {
+    use futures::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
+
+    let (server, dir) = server_for("replaced").await;
+    own_primary::runs_on(&server, &dir.0);
+    let home = server.config.codex_home.clone();
+    let (_, device) = ragon_web_server::auth::add_device(&server.config.state_dir, "signal-bridge").unwrap();
+    let ask = async |path: &str, name: header::HeaderName, value: &str| call(&server, req("GET", path).header(name, value).body(Body::empty()).unwrap()).await;
+    let cookie = format!("{}={device}", ragon_web_server::auth::DEVICE_COOKIE);
+    let bridges = [(header::AUTHORIZATION, "Bearer sk-ragon-bk1"), (header::COOKIE, cookie.as_str())];
+    let open = async || {
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = server::router(server.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>();
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let mut upgrade = format!("ws://{HOST}/ws").into_client_request().unwrap();
+        upgrade.headers_mut().insert(header::ORIGIN, format!("http://{HOST}").parse().unwrap());
+        upgrade.headers_mut().insert(header::AUTHORIZATION, "Bearer sk-ragon-bk1".parse().unwrap());
+        tokio_tungstenite::client_async(upgrade, tokio::net::TcpStream::connect(addr).await.unwrap()).await
+    };
+
+    own_primary::sign_in(&dir.0, &home, "7", "at1");
+    let mut live = open().await.expect("a bridge of this primary").0;
+    let own = std::fs::read_to_string(home.join("primary.json")).unwrap();
+    let served = async |why: &str, expected: bool| {
+        for (name, value) in &bridges {
+            for path in ["/ws", "/api/chat/settings"] {
+                let (status, body) = ask(path, name.clone(), value).await;
+                assert_eq!(status != StatusCode::FORBIDDEN, expected, "{why}: {path} {name}: {status} {body}");
+                assert_eq!(body.contains("set_up_elsewhere"), !expected, "{why}: {path} {name}: {body}");
+            }
+            assert_eq!(ask("/api/airgapped", name.clone(), value).await.0, StatusCode::OK, "{why}: whether it may speak");
+        }
+        assert_ne!(ask("/ws", header::AUTHORIZATION, "Bearer at1").await.0, StatusCode::FORBIDDEN, "{why}: the person");
+    };
+    served("signed in here", true).await;
+    for (why, record) in [
+        ("another primary", own.replace(own_primary::OWN, own_primary::OTHER)),
+        ("another authority under this name", own.replace(&own_primary::authority(&dir.0), &"ab".repeat(32))),
+        ("a record that names nobody", "{".to_string()),
+    ] {
+        assert_ne!(record, own);
+        std::fs::write(home.join("primary.json"), record).unwrap();
+        served(why, false).await;
+        assert!(open().await.is_err(), "{why}: no new socket");
+    }
+    let _ = live.send(Message::text(json!({ "call": 1, "message": { "type": "work/airgapped" } }).to_string())).await;
+    if let Some(Ok(Message::Text(told))) = tokio::time::timeout(std::time::Duration::from_secs(10), live.next()).await.unwrap() {
+        assert!(told.contains("error"), "{told}");
+    }
+    std::fs::write(home.join("primary.json"), own).unwrap();
+    served("signed in here again", true).await;
+    // A node that cannot say whose it is cannot say that the home is still its own.
+    let id = dir.0.join(".config/dreamference/node-id");
+    let known = std::fs::read_to_string(&id).unwrap();
+    std::fs::write(&id, "").unwrap();
+    served("a node without a readable id", false).await;
+    std::fs::write(&id, known).unwrap();
+    served("a node with its id again", true).await;
+    std::fs::remove_file(home.join("primary.json")).unwrap();
+    served("no record", true).await;
+}
+
 /// A phone bridge's binding key opens `/ws/answers` as it opens `/ws`, held to the answers-only
 /// profile there (GR-9). A person's credential has only `/ws`, and a bridge of another account is told
 /// so on both.
@@ -938,6 +1007,73 @@ async fn a_server_that_serves_one_account_refuses_every_other_account() {
     assert!(server.login.has_session());
 }
 
+/// A phone bridge's binding key of an account this server does not serve is told so on every call of
+/// a bridge, whoever is served: another person, a service key, nobody. It may still read the user level that
+/// says whether it may speak. A server that cannot tell, because its own store or the accounts service
+/// does not answer, says 401: that ends no bridge. A person's sign-in keeps the 401.
+#[tokio::test]
+async fn a_bridge_of_an_account_that_is_not_served_is_told_so_whoever_is_served() {
+    let (server, dir) = server_without_account("unserved").await;
+    own_primary::runs_on(&server, &dir.0);
+    let home = server.config.codex_home.clone();
+    let named = server.config.state_dir.join("served-account.json");
+    std::fs::create_dir_all(&server.config.state_dir).unwrap();
+    let ask = async |server: &Arc<Server>, method: &str, path: &str, token: &str| {
+        call(server, req(method, path).header(header::AUTHORIZATION, format!("Bearer {token}")).body(Body::empty()).unwrap()).await
+    };
+    let calls = [("GET", "/ws"), ("GET", "/ws/answers"), ("GET", "/api/chat/settings"), ("GET", "/api/bridge/conversation"), ("GET", "/api/airgapped?thread=t"), ("POST", "/api/transcribe")];
+    let told = async |why: &str, token: &str| {
+        for (method, path) in calls {
+            let (status, body) = ask(&server, method, path, token).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{why}: {path} {token}: {body}");
+            assert!(body.contains("wrong_account"), "{why}: {path} {token}: {body}");
+        }
+        assert_eq!(ask(&server, "GET", "/api/airgapped", token).await.0, StatusCode::OK, "{why}: whether it may speak");
+        assert_eq!(ask(&server, "GET", "/ws", "sk-ragon-nobody").await.0, StatusCode::UNAUTHORIZED, "{why}: an unknown key");
+    };
+    let refused = async |server: &Arc<Server>, why: &str, token: &str| {
+        for (method, path) in calls {
+            let (status, body) = ask(server, method, path, token).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{why}: {path} {token}: {body}");
+        }
+    };
+
+    own_primary::sign_in(&dir.0, &home, "7", "at1");
+    assert_ne!(ask(&server, "GET", "/ws", "sk-ragon-bk1").await.0, StatusCode::FORBIDDEN, "its own account");
+    told("another account", "sk-ragon-bk-other").await;
+
+    // The home changes to a service key of the same primary.
+    let key = "sk-ragon-service";
+    let mark: String = <sha2::Sha256 as sha2::Digest>::digest(format!("ragon api key\0{key}"))[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut record: Value = serde_json::from_slice(&std::fs::read(home.join("primary.json")).unwrap()).unwrap();
+    record["kind"] = json!("key");
+    record["key_mark"] = json!(mark);
+    std::fs::write(home.join("primary.json"), record.to_string()).unwrap();
+    std::fs::write(home.join("auth.json"), json!({ "auth_mode": "apikey", "OPENAI_API_KEY": key }).to_string()).unwrap();
+    told("a service key", "sk-ragon-bk1").await;
+    assert_eq!(ask(&server, "GET", "/ws", "at1").await.0, StatusCode::UNAUTHORIZED, "the person");
+
+    // The home is signed out.
+    std::fs::remove_file(home.join("primary.json")).unwrap();
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    told("nobody", "sk-ragon-bk1").await;
+    assert_eq!(ask(&server, "GET", "/ws", "at1").await.0, StatusCode::UNAUTHORIZED, "the person");
+
+    // What names the account cannot be read, or says nothing that can be read.
+    std::fs::create_dir(&named).unwrap();
+    refused(&server, "a store that does not answer", "sk-ragon-bk1").await;
+    std::fs::remove_dir(&named).unwrap();
+    std::fs::write(&named, "{").unwrap();
+    refused(&server, "a file cut short", "sk-ragon-bk1").await;
+    std::fs::remove_file(&named).unwrap();
+    std::fs::create_dir(home.join("primary.json")).unwrap();
+    refused(&server, "a record that does not open", "sk-ragon-bk1").await;
+
+    // The accounts service does not answer.
+    let (alone, _alone) = server_at("unserved-alone", "127.0.0.1:1".to_string()).await;
+    refused(&alone, "no accounts service", "sk-ragon-bk1").await;
+}
+
 #[tokio::test]
 async fn a_home_with_no_account_takes_the_first_sign_in_from_this_machine_only() {
     let (server, _dir) = server_without_account("claim").await;
@@ -988,15 +1124,22 @@ async fn a_signal_bridge_does_not_pair_as_a_device_on_a_home_with_an_account() {
 }
 
 #[test]
-fn the_served_account_is_the_file_s_else_the_signed_in_entry_s() {
+fn the_served_account_is_the_file_s_else_the_bound_sign_in_s() {
     let dir = fresh_dir("served-in");
     let (state, home) = (dir.join("state"), dir.join("home"));
     std::fs::create_dir_all(&state).unwrap();
     std::fs::create_dir_all(&home).unwrap();
     let _scratch = Scratch(dir);
     assert_eq!(server::served_account_in(&state, &home), None);
-    std::fs::write(home.join("auth.json"), r#"{"version":1,"active":"n1","entries":{"n1":{"tokens":{"account_id":"u-1"}}}}"#).unwrap();
+    // An older file, or a sign-in without the record of its primary, names nobody.
+    std::fs::write(home.join("auth.json"), r#"{"version":2,"active":"n1","entries":{"n1":{"tokens":{"account_id":"u-0"}}}}"#).unwrap();
+    assert_eq!(server::served_account_in(&state, &home), None);
+    own_primary::sign_in_to(&home, (own_primary::OTHER, &"ab".repeat(32)), "u-1", "t");
     assert_eq!(server::served_account_in(&state, &home).as_deref(), Some("u-1"));
+    let record = std::fs::read(home.join("primary.json")).unwrap();
+    std::fs::remove_file(home.join("primary.json")).unwrap();
+    assert_eq!(server::served_account_in(&state, &home), None);
+    std::fs::write(home.join("primary.json"), record).unwrap();
     std::fs::write(state.join("served-account.json"), r#"{"user_id":"u-2","username":"x"}"#).unwrap();
     assert_eq!(server::served_account_in(&state, &home).as_deref(), Some("u-2"));
 }

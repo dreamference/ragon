@@ -19,7 +19,6 @@ import yaml
 from conftest import profile_home
 
 from dreamference.remote.cloud_task_image import DIGEST_RE
-from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_worker import RUNTIMES
 
 PROBE = Path(__file__).with_name("cloud_task_real_probe.py")
@@ -195,14 +194,14 @@ def test_the_task_reaches_the_gates_model_calls_and_nothing_else(real_task):
     """The task's own script looks for the node's credentials and tries every way out."""
     seen = real_task["diff"].partition("+++ b/seen.txt\n")[2].splitlines()
     found = dict(line[1:].split(" ", 1) for line in seen if line.startswith("+"))
-    assert found["uid"] == str(os.getuid()) and found["home"].split() == [".ragon"]
+    assert found["uid"] == str(os.getuid()) and found["home"] == ""
     names = {"DREAMFERENCE_VLLM_HOST", "HOME", "HOSTNAME", "PATH", "PWD"}
     assert set(found["env"].split()) - {"container"} == names  # podman says it is one
     assert found["rights"] == "0000000000000000 1"
     assert found["limits"].split() == ["8589934592", "0", "800000", "100000", "512"]
     assert (found["dns"], found["runtime"]) == ("0", "0")
     assert (found["node"], found["files"]) == ("0", "0")
-    assert found["token"] == json.dumps({"OPENAI_API_KEY": PLACEHOLDER})  # the relay has its own
+    assert found["sign-in"] == "0"  # the relay has the token
     assert found["links"].split() == ["lo"]  # its own, and no network
     assert found["relay"] == "open"
     ways = ("relay-ssh", "node-lan", "node-gate", "loopback-gate", "metadata", "internet")

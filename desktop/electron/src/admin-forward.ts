@@ -451,7 +451,10 @@ export class AdminForwarder {
     if (reply.status !== 200 && reply.status !== 404) return { status: reply.status, body: {} };
     // The address the server says its certificate covers, never the one this app dials.
     const web = reply.headers?.["x-ragon-lan-web"] ?? null;
-    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, web } };
+    // The authority a person confirms when they sign in to this primary; an older one does not say it.
+    const shown = reply.headers?.["x-ragon-authority"] ?? "";
+    const authority = reply.status === 200 && /^[0-9a-f]{64}$/i.test(shown) ? shown.toLowerCase() : null;
+    return { status: 200, body: { ok: true, pem: reply.status === 200 ? reply.body : null, web, authority } };
   }
 
   private async forwardBundleDownload(

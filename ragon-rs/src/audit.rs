@@ -263,7 +263,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     }
     let Some(host) = host.or_else(known_host) else {
         println!("⚠️ Egress audit: trace failed");
-        println!("   - no model server is known here: pass --host <URL>, or choose a node first (ragon node use <address>)");
+        println!("   - no model server is known here: pass --host <URL>, or sign in first (ragon login --primary <address>)");
         return 2;
     };
     let Some(model) = model_endpoint(&host) else {
@@ -474,7 +474,6 @@ mod windows {
             .env("CODEX_HOME", work.join("home"))
             .env("DREAMFERENCE_CONFIG_PATH", work.join("config.toml"))
             .env("DREAMFERENCE_VLLM_HOST", host)
-            .env_remove("RAGON_NODE")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
