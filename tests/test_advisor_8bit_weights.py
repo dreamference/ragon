@@ -84,15 +84,20 @@ def refused_as_in_status(pair: list[AdvisorBox], *named: str) -> None:
     assert started(pair[0]) == before
 
 
-def test_a_settings_file_that_names_neither_switch_has_8bit_weights_and_no_drafts(boxes) -> None:  # noqa: F811
-    """The one test of the two defaults: 8-bit weights and no drafts. It changes with those lines."""
+def test_a_settings_file_that_names_neither_switch_has_8bit_weights_and_drafts(boxes) -> None:  # noqa: F811
+    """The one test of the two defaults: 8-bit weights and drafts. It changes with those lines."""
+    with_draft_layer(boxes)
     for box in (boxes[1], boxes[0]):
         (box.home / "ragon.toml").write_text("")
         box.setup()
-    assert running(boxes[1]) == [str(boxes[1].program), *expected(boxes[1], False, True)[1:]]
-    assert running(boxes[0]) == front_command(boxes[0], expected(boxes[0], False, True))
+    assert running(boxes[1]) == [str(boxes[1].program), *expected(boxes[1], True, True)[1:]]
+    assert running(boxes[0]) == front_command(boxes[0], expected(boxes[0], True, True))
     said = boxes[0].run("status").stdout
-    assert "drafts: off\n" in said and "weights: 8-bit\n" in said and "keeps" not in said
+    assert (
+        "drafts: on (3 tokens a step)\n" in said
+        and "weights: 8-bit\n" in said
+        and "keeps" not in said
+    )
     assert ask(boxes)[0] == 200
 
 
