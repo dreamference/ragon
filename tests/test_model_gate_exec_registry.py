@@ -441,8 +441,14 @@ def test_forward_registers_a_running_executor_until_the_forwarder_exits(tmp_path
             await writer.wait_closed()
             identity = ("same-account", ENVIRONMENT)
             request = {"harness_public_key": public_key("client")}
+            registry = case.gate.exec_registry
+            # Inside the reconnect window a client is told to retry (#2420), after it: not found.
             with pytest.raises(RelayError) as refused:
-                case.gate.exec_registry.operation(identity, "connect", request, "wss://localhost")
+                registry.operation(identity, "connect", request, "wss://localhost")
+            assert (refused.value.status, refused.value.code) == (409, "environment_offline")
+            registry.entries[identity].deadline = 0.0
+            with pytest.raises(RelayError) as refused:
+                registry.operation(identity, "connect", request, "wss://localhost")
             assert refused.value.status == 404
 
     asyncio.run(asyncio.wait_for(scenario(), 55))
