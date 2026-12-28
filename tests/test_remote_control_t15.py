@@ -28,14 +28,13 @@ import os
 import shutil
 import ssl
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 import pytest
 import yaml
-from remote_conform import MockModel, app_server, environment
+from remote_conform import MockModel, app_server, environment, short_socket_dir
 from test_model_gate_session_ws import AppServer
 
 from dreamference.accounts import AccountsService, AccountsStore
@@ -204,12 +203,6 @@ class CodexHost:
 
 
 # -- the primary: accounts service, gate, three accounts -----------------------------------------
-
-
-def short_socket_dir() -> Path:
-    """A private folder with a short path for a unix socket, whatever TMPDIR is (#3451)."""
-    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
-    return Path(tempfile.mkdtemp(prefix="t15-", dir=base))
 
 
 class Primary:

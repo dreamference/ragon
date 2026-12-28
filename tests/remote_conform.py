@@ -102,6 +102,12 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
+def short_socket_dir() -> Path:
+    """A private folder with a short path for a unix socket, whatever TMPDIR is (#3451, #5115)."""
+    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
+    return Path(tempfile.mkdtemp(prefix="rc-", dir=base))
+
+
 @contextlib.contextmanager
 def app_server(
     path: str,
