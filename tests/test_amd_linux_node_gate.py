@@ -501,15 +501,17 @@ def test_short_stage_runs_only_required_amd_rows(
 
 # The rows 0.9.12 is gated on (install, start, pairing, answer, restart) and the ones moved to #5250.
 RELEASE12_ROWS = ["G1", "G2", "G3", "G16"]
+# Replies that are not the number 51, two of them with its digits in the text.
+WRONG_REPLIES = {"answer": "I cannot say.", "minus": "-51", "denied": "The answer is not 51."}
 
 
-@pytest.mark.parametrize("broken", ["", "G2", "G3", "G16", "answer", "key"])
+@pytest.mark.parametrize("broken", ["", "G2", "G3", "G16", *WRONG_REPLIES, "key"])
 def test_release12_stage_requires_exactly_its_named_rows(
     tmp_path: Path, stand_in: str, broken: str
 ) -> None:
     """Each named row can fail the stage; the moved rows are listed, and their probes never start."""
     _StandIn.expected_token = "test-gate-token"
-    _StandIn.reply = "I cannot say." if broken == "answer" else "51"
+    _StandIn.reply = WRONG_REPLIES.get(broken, " 51\n")
     token_file = tmp_path / "token"
     token_file.write_text(
         "wrong-token\n" if broken == "key" else "test-gate-token\n", encoding="utf-8"
@@ -520,6 +522,7 @@ def test_release12_stage_requires_exactly_its_named_rows(
         (evidence / f"{broken}.env").write_text("nothing=1\n", encoding="utf-8")
     probe = GATE.parent / "node_gate_probes" / "G12.sh"
     probe.write_text(f'#!/bin/sh\ntouch "{tmp_path / "deferred-ran"}"\n', encoding="utf-8")
+    probe.chmod(0o755)
 
     code, rows, report, output = _run_gate(
         tmp_path,
@@ -546,7 +549,7 @@ def test_release12_stage_requires_exactly_its_named_rows(
     assert not (tmp_path / "deferred-ran").exists()
     answer = re.search(r"^\| ANSWER \| (\w+) \|", report, re.MULTILINE)
     assert answer, report
-    assert answer[1] == ("fail" if broken in ("answer", "key") else "pass")
+    assert answer[1] == ("fail" if broken in (*WRONG_REPLIES, "key") else "pass")
 
 
 def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in: str) -> None:

@@ -506,12 +506,16 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
             subprocess.run(["kill", "-9", pid], capture_output=True)
 
 
-@pytest.mark.parametrize("broken", ["", "G1", "G2", "G3", "G16", "answer"])
+# Replies that are not the number 51, two of them with its digits in the text.
+WRONG_REPLIES = {"answer": "I cannot say.", "minus": "-51", "denied": "The answer is not 51."}
+
+
+@pytest.mark.parametrize("broken", ["", "G1", "G2", "G3", "G16", *WRONG_REPLIES])
 def test_release12_stage_requires_exactly_its_named_mac_rows(
     tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch, broken: str
 ) -> None:
     """A real 0.9.12 run passes on install, start, pairing, answer and engine kill, and on no less."""
-    monkeypatch.setattr(_StandIn, "reply", "I cannot say." if broken == "answer" else "51")
+    monkeypatch.setattr(_StandIn, "reply", WRONG_REPLIES.get(broken, " 51\n"))
     spawn = ["sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $!"]
     pids = [
         subprocess.run(spawn, capture_output=True, text=True, check=True).stdout.strip()
@@ -563,14 +567,16 @@ def test_release12_stage_requires_exactly_its_named_mac_rows(
     assert "power cut deferred to 0.9.13 (#5250)" in rows["G16"][1] or broken == "G16"
     answer = re.search(r"^\| ANSWER \| (\w+) \|", report, re.MULTILINE)
     assert answer, report
-    assert answer[1] == ("fail" if broken == "answer" else "pass")
+    assert answer[1] == ("fail" if broken in WRONG_REPLIES else "pass")
+    # The measured size is said also when the row fails for another reason.
+    assert "memory=128GB" in rows["G1"][1]
 
 
 @pytest.mark.parametrize(
     ("stage", "gib", "status", "said"),
     [
         ("release12", 64, "pass", "memory=64GB>=64GB"),
-        ("release12", 48, "fail", "memory=48GB<64GB"),
+        ("release12", 60, "fail", "memory=60GB<64GB"),
         ("short", 64, "fail", "memory=64GB<128GB"),
         ("full", 64, "fail", "memory=64GB<128GB"),
     ],
