@@ -1,8 +1,9 @@
 # The project subdomain service (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §13, rows PW4): the
 # free-name API (claim, update, release), the DNS-zone writes behind a `DnsZone` trait, the abuse
 # counters and the reserved list, plus the node's `name claim|update|release` client. A crate of its
-# own with no path dependency, so its tests run without the Codex workspace and no other crate
-# builds against it. Tested with an in-memory DNS stand-in; no network beyond loopback.
+# own whose one path dependency (the home folder's rule, `../node-locator`) needs no other crate, so
+# its tests run in a copy of the two folders without the Codex workspace, and no other crate builds
+# against it. Tested with an in-memory DNS stand-in; no network beyond loopback.
 [package]
 name = "ragon-names"
 version = "0.1.0"
@@ -25,6 +26,7 @@ path = "src/name_main.rs"
 [dependencies]
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 getrandom = "0.2"
+ragon-node-locator = { path = "../node-locator" }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
 serde = { version = "1", features = ["derive"] }

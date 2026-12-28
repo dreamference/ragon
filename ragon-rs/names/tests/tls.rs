@@ -361,6 +361,7 @@ fn the_binary_takes_its_flags_in_the_order_ragon_admin_sends_them() {
     let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
         .args(["--airgapped", "off", "claim", "alice", "--address", "198.51.100.7", "--service", &base])
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env_remove("RAGON_NAME_SERVICE")
         .output()
         .unwrap();
@@ -371,6 +372,7 @@ fn the_binary_takes_its_flags_in_the_order_ragon_admin_sends_them() {
     let out = Command::new(env!("CARGO_BIN_EXE_ragon-name"))
         .args(["--airgapped", "off", "release", "--airgapped", "on", "--service", &base])
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .output()
         .unwrap();
     assert!(!out.status.success());
