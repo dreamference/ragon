@@ -1778,17 +1778,19 @@ mod tests {
             cancel_elicitor.begin_call(Some(json!(99)), scope(Some("thr-1"), Some("turn-2")));
         let waiter = cancel_elicitor.clone();
         let prompt_clone = prompt.clone();
+        let (asked, question) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
             // A loaded machine starts the thread late (tracker #2749).
             std::thread::sleep(Duration::from_millis(100));
             let mut wire = Vec::new();
             let res = waiter.authorize(&guard3, &prompt_clone, |msg| {
                 wire.push(msg.clone());
+                let _ = asked.send(());
                 Ok(())
             });
             (res, wire)
         });
-        std::thread::sleep(Duration::from_millis(15));
+        question.recv_timeout(Duration::from_secs(60)).expect("step: the call never asked for its approval");
         let cancelled_ids = cancel_elicitor.cancel_call(&json!(99));
         assert_eq!(cancelled_ids, vec!["ragon-elicit-1"]);
         let (res, wire) = handle.join().unwrap();
