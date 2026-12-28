@@ -9,7 +9,7 @@
 
 Ragon wakilin shirye-shirye ne kuma mataimakin hira ne, yana aiki a cikin terminal ko a cikin manhaja mai tagarta ta musamman. Yana karanta aikinka, yana yin gyare-gyare a ciki, kuma yana gudanar da gwaje-gwaje. Samfurin yana gudana a kan kwamfuta da kake sarrafawa, wadda ake kira node. Ka yi aiki a kan node ɗin kai tsaye, ko ka haɗa da shi daga wata kwamfuta a cibiyar sadarwarka.
 
-Wannan don masu haɓaka software ne, waɗanda suka mallaki ko kuma suna shirin gudanar da DGX Spark, kwamfutar AMD Ryzen AI Max+ 395 ko kwamfutar Apple silicon, kuma ba sa son tura lambar su zuwa wani gajimare.
+Ragon na masu haɓaka software ne waɗanda suke da DGX Spark, ko PC mai AMD Ryzen AI Max+ 395, ko kwamfuta mai Apple silicon, ko kuma suke shirin amfani da ɗaya daga cikin waɗannan na’urori, kuma ba sa son aika lambar shirye-shiryensu zuwa sabis na girgije.
 
 [**Shigarwa**](#install) | [**Ba Ragon tauraro a GitHub**](https://github.com/dreamference/ragon)
 

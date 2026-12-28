@@ -9,7 +9,7 @@
 
 Ragon, terminalde ya da kendi penceresi olan bir uygulamada çalışan bir kodlama ajanı ve sohbet asistanıdır. Projenizi okur, düzenler ve testleri çalıştırır. Model ise kontrolünüz altındaki bir bilgisayarda çalışır; bu bilgisayara düğüm (node) denir. Doğrudan düğüm üzerinde çalışabileceğiniz gibi ağınızdaki başka bir bilgisayardan da düğüme bağlanabilirsiniz.
 
-DGX Spark, AMD Ryzen AI Max+ 395 işlemcili bir PC veya Apple silicon bir bilgisayar sahibi olan ya da bunları çalıştırmayı planlayan ve kodlarını buluta göndermek istemeyen geliştiriciler içindir.
+Ragon, bir DGX Spark’a, AMD Ryzen AI Max+ 395 işlemcili bir PC’ye veya Apple silicon çipli bir bilgisayara sahip olan ya da bu cihazlardan birini kullanmayı planlayan ve kodunu buluta göndermek istemeyen geliştiriciler içindir.
 
 [**Kurulum**](#install) | [**GitHub'da Ragon'a yıldız verin**](https://github.com/dreamference/ragon)
 
