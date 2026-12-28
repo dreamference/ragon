@@ -93,7 +93,7 @@ elif pause == "writing":
     os.open = slow_open
 elif pause == "replacing":
     os.replace = slow_replace
-elif pause:
+elif pause.isdigit():
     os.open, os.replace, os.unlink = dying(create), dying(replace), dying(unlink)
 tasks = mgc.CloudTasks(store)
 said("ready")
