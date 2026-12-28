@@ -27,6 +27,7 @@ export const dashboardText = localized({
   gpuValue: (name: string | null, inUse: boolean) => name
     ? inUse ? msg("{name} · in use", { name }) : msg("{name} · free", { name })
     : msg("None"),
+  untestedChip: (gpu: string) => msg("{gpu} · untested chip", { gpu }),
   temperature: "Temperature",
   temperatureValue: (temp: number | null) => temp === null ? "—" : msg("{temp} °C", { temp }),
   version: "Version",

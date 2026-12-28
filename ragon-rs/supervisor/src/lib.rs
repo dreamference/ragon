@@ -34,6 +34,7 @@ pub mod job_socket;
 pub mod jobs;
 pub mod json;
 pub mod line_word;
+pub mod mac_chip;
 #[cfg(target_os = "macos")]
 pub mod macos_guard;
 pub mod macos_launchd;
