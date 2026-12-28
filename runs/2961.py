@@ -32,7 +32,9 @@ chain = json.loads((Path(sys.argv[2]) / "ragon-rs/vectors/advisor/node-requests.
 ]
 home, sshd = fixture / "home", fixture / "sshd"
 root, ragon = home / STATE_REL, fixture / "prefix/bin/ragon"
-(fixture / "prefix/engine/bin/ragon-mac-stage").write_text(chain["program"])
+program = fixture / "prefix/engine/bin/ragon-mac-stage"
+program.write_text(chain["program"])
+program.chmod(0o755)
 
 
 own = key(home / ".ssh/ragon-node_ed25519")
