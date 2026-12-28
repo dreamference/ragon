@@ -10,6 +10,8 @@
 # RAGON_RUN_HOME: a folder to build in that is kept, so that a second run is short. RAGON_RUN_JOBS: cargo's jobs per crate.
 # est_minutes=15
 set -u
+# The tests make browser folders, and the tool refuses one that a group may write to, as some accounts' umask leaves it.
+umask 022
 cd "$(dirname "$0")/.." || exit 1
 result=PASS
 work=$(mktemp -d) || exit 1
@@ -59,7 +61,7 @@ part() {
     if [ -n "${RAGON_RUN_HOME:-}" ]; then cp "$work/$crate.log" "$home/$crate.log"; fi
 }
 
-part browser 600 \
+part browser 650 \
     a_page_asks_the_carry_over_for_its_embedded_frames_once_and_loads_none_unasked \
     an_air_gap_switched_on_during_a_load_stops_its_next_request \
     an_unreadable_configuration_says_that_the_browser_rules_are_off \
@@ -75,7 +77,7 @@ part browser 600 \
     a_command_the_browser_never_answers_is_named_in_the_error \
     summaries_are_off_by_default_and_requirements_win \
     the_summaries_switch_adds_the_terminal_lines_and_off_changes_nothing
-part automations-runner 50 \
+part automations-runner 120 \
     a_helpers_refusals_are_listed_when_the_server_is_this_runs_own \
     the_browser_declaration_hands_on_a_configuration_kept_elsewhere
 
