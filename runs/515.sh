@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # est_minutes=40 needs=none platform=linux scope=shared kit=none
 # Tracker #515: the public page's revocation journal (PW-30), `web public unlock` (PW-53) and the
-# access log (PW-47), by their own tests. Source only: RUN_REPO needs its `codex` submodule, and the
+# access log (PW-47), by their own tests: also that a revoke the primary missed when the air gap closed
+# the page is tried again by the same server, and that old days of the log go without a visitor. Source only: RUN_REPO needs its `codex` submodule, and the
 # box needs python3 with pytest and dreamference's dependencies, and cargo.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
