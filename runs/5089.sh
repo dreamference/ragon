@@ -2,8 +2,8 @@
 # est_minutes=30 needs=none platform=linux scope=shared kit=none
 # tools=git,cargo,docker,python3.11
 # covers: #5089, the red release dry run: every part is run and each must pass.
-#   python   a pin through the primary's door, node push on a real sshd in a container, and the guard of the
-#            test programs with a main of their own
+#   python   a pin through the primary's door, and node push on a real sshd in a container
+#   guard    every test program with a main of its own is written to answer the listing (a test of the sources)
 #   macos    the hosted macOS launcher job has room for a build without a cache (a workflow test)
 #   nextest  those programs answer cargo-nextest's listing and run what they list
 #   clippy   the Clippy step of the lint-watchdog job, as the workflow has it
@@ -18,11 +18,16 @@ part_python() {
     prepare_run_python
     export RAGON_SSHD_CONTAINER_TESTS=1 RAGON_REQUIRE_SSHD_CONTAINER=1
     local push=tests/test_node_pairing.py::test_node_push_with
-    run_pytest 5 \
+    run_pytest 4 \
         tests/test_primary_door.py::test_node_primary_pins_a_primary_whose_model_port_is_closed \
         "${push}_a_one_time_password_is_interrupted_and_retried_on_a_real_sshd" \
-        "${push}_an_existing_key_on_a_real_sshd_leaves_only_the_locked_key_added" \
-        tests/test_codex_test_runner.py::test_every_ragon_test_program_with_a_main_of_its_own_answers_nextests_listing
+        "${push}_an_existing_key_on_a_real_sshd_leaves_only_the_locked_key_added"
+}
+
+part_guard() {
+    cd "$RUN_REPO"
+    prepare_run_python
+    run_pytest 1 tests/test_codex_test_runner.py::test_every_ragon_test_program_with_a_main_of_its_own_answers_nextests_listing
 }
 
 part_macos() {
@@ -108,7 +113,7 @@ part_sidecar() {
 
 failed=
 top=$fixture evidence=$RUN_EVIDENCE
-for part in python macos nextest clippy sidecar; do
+for part in python guard macos nextest clippy sidecar; do
     mkdir -p "$top/$part" "$evidence/$part"
     # Not inside an `if`: there `set -e` would not end a part at its first failing command.
     set +e
