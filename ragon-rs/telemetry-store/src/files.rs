@@ -2,8 +2,8 @@
 //! line, and `counters.json`. The OTLP file format has one signal in a file, so spans and events are two
 //! sets. The time in a name is the writer's clock when the segment was begun.
 //!
-//! Room is made before a write: expired segments go first, then the oldest, those in `traces/` of the
-//! writer before this one among them. What still does not fit is dropped, not the limit.
+//! Room is made before a write: expired segments go first, then the oldest, open ones and those in
+//! `traces/` of the writer before this one among them. What still does not fit is dropped, not the limit.
 
 use crate::counters::Counters;
 use crate::{Batch, Limits, fault};
@@ -165,11 +165,26 @@ impl FileWriter {
             {
                 return Ok(true);
             }
+            if let Some(kind) = self.oldest_open() {
+                self.close_segment(kind);
+            }
             if self.closed.is_empty() {
                 return Ok(false);
             }
             self.remove_oldest(reason::EVICTED)?;
         }
+    }
+
+    /// The kind of the open segment that is older than every other one, if one is.
+    fn oldest_open(&self) -> Option<usize> {
+        let open = |kind: &usize| self.open[*kind].as_ref().map(|(_, segment)| segment);
+        let kind = (0..self.open.len())
+            .filter(|kind| open(kind).is_some())
+            .min_by_key(open)?;
+        let closed = self.closed.first();
+        closed
+            .is_none_or(|first| open(&kind) < Some(first))
+            .then_some(kind)
     }
 
     /// What the segments have, the old ones in `traces/` included.
