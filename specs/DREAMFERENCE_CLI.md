@@ -67,7 +67,7 @@ These options come before the subcommand (`ragon-admin --agent codex run "…"`)
 | Subcommand | Description | Key Args |
 | :--- | :--- | :--- |
 | **`init`** | Download weights, write the config, force a workspace re-index | `[--model] [--vllm-host] [--draft-model] [--agent] [--hf-token]` |
-| **`run`** | Run one task with the selected agent | `PROMPT [--model] [--draft-model] [--agent] [--hf-token] [--debug] [--compat claude\|off]` (`--compat` sets `DREAMFERENCE_RAGON_COMPAT` for that `ragon` session; refused for the other agents) |
+| **`run`** | Run one task with the selected agent | `PROMPT [--model] [--draft-model] [--agent] [--hf-token] [--debug] [--compat claude\|off]` (`--compat` sets `DREAMFERENCE_RAGON_COMPAT` for that `ragon` session) |
 | **`status`** | Hardware, vLLM and agent, and context-index panels | — |
 | **`index`** | AST + FTS5 + TF-IDF + embedding workspace index | `[--dir PATH] [--force]` |
 | **`mcp`** | stdio MCP server for JetBrains / VS Code | — |
@@ -154,7 +154,7 @@ ragon-admin diffusion-model set MODEL
 ragon-admin run "PROMPT" [--model MODEL] [--draft-model DRAFT_MODEL] [--agent …] [--hf-token …] [--debug] [--compat claude|off]
 ```
 
-**Behaviour:** calls `CodexRunner.run_session(prompt=…, debug=…)`; a removed runner's name in the config or environment is said so once on stderr. `--compat` sets `DREAMFERENCE_RAGON_COMPAT` for that `ragon` session and is refused for the other agents.
+**Behaviour:** calls `CodexRunner.run_session(prompt=…, debug=…)`; a removed runner's name in the config or environment is said so once on stderr. `--compat` sets `DREAMFERENCE_RAGON_COMPAT` for that `ragon` session.
 
 - **Codex (default):**
   - builds `ragon` if it is missing or stale;
