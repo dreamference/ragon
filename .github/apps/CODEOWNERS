@@ -298,6 +298,7 @@
 /install.sh                                     @dreamference/release
 /runs/376.sh                                    @dreamference/release
 /runs/376.ps1                                   @dreamference/release
+/runs/689.sh                                    @dreamference/release
 /runs/4875.sh                                   @dreamference/release
 /runs/5137.sh                                    @dreamference/release
 /install.ps1                                    @dreamference/release
@@ -375,6 +376,8 @@
 /tests/test_windows_signing_workflow.py          @dreamference/release
 /tests/test_package_channels_workflow.py         @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
+/scripts/ci/windows_engine_zip_check.py         @dreamference/release
+/tests/test_windows_engine_zip_check.py         @dreamference/release
 /scripts/plugin_mirror.py                       @dreamference/release
 /scripts/plugin_mirror_proof.sh                 @dreamference/release
 /scripts/plugin_mirror_proof.py                 @dreamference/release
