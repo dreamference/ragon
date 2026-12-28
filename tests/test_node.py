@@ -4799,6 +4799,32 @@ def test_failed_result_save_keeps_the_job_files(job_node, monkeypatch, failure):
     assert not NodeJob.read(job_id).get("fetched")
 
 
+@pytest.mark.parametrize("step", ["_run", "_commit"])
+def test_an_interrupt_after_the_command_keeps_the_job_files(job_node, monkeypatch, step):
+    from dreamference.node import NodeJob
+
+    original = getattr(NodeJob, step)
+
+    def interrupted(*args):
+        if step == "_run":
+            assert original(*args) == 0
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(NodeJob, step, staticmethod(interrupted))
+    job_id = NodeJob.submit(
+        job_request(commit=job_node["commit"], command=["sh", "-c", "echo result > result.txt"]),
+        "/x",
+    )["id"]
+    with pytest.raises(KeyboardInterrupt):
+        NodeJob.execute(job_id)
+    record = NodeJob.read(job_id)
+    tree = NodeJob.job_dir(job_id) / "tree"
+    assert record["status"] == "failed" and record["finished"]
+    assert record["note"].startswith("the job was interrupted; ") and str(tree) in record["note"]
+    assert (tree / "result.txt").read_text().strip() == "result"
+    assert not NodeJob.mark_fetched(job_id)
+
+
 @pytest.mark.parametrize("failure", ["branch", "short", "truncated", "none"])
 def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys, failure):
     import io
