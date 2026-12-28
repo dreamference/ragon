@@ -92,8 +92,13 @@ pub fn indexer_version(indexer: &str) -> &'static str {
 /// link would bind what the sandbox hides. A link to the home directory or above it is left as it
 /// is, for the same reason.
 fn real_dir(dir: PathBuf) -> PathBuf {
+    real_dir_from(dir, &paths::home())
+}
+
+/// [`real_dir`] with the home directory given.
+fn real_dir_from(dir: PathBuf, home: &Path) -> PathBuf {
     match std::fs::canonicalize(&dir) {
-        Ok(real) if cfg!(unix) && !paths::home().starts_with(&real) => real,
+        Ok(real) if cfg!(unix) && !home.starts_with(&real) => real,
         _ => dir,
     }
 }
@@ -1860,6 +1865,27 @@ mod tests {
         };
         let run = universal_run(&repo, &Settings::load(&repo.root), &tools, 0).unwrap();
         assert_eq!(env_of(&run, "CBM_SEMANTIC_ENABLED"), Some("0"));
+    }
+
+    /// Tracker #4049: a tool directory linked to the home directory or above it stays as it is
+    /// named, also when `HOME` is itself spelled through a link.
+    #[test]
+    #[cfg(unix)]
+    fn a_link_to_a_home_that_is_itself_a_link_is_not_resolved() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        std::fs::create_dir_all(root.join("disk/u/tools")).unwrap();
+        for (link, target) in [("home", "disk/u"), ("linked", "disk/u"), ("above", "disk")] {
+            std::os::unix::fs::symlink(root.join(target), root.join(link)).unwrap();
+        }
+        let home = root.join("home");
+        for name in ["linked", "above"] {
+            assert_eq!(real_dir_from(root.join(name), &home), root.join(name));
+        }
+        assert_eq!(
+            real_dir_from(root.join("linked/tools"), &home),
+            root.join("disk/u/tools")
+        );
     }
 
     #[test]
