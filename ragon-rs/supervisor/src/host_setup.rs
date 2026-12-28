@@ -44,6 +44,8 @@ pub struct Row {
     pub name: String,
     pub before: String,
     pub after: String,
+    /// Written down, and not yet seen to hold.
+    pub pending: bool,
 }
 
 /// The computer, as [`run`] uses it.
@@ -228,24 +230,33 @@ pub fn run(form: &Form, node: &mut dyn Node, console: &mut dyn Console) -> i32 {
     ended(missing)
 }
 
-/// Writes the old values down, then changes each setting and reads it back. Whether all are as wanted.
+/// Writes the old values down, then changes each setting and reads it back. A row is pending until its
+/// value was read there. Whether all are as wanted.
 pub(crate) fn change(wanted: &[(&Setting, &str)], node: &mut dyn Node, console: &mut dyn Console) -> bool {
     let kept = node.record().and_then(|mut rows| {
         for (setting, after) in wanted {
             keep_before(&mut rows, setting, after);
         }
         node.keep(&rows)?;
-        if node.record()? == rows { Ok(()) } else { Err("they were not there afterwards".into()) }
+        // A Mac's record has no mark: its settings are read anew each time.
+        let values = |rows: &[Row]| rows.iter().map(|row| Row { pending: false, ..row.clone() }).collect::<Vec<_>>();
+        if values(&node.record()?) == values(&rows) { Ok(rows) } else { Err("they were not there afterwards".into()) }
     });
-    if let Err(why) = kept {
-        console.say(&format!("Nothing was changed: the old values could not be written down: {why}."));
-        return false;
-    }
+    let mut rows = match kept {
+        Ok(rows) => rows,
+        Err(why) => {
+            console.say(&format!("Nothing was changed: the old values could not be written down: {why}."));
+            return false;
+        }
+    };
     let mut all = true;
     for (setting, after) in wanted {
         let written = node.write(&setting.id, after);
         match (node.read(&setting.id), written) {
-            (Ok(Some(now)), _) if now == *after => console.say(&format!("  done     {}: {after}", setting.name)),
+            (Ok(Some(now)), _) if now == *after => {
+                rows.iter_mut().filter(|row| row.id == setting.id).for_each(|row| row.pending = false);
+                console.say(&format!("  done     {}: {after}", setting.name));
+            }
             (read, written) => {
                 all = false;
                 let why = written.err().or(read.err()).unwrap_or_else(|| "it is not so after it was written".into());
@@ -253,15 +264,19 @@ pub(crate) fn change(wanted: &[(&Setting, &str)], node: &mut dyn Node, console: 
             }
         }
     }
+    if let Err(why) = node.keep(&rows) {
+        console.say(&format!("The record of the old values could not be brought up to date: {why}."));
+        return false;
+    }
     all
 }
 
 /// The value from before the first change stays as long as Ragon's own is there; a value that somebody
 /// set since is the one to go back to.
 fn keep_before(rows: &mut Vec<Row>, setting: &Setting, after: &str) {
-    let fresh = Row { id: setting.id.clone(), name: setting.name.clone(), before: setting.now.clone(), after: after.into() };
+    let fresh = Row { id: setting.id.clone(), name: setting.name.clone(), before: setting.now.clone(), after: after.into(), pending: true };
     match rows.iter_mut().find(|row| row.id == setting.id) {
-        Some(row) if row.after == setting.now => row.after = after.into(),
+        Some(row) if row.after == setting.now => (row.after, row.pending) = (after.into(), true),
         Some(row) => *row = fresh,
         None => rows.push(fresh),
     }
@@ -444,11 +459,17 @@ pub fn restore(form: &Form, node: &mut dyn Node, console: &mut dyn Console) -> i
 pub fn record_text(rows: &[Row]) -> String {
     let row = |row: &Row| {
         let field = |key: &str, value: &str| (key.to_string(), Value::str(value));
-        Value::Object(vec![field("id", &row.id), field("name", &row.name), field("before", &row.before), field("after", &row.after)])
+        let mut fields = vec![field("id", &row.id), field("name", &row.name), field("before", &row.before), field("after", &row.after)];
+        if row.pending {
+            fields.push(("pending".into(), Value::Bool(true)));
+        }
+        Value::Object(fields)
     };
     Value::Object(vec![("changes".into(), Value::Array(rows.iter().map(row).collect()))]).to_json_pretty()
 }
 
+/// A row without the mark counts as done: then nothing the person has changed since is changed again.
+///
 /// # Errors
 /// It is not a whole record: nothing in it is taken for an old value.
 pub fn read_record(text: &str) -> Result<Vec<Row>, String> {
@@ -457,7 +478,8 @@ pub fn read_record(text: &str) -> Result<Vec<Row>, String> {
     rows.iter()
         .map(|row| {
             let field = |key: &str| row.get(key).and_then(Value::as_str).map(String::from).ok_or(format!("a change in it has no {key}"));
-            Ok(Row { id: field("id")?, name: field("name")?, before: field("before")?, after: field("after")? })
+            let pending = row.get("pending").is_some_and(Value::truthy);
+            Ok(Row { id: field("id")?, name: field("name")?, before: field("before")?, after: field("after")?, pending })
         })
         .collect()
 }

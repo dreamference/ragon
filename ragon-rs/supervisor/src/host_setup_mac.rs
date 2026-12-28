@@ -84,7 +84,7 @@ impl<R: FnMut(&str, &[String]) -> Result<String, String>> Node for MacNode<R> {
         let saved = power::read_saved(folder, self.writer).map_err(|e| e.to_string())?.unwrap_or_default();
         let row = |(key, before): (String, String)| {
             let (_, after) = NODE_SETTINGS.into_iter().find(|(name, _)| *name == key)?;
-            Some(Row { name: named(&key), id: key, before, after: after.into() })
+            Some(Row { name: named(&key), id: key, before, after: after.into(), pending: false })
         };
         Ok(saved.into_iter().filter_map(row).collect())
     }

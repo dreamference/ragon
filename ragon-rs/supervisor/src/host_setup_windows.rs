@@ -6,8 +6,9 @@
 //! A connected cable is the node's network and Wi-Fi is then left alone. For a later network there is a
 //! line of its own in the question: after that yes a scheduled task runs `server setup
 //! --network-connected` as the system when Windows reports a connection. It acts only while the record
-//! holds that yes, only on a cable network the record does not name yet, and writes the old values down
-//! first. A network that the person set back is in the record, and so stays as they left it.
+//! holds that yes, only on a cable network that the record does not name yet or whose change is still
+//! pending there, and writes the old values down first. A network that the person set back is in the
+//! record as done, and so stays as they left it.
 //!
 //! It compiles everywhere: [`this_pc`] alone needs Windows, and a test and a readings file put their own
 //! computer in its place.
@@ -310,13 +311,34 @@ pub fn connected<M: Computer, R: FnMut(&str) -> Result<String, String>>(node: &m
     if !rows.iter().any(|row| row.id == LATER && row.after == ON) {
         return DONE;
     }
-    let known = |network: &str| rows.iter().any(|row| row.id.split(' ').skip(1).any(|word| word == network));
     let connections = match Adapter(&mut node.run).connections() {
         Ok(connections) => connections,
         Err(why) => return failed(console, &why),
     };
-    let new: Vec<_> = connections.into_iter().filter(|connection| connection.wired && !known(connection.id.network())).collect();
-    let settings = node.networks(&rule, &new);
+    let mut settings = Vec::new();
+    for connection in connections.into_iter().filter(|connection| connection.wired) {
+        let network = connection.id.network();
+        let known: Vec<_> = rows.iter().filter(|row| row.id.split(' ').skip(1).any(|word| word == network)).collect();
+        let pending = |id: &str| known.iter().any(|row| row.pending && row.id == id);
+        if !known.is_empty() && !known.iter().any(|row| row.pending) {
+            continue;
+        }
+        let seen = node.networks(&rule, std::slice::from_ref(&connection));
+        // What was right or done and is not so now, the person has changed: their network is left.
+        if known.is_empty() || changes(&seen).iter().all(|(setting, _)| pending(&setting.id)) {
+            settings.extend(seen);
+        }
+    }
+    // A run that was cut may have made the change and not said so.
+    let mut settled = rows.clone();
+    for row in settled.iter_mut().filter(|row| row.pending) {
+        row.pending = !settings.iter().any(|setting| setting.id == row.id && setting.now == row.after);
+    }
+    if settled != rows
+        && let Err(why) = node.keep(&settled)
+    {
+        return failed(console, &why);
+    }
     let wanted = changes(&settings);
     if wanted.is_empty() || change(&wanted, node, console) { DONE } else { FAILED }
 }
