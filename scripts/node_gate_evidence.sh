@@ -67,6 +67,15 @@ node_gate_power_cut_deferred() { case "${stage:-full}" in short|release12) retur
 # ANSWER (release12 only): the running model answers a question over the API. Needs: CURL, engine_url,
 # work, dry_run, auth_token_file and record (the gate's own).
 NODE_GATE_ANSWER_LIMIT_S=120
+# The assistant's message without the blanks around it; the model's reasoning has a key of its own.
+# A Mac has plutil and no python3, an AMD node has python3 (its probes need it). No reply: empty.
+node_gate_reply() {
+  if [ "$(uname -s)" = Darwin ]; then
+    plutil -extract choices.0.message.content raw -o - "$1" 2>/dev/null
+  else
+    python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["choices"][0]["message"]["content"])' "$1" 2>/dev/null
+  fi | awk '{ gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 != "") text = text (text == "" ? "" : " ") $0 } END { print text }'
+}
 node_gate_answer() {
   local model hdr="$work/answer.hdr" out="$work/answer.json"
   if [ "$dry_run" -eq 1 ]; then record ANSWER dry "would ask the model at $engine_url for 17 times 3"; return; fi
@@ -83,8 +92,7 @@ node_gate_answer() {
     rm -f "$hdr"; record ANSWER fail "no answer: $(tail -n 1 "$work/answer.err")"; return
   fi
   rm -f "$hdr"
-  # Only the message's content counts, never the model's reasoning, which has its own key.
-  if grep -Eq '"content"[[:space:]]*:[[:space:]]*"[^"0-9]*51[^"0-9]*"' "$out"; then
+  if [ "$(node_gate_reply "$out")" = 51 ]; then
     record ANSWER pass "$model answered 17 times 3 with 51"
   else
     record ANSWER fail "$model did not answer 17 times 3 with 51"

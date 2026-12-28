@@ -251,34 +251,37 @@ check_G1() {
     fi
     return
   fi
-  local bad="" mem mem_gb arm console fv boot now floor="$GATE_MEMORY_GB" measured=""
-  [ "$stage" = "release12" ] && floor="$RELEASE12_MEMORY_GB"
+  local bad="" mem mem_gb arm console fv boot now floor="$GATE_MEMORY_GB" least="${GATE_MEMORY_GB}000000000" measured=""
   arm="$("$SYSCTL" -n hw.optional.arm64 2>/dev/null)"
   [ "$arm" = "1" ] || bad="$bad not-apple-silicon"
   mem="$("$SYSCTL" -n hw.memsize 2>/dev/null)"
   mem_gb="$(fmt_gb "$mem")"
-  num_ge "${mem:-0}" "${floor}000000000" || bad="$bad memory=${mem_gb}GB<${floor}GB"
-  [ "$stage" = "release12" ] && measured="; memory=${mem_gb}GB>=${floor}GB"
+  if [ "$stage" = "release12" ]; then
+    # Compared in the unit that is printed, and printed whatever the row's result.
+    floor="$RELEASE12_MEMORY_GB"; least=$((RELEASE12_MEMORY_GB * 1073741824))
+    num_ge "${mem:-0}" "$least" && measured="; memory=${mem_gb}GB>=${floor}GB"
+  fi
+  num_ge "${mem:-0}" "$least" || bad="$bad memory=${mem_gb}GB<${floor}GB"
   "$LAUNCHCTL" print "system/$DAEMON_LABEL" >/dev/null 2>&1 || bad="$bad daemon-not-loaded"
   console="$("$STAT" -f %Su /dev/console 2>/dev/null)"
   [ "$console" = "root" ] || bad="$bad someone-logged-in"
   fv="$("$FDESETUP" status 2>/dev/null | head -n 1)"
   if [ -z "$G1_HEALTH_LIMIT_S" ]; then
     if [ -n "$bad" ]; then
-      record G1 fail "${bad# }; limit not set in the spec; FileVault: $fv"
+      record G1 fail "${bad# }; limit not set in the spec; FileVault: $fv$measured"
     else
       limit_unset G1 "$G1_HEALTH_LIMIT_S"
     fi
     return
   fi
   boot="$(boot_epoch)"
-  if [ -z "$boot" ]; then bad="$bad boot-time-unreadable"; record G1 fail "${bad# }; FileVault: $fv"; return; fi
+  if [ -z "$boot" ]; then bad="$bad boot-time-unreadable"; record G1 fail "${bad# }; FileVault: $fv$measured"; return; fi
   while ! models_ok; do
     now="$(date +%s)"
     if [ $((now - boot)) -gt "$G1_HEALTH_LIMIT_S" ]; then bad="$bad no-health-within-${G1_HEALTH_LIMIT_S}s"; break; fi
     sleep 5
   done
-  if [ -n "$bad" ]; then record G1 fail "${bad# }; FileVault: $fv"; else record G1 pass "healthy $(( $(date +%s) - boot ))s after boot; FileVault: $fv$measured"; fi
+  if [ -n "$bad" ]; then record G1 fail "${bad# }; FileVault: $fv$measured"; else record G1 pass "healthy $(( $(date +%s) - boot ))s after boot; FileVault: $fv$measured"; fi
 }
 
 check_G4() {
