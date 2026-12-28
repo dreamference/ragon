@@ -10,7 +10,7 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, rich, argon2, cryptography
     prepare_run_python
 fi
 cd "$RUN_REPO"
-run_pytest 26 \
+run_pytest 31 \
     tests/test_amd_linux_node_gate.py::test_short_stage_runs_only_required_amd_rows \
     tests/test_mac_node_gate.py::test_short_stage_lists_every_required_mac_row \
     'tests/test_mac_node_gate.py::test_real_run_g16_needs_a_new_engine_pid_after_the_kill[short]' \

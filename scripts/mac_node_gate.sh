@@ -259,9 +259,10 @@ check_G1() {
   if [ "$stage" = "release12" ]; then
     # Compared in the unit that is printed, and printed whatever the row's result.
     floor="$RELEASE12_MEMORY_GB"; least=$((RELEASE12_MEMORY_GB * 1073741824))
-    num_ge "${mem:-0}" "$least" && measured="; memory=${mem_gb}GB>=${floor}GB"
+    measured=" (${mem:-0} of $least bytes)"
+    num_ge "${mem:-0}" "$least" && measured="; memory=${mem_gb}GB>=${floor}GB$measured"
   fi
-  num_ge "${mem:-0}" "$least" || bad="$bad memory=${mem_gb}GB<${floor}GB"
+  num_ge "${mem:-0}" "$least" || { bad="$bad memory=${mem_gb}GB<${floor}GB$measured"; measured=""; }
   "$LAUNCHCTL" print "system/$DAEMON_LABEL" >/dev/null 2>&1 || bad="$bad daemon-not-loaded"
   console="$("$STAT" -f %Su /dev/console 2>/dev/null)"
   [ "$console" = "root" ] || bad="$bad someone-logged-in"

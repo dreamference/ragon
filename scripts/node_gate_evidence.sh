@@ -71,9 +71,12 @@ NODE_GATE_ANSWER_LIMIT_S=120
 # A Mac has plutil and no python3, an AMD node has python3 (its probes need it). No reply: empty.
 node_gate_reply() {
   if [ "$(uname -s)" = Darwin ]; then
-    plutil -extract choices.0.message.content raw -o - "$1" 2>/dev/null
+    [ "$(plutil -extract choices.0.message.role raw -expect string -o - "$1" 2>/dev/null)" = assistant ] \
+      && plutil -extract choices.0.message.content raw -expect string -o - "$1" 2>/dev/null
   else
-    python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["choices"][0]["message"]["content"])' "$1" 2>/dev/null
+    python3 -c 'import json, sys
+message = json.load(open(sys.argv[1], encoding="utf-8"))["choices"][0]["message"]
+if message["role"] == "assistant" and isinstance(message["content"], str): print(message["content"])' "$1" 2>/dev/null
   fi | awk '{ gsub(/^[[:space:]]+|[[:space:]]+$/, ""); if ($0 != "") text = text (text == "" ? "" : " ") $0 } END { print text }'
 }
 node_gate_answer() {
