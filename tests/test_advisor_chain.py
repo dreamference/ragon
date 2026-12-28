@@ -56,6 +56,7 @@ class ChainBox(AdvisorBox):
     """One of four paired machines; the first three are named in the setup."""
 
     program_name = MAC_CHAIN.program
+    program_folder = "bin"  # on PATH: no release carries it
 
     def __init__(self, homes: list[Path], stage: int, ports: dict[str, int]) -> None:
         super().__init__(homes[stage], homes[max(stage - 1, 0)], stage, ports)

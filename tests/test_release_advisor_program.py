@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -185,54 +186,96 @@ def test_the_first_job_asks_for_the_engine_commit_of_this_checkout(
     assert ("::warning::" in done.stdout) == (staged == "false")
 
 
-@posix
-def test_the_programs_sum_joins_the_list_that_the_installer_reads(tmp_path):
+def _published(tmp_path):
+    """The release job's folder: `source` with only what its checkout takes, and the built files."""
+    checkout = next(s for s in _jobs()["release"]["steps"] if "checkout" in s.get("uses", ""))
+    for name in checkout["with"]["sparse-checkout"].split():
+        if "${{" not in name and (ROOT / name).is_file():
+            (tmp_path / "source" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, tmp_path / "source" / name)
     artifacts = tmp_path / "artifacts"
     artifacts.mkdir()
     sums = artifacts / "ragon-aarch64-unknown-linux-gnu.sha256sums"
     sums.write_text("0  ragon-aarch64-unknown-linux-gnu.gz\n")
-    name = "Add the DGX Spark advisor's program to its target's sums"
-    script = _step("release", name)["run"]
-    assert _bash(script, tmp_path).returncode == 0
-    assert ASSET not in sums.read_text()
-    (artifacts / ASSET).write_bytes(b"file")
-    assert _bash(script, tmp_path).returncode == 0
-    assert sums.read_text().splitlines()[1:] == [f"{hashlib.sha256(b'file').hexdigest()}  {ASSET}"]
+    return artifacts, sums
+
+
+@posix
+def test_only_the_pinned_program_is_signed_and_the_installers_list_names_it(tmp_path, staged):
+    artifacts, sums = _published(tmp_path)
+    file, _, pin = staged
+    shutil.copy(pin, tmp_path / "source/.github/release-advisor-spark.json")
     steps = [step.get("name") for step in _jobs()["release"]["steps"]]
+    name = "Check the DGX Spark advisor's program and add it to its target's sums"
     assert steps.index(name) < steps.index("Write and sign SHA256SUMS")
+    script = _step("release", name)["run"]
+    before = sums.read_text()
+    # A full release without it stops, whatever `allow_fewer_assets` says; a pre-release goes out.
+    gone = _bash(script, tmp_path, PRERELEASE="false")
+    assert gone.returncode == 1 and ASSET in gone.stdout and "::error::" in gone.stdout
+    assert _bash(script, tmp_path, PRERELEASE="true").returncode == 0
+    assert "allow_fewer_assets" not in json.dumps(_step("release", name))
+    # Other bytes under its name, from whichever job, are never listed.
+    (artifacts / ASSET).write_bytes(gzip.compress(b"another program"))
+    for prerelease in ("false", "true"):
+        wrong = _bash(script, tmp_path, PRERELEASE=prerelease)
+        assert wrong.returncode != 0 and "the pin is" in wrong.stderr
+    assert sums.read_text() == before
+    shutil.copy(file, artifacts / ASSET)
+    done = _bash(script, tmp_path, PRERELEASE="false")
+    assert done.returncode == 0, done.stdout + done.stderr
+    digest = hashlib.sha256(file.read_bytes()).hexdigest()
+    assert sums.read_text() == f"{before}{digest}  {ASSET}\n"
+    sums.unlink()
+    assert _bash(script, tmp_path, PRERELEASE="false").returncode != 0
+
+
+@posix
+def test_a_full_release_is_built_on_the_runner_whose_client_carries_the_program(tmp_path):
+    script = _step("validate", "Require release CI jobs")["run"]
+    built = ("RUN_TESTS", "BUILD_RAGON", "BUILD_DESKTOP", "BUILD_CLIENTS", "BUILD_MAC_PREVIEW")
+    inputs = {name: "true" for name in (*built, "BUILD_DESK", "BUILD_WINDOWS")}
+
+    def run(version, prerelease, runner):
+        more = {"VERSION": version, "PRERELEASE": prerelease, "CANDIDATE": prerelease}
+        return _bash(script, tmp_path, **inputs, **more, RAGON_RUNNER=runner)
+
+    assert run("0.9.12", "false", "ubuntu-24.04-arm").returncode == 0
+    refused = run("0.9.12", "false", "ubuntu-24.04")
+    assert refused.returncode == 1 and "DGX Spark" in refused.stdout
+    assert run("0.9.13-beta.1", "true", "ubuntu-24.04").returncode == 0
 
 
 @posix
 def test_the_release_notes_say_that_the_program_was_not_built_on_a_github_runner(tmp_path):
+    artifacts, _ = _published(tmp_path)
     publish = next(s for s in _jobs()["release"]["steps"] if "> notes.md" in s.get("run", ""))
     script = publish["run"]
     start = script.index("# The DGX Spark advisor program's build record")
     script = script[start : script.index("# Then the description from", start)]
-    (tmp_path / "artifacts").mkdir()
-    (tmp_path / "source").symlink_to(ROOT)
     notes = tmp_path / "notes.md"
     assert _bash(script, tmp_path).returncode == 0 and not notes.exists()
-    (tmp_path / "artifacts" / ASSET).write_bytes(b"file")
-    assert _bash(script, tmp_path).returncode == 0
+    (artifacts / ASSET).write_bytes(b"file")
+    done = _bash(script, tmp_path)
+    assert done.returncode == 0, done.stderr
     text = notes.read_text(encoding="utf-8")
     assert f"ragon-engine {stage.load_pin()['engine_commit']}, not on a GitHub runner" in text
+    # A record that cannot name the commit stops the release.
+    (tmp_path / "source/.github/release-advisor-spark.json").write_text("{}")
+    assert _bash(script, tmp_path).returncode != 0
 
 
 @posix
-@pytest.mark.parametrize("before", [True, False], ids=["0.9.12 had it", "0.9.11 had none"])
-def test_a_full_release_without_the_program_stops_and_a_pre_release_does_not(
-    tmp_path, monkeypatch, before
+def test_a_pre_release_may_go_out_without_the_program_that_the_release_before_had(
+    tmp_path, monkeypatch
 ):
     from tests.test_release_asset_plan import INPUTS, VERSION
 
     beta = f"{VERSION}-beta.1"
-    names = {
-        version: plan.planned_assets(ROOT, version, INPUTS, False) for version in (VERSION, beta)
-    }
-    assert ASSET in names[VERSION]
-    published = {name.replace(VERSION, "0.9.98") for name in names[VERSION]}
+    names = plan.planned_assets(ROOT, beta, INPUTS, False)
+    assert ASSET in names and ASSET in plan.planned_assets(ROOT, VERSION, INPUTS, False)
     listing = tmp_path / "published.txt"
-    listing.write_text("".join(f"{n}\n" for n in sorted(published) if before or n != ASSET))
+    listing.write_text("".join(f"{name.replace(beta, '0.9.98')}\n" for name in sorted(names)))
     fake = tmp_path / "bin"
     fake.mkdir()
     (fake / "gh").write_text(
@@ -241,15 +284,7 @@ def test_a_full_release_without_the_program_stops_and_a_pre_release_does_not(
     (fake / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("GITHUB_REPOSITORY", "x/y")
-
-    def check(version, carried, prerelease):
-        return plan.run_check(ROOT, version, {**INPUTS, "prerelease": prerelease}, False, carried)
-
-    whole = check(VERSION, names[VERSION], False)
-    assert whole.returncode == 0, whole.stdout + whole.stderr
-    missing = check(VERSION, names[VERSION] - {ASSET}, False)
-    assert missing.returncode == 1 and ASSET in missing.stdout + missing.stderr
-    pre = check(beta, names[beta] - {ASSET}, True)
+    pre = plan.run_check(ROOT, beta, {**INPUTS, "prerelease": True}, False, names - {ASSET})
     assert pre.returncode == 0, pre.stdout + pre.stderr
 
 

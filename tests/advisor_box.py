@@ -192,12 +192,13 @@ class AdvisorBox:
     """The test's hand on one box."""
 
     program_name = "ragon-glm53-pair"
+    program_folder = ".local/share/dreamference/ragon/bin"  # where a release puts it
 
     def __init__(self, home: Path, far: Path, half: int, ports: dict[str, int]) -> None:
         """Pairs the box with `far`; both homes need this before either is used."""
         self.home, self.far, self.half, self.ports = home, far, half, ports
         self.root = home / ".local/share/dreamference/advisor"
-        self.program = home / "bin" / self.program_name
+        self.program = home / self.program_folder / self.program_name
         self.traits: dict[str, object] = {}  # more of box.json
 
     def config(self) -> dict:
@@ -217,6 +218,7 @@ class AdvisorBox:
         from dreamference.node.node_serve import NodeServe
 
         (self.home / "bin").mkdir(parents=True, exist_ok=True)
+        self.program.parent.mkdir(parents=True, exist_ok=True)
         (self.root / "model").mkdir(parents=True, exist_ok=True)
         _tokenizer_json(self.root / "model" / "tokenizer.json")
         config = {**self.ports, "other": other, **self.config(), **self.traits}

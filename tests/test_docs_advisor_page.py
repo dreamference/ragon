@@ -49,7 +49,7 @@ def test_advisor_page_says_how_setup_gets_its_program_and_what_is_sent() -> None
 
     for old in ("awaits the engine program", "do not include it yet", "cannot set it up yet"):
         assert old not in page
-    assert "`ragon-glm53-pair`, on the PATH. A release carries it as" in dev
+    assert "`ragon-glm53-pair`, of the installed release. It is never looked for on the PATH" in dev
     for half in (0, 1):
         assert f"ragon-admin advisor setup --half {half} --peer " in page
     assert "do not ask the advisor on their own" not in page

@@ -61,7 +61,7 @@ def expected(box: AdvisorBox, drafts: bool, eight_bit: bool) -> list[str]:
     """The stage command of a half, to the word."""
     link, half0 = str(box.ports["link"] + drafts + 2 * eight_bit), box.half == 0
     return [
-        "ragon-glm53-pair", "--ckpt", str(box.root / "model"), "--stage", str(box.half),
+        str(box.program), "--ckpt", str(box.root / "model"), "--stage", str(box.half),
         "--layers", "0-23" if half0 else "24-44",
         *(["--peer", f"localhost:{link}"] if half0 else ["--listen", link]),
         *(["--draft", "3"] if drafts else []),

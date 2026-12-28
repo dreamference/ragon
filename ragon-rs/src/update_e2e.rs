@@ -398,22 +398,26 @@ fn a_list_for_this_system_that_names_a_program_twice_is_no_measure_either() {
     assert_eq!(version_of(&bin), CANDIDATE);
 }
 
-/// The advisor's program of a release, which says `version`.
-fn advisor_asset(version: &str) -> (String, Vec<u8>) {
+/// A release with the advisor's program in the list for this system, as release.yml writes it. The program
+/// says `advisor <build>`.
+fn serve_advisor_build(tag: &str, build: &str, signer: &SigningKey, tampered: Option<&str>) -> Served {
     let asset = format!("{ADVISOR_COMMAND}-{}.gz", target().unwrap());
-    (asset, gz(&program(&format!("advisor {version}"))))
-}
-
-/// A release with the advisor's program in the list for this system, as release.yml writes it.
-fn serve_advisor(tag: &str, signer: &SigningKey, tampered: Option<&str>) -> Served {
-    let (asset, archive) = advisor_asset(tag);
+    let archive = gz(&program(&format!("advisor {build}")));
     let line = format!("{}  {asset}\n", hex_sha256(&archive));
     serve_listed(tag, false, signer, tampered, [(asset, archive)], &line)
 }
 
+fn serve_advisor(tag: &str, signer: &SigningKey, tampered: Option<&str>) -> Served {
+    serve_advisor_build(tag, tag, signer, tampered)
+}
+
 /// `ragon update` by release `running`, on a DGX Spark node or on another machine.
 fn update_node(release: &Served, bin: &Path, signer: &SigningKey, running: &'static str, spark: bool) -> anyhow::Result<()> {
-    update_from(ReleaseSource {
+    update_from(node_source(release, bin, signer, running, spark))
+}
+
+fn node_source(release: &Served, bin: &Path, signer: &SigningKey, running: &'static str, spark: bool) -> ReleaseSource {
+    ReleaseSource {
         api: release.api.clone(),
         install_dir: Some(bin.to_path_buf()),
         extra_keys: parse_keys_for_test(signer),
@@ -426,10 +430,10 @@ fn update_node(release: &Served, bin: &Path, signer: &SigningKey, running: &'sta
         target: None,
         mac_node: None,
         windows_node: None,
-    })
+    }
 }
 
-/// What `ragon-admin advisor setup` would run: the program under its name in `~/.local/bin`.
+/// Where a user's own program of that name could be. Setup never looks there, and an update leaves it alone.
 fn advisor_on_path() -> PathBuf {
     ragon_node_locator::home_dir().unwrap().join(".local/bin").join(ADVISOR_COMMAND)
 }
@@ -445,12 +449,12 @@ fn an_update_brings_a_dgx_spark_the_advisors_program_and_nobody_else() {
     let release = serve_advisor("v0.9.12", &key, None);
     let (_other, client) = installed_old();
     update_node(&release, &client, &key, OLD, false).expect("the release installs");
-    assert!(!client.join(ADVISOR_COMMAND).exists() && !advisor_on_path().is_symlink());
+    assert!(!client.join(ADVISOR_COMMAND).exists());
 
     let (_root, bin) = installed_old();
     update_node(&release, &bin, &key, OLD, true).expect("the release installs");
     assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor v0.9.12"));
-    assert!(says(&advisor_on_path()).contains("advisor v0.9.12"), "setup finds it on PATH");
+    assert!(!advisor_on_path().is_symlink(), "a link could name another version's");
 }
 
 /// The updater of 0.9.11 does not know the program, so the first update leaves it out and the next adds it.
@@ -462,7 +466,37 @@ fn a_dgx_spark_on_the_latest_release_without_the_advisors_program_gets_it() {
     update_node(&release, &bin, &key, OLD, false).expect("the release installs");
     assert!(!bin.join(ADVISOR_COMMAND).exists());
     update_node(&release, &bin, &key, "0.9.12", true).expect("the program is added");
-    assert!(says(&advisor_on_path()).contains("advisor v0.9.12"));
+    assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor v0.9.12"));
+}
+
+/// Two candidates of one version, and an old updater that leaves the older one's program beside the new
+/// `ragon`: the version number is the same, so only the bytes tell.
+#[test]
+fn a_dgx_spark_on_the_latest_version_gets_the_advisors_program_of_that_very_release() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (_root, bin) = installed_old();
+    let earlier = serve_advisor_build("v0.9.12", "candidate 1", &key, None);
+    update_node(&earlier, &bin, &key, OLD, true).expect("the first candidate installs");
+    assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor candidate 1"));
+
+    // A promoted one that cannot be trusted changes nothing.
+    let tampered = serve_advisor_build("v0.9.12", "candidate 2", &key, Some(ADVISOR_COMMAND));
+    update_node(&tampered, &bin, &key, "0.9.12", true).unwrap_err();
+    assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor candidate 1"));
+
+    let promoted = serve_advisor_build("v0.9.12", "candidate 2", &key, None);
+    update_node(&promoted, &bin, &key, "0.9.12", true).expect("the promoted one replaces it");
+    assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor candidate 2"));
+
+    // With the right one nothing is written again.
+    let written = |name: &str| std::fs::metadata(bin.join(name)).unwrap().modified().unwrap();
+    let before = (written("ragon"), written(ADVISOR_COMMAND));
+    update_node(&promoted, &bin, &key, "0.9.12", true).expect("nothing to do");
+    assert_eq!((written("ragon"), written(ADVISOR_COMMAND)), before);
+
+    // The same version without the program: the one of the other build goes.
+    update_node(&serve("v0.9.12", false, &key, false), &bin, &key, "0.9.12", true).expect("it installs");
+    assert!(!bin.join(ADVISOR_COMMAND).exists());
 }
 
 #[test]
@@ -476,7 +510,7 @@ fn an_advisor_program_that_is_not_the_signed_one_installs_nothing() {
     assert!(!bin.join(ADVISOR_COMMAND).exists());
 }
 
-/// Neither the program of the release before nor one put on PATH by hand stays beside a newer `ragon`.
+/// The program of the release before does not stay beside a newer `ragon`; a user's own file does, elsewhere.
 #[test]
 fn an_update_leaves_no_advisor_program_of_another_release() {
     let key = SigningKey::from_bytes(&[7; 32]);
@@ -484,13 +518,13 @@ fn an_update_leaves_no_advisor_program_of_another_release() {
     std::fs::create_dir_all(advisor_on_path().parent().unwrap()).unwrap();
     std::fs::write(advisor_on_path(), "by hand").unwrap();
     update_node(&serve_advisor("v0.9.12", &key, None), &bin, &key, OLD, true).expect("0.9.12 installs");
-    assert!(says(&advisor_on_path()).contains("advisor v0.9.12"));
-    assert_eq!(says(&advisor_on_path().with_extension("replaced")), "by hand");
+    assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor v0.9.12"));
 
     let without = serve("v0.9.13", false, &key, false);
     update_node(&without, &bin, &key, "0.9.12", true).expect("0.9.13 installs without the program");
     assert_eq!(version_of(&bin), "0.9.13");
-    assert!(!bin.join(ADVISOR_COMMAND).exists() && !advisor_on_path().is_symlink());
+    assert!(!bin.join(ADVISOR_COMMAND).exists());
+    assert_eq!(says(&advisor_on_path()), "by hand");
 }
 
 #[test]
@@ -1266,6 +1300,35 @@ mod through_the_record {
         assert!(code == 1 && out.contains("no previous version"), "{out}");
         node.update_to(CANDIDATE).expect("the same candidate installs again");
         assert_eq!(node.starts(), CANDIDATE);
+    }
+
+    /// A DGX Spark whose rollback was set up before any release had the advisor's program. The old path never
+    /// gets it; `ragon-rescue --which` tells setup which kept version has it.
+    #[test]
+    fn the_advisors_program_is_the_one_of_the_version_in_use() {
+        let node = Node::set_up();
+        node.write_place();
+        let (bin, name) = (node.at("share/ragon/bin"), format!("share/ragon/bin/{ADVISOR_COMMAND}"));
+        let update = |release: &Served, running| {
+            let here = Some(node.here());
+            update_from(ReleaseSource { here, ..node_source(release, &bin, &node.key, running, true) })
+        };
+        assert!(node.which(&name).unwrap_err().contains("is missing"));
+
+        // Then another candidate of the same version number.
+        let tag = format!("v{CANDIDATE}");
+        for (running, build) in [(OLD, "candidate 1"), (CANDIDATE, "candidate 2")] {
+            update(&serve_advisor_build(&tag, build, &node.key, None), running).expect("the release installs");
+            let line = node.which(&name).expect("the version in use has it");
+            let program = Path::new(line.last().unwrap());
+            assert!(program.starts_with(node.at("generations")), "{line:?}");
+            assert!(says(program).contains(&format!("advisor {build}")), "{line:?}");
+            assert!(!node.at(&name).exists(), "the old path stays as it was");
+        }
+
+        assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]).0, 0);
+        let gone = node.which(&name).unwrap_err();
+        assert!(gone.contains(ADVISOR_COMMAND) && gone.contains("is missing"), "{gone}");
     }
 
     /// Acceptance of #1252: the path of the program that needs no `ragon` is said after every update.
