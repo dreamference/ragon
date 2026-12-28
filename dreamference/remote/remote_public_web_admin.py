@@ -26,6 +26,8 @@ EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
 # The web server's access log of the internet page (`public_log::FOLDER`).
 ACCESS_LOG: Final[str] = ".local/state/dreamference/web-public"
+# How many UTC days of it are kept (`public_log::KEPT_DAYS`).
+ACCESS_LOG_DAYS: Final[int] = 30
 OUTCOME_FAILED: Final[str] = "failed"
 
 DAY_SECONDS: Final = 86_400
@@ -183,11 +185,37 @@ class PublicWebAdmin:
             event.get("reason") == REFUSAL_SUMMARY or event.get("status", 0) >= ERROR_STATUS
         )
 
+    @classmethod
+    def _remove_expired(cls, oldest: int) -> bool:
+        """Removes the files of the days before `oldest`; False when one could not be removed."""
+        folder = Path.home() / ACCESS_LOG
+        if folder.is_symlink() or not folder.is_dir():
+            return True  # `_events` says what is wrong with it.
+        removed = True
+        for day, name in cls._log_days(folder, 0):
+            if day >= oldest:
+                break
+            path = folder / name
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                print(
+                    f"{path} is past its {ACCESS_LOG_DAYS} days and could not be removed: {error}"
+                )
+                removed = False
+        return removed
+
     def log(self, *, failures: bool, lines: int) -> int:
-        """`ragon-admin web public log`: the newest records of the access log, oldest first (PW-47)."""
+        """`ragon-admin web public log`: the newest records of the access log, oldest first (PW-47).
+
+        What is past its days is removed first and never shown: the web server, which does the
+        same on a timer, may not have run since.
+        """
+        oldest = int(time.time()) // DAY_SECONDS - (ACCESS_LOG_DAYS - 1)
         newest: collections.deque[str] = collections.deque(maxlen=max(lines, 1))
         try:
-            for event in self._events():
+            removed = self._remove_expired(oldest)
+            for event in self._events(oldest * DAY_SECONDS):
                 if not failures or self._failed(event):
                     newest.append(json.dumps(event, ensure_ascii=True))
         except (OSError, ValueError, TypeError) as error:
@@ -195,7 +223,7 @@ class PublicWebAdmin:
             return EXIT_FAILED
         kind = "refused request" if failures else "request"
         print("\n".join(newest) or f"No {kind} from the internet has been logged.")
-        return EXIT_OK
+        return EXIT_OK if removed else EXIT_FAILED
 
     def _show_counts(self) -> None:
         failed = locked = 0
