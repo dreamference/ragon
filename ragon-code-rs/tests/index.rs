@@ -1492,6 +1492,41 @@ fn index_bytes(f: &common::Fixture) -> Vec<(PathBuf, Vec<u8>)> {
         .collect()
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn indexing_refuses_home_root_and_their_links() {
+    let f = common::fixture();
+    common::git(&f.home, &["init", "-q"]);
+    let home_link = f.dir.path().join("home-link");
+    let root_link = f.dir.path().join("root-link");
+    std::os::unix::fs::symlink(&f.home, &home_link).unwrap();
+    std::os::unix::fs::symlink("/", &root_link).unwrap();
+
+    let roots: [&std::path::Path; 4] = [&f.home, &home_link, std::path::Path::new("/"), &root_link];
+    for root in roots {
+        let (code, out) = f.run_env(
+            &["index", "--wait"],
+            &[("RAGON_CODE_ROOT", root.to_str().unwrap())],
+        );
+        assert_eq!(code, 0, "{out}");
+        assert!(
+            out.contains("home directory or filesystem root, never indexed"),
+            "{out}"
+        );
+        assert!(!out.contains("queued:"), "{out}");
+    }
+    let (code, out) = f.run_in(&f.home, &["index", "--wait"], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        out.contains("home directory or filesystem root, never indexed"),
+        "{out}"
+    );
+    let (code, out) = f.run_in(&f.home, &["session"], &[]);
+    assert_eq!(code, 0, "{out}");
+    assert!(!f.home.join(".dreamference").exists());
+    assert!(!f.home.join(".cbmignore").exists());
+}
+
 /// A request that could only be dropped is refused where it is made, with the reason; the session
 /// that finds one in the queue all the same writes the reason to its log. The index built before
 /// stays as it is and answers (tracker #3424).
