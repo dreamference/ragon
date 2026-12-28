@@ -126,6 +126,8 @@
 /tests/test_gate_settings.py                     @dreamference/nodes
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
+/tests/fixtures/fit/m2ultra-128-macos27/       @dreamference/quality
+/tests/fixtures/fit/m2ultra-192-macos27/       @dreamference/quality
 /tests/fixtures/fit/m3-16-macos27/              @dreamference/quality
 /tests/fixtures/fit/m3max-48-macos27/           @dreamference/quality
 /tests/fixtures/fit/m3max-64-macos27/           @dreamference/quality
