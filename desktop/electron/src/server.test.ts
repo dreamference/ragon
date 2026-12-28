@@ -345,29 +345,47 @@ setTimeout(() => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
-  // A stand-in app-server that keeps the last approval policy it was sent, as the real one does, and answers
-  // every request with what it received.
+  // A stand-in app-server that keeps the last settings it was sent and names them when they change, as the pinned
+  // one does: a turn writes them down, `thread/settings/update` alone does not. It answers with what it received.
   const POLICY_SERVER = `
 const fs = require("fs");
 if (!process.argv.includes("app-server")) { console.log("off"); process.exit(0); }
 if (process.env.RAGON_DESKTOP_APPROVAL_REVIEW === "1") console.error("ragon-desktop-approval-review-v1");
 const file = require("path").join(process.env.CODEX_HOME, "stand-in-policy.json");
-const threads = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { chat: "never" };
+const saved = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { chat: { approvalPolicy: "never", approvalsReviewer: "user", permissions: ":workspace" } };
+const live = structuredClone(saved);
+const say = (message) => console.log(JSON.stringify(message));
+const named = ({ permissions, ...rest }) => ({ ...rest, activePermissionProfile: { id: permissions, extends: null } });
+const change = (thread, next) => {
+  const before = JSON.stringify(live[thread]);
+  live[thread] = { ...live[thread], ...next };
+  return before === JSON.stringify(live[thread]) ? null : { method: "thread/settings/updated", params: { threadId: thread, threadSettings: named(live[thread]) } };
+};
 require("readline").createInterface({ input: process.stdin }).on("line", (line) => {
   const { id, method, params } = JSON.parse(line);
   const thread = method === "thread/fork" ? "fork" : params.threadId;
+  const input = params.input && params.input[0];
+  // The policy changed by another program on the same thread, just before this request.
+  if (input === "elsewhere" || input === "elsewhere, then refuse") {
+    say(change(thread, { approvalPolicy: "untrusted", approvalsReviewer: "user" }));
+    delete params.approvalPolicy;
+  }
   // A turn the server refuses takes nothing from its request.
-  if (params.input && params.input[0] === "refuse") return console.log(JSON.stringify({ id, error: { code: -32600, message: "no turn" } }));
-  // The policy changed by another program on the same thread.
-  if (params.input && params.input[0] === "elsewhere") { threads[params.threadId] = "untrusted"; delete params.approvalPolicy; }
-  if (method === "thread/fork") threads.fork = threads[params.threadId];
-  if (params.approvalPolicy) threads[thread] = params.approvalPolicy;
-  fs.writeFileSync(file, JSON.stringify(threads));
-  const opened = method.startsWith("thread/") ? { thread: { id: thread, cwd: "/work" }, approvalPolicy: threads[thread] } : {};
-  console.log(JSON.stringify({ id, result: { ...opened, args: process.argv.slice(2), sent: params, policy: threads[thread] } }));
+  if (input && input.endsWith("refuse")) return say({ id, error: { code: -32600, message: "no turn" } });
+  if (method === "thread/fork") live.fork = { ...live[params.threadId] };
+  const next = {};
+  for (const key of ["approvalPolicy", "approvalsReviewer", "permissions"]) if (params[key]) next[key] = params[key];
+  const updated = change(thread, next);
+  if (method === "turn/start" || method === "thread/fork") {
+    saved[thread] = live[thread];
+    fs.writeFileSync(file, JSON.stringify(saved));
+  }
+  const opened = ["thread/start", "thread/resume", "thread/fork"].includes(method) ? { thread: { id: thread, cwd: "/work" }, ...named(live[thread]) } : {};
+  say({ id, result: { ...opened, args: process.argv.slice(2), sent: params, policy: live[thread].approvalPolicy } });
+  if (updated) say(updated);
 });
 `;
-  type PolicyAnswer = { args: string[]; sent: Record<string, unknown>; policy: string };
+  type PolicyAnswer = { args: string[]; sent: Record<string, unknown>; policy: unknown; approvalsReviewer?: string; activePermissionProfile?: { id: string } };
 
   async function withPolicyServer(work: (ask: (method: string, params: object) => Promise<PolicyAnswer>, restart: (enabled?: boolean) => Promise<void>) => Promise<void>, enabled = true) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-policy-"));
@@ -381,8 +399,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       fs.writeFileSync(path.join(home, "config.toml"), `model_provider = "ragon"\n[features]\napprove_for_me = ${on}\n[model_providers.ragon]\nbase_url = "http://127.0.0.1:9/v1"\n`);
       const server = new AppServer(null, {
         deliver: (msg) => {
-          const answer = msg.channel === "work://message" ? msg.payload as { id: number; result: PolicyAnswer } : null;
-          if (answer) answers.get(answer.id)?.(answer.result ?? { args: [], sent: {}, policy: "refused" });
+          const answer = msg.channel === "work://message" ? msg.payload as { id?: number; result: PolicyAnswer } : null;
+          if (answer?.id !== undefined) answers.get(answer.id)?.(answer.result ?? { args: [], sent: {}, policy: "refused" });
         },
         busyChanged: () => {},
       });
@@ -473,11 +491,57 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       await ask("thread/resume", { threadId: "chat" });
       expect((await settings(":approve-for-me")).sent).toEqual({ threadId: "chat", permissions: ":workspace", approvalsReviewer: "auto_review", approvalPolicy: "on-request" });
       expect((await settings(":workspace")).sent).toEqual({ threadId: "chat", permissions: ":workspace", approvalsReviewer: "user", approvalPolicy: "never" });
+      // The server writes it down with a turn only, so the first one carries it again, and no later one.
+      expect((await ask("turn/start", turn(":workspace"))).sent.approvalPolicy).toBe("never");
       expect((await ask("turn/start", turn(":workspace"))).sent).not.toHaveProperty("approvalPolicy");
     });
     await withPolicyServer(async (ask) => {
       await expect(ask("thread/settings/update", { threadId: "chat", permissions: ":approve-for-me" })).rejects.toThrow("feature switch");
     }, false);
+  }, 60_000);
+
+  it("keeps the earlier approval policy over a restart until a turn has carried it (#1048)", async () => {
+    const granular = { granular: { sandbox_approval: false, rules: true, skill_approval: true, request_permissions: true, mcp_elicitations: true } };
+    for (const own of ["never", granular]) {
+      await withPolicyServer(async (ask, restart) => {
+        await ask("thread/resume", { threadId: "chat" });
+        await ask("turn/start", { ...turn(":workspace"), approvalPolicy: own });
+        await ask("turn/start", turn(":approve-for-me"));
+        expect((await ask("thread/settings/update", { threadId: "chat", permissions: ":workspace" })).policy).toEqual(own);
+        await restart();
+        // The server wrote nothing down and is in the mode again. The page is not told so: the mode was left.
+        const opened = await ask("thread/resume", { threadId: "chat" });
+        expect(opened.policy).toBe("on-request");
+        expect([opened.activePermissionProfile?.id, opened.approvalsReviewer]).toEqual([":workspace", "user"]);
+        const first = await ask("turn/start", turn(":workspace"));
+        expect([first.sent.approvalsReviewer, first.policy]).toEqual(["user", own]);
+        await restart();
+        expect((await ask("thread/resume", { threadId: "chat" })).policy).toEqual(own);
+        expect((await ask("turn/start", turn(":workspace"))).sent).not.toHaveProperty("approvalPolicy");
+      });
+    }
+  }, 60_000);
+
+  it("drops the earlier approval policy for a newer one that comes while it waits to go back (#1048)", async () => {
+    await withPolicyServer(async (ask, restart) => {
+      // Changed by another program while the chat is in the mode, and the turn that carried the earlier one failed.
+      await ask("thread/resume", { threadId: "chat" });
+      await ask("turn/start", turn(":approve-for-me"));
+      expect((await ask("turn/start", { ...turn(":workspace"), input: ["elsewhere, then refuse"] })).policy).toBe("refused");
+      const next = await ask("turn/start", turn(":workspace"));
+      expect(next.sent).not.toHaveProperty("approvalPolicy");
+      expect(next.policy).toBe("untrusted");
+
+      // Changed after the server took the earlier one, before a turn carried it.
+      await ask("turn/start", { ...turn(":workspace"), approvalPolicy: "never" });
+      await ask("turn/start", turn(":approve-for-me"));
+      await ask("thread/settings/update", { threadId: "chat", permissions: ":workspace" });
+      await ask("turn/start", { ...turn(":workspace"), input: ["elsewhere, then refuse"] });
+      expect((await ask("turn/start", turn(":workspace"))).policy).toBe("untrusted");
+      await restart();
+      expect((await ask("thread/resume", { threadId: "chat" })).policy).toBe("untrusted");
+      expect((await ask("turn/start", turn(":workspace"))).policy).toBe("untrusted");
+    });
   }, 60_000);
 
   it("changes no approval policy and no shell with the Approve for me switch off", async () => {

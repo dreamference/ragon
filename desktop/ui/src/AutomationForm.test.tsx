@@ -118,8 +118,9 @@ describe("an automation that is there", () => {
   it("keeps its rule, goes to its owner, and an emptied model is cleared (#1264)", async () => {
     const editing = sampleAutomation({ id: "deps", owner: "node-b", foreign: true });
     editing.file = { ...editing.file!, model: "small", rrule: "FREQ=DAILY;BYHOUR=5" };
-    const patch = vi.spyOn(bridge.automations, "patch").mockResolvedValue({ automation: editing });
-    show({ editing });
+    const cleared = { ...editing, file: { ...editing.file!, model: null } };
+    const patch = vi.spyOn(bridge.automations, "patch").mockResolvedValue({ automation: cleared });
+    const props = show({ editing });
     expect(field("RRULE").value).toBe("FREQ=DAILY;BYHOUR=5");
     expect(box.querySelector('[aria-label="Owning machine"]')).toBeNull();
     expect(box.textContent).not.toContain("the default ones");
@@ -131,5 +132,20 @@ describe("an automation that is there", () => {
     expect(id).toBe("deps");
     expect(body).toMatchObject({ rrule: "FREQ=DAILY;BYHOUR=5", model: null });
     expect(place).toEqual({ machine: "node-a", owner: "node-b" });
+    expect(props.onSaved).toHaveBeenCalledWith(cleared);
+  });
+
+  it("does not call an emptied model saved when the computer that holds the task kept it (#1264)", async () => {
+    const editing = sampleAutomation({ id: "deps", owner: "node-b", foreign: true });
+    editing.file = { ...editing.file!, model: "small", reasoning_effort: "high" };
+    // An older scheduler drops the null and answers with what it still has.
+    const patch = vi.spyOn(bridge.automations, "patch").mockResolvedValue({ automation: editing });
+    const props = show({ editing });
+    type("Model", "");
+    await act(async () => button("Save automation").click());
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(props.onSaved).not.toHaveBeenCalled();
+    expect(props.notice).toHaveBeenCalledWith("node-b kept the model or the effort: its Ragon is older and needs an update before either can be emptied.");
+    expect(button("Save automation").disabled).toBe(false);
   });
 });

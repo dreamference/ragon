@@ -123,6 +123,24 @@ describe("desktop automations bridge", () => {
     );
   });
 
+  it("removes a key by its name, bare or quoted, and leaves every other byte (#1264)", () => {
+    const gone = new Set(["model", "reasoning_effort"]);
+    const prompt = ["model = in the prompt", '"model" = "in the prompt"', "[x] a checklist line"];
+    for (const eol of ["\n", "\r\n"]) {
+      for (const [model, effort] of [['"model"', "'reasoning_effort'"], ["'model'", '"reasoning_effort"'], ['"mod\\u0065l"', "reasoning_effort"], ["model", '"reasoning_effort" ']]) {
+        const removed = [`${model} = "custom/a # b"  # the small one`, `  ${effort}= "high"`];
+        const lines = [
+          "# model = kept", '"name" = "n" # model', removed[0], '"prompt" = """', ...prompt, '"""', "'notes' = '''", ...prompt, "'''",
+          '"cwds" = [', '  "model = x",', "]", "model.name = 1", '"model.name" = 2', '"model name" = 3', "", removed[1], "[extra]", '"model" = "kept"', 'reasoning_effort = "kept"',
+        ];
+        const text = (kept: string[]) => kept.join(eol) + eol;
+        expect(patchTomlPreservingFormat(text(lines), {}, gone)).toBe(text(lines.filter((line) => !removed.includes(line))));
+      }
+    }
+    // A quoted key is changed where it stands, and not written a second time.
+    expect(patchTomlPreservingFormat(`"model" = "a"\n'name' = "n"\n`, { model: "b" })).toBe(`model = "b"\n'name' = "n"\n`);
+  });
+
   it("clears a model and an effort sent as null, and keeps those not sent (#1264)", () => {
     const { home, codexHome, cleanup } = tempHome();
     try {
@@ -141,6 +159,13 @@ describe("desktop automations bridge", () => {
       expect(send("PATCH", "/deps", { reasoning_effort: null }, 1_780_000_003_000).reasoning_effort ?? null).toBeNull();
       expect(saved()).not.toMatch(/^reasoning_effort\b/m);
       expect(saved()).toMatch(/^name = "Crates"/m);
+      // The same for a file somebody wrote with quoted keys.
+      const file = path.join(codexHome, "automations", "deps", "automation.toml");
+      const plain = saved();
+      fs.writeFileSync(file, `"model" = "custom/local-model"\n'reasoning_effort' = "high"\n${plain}`);
+      const both = send("PATCH", "/deps", { model: null, reasoning_effort: null }, 1_780_000_004_000);
+      expect([both.model ?? null, both.reasoning_effort ?? null]).toEqual([null, null]);
+      expect(saved().replace(/^updated_at.*$/m, "")).toBe(plain.replace(/^updated_at.*$/m, ""));
     } finally {
       cleanup();
     }

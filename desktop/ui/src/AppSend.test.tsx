@@ -492,12 +492,16 @@ describe("App", () => {
  */
 const SHEETS = { id: "sheets@team", name: "sheets", installed: true, enabled: true, keywords: [] };
 
-async function openChat({ prefs = {}, turns = [] as unknown[], plugins = [SHEETS], models = [] as unknown[] } = {}) {
+async function openChat({ prefs = {}, turns = [] as unknown[], plugins = [SHEETS], models = [] as unknown[], chats = [] as (typeof THREAD)[], settings = {} as Record<string, unknown> } = {}) {
   const queue: { id: string; input: unknown; clientUserMessageId: string }[] = [];
+  /** The chat each queued message waits in, by its id. */
+  const waitsIn = new Map<string, unknown>();
+  /** What the server says to `thread/settings/update`, and when; a test puts its own answer here. */
+  const permissions = { answer: async (): Promise<object> => ({ result: {} }) };
   const stored: Record<string, unknown> = { welcomed: true, ...prefs };
   let queued = 0;
   window.location.hash = "#work";
-  const requests = fakeBridge({ answers: { "model/list": { data: models } } });
+  const requests = fakeBridge({ answers: { "model/list": { data: models }, ...(chats.length ? { "thread/list": { data: chats, nextCursor: null } } : {}) } });
   const bridge = window.electronBridge!;
   const answer = bridge.sendMessageFromView;
   const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message", { data: { channel: "work://message", payload } }));
@@ -513,21 +517,30 @@ async function openChat({ prefs = {}, turns = [] as unknown[], plugins = [SHEETS
       requests.push(request);
       queueMicrotask(() => {
         say({ id: request.id, result });
-        if (changed) say({ method: "thread/queue/changed", params: { threadId: "thread-1" } });
+        if (changed) say({ method: "thread/queue/changed", params: { threadId: params.threadId } });
       });
       return undefined;
     };
     switch (method) {
-      case "thread/resume": return reply({ thread: { ...THREAD, turns } });
+      case "thread/resume":
+      case "thread/read": {
+        const thread = { ...(chats.find((chat) => chat.id === params.threadId) ?? THREAD), turns };
+        return reply({ thread, ...(method === "thread/resume" ? settings : {}) });
+      }
+      case "thread/settings/update":
+        requests.push(request);
+        void permissions.answer().then((said) => say({ id: request.id, ...said }));
+        return undefined;
       case "plugin/list": return reply({ marketplaces: [{ name: "team", path: "/plugins/team", plugins }] });
       case "thread/fork": return reply({ thread: { ...THREAD, id: "thread-2" } });
       case "skills/list": return reply({ data: [{ cwd: THREAD.cwd, errors: [], skills: [
         { name: "changelog", description: "Write the changelog", path: "/skills/changelog/SKILL.md", scope: "user", enabled: true },
         { name: "deploy", description: "Ship it", path: "/skills/ship-it/SKILL.md", scope: "user", enabled: true },
       ] }] });
-      case "thread/queue/list": return reply({ data: [...queue] });
+      case "thread/queue/list": return reply({ data: queue.filter((item) => waitsIn.get(item.id) === params.threadId) });
       case "thread/queue/add":
         queued += 1;
+        waitsIn.set(`queued-${queued}`, params.threadId);
         queue.push({ id: `queued-${queued}`, input: params.input, clientUserMessageId: String(params.clientUserMessageId) });
         return reply({}, true);
       case "thread/queue/delete":
@@ -558,7 +571,15 @@ async function openChat({ prefs = {}, turns = [] as unknown[], plugins = [SHEETS
   const run = () => act(async () => say({ method: "turn/started", params: { threadId: "thread-1", turn: { id: "turn-1", items: [], status: "inProgress", error: null } } }));
   const sent = (method: string) => requests.filter((request) => request.method === method).map((request) => request.params);
   const rows = () => Array.from(host.querySelectorAll(".queue .queued-text"), (row) => row.textContent);
-  return { requests, queue, box, write, press, click, run, sent, rows, say };
+  /** The permission the composer names, and a pick of another one from its menu. */
+  const shown = () => host.querySelector(".permission-chip")?.getAttribute("aria-label")?.replace("Change permissions: ", "");
+  const pick = async (label: string) => {
+    await click(".permission-chip");
+    const choice = Array.from(host.querySelectorAll<HTMLButtonElement>('.permission-menu [role="menuitemradio"]')).find((item) => item.querySelector(".picker-name")?.textContent === label);
+    expect(choice?.disabled).toBe(false);
+    await act(async () => choice!.click());
+  };
+  return { requests, queue, box, write, press, click, run, sent, rows, say, permissions, shown, pick };
 }
 
 const words = (text: string) => [{ type: "text", text, text_elements: [] }];
@@ -664,29 +685,115 @@ describe("The composer in the window", () => {
 
   it("gives a waiting message the permissions picked before it runs (#1048)", async () => {
     const chat = await openChat({ prefs: { followUp: "queue" } });
-    const pick = async (label: string) => {
-      await chat.click(".permission-chip");
-      const choice = Array.from(host.querySelectorAll<HTMLButtonElement>('.permission-menu [role="menuitemradio"]')).find((item) => item.querySelector(".picker-name")?.textContent === label);
-      expect(choice?.disabled).toBe(false);
-      await act(async () => choice!.click());
-    };
+    const settings = () => chat.sent("thread/settings/update").map((params) => params.permissions);
     await chat.run();
-    // Nothing waits: the choice goes with the next message, as before.
-    await pick("Read only");
-    await pick("Ask for approval");
-    expect(chat.sent("thread/settings/update")).toEqual([]);
+    // The choice is the chat's: the server is told at once, whether or not a message waits.
+    await chat.pick("Read only");
+    await vi.waitFor(() => expect(chat.shown()).toBe("Read only"));
+    await chat.pick("Ask for approval");
+    await vi.waitFor(() => expect(chat.shown()).toBe("Ask for approval"));
+    expect(settings()).toEqual([":read-only", ":workspace"]);
     await chat.write("then clean up");
     await chat.press("Enter");
     await vi.waitFor(() => expect(chat.rows()).toEqual(["then clean up"]));
-    const settings = () => chat.sent("thread/settings/update");
-    expect(settings()).toEqual([{ threadId: "thread-1", permissions: ":workspace" }]);
     // The permissions are set before the message can start.
     const order = chat.requests.map((request) => request.method);
-    expect(order.indexOf("thread/settings/update")).toBeLessThan(order.indexOf("thread/queue/add"));
+    expect(order.lastIndexOf("thread/settings/update")).toBeLessThan(order.indexOf("thread/queue/add"));
+    expect(settings().at(-1)).toBe(":workspace");
     // Made stricter while the message waits.
-    await pick("Read only");
-    await vi.waitFor(() => expect(settings()).toHaveLength(2));
-    expect(settings()[1]).toEqual({ threadId: "thread-1", permissions: ":read-only" });
+    await chat.pick("Read only");
+    await vi.waitFor(() => expect(settings().at(-1)).toBe(":read-only"));
+    expect(chat.sent("thread/settings/update").at(-1)).toEqual({ threadId: "thread-1", permissions: ":read-only" });
+  });
+
+  it("keeps the permissions of each chat to that chat, with a message waiting in one (#1048)", async () => {
+    const chats = ["thread-1", "thread-2"].map((id) => ({ ...THREAD, id, preview: id, cwd: "/work/app" }));
+    const chat = await openChat({ prefs: { followUp: "queue" }, chats });
+    const go = async (id: string) => {
+      await vi.waitFor(() => expect(host.querySelector(`.thread-row[data-thread-id="${id}"] .thread`)).not.toBeNull());
+      await chat.click(`.thread-row[data-thread-id="${id}"] .thread`);
+      await vi.waitFor(() => expect(host.querySelector(".thread-row.selected")?.getAttribute("data-thread-id")).toBe(id));
+    };
+    await chat.run();
+    await chat.write("then clean up");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["then clean up"]));
+    expect(chat.shown()).toBe("Ask for approval");
+
+    await go("thread-2");
+    await chat.pick("Read only");
+    await vi.waitFor(() => expect(chat.shown()).toBe("Read only"));
+
+    // The waiting message runs under Workspace, and its chat says so.
+    await go("thread-1");
+    expect(chat.rows()).toEqual(["then clean up"]);
+    expect(chat.shown()).toBe("Ask for approval");
+    const of = (id: string) => chat.sent("thread/settings/update").filter((params) => params.threadId === id).map((params) => params.permissions);
+    expect(of("thread-1")).toEqual([":workspace"]);
+    expect(of("thread-2")).toEqual([":read-only"]);
+    await go("thread-2");
+    expect(chat.shown()).toBe("Read only");
+  });
+
+  it("leaves the permissions as they were when the server refuses others, and says so (#1048)", async () => {
+    const chat = await openChat();
+    chat.permissions.answer = async () => ({ error: { code: -32600, message: "not allowed by this server" } });
+    await chat.pick("Read only");
+    await vi.waitFor(() => expect(host.textContent).toContain("The permissions of this chat were not changed: not allowed by this server"));
+    expect(chat.shown()).toBe("Ask for approval");
+    await chat.write("go on");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.sent("turn/start")).toHaveLength(1));
+    expect(chat.sent("turn/start")[0].permissions).toBe(":workspace");
+  });
+
+  it("shows the earlier permissions until the server has taken others, and sends nothing before (#1048)", async () => {
+    const chat = await openChat({ prefs: { followUp: "queue" } });
+    let take = () => {};
+    const taken = new Promise<object>((resolve) => { take = () => resolve({ result: {} }); });
+    chat.permissions.answer = () => taken;
+    await chat.run();
+    await chat.pick("Read only");
+    await vi.waitFor(() => expect(host.textContent).toContain("The server has not taken the permissions yet"), { timeout: 5000 });
+    expect(chat.shown()).toBe("Ask for approval");
+    await chat.write("then clean up");
+    await chat.press("Enter");
+    expect(chat.sent("thread/queue/add")).toEqual([]);
+    await act(async () => take());
+    await vi.waitFor(() => expect(chat.rows()).toEqual(["then clean up"]));
+    expect(chat.shown()).toBe("Read only");
+    expect(chat.sent("thread/settings/update").map((params) => params.permissions)).not.toContain(":workspace");
+    expect(host.textContent).not.toContain("The server has not taken the permissions yet");
+  });
+
+  it("does not send a message under other permissions than those it waited for (#1048)", async () => {
+    const chat = await openChat();
+    let refuse = () => {};
+    const refused = new Promise<object>((resolve) => { refuse = () => resolve({ error: { code: -32600, message: "not allowed by this server" } }); });
+    chat.permissions.answer = () => refused;
+    await chat.pick("Read only");
+    await chat.write("only look");
+    await chat.press("Enter");
+    await act(async () => refuse());
+    await vi.waitFor(() => expect(host.textContent).toContain("The permissions of this chat were not changed: not allowed by this server"));
+    await vi.waitFor(() => expect(chat.box.value).toBe("only look"));
+    expect(chat.sent("turn/start")).toEqual([]);
+  });
+
+  it("shows the permissions the server names for the chat, also when another program changes them (#1048)", async () => {
+    const named = (id: string, approvalsReviewer = "user") => ({ approvalPolicy: "on-request", approvalsReviewer, activePermissionProfile: { id, extends: null } });
+    const chat = await openChat({ settings: named(":read-only") });
+    await vi.waitFor(() => expect(chat.shown()).toBe("Read only"));
+    const elsewhere = (threadSettings: object) => act(async () => chat.say({ method: "thread/settings/updated", params: { threadId: "thread-1", threadSettings } }));
+    await elsewhere(named(":danger-full-access"));
+    expect(chat.shown()).toBe("Full access");
+    // A reviewer without the workspace profile is not Approve for me, which would give more than the chat has.
+    await elsewhere(named(":read-only", "auto_review"));
+    expect(chat.shown()).toBe("Read only");
+    await chat.write("look");
+    await chat.press("Enter");
+    await vi.waitFor(() => expect(chat.sent("turn/start")).toHaveLength(1));
+    expect(chat.sent("turn/start")[0].permissions).toBe(":read-only");
   });
 
   it("removes the queued message whose Remove button was clicked, and never sends it (#3427)", async () => {
