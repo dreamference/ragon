@@ -1481,7 +1481,15 @@ def test_a_failed_hooks_renewal_is_excused_only_by_a_record_that_says_closed(
 @pytest.fixture
 def dropped(world):
     """An open hooks name whose cleanup record a 0.9.11 `remote setup` left out."""
-    world.add({"type": "CAA", "name": HOOKS, "content": '0 iodef "mailto:a@example.org"'})
+    contact = "mailto:a@example.org"
+    world.add(
+        {
+            "type": "CAA",
+            "name": HOOKS,
+            "content": f'0 iodef "{contact}"',
+            "data": {"flags": 0, "tag": "iodef", "value": contact},
+        }
+    )
     assert RemoteHooks.on() == 0
     RemoteSettings.write({k: v for k, v in _record().items() if k != "hooks_cleanup"})
     return world

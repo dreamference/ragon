@@ -18,6 +18,7 @@ from typing import Optional
 import pytest
 from test_cli_controller_server_start import _launched
 
+from dreamference.config.port_claim import PortClaim
 from dreamference.hardware.model_matrix_registry import DEFAULT_MODEL_ALIAS, QWEN38_SGLANG_RECIPE
 from dreamference.vllm_server.chat_template_patcher import ChatTemplatePatcher
 from dreamference.vllm_server.sglang_runtime_patcher import SGLangRuntimePatcher
@@ -127,6 +128,13 @@ def started(listing, monkeypatch, capsys):
     """`server start --engine sglang` beside `listing`; what it told and what it printed."""
     monkeypatch.setattr(SGLangRuntimePatcher, "prepare", classmethod(lambda cls, *a: None))
     monkeypatch.setattr(SGLangRuntimePatcher, "mount_args", classmethod(lambda cls, *a: []))
+    # `listing` stands in for the server this start brings up, so its port is free until then.
+    taken = PortClaim.taken
+    monkeypatch.setattr(
+        PortClaim,
+        "taken",
+        staticmethod(lambda address, port: str(port) != listing.port and taken(address, port)),
+    )
 
     def run(*flags):
         told = []
