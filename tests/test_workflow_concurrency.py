@@ -32,7 +32,7 @@ def triggers(name: str) -> dict:
 
 
 # Called by the release only, never by a dry run; its uploads of one version take turns on purpose.
-PER_VERSION = {"jetbrains-plugin"}
+PER_VERSION = {"jetbrains-plugin", "release-promote"}
 
 
 PUSHED = sorted(p.stem for p in WORKFLOWS.glob("*.y*ml") if "push" in triggers(p.stem))
@@ -117,6 +117,25 @@ def test_a_release_and_a_dry_run_on_one_branch_never_cancel_each_other(name: str
     runs = [run(name, event, "refs/heads/main", number, caller) for event, number, caller in calls]
     assert [cancel for _, cancel in runs] == [False] * len(calls)
     assert len({group for group, _ in runs}) == len(calls)
+
+
+def test_only_the_release_calls_the_serialized_candidate_promotion() -> None:
+    target = "./.github/workflows/release-promote.yml"
+    callers = {
+        path.stem
+        for path in WORKFLOWS.glob("*.y*ml")
+        if any(job.get("uses") == target for job in load(path.stem)["jobs"].values())
+    }
+    assert callers == {"release"}
+    assert set(triggers("release-promote")) == {"workflow_call", "workflow_dispatch"}
+    assert run("release-promote", "workflow_dispatch", "refs/heads/main", 1, "Release") == (
+        "promote-0.9.12",
+        False,
+    )
+    assert run("release-promote", "workflow_dispatch", "refs/heads/next/0.9.12", 2, "Release") == (
+        "promote-0.9.12",
+        False,
+    )
 
 
 def test_a_newer_push_to_a_pull_request_replaces_its_messengers_run_only() -> None:
