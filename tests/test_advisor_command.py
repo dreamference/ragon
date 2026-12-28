@@ -7669,7 +7669,7 @@ class SudoStage:
             assert step[1:] == [str(hold)]
             hold.unlink()
         else:
-            assert step[:2] == [self.program, "server"]
+            assert step[:2] == [self.program, "server"] and step[2] in ("stop", "start")
             done = self.native.command(step, *args, **kwargs)
         return done
 
@@ -7693,6 +7693,9 @@ def sudo_stage(native_stage, monkeypatch, tmp_path):
         native_model_server.NativeModelServer, "_needs_sudo", classmethod(lambda cls: True)
     )
     monkeypatch.setattr(subprocess, "run", stage.command)
+    pwd = pytest.importorskip("pwd", reason="Windows has no accounts database")
+    account = SimpleNamespace(pw_dir=str(native_stage.env.root.parent))
+    monkeypatch.setattr(pwd, "getpwuid", lambda user: account)
     return stage
 
 
@@ -7706,7 +7709,7 @@ def test_a_mac_user_sets_up_and_removes_with_one_password(sudo_stage, capsys):
     assert sudo_stage.verbs() == ["ln", "stop"] and not native.running
     assert native.remove() == 0
     assert native.running and not native.hold.is_symlink()
-    assert sudo_stage.verbs() == ["ln", "stop", "rm", "start", "status"]
+    assert sudo_stage.verbs() == ["ln", "stop", "rm", "start"]
     assert sudo_stage.asked == 1
     assert not AdvisorState.read(native.env.root).services_off
     assert "Could not start" not in capsys.readouterr().out
@@ -7730,6 +7733,39 @@ def test_a_mac_setup_without_an_administrator_changes_nothing(
     assert native.running and not native.actions and not sudo_stage.root_steps
     assert AdvisorState.read(native.env.root).half is None
     assert sudo_stage.asked == int(obstacle == "wrong password")
+
+
+@on_a_mac
+@pytest.mark.parametrize("why", ["a link", "a file", "another's", "outside the home"])
+def test_root_makes_no_link_to_a_folder_that_is_not_the_users_own(
+    sudo_stage, monkeypatch, capsys, tmp_path, why
+):
+    import pwd
+
+    from dreamference.advisor import native_model_server
+
+    native, root = sudo_stage.native, sudo_stage.native.env.root
+    if why == "a link":
+        (tmp_path / "elsewhere").mkdir()
+        root.symlink_to(tmp_path / "elsewhere")
+    elif why == "a file":
+        root.touch()
+    else:
+        root.mkdir()
+    if why == "another's":
+        user = os.geteuid() + 1
+        monkeypatch.setattr(os, "geteuid", lambda: user)
+    if why == "outside the home":
+        home = SimpleNamespace(pw_dir=str(tmp_path / "home"))
+        monkeypatch.setattr(pwd, "getpwuid", lambda user: home)
+    with pytest.raises(OSError, match="must be a real folder of yours inside your home"):
+        native_model_server.NativeModelServer.hold(root)
+    if why != "a file":  # setup itself cannot begin there
+        assert native.setup() == 1
+        output = capsys.readouterr().out
+        assert "must be a real folder of yours" in output and "Nothing was changed." in output
+    assert native.running and not native.hold.is_symlink()
+    assert not sudo_stage.root_steps and not sudo_stage.asked
 
 
 @on_a_mac
@@ -7763,7 +7799,7 @@ def test_a_failed_load_gives_an_installed_mac_its_server_back(sudo_stage):
     native.failure = OSError("stage did not start")
     assert native.setup() == 1
     assert native.running and not native.hold.is_symlink()
-    assert sudo_stage.verbs() == ["ln", "stop", "rm", "start", "status"]
+    assert sudo_stage.verbs() == ["ln", "stop", "rm", "start"]
 
 
 @on_a_mac

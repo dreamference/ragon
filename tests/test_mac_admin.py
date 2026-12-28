@@ -94,10 +94,15 @@ def test_an_installed_mac_goes_by_the_name_its_peers_know(monkeypatch):
     assert asked == [["/usr/local/lib/ragon/bin/ragon", "node", "id"]]
 
 
+@pytest.mark.parametrize("installed", [False, True])
 @pytest.mark.parametrize("isolated", [False, True])
-def test_the_front_imports_from_where_setup_does(tmp_path, monkeypatch, isolated):
+def test_only_an_installed_mac_starts_the_front_isolated(
+    tmp_path, monkeypatch, isolated, installed
+):
+    server = native_model_server.NativeModelServer
+    monkeypatch.setattr(server, "installed_mac", staticmethod(lambda: installed))
     engine = ProcessAdvisorEngine(tmp_path, lambda: None)
     monkeypatch.setattr(sys, "flags", SimpleNamespace(isolated=int(isolated)))
     front = engine.command(["stage"], tmp_path, 0)
     module = ["-m", "dreamference.advisor.http_server"]
-    assert front[1:5] == ["-I", "-B", *module] if isolated else front[1:3] == module
+    assert front[1:5] == ["-I", "-B", *module] if isolated and installed else front[1:3] == module

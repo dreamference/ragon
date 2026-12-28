@@ -922,15 +922,94 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
     assert ProcessAdvisorEngine._start_identity(2**22 + 12345) is None
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no ps")
-def test_a_start_time_reads_the_same_in_every_language_and_zone(monkeypatch):
-    """Setup writes it in a terminal, and a request over ssh compares it."""
-    monkeypatch.setattr(Path, "read_text", lambda *a, **k: (_ for _ in ()).throw(OSError))
+needs_ps = pytest.mark.skipif(sys.platform == "win32", reason="Windows has no ps")
+
+
+@pytest.fixture(params=[True])
+def installed_mac(request, monkeypatch):
+    """Start times come from the real `ps`, as on every Mac; the parameter says whether it is a node."""
+    from dreamference.advisor.native_model_server import NativeModelServer
+
+    real = ProcessAdvisorEngine._start_identity
+
+    def without_proc(pid: int) -> str | None:
+        with monkeypatch.context() as only_here:
+            only_here.setattr(Path, "read_text", lambda *a, **k: (_ for _ in ()).throw(OSError))
+            return real(pid)
+
+    monkeypatch.setattr(ProcessAdvisorEngine, "_start_identity", staticmethod(without_proc))
+    monkeypatch.setattr(NativeModelServer, "installed_mac", staticmethod(lambda: request.param))
+    monkeypatch.setenv("LC_ALL", "C")
+    return request.param
+
+
+@needs_ps
+@pytest.mark.parametrize("installed_mac", [True, False], indirect=True)
+def test_only_an_installed_mac_reads_a_start_time_the_same_in_every_zone(
+    installed_mac, monkeypatch
+):
+    """Setup writes it in a terminal, and a request over ssh compares it. Other machines stay as they were."""
     found = set()
     for zone in ("UTC0", "XYZ-9"):
         monkeypatch.setenv("TZ", zone)
         found.add(ProcessAdvisorEngine._start_identity(os.getpid()))
-    assert len(found) == 1 and None not in found
+    assert len(found) == (1 if installed_mac else 2) and None not in found
+
+
+@pytest.fixture
+def sleeper():
+    process = subprocess.Popen(["sleep", "60"], start_new_session=True)
+    yield process
+    process.kill()
+    process.wait()
+
+
+def _started(pid: int, zone: str) -> str:
+    """What `ps` says in the C locale and `zone`, as a build before the fixed zone recorded it."""
+    done = subprocess.run(
+        ["ps", "-o", "lstart=", "-p", str(pid)],
+        env={**os.environ, "LC_ALL": "C", "TZ": zone},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return done.stdout.strip()
+
+
+@needs_ps
+@pytest.mark.parametrize("language", ["C", "de"])
+def test_removal_after_an_update_stops_the_stage_of_an_older_record(
+    installed_mac, sleeper, root, monkeypatch, language
+):
+    """An older build wrote the start in the zone and language of its shell; the stage still runs."""
+    monkeypatch.setenv("TZ", "XYZ-9")
+    record = _started(sleeper.pid, "XYZ-9")
+    if language == "de":
+        _, _, day, clock, year = record.split()
+        record = f"Mo {day} Okt {clock} {year}"
+    (root / "engine.pid").write_text(f"{sleeper.pid} {record}")
+    engine = ProcessAdvisorEngine(root, lambda: None)
+    assert engine.running() == sleeper.pid and engine._pid() == sleeper.pid
+    engine.unload()
+    assert sleeper.wait(timeout=5) == -signal.SIGTERM
+    assert not (root / "engine.pid").exists()
+
+
+@needs_ps
+@pytest.mark.parametrize("zone", ["UTC0", "XYZ-9"])
+def test_a_number_used_again_is_never_signalled_whatever_zone_its_record_has(
+    installed_mac, sleeper, root, monkeypatch, zone
+):
+    """Nine hours apart, two processes with one number have the same clock text in two zones."""
+    monkeypatch.setenv("TZ", "XYZ-9")
+    record = root / "engine.pid"
+    record.write_text(f"{sleeper.pid} {_started(sleeper.pid, zone)}")
+    written = time.time() - 9 * 3600
+    os.utime(record, (written, written))  # so the recorded process was there long before this one
+    engine = ProcessAdvisorEngine(root, lambda: None)
+    assert engine.running() is None and engine._pid() is None
+    engine.unload()
+    assert sleeper.poll() is None and not record.exists()
 
 
 # ---- half 0's HTTP front ---------------------------------------------------------------------

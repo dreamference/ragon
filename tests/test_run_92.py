@@ -1,5 +1,6 @@
 """runs/92.sh, the proof on three Macs, rehearsed on three folders with stand-ins for everything of a Mac."""
 
+import gzip
 import hashlib
 import io
 import json
@@ -26,6 +27,7 @@ me = home.name
 advisor, nodes = home / ".local/share/dreamference/advisor", home / ".config/dreamference/nodes"
 hold, fault = home / "mac/state/advisor-half", os.environ.get("REHEARSAL_FAULT", "")
 order = ["first", "second", "third"]
+found = {name: f"192.0.2.{number}" for number, name in enumerate([*order, "fourth"], 1)}  # by a browse
 
 
 def alive(mac):
@@ -43,6 +45,18 @@ def call(kind, outcome):
         out.write(json.dumps({"kind": kind, "outcome": outcome}, separators=(",", ":")) + "\n")
 
 
+def resolved():
+    # As ragon-rs/src/node.rs: a configured host is used before a node is looked for by its name.
+    config = home / ".config/dreamference/config.toml"
+    for line in config.read_text().splitlines() if config.exists() else []:
+        if line.startswith("vllm_host"):
+            return line.split('"')[1], None
+    name = os.environ["RAGON_NODE"]
+    if name not in found:
+        sys.exit(f"Error: RAGON_NODE={name}: no such node on this network.")
+    return f"http://{found[name]}:8000", {"node": f"id-{name}", "name": name, "address": found[name]}
+
+
 whole = all(alive(mac) for mac in order)
 if words[:2] == ["node", "id"]:
     print(f"id-{me}\n{me}.local")
@@ -57,6 +71,7 @@ elif words[:2] == ["node", "unpair"]:
 elif words[0] == "uninstall":
     assert words[1:] == ["--node", "--purge", "--yes"] and not hold.is_symlink()
     shutil.rmtree(home / "mac/lib")
+    shutil.rmtree(home / ".local/share/dreamference/ragon")
     for name in ("ragon", "ragon-admin"):
         (home / ".local/bin" / name).unlink()
 elif words[0] == "advise":
@@ -65,18 +80,26 @@ elif words[0] == "advise":
     if fault != "empty answer":
         print("Because of the shared state.")
 elif words == ["app-server"]:
-    assert os.environ["RAGON_NODE"] == "fourth"
+    host, node = resolved()
+    told = {"set": {"RAGON_SESSION_NODE": json.dumps(node)}} if node else None
+    settings = {"model_providers": {"ragon": {"base_url": f"{host}/v1"}}, "shell_environment_policy": told}
     for message in map(json.loads, sys.stdin):
-        method, answer = message["method"], {"thread": {"id": "t"}}
+        method, answer = message["method"], {"thread": {"id": "t"}, "modelProvider": "ragon", "config": settings}
         if method == "initialized":
             continue
         print(json.dumps({"id": message["id"], "result": answer}), flush=True)
         if method == "turn/start":
             pathlib.Path("double.py").write_text("def double(n):\n    return n * 2\n")
             call("verdict", "answered" if whole else "unreachable")
-            lost = {"kind": "warning", "text": "The advisor did not answer, so this session goes on without advice."}
-            entries = [] if whole or fault == "loss not said" else [lost]
-            run = {"eventName": "stop", "entries": entries}
+            words = "The advisor did not answer, so this session goes on without advice."
+            lost = {"kind": "warning", "text": words}
+            entries = [] if whole or fault in ("loss not said", "only the agent says it") else [lost]
+            if fault == "only the agent says it":
+                item = {"type": "agentMessage", "text": f"I read this:\nhook stop: {words}\n"}
+                print(json.dumps({"method": "item/completed", "params": {"threadId": "t", "item": item}}))
+                print(f"hook stop: {words}", file=sys.stderr)
+            event = "userPromptSubmit" if fault == "another event says it" else "stop"
+            run = {"eventName": event, "entries": entries}
             print(json.dumps({"method": "hook/completed", "params": {"threadId": "t", "run": run}}))
             ended = {"threadId": "t", "turn": {"id": "u", "status": "completed"}}
             print(json.dumps({"method": "turn/completed", "params": ended}), flush=True)
@@ -89,7 +112,9 @@ elif words[:2] == ["advisor", "setup"]:
     (advisor / "model").mkdir(exist_ok=True)
     if not alive(me):
         quiet = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
-        front = ["sh", "-c", "sleep 60 & wait; sleep 240"]  # its child stands for the stage
+        front = ["sh", "-c", "sleep 60 & wait; sleep 240", "front"]  # its child stands for the stage
+        if stage < 2:
+            front += ["--stage-argv", json.dumps(["stage", "--peer", f"{found[order[stage + 1]]}:7611"])]
         process = subprocess.Popen(front, start_new_session=True, **quiet)
         (advisor / "engine.pid").write_text(f"{process.pid} then")
     if not hold.is_symlink():
@@ -115,9 +140,17 @@ INSTALL = """#!/bin/bash
 set -eu
 [ "$1 $2 $3" = "--role node --from" ]
 echo "$HOME" >> "$REHEARSAL/installs"
-mkdir -p "$HOME/mac/lib/engine/bin" "$HOME/mac/state" "$HOME/.local/bin"
-tar -xzf "$4"/ragon-engine-macos-arm64-*.tar.gz -C "$HOME/mac/lib/engine"
-for name in ragon ragon-admin; do cp "$4/ragon" "$HOME/.local/bin/$name"; chmod 755 "$HOME/.local/bin/$name"; done
+lib="$HOME/mac/lib" client="$HOME/.local/share/dreamference/ragon"
+mkdir -p "$lib/engine-9" "$lib/bin" "$client/bin" "$HOME/mac/state" "$HOME/.local/bin"
+ln -s engine-9 "$lib/engine"
+tar -xzf "$4"/ragon-engine-macos-arm64-*.tar.gz -C "$lib/engine"
+echo "the installer's own notes" > "$lib/engine/.install-record"
+gzip -dc "$4/ragon-aarch64-apple-darwin.gz" > "$client/bin/ragon"
+cp "$client/bin/ragon" "$lib/bin/ragon"
+cp "$4/VERSION" "$client/VERSION"
+chmod 755 "$client/bin/ragon" "$lib/engine/bin/ragon-admin"
+ln -s "$client/bin/ragon" "$HOME/.local/bin/ragon"
+ln -s "$lib/engine/bin/ragon-admin" "$HOME/.local/bin/ragon-admin"
 """
 # Its own `ssh` leads to another folder, and `curl` asks the "Mac" of the folder it runs in.
 TOOLS = {
@@ -126,7 +159,17 @@ HOME="$REHEARSAL/${3#*@}" exec bash -c "${*:4}"
 """,
     "curl": '[ -d "$HOME/mac/lib/engine" ] && [ ! -L "$HOME/mac/state/advisor-half" ]\n',
     "sudo": '[ -z "${REHEARSAL_NO_SUDO:-}" ]\n',
+    "route": """[ "$1 $2 $3" = "-n get -inet" ] || exit 64
+case "$4" in 192.0.2.2) port=bridge0 ;; *) port=en0 ;; esac
+printf '   route to: %s\\n  interface: %s\\n' "$4" "$port"
+""",
+    "networksetup": """printf 'Hardware Port: %s\\nDevice: %s\\nEthernet Address: none\\n\\n' \\
+    Wi-Fi en0 'Thunderbolt Bridge' bridge0
+""",
 }
+
+
+PACKED = "sidecars/python/lib/python3.12/site-packages/dreamference/__init__.py"
 
 
 class Rehearsal:
@@ -147,22 +190,29 @@ class Rehearsal:
             "/Library/Application Support/Ragon": "$HOME/mac/state",
             "/usr/bin/sudo": "sudo",
             "/usr/bin/footprint": "false",
+            "/sbin/route": "route",
+            "/usr/sbin/networksetup": "networksetup",
             "WAIT_MIN=30": "WAIT_MIN=0",
         }.items():
-            assert place in text
             text = text.replace(place, inside)
         self.script = self.repo / "runs/92.sh"
         self.script.write_text(text)
         self.kit.mkdir()
-        self.program = b"the stage program"
         with tarfile.open(self.kit / "ragon-engine-macos-arm64-9.9.9.tar.gz", "w:gz") as tar:
-            for name in ("bin/ragon-mac-stage", "bin/ragon-admin"):
+            for name, content in {
+                "bin/ragon-mac-stage": b"the stage program",
+                "bin/ragon-admin": RAGON.encode(),
+                PACKED: b"VERSION = 1\n",
+            }.items():
                 info = tarfile.TarInfo(name)
-                info.size = len(self.program)
-                tar.addfile(info, io.BytesIO(self.program))
+                info.size = len(content)
+                tar.addfile(info, io.BytesIO(content))
+            link = tarfile.TarInfo("sidecars/python/bin/python3")
+            link.type, link.linkname = tarfile.SYMTYPE, "python3.12"
+            tar.addfile(link)
         (self.kit / "manifest.json").write_text(json.dumps({"head": HEAD, "platform": "mac"}))
         (self.kit / "install.sh").write_text(INSTALL)
-        (self.kit / "ragon").write_text(RAGON)
+        (self.kit / "ragon-aarch64-apple-darwin.gz").write_bytes(gzip.compress(RAGON.encode()))
         (self.kit / "VERSION").write_text("this-aaaaaaaaaaaa\n")
         self.sums = self.kit / "SHA256SUMS"
         self.sums.write_text(
@@ -177,6 +227,30 @@ class Rehearsal:
         for name, body in TOOLS.items():
             (self.tools / name).write_text(f"#!/bin/bash\n{body}")
             (self.tools / name).chmod(0o755)
+
+    def install(self, home):
+        """What a run of the kit's installer before this one left there."""
+        subprocess.run(
+            ["bash", str(self.kit / "install.sh"), "--role", "node", "--from", str(self.kit)],
+            env={**os.environ, "HOME": str(home), "REHEARSAL": str(self.macs)},
+            check=True,
+        )
+        (self.macs / "installs").unlink()
+
+    def sign(self):
+        """Signs the kit, and has the checkout's install.sh name that key as the release's."""
+        key = self.macs.parent / "release-key"
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+        subprocess.run(
+            ["ssh-keygen", "-q", "-Y", "sign", "-f", str(key), "-n", "ragon-release", self.sums],
+            check=True,
+            capture_output=True,
+        )
+        kind, public = key.with_suffix(".pub").read_text().split()[:2]
+        text = (
+            f"#!/bin/bash\nRELEASE_KEYS='{kind} {public} a-release-key'\nSIGNED_SINCE=\"0.9.0\"\n"
+        )
+        (self.repo / "install.sh").write_text(text)
 
     def files(self):
         """Every file and link of the three homes, with its content."""
@@ -248,19 +322,48 @@ def test_the_run_passes_and_leaves_three_fresh_macs_as_they_were(rehearsal):
     assert (rehearsal.evidence / "kit.log").read_text() == receipt and receipt in done.stdout
     said = (rehearsal.evidence / "without-advice.log").read_text()
     assert "goes on without advice" in said and "turn: completed" in said
+    assert said.startswith("node: fourth (id-fourth)\n")
+    assert (rehearsal.evidence / "link.log").read_text() == (
+        "link from Mac 1 to Mac 2: bridge0 (Thunderbolt Bridge)\n"
+        "link from Mac 2 to Mac 3: en0 (Wi-Fi)\n"
+    )
 
 
-def test_a_kit_with_a_signature_is_named_as_signed(rehearsal):
-    (rehearsal.kit / "SHA256SUMS.sig").write_text("install.sh checks it")
+@pytest.mark.parametrize("kept", [False, True])
+def test_a_kit_that_a_release_key_signed_is_named_as_signed(rehearsal, kept):
+    rehearsal.sign()
+    for home in rehearsal.homes if kept else []:
+        rehearsal.install(home)
     done = rehearsal.run()
     assert done.returncode == 0, done.stdout + done.stderr
     assert (rehearsal.evidence / "kit.log").read_text().startswith("kit: signed, ")
+    assert rehearsal.installs() == ([] if kept else ["first", "second", "third"])
+
+
+@pytest.mark.parametrize("why", ["no signature", "changed sums", "another key"])
+def test_a_signature_that_does_not_hold_is_refused_also_when_every_mac_keeps_its_node(
+    rehearsal, why
+):
+    rehearsal.sign()
+    if why == "no signature":
+        (rehearsal.kit / "SHA256SUMS.sig").write_text("install.sh would check it")
+    elif why == "changed sums":
+        with rehearsal.sums.open("a") as sums:
+            sums.write(f"{'1' * 64}  another-file-for-another-system.gz\n")
+    else:
+        shutil.copy2(REPO / "install.sh", rehearsal.repo)
+    for home in rehearsal.homes:
+        rehearsal.install(home)
+    before = rehearsal.files()
+    done = rehearsal.run()
+    assert done.returncode == 1 and "nothing was changed" in done.stderr
+    assert rehearsal.files() == before and not (rehearsal.evidence / "kit.log").exists()
 
 
 @pytest.mark.parametrize("why", ["changed", "not listed", "no sums"])
 def test_a_damaged_kit_is_refused_before_any_change(rehearsal, why):
     if why == "changed":
-        with (rehearsal.kit / "ragon").open("a") as program:
+        with (rehearsal.kit / "install.sh").open("a") as program:
             program.write("# one more line\n")
     elif why == "not listed":
         (rehearsal.kit / "added").touch()
@@ -273,12 +376,7 @@ def test_a_damaged_kit_is_refused_before_any_change(rehearsal, why):
 
 def test_a_mac_that_has_this_build_keeps_it_with_its_settings_pairings_and_model(rehearsal):
     home = rehearsal.homes[1]
-    subprocess.run(
-        ["bash", str(rehearsal.kit / "install.sh"), "--role", "node", "--from", str(rehearsal.kit)],
-        env={**os.environ, "HOME": str(home), "REHEARSAL": str(rehearsal.macs)},
-        check=True,
-    )
-    (rehearsal.macs / "installs").unlink()
+    rehearsal.install(home)
     for name, text in {
         ".config/dreamference/config.toml": '[features]\nother = true\n\n[ui]\ntheme = "x"\n',
         ".config/dreamference/nodes/id-first.json": "{}",
@@ -293,7 +391,55 @@ def test_a_mac_that_has_this_build_keeps_it_with_its_settings_pairings_and_model
     assert rehearsal.installs() == ["first", "third"]
 
 
-@pytest.mark.parametrize("fault", ["empty answer", "loss not seen", "loss not said"])
+CLIENT = ".local/share/dreamference/ragon"
+
+
+@pytest.mark.parametrize(
+    "older",
+    [
+        "mac/lib/engine/bin/ragon-admin",
+        f"mac/lib/engine/{PACKED}",
+        "mac/lib/engine/a-file-that-the-kit-has-not",
+        "mac/lib/bin/ragon",
+        f"{CLIENT}/bin/ragon",
+        f"{CLIENT}/VERSION",
+    ],
+)
+def test_an_older_head_with_the_same_stage_program_is_not_taken_for_this_build(rehearsal, older):
+    """It works as well as this one, so nothing but its files can tell."""
+    home = rehearsal.homes[1]
+    rehearsal.install(home)
+    with (home / older).open("a") as file:
+        file.write("# of an older head\n")
+    before = rehearsal.files()
+    done = rehearsal.run()
+    assert done.returncode == 1, done.stdout
+    assert "another Ragon node than this kit's is installed on Mac 2" in done.stderr
+    assert rehearsal.files() == before and rehearsal.installs() == []
+
+
+@pytest.mark.parametrize(
+    ("node", "configured"),
+    [("fourth", True), ("forth", True), ("forth", False), ("second", False)],
+)
+def test_a_session_that_would_not_use_the_fourth_node_fails_the_run(rehearsal, node, configured):
+    """A configured host is used before the name is looked at, so a wrong name alone would not show."""
+    config = rehearsal.homes[0] / ".config/dreamference/config.toml"
+    config.parent.mkdir(parents=True)
+    config.write_text('vllm_host = "http://192.0.2.9:8000"\n' if configured else "")
+    before = rehearsal.files()
+    done = rehearsal.run(RUN_SESSION_NODE=node)
+    assert done.returncode == 1, done.stdout
+    assert not (rehearsal.evidence / "setup-2.log").exists(), "it is known before the first setup"
+    assert rehearsal.files() == before
+
+
+SAID_BY_ANOTHER = ["only the agent says it", "another event says it"]
+
+
+@pytest.mark.parametrize(
+    "fault", ["empty answer", "loss not seen", "loss not said", *SAID_BY_ANOTHER]
+)
 def test_a_fault_of_the_product_fails_the_run_and_still_puts_the_macs_back(rehearsal, fault):
     done = rehearsal.run(REHEARSAL_FAULT=fault)
     assert done.returncode == 1
@@ -312,6 +458,8 @@ def test_a_mac_that_is_not_fit_is_refused_before_any_change(rehearsal, why):
     env, home = {}, rehearsal.homes[2]
     if why == "another node":
         (home / "mac/lib/engine/bin").mkdir(parents=True)
+        (home / "mac/lib/bin").mkdir()
+        (home / CLIENT / "bin").mkdir(parents=True)
         (home / "mac/lib/engine/bin/ragon-mac-stage").write_text("another build")
     elif why == "an advisor":
         (home / "mac/state").mkdir(parents=True)
