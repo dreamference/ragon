@@ -261,6 +261,17 @@ pub fn set_finder(finder: Finder) {
     let _ = FINDER.set(finder);
 }
 
+/// Finds this machine's installed node service.
+pub type InstalledFinder = Arc<dyn Fn() -> Installed + Send + Sync>;
+
+static INSTALLED: OnceLock<InstalledFinder> = OnceLock::new();
+
+/// Sets how the installed node service is found, for a server in a process of its own that must not
+/// go by this machine's (tests/primary_only.rs). Once per process; without it this machine is asked.
+pub fn set_installed(find: InstalledFinder) {
+    let _ = INSTALLED.set(find);
+}
+
 /// The primary's page now, or `None`. Runs the launcher's blocking discovery and verification.
 pub fn find(node_id: &str) -> Option<PrimaryPage> {
     let page = FINDER.get().and_then(|finder| finder(node_id))?;

@@ -7,7 +7,9 @@
 //!
 //! The one stand-in is the network browse: a child is told what the browse would answer for each
 //! node id (the `ragon` binary's real finder and its id matching are tested in ragon-rs/src/web.rs),
-//! so nothing is advertised on or looked up from the machine's network.
+//! so nothing is advertised on or looked up from the machine's network. A child is also told which
+//! node service is installed (none, unless its test names one), and gets nothing of the caller's
+//! environment that a node reads, so the machine's own node and settings decide nothing here.
 
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -31,6 +33,10 @@ const CHILD_HOME: &str = "RAGON_WEB_PRIMARY_TEST_HOME";
 const CHILD_ARGS: &str = "RAGON_WEB_PRIMARY_TEST_ARGS";
 const CHILD_PAGES: &str = "RAGON_WEB_PRIMARY_TEST_PAGES";
 const CHILD_RAGON: &str = "RAGON_WEB_PRIMARY_TEST_RAGON";
+/// The state folder of the node service that is installed on the child's machine; none when unset.
+const CHILD_INSTALLED: &str = "RAGON_WEB_PRIMARY_TEST_INSTALLED";
+/// Set for [`outer_environment_child`] alone.
+const OUTER: &str = "RAGON_WEB_PRIMARY_TEST_OUTER";
 const RAGON_ARGS: &str = "RAGON_WEB_PRIMARY_TEST_RAGON_ARGS";
 const PRIMARY_ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
 const SERVE_ATTEMPTS: usize = 8;
@@ -71,6 +77,8 @@ fn node_child() {
     primary_only::set_finder(Arc::new(move |id: &str| {
         pages.iter().find(|(node, _)| node == id).map(|(_, url)| PrimaryPage { url: url.clone() })
     }));
+    let installed = std::env::var_os(CHILD_INSTALLED).map(|state| Places::only(Path::new(&state)));
+    primary_only::set_installed(Arc::new(move || Ok(installed.clone())));
     let home = PathBuf::from(home);
     let environment = cli::Environment {
         codex_home: home.join(".ragon"),
@@ -149,6 +157,8 @@ struct Node {
     port: u16,
     /// The folder of the supervisor that starts this server, if one does.
     node_dir: Option<PathBuf>,
+    /// The state folder of the node service that is installed on its machine, if one is.
+    installed: Option<PathBuf>,
     /// What a supervisor gives this server besides that.
     given: Vec<(String, String)>,
 }
@@ -170,7 +180,7 @@ impl Node {
         if let Some(text) = advertise {
             std::fs::write(home.join(".config/dreamference/node-advertise.json"), text).unwrap();
         }
-        Node { log: dir.join(format!("{name}.log")), home, child: None, port: pick_port(), node_dir: None, given: Vec::new() }
+        Node { log: dir.join(format!("{name}.log")), home, child: None, port: pick_port(), node_dir: None, installed: None, given: Vec::new() }
     }
 
     fn command(&self, args: &str, pages: &str) -> Command {
@@ -188,6 +198,9 @@ impl Node {
             .stdin(Stdio::null());
         if let Some(dir) = &self.node_dir {
             command.env("RAGON_NODE_DIR", dir);
+        }
+        if let Some(state) = &self.installed {
+            command.env(CHILD_INSTALLED, state);
         }
         command
     }
@@ -916,6 +929,90 @@ fn the_web_policy_keeps_a_paired_machine_closed_when_a_record_is_missing() {
             std::fs::remove_dir_all(home).unwrap();
         }
     }
+}
+
+/// What pairing leaves in the state folder of a node service.
+fn pair_service(state: &Path) {
+    let (pin, folder) = (ragon_remote_node::primary_pin::path(state), cluster_certificate::directory(state));
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&pin, format!("Primary-Node: {PRIMARY_ID}\nkey")).unwrap();
+    for file in [TRUST_FILE, NODE_FILE] {
+        std::fs::write(folder.join(file), "x").unwrap();
+    }
+}
+
+/// Tracker #3996: a throwaway node went by the node service installed on the machine that runs the
+/// tests. It goes by the one its test names: a server beside the service, and one that a supervisor
+/// started without saying which service it is.
+#[test]
+fn a_node_goes_by_the_installed_service_its_test_names() {
+    let dir = scratch("named-service");
+    let beside = dir.join("beside");
+    std::fs::create_dir_all(&beside).unwrap();
+    publish_primary(&beside);
+    let root = dir.join("root");
+    let started = root.join("two");
+    pair_service(&started);
+    let mut wrong = Vec::new();
+    for (case, state, node_dir) in [("beside", &beside, None), ("started", &started, Some(root.clone()))] {
+        let mut node = Node::new(&dir, case, None);
+        node.installed = Some(state.clone());
+        node.node_dir = node_dir;
+        node.serve("");
+        let answer = request(node.port, "GET", "/");
+        if answer.status != 403 || !answer.body.contains("node-7c1e0c7a") {
+            wrong.push(format!("{case}: {} {}", answer.status, answer.body));
+        }
+    }
+    assert!(wrong.is_empty(), "the node service that the test names was not asked: {wrong:#?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Says in the service's folder `state` that its node follows the primary.
+fn publish_primary(state: &Path) {
+    let primary = Ok(PRIMARY_ID.to_string());
+    ragon_remote_node::primary_only::publish(&Places::only(state), Some(&primary)).unwrap();
+}
+
+/// Tracker #3996: the settings of the person who runs the tests reached every throwaway node. Here
+/// they switch the air gap on, which the node would answer with.
+#[test]
+fn the_callers_settings_do_not_reach_a_node() {
+    let dir = scratch("outer");
+    let planted = dir.join("planted.toml");
+    std::fs::write(&planted, "ragon_airgapped = \"on\"\n").unwrap();
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args(["outer_environment_child", "--exact", "--nocapture", "--test-threads", "1"])
+        .env(OUTER, "1")
+        .env("DREAMFERENCE_CONFIG_PATH", &planted)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(said.contains("the node answered"), "the child test did not run: {said}{}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{said}{}", String::from_utf8_lossy(&out.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The caller of [`the_callers_settings_do_not_reach_a_node`]. Does nothing unless its variable is set.
+#[test]
+fn outer_environment_child() {
+    if std::env::var_os(OUTER).is_none() {
+        return;
+    }
+    let dir = scratch("outer-child");
+    let mut node = Node::new(&dir, "node", None);
+    node.serve("");
+    let code = auth::issue_login_code(&auth::state_dir(&node.home.join(".ragon"))).unwrap();
+    let signed_in = request(node.port, "GET", &format!("/login?code={code}&bridge=1"));
+    let cookie = signed_in.header("set-cookie").expect("a session").split(';').next().unwrap().to_string();
+    let answer = request_with(node.port, "GET", "/api/airgapped", &format!("Cookie: {cookie}\r\n"));
+    println!("the node answered {}: {}", answer.status, answer.body);
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    assert!(!answer.body.contains("planted.toml") && !answer.body.contains(r#""level":"on""#), "the caller's settings reached the node: {}", answer.body);
+    drop(node);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A Windows node: its service keeps the pin and the certificate, and pairing changes nothing in the
