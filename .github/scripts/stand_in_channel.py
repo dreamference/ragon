@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 
 VERSION = "0.0.1"
+HOMEBREW = "homebrew"
 ROOT = Path(__file__).resolve().parents[2]
 PUBLISHED = "https://github.com/dreamference/ragon/releases/download"
 OTHER_PROCESSOR = {
@@ -27,11 +28,13 @@ OTHER_PROCESSOR = {
 
 def generate(channel: str, sums: Path) -> str:
     """The text the release job would publish for these checksums."""
-    if channel == "homebrew":
+    if channel == HOMEBREW:
         command = ["bash", str(ROOT / "scripts" / "publish_homebrew.sh"), "--formula", VERSION]
     else:
         command = [sys.executable, str(ROOT / "scripts" / "scoop_manifest.py"), VERSION]
-    return subprocess.run([*command, str(sums)], check=True, capture_output=True, text=True).stdout
+    # The generator's own refusal stays on stderr, so the step's log says what is missing.
+    done = subprocess.run([*command, str(sums)], check=True, stdout=subprocess.PIPE, text=True)
+    return done.stdout
 
 
 def stand_in(channel: str, dist: Path, base: str, out: Path) -> Path:
@@ -51,11 +54,12 @@ def stand_in(channel: str, dist: Path, base: str, out: Path) -> Path:
     text = generate(channel, sums)
     if PUBLISHED not in text:
         raise SystemExit(f"the {channel} generator no longer downloads from {PUBLISHED}")
-    written = out / ("ragon.rb" if channel == "homebrew" else "ragon.json")
+    written = out / ("ragon.rb" if channel == HOMEBREW else "ragon.json")
     written.write_text(text.replace(PUBLISHED, base.rstrip("/")), encoding="utf-8", newline="\n")
     return written
 
 
 if __name__ == "__main__":
     name, dist_dir, base_url, out_dir = sys.argv[1:]
-    print(stand_in(name, Path(dist_dir), base_url, Path(out_dir)))
+    written_file = stand_in(name, Path(dist_dir), base_url, Path(out_dir))
+    sys.stdout.write(f"{written_file}\n")
