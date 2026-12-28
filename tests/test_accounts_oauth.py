@@ -1429,3 +1429,20 @@ def test_self_delete_reports_pending_and_can_finish(
     marker.write_text(json.dumps({"user_id": uid}))
     assert lifecycle.AccountLifecycle(store).sweep() == ["t-bob"]
     assert not (home / "ask/voice").exists()
+
+
+def test_session_list_includes_bindings_revocable_only_by_the_owner(oauth, store, users):
+    path = "/ragon/v1/users/me/sessions"
+    owner = sign_in(oauth, "t-alice", ALICE_PW)["access_token"]
+    other = sign_in(oauth, "t-bob", BOB_PW)["access_token"]
+    uid = store.user_by_name("t-alice")["user_id"]
+    code = oauth.bindings.create_code(uid, "telegram")["code"]
+    bound = oauth.bindings.redeem(code, "telegram", "sample-chat")
+    rows = call(oauth, "GET", path, owner)[2]["sessions"]
+    binding, = [row for row in rows if row.get("chat_kind") == "telegram"]
+    assert binding["chat_identity"] == "sample-chat"
+    assert bound["key"] not in json.dumps(rows)
+    target = f"{path}/{binding['id']}"
+    assert call(oauth, "DELETE", target, other)[0] == 404
+    assert call(oauth, "DELETE", target, owner)[0] == 200
+    assert not oauth.bindings.list(uid)

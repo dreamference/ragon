@@ -166,3 +166,18 @@ fn answers_read_as_lines() {
     assert_eq!(slash::render("users", 403, wrong), vec!["/users: The password is wrong."]);
     assert_eq!(slash::render("users", 200, r#"{"message":"bob is now admin."}"#), vec!["bob is now admin."]);
 }
+
+#[test]
+fn wrapped_lists_show_only_display_fields_on_one_line_per_row() {
+    for (cmd, field, label) in [("sessions", "sessions", "machine"), ("apikey", "keys", "name"), ("users", "users", "username")] {
+        let row = serde_json::json!({(label): "one\u{001b}[2J\n\u{009b}two", "last_use": 1700000000.25,
+            "key": "private-value", "prefix": "private-prefix", "tokens": [{"secret": "private-token"}]});
+        let body = serde_json::json!({(field): [row.clone(), row], "key": "private-envelope"});
+        let lines = slash::render(cmd, 200, &body.to_string());
+        assert_eq!(lines.len(), 2, "{cmd}");
+        for line in lines {
+            assert!(line.contains("one") && line.contains("two") && line.contains("2023-11-14"));
+            assert!(!line.contains("private") && !line.chars().any(char::is_control));
+        }
+    }
+}

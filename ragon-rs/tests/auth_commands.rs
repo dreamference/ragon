@@ -730,7 +730,7 @@ async fn sessions_list_and_revoke_use_the_bearer() {
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     let (_, out) = run("sessions", &[], &stub, &home, "").await;
     // The accounts service's real shape: integer id, client_id, numeric or null last_use (no bindings member).
-    assert!(out.contains("session 7  laptop  ragon-cli  last used 1700000000.25  (this session)"), "{out}");
+    assert!(out.contains("session 7  laptop  ragon-cli  last used 2023-11-14 22:13:20 UTC  (this session)"), "{out}");
     assert!(out.contains("session 9  phone  ragon-desktop  last used never"), "{out}");
     assert!(!out.contains("binding"), "{out}");
     let (outcome, out) = run("sessions", &["--revoke", "9"], &stub, &home, "").await;
@@ -1580,4 +1580,16 @@ async fn pair_signal_reports_how_to_end_a_binding_after_write_failure() {
     std::fs::remove_dir_all(&base).unwrap();
     assert_eq!(redeemed, 1, "the binding must have been redeemed before the write failed");
     assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
+}
+
+#[test]
+async fn refused_key_reports_refusal_and_fails() {
+    let (stub, home) = (stub(&[]), tempdir("refused-key"));
+    let primary = commands::status_json(&stub.gate, &home, Lang::En).await;
+    let id = primary["primaryId"].as_str().unwrap();
+    let auth = json!({"version": 2, "active": id, "entries": { (id): {"OPENAI_API_KEY": "sk-ragon-dead"} }});
+    std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
+    let (status, line) = run("login", &["status"], &stub, &home, "").await;
+    assert_eq!(status.code, 1);
+    assert!(line.contains("API key") && line.contains("refused") && !line.contains("sk-ragon-dead"));
 }
