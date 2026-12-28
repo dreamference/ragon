@@ -84,7 +84,8 @@ CODEX_RELEASE_TAG: Final[str] = "rust-v0.158.0"
 
 # Cargo's target directory inside it holds several hundred compiled dependencies.
 BUILD_CACHE_DIR: Final[str] = str(Path("~/.cache/dreamference/ragon-codex").expanduser())
-INSTALL_DIR: Final[str] = str(Path("~/.local/share/dreamference/ragon").expanduser())
+INSTALL_SUBDIR: Final[Path] = Path(".local/share/dreamference/ragon")
+INSTALL_DIR: Final[str] = str(Path.home() / INSTALL_SUBDIR)
 
 # Cargo still builds the binary as `codex` -- renaming the [[bin]] and `default-run` would be two
 # more patch hunks for a name the builder can simply give the file when it installs it. Codex's
@@ -285,13 +286,17 @@ class CodexBrandedBuilder:
     """Builds and installs the Ragon-branded Codex from the submodule plus the patch series."""
 
     @classmethod
-    def executable_path(cls) -> str:
+    def executable_path(cls, home: Path | None = None) -> str:
         """Returns where the branded executable is installed.
 
+        Args:
+            home: The account's home directory, or None for this process's install.
+
         Returns:
-            str: Absolute path to `ragon-codex`, whether or not it has been built yet.
+            str: Absolute path to `ragon`, whether or not it has been built yet.
         """
-        return str(Path(INSTALL_DIR, "bin", BRANDED_EXECUTABLE_NAME + EXE_SUFFIX))
+        install_dir = Path(INSTALL_DIR) if home is None else home / INSTALL_SUBDIR
+        return str(install_dir / "bin" / (BRANDED_EXECUTABLE_NAME + EXE_SUFFIX))
 
     @classmethod
     def has_source(cls) -> bool:
