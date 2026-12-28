@@ -119,9 +119,6 @@ def offered_commands(shell: str, script: str, folder: Path) -> set[str]:
     return set(re.findall(r'-n "__fish_ragon_needs_command".* -a "([a-z][a-z-]*)"', script))
 
 
-@pytest.mark.xfail(
-    strict=True, raises=AssertionError, reason="bug #3813: only Codex's commands are completed"
-)
 @pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
 def test_completion_offers_ragons_own_commands(tmp_path, binary, shell):
     helped = helped_commands(ragon(binary, tmp_path, "--help"))
