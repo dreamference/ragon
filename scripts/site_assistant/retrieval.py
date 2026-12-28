@@ -229,10 +229,11 @@ class Section:
         """Return the section's text."""
         return "\n\n".join(self.blocks)
 
-    def add_row(self, text: str, top: bool, cells: list[str]) -> None:
-        """Add a table row; ``top`` is true for the first one of a table, ``cells`` are the lines of its cells."""
+    def add_row(self, text: str, top: bool, cells: list[str] | None = None) -> None:
+        """Add a table row; ``top`` is true for the first one of a table, ``cells`` are the lines of a page's cells."""
         self.rows.add(len(self.blocks))
-        self.cells[len(self.blocks)] = cells
+        if cells is not None:
+            self.cells[len(self.blocks)] = cells
         if top:
             self.tops.add(len(self.blocks))
         self.blocks.append(text)
