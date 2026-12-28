@@ -53,6 +53,8 @@ pub struct Mac {
     pub watchdog: PathBuf,
     /// Its key, its recipients and the record of its repairs, which `--purge` removes: at a fixed place too.
     pub watchdog_data: PathBuf,
+    /// `~/.local/bin` of whoever runs this, where the installer links the node's `ragon-admin`.
+    pub links: Option<PathBuf>,
     /// The folder of the test's `sudo`, `launchctl` and `dscl`; `None` finds them on the PATH.
     pub tools: Option<PathBuf>,
     /// Someone signed in over SSH: Remote Login is not taken from under them.
@@ -161,6 +163,7 @@ impl Mac {
             library: named("RAGON_MAC_LIBRARY").unwrap_or_else(|| "/Library".into()),
             watchdog: Path::new(crate::mac_node_update::DEFAULT_PREFIX).join(WATCHDOG),
             watchdog_data: WATCHDOG_DATA.into(),
+            links: ragon_node_locator::home_dir().map(|home| home.join(".local/bin")),
             tools: None,
             over_ssh: ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].iter().any(|name| named(name).is_some()),
             // SAFETY: geteuid only reads this process's own user id.
@@ -211,6 +214,18 @@ impl Mac {
 
     fn logs(&self) -> PathBuf {
         self.library.join("Logs").join("Ragon")
+    }
+
+    /// The link that a setup of the advisor leaves here while a stage of it is set up on this Mac
+    /// (`MAC_HOLD` in native_model_server.py); it leads into the home of whoever ran the setup.
+    fn advisor_half(&self) -> PathBuf {
+        self.sidecars().join("advisor-half")
+    }
+
+    /// The user's link to this node's `ragon-admin`; one that leads elsewhere is not the installer's.
+    fn admin_link(&self) -> Vec<PathBuf> {
+        let into = |links: &PathBuf| super::links_into(links, &self.prefix.join("engine/bin"), &["ragon-admin".into()]);
+        self.links.as_ref().map(into).unwrap_or_default()
     }
 
     /// Where every release's sidecars keep their data, whatever the node's state folder (`mac_sidecars.py`).
@@ -545,6 +560,7 @@ impl Mac {
         if self.listed("Users").is_err() || self.is_our_user(record.as_ref()) || self.is_our_group(record.as_ref()) {
             plan.push(format!("the hidden account {ACCOUNT} and its group"));
         }
+        plan.extend(self.admin_link().iter().map(|link| format!("{} (the link to the node's ragon-admin)", link.display())));
         plan
     }
 
@@ -568,6 +584,11 @@ impl Mac {
         self.remote_login(&mut report);
         self.files(&made, !older(record.as_ref()), purge, &mut report);
         self.account(record.as_ref(), &mut report);
+        for link in self.admin_link() {
+            if let Err(why) = std::fs::remove_file(&link) {
+                report.left.push(format!("{}: {why}", link.display()));
+            }
+        }
         // Whoever has no other ragon runs the next try with the node's own, so it goes when the rest went.
         if report.left.is_empty() {
             self.last(record.as_ref(), &made, &mut report);
@@ -959,6 +980,10 @@ fn older(record: Option<&Record>) -> bool {
 /// `ragon uninstall --node` on a Mac: the exit code when the run ends here, or `None` when the
 /// user's client, whose files `client` names one a line, goes next.
 pub fn run(mac: &Mac, options: &Options, exe: &Path, client: Option<&str>) -> Option<i32> {
+    if is(&mac.advisor_half()) != Is::Absent {
+        eprintln!("❌ Nothing removed: a part of the advisor is set up on this Mac. Run `ragon-admin advisor remove` here first, then this again.");
+        return Some(1);
+    }
     let refused = mac.refusals();
     if !refused.is_empty() {
         eprintln!("❌ Nothing removed: this is not a node as `install.sh --role node` leaves it.");

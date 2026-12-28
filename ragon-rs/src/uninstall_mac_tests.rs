@@ -88,6 +88,7 @@ fn node() -> Node {
         library: root.join("Library"),
         watchdog: root.join("usr/local/lib/ragon/ragon-primary-watchdog"),
         watchdog_data: root.join("Library/Application Support/ragon-primary-watchdog"),
+        links: Some(root.join("home/.local/bin")),
         tools: Some(root.join("tools")),
         over_ssh: false,
         sudo: true,
@@ -272,6 +273,32 @@ fn nothing_is_removed_when_sudo_refuses() {
     let options = Options { node: true, yes: true, purge: true };
     assert_eq!(run(&node.mac, &options, Path::new("/x"), None), Some(1));
     assert_eq!(node.tree(), before);
+}
+
+#[test]
+fn a_mac_with_a_stage_of_the_advisor_keeps_its_node_until_that_is_removed() {
+    let node = node();
+    let half = node.mac.state.join("advisor-half");
+    symlink(node.root().join("Users/person/gone"), &half).unwrap(); // setup's link counts, wherever it leads
+    let (before, yes) = (node.tree(), Options { node: true, yes: true, purge: true });
+    assert_eq!(run(&node.mac, &yes, Path::new("/x"), Some("client")), Some(1));
+    assert_eq!(node.tree(), before);
+    assert_eq!(node.log(), "", "nothing ran as root");
+    std::fs::remove_file(&half).unwrap(); // as `ragon-admin advisor remove` does
+    assert_eq!(run(&node.mac, &yes, &node.root().join("client/ragon"), None), Some(0));
+}
+
+#[test]
+fn the_users_link_to_the_nodes_admin_command_goes_and_one_to_another_stays() {
+    for (target, stays) in [("usr/local/lib/ragon/engine/bin/ragon-admin", false), ("home/venv/bin/ragon-admin", true)] {
+        let node = node();
+        let link = node.root().join("home/.local/bin/ragon-admin");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(node.root().join(target), &link).unwrap();
+        assert_eq!(node.mac.plan(false).iter().any(|line| line.contains(".local/bin/ragon-admin (")), !stays);
+        assert_eq!(node.remove().left, Vec::<String>::new());
+        assert_eq!(link.is_symlink(), stays, "{target}");
+    }
 }
 
 #[test]
