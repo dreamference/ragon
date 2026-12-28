@@ -284,7 +284,7 @@ def test_a_window_gets_the_words_of_the_running_consult(base: Path, case: str) -
 
 
 def test_the_run_on_three_macs_reads_that_a_session_goes_on_without_advice(base: Path) -> None:
-    """runs/92.sh fails without this sentence, so its reader must get it from the real program."""
+    """runs/92.sh fails without this sentence and its node, so its reader must get both from the real program."""
     model = serve(Model, bodies=[])
     home, work, setup = base / "home", base / "work", base / "setup"
     home.mkdir()
@@ -295,6 +295,9 @@ def test_the_run_on_three_macs_reads_that_a_session_goes_on_without_advice(base:
     (setup / "state.json").write_text(json.dumps(state))
     config = base / "dreamference.toml"
     config.write_text("[features]\nadvisor_mac_chain = true\n")
+    fourth = {"node": "4" * 32, "name": "fourth", "address": "127.0.0.1"}
+    fourth["model_port"] = str(model.server_address[1])
+    (home / "node.json").write_text(json.dumps(fourth))
     env = {
         "PATH": "/usr/bin:/bin",
         "HOME": str(home),
@@ -306,17 +309,26 @@ def test_the_run_on_three_macs_reads_that_a_session_goes_on_without_advice(base:
         "DREAMFERENCE_RAGON_GMAIL": "false",
     }
     reader = Path(__file__).resolve().parents[1] / "runs/92.py"
-    done = subprocess.run(
-        [sys.executable, str(reader), str(RAGON), str(work), "Add the flag."],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=4 * WAIT_S,
-        check=False,
-    )
+
+    def read(*words: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(reader), str(RAGON), str(work), *words],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=4 * WAIT_S,
+            check=False,
+        )
+
+    done = read("fourth", "a peer c", "Add the flag.")
     lost = "hook stop: The advisor did not answer, so this session goes on without advice."
     assert lost in done.stdout.splitlines(), done.stdout + done.stderr
     assert done.returncode == 0 and "agent: Done, the flag works." in done.stdout
+    assert done.stdout.startswith(f"node: fourth ({fourth['node']})\n")
+    assert "and not fifth" in read("fifth", "a peer c").stderr
+    assert "holds a stage" in read("fourth", "a fourth c").stderr
+    (home / "node.json").unlink()  # now the address is only a configured one
+    assert "which is no node that ragon found" in read("fourth", "a peer c").stderr
 
 
 class ByHand:
