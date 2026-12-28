@@ -35,7 +35,10 @@ for name in \
     test_a_killed_start_leaves_its_port_to_the_next_one \
     test_a_start_does_not_keep_the_one_of_another_port_waiting \
     test_a_start_that_took_a_removed_start_file_takes_the_new_one \
-    test_a_start_file_that_cannot_be_opened_stops_no_base \
+    test_a_start_that_cannot_lock_its_port_ends_before_it_changes_anything \
+    test_a_start_file_that_is_no_text_stops_no_start \
+    test_a_list_named_beside_bytes_that_are_no_text_is_still_in_question \
+    test_a_start_file_that_was_locked_and_not_kept_is_closed \
     test_install_refuses_what_ragon_serve_refuses_at_load \
     test_install_takes_what_ragon_serve_loads \
     test_install_refuses_what_sglang_refuses_at_load \
@@ -45,6 +48,8 @@ for name in \
     test_the_drafters_configuration_is_checked_as_the_adapters \
     test_the_command_checks_for_the_configured_engine \
     test_a_start_leaves_out_an_installed_adapter_the_engine_refuses \
+    test_a_start_asks_about_the_drafter_only_when_it_has_one \
+    test_a_start_without_a_drafter_still_leaves_out_what_the_engine_refuses \
     test_a_start_serves_an_adapter_by_the_rules_of_its_own_engine \
     test_ragon_serve_without_the_feature_leaves_the_rules_to_sglang \
     test_a_node_tells_the_sender_which_adapter_its_engine_refuses \

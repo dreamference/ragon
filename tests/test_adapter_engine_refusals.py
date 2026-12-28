@@ -27,6 +27,7 @@ from dreamference.hardware.model_matrix_registry import (
 from dreamference.node.node_adapter_sync import NodeAdapterSync
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.vllm_server.adapter_serving import AdapterServing
+from tests.test_adapter_serving import engines, quiet_server  # noqa: F401  (a fixture)
 from tests.test_adapters import (  # noqa: F401  (fixtures)
     ADAPTER_REPO,
     BASE_REPO,
@@ -110,10 +111,15 @@ def named(value):
 
 
 def adapter(folder, keys, change=None, files=None, drafter=None, vocabulary=None):  # noqa: F811
-    """An adapter repository with a changed configuration, signed again; its manifest's bytes."""
+    """An adapter repository with a changed configuration, signed again; its manifest's bytes.
+
+    `vocabulary` is the base's, where the served base has it, or the base's whole configuration.
+    """
     manifest = json.loads(make_adapter(folder, keys))
     if vocabulary is not None:
-        text = {"model_type": "qwen3_5", "vocab_size": vocabulary}
+        text = {"model_type": "qwen3_5_text", "vocab_size": vocabulary}
+        text = {"model_type": "qwen3_5", "text_config": text}
+        text = vocabulary if isinstance(vocabulary, dict) else text
         (base_snapshot() / "config.json").write_text(json.dumps(text), encoding="utf-8")
         snapshot = ModelDownloader.get_hf_cache_dir() / f"models--{BASE_REPO.replace('/', '--')}"
         manifest["base"]["digest"] = AdapterBaseDigest.compute(
@@ -126,7 +132,8 @@ def adapter(folder, keys, change=None, files=None, drafter=None, vocabulary=None
         (folder / DRAFTER).write_text(json.dumps(drafter), encoding="utf-8")
         manifest["drafter_adapter"] = {"files": {DRAFTER: digest(folder / DRAFTER)}}
     for name, record in written.items():
-        (folder / name).write_text(json.dumps(record), encoding="utf-8")
+        written_as = record if isinstance(record, bytes) else json.dumps(record).encode()
+        (folder / name).write_bytes(written_as)
         manifest["files"][name] = digest(folder / name)
     data = json.dumps(manifest).encode()
     (folder / "manifest.json").write_bytes(data)
@@ -150,11 +157,11 @@ def base(engine=None):
     return known if engine is None else {**known, "engine": engine}
 
 
-def record_unchecked(keys, change=None, name="rust"):  # noqa: F811
+def record_unchecked(keys, change=None, drafter=None):  # noqa: F811
     """An adapter in the installed set as an earlier release recorded it."""
     folder = base_snapshot().parents[2] / f"models--{ADAPTER_REPO.replace('/', '--')}"
     folder = folder / "snapshots" / COMMIT
-    adapter(folder, keys, change)
+    adapter(folder, keys, change, drafter=drafter)
     manifest = AdapterVerifier.check_files(folder, signed=True)
     entry = AdapterInstaller.entry(manifest, ADAPTER_REPO, COMMIT, folder, TRUST_DREAMFERENCE)
     AdapterStore.put(entry)
@@ -212,7 +219,39 @@ def test_install_takes_what_sglang_loads(publish, change):
         ({"<known>": 99}, 100, False),
         ({}, 100, False),
         ({"<new>": 100}, None, False),
-        (["not", "an", "object"], 100, False),
+        # The size of the pinned base, whose configuration has it under `text_config`.
+        ({"<new>": 248320}, 248320, True),
+        ({"<known>": 248319}, 248320, False),
+        # A base of text alone has it at the top; one that has both is asked for its text's.
+        ({"<new>": 100}, {"model_type": "qwen3", "vocab_size": 100}, True),
+        ({"<known>": 99}, {"model_type": "qwen3", "vocab_size": 100}, False),
+        ({"<known>": 100}, {"vocab_size": 100, "text_config": {"vocab_size": 200}}, False),
+        ({"<new>": 100}, {"vocab_size": 200, "text_config": {"vocab_size": 100}}, True),
+        ({"<new>": 100}, {"vocab_size": 100, "text_config": {}}, False),
+        # An ID is compared as a number, whatever kind of number it is.
+        ({"<new>": 100.0}, 100, True),
+        ({"<new>": float("inf")}, 100, True),
+        ({"<known>": 99.5}, 100, False),
+        ({"<known>": True}, 100, False),
+        ({"<known>": float("nan")}, 100, False),
+        ({"<known>": 1, "<new>": "100"}, 100, True),
+        ({"<new>": "1"}, None, True),
+        ({"<new>": None}, 100, True),
+        ({"<new>": [1]}, 100, True),
+        # Anything but an object ends the loader, unless there is nothing in it.
+        (["not", "an", "object"], 100, True),
+        (["not", "an", "object"], None, True),
+        ("text", 100, True),
+        (7, 100, True),
+        (0, 100, True),
+        (False, 100, True),
+        ([], 100, False),
+        ("", 100, False),
+        (None, 100, False),
+        # It goes on without a file that is no JSON, and ends on one that is no text.
+        (b"{not JSON", 100, False),
+        (b"\xef\xbb\xbf{}", 100, False),
+        (b'{"\xff": 1}', 100, True),
     ],
 )
 def test_sglang_alone_refuses_tokens_beyond_the_bases_vocabulary(
@@ -307,6 +346,41 @@ def test_a_start_leaves_out_an_installed_adapter_the_engine_refuses(
     assert (start.adapters, start.refused) == ((), False)
     said = capsys.readouterr().out
     assert "The adapter rust is not served" in said and "use_dora" in said
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_start_asks_about_the_drafter_only_when_it_has_one(
+    keys,  # noqa: F811
+    monkeypatch,
+    engines,  # noqa: F811
+):
+    """ragon-serve opens `drafter/` only beside a drafter: without one the adapter loads."""
+    AdapterServing.checked.clear()
+    record_unchecked(keys, drafter={"r": 8, "lora_alpha": 16, "bias": "all"})
+    mgr, _ = quiet_server(monkeypatch, engines)
+    for no_draft in (False, True, False, True):
+        mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False, no_draft=no_draft)
+        command = engines["dreamference-vllm-8000"]
+        assert ("--draft" in command) is not no_draft
+        assert ("--lora-paths" in command) is no_draft
+        rebuilt = mgr.build_launch_command(
+            model=DEFAULT_MODEL_ALIAS, port=8000, gate=True, serve_adapters=True, no_draft=no_draft
+        )
+        assert ("--lora-paths" in rebuilt) is no_draft, "the drift check asks as the start did"
+
+
+@pytest.mark.usefixtures("airgap_off")
+def test_a_start_without_a_drafter_still_leaves_out_what_the_engine_refuses(
+    keys,  # noqa: F811
+    monkeypatch,
+    engines,  # noqa: F811
+):
+    """The adapter's own configuration is read in both modes."""
+    AdapterServing.checked.clear()
+    record_unchecked(keys, {"bias": "all"}, drafter={"r": 8, "lora_alpha": 16})
+    mgr, _ = quiet_server(monkeypatch, engines)
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False, no_draft=True)
+    assert "--lora-paths" not in engines["dreamference-vllm-8000"]
 
 
 def test_a_start_serves_an_adapter_by_the_rules_of_its_own_engine(keys, monkeypatch):  # noqa: F811

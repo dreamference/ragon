@@ -49,6 +49,8 @@ from dreamference.hardware.model_matrix_registry import (
 from dreamference.vllm_server import adapter_serving, model_gate_service
 from dreamference.vllm_server import model_gate_compat as gate_compat
 from dreamference.vllm_server.adapter_generations import AdapterGenerations
+from dreamference.vllm_server.adapter_intents import AdapterIntents
+from dreamference.vllm_server.adapter_lists import AdapterLists
 from dreamference.vllm_server.adapter_serving import AdapterServing
 from dreamference.vllm_server.model_gate import ModelGate
 from dreamference.vllm_server.model_gate_adapters import (
@@ -2477,19 +2479,116 @@ def test_a_start_that_took_a_removed_start_file_takes_the_new_one(
     assert not left and not open_to_others
 
 
+def its_file_does_not_open(_patch):
+    """A start file that nobody can open."""
+    start_file().mkdir(parents=True)
+
+
+def its_file_takes_no_lock(patch):
+    """A start file on a disk that knows no locks."""
+    real = file_lock.FileLock.lock
+
+    def locking(_cls, handle, wait=True):
+        if pathlib.Path(handle.name) == start_file():
+            refused(errno.ENOLCK)
+        real(handle, wait)
+
+    patch.setattr(file_lock.FileLock, "lock", classmethod(locking))
+
+
 @pytest.mark.usefixtures("airgap_off")
 @pytest.mark.parametrize("adapters", [False, True])
-def test_a_start_file_that_cannot_be_opened_stops_no_base(
-    verified, monkeypatch, capsys, engines, living_library, adapters
+@pytest.mark.parametrize("fails", [its_file_does_not_open, its_file_takes_no_lock])
+def test_a_start_that_cannot_lock_its_port_ends_before_it_changes_anything(
+    verified, monkeypatch, engines, living_library, fails, adapters
 ):
-    """#4349: the lock guards the start; a folder that refuses it is no reason to serve nothing."""
+    """#4349: with no lock it might run beside another start, also when it serves no adapter."""
     if adapters:
         install()
     mgr, _ = quiet_server(monkeypatch, engines)
-    start_file().mkdir(parents=True)
     serve(mgr)
-    assert "--lora-paths" not in engines["dreamference-vllm-8000"]
-    assert (flat("Adapters are not served") in flat(capsys.readouterr().out)) is adapters
+    running, folder, docker = dict(engines), tree(gate_list().parent), subprocess.run
+    assert running and gate_list().exists() is adapters
+    did = []
+
+    def recording(command, *args, **kwargs):
+        if command[:2] in (["docker", "rm"], ["docker", "stop"], ["docker", "run"]):
+            did.append(command[:2])
+        return docker(command, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        fails(patch)
+        patch.setattr(subprocess, "run", recording)
+        patch.setattr(mgr, "_patch_engine_files", lambda *_a: did.append("the patched files"))
+        as_it_prepares(patch, lambda: did.append("the library"))
+        with pytest.raises(SystemExit, match="before it changed anything") as ended:
+            serve(mgr)
+    assert str(start_file()) in str(ended.value)
+    assert not did and engines == running
+    if start_file().is_dir():
+        start_file().rmdir()
+    start_file().unlink(missing_ok=True)
+    assert tree(gate_list().parent) == folder
+    serve(mgr)
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("adapters", [False, True])
+@pytest.mark.parametrize("left", [b"\xff", b"\n[1, 2, \xc3", b"\x00\xfe\n"])
+def test_a_start_file_that_is_no_text_stops_no_start(
+    verified, monkeypatch, engines, living_library, left, adapters
+):
+    """#4349: nobody holds it, so the next start takes the port and clears the file away."""
+    if adapters:
+        install()
+    start_file().parent.mkdir(parents=True, exist_ok=True)
+    start_file().write_bytes(left)
+    open_to_others = []
+
+    def asks():
+        with start_file().open("ab") as other, contextlib.suppress(BlockingIOError):
+            file_lock.FileLock.lock(other, wait=False)
+            open_to_others.append("a second start would run too")
+
+    mgr, _ = quiet_server(monkeypatch, engines, asks)
+    serve(mgr)
+    assert ("--lora-paths" in engines["dreamference-vllm-8000"]) is adapters
+    assert not open_to_others and not start_file().exists()
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_a_list_named_beside_bytes_that_are_no_text_is_still_in_question(
+    verified, monkeypatch, engines, living_library, following
+):
+    """#4349: what is spoilt counts for nothing, and what can be read counts as before."""
+    install()
+    install("cpp", commit="4" * 40)
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    stamp = json.dumps(AdapterLists.stamp(gate_list())).encode()
+    start_file().write_bytes(b"\xff\xfe\n" + stamp + b"\n[1, \xc3")
+    engines.clear()
+    AdapterServing.withdraw("rust")
+    assert list(listed()) == ["cpp"]
+    comes_next(monkeypatch, mgr, following)
+    assert not gate_list().exists() and not start_file().exists()
+
+
+@pytest.mark.parametrize("fails", ["_is_at", "_keep_first_byte"])
+def test_a_start_file_that_was_locked_and_not_kept_is_closed(monkeypatch, fails):
+    """#4349: a handle left open would keep the port from every start after this one."""
+    real, taken = AdapterIntents._free, []
+
+    def taking(path):
+        taken.append(real(path))
+        return taken[-1]
+
+    monkeypatch.setattr(AdapterIntents, "_free", taking)
+    monkeypatch.setattr(AdapterIntents, fails, lambda *_a: refused(errno.EACCES))
+    with pytest.raises(PermissionError):
+        AdapterIntents.hold(gate_list(), 0, lambda: None)
+    assert [handle.closed for handle in taken] == [True]
 
 
 @pytest.mark.usefixtures("airgap_off")
