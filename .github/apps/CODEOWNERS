@@ -360,6 +360,7 @@
 /tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
+/scripts/macos/notices/OpenSSL-LICENSE.txt       @dreamference/release @dreamference/security
 /scripts/release_notes.py                       @dreamference/release
 /scripts/draft_release_notes.py                 @dreamference/release
 /tests/test_draft_release_notes.py              @dreamference/release
