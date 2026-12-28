@@ -450,7 +450,9 @@ def pair_with_an_unanswered_read(cluster, monkeypatch, capsys, misses):
     return pauses, messages, reads, lambda: silent.__setitem__(0, False)
 
 
-def test_a_node_that_misses_the_first_certificate_request_is_asked_again(cluster, monkeypatch, capsys):
+def test_a_node_that_misses_the_first_certificate_request_is_asked_again(
+    cluster, monkeypatch, capsys
+):
     """Bug #4633: a paired node that did not answer once kept answering everybody for a day."""
     pauses, _, reads, _ = pair_with_an_unanswered_read(cluster, monkeypatch, capsys, misses=1)
     assert len(reads) == 2, "asked again once"
