@@ -34,7 +34,7 @@ Ragon ایک کوڈنگ ایجنٹ اور چیٹ معاون ہے، جو ٹرمی
 
 ماڈل چلانے کے لیے نیچے اپنا نوڈ چنیں۔ پہلے سے کوئی نوڈ ہے؟ کلائنٹ کمانڈز پر جائیں۔ نوڈ پر 44 GB خالی ڈسک کا بندوبست رکھیں؛ Linux یا macOS نوڈ تقریباً 20 GB ماڈل ویٹس ڈاؤن لوڈ کرتا ہے۔
 
-نوڈ کی سیٹ اپ کو ایڈمنسٹریٹر کی رسائی درکار ہے۔ آپ پہلے [Linux اور macOS انسٹالر](https://github.com/dreamference/ragon/releases/latest/download/install.sh) پڑھ سکتے ہیں۔
+نوڈ سیٹ اپ کرنے کے لیے آپ کو ایڈمنسٹریٹر کے اختیارات درکار ہیں۔ آپ پہلے [Linux اور macOS انسٹالر](https://github.com/dreamference/ragon/releases/latest/download/install.sh) پڑھ سکتے ہیں۔
 
 </div>
 
@@ -70,7 +70,7 @@ cd your-project && ragon
 
 ### نوڈ: M5 یا اس کے بعد کا Apple silicon کمپیوٹر
 
-macOS 27.2 یا بعد کا اور Apple Command Line Tools (`xcode-select --install`)۔ `--role node` کے بعد `--dry-run` شامل کریں تاکہ مراحل پہلے دیکھ لیں۔
+macOS 27.2 یا اس سے نیا ورژن اور Apple Command Line Tools (`xcode-select --install`) درکار ہیں۔ `--role node` کے بعد `--dry-run` شامل کریں تاکہ مراحل پہلے دیکھ لیں۔
 
 </div>
 
@@ -157,4 +157,4 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+<p dir="rtl">NVIDIA، DGX اور DGX Spark کمپنی NVIDIA Corporation کے تجارتی نشان ہیں۔ AMD اور Ryzen کمپنی Advanced Micro Devices, Inc. کے تجارتی نشان ہیں۔ Apple، Mac اور macOS کمپنی Apple Inc. کے تجارتی نشان ہیں۔ Windows کمپنی Microsoft Corporation کا تجارتی نشان ہے۔ Ragon ان میں سے کسی کمپنی سے وابستہ نہیں ہے اور نہ ہی کسی نے اس کی توثیق کی ہے۔</p>

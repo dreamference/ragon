@@ -90,8 +90,8 @@ Tốc độ viết tính theo số token được sinh ra mỗi giây. Tốc đ�
 
 ## Bạn có thể làm gì với Ragon
 
-- **Agent trong terminal.** Nó chỉnh sửa tệp, chạy lệnh và chạy test theo cài đặt sandbox và phê duyệt của bạn. Mô hình hỗ trợ tới 262,144 token ngữ cảnh; một phiên nhận được bao nhiêu phụ thuộc vào cấu hình node của bạn.
-- **Night Shift.** Bật tính năng này trên node Linux của bạn, rồi thêm một tác vụ vào hàng đợi bằng `/night add`. Mỗi tác vụ cục bộ để lại một nhánh cho bạn review và merge.
+- **Agent trong terminal.** Nó chỉnh sửa tệp, chạy lệnh và chạy test theo cài đặt sandbox và phê duyệt của bạn. Mô hình hỗ trợ tối đa 262.144 token ngữ cảnh. Số token ngữ cảnh dùng được trong mỗi phiên phụ thuộc vào cấu hình node của bạn.
+- **Night Shift.** Bật tính năng này trên node Linux của bạn, rồi thêm một tác vụ vào hàng đợi bằng `/night add`. Mỗi tác vụ cục bộ để lại một nhánh để bạn xem xét và hợp nhất.
 - **Trò chuyện và hình ảnh.** Một DGX Spark 128 GB đã phục vụ mười cuộc trò chuyện đồng thời trong [đợt thử nghiệm ngày 2026-11-30](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md). Đầu vào hình ảnh cho mô hình hoạt động trên DGX Spark; các node AMD và Apple silicon nhận văn bản và mã nguồn.
 - **Skill của bạn.** Ragon đọc các chỉ dẫn `SKILL.md` đủ điều kiện từ Claude Code, Gemini CLI, OpenClaw và Hermes. `ragon skill list` cho thấy những skill nào khả dụng.
 
@@ -101,4 +101,4 @@ Muốn tìm lại Ragon khi phần cứng của bạn đã sẵn sàng? Hãy m�
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX và DGX Spark là nhãn hiệu của NVIDIA Corporation. AMD và Ryzen là nhãn hiệu của Advanced Micro Devices, Inc. Apple, Mac và macOS là nhãn hiệu của Apple Inc. Windows là nhãn hiệu của Microsoft Corporation. Ragon không có liên kết chính thức với bất kỳ công ty nào trong số này và cũng không được công ty nào trong số này chứng thực.

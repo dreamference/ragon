@@ -78,7 +78,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ## 实测速度
 
-| 机器 | 写作速度 | 阅读速度（32K token 提示词） | 实测日期 | 方法 |
+| 机器 | 生成速度 | 提示词处理速度（32K token 提示词） | 实测日期 | 方法 |
 |---|---|---|---|---|
 | NVIDIA DGX Spark，128 GB | 68.2 tok/s | 约 2190 tok/s | 2026-11-21 | [方法](../../release/fit-measurements/2026-11-21-nvidia-gb10.md) |
 | Apple silicon M5 Max，128 GB | 80.6 tok/s | 934 tok/s | 2026-11-30 | [方法](../../release/fit-measurements/2026-11-30-apple-m5-max-128.md) |
@@ -86,7 +86,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 | AMD Ryzen AI Max+ 395 上的 Windows 11，128 GB | 38 tok/s | 508 tok/s | 2026-11-30 | [方法](../../release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md) |
 | AMD Ryzen AI Max+ 395 上的 Linux，128 GB | 38.1 tok/s | 450 tok/s | 2026-12-04 | [方法](../../release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md) |
 
-写作速度统计每秒生成的 token 数。阅读速度衡量模型处理提示词的快慢。每个“方法”链接都描述了对应机器的工作负载。
+生成速度以每秒生成的 token 数衡量。提示词处理速度反映模型处理提示词的快慢。每个“方法”链接都描述了对应机器的工作负载。
 
 ## 你能用它做什么
 
@@ -101,4 +101,4 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA、DGX 和 DGX Spark 是 NVIDIA Corporation 的商标。AMD 和 Ryzen 是 Advanced Micro Devices, Inc. 的商标。Apple、Mac 和 macOS 是 Apple Inc. 的商标。Windows 是 Microsoft Corporation 的商标。Ragon 与上述公司均无隶属关系，也未获得其中任何一家公司的背书。

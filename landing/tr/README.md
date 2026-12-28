@@ -90,7 +90,7 @@ Yazma hızı saniyede üretilen token sayısını gösterir. Okuma hızı, model
 
 ## Neler yapabilirsiniz?
 
-- **Terminal ajanı.** Dosyaları düzenler; komutları ve testleri sizin sandbox ve onay ayarlarınız doğrultusunda çalıştırır. Model en fazla 262,144 token bağlam destekler; bir oturumun ne kadar bağlam aldığı düğümünüzün yapılandırmasına bağlıdır.
+- **Terminal ajanı.** Sandbox ve onay ayarlarınıza göre dosyaları düzenler, komutları ve testleri çalıştırır. Model 262.144 tokena kadar bağlamı destekler. Bir oturumda kullanılabilen bağlam uzunluğu düğümünüzün yapılandırmasına bağlıdır.
 - **Night Shift.** Linux düğümünüzde etkinleştirin, ardından `/night add` ile bir görevi kuyruğa ekleyin. Her yerel görev, inceleyip birleştirmeniz için bir dal bırakır.
 - **Sohbetler ve görseller.** 128 GB DGX Spark, [2026-11-30 tarihli testte](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md) on eşzamanlı sohbeti yürüttü. Modele görsel girişi DGX Spark üzerinde çalışır; AMD ve Apple silicon düğümler ise metin ve kod kabul eder.
 - **Becerileriniz.** Ragon, Claude Code, Gemini CLI, OpenClaw ve Hermes'ten uygun `SKILL.md` talimatlarını okur. `ragon skill list` hangilerinin kullanılabildiğini gösterir.
@@ -101,4 +101,4 @@ Donanımınız hazır olduğunda Ragon'u yeniden bulmak ister misiniz? [dreamfer
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX ve DGX Spark, NVIDIA Corporation’ın ticari markalarıdır. AMD ve Ryzen, Advanced Micro Devices, Inc. şirketinin ticari markalarıdır. Apple, Mac ve macOS, Apple Inc. şirketinin ticari markalarıdır. Windows, Microsoft Corporation’ın ticari markasıdır. Ragon’un bu şirketlerin hiçbiriyle kurumsal bir bağı yoktur ve hiçbiri Ragon’a resmî onay vermemiştir.

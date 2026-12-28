@@ -78,7 +78,7 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ## కొలవబడిన వేగాలు
 
-| మెషీన్ | రాసే వేగం | చదివే వేగం (32K-token ప్రాంప్ట్) | కొలవిన తేదీ | పద్ధతి |
+| మెషీన్ | రాసే వేగం | చదివే వేగం (32K టోకెన్ల ప్రాంప్ట్) | కొలిచిన తేదీ | పద్ధతి |
 |---|---|---|---|---|
 | NVIDIA DGX Spark, 128 GB | 68.2 tok/s | సుమారు 2190 tok/s | 2026-11-21 | [పద్ధతి](../../release/fit-measurements/2026-11-21-nvidia-gb10.md) |
 | Apple silicon M5 Max, 128 GB | 80.6 tok/s | 934 tok/s | 2026-11-30 | [పద్ధతి](../../release/fit-measurements/2026-11-30-apple-m5-max-128.md) |
@@ -97,8 +97,8 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 ## GitHubలో Ragonకు Star ఇవ్వండి
 
-మీ హార్డ్‌వేర్ సిద్ధమైనప్పుడు మీరు Ragonను మళ్ళీ కనుక్కోవాలా? [dreamference/ragon](https://github.com/dreamference/ragon) తెరిచి **Star** ఎంచుకోండి.
+మీ హార్డ్‌వేర్ సిద్ధమైనప్పుడు Ragonను మళ్లీ సులభంగా కనుగొనాలనుకుంటున్నారా? [dreamference/ragon](https://github.com/dreamference/ragon) తెరిచి **Star** ఎంచుకోండి.
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX, DGX Spark అనేవి NVIDIA Corporationకు చెందిన వ్యాపార చిహ్నాలు. AMD, Ryzen అనేవి Advanced Micro Devices, Inc.కు చెందిన వ్యాపార చిహ్నాలు. Apple, Mac, macOS అనేవి Apple Inc.కు చెందిన వ్యాపార చిహ్నాలు. Windows అనేది Microsoft Corporationకు చెందిన వ్యాపార చిహ్నం. Ragonకు ఈ సంస్థల్లో దేనితోనూ అనుబంధం లేదు. వీటిలో ఏ సంస్థా Ragonకు ఆమోదం తెలపలేదు.

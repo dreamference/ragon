@@ -7,17 +7,17 @@
 
 # Linganisha na Anthropic na OpenAI kwenye vifaa unavyomiliki.
 
-Ragon ni wakala wa uprogramu na msaidizi wa mazungumzo, unao tumika ndani ya terminal au katika programu yenye dirisha lake mwenyewe. Husoma na kuhariri mradi wako na huendesha majaribio. Modeli huendeshwa kwenye kompyuta unayoidhibiti, inayoitwa nodi. Fanya kazi kwenye nodi yenyewe, au iunganishe kutoka kompyuta nyingine kwenye mtandao wako.
+Ragon ni wakala wa uprogramu na msaidizi wa mazungumzo. Unaweza kuitumia kwenye terminal au katika programu yenye dirisha lake. Husoma na kuhariri mradi wako na kuendesha majaribio. Modeli huendeshwa kwenye kompyuta unayoidhibiti, inayoitwa nodi. Unaweza kufanya kazi moja kwa moja kwenye nodi au kuunganisha kompyuta nyingine kwenye nodi hiyo kupitia mtandao wako.
 
-[**Sakinisha**](#install) | [**Mpa Ragon nyota kwenye GitHub**](https://github.com/dreamference/ragon)
+[**Sakinisha**](#install) | [**Ipe Ragon nyota kwenye GitHub**](https://github.com/dreamference/ragon)
 
 ## Kwa nini Ragon
 
 - **Hakuna akaunti ya wingu.** Unaingia kwenye nodi yako mwenyewe. Hakuna ada ya kila token, wala hakuna telemetri ya matumizi. [Maelezo ya faragha](https://ragon.dreamference.ai/docs/reference/privacy/).
-- **Utafutaji wa wavuti ni wa hiari.** Utafutaji unapoombwa, iwe na wewe iwe na wakala, hoji hupelekwa kwa injini ya utafutaji na inaweza kujumuisha maandishi kutoka mradi wako.
+- **Utafutaji wa wavuti ni wa hiari.** Wewe au wakala unapoomba utafutaji, maneno ya utafutaji hutumwa kwa injini ya utafutaji na yanaweza kujumuisha maandishi kutoka kwenye mradi wako.
 - **Zuia mtandao kwa amri za wakala.** Kwenye Linux, ingiza `/airgapped on`. Kwenye macOS, endesha `ragon airgapped default on` ndani ya terminal, kisha anzisha Ragon upya.
-- **Kagua miunganisho.** Kwenye nodi ya Linux yenye `strace` iliyosakinishwa, `ragon-admin audit egress` inaonyesha marudio gani ya mtandao kikao cha majaribio kilichowasiliana nayo.
-- **Chanzo wazi, uzito wa modeli bila malipo.** Leseni ya Ragon ni AGPL v3. Modeli yake ya msingi ni Qwen3.8-27B, na uzito wake unaweza kupakuliwa bila malipo.
+- **Kagua miunganisho.** Kwenye nodi ya Linux yenye `strace` iliyosakinishwa, `ragon-admin audit egress` inaonyesha anwani za mtandao ambazo kipindi cha majaribio kiliwasiliana nazo.
+- **Chanzo wazi, uzito wa modeli bila malipo.** Leseni ya Ragon ni AGPL v3. Modeli yake chaguomsingi ni Qwen3.8-27B, na uzito wake unaweza kupakuliwa bila malipo.
 
 <a name="install"></a>
 ## Sakinisha
@@ -40,7 +40,7 @@ Kisakinishi kinaporipoti kwamba seva imeanza, fungua terminal ndani ya mradi wak
 cd your-project && ragon
 ```
 
-Ikiwa kompyuta haikutimizi masharti ya kuwa nodi, kisakinishi kinaweza kusakinisha mteja tu, kwa hivyo soma muhtasari wake.
+Ikiwa kompyuta haitimizi masharti ya kuwa nodi, kisakinishi kinaweza kusakinisha mteja tu, kwa hivyo soma muhtasari wake.
 
 ### Nodi: Kompyuta ya Apple silicon yenye M5 au ya baadaye
 
@@ -52,7 +52,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 ### Nodi: Windows 11 yenye AMD Ryzen AI Max+ 395 (64 GB au zaidi)
 
-Toleo la awali lisilo na saini: Smart App Control lazima iwe imezimwa. Endesha ndani ya PowerShell iliyofunguliwa kwa haki za msimamizi. Nodi mpya ya Windows hupata uzito wa modeli wake kutoka kwa nodi ya Ragon ya Linux ([mwongozo wa nodi ya Windows](https://ragon.dreamference.ai/docs/nodes/windows/)).
+Toleo la awali lisilo na saini: Smart App Control lazima iwe imezimwa. Endesha ndani ya PowerShell iliyofunguliwa kwa haki za msimamizi. Nodi mpya ya Windows hupata uzito wa modeli yake kutoka kwa nodi ya Ragon ya Linux ([mwongozo wa nodi ya Windows](https://ragon.dreamference.ai/docs/nodes/windows/)).
 
 ```powershell
 & ([scriptblock]::Create((irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1))) -Role node
@@ -95,10 +95,10 @@ Kasi ya kuandika huhesabu token zinazotengenezwa kwa sekunde. Kasi ya kusoma hup
 - **Mazungumzo na picha.** DGX Spark ya 128 GB ilihudumia mazungumzo kumi kwa wakati mmoja katika [jaribio la 2026-11-30](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md). Kuingiza picha kwenye modeli hufanya kazi kwenye DGX Spark; nodi za AMD na Apple silicon hupokea maandishi na msimbo.
 - **Stadi zako.** Ragon husoma maagizo ya `SKILL.md` yanayostahili kutoka Claude Code, Gemini CLI, OpenClaw na Hermes. `ragon skill list` inaonyesha yale yaliyopo.
 
-## Mpa Ragon nyota kwenye GitHub
+## Ipe Ragon nyota kwenye GitHub
 
 Unataka kupata Ragon tena pale vifaa vyako vitakapokuwa tayari? Fungua [dreamference/ragon](https://github.com/dreamference/ragon) kisha uchague **Star**.
 
 ---
 
-NVIDIA, DGX and DGX Spark are trademarks of NVIDIA Corporation. AMD and Ryzen are trademarks of Advanced Micro Devices, Inc. Apple, Mac and macOS are trademarks of Apple Inc. Windows is a trademark of Microsoft Corporation. Ragon is not affiliated with or endorsed by any of them.
+NVIDIA, DGX na DGX Spark ni alama za biashara za NVIDIA Corporation. AMD na Ryzen ni alama za biashara za Advanced Micro Devices, Inc. Apple, Mac na macOS ni alama za biashara za Apple Inc. Windows ni alama ya biashara ya Microsoft Corporation. Ragon haina uhusiano rasmi na kampuni hizo, wala haijaidhinishwa na kampuni yoyote kati ya hizo.
