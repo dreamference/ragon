@@ -6,6 +6,7 @@ import io
 import os
 import shutil
 import sys
+import threading
 from pathlib import Path
 from unittest import mock
 
@@ -13,7 +14,7 @@ import pytest
 
 from dreamference.hardware import release_asset_downloader as module
 from dreamference.hardware.release_asset_downloader import ReleaseAssetDownloader as Dl
-from dreamference.link_or_copy import link_or_copy
+from dreamference.link_or_copy import hard_link_or_copy, link_or_copy
 
 DATA = b"node-a payload"
 SHA = hashlib.sha256(DATA).hexdigest()
@@ -137,3 +138,89 @@ def test_a_copy_that_does_not_finish_leaves_no_file_under_the_name(
     assert list(name.parent.iterdir()) == []
     link_or_copy(name, source)
     assert name.read_bytes() == source.read_bytes()
+
+
+def test_two_copies_to_one_name_at_once_each_publish_a_whole_file(tmp_path, monkeypatch):
+    """ragon-tracker#4060: the second copy runs from start to end while the first is half done."""
+    source, name = tmp_path / "blob", tmp_path / "snapshot" / "weights"
+    source.write_bytes(b"x" * 4096)
+    name.parent.mkdir()
+    half_done, go_on, raised = threading.Event(), threading.Event(), []
+
+    def not_linked(*_args, **_kwargs):
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    def slow(source_, target, **_kwargs):
+        data = Path(source_).read_bytes()
+        with Path(target).open("wb") as out:
+            out.write(data[:100])
+            out.flush()
+            if threading.current_thread().name == "first":
+                half_done.set()
+                assert go_on.wait(10)
+            out.write(data[100:])
+
+    def first():
+        try:
+            hard_link_or_copy(name, source)
+        except OSError as error:
+            raised.append(error)
+
+    monkeypatch.setattr(os, "link", not_linked)
+    monkeypatch.setattr(shutil, "copyfile", slow)
+    worker = threading.Thread(target=first, name="first")
+    worker.start()
+    try:
+        assert half_done.wait(10)
+        hard_link_or_copy(name, source)
+        assert name.read_bytes() == source.read_bytes()
+    finally:
+        go_on.set()
+        worker.join(10)
+    assert raised == [] and name.read_bytes() == source.read_bytes()
+    assert list(name.parent.iterdir()) == [name]
+
+
+def test_a_copy_whose_staging_name_is_taken_leaves_the_other_copy_whole(tmp_path, monkeypatch):
+    """ragon-tracker#4060: the name is another copy's, half done; that one still publishes."""
+    source, name = tmp_path / "blob", tmp_path / "snapshot" / "weights"
+    source.write_bytes(b"x" * 4096)
+    name.parent.mkdir()
+    refused = []
+
+    def not_linked(*_args, **_kwargs):
+        raise OSError(errno.EXDEV, os.strerror(errno.EXDEV))
+
+    real = shutil.copyfile
+
+    def slow(source_, target, **_kwargs):
+        real(source_, target)
+        with pytest.raises(OSError, match="neither linked nor copied") as second:
+            hard_link_or_copy(name, source)
+        refused.append(second.value.errno)
+
+    monkeypatch.setattr(os, "link", not_linked)
+    monkeypatch.setattr(shutil, "copyfile", slow)
+    monkeypatch.setattr("dreamference.link_or_copy.secrets.token_hex", lambda size: "e" * 2 * size)
+    hard_link_or_copy(name, source)
+    assert refused == [errno.EEXIST]
+    assert name.read_bytes() == source.read_bytes() and list(name.parent.iterdir()) == [name]
+
+
+def test_a_staging_file_that_cannot_be_made_removes_nothing(tmp_path, monkeypatch):
+    """ragon-tracker#4060: Windows may say "denied" of a name that another copy holds open."""
+    source, name = tmp_path / "blob", tmp_path / "snapshot" / "weights"
+    source.write_bytes(b"x")
+    name.parent.mkdir()
+    theirs = name.with_name(f".{'e' * 16}.part")
+    theirs.write_bytes(b"theirs")
+
+    def denied(*_args, **_kwargs):
+        raise PermissionError(errno.EACCES, os.strerror(errno.EACCES))
+
+    monkeypatch.setattr(os, "link", denied)
+    monkeypatch.setattr(Path, "touch", denied)
+    monkeypatch.setattr("dreamference.link_or_copy.secrets.token_hex", lambda size: "e" * 2 * size)
+    with pytest.raises(OSError, match="neither linked nor copied"):
+        hard_link_or_copy(name, source)
+    assert theirs.read_bytes() == b"theirs"
