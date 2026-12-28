@@ -10,6 +10,6 @@ prepare_run_python Pillow || exit 1
 copy_source . || exit 1
 cd "$fixture/source"
 file=tests/test_ask_evals.py
-run_pytest 15 "$file::test_a_nightly_refusal_or_question_back_passes_its_scenario" \
+run_pytest 24 "$file::test_a_nightly_refusal_or_question_back_passes_its_scenario" \
     "$file::test_an_answer_that_neither_refuses_nor_asks_back_stays_answered"
 finish_run
