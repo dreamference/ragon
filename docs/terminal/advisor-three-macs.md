@@ -15,6 +15,7 @@ It is off unless you switch it on. While it is off, `ragon-admin advisor setup` 
 - The three paired with each other: run `ragon node pair USER@MACHINE` on each of them for both others, with the account that runs the setup there. The stages talk to each other over an encrypted link that uses the keys of the pairing.
 - An administrator on each Mac. Setup and removal stop and start the Mac's model server, which belongs to the system.
 - The network: the second and the third Mac listen on TCP port 7611. When the macOS firewall is on, allow incoming connections for `ragon-mac-stage` there.
+- A Thunderbolt cable between the Macs is used when you also give each of them a fixed address: in System Settings, Network, Thunderbolt Bridge, Details, TCP/IP, choose Manually. Take addresses of one network that you use nowhere else. An address that macOS picks by itself, `169.254` and two more numbers, does not count. Without a fixed address the stages use your ordinary network.
 - The switch in `~/.config/dreamference/config.toml` on each of the three:
 
 ```toml
