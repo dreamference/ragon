@@ -228,6 +228,40 @@ TELUGU: Final[str] = "te"
 MAC_REQUIREMENTS: Final[re.Pattern[str]] = re.compile(
     r"\(M2 or later with ([0-9]+) GB or more; by hand on M5 from ([0-9]+) GB;"
 )
+# What makes a figure the lowest one that will do, besides the sign: "27.2+" is "27.2 or later". The words stand behind
+# the figure or its unit, as the pages have them. A figure with words this table lacks counts as one without, and the
+# English text is shown.
+PLUS: Final[str] = "+"
+OR_MORE: Final[dict[str, tuple[str, ...]]] = {
+    "ar": ("أو أحدث", "أو أكثر"),
+    "bn": ("বা নতুন", "বা পরের", "বা বেশি"),
+    "de": ("oder neuer", "oder mehr"),
+    "en": ("or later", "or newer", "or more", "or higher"),
+    "es": ("o posterior", "o más"),
+    "fr": ("ou ultérieur", "ou plus récent", "ou plus"),
+    "ha": ("ko sama", "ko sabo", "ko fiye"),
+    "hi": ("या नया", "या अधिक"),
+    "id": ("ke atas", "atau lebih baru", "atau lebih"),
+    "ja": ("以降", "以上"),
+    "mr": ("किंवा पुढील", "किंवा नवीन", "किंवा अधिक"),
+    "pcm": ("abi newer", "abi one wey new pass", "abi more"),
+    "pt": ("ou posterior", "ou mais"),
+    "ru": ("или новее",),
+    "sw": ("au mpya zaidi", "au zaidi"),
+    "te": ("లేదా కొత్తది",),
+    "tr": ("veya daha yeni", "veya daha fazla", "veya üzeri"),
+    "ur": ("یا نیا", "یا بعد کا", "یا زیادہ"),
+    "vi": ("trở lên",),
+    "zh": ("或更新", "或以上"),
+}
+# English and Russian also say it with a word before the figure, "from 48 GB", unless a range goes on: "from 48 to 64".
+FROM: Final[dict[str, tuple[str, str]]] = {"en": ("from", "to"), "ru": ("от", "до")}
+WORDS, START = "or more", "from"
+# The bounds of the English text and of a translation that say the same in two ways, besides the ones that are alike.
+# The other languages' words for "from" are not in this table, so their figure counts as one without a bound.
+SAME_BOUND: Final[frozenset[tuple[str, str]]] = frozenset(
+    {(PLUS, WORDS), (WORDS, PLUS), (WORDS, START), (START, "")}
+)
 # A size before its figure, as Swahili has it: "GB 128". One that follows a figure is that figure's.
 SIZE_FIRST: Final[re.Pattern[str]] = re.compile(
     rf"(?:^|(?<=[(])|(?<=[^\W\d][{SPACES}]))([KMGTP]i?B)[{SPACES}]$"
@@ -269,6 +303,8 @@ COUNTED: Final[dict[str, dict[str, str]]] = {
     "tr": {"görev": "task", "dilimde": "slice"},
     "ur": {"کام": "task", "حصوں": "slice"},
 }
+# The languages that write no space between words.
+UNSPACED: Final[frozenset[str]] = frozenset({"ja", "zh"})
 
 
 @dataclass(frozen=True)
@@ -303,6 +339,7 @@ class Figure(NamedTuple):
     letters: str
     units: frozenset[str]
     after: str
+    bound: str
     noun: str
 
     def means(self, other: Figure) -> bool:
@@ -310,8 +347,18 @@ class Figure(NamedTuple):
         return (
             self.values <= other.values
             and self.units <= other.units
-            and (self.before, self.name, self.letters, self.after, self.noun)
-            == (other.before, other.name, other.letters, other.after, other.noun)
+            and (self.before, self.name, self.letters, self.after)
+            == (other.before, other.name, other.letters, other.after)
+            and (self.bound == other.bound or (self.bound, other.bound) in SAME_BOUND)
+            and self.noun == other.noun
+        )
+
+    def rivals(self, other: Figure) -> bool:
+        """Return True when a translated figure measures the same kind of thing, so that the two may be swapped."""
+        return self.units <= other.units and (self.name, self.letters, self.noun) == (
+            other.name,
+            other.letters,
+            other.noun,
         )
 
 
@@ -443,6 +490,21 @@ def after(text: str) -> str:
     return "" if joined else first
 
 
+def bound(head: str, tail: str, code: str) -> str:
+    """Return how a text says that a figure is the lowest one: by its sign, by words, or not at all."""
+    if tail.startswith(PLUS):
+        return PLUS
+    said = tail.lstrip(SPACES)
+    for words in OR_MORE.get(code, ()):
+        if said.startswith(words) and (code in UNSPACED or not in_word(said[len(words) :][:1])):
+            return WORDS
+    first, to = FROM.get(code, ("", ""))
+    last = head.split()[-1:]
+    if first and last and last[0].strip("(").lower() == first and not said.startswith(f"{to} "):
+        return START
+    return ""
+
+
 def counted(tail: str, code: str) -> str:
     """Return what a bare count counts, or nothing when its word is not one of those that tell two counts apart."""
     word = re.match(rf"(?:টি)?[{SPACES}]([^\s\d.,;:()]+)", tail)
@@ -465,6 +527,7 @@ def figures(
         letters = "" if unit else letters
         if not unit and not name and (unit := SIZE_FIRST.search(text[:start])):
             start = unit.start()
+        limit = bound(text[:start], text[end:], style.code)
         found.append(
             Figure(
                 values=frozenset(values),
@@ -474,7 +537,8 @@ def figures(
                 units=frozenset(
                     {UNITS[unit[1]], *([""] if unit[1] == UNSURE else [])} if unit else {""}
                 ),
-                after=after(text[end:]),
+                after=after(text[end:].removeprefix(PLUS)),
+                bound=limit,
                 noun=counted(text[end:], style.code) if nouns and not unit else "",
             )
         )
@@ -501,8 +565,9 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
     for pattern in READINGS:
         left = figures(other, other_style, pattern)
         for figure in english:
-            match = next((one for one in left if figure.means(one)), None)
-            if match is None:
+            # Two of one kind stand in the same order in every language: in another one, they may be swapped.
+            match = next((one for one in left if figure.rivals(one)), None)
+            if match is None or not figure.means(match):
                 break
             left.remove(match)
         else:
