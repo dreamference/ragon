@@ -133,7 +133,7 @@ MARKER: Final[re.Pattern] = re.compile(r"\[(\d+)\]")
 # Markers written after the last full stop of a line ("... of an alarm. [2]") belong to the
 # sentence before it, not to a sentence of their own with no words.
 CLOSING_MARKERS: Final[re.Pattern] = re.compile(
-    r"""([.!?]["'”’*_]*)[ \t]+((?:\[\d+\][ \t]*)+)$""", re.MULTILINE
+    r"""([.!?]["'\u201d\u2019*_]*)[ \t]+((?:\[\d+\][ \t]*)+)$""", re.MULTILINE
 )
 
 
