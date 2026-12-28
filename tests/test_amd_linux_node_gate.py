@@ -87,7 +87,8 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
     """Minimal stand-in answering `/health`, `/v1/models` and `/v1/chat/completions`."""
 
     expected_token: str | None = None
-    reply: str = "OK"
+    reply: object = "OK"
+    role: str = "assistant"
 
     def do_GET(self) -> None:
         if self.path == "/health":
@@ -124,7 +125,7 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
             {
                 "choices": [
                     {
-                        "message": {"role": "assistant", "content": self.reply},
+                        "message": {"role": self.role, "content": self.reply},
                         "finish_reason": "stop",
                     }
                 ],
@@ -161,6 +162,7 @@ def stand_in() -> Iterator[str]:
     """Starts an ephemeral loopback stand-in engine server."""
     _StandIn.expected_token = None
     _StandIn.reply = "OK"
+    _StandIn.role = "assistant"
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StandIn)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -502,7 +504,13 @@ def test_short_stage_runs_only_required_amd_rows(
 # The rows 0.9.12 is gated on (install, start, pairing, answer, restart) and the ones moved to #5250.
 RELEASE12_ROWS = ["G1", "G2", "G3", "G16"]
 # Replies that are not the number 51, two of them with its digits in the text.
-WRONG_REPLIES = {"answer": "I cannot say.", "minus": "-51", "denied": "The answer is not 51."}
+WRONG_REPLIES: Final[dict[str, object]] = {
+    "answer": "I cannot say.",
+    "minus": "-51",
+    "denied": "The answer is not 51.",
+    "number": 51,
+    "role": "51",  # the right text, but not the assistant's
+}
 
 
 @pytest.mark.parametrize("broken", ["", "G2", "G3", "G16", *WRONG_REPLIES, "key"])
@@ -512,6 +520,7 @@ def test_release12_stage_requires_exactly_its_named_rows(
     """Each named row can fail the stage; the moved rows are listed, and their probes never start."""
     _StandIn.expected_token = "test-gate-token"
     _StandIn.reply = WRONG_REPLIES.get(broken, " 51\n")
+    _StandIn.role = "user" if broken == "role" else "assistant"
     token_file = tmp_path / "token"
     token_file.write_text(
         "wrong-token\n" if broken == "key" else "test-gate-token\n", encoding="utf-8"

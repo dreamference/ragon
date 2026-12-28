@@ -15,7 +15,7 @@ import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import pytest
 from node_gate_provenance import install_proving_writer
@@ -64,7 +64,8 @@ GOOD_G6 = (
 
 
 class _StandIn(http.server.BaseHTTPRequestHandler):
-    reply: str = "51"
+    reply: object = "51"
+    role: str = "assistant"
 
     def do_GET(self) -> None:
         body = b'{"object":"list","data":[{"id":"stand-in","object":"model"}]}'
@@ -76,7 +77,9 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         self.rfile.read(int(self.headers["Content-Length"]))
-        body = json.dumps({"choices": [{"message": {"content": self.reply}}]}).encode()
+        body = json.dumps(
+            {"choices": [{"message": {"role": self.role, "content": self.reply}}]}
+        ).encode()
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -507,7 +510,13 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
 
 
 # Replies that are not the number 51, two of them with its digits in the text.
-WRONG_REPLIES = {"answer": "I cannot say.", "minus": "-51", "denied": "The answer is not 51."}
+WRONG_REPLIES: Final[dict[str, object]] = {
+    "answer": "I cannot say.",
+    "minus": "-51",
+    "denied": "The answer is not 51.",
+    "number": 51,
+    "role": "51",  # the right text, but not the assistant's
+}
 
 
 @pytest.mark.parametrize("broken", ["", "G1", "G2", "G3", "G16", *WRONG_REPLIES])
@@ -516,6 +525,7 @@ def test_release12_stage_requires_exactly_its_named_mac_rows(
 ) -> None:
     """A real 0.9.12 run passes on install, start, pairing, answer and engine kill, and on no less."""
     monkeypatch.setattr(_StandIn, "reply", WRONG_REPLIES.get(broken, " 51\n"))
+    monkeypatch.setattr(_StandIn, "role", "user" if broken == "role" else "assistant")
     spawn = ["sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $!"]
     pids = [
         subprocess.run(spawn, capture_output=True, text=True, check=True).stdout.strip()
@@ -573,19 +583,20 @@ def test_release12_stage_requires_exactly_its_named_mac_rows(
 
 
 @pytest.mark.parametrize(
-    ("stage", "gib", "status", "said"),
+    ("stage", "size", "status", "said"),
     [
-        ("release12", 64, "pass", "memory=64GB>=64GB"),
-        ("release12", 60, "fail", "memory=60GB<64GB"),
-        ("short", 64, "fail", "memory=64GB<128GB"),
-        ("full", 64, "fail", "memory=64GB<128GB"),
+        ("release12", 2**36, "pass", "memory=64GB>=64GB (68719476736 of 68719476736 bytes)"),
+        ("release12", 2**36 - 1, "fail", "memory=64GB<64GB (68719476735 of 68719476736 bytes)"),
+        ("release12", 60 * 2**30, "fail", "memory=60GB<64GB (64424509440 of 68719476736 bytes)"),
+        ("short", 2**36, "fail", "memory=64GB<128GB"),
+        ("full", 2**36, "fail", "memory=64GB<128GB"),
     ],
 )
 def test_only_release12_takes_a_64_gb_mac(
-    tmp_path: Path, stand_in: str, stage: str, gib: int, status: str, said: str
+    tmp_path: Path, stand_in: str, stage: str, size: int, status: str, said: str
 ) -> None:
     """The 0.9.12 stage gates a 64 GB node, and says what it measured; the other stages keep 128 GB."""
-    env = _mac_stand_ins(tmp_path, str(gib * 2**30), "root", boottime=_boottime(46))
+    env = _mac_stand_ins(tmp_path, str(size), "root", boottime=_boottime(46))
     _, rows, _ = _gate(tmp_path, "--stage", stage, "--engine-url", stand_in, env_extra=env)
     assert rows["G1"][0] == status, rows["G1"]
     assert said in rows["G1"][1]
