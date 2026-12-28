@@ -770,8 +770,13 @@ def main(argv: list[str] | None = None) -> int:
         "--trust-forwarded", action="store_true", help="count X-Forwarded-For's last address"
     )
     args = parser.parse_args(argv)
+    try:
+        index = SiteIndex.from_repository(args.repository)
+    except ValueError as error:
+        print(f"assistant: not started: {error}", file=sys.stderr)
+        return 1
     assistant = Assistant(
-        index=SiteIndex.from_repository(args.repository),
+        index=index,
         model=ModelServer(args.model_url, args.model, args.speech_url, args.speech_model),
         leads_file=args.leads_file,
     )

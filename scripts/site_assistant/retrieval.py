@@ -492,7 +492,7 @@ class SiteIndex:
         for one in self.passages:
             if one.url == url and part in f"{one.title}\n{one.text}":
                 return one
-        raise ValueError(f"no passage {part!r} at {url}, which belongs to others")
+        raise ValueError(f"no passage {part.strip(': \n')!r} at {url}, which belongs to others")
 
     def together(self, passages: list[Passage]) -> list[Passage]:
         """Return the passages, and after them those without which they would mislead."""
