@@ -39,11 +39,7 @@ class InstalledVersion:
             SystemExit: With 1 and one line, when no version may start now.
         """
         typed = Path(sys.argv[0])
-        if (
-            sys.platform != LINUX
-            or typed.name != PROGRAM
-            or not self._keeps_two()
-        ):
+        if sys.platform != LINUX or typed.name != PROGRAM or not self._keeps_two():
             return
         # The current folder can be gone, so it is read only for a relative path (tracker #1650).
         # Links are left to ragon-rescue.
