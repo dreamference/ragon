@@ -308,6 +308,8 @@ COUNTED: Final[dict[str, dict[str, str]]] = {
 NAMED: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9_-])(?=[a-z]*[A-Z-])[A-Za-z][A-Za-z0-9]+(?:-[A-Za-z0-9]+)*(?![A-Za-z0-9])"
 )
+# Such a name where it labels the measurement behind it: nothing but spaces or a colon between them.
+LABEL: Final[re.Pattern[str]] = re.compile(rf"({NAMED.pattern})[\s:\uff1a]*$")
 # The languages that write no space between words.
 UNSPACED: Final[frozenset[str]] = frozenset({"ja", "zh"})
 
@@ -545,6 +547,34 @@ def exchanged(text: str, other: str, matched: list[tuple[Figure, Figure]]) -> bo
     return False
 
 
+def label(text: str, one: Figure) -> str:
+    """Return the name that stands directly before a figure, as the label of a benchmark bar does, or nothing."""
+    name = LABEL.search(text[: one.span[0]])
+    return name[1] if name and name[1] not in UNITS else ""
+
+
+def relabelled(text: str, other: str, matched: list[tuple[Figure, Figure]]) -> bool:
+    """Return True when a measurement stands under another label in the translated text than in the English one.
+
+    Only a figure with a unit and a name directly before it in English is compared: a date or a version number has
+    no unit, and the word before it is translated. A translation may word a measurement so that no name
+    stands there; then the name must still stand somewhere in it as often as in English.
+    """
+    for one, its in matched:
+        name = label(text, one)
+        if not name or one.units == {""}:
+            continue
+        theirs = label(other, its)
+        if theirs != name and (theirs or times(name, other) < times(name, text)):
+            return True
+    return False
+
+
+def times(name: str, text: str) -> int:
+    """Return how often a name stands in a text as a word of its own."""
+    return len(re.findall(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", text))
+
+
 def figures(
     text: str, style: Style, pattern: re.Pattern[str], *, nouns: bool = True
 ) -> list[Figure]:
@@ -608,7 +638,7 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
             left.remove(match)
             matched.append((figure, match))
         else:
-            if not left and not exchanged(text, other, matched):
+            if not (left or exchanged(text, other, matched) or relabelled(text, other, matched)):
                 return True
     return False
 
