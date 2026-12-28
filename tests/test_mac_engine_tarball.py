@@ -402,6 +402,7 @@ def test_verify_runs_on_a_tarball_from_the_command_line(tmp_path, monkeypatch):
         (stage / met.SERVE).read_text()
         + 'echo "ragon-mac-stage: stage 2 of the chain needs --ckpt" >&2\nexit 64\n'
     )
+    (stage / met.ADMIN).write_text('#!/bin/sh\n[ "$1" = --help ] && echo "ragon-admin advisor"\n')
     python = stage / met.SIDECAR_PYTHON
     python.write_text('#!/bin/sh\n[ "$1" = -I ] && [ "$2" = -c ]\n')
     python.chmod(0o755)

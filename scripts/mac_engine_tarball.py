@@ -463,6 +463,9 @@ def verify(tarball: Path, sums_text: str | None = None) -> None:
                     "import dreamference.advisor.ssh_link_keys, dreamference.advisor.ssh_link_probe",
                 ]
             )
+            help_text = run([str(root / ADMIN), "--help"], cwd=root)
+            if "ragon-admin advisor" not in help_text:
+                raise SystemExit(f"{ADMIN} did not show the advisor commands")
     print(f"verified {tarball.name}: {len(names)} members, self-contained, signed")
 
 
