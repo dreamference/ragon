@@ -87,7 +87,7 @@ def test_the_scanned_page_test_cannot_skip_in_the_release_build() -> None:
     [
         (
             "build-clients.yml",
-            "build",
+            "homebrew",
             "Install this build with Homebrew from a stand-in release",
             "homebrew",
         ),
@@ -99,16 +99,30 @@ def test_the_package_channels_install_this_build(
 ) -> None:
     found = step(workflow, job_name, name)
     assert f"stand_in_channel.py {channel} dist" in found["run"]
-    if channel == "scoop":
-        assert "if" not in found
-    else:
-        assert found["if"] == "${{ contains(matrix.target, 'apple-darwin') }}"
+    assert "if" not in found
+
+
+def test_the_homebrew_check_runs_for_each_mac_build_without_a_secret() -> None:
+    """Beside the signing identity Homebrew's own code could use it (tracker #3903)."""
+    found = job("build-clients.yml", "homebrew")
+    build = job("build-clients.yml", "build")
+    assert found["needs"] == ["build"]
+    assert found["if"] == "${{ contains(inputs.targets || 'apple-darwin', 'apple-darwin') }}"
+    matrix = dict(found["strategy"]["matrix"])
+    assert matrix.pop("exclude") == [{"target": "x86_64-unknown-linux-gnu"}]
+    assert matrix == build["strategy"]["matrix"]
+    assert "environment" not in found and "secrets." not in yaml.safe_dump(found)
+    assert found["permissions"] == {"contents": "read"}
+    assert "MACOS_RUNNER" not in found["runs-on"]
+    (upload,) = [s for s in build["steps"] if s.get("uses", "").startswith("actions/upload-art")]
+    (download,) = [s for s in found["steps"] if s.get("uses", "").startswith("actions/download-")]
+    assert download["with"] == {"name": upload["with"]["name"], "path": "dist"}
 
 
 @posix
 def test_the_homebrew_check_preserves_an_existing_tap(tmp_path: Path) -> None:
     found = step(
-        "build-clients.yml", "build", "Install this build with Homebrew from a stand-in release"
+        "build-clients.yml", "homebrew", "Install this build with Homebrew from a stand-in release"
     )
     tap = tmp_path / "Library" / "Taps" / "dreamference" / "homebrew-release-check"
     tap.mkdir(parents=True)
