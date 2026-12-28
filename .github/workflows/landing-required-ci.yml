@@ -15,8 +15,8 @@ jobs:
   required-jobs:
     name: Landing required jobs
     runs-on: ubuntu-latest
-    # The engine jobs may take 60 minutes each, after a wait for a runner. The step below gives them 70.
-    timeout-minutes: 72
+    # The engine jobs may take 120 minutes each, after a wait for a runner. The step below gives them 130.
+    timeout-minutes: 132
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -34,4 +34,4 @@ jobs:
           BASE_SHA: ${{ github.event.merge_group.base_sha }}
           PULL_REQUEST: ${{ github.event.pull_request.number }}
         run: |
-          python3 scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$PROOF_HEAD" --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --merge "$GITHUB_SHA" ${PULL_REQUEST:+--pull-request "$PULL_REQUEST"} --wait-seconds 4200
+          python3 scripts/required_ci_jobs.py landing --repo "$GITHUB_REPOSITORY" --head "$PROOF_HEAD" --event "$GITHUB_EVENT_NAME" --base "$BASE_SHA" --merge "$GITHUB_SHA" ${PULL_REQUEST:+--pull-request "$PULL_REQUEST"} --wait-seconds 7800
