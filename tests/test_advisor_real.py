@@ -922,6 +922,17 @@ def test_the_real_start_identity_tells_a_live_process_from_a_reused_number() -> 
     assert ProcessAdvisorEngine._start_identity(2**22 + 12345) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no ps")
+def test_a_start_time_reads_the_same_in_every_language_and_zone(monkeypatch):
+    """Setup writes it in a terminal, and a request over ssh compares it."""
+    monkeypatch.setattr(Path, "read_text", lambda *a, **k: (_ for _ in ()).throw(OSError))
+    found = set()
+    for zone in ("UTC0", "XYZ-9"):
+        monkeypatch.setenv("TZ", zone)
+        found.add(ProcessAdvisorEngine._start_identity(os.getpid()))
+    assert len(found) == 1 and None not in found
+
+
 # ---- half 0's HTTP front ---------------------------------------------------------------------
 
 
