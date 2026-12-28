@@ -6,7 +6,7 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -61,14 +61,27 @@ interface MockModel {
 const sse = (events: Record<string, unknown>[]): string =>
   events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-async function startMockModel(): Promise<MockModel> {
+async function startMockModel(tls: https.ServerOptions, ca: Buffer): Promise<MockModel> {
   const requests: Record<string, unknown>[] = [];
   let seq = 0;
-  const server = http.createServer((req, res) => {
+  const server = https.createServer(tls, (req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       const route = (req.url ?? "").split("?")[0].replace(/\/$/, "");
+      if (req.method === "GET" && route === "/ragon/v1/info") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          node_id: NODE_ID, node_name: "Sync test hub", primary_id: NODE_ID, primary_name: "Sync test hub",
+          accounts: false, follows: null,
+        }));
+        return;
+      }
+      if (req.method === "GET" && route === "/ragon/v1/ca.pem") {
+        res.writeHead(200, { "Content-Type": "application/x-pem-file" });
+        res.end(ca);
+        return;
+      }
       if (req.method === "GET" && route === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "mock-model", object: "model", owned_by: "ragon", max_model_len: 32768 }] }));
@@ -130,7 +143,7 @@ async function startMockModel(): Promise<MockModel> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as net.AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: `https://127.0.0.1:${port}`,
     requests,
     close: () =>
       new Promise<void>((resolve) => {
@@ -141,7 +154,7 @@ async function startMockModel(): Promise<MockModel> {
 }
 
 /** Give the real web server TLS while it listens only on loopback. */
-function makeHubAuthority(home: string): Buffer {
+function makeHubAuthority(home: string): { ca: Buffer; tls: https.ServerOptions } {
   const dir = path.join(home, ".local", "share", "dreamference", "tls");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(dir, "server.ext"), "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n");
@@ -152,7 +165,10 @@ function makeHubAuthority(home: string): Buffer {
     "-subj", "/CN=Sync test hub", "-keyout", "server.key", "-out", "server.csr");
   openssl("x509", "-req", "-days", "1", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
     "-CAcreateserial", "-extfile", "server.ext", "-out", "server.pem");
-  return fs.readFileSync(path.join(dir, "ca.pem"));
+  return {
+    ca: fs.readFileSync(path.join(dir, "ca.pem")),
+    tls: { key: fs.readFileSync(path.join(dir, "server.key")), cert: fs.readFileSync(path.join(dir, "server.pem")) },
+  };
 }
 
 /** Recreate the primary binding and machine pin a confirmed sign-in leaves in this scratch home. */
@@ -229,10 +245,11 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
   }
 
   async function rig(secretForHost?: string) {
-    const mock = await startMockModel();
-    cleanups.push(() => mock.close());
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-sync-real-")));
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const { ca: hubCa, tls } = makeHubAuthority(path.join(root, "node"));
+    const mock = await startMockModel(tls, hubCa);
+    cleanups.push(() => mock.close());
     const bin = path.join(root, "bin");
     fs.mkdirSync(bin);
     const systemctlCalls = path.join(root, "systemctl-called");
@@ -269,7 +286,6 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const nodeConfig = path.join(nodeEnv.HOME!, ".config", "dreamference");
     fs.mkdirSync(nodeConfig, { recursive: true });
     fs.writeFileSync(path.join(nodeConfig, "node-id"), `${NODE_ID}\n`);
-    const hubCa = makeHubAuthority(nodeEnv.HOME!);
     const runCli = (env: NodeJS.ProcessEnv, args: string[]) => spawnSync(ragon as string, args, {
       env, cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
     });
