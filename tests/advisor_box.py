@@ -9,6 +9,7 @@ download and the link measurement replaced. The `ssh` in a box's `bin` runs the 
 import errno
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -37,7 +38,7 @@ SHORT = (
     "ragon-glm53-pair: refused: the stage plans 100143 MiB and must leave 10240 MiB available, "
     "but only 104900 MiB is available: short by 5483 MiB."
 )
-PORT_TAKEN, PORT_TRIES = "already in use", 5  # in the program's own log, and in what the setup says
+PORT_TRIES = 5
 SSH = """#!{python}
 import json, os, sys
 others = json.load(open({config!r}))["others"]
@@ -274,15 +275,24 @@ class AdvisorBox:
             NODES[1 - self.half],
             "--keep-desktop",
         )
-        done = self.run(*words)
-        for _ in range(PORT_TRIES):
-            log = self.root / "engine.log"  # none when the setup itself refused the front's port
-            said = done.stdout + done.stderr + (log.read_text() if log.exists() else "")
-            if done.returncode == 0 or PORT_TAKEN not in said:
+        for _ in range(PORT_TRIES + 1):
+            earlier = len(self._log())
+            done = self.run(*words)
+            if done.returncode == 0 or not self._port_taken(done, self._log()[earlier:]):
                 break
             self._move_port("link" if self.half else "front")
-            done = self.run(*words)
         assert done.returncode == 0, done.stdout + done.stderr
+
+    def _log(self) -> str:
+        """The engine's log of all starts; "" before the first one."""
+        path = self.root / "engine.log"
+        return path.read_text() if path.exists() else ""
+
+    def _port_taken(self, done: "subprocess.CompletedProcess[str]", logged: str) -> bool:
+        """Whether this start failed for its own port: the front's by number, or the stage's one listener."""
+        if self.half:  # its log is a traceback, and the link is all that this stage binds
+            return bool(re.search(rf"^OSError: \[Errno {errno.EADDRINUSE}\] ", logged, re.M))
+        return f"port {self.ports['front']} is already in use." in done.stdout + done.stderr
 
     def _move_port(self, name: str) -> None:
         """Picks the port again, for this box and for the one that has the same number."""

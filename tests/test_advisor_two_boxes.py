@@ -136,6 +136,30 @@ def test_a_port_that_another_process_took_meanwhile_does_not_stop_the_setup(boxe
         assert boxes[0].ports == boxes[1].ports and boxes[0].ports[taken] != picked
 
 
+@pytest.mark.parametrize("half", [0, 1])
+@pytest.mark.parametrize("said", ["the key name is already in use.", "port 1 is already in use."])
+def test_a_setup_that_fails_for_another_reason_is_not_tried_at_another_port(
+    boxes, monkeypatch: pytest.MonkeyPatch, half: int, said: str
+) -> None:
+    """Bug #4030: neither another "in use" nor a taken port in the log of an earlier start is this one's."""
+    box, runs = boxes[half], []
+    earlier = f"OSError: [Errno {errno.EADDRINUSE}] Address already in use\n"
+    box.root.joinpath("engine.log").write_text(
+        f"{earlier}port {box.ports['front']} is already in use. Stop the program that holds it\n"
+    )
+
+    def failing(*argv: str) -> SimpleNamespace:
+        runs.append(argv)
+        return SimpleNamespace(returncode=0 if len(runs) > 1 else 1, stdout=said, stderr="")
+
+    ports = dict(box.ports)
+    with monkeypatch.context() as patched:
+        patched.setattr(box, "run", failing)
+        with pytest.raises(AssertionError, match="already in use"):
+            box.setup()
+    assert len(runs) == 1 and box.ports == ports
+
+
 @pytest.mark.parametrize("other", ["build", "manifest", "split"])
 def test_two_halves_that_do_not_belong_together_are_not_healthy(boxes, other: str) -> None:
     boxes[1].write(other)
