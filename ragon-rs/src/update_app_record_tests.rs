@@ -87,3 +87,30 @@ fn an_app_that_is_gone_still_takes_its_record_with_it() {
     let (file, record) = installed_app_with(&at.bin, None).unwrap();
     assert_eq!((file, record.path), (at.record.clone(), app));
 }
+
+/// Tracker #4195: with an administrator's rights a setup is started only from a place that ordinary users
+/// cannot change. Elsewhere another file can have taken its name since it was compared.
+#[cfg(unix)]
+#[test]
+fn an_administrator_starts_no_setup_that_others_can_exchange() {
+    use std::os::unix::fs::PermissionsExt;
+    let at = client();
+    let setup = at.root.join("Ragon-Setup-0.9.13-x64.exe");
+    let ran = at.root.join("ran");
+    std::fs::write(&setup, format!("#!/bin/sh\necho \"$1\" > '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&setup, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let refused = run_app_setup(&setup, true, ragon_update_rollback::only_administrators_write);
+    assert!(!ran.exists(), "the setup ran with an administrator's rights");
+    let why = format!("{:#}", refused.unwrap_err());
+    assert!(why.contains("can be changed without administrator rights"), "{why}");
+    assert!(why.contains("from an ordinary terminal"), "{why}");
+
+    // The user's own start, and a place that only administrators change.
+    let anyone: Judge = |_| Err("not asked without an administrator's rights".into());
+    let administrators: Judge = |_| Ok(());
+    for (administrator, trusted) in [(false, anyone), (true, administrators)] {
+        run_app_setup(&setup, administrator, trusted).unwrap();
+        assert_eq!(std::fs::read_to_string(&ran).unwrap(), "/S\n");
+        std::fs::remove_file(&ran).unwrap();
+    }
+}

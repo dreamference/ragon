@@ -949,6 +949,19 @@ fn publish_desktop_app(app: &Path, staging: &Path, aside: &Path) -> anyhow::Resu
 /// Runs a checked NSIS installer silently (`/S`: for this user, no administrator, no window, the
 /// app not started), as install.ps1 does.
 pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
+    run_app_setup(setup, ragon_update_rollback::is_administrator(), ragon_update_rollback::only_administrators_write)
+}
+
+/// How a folder or a file is judged that others may be able to change.
+type Judge = fn(&Path) -> ragon_update_rollback::Result<()>;
+
+/// Whether this process may start a setup from `place`.
+fn may_start_setup(_place: &Path, _administrator: bool, _trusted: Judge) -> anyhow::Result<()> {
+    Ok(())
+}
+
+fn run_app_setup(setup: &Path, administrator: bool, trusted: Judge) -> anyhow::Result<()> {
+    may_start_setup(setup, administrator, trusted)?;
     let status = std::process::Command::new(setup)
         .arg("/S")
         .status()
@@ -1835,8 +1848,17 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     let mut staged_app: Option<(PathBuf, PathBuf, AppRecord)> = None;
     if let Some((record_file, record)) = app {
         let asset = desktop_app_asset(assets.keys().copied(), std::env::consts::OS, std::env::consts::ARCH);
+        // The place is known before the download: the work folder is made in it.
+        let refused = asset.as_deref().filter(|asset| asset.ends_with(".exe")).zip(work.parent()).and_then(|(_, place)| {
+            let administrator = ragon_update_rollback::is_administrator();
+            may_start_setup(place, administrator, ragon_update_rollback::only_administrators_write).err()
+        });
+        let refused = refused.map(|why| format!("{why:#}"));
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
+            Some(_) if refused.is_some() => {
+                println!("⚠️  The desktop app was not updated: {}", refused.unwrap_or_default());
+            }
             Some(_) if (source.app_running)() => println!("{APP_UPDATE_DEFERRED}"),
             Some(asset) => {
                 let expected = parse_sums(&String::from_utf8_lossy(&all_sums))
