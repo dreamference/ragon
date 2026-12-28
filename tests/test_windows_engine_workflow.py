@@ -61,6 +61,52 @@ def test_the_engine_can_be_packed_on_another_self_hosted_box_while_x64_builds_on
         assert "windows_engine_runner: ${{ inputs.windows_engine_runner }}" in text, name
 
 
+def test_manual_engine_proof_uses_the_pin_and_runs_only_the_engine():
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
+    triggers = workflow[True]  # PyYAML's YAML 1.1 loader reads the key "on" as True.
+    assert set(triggers) == {"push", "workflow_dispatch", "workflow_call"}
+    assert triggers["push"]["branches"] == ["windows/**"]
+    assert triggers["workflow_dispatch"]["inputs"]["engine_proof"] == {
+        "description": "Check only the pinned Windows node engine",
+        "type": "boolean",
+        "default": False,
+    }
+    assert "engine_proof" not in triggers["workflow_call"]["inputs"]
+
+    jobs = workflow["jobs"]
+    engine = jobs["engine"]
+    assert "inputs.version != '' || inputs.engine_proof" in engine["if"]
+    assert not engine.get("needs")
+    for name in ("tools", "ragon", "checks", "sidecars", "supervisor-drills", "fit-check"):
+        assert "!inputs.engine_proof" in jobs[name]["if"], name
+    assert jobs["desktop"]["needs"] == "ragon"
+    assert "if" not in jobs["desktop"]
+
+    resolver = next(step for step in engine["steps"] if step.get("id") == "engine-version")
+    assert resolver["if"] == "${{ inputs.engine_proof }}"
+    assert "Get-Content -Raw .github/release-engine-windows.json" in resolver["run"]
+    assert '"version=$($pin.version)" >> $env:GITHUB_OUTPUT' in resolver["run"]
+    for name in ("Package the signed-off engine", "The zip serves a completion"):
+        step = next(step for step in engine["steps"] if step.get("name") == name)
+        assert step["env"]["RAGON_VERSION"] == (
+            "${{ inputs.version || steps.engine-version.outputs.version }}"
+        )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux hosted receipt fixtures")
+def test_hosted_windows_engine_proof_receipts():
+    done = subprocess.run(
+        ["bash", str(ROOT / "runs" / "test-ci-result.bash")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_the_zip_is_named_as_install_ps1_and_node_update_expect():
     assert "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip" in script()
     upload = step("actions/upload-artifact@")
