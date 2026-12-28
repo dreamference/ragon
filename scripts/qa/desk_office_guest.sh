@@ -9,7 +9,6 @@ set -uo pipefail
 REPO_URL="https://github.com/dreamference/ragon"
 NAME="Desk check: office files on the guest"
 CACHE="$HOME/.cache/ragon-qa"
-WORK="$CACHE/office"
 STARTED=$(date +%s)
 
 # finish STATUS DETAIL: the one result line, then out.
@@ -20,10 +19,10 @@ finish() {
     exit
 }
 
-rm -rf "$WORK"
-mkdir -p "$WORK" "$CACHE/pip"
+# Everything the run writes, pip's cache included, goes into one folder of its own, removed on exit.
+mkdir -p "$CACHE" && WORK="$(mktemp -d "$CACHE/office.XXXXXX")" || finish fail "no work folder on the guest"
 trap 'rm -rf "$WORK"' EXIT
-export PIP_CACHE_DIR="$CACHE/pip" PIP_DISABLE_PIP_VERSION_CHECK=1
+export PIP_CACHE_DIR="$WORK/pip" PIP_DISABLE_PIP_VERSION_CHECK=1
 
 src="$WORK/src"
 git clone -q --depth 1 "$REPO_URL" "$src" 2>&1 || finish fail "git clone of main failed"
