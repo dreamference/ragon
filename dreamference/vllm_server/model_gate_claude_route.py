@@ -466,7 +466,9 @@ class ModelGateClaudeRoute:
         """
         ids = await self.gate.served_ids()
         if not ids and call.for_nodes:  # The own engine is down; the nodes serve what it served.
-            ids = self.gate.ids or self.names_for_nodes(record)
+            ids = self.gate.ids
+            if not ids:  # No list of the engine, so none that could be older than the name.
+                return self.names(self.names_for_nodes(record))
         asked = record.get("model")
         named = bool(ids) and isinstance(asked, str) and asked != ""
         if named and Claude.served_model(asked, self.names(ids)) is None:
