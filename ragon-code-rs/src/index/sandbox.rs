@@ -252,13 +252,16 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let scratch = dir.path().join("scratch");
-        std::fs::create_dir(&scratch).unwrap();
+        let home = dir.path().join("home");
+        for folder in [&scratch, &home] {
+            std::fs::create_dir(folder).unwrap();
+        }
         // Counts only: a failure must not put this machine's environment in a log.
         let script = "echo \"own=${RAGON_TEST_OUTSIDE-unset}\"; \
                       echo \"found=$(grep -c RAGON_TEST_OUTSIDE /proc/1/environ) \
                       size=$(wc -c < /proc/1/environ)\"";
         let args = bwrap_args(&Spec {
-            home: dir.path().join("home"),
+            home,
             scratch: scratch.clone(),
             env: vec![("PATH".into(), "/usr/bin:/bin".into())],
             cwd: scratch,
