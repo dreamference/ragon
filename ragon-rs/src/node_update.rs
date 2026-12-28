@@ -716,12 +716,13 @@ pub fn described_sidecars(bin: &Path) -> anyhow::Result<(Vec<String>, std::time:
 
 /// Whether the tree with the programs `bin` describes sidecars and has the program of each: a
 /// description without its program starts nothing. A program outside the tree is the system's own.
-/// The archive's list in the tree, where there is one, also names a sidecar that is gone with its
-/// description (tracker #3731).
+/// The archive's list in the tree also names a sidecar that is gone with its description. A tree
+/// without the list, from an updater that did not keep it, cannot be told whole: the archive of its
+/// release is installed once more, which writes it (tracker #3731).
 pub fn sidecars_whole(bin: &Path) -> anyhow::Result<bool> {
     let found = sidecar_descriptors(bin)?;
     let tree = bin.parent().unwrap_or(bin);
-    if ragon_node_package::manifest::whole(tree).map_err(anyhow::Error::msg)? == Some(false) {
+    if ragon_node_package::manifest::whole(tree).map_err(anyhow::Error::msg)? != Some(true) {
         return Ok(false);
     }
     Ok(!found.is_empty() && found.iter().all(|d| d.program_path().map_or(true, |program| tree.join(program).is_file())))
