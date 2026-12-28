@@ -1,48 +1,49 @@
-#!/bin/bash
-# est_minutes=20 needs=none platform=mac scope=platform-specific kit=none
-# Run script for tracker #376, Mac half. Unattended and changes no system setting.
-# On a real Mac: the switch is read (runs/4875.sh); the undo with nothing to undo says so; an undo
-# with a receipt (in a temporary folder) is refused over SSH; the real Remote Login state is compared
-# before and after. Where a Python with pytest is there (RAGON_TEST_PYTHON names it), the installer's
-# Mac tests also run against a disposable Mac with stand-ins for sudo, launchctl and systemsetup.
-# It does not prove a real decline, accept or undo: those need a person at the Mac with
-# administrator rights.
-set -u
-cd "${RUN_REPO:-$(dirname "$0")/..}" || exit 1
-# The tests write over the files they copy, and the checkout of a run is read only.
-work="$(mktemp -d)" || exit 1
-trap 'rm -rf "$work"' EXIT
-tar --exclude=node_modules --exclude=target --exclude=.git -cf - . | tar -xf - -C "$work" && chmod -R u+rwX "$work" || exit 1
-python="${RAGON_TEST_PYTHON:-python3}"
-result=PASS
-platform="$(uname -s | tr '[:upper:]' '[:lower:]')"
-[ "$platform" != darwin ] || platform=mac
-head="${RUN_HEAD:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
-cd "$work" || exit 1
-ran=""
-if [ "$platform" = mac ]; then
-    bash runs/4875.sh || result=FAIL
-    login() { launchctl print-disabled system | grep -F '"com.openssh.sshd"'; }
-    before="$(login)"
-    prefix="$(mktemp -d)" || exit 1
-    undo() { RAGON_MAC_PREFIX="$prefix" bash install.sh --role node --undo-remote-login < /dev/null 2>&1; }
-    said="$(undo)" || result=FAIL
-    case "$said" in *"no Remote Login (SSH) change to undo"*) ;; *) echo "$said"; result=FAIL ;; esac
-    mkdir "$prefix/remote-login-enabled"
-    if said="$(export SSH_CONNECTION="run script"; undo)"; then result=FAIL; fi
-    case "$said" in *"Undo Remote Login locally on the Mac"*) ;; *) echo "$said"; result=FAIL ;; esac
-    [ -d "$prefix/remote-login-enabled" ] || result=FAIL
-    [ "$(login)" = "$before" ] || result=FAIL
-    rm -rf "$prefix"
-    ran="mac"
+#!/usr/bin/env bash
+# est_minutes=10 needs=none platform=mac scope=platform-specific kit=none
+# covers: Mac half of #376. On a real Mac an undo with nothing to undo says so, an undo with a receipt (in a temporary
+# folder) is refused over SSH, and the real Remote Login state is the same before and after. The installer's consent
+# tests run against a disposable Mac with stand-ins for sudo, launchctl and systemsetup.
+# Not shown: a real decline, accept or undo; those need a person at the Mac with administrator rights.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 376 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+[[ $RUN_PLATFORM == mac && $(uname -s) == Darwin ]] || exit 1
+prepare_run_python || exit 1
+copy_source . || exit 1
+cd "$fixture/source"
+
+login() { # the line of the SSH service; fails when the state cannot be read
+    launchctl print-disabled system > "$fixture/services" || return 1
+    grep -F '"com.openssh.sshd"' "$fixture/services"
+}
+before=$(login) || { echo 'The Remote Login state could not be read' >&2; exit 1; }
+prefix=$fixture/prefix
+mkdir "$prefix"
+undo() { RAGON_MAC_PREFIX="$prefix" bash install.sh --role node --undo-remote-login < /dev/null 2>&1; }
+
+said=$(undo) || { printf '%s\n' "$said"; exit 1; }
+[[ $said == *'no Remote Login (SSH) change to undo'* ]] || { printf '%s\n' "$said"; exit 1; }
+mkdir "$prefix/remote-login-enabled"
+if said=$(export SSH_CONNECTION='run script'; undo); then
+    printf 'The undo over SSH was not refused\n%s\n' "$said" >&2
+    exit 1
 fi
-if "$python" -c 'import pytest, tomllib' 2> /dev/null; then
-    "$python" -m pytest tests/test_install_mac_node.py -q || result=FAIL
-    ran="$ran tests"
-else
-    echo "The installer tests were not run: $python has no pytest or no tomllib."
-fi
-[ -n "$ran" ] || result=FAIL
-echo "Ran:$ran"
-echo "RUN-RESULT issue=376 result=$result platform=$platform head=$head needs=none"
-[ "$result" = PASS ]
+[[ $said == *'Undo Remote Login locally on the Mac'* ]] || { printf '%s\n' "$said"; exit 1; }
+[[ -d $prefix/remote-login-enabled ]] || exit 1
+after=$(login) || exit 1
+[[ $after == "$before" ]] || { echo 'The Remote Login state changed' >&2; exit 1; }
+
+tests=(
+    mac_remote_login_consent_and_undo
+    mac_remote_login_preserves_state
+    a_remote_login_change_cut_short_can_still_be_undone
+    a_refused_remote_login_change_leaves_the_finished_install_a_success
+    undo_is_refused_where_it_could_cut_the_session_it_runs_in
+    undo_without_administrator_permission_changes_nothing
+    the_offer_reads_the_switch_with_a_python_that_has_no_tomllib
+    the_offer_reads_the_switch_with_tomllib
+    a_mac_without_remote_login_goes_on_with_the_join_once_it_is_on
+)
+run_pytest 32 "${tests[@]/#/tests/test_install_mac_node.py::test_}"
+grep -Fq 'undo_is_refused_where_it_could_cut_the_session_it_runs_in[SUDO_USER]' "$RUN_EVIDENCE/pytest.xml"
+finish_run
