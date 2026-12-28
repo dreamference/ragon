@@ -137,6 +137,32 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
 
 
+def test_a_run_started_over_ssh_hides_the_login_from_the_tests(tmp_path):
+    # Debian's bash skips BASH_ENV when SSH_CLIENT is set and SHLVL is below 2: three shell snapshot
+    # tests of codex-core failed on a run that `ssh host ragon-admin ...` had started (#5089).
+    login = {
+        "SSH_CLIENT": "192.0.2.1 50000 22",
+        "SSH2_CLIENT": "192.0.2.1 50000 22",
+        "SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22",
+        "SSH_TTY": "/dev/pts/0",
+    }
+    startup = tmp_path / "startup.sh"
+    startup.write_text("export STARTED=yes\n", encoding="utf-8")
+    with patch.dict(os.environ, login):
+        environment = CodexTestRunner.environment({}, "/tools", 6, str(tmp_path))
+    assert not login.keys() & environment.keys()
+    if sys.platform == "linux":
+        shell = subprocess.run(
+            ["/bin/bash", "-c", "echo ${STARTED-no}"],
+            env={**environment, "SHLVL": "0", "BASH_ENV": str(startup)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert shell.stdout == "yes\n"
+
+
 def test_the_tests_start_on_the_base_whatever_the_users_default_adapter(tmp_path):
     # specs/DREAMFERENCE_RAGON_ADAPTERS.md §10.4: set, and empty, next to the model host.
     with patch.dict(os.environ, {"DREAMFERENCE_RAGON_ADAPTER": "rust"}):
