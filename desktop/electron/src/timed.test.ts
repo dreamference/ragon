@@ -26,7 +26,7 @@ import { holderStandIn, nodeScript } from "./test-ragon";
 // One started ahead and not yet told its order is ended where a test changes or refuses the holder: the next call starts its own.
 const holder = vi.hoisted(() => {
   const plain = (script: string) => script;
-  const started: { at: number; ended: number; told: boolean; child: { kill(): boolean } }[] = [];
+  const started: { at: number; ended: number; told: boolean; child: { kill(): boolean; exitCode: number | null; signalCode: string | null } }[] = [];
   let [change, refuse] = [plain, false];
   const unused = () => { for (const one of started) if (!one.told) one.child.kill(); };
   return {
@@ -886,6 +886,11 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
   const powershell = (script: string) => execFileSync(`${process.env.SystemRoot}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`,
     ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env: { ...process.env, PSModulePath: "" } }).trim();
 
+  const ended = async (one: { exitCode: number | null; signalCode: string | null }) => {
+    for (const end = Date.now() + 40_000; Date.now() < end && one.exitCode === null && one.signalCode === null; ) await new Promise((resolve) => setTimeout(resolve, 100));
+    return one.exitCode !== null || one.signalCode !== null;
+  };
+
   it("is held and checked before it is run for the first time", async () => {
     const said: string[] = [];
     holder.first = (file) => {
@@ -906,7 +911,7 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
     const shared = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "ragon-shared-temp-"));
     execFileSync(`${process.env.SystemRoot}\\System32\\icacls.exe`, [shared, "/grant", "*S-1-1-0:(OI)(CI)F"]);
     for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, shared);
-    const keepers = holder.keepers.length;
+    const [builders, keepers, started] = [holder.builders.length, holder.keepers.length, holder.started.length];
     try {
       const file = await anew();
       expect(path.dirname(path.dirname(file))).toBe(shared);
@@ -917,6 +922,10 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
       vi.unstubAllEnvs();
       for (const one of holder.keepers.slice(keepers)) one.kill();
       for (const one of holder.started) if (!one.told) one.child.kill();
+      // The PowerShell that built it holds the folder too, until its pipe is closed: a timer of Node's does that, and none
+      // runs while `rmSync` waits between its tries (#5079). So each of them is seen to end first.
+      const users = [...holder.builders.slice(builders), ...holder.keepers.slice(keepers), ...holder.started.slice(started).map((one) => one.child)];
+      await Promise.all(users.map(ended));
       fs.rmSync(shared, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   }, 120_000);
@@ -951,10 +960,6 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
     vi.resetModules();
     const fresh = await import("../../shared/server");
     await new Promise<void>((resolve, reject) => fresh.execTimed(whoami, [], { timeout: 60_000, shell: false }, (error) => (error ? reject(error) : resolve())));
-  };
-  const ended = async (one: { exitCode: number | null; signalCode: string | null }) => {
-    for (const end = Date.now() + 40_000; Date.now() < end && one.exitCode === null && one.signalCode === null; ) await new Promise((resolve) => setTimeout(resolve, 100));
-    return one.exitCode !== null || one.signalCode !== null;
   };
 
   it.each(["build", "keep"] as const)("ends a holder's start that hangs (%s), and the call is held all the same", async (what) => {
