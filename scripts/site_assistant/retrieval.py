@@ -125,12 +125,13 @@ BELONGS: Final[tuple[tuple[re.Pattern[str], str, str], ...]] = (
 )
 # What a title or a question may name: one kind of machine, one way in, one app. A passage whose title names one is
 # true of that one only, so it is offered only when the question names it too. DGX Spark is not here: the pages
-# take it as the usual node. A title that names three or more compares them.
+# take it as the usual node. A title that names three or more compares them. In a title, "windows" with a small letter
+# are those on a screen.
 SCOPES: Final[tuple[re.Pattern[str], ...]] = tuple(
     re.compile(rf"\b(?:{words})\b", re.IGNORECASE)
     for words in (
         r"macs?|macbooks?|imac|macos|apple|m[1-9]",
-        r"windows|win ?1[01]|powershell",
+        r"(?-i:Windows|WINDOWS)|win ?1[01]|powershell",
         r"amd|ryzen|strix|radeon",
         r"away|travel\w*|abroad|on the road|remote(?:ly)?(?! editor)|far away|another site|"
         r"from (?:outside|anywhere|home|work|the office)|"
@@ -146,6 +147,17 @@ SCOPES: Final[tuple[re.Pattern[str], ...]] = tuple(
         # The website itself, which is not the program.
         r"(?:this|your) (?:site|page|chat|panel|assistant)|(?:this |your )?(?:website|web site)|cookies?|"
         r"advertis\w*|opt(?:ing)?[ -]out|eu and uk visitors",
+    )
+)
+# Other words by which a question means one of them, with a title that names it. They limit no passage.
+MEANT: Final[tuple[tuple[re.Pattern[str], str], ...]] = tuple(
+    (re.compile(rf"\b(?:{words})\b", re.IGNORECASE), name)
+    for words, name in (
+        (r"(?<!bare[ -])metal|neural engine|dmg|os x", "Mac"),
+        (r"windows|wsl ?2?|smart app control", "Windows"),
+        (r"tailscale|wireguard|off[ -]?site|out of (?:the|our|my) office", "Away"),
+        # The panel's name; "ask Ragon to run the tests" is about the program.
+        (r"ask ragon(?! to\b)", "This website"),
     )
 )
 # An option's example value is no statement on what is supported.
@@ -430,15 +442,21 @@ def joined(sections: list[Section], name: str, url: str) -> Section:
     return Section(name, url, blocks)
 
 
-def scopes(text: str) -> set[int]:
-    """Return which of the ``SCOPES`` a title or a question names."""
+def scopes(question: str) -> set[int]:
+    """Return which of the ``SCOPES`` a question names, by their names or by other words for them."""
+    meant = [name for words, name in MEANT if words.search(question)]
+    return named("\n".join([question, *meant]))
+
+
+def named(text: str) -> set[int]:
+    """Return which of the ``SCOPES`` a text names."""
     return {number for number, words in enumerate(SCOPES) if words.search(text)}
 
 
 def scope(title: str) -> set[int]:
     """Return what a passage is limited to by its title; nothing for one that compares several."""
-    named = scopes(title)
-    return named if len(named) < 3 else set()
+    limits = named(title)
+    return limits if len(limits) < 3 else set()
 
 
 def doc_url(relative: Path) -> str:
@@ -709,11 +727,11 @@ class SiteIndex:
             Passages, best first.
         """
         terms = set(self.words(query))
-        named = scopes(query)
+        asked = scopes(query)
         count = len(self.passages)
         scored: list[tuple[float, int]] = []
         for index, counts in enumerate(self._terms):
-            if self._scopes[index] and not self._scopes[index] & named:
+            if self._scopes[index] and not self._scopes[index] & asked:
                 continue
             score = 0.0
             for term in terms:
