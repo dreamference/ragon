@@ -1,5 +1,7 @@
 //! Access events for the public TLS listener. Only route classes and fixed reasons are logged.
 //! Request bodies, query strings, cookies, and authorization headers never enter the writer.
+//! Old days go on a timer ([`keep_expiring`]), with or without traffic, when a day's file is opened,
+//! and whenever `ragon-admin web public log` runs (`remote_public_web_admin.py`, the same names and days).
 
 use axum::{
     Router,
@@ -15,6 +17,10 @@ use std::{
     sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// Under the home folder.
+pub const FOLDER: &str = ".local/state/dreamference/web-public";
+pub const KEPT_DAYS: u64 = 30;
 
 #[derive(Clone, Default)]
 pub(crate) struct Details {
@@ -354,7 +360,7 @@ fn expired(name: &str, today: u64) -> bool {
     let Ok(day) = number.parse::<u64>() else {
         return false;
     };
-    day < today.saturating_sub(29)
+    day < today.saturating_sub(KEPT_DAYS - 1)
         && segment_suffixes().any(|suffix| stem == format!("{day}{suffix}"))
 }
 
@@ -378,6 +384,12 @@ impl LogDirectory {
             builder.mode(0o700);
         }
         builder.create(folder)?;
+        Self::existing(folder, day)
+    }
+
+    /// The folder as it is, once every expired file is gone; Err is the last that could not be removed.
+    fn existing(folder: &std::path::Path, day: u64) -> io::Result<Self> {
+        let mut result = Ok(());
         #[cfg(unix)]
         {
             use rustix::fs::{AtFlags, Dir, Mode, OFlags, open, unlinkat};
@@ -397,12 +409,12 @@ impl LogDirectory {
                 if entry.file_name().to_str().is_ok_and(|n| expired(n, day)) {
                     if let Err(e) = unlinkat(&dir, entry.file_name(), AtFlags::empty()) {
                         if e != rustix::io::Errno::NOENT {
-                            return Err(e.into());
+                            result = Err(io::Error::from(e));
                         }
                     }
                 }
             }
-            Ok(Self { dir })
+            result.map(|()| Self { dir })
         }
         #[cfg(windows)]
         {
@@ -412,10 +424,14 @@ impl LogDirectory {
                 if entry.file_name().to_str().is_some_and(|n| expired(n, day))
                     && entry.file_type()?.is_file()
                 {
-                    fs::remove_file(entry.path())?;
+                    if let Err(e) = fs::remove_file(entry.path()) {
+                        if e.kind() != io::ErrorKind::NotFound {
+                            result = Err(e);
+                        }
+                    }
                 }
             }
-            Ok(Self {
+            result.map(|()| Self {
                 _dir: dir,
                 path: folder.to_owned(),
             })
@@ -476,6 +492,25 @@ impl LogDirectory {
         {
             fs::rename(self.path.join(current), self.path.join(older))
         }
+    }
+}
+
+/// Removes the days past [`KEPT_DAYS`] at once and again every `every`, for as long as the process runs:
+/// nobody has to visit the page, and it may be off. A node without the folder gets none.
+pub async fn keep_expiring(folder: PathBuf, every: std::time::Duration) {
+    let mut said = None;
+    loop {
+        let failed = match LogDirectory::existing(&folder, now() / 86400) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Some(error.to_string()),
+            _ => None,
+        };
+        if failed != said {
+            if let Some(error) = &failed {
+                eprintln!("public access log: an expired file stays: {error}");
+            }
+            said = failed;
+        }
+        tokio::time::sleep(every).await;
     }
 }
 
