@@ -188,7 +188,10 @@ mod tests {
             drop(lock);
             let mut requests = early.unwrap_or_else(|_| result.recv().unwrap());
             requests.extend(drain(queue));
-            assert_eq!(requests, [Request::All, Request::Rebuild("documents".into())]);
+            assert_eq!(
+                requests,
+                [Request::All, Request::Rebuild("documents".into())]
+            );
         });
     }
 
