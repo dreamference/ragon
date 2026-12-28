@@ -492,6 +492,7 @@ struct Diff {
     late: bool,
     /// The diff names a submodule. Git says only that one is changed, so another edit in it may not show.
     submodule: bool,
+    untracked: bool,
 }
 
 /// How git shows a submodule in a diff, after the `+` or `-`.
@@ -565,7 +566,7 @@ fn capture_diff(mut reader: impl Read) -> io::Result<Diff> {
         head.push_str(&packet::cut_marker(chars - packet::DIFF_CAP_CHARS));
     }
     head.extend(tail);
-    Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false, submodule })
+    Ok(Diff { text: head, hash: format!("{hash:016x}"), late: false, submodule, untracked: false })
 }
 
 /// What git prints in `cwd`, for the parts of a consult that are collected before it asks: `None`
@@ -585,12 +586,45 @@ fn git_limit(deadline: Option<Instant>) -> Instant {
     deadline.unwrap_or_else(|| Instant::now() + ragon_safegit::DEFAULT_TIMEOUT)
 }
 
-fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
+fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>, private: &[&Path]) -> Diff {
+    let deadline = git_limit(deadline);
     let mut args = vec!["diff"];
     if !head.is_empty() {
         args.push(head);
     }
-    match ragon_safegit::read_by(cwd, &args, git_limit(deadline), |output| capture_diff(output)) {
+    let mut diff = match ragon_safegit::read_by(cwd, &args, deadline, |output| capture_diff(output)) {
+        Ok(diff) => diff.unwrap_or_default(),
+        Err(error) => return Diff { late: error.kind() == io::ErrorKind::TimedOut, ..Diff::default() },
+    };
+    let Some(up) = git_output(cwd, &["rev-parse", "--show-cdup"], Some(deadline)) else {
+        diff.late = Instant::now() >= deadline;
+        return diff;
+    };
+    let Ok(root) = cwd.join(String::from_utf8_lossy(&up).trim_end_matches(['\r', '\n'])).canonicalize() else { return diff };
+    let private: Vec<_> = private.iter().filter_map(|path| path.canonicalize().ok()).collect();
+    let collect = move |output| {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        hash.update(diff.hash.as_bytes());
+        let mut added = false;
+        let mut text = std::mem::take(&mut diff.text);
+        crate::untracked::read(&root, &private, deadline, output, |name, fingerprint, contents| {
+            added = true;
+            hash.update(name.as_bytes());
+            hash.update(fingerprint.as_bytes());
+            if text.len() < packet::DIFF_CAP_CHARS * 4 {
+                text.push_str(&format!("\nNew file {name}\n{contents}"));
+            }
+        })?;
+        diff.text = text;
+        if added {
+            diff.untracked = true;
+            diff.hash = format!("{:x}", hash.finalize());
+            diff.text = capture_diff(diff.text.as_bytes())?.text;
+        }
+        Ok(diff)
+    };
+    match ragon_safegit::read_by(cwd, &["ls-files", "--others", "--exclude-standard", "--full-name", "-z"], deadline, collect) {
         Ok(diff) => diff.unwrap_or_default(),
         Err(error) => Diff { late: error.kind() == io::ErrorKind::TimedOut, ..Diff::default() },
     }
@@ -602,14 +636,14 @@ fn git_diff(cwd: &Path, head: &str, deadline: Option<Instant>) -> Diff {
 /// Only a session that is new takes one: the changes that a resumed or forked one finds may be its own. What git
 /// does not say within [`START_LIMIT`], and changes git cannot tell apart later, leave the mark out;
 /// [`written_since`] then decides by the files' times.
-fn remember_start(source: Option<&str>, session: &str, cwd: &Path, store: &Store, limit: Option<Instant>) {
+fn remember_start(source: Option<&str>, session: &str, cwd: &Path, store: &Store, limit: Option<Instant>, private: &[&Path]) {
     if !matches!(source, Some("startup" | "clear")) || !store.is_new(session) {
         return;
     }
     let by = Instant::now() + START_LIMIT;
     let by = limit.map_or(by, |limit| limit.min(by));
     let head = git_head(cwd, Some(by));
-    let found = git_diff(cwd, &head, Some(by));
+    let found = git_diff(cwd, &head, Some(by), private);
     let mark = if found.late || found.submodule { String::new() } else { found.hash };
     if head.is_empty() && mark.is_empty() {
         return;
@@ -719,8 +753,10 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     found.note_old_skip();
     let cwd = PathBuf::from(data["cwd"].as_str().unwrap_or("."));
     let store = Store::new(&env.home);
+    let transcript = data["transcript_path"].as_str().map(Path::new);
+    let private: Vec<_> = std::iter::once(env.home.as_path()).chain(transcript).collect();
     if event == Event::SessionStart {
-        remember_start(data["source"].as_str(), &session, &cwd, &store, env.collect_by);
+        remember_start(data["source"].as_str(), &session, &cwd, &store, env.collect_by, &private);
         return None;
     }
     if env.level == Level::Verdict && event == Event::PostToolUse {
@@ -766,7 +802,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
     let own_command = data["tool_use_id"].as_str().and_then(|id| rollout.command(id));
 
     let captured_diff = std::cell::OnceCell::new();
-    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by));
+    let diff = || captured_diff.get_or_init(|| git_diff(&cwd, &state.head, env.collect_by, &private));
     let (kind, consult_kind, round, question, event_name) = match event {
         Event::SessionStart => return None,
         Event::PostToolUse => match own_command.and_then(|own| gate::stuck(&rollout, own, &state)) {
@@ -803,7 +839,7 @@ fn answer(event: Event, input: &str, env: &Env, find: Option<&dyn Fn(&mut Env)>,
             // Without a mark from the session's start or an earlier consult, the files' times say which edits
             // the session found.
             let changed = current.late || (current.hash != state.diff_hash && !current.text.is_empty()
-                && (!state.diff_hash.is_empty() || written_since(rollout.began.as_deref(), &cwd, &state.head, env.collect_by)));
+                && (current.untracked || !state.diff_hash.is_empty() || written_since(rollout.began.as_deref(), &cwd, &state.head, env.collect_by)));
             match gate::verdict(items, &state, active, changed) {
                 Ok(c) => ("verdict", c, 1, packet::QUESTION_VERDICT.to_string(), "Stop"),
                 Err(reason) => {
@@ -931,7 +967,7 @@ pub fn ask_answer(env: &Env, question: &str, cwd: &Path, mut display: impl FnMut
     let env = &env;
     let store = Store::new(&env.home);
     let (result, millis) = consult_packet(env, &[], question, || packet::build(&Inputs {
-        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline).text, question, cap_chars: env.cap_chars,
+        items: &[Item::User(question.to_owned())], ledger: "", diff: &git_diff(cwd, "HEAD", env.deadline, &[&env.home]).text, question, cap_chars: env.cap_chars,
     }), &mut display);
     match result {
         Ok(answer) => {

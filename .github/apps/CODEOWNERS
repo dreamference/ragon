@@ -243,6 +243,7 @@
 /tests/built_ragon.py                            @dreamference/quality
 /tests/test_built_ragon.py                       @dreamference/quality
 /tests/test_built_ragon_scratch.py               @dreamference/quality
+/ragon-rs/advise/src/untracked.rs                   @dreamference/agent
 /ragon-rs/advise/src/stream.rs                       @dreamference/agent
 /ragon-rs/advise/src/terminal.rs                     @dreamference/agent
 /ragon-rs/advise/tests/terminal.rs                   @dreamference/agent
