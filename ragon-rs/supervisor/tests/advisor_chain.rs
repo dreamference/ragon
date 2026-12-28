@@ -106,8 +106,29 @@ fn set_up(home: &Home, chain: &Value, case: &Value, stage: u64, started: &str) {
     if broken != "missing" {
         home.write(&program, if broken == "program" { "another" } else { text(chain, "program") });
         #[cfg(unix)]
-        std::fs::set_permissions(home.0.join(program), std::os::unix::fs::PermissionsExt::from_mode(if broken == "mode" { 0o644 } else { 0o755 })).unwrap();
+        {
+            let mode = match broken {
+                "mode" => 0o644,
+                "others" => 0o641,
+                _ => 0o755,
+            };
+            std::fs::set_permissions(home.0.join(program), std::os::unix::fs::PermissionsExt::from_mode(mode)).unwrap();
+        }
     }
+}
+
+#[cfg(unix)]
+fn is_root() -> bool {
+    unsafe extern "C" {
+        fn getuid() -> u32;
+    }
+    // SAFETY: it takes nothing and cannot fail.
+    unsafe { getuid() == 0 }
+}
+
+#[cfg(not(unix))]
+fn is_root() -> bool {
+    false
 }
 
 fn mac<'a>(home: &Path, port: u16, processes: &'a dyn Processes) -> Mac<'a> {
@@ -121,8 +142,12 @@ fn a_mac_answers_for_its_stage_as_the_python_node_does() {
     let keys = chain.get("keys").unwrap().as_array().unwrap();
     for (count, case) in chain.get("cases").unwrap().as_array().unwrap().iter().enumerate() {
         let name = text(case, "name");
-        if cfg!(windows) && text(case, "broken") == "mode" {
+        if cfg!(windows) && ["mode", "others"].contains(&text(case, "broken")) {
             continue; // no such permission there
+        }
+        if text(case, "broken") == "others" && is_root() {
+            eprintln!("skipped: {name}: root may start a file that any account may execute");
+            continue;
         }
         let home = Home::new(&format!("case-{count}"));
         home.write(PAIRING_KEY, &format!("{} a comment\n", text(&vectors, "key")));

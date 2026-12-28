@@ -89,13 +89,15 @@ def _set_up(home: Path, case: dict, pid: str) -> None:
     program.parent.mkdir(parents=True)
     if broken != "missing":
         program.write_text("another" if broken == "program" else CHAIN["program"])
-        program.chmod(0o644 if broken == "mode" else 0o755)
+        program.chmod({"mode": 0o644, "others": 0o641}.get(broken, 0o755))
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a Windows node is no stage of three")
 @pytest.mark.parametrize("case", CHAIN["cases"], ids=lambda case: case["name"])
 def test_the_python_node_answers_for_three_stages(case, front, tmp_path, monkeypatch, capsysbinary):
     """The process that is asked about is this one: it holds the port, and its start is the real one."""
+    if case.get("broken") == "others" and os.getuid() == 0:
+        pytest.skip("root may start a file that any account may execute")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("RAGON_INSTALL_DIR", str(tmp_path / "installed"))
     monkeypatch.setenv("PATH", f"{tmp_path / 'installed/bin'}{os.pathsep}{os.environ['PATH']}")
