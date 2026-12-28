@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# est_minutes=12 needs=none platform=mac,linux scope=platform-specific tools=npm
+# est_minutes=12 needs=screen platform=mac scope=platform-specific tools=npm
 # covers: Unit request fields and packaged approval and routing smoke. Packaged checks do not assert additionalPermissions, grantRoot, or synced network host.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
-start_run 3802 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+start_run 3802 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=screen' || exit 1
 
 copy_source desktop ragon-rs/web
 cd "$fixture/source/desktop/ui"
@@ -31,6 +31,11 @@ if [[ $RUN_PLATFORM == linux ]]; then
 fi
 
 require_mac_session || exit 1
+# The installed service makes every account of a Mac a node, so no second home there can pair as another computer.
+if [[ -d "/Library/Application Support/Ragon/node" ]]; then
+    printf '%s\n' 'This Mac has a Ragon node installed; the run needs one without' >&2
+    exit 1
+fi
 export RAGON_GATE_APP RAGON_REAL_BIN
 RAGON_GATE_APP=$(mac_app)
 RAGON_REAL_BIN="$(dirname "$RAGON_GATE_APP")/../Resources/ragon"

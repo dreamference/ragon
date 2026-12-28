@@ -16,7 +16,7 @@ def header_fields(name):
 
 
 def test_approval_run_scripts_require_each_platform():
-    for name, platforms in (("3802.sh", {"linux", "mac"}), ("3802.ps1", {"windows"})):
+    for name, platforms in (("3802.sh", {"mac"}), ("3802.ps1", {"windows"})):
         fields = header_fields(name)
         assert fields.get("scope", "platform-specific") == "platform-specific", name
         assert sorted(fields["platform"].split(",")) == sorted(platforms), name
