@@ -33,13 +33,15 @@ class AccountsParallelServer(ThreadingHTTPServer):
         super().__init__(address, handler)
 
     def service_actions(self) -> None:
-        """Run primary maintenance hourly while the listener is idle or serving."""
+        """Run primary maintenance hourly, unless this writer was replaced meanwhile."""
         super().service_actions()
         now = time.monotonic()
         if self.maintenance is not None and now >= self._next_maintenance:
             self._next_maintenance = now + 3600
             with self.account_request(callback=False):
-                self.maintenance()
+                # The refusal can arrive while this waits for the account lock.
+                if not self.writer_refusal:
+                    self.maintenance()
 
     def process_request(self, request: Request, client_address: tuple[str, int]) -> None:
         """Hold new connections in the listen queue while every slot is taken."""
