@@ -121,6 +121,8 @@
 /runs/2624.sh                                   @dreamference/quality
 /tests/test_remote_public_web_settings_regressions.py @dreamference/quality
 /tests/test_cloud_report_persistence.py          @dreamference/quality
+/tests/test_ci_built_program_lanes.py            @dreamference/quality
+/runs/4968.sh                                    @dreamference/quality
 /tests/test_github_review_action.py            @dreamference/quality
 /tests/test_matrix_homeserver_live.py           @dreamference/quality
 /tests/desk/                                    @dreamference/quality
@@ -375,6 +377,7 @@
 /.github/workflows/package-channels.yml          @dreamference/release
 /.github/workflows/windows-signing.yml           @dreamference/release
 /.github/scripts/windows_desktop_step.py         @dreamference/release
+/.github/scripts/stand_in_channel.py             @dreamference/release
 /tests/test_windows_signing_workflow.py          @dreamference/release
 /tests/test_package_channels_workflow.py         @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release

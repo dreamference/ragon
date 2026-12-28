@@ -1,0 +1,152 @@
+"""The lanes that test the really built program exist, demand it, and cannot be switched off.
+
+Tracker #4968 (#3208, #3233, #3240, #3200, #3880, #3539, #3869, #3071, #3076): each test below
+fails when its lane, or the setting that turns a skip into a failure, is taken out of the workflow.
+"""
+
+import gzip
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
+posix = pytest.mark.skipif(sys.platform == "win32", reason="runs POSIX shell steps")
+
+
+def job(workflow: str, name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / workflow).read_text(encoding="utf-8"))["jobs"][name]
+
+
+def step(workflow: str, job_name: str, name: str) -> dict:
+    """The one step of that name, which nothing may skip or forgive."""
+    (found,) = [s for s in job(workflow, job_name)["steps"] if s.get("name") == name]
+    assert "continue-on-error" not in found
+    return found
+
+
+def order(workflow: str, job_name: str) -> list[str]:
+    return [s.get("name", "") for s in job(workflow, job_name)["steps"]]
+
+
+@posix
+def test_the_built_ragons_commands_run_in_the_release_build(tmp_path: Path) -> None:
+    """Run the step with a stand-in `python` that records what pytest was asked to do."""
+    found = step("release-build.yml", "ragon", "Test the built ragon's commands")
+    assert "if" not in found
+    names = order("release-build.yml", "ragon")
+    assert names.index("Build ragon") < names.index(found["name"])
+    record = tmp_path / "record"
+    fake = tmp_path / "python"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = -c ]; then echo /built/bin/codex; exit 0; fi\n'
+        f'{{ echo "$*"; env | grep "^RAGON_"; }} > "{record}"\n'
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    env = {"PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}"}
+    subprocess.run(["bash", "-e", "-o", "pipefail", "-c", found["run"]], env=env, check=True)
+    asked, *settings = record.read_text().splitlines()
+    assert asked == "-m pytest -q -rs tests/test_ragon_commands_built.py"
+    assert {
+        "RAGON_BIN=/built/bin/ragon",
+        "RAGON_E2E_RAGON=/built/bin/ragon",
+        "RAGON_REQUIRE_BUILT=1",
+    } <= set(settings)
+
+
+def test_a_real_firefox_pairs_with_the_built_ragon_in_the_release_build() -> None:
+    found = step("release-build.yml", "ragon", "Test that ragon browser pair pairs with a real Firefox")
+    assert "if" not in found
+    script = found["run"]
+    assert "RAGON_REQUIRE_BUILT=1 RAGON_REQUIRE_FIREFOX=1" in script
+    assert "test_the_pair_command_pairs_with_a_real_firefox" in script
+    assert script.index("sha256sum -c") < script.index("tar -xJf")
+
+
+def test_the_scanned_page_test_cannot_skip_in_the_release_build() -> None:
+    env = step("release-build.yml", "ragon", "Test the local file index")["env"]
+    assert env["RAGON_RELEASE_GATE"] == "1"
+    assert env["RAGON_DOCS_OCR_DIR"] == "${{ steps.docs-assets.outputs.ocr-dir }}"
+    steps = job("release-build.yml", "ragon")["steps"]
+    (assets,) = [s for s in steps if s.get("id") == "docs-assets"]
+    assert 'print(f"ocr-dir={OCR_DIR}")' in assets["run"]
+
+
+@pytest.mark.parametrize(
+    ("workflow", "job_name", "name", "channel"),
+    [
+        ("build-clients.yml", "build", "Install this build with Homebrew from a stand-in release", "homebrew"),
+        ("windows.yml", "checks", "Install this build with Scoop from a stand-in release", "scoop"),
+    ],
+)
+def test_the_package_channels_install_this_build(
+    workflow: str, job_name: str, name: str, channel: str
+) -> None:
+    found = step(workflow, job_name, name)
+    assert f"stand_in_channel.py {channel} dist" in found["run"]
+    if channel == "scoop":
+        assert "if" not in found
+    else:
+        assert found["if"] == "${{ contains(matrix.target, 'apple-darwin') }}"
+
+
+def packaged(folder: Path, target: str, names: tuple[str, ...]) -> Path:
+    folder.mkdir()
+    lines = []
+    for name in names:
+        asset = folder / f"{name}-{target}.gz"
+        asset.write_bytes(gzip.compress(name.encode()))
+        lines.append(f"{hashlib.sha256(asset.read_bytes()).hexdigest()}  {asset.name}")
+    (folder / f"ragon-{target}.sha256sums").write_text("\n".join(lines) + "\n")
+    return folder
+
+
+def stand_in(channel: str, dist: Path, out: Path) -> subprocess.CompletedProcess[str]:
+    script = ROOT / ".github" / "scripts" / "stand_in_channel.py"
+    return subprocess.run(
+        [sys.executable, str(script), channel, str(dist), "http://127.0.0.1:9", str(out)],
+        capture_output=True,
+        text=True,
+    )
+
+
+PROGRAMS = ("ragon", "codex-code-mode-host", "ragon-search", "ragon-fetch", "ragon-code")
+
+
+@posix
+@pytest.mark.parametrize(
+    ("channel", "target"),
+    [("homebrew", "aarch64-apple-darwin"), ("scoop", "x86_64-pc-windows-msvc")],
+)
+def test_the_stand_in_release_is_what_the_generator_writes(
+    tmp_path: Path, channel: str, target: str
+) -> None:
+    dist = packaged(tmp_path / "dist", target, PROGRAMS)
+    out = tmp_path / "out"
+    done = stand_in(channel, dist, out)
+    assert done.returncode == 0, done.stderr
+    text = Path(done.stdout.strip()).read_text()
+    assert "/releases/download" not in text
+    for name in PROGRAMS:
+        asset = f"{name}-{target}.gz"
+        assert f"http://127.0.0.1:9/v0.0.1/{asset}" in text
+        served = (out / "v0.0.1" / asset).read_bytes()
+        assert hashlib.sha256(served).hexdigest() in text
+    if channel == "scoop":
+        assert json.loads(text)["version"] == "0.0.1"
+
+
+@posix
+def test_a_missing_program_stops_the_stand_in_release(tmp_path: Path) -> None:
+    dist = packaged(tmp_path / "dist", "x86_64-pc-windows-msvc", PROGRAMS[2:])
+    done = stand_in("scoop", dist, tmp_path / "out")
+    assert done.returncode != 0
+    assert not (tmp_path / "out" / "ragon.json").exists()
