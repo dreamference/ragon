@@ -81,16 +81,24 @@ fn sidecar_disabled(node_root: &Path) -> bool {
     value.pointer("/image-search/enabled").and_then(serde_json::Value::as_bool) == Some(false)
 }
 
-/// The native tool (Windows): `ragon-image-search.exe` beside `ragon` on an installed node whose
-/// `sidecars.json` has not disabled `image-search`. On a 64 GB node (`on_demand`, Q30) the sidecar
-/// writes its secret on its first start, triggered by the tool's first call.
-pub fn native_for(ragon: &Path, program_data: &Path) -> Option<Server> {
-    let installed = || if cfg!(windows) { ragon_supervisor::followed_primary::installed_now() } else { Ok(None) };
-    native_in(ragon, &program_data.join("Ragon"), node_state_folder::named(), installed)
+/// What a Windows machine says of itself; the tests give one of their own.
+struct Native<'a> {
+    /// The running `ragon.exe`.
+    ragon: PathBuf,
+    /// The node's usual data folder.
+    usual_root: PathBuf,
+    /// Whether the installer's node id is here.
+    has_id: bool,
+    /// The state folder that is named to this program.
+    named: Option<PathBuf>,
+    /// Asks for the installed services.
+    installed: &'a dyn Fn() -> Installed,
 }
 
-/// [`native_for`] with the node's usual data folder, the state folder that is `named` to this program, and
-/// the `installed` services.
+/// The native tool (Windows): `ragon-image-search.exe` beside `ragon` on an installed node whose
+/// `sidecars.json` has not disabled `image-search`. On a 64 GB node (`on_demand`, Q30) the sidecar
+/// writes its secret on its first start, triggered by the tool's first call. `usual_root` is the node's
+/// usual data folder, `named` the state folder that is named to this program.
 fn native_in(ragon: &Path, usual_root: &Path, named: Option<PathBuf>, installed: impl FnOnce() -> Installed) -> Option<Server> {
     let usual = usual_root.join(node_state_folder::USUAL);
     // Not known which service: the tool goes by the usual folder too.
@@ -122,18 +130,31 @@ fn switched_off(value: Option<&str>) -> bool {
 
 /// The server to declare for this session, or None when the session does not get the tool.
 pub fn offered(air_gapped: bool, host_is_local: bool) -> Option<Server> {
-    if air_gapped || !host_is_local {
+    let switch = std::env::var(ENV_SWITCH).ok();
+    if !cfg!(windows) {
+        return offered_on(air_gapped, host_is_local, switch.as_deref(), None);
+    }
+    let program_data = std::env::var_os("ProgramData").map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
+    let windows = Native {
+        ragon: std::env::current_exe().ok()?,
+        usual_root: program_data.join("Ragon"),
+        has_id: ragon_node_locator::is_node(),
+        named: node_state_folder::named(),
+        installed: &ragon_supervisor::followed_primary::installed_now,
+    };
+    offered_on(air_gapped, host_is_local, switch.as_deref(), Some(windows))
+}
+
+/// Everything [`offered`] decides, with the switch's value and, on Windows, what the machine says.
+fn offered_on(air_gapped: bool, host_is_local: bool, switch: Option<&str>, windows: Option<Native<'_>>) -> Option<Server> {
+    if air_gapped || !host_is_local || switched_off(switch) {
         return None;
     }
-    if switched_off(std::env::var(ENV_SWITCH).ok().as_deref()) {
-        return None;
-    }
-    if cfg!(windows) {
-        if !ragon_node_locator::is_node() {
+    if let Some(Native { ragon, usual_root, has_id, named, installed }) = windows {
+        if !has_id {
             return None;
         }
-        let program_data = std::env::var_os("ProgramData").map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from);
-        return native_for(&std::env::current_exe().ok()?, &program_data);
+        return native_in(&ragon, &usual_root, named, installed);
     }
     if !ragon_apps::is_node() {
         return None;
@@ -378,6 +399,52 @@ mod tests {
             .status().unwrap();
         fs::remove_dir_all(root).unwrap();
         assert!(status.success());
+    }
+
+    /// The native tool with the usual data folder in `program_data`, where no service is installed.
+    fn native_for(ragon: &Path, program_data: &Path) -> Option<Server> {
+        native_in(ragon, &program_data.join("Ragon"), node_state_folder::named(), || Ok(None))
+    }
+
+    /// Tracker #4937: the session's first use on a node whose service has a folder of its own, where the
+    /// installer's node id is missing and the sidecar has not run yet.
+    #[test]
+    fn an_installed_service_offers_the_tool_without_the_node_id() {
+        use ragon_supervisor::followed_primary::Places;
+        use ragon_supervisor::installed_node::Unsure;
+        let root = scratch_home("no-node-id");
+        let (bin, state) = (root.join("bin"), root.join("elsewhere/two"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&state).unwrap();
+        // The usual folder is here too: without a known service it does not make this a node.
+        std::fs::create_dir_all(root.join("pd/Ragon/node")).unwrap();
+        std::fs::write(bin.join("ragon-image-search.exe"), "").unwrap();
+        fn machine<'a>(root: &Path, named: Option<&Path>, installed: &'a dyn Fn() -> Installed) -> Native<'a> {
+            Native { ragon: root.join("bin/ragon.exe"), usual_root: root.join("pd/Ragon"), has_id: false, named: named.map(Path::to_path_buf), installed }
+        }
+        let service = || -> Installed { Ok(Some(Places::only(&state))) };
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let told = vec![(NODE_DIR_VAR, text(&root.join("elsewhere"))), (STATE_DIR_VAR, text(&state))];
+
+        let server = offered_on(false, true, None, Some(machine(&root, None, &service))).expect("the installed service makes this a node");
+        assert_eq!((server.command, server.env), (bin.join("ragon-image-search.exe"), told.clone()));
+        let none = || -> Installed { Ok(None) };
+        let server = offered_on(false, true, None, Some(machine(&root, Some(&state), &none))).expect("the supervisor named its folder");
+        assert_eq!(server.env, told);
+
+        // Every other gate still holds.
+        assert_eq!(offered_on(true, true, None, Some(machine(&root, None, &service))), None, "air gap");
+        assert_eq!(offered_on(false, false, None, Some(machine(&root, None, &service))), None, "a model server elsewhere");
+        assert_eq!(offered_on(false, true, Some("off"), Some(machine(&root, None, &service))), None, "switched off");
+        // No service, or none that is known to be a node: a client.
+        assert_eq!(offered_on(false, true, None, Some(machine(&root, None, &none))), None);
+        let unread = || -> Installed { Err(Unsure::Unread("closed".into())) };
+        assert_eq!(offered_on(false, true, None, Some(machine(&root, None, &unread))), None);
+        let unclear = || -> Installed { Err(Unsure::Several { reason: "one is closed".into(), nodes: None }) };
+        assert_eq!(offered_on(false, true, None, Some(machine(&root, None, &unclear))), None);
+        std::fs::write(root.join("elsewhere/sidecars.json"), r#"{"image-search":{"enabled":false}}"#).unwrap();
+        assert_eq!(offered_on(false, true, None, Some(machine(&root, None, &service))), None, "disabled on the node");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
