@@ -2534,7 +2534,7 @@ def test_a_start_that_cannot_lock_its_port_ends_before_it_changes_anything(
 
 @pytest.mark.usefixtures("airgap_off")
 @pytest.mark.parametrize("adapters", [False, True])
-@pytest.mark.parametrize("left", [b"\xff", b"\n[1, 2, \xc3", b"\x00\xfe\n"])
+@pytest.mark.parametrize("left", [b"\xff", b"\n[1, 2, \xc3", b"\x00\xfe\n", b"[" * 200_000])
 def test_a_start_file_that_is_no_text_stops_no_start(
     verified, monkeypatch, engines, living_library, left, adapters
 ):
