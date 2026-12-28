@@ -117,8 +117,11 @@ def test_every_page_on_disk_is_in_the_navigation(nav_pages: set[str]) -> None:
     docs = REPO / "docs"
     pages = (path.relative_to(docs).as_posix() for path in docs.rglob("*.md"))
     missing = sorted(
-        page for page in pages
-        if page not in nav_pages and not page.startswith(OUTSIDE_NAV) and not RELEASE_NOTES.match(page)
+        page
+        for page in pages
+        if page not in nav_pages
+        and not page.startswith(OUTSIDE_NAV)
+        and not RELEASE_NOTES.match(page)
     )
 
     assert missing == []
