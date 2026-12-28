@@ -73,7 +73,8 @@ node_gate_prepare() {
       case " ${ENGINE_CHECKS:-} " in *" $row "*) continue ;; esac
     fi
     rm -f "$eff/$row.env" "$eff/$row.out"
-    node_gate_record "$eff" "$row" "$platform" > /dev/null || true
+    # A failed measurement leaves its raw output for diagnosis and no gate evidence.
+    node_gate_record "$eff" "$row" "$platform" > /dev/null || rm -f "$eff/$row.env"
   done
   evidence_dir="$eff"
 }

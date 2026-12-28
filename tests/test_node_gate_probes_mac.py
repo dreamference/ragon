@@ -233,6 +233,11 @@ def test_mac_prepare_selects_platform_probes_and_preserves_canonical_rows(tmp_pa
         script = probes / f"{name}.sh"
         script.write_text(f"#!/bin/bash\nprintf 'observed={name}\\n'\n", encoding="utf-8")
         script.chmod(0o755)
+    failed_probe = probes / "G8-mac.sh"
+    failed_probe.write_text(
+        "#!/bin/bash\nprintf 'server_tests_pass=1\n'\nexit 1\n", encoding="utf-8"
+    )
+    failed_probe.chmod(0o755)
     result = subprocess.run(
         [
             "bash",
@@ -254,3 +259,5 @@ def test_mac_prepare_selects_platform_probes_and_preserves_canonical_rows(tmp_pa
     assert _keys(tmp_path, "G16") == {"observed": "G16"}
     assert not (tmp_path / "evidence/G4-mac.env").exists()
     assert not (tmp_path / "evidence/G5.env").exists()
+    assert _keys(tmp_path, "G8") == {"server_tests_pass": "1"}
+    assert not (tmp_path / "evidence/G8.env").exists()
