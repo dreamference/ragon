@@ -592,8 +592,9 @@ class NodeJob:
         """The bubblewrap command line a job's command runs under.
 
         Every user of the machine can read a process's arguments, and systemd logs a scope's. So a
-        key among the variables is not one of them: bubblewrap reads it from a pipe (`--args`),
-        which it closes before the command starts.
+        key among the variables is not one of them: bubblewrap reads it from a file held in memory
+        (`--args`), which it closes before the command starts. Not from a pipe: nobody reads until
+        the process runs, so a key larger than the pipe holds would block here for ever.
 
         Args:
             tree: The job's worktree, writable.
@@ -603,7 +604,7 @@ class NodeJob:
             writable: Other folders bound read-write (the environment while setup builds it).
             readable: Folders bound read-only (a built environment, the node's allowed data).
             environment: Variables set on top of the fixed ones (`RAGON_ENV`, a longer `PATH`).
-            descriptors: Gets the pipe's end that the process must inherit (`pass_fds`) and the
+            descriptors: Gets the open file that the process must inherit (`pass_fds`) and the
                 caller closes once it has started. One command line starts one process.
 
         Returns:
@@ -667,13 +668,19 @@ class NodeJob:
         for key, value in variables.items():
             argv += ["--setenv", key, value]
         if secret is not None:
-            if descriptors is None or not secret.isprintable():
+            if descriptors is None or not secret.isprintable() or not hasattr(os, "memfd_create"):
                 raise ValueError(f"{KEY_VARIABLE} cannot be handed to the sandbox safely")
-            reading, writing = os.pipe()
-            descriptors.append(reading)
-            with os.fdopen(writing, "wb") as pipe:
-                pipe.write(b"\0".join([b"--setenv", KEY_VARIABLE.encode(), secret.encode(), b""]))
-            argv += ["--args", str(reading)]
+            block = b"\0".join([b"--setenv", KEY_VARIABLE.encode(), secret.encode(), b""])
+            held = os.memfd_create("sandbox-args")
+            try:
+                with os.fdopen(held, "wb", closefd=False) as file:
+                    file.write(block)
+                os.lseek(held, 0, os.SEEK_SET)
+            except BaseException:
+                os.close(held)
+                raise
+            descriptors.append(held)
+            argv += ["--args", str(held)]
         return [*argv, "--chdir", str(tree), "--", *command]
 
     @classmethod
