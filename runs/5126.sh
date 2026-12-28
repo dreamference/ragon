@@ -19,8 +19,8 @@ out=$("$PY" -m pytest -q -p no:cacheprovider \
     $H 2>&1)
 code=$?
 printf '%s\n' "$out"
-# 13 cases; a skipped one (no /proc on this system) proves nothing.
-if [ "$code" = 0 ] && grep -Eq '^13 passed in ' <<<"$out"; then
+# 18 cases; a skipped one (no /proc on this system) proves nothing.
+if [ "$code" = 0 ] && grep -Eq '^18 passed in ' <<<"$out"; then
     result=PASS rc=0
 fi
 echo "RUN-RESULT issue=5126 result=$result platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m) head=$(git rev-parse HEAD) needs=none"
