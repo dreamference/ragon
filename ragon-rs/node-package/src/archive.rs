@@ -138,16 +138,40 @@ fn join(root: &Path, rel: &str) -> PathBuf {
     rel.split('/').fold(root.to_path_buf(), |p, part| p.join(part))
 }
 
-/// Writes `entry` to `dest` (a new file) and checks its bytes against the manifest.
-fn extract(entry: impl Read, dest: &Path, want: &crate::manifest::Entry) -> Result<(), String> {
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+/// What a call of [`stage`] made, and takes away again when it fails.
+#[derive(Default)]
+struct Made {
+    files: Vec<PathBuf>,
+    /// Each after the folder it lies in.
+    folders: Vec<PathBuf>,
+}
+
+impl Made {
+    /// Opens `dest` as a new file, with the folders above it that are not there.
+    fn file(&mut self, dest: &Path) -> Result<File, String> {
+        if let Some(parent) = dest.parent() {
+            let absent: Vec<_> = parent.ancestors().take_while(|dir| !dir.as_os_str().is_empty() && !dir.exists()).collect();
+            self.folders.extend(absent.into_iter().rev().map(Path::to_path_buf));
+            std::fs::create_dir_all(parent).map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+        }
+        let out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(dest)
+            .map_err(|e| format!("could not write {}: {e}", dest.display()))?;
+        self.files.push(dest.to_path_buf());
+        Ok(out)
     }
-    let out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(dest)
-        .map_err(|e| format!("could not write {}: {e}", dest.display()))?;
+
+    /// A folder that holds something else by now stays.
+    fn remove(&self) {
+        self.files.iter().rev().for_each(|path| drop(std::fs::remove_file(path)));
+        self.folders.iter().rev().for_each(|path| drop(std::fs::remove_dir(path)));
+    }
+}
+
+/// Writes `entry` to the new file `out`, at `dest`, and checks its bytes against the manifest.
+fn extract(entry: impl Read, out: File, dest: &Path, want: &crate::manifest::Entry) -> Result<(), String> {
     struct Tee<R, W>(R, W);
     impl<R: Read, W: Write> Read for Tee<R, W> {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -169,11 +193,11 @@ fn extract(entry: impl Read, dest: &Path, want: &crate::manifest::Entry) -> Resu
 /// may already hold the release's own binaries: the archive must not replace any of them), models
 /// into `<models>/.incoming` unless the store already holds the same bytes. The archive's list goes into
 /// `tree` last, for [`crate::manifest::whole`]. On any mismatch the
-/// files this call wrote are removed again and nothing else has changed.
+/// files and folders this call made are removed again and nothing else has changed.
 pub fn stage(archive: &Path, tree: &Path, models: &Path) -> Result<Staged, String> {
     let mut opened = open(archive)?;
     let incoming_root = models.join(INCOMING);
-    let mut written: Vec<PathBuf> = Vec::new();
+    let mut made = Made::default();
     let result = (|| -> Result<Staged, String> {
         if incoming_root.exists() {
             std::fs::remove_dir_all(&incoming_root).map_err(|e| format!("could not clear {}: {e}", incoming_root.display()))?;
@@ -201,22 +225,18 @@ pub fn stage(archive: &Path, tree: &Path, models: &Path) -> Result<Staged, Strin
                 }
             };
             let entry = opened.zip.by_name(&f.path).map_err(|e| format!("{}: {e}", f.path))?;
-            written.push(dest.clone());
-            extract(entry, &dest, &f)?;
+            extract(entry, made.file(&dest)?, &dest, &f)?;
         }
         let list = tree.join(MANIFEST);
-        if list.exists() {
-            return Err(format!("{} is there already; nothing was installed", list.display()));
-        }
-        written.push(list.clone());
-        std::fs::write(&list, opened.manifest.to_json()).map_err(|e| format!("could not write {}: {e}", list.display()))?;
+        // A new file only: what lies at the name, a link too, is not written into.
+        made.file(&list)?
+            .write_all(opened.manifest.to_json().as_bytes())
+            .map_err(|e| format!("could not write {}: {e}", list.display()))?;
         Ok(Staged { manifest: opened.manifest.clone(), incoming, unchanged })
     })();
     if result.is_err() {
-        for path in written.iter().rev() {
-            let _ = std::fs::remove_file(path);
-        }
         let _ = std::fs::remove_dir_all(&incoming_root);
+        made.remove();
     }
     result
 }
