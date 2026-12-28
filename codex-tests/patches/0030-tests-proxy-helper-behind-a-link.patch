@@ -1,0 +1,20 @@
+diff --git a/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs b/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs
+--- a/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs
++++ b/codex-rs/linux-sandbox/tests/suite/managed_proxy.rs
+@@ -751,7 +751,15 @@
+             std::env::current_dir()
+                 .expect("current directory should exist")
+                 .as_path(),
+-            &[AbsolutePathBuf::try_from(sandbox_helper_dir).expect("absolute helper dir")],
++            // The helper starts itself again by its resolved path, which is another folder where the
++            // build folder is a link (tracker #4120).
++            &[
++                AbsolutePathBuf::try_from(sandbox_helper_dir).expect("absolute helper dir"),
++                AbsolutePathBuf::try_from(
++                    sandbox_helper_dir.canonicalize().expect("resolved helper dir"),
++                )
++                .expect("absolute resolved helper dir"),
++            ],
+         );
+     let permission_profile = PermissionProfile::from_runtime_permissions(
+         &file_system_sandbox_policy,
