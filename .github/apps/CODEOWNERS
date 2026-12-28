@@ -1946,3 +1946,5 @@
 /runs/5088.sh @dreamference/release
 /runs/381.sh                                   @dreamference/quality
 /runs/4987.sh                                  @dreamference/quality
+
+/tests/test_node_gate_probes_long.py @dreamference/nodes
