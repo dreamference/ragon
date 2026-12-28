@@ -21,7 +21,7 @@ import signal
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import FrameType
@@ -429,17 +429,30 @@ class NightShiftRunner:
 
     @classmethod
     def admit(
-        cls, vllm_host: str, ragon_bin: str, idle_minutes: float, end: datetime
+        cls,
+        vllm_host: str,
+        ragon_bin: str,
+        idle_minutes: float,
+        end: datetime,
+        replicas: Sequence[str] = (),
     ) -> str | None:
         """The admission checks of §5.2, in order.
 
         The first failure is the reason the night does not run.
 
+        With `replicas` (other model servers the run may use) the run starts once any of the
+        servers has been idle: an open session here then holds back this machine's lane only.
+
         Returns:
             Optional[str]: The reason, or None when the run may start.
         """
+        waiting = (
+            {host: NightShiftIdleWindow(idle_minutes * 60) for host in [vllm_host, *replicas]}
+            if replicas
+            else None
+        )
         return cls.host_refusal(vllm_host) or cls.wait_for_idle(
-            vllm_host, ragon_bin, idle_minutes, end
+            vllm_host, ragon_bin, idle_minutes, end, waiting
         )
 
     @classmethod
