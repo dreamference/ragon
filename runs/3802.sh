@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# est_minutes=12 needs=none platform=mac,linux scope=platform-specific tools=npm
+# est_minutes=12 needs=none needs.mac=screen platform=mac,linux scope=platform-specific tools=npm
 # covers: Unit request fields and packaged approval and routing smoke. Packaged checks do not assert additionalPermissions, grantRoot, or synced network host.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
-start_run 3802 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+needs=none
+if [[ ${RUN_PLATFORM:-} == mac ]]; then
+    needs=screen
+fi
+start_run 3802 "RUN-RESULT issue=%s result=%s platform=%s head=%s needs=$needs" || exit 1
 
 copy_source desktop ragon-rs/web
 cd "$fixture/source/desktop/ui"
