@@ -1,6 +1,7 @@
 """Observe and control the model supervisor that native nodes install."""
 
 import contextlib
+import os
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.advisor.windows_service_manager import WindowsServiceManager
+from dreamference.config.dreamference_config import DEFAULT_AGENT_RUNNER
 
 WINDOWS: Final = "win32"
 MACOS: Final = "darwin"
@@ -63,7 +65,11 @@ class NativeModelServer:
         args = [str(program), "server", operation]
         if operation == START:
             args += ["--wait", "1"]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=90, check=False)
+        # A notice about a removed runner is for a person; here it would read as the error.
+        env = {**os.environ, "DREAMFERENCE_AGENT": DEFAULT_AGENT_RUNNER}
+        result = subprocess.run(
+            args, capture_output=True, text=True, timeout=90, check=False, env=env
+        )
         if result.returncode and not (operation == STATUS and result.returncode == UNHEALTHY):
             raise OSError(result.stderr.strip() or f"ragon server {operation} failed")
         return result

@@ -873,7 +873,8 @@ pub fn run_serve_job(args: &[String]) -> i32 {
         Served::ModelHave(key) => serve_model(&key, None),
         Served::Server(words) => {
             let Ok(exe) = std::env::current_exe() else { return 1 };
-            Command::new(exe).arg("server").args(words).status().ok().and_then(|s| s.code()).unwrap_or(1)
+            // Asked by another machine: this one's notice about its own settings is not for it.
+            Command::new(exe).arg("server").args(words).env("DREAMFERENCE_AGENT", "codex").status().ok().and_then(|s| s.code()).unwrap_or(1)
         }
     }
 }
