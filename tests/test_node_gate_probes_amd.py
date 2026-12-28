@@ -133,10 +133,12 @@ def quality(broken: bool) -> dict[str, str]:
     }
 
 
-def work_prefill(tokens: int) -> str:
+def work_request(tokens: int, *, session_note: str = " (new)", reuse: str = "0") -> str:
+    """Format the request summary emitted by the candidate server."""
     return (
-        f"prefill: {tokens} tokens in 2.000 s (16384 tok/s); "
-        "0 image tokens, the tower 0.000 s on 0 images\n"
+        f"request: session 0{session_note}, {tokens} prompt tokens ({reuse} reused), "
+        "prefill 2.00 s (1 chunks, 0 beside a decode, 16000 tok/s of compute); "
+        "8 tokens in 0.20 s (40.0 tok/s), stop; 8 passes (0 batched)\n"
     )
 
 
@@ -167,7 +169,7 @@ def session(broken: bool) -> dict[str, str]:
     done = {"type": "turn.completed", "usage": {"input_tokens": 66000}}
     return {
         "ask.jsonl": ask,
-        "work-server.log": work_prefill(32000) + work_prefill(34000),
+        "work-server.log": work_request(32000) + work_request(34000, session_note=""),
         "work.jsonl": lines(answer, done) if broken else lines(tool, answer, done),
     }
 
@@ -469,8 +471,22 @@ def test_needle_requires_matching_depths_and_enough_reference_passes(
 def test_work_rejects_cumulative_short_requests(tmp_path: Path, followup: int) -> None:
     artifacts = session(False)
     artifacts["work.jsonl"] = artifacts["work.jsonl"].replace("66000", str(16000 + followup))
-    artifacts["work-server.log"] = work_prefill(16000) + work_prefill(followup)
-    assert_refused(run_probe(tmp_path, "G7", artifacts), "first Work request was shorter than 32K")
+    first = work_request(
+        16000, session_note=" (new), drafter sparse (auto, changed)", reuse="128"
+    ).replace("128 reused", "128 reused, from the prefix KV store")
+    artifacts["work-server.log"] = first + work_request(followup, session_note="")
+    assert_refused(
+        run_probe(tmp_path, "G7", artifacts),
+        "first Work request was shorter than 32K (16000 prompt tokens)",
+    )
+
+
+def test_work_rejects_malformed_first_request_before_valid_followup(tmp_path: Path) -> None:
+    artifacts = session(False)
+    artifacts["work-server.log"] = "request: session 0 (new), incomplete\n" + work_request(34000)
+    assert_refused(
+        run_probe(tmp_path, "G7", artifacts), "missing or invalid first Work request summary"
+    )
 
 
 def test_night_requires_worktree_commit(tmp_path: Path) -> None:
