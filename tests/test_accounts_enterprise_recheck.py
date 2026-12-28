@@ -13,6 +13,7 @@ import secrets
 import threading
 import time
 import urllib.parse
+import warnings
 
 import pytest
 from enterprise_fake_provider import ISSUER, FakeProvider
@@ -425,6 +426,14 @@ def test_after_30_days_keys_and_bindings_are_revoked_for_good(rig):
         rig.db.execute("SELECT COUNT(*) FROM bindings WHERE user_id = ?", (uid,)).fetchone()[0] == 0
     )
     assert any("result=revoked-keys-2-bindings-1" in line for line in rig.journal())
+
+
+def test_the_suspension_time_query_binds_by_name(rig):
+    """Python 3.14 refuses a sequence for numbered placeholders; 3.12 warns (tracker #4475)."""
+    suspended(rig)
+    with warnings.catch_warnings(), rig.flow.links.writing() as db:
+        warnings.simplefilter("error", DeprecationWarning)
+        assert rig.flow.links.revoke_overdue(db, uid(rig)) is None
 
 
 def test_local_removal_revokes_for_good_and_a_restore_revives_nothing(rig):
