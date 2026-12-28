@@ -69,6 +69,101 @@ pub fn file_in(folder: &Path, name: &str) -> Option<PathBuf> {
     path.symlink_metadata().ok().filter(|m| m.is_file()).map(|_| path)
 }
 
+/// Reads a browser download by opening each component under its checked parent.
+pub(crate) fn download(ask_root: &Path, thread: &str, name: &str) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind, Read};
+
+    let parts: Vec<_> = name.split('/').collect();
+    if parts.iter().any(|part| part.is_empty() || part.starts_with('.') || part.contains(['\\', ':', '\0', '\r', '\n'])) {
+        return Err(ErrorKind::NotFound.into());
+    }
+    let folder = crate::ask::folder_of(ask_root, thread).ok_or(ErrorKind::NotFound)?;
+    let folder_name = folder.file_name().ok_or(ErrorKind::NotFound)?;
+    let mut file = open_download(ask_root, folder_name, &parts)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || !has_one_link(&file)? {
+        return Err(ErrorKind::NotFound.into());
+    }
+    if metadata.len() > MAX_FILE_BYTES {
+        return Err(Error::new(ErrorKind::FileTooLarge, "the file is too large to download"));
+    }
+    let mut bytes = Vec::new();
+    file.by_ref().take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(Error::new(ErrorKind::FileTooLarge, "the file is too large to download"));
+    }
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn open_download(root: &Path, folder: &std::ffi::OsStr, parts: &[&str]) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let root = open(root.canonicalize()?, flags | OFlags::DIRECTORY, Mode::empty())?;
+    let mut parent = openat(&root, folder, flags | OFlags::DIRECTORY, Mode::empty())?;
+    let (leaf, dirs) = parts.split_last().ok_or(std::io::ErrorKind::NotFound)?;
+    for dir in dirs {
+        parent = openat(&parent, *dir, flags | OFlags::DIRECTORY, Mode::empty())?;
+    }
+    Ok(openat(&parent, *leaf, flags, Mode::empty())?.into())
+}
+
+#[cfg(unix)]
+fn has_one_link(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(file.metadata()?.nlink() == 1)
+}
+
+#[cfg(windows)]
+fn open_download(root: &Path, folder: &std::ffi::OsStr, parts: &[&str]) -> std::io::Result<std::fs::File> {
+    use std::fs::OpenOptions;
+    use std::io::ErrorKind;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_SHARE_READ, FILE_SHARE_WRITE,
+    };
+
+    let open = |path: &Path, directory: bool| {
+        let handle = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let metadata = handle.metadata()?;
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            || !(if directory { metadata.is_dir() } else { metadata.is_file() })
+        {
+            return Err(ErrorKind::NotFound.into());
+        }
+        Ok(handle)
+    };
+    let (leaf, dirs) = parts.split_last().ok_or(ErrorKind::NotFound)?;
+    let mut path = root.canonicalize()?;
+    // Keep every parent open without delete sharing until the file itself is open.
+    let mut parents = vec![open(&path, true)?];
+    for dir in std::iter::once(folder).chain(dirs.iter().map(std::ffi::OsStr::new)) {
+        path.push(dir);
+        parents.push(open(&path, true)?);
+    }
+    open(&path.join(leaf), false)
+}
+
+#[cfg(windows)]
+fn has_one_link(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+
+    let mut info = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the file owns the live handle and the output has room for the documented structure.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, info.as_mut_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the API returned success and initialized the output.
+    Ok(unsafe { info.assume_init() }.nNumberOfLinks == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

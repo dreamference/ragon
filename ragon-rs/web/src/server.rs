@@ -1158,6 +1158,7 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/api/automations", any(automations_route))
         .route("/api/automations/{*rest}", any(automations_route))
         .route("/api/ask/file", get(ask_file))
+        .route("/api/ask/download", get(ask_download))
         .route("/api/telegram/check", post(telegram_check))
         .route("/api/telegram/launch-pair", get(telegram_pairing_removed).post(telegram_pairing_removed))
         .route("/api/telegram/pending-pairs", get(telegram_pairing_removed))
@@ -2613,6 +2614,28 @@ pub(crate) async fn ask_file(State(server): State<Arc<Server>>, Query(query): Qu
     match tokio::fs::read(&path).await {
         Ok(bytes) => ([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response(),
         Err(err) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() })),
+    }
+}
+
+/// Saves an Ask file in the owner's browser with its original name.
+async fn ask_download(State(server): State<Arc<Server>>, headers: HeaderMap, Query(query): Query<HashMap<String, String>>) -> Response {
+    if !server.owner_session(&headers) || server.machine_credential_only(&headers) || server.answers_session(&headers) {
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "Only the owner can download an Ask file." }));
+    }
+    if user_airgap_level().level == ragon_airgapped::Level::On {
+        return json_response(StatusCode::FORBIDDEN, json!({ "error": "The air gap is on, so no file is sent off this machine." }));
+    }
+    let thread = query.get("thread").cloned().unwrap_or_default();
+    let name = query.get("name").cloned().unwrap_or_default();
+    let disposition = documents::disposition(false, &name);
+    let root = server.ask_root();
+    match tokio::task::spawn_blocking(move || crate::ask_files::download(&root, &thread, &name)).await {
+        Ok(Ok(bytes)) => ([(header::CONTENT_TYPE, "application/octet-stream"), (header::CONTENT_DISPOSITION, disposition.as_str())], bytes).into_response(),
+        Ok(Err(err)) if err.kind() == std::io::ErrorKind::FileTooLarge => {
+            json_response(StatusCode::PAYLOAD_TOO_LARGE, json!({ "error": "The file is too large to download." }))
+        }
+        Ok(Err(_)) => json_response(StatusCode::NOT_FOUND, json!({ "error": "No such file in the question's folder." })),
+        Err(_) => json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "The file could not be read." })),
     }
 }
 
