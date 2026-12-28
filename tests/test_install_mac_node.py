@@ -1362,7 +1362,33 @@ def test_an_enabled_firewall_is_named_and_left_alone(tmp_path, release_server):
     result = installed(tmp_path, release_server, "--no-model", RAGON_MAC_FIREWALL=str(tool))
     assert result.returncode == 0, result.stdout + result.stderr
     assert "macOS's firewall is on; allow incoming connections for ragon-serve" in result.stdout
+    assert "ragon-mac-stage" in result.stdout
     assert (tmp_path / "firewall.log").read_text().split() == ["--getglobalstate"]
+
+
+def test_the_advisors_command_is_on_the_path_and_survives_an_update(tmp_path, release_server):
+    body = b"#!/bin/sh\necho from-the-engine\n"
+    tarball = engine_tarball(
+        {
+            "bin/ragon-serve": b"#!/bin/sh\n",
+            "bin/ragon-admin": body,
+            "sidecars/python/bin/python3": b"#!/bin/sh\n",
+        }
+    )
+    result = installed(tmp_path, release_server, "--no-model", release=mac_release(tarball=tarball))
+    assert result.returncode == 0, result.stdout + result.stderr
+    link, prefix = tmp_path / ".local/bin/ragon-admin", tmp_path / "mac/lib"
+    # Not the folder of one version: an update leads `engine` elsewhere and removes the old folder.
+    assert link.readlink() == prefix / "engine/bin/ragon-admin"
+    assert link.read_bytes() == body
+    record = (prefix / "engine-0.9.10/.install-record").read_text()
+    assert f"file\t{sha(body)}\tbin/ragon-admin\n" in record
+
+
+def test_an_engine_without_the_advisors_command_gets_no_link(tmp_path, release_server):
+    result = installed(tmp_path, release_server, "--no-model")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (tmp_path / ".local/bin/ragon-admin").is_symlink()
 
 
 def test_mac_node_installer_propagates_packed_sidecar_install_failure(

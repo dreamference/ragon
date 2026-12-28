@@ -1019,6 +1019,7 @@
 /dreamference/cli/fleet_config.py                 @dreamference/nodes
 /dreamference/cli/peer_command.py                 @dreamference/nodes
 /dreamference/cli/advisor_command.py              @dreamference/nodes
+/tests/test_mac_admin.py                          @dreamference/nodes
 /dreamference/cli/emergency_cmds.py               @dreamference/nodes @dreamference/security
 /dreamference/node/emergency.py                   @dreamference/nodes @dreamference/security
 /tests/test_node_emergency.py                     @dreamference/nodes @dreamference/security
