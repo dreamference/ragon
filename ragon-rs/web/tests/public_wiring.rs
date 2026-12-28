@@ -1042,6 +1042,9 @@ async fn a_page_closed_by_its_own_failure_ends_its_sessions() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert!(seen.lock().unwrap().is_empty(), "the page is up: the session stands");
     home.certificate(true);
+    let record = home.0.join(public_wiring::STORE).join("names.json");
+    std::fs::write(&record, format!(r#"{{"own":"{NAME}","project":null}}"#)).unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
     tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed");
     until_revoked(&seen, "refresh-token-1").await;
     drop(running);

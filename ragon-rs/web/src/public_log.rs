@@ -82,7 +82,7 @@ impl AccessLog {
     }
 }
 
-/// Removes the days past [`KEPT_DAYS`] now and then every `every`, for as long as the process runs:
+/// Removes the days past [`KEPT_DAYS`] at once and again every `every`, for as long as the process runs:
 /// nobody has to visit the page, and it may be off. A node without the folder gets none.
 pub async fn keep_expiring(folder: PathBuf, every: std::time::Duration) {
     let mut said = None;
