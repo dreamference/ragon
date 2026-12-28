@@ -795,6 +795,12 @@ pub(super) async fn serve(environment: &Environment, sidecar: Option<MatrixSidec
     serve_with_dirs(environment, &SupervisedDirs::default(), sidecar, telegram::API_ROOT).await
 }
 
+/// [`serve_with_dirs`] with no Matrix sidecar, against the Bot API at `telegram_api_root`: how a
+/// test runs the whole bridge, the sidecar's type being this crate's own.
+pub async fn serve_at(environment: &Environment, dirs: &SupervisedDirs, telegram_api_root: &str) -> i32 {
+    serve_with_dirs(environment, dirs, None, telegram_api_root).await
+}
+
 pub async fn serve_with_dirs(
     environment: &Environment,
     dirs: &SupervisedDirs,
@@ -867,6 +873,7 @@ pub async fn serve_with_dirs(
         settings.kakao_image_delivery = kakao_images && hooks_config.as_ref().is_some_and(|hooks| hooks.media_origin.is_some());
         settings.adapter_answer.insert(crate::kakao::ADAPTER.to_string(), kakao_answer_bound(&text));
     }
+    let groups_allowed = settings.messenger_groups;
     let mut hub = Hub::new(settings, agent, Box::new(move || (hub_airgap)()));
     if accounts {
         let codex_home = web_home;
@@ -1043,6 +1050,7 @@ pub async fn serve_with_dirs(
         let _ = tokio::signal::ctrl_c().await;
         return 0;
     }
+    let (hub, _) = answer_unnamed_members(hub, groups_allowed, &web_state, &events_tx);
     let target = WebTarget { state: web_state, ragon: web_program, key: None };
     tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     drop(inbound_tx);
@@ -1058,6 +1066,25 @@ pub async fn serve_with_dirs(
         tg.stop();
     }
     exit_code
+}
+
+/// Gives `hub` the link that answers someone who is not a named member of an allowed group (GR-9),
+/// when group use is on: without it the hub refuses them. The owner's link starts `ragon web`; this
+/// one only waits for it. Returns the link's task, for a bridge that ends before the process does.
+pub(crate) fn answer_unnamed_members(
+    mut hub: Hub,
+    groups_allowed: bool,
+    web_state: &Path,
+    events: &mpsc::UnboundedSender<serde_json::Value>,
+) -> (Hub, Option<tokio::task::JoinHandle<()>>) {
+    if !groups_allowed {
+        return (hub, None);
+    }
+    let (answers, commands) = AgentHandle::channel();
+    hub = hub.with_answers_link(answers);
+    let target = WebTarget { state: web_state.to_path_buf(), ragon: None, key: None };
+    let link = tokio::spawn(crate::agent::run_answers_link(target, commands, events.clone()));
+    (hub, Some(link))
 }
 
 /// How KakaoTalk's requests reach a serving node.

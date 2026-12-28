@@ -209,7 +209,7 @@ pub struct WebTarget {
 
 type Socket = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
 
-async fn open(target: &WebTarget) -> Result<(Socket, u16, String), String> {
+async fn open(target: &WebTarget, path: &str) -> Result<(Socket, u16, String), String> {
     let port = ragon_web_server::cli::running_port(&target.state);
     if ragon_web_server::cli::probe(&target.state, port).is_none()
         && let Some(ragon) = &target.ragon
@@ -228,7 +228,7 @@ async fn open(target: &WebTarget) -> Result<(Socket, u16, String), String> {
         None => ragon_web_server::ask_client::sign_in(&target.state, port).await?,
     };
     let stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|err| format!("ragon web is not answering on port {port}: {err}"))?;
-    let mut request = format!("ws://127.0.0.1:{port}/ws").into_client_request().map_err(|err| err.to_string())?;
+    let mut request = format!("ws://127.0.0.1:{port}{path}").into_client_request().map_err(|err| err.to_string())?;
     let headers = request.headers_mut();
     headers.insert(header::ORIGIN, HeaderValue::from_str(&format!("http://127.0.0.1:{port}")).map_err(|err| err.to_string())?);
     let (name, value) = match cookie.strip_prefix("Bearer ") {
@@ -405,8 +405,8 @@ impl Session {
     }
 }
 
-async fn connect(target: &WebTarget, events: &mpsc::UnboundedSender<Value>, channels: &Channels) -> Result<Session, String> {
-    let (socket, port, cookie) = open(target).await?;
+async fn connect(target: &WebTarget, path: &str, events: &mpsc::UnboundedSender<Value>, channels: &Channels) -> Result<Session, String> {
+    let (socket, port, cookie) = open(target, path).await?;
     let traces = channels.iter().filter_map(|c| Some((c.component(), c.turns("messenger.accept", "messenger.forward")?.without_sizes()))).collect();
     let mut session = Session { socket, port, cookie, next_call: 0, next_id: 0, calls: HashMap::new(), requests: HashMap::new(), acks: HashMap::new(), traces };
     session.handshake_call(json!({ "type": "work/start" }), events).await?;
@@ -425,11 +425,24 @@ pub async fn run_link(target: WebTarget, commands: mpsc::UnboundedReceiver<Agent
     run_link_traced(target, commands, events, CHANNELS.clone()).await;
 }
 
+/// Where `ragon web` holds a bridge's socket to the answers-only profile (GR-9). A `ragon web` without
+/// it answers 404, so this link never becomes a wider one.
+const ANSWERS_PATH: &str = "/ws/answers";
+
+/// [`run_link`] for the link that answers someone who is not a named member of a group (GR-9).
+pub async fn run_answers_link(target: WebTarget, commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>) {
+    serve_link(target, ANSWERS_PATH, commands, events, CHANNELS.clone()).await;
+}
+
 /// [`run_link`] with the telemetry of `channels`.
-pub async fn run_link_traced(target: WebTarget, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
+pub async fn run_link_traced(target: WebTarget, commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
+    serve_link(target, "/ws", commands, events, channels).await;
+}
+
+async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
     let mut backoff = Duration::from_secs(1);
     loop {
-        let mut session = match connect(&target, &events, &channels).await {
+        let mut session = match connect(&target, path, &events, &channels).await {
             Ok(session) => session,
             Err(err) => {
                 // A keyed link that `ragon web` refuses with 403 serves another account: say so once to

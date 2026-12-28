@@ -1274,3 +1274,138 @@ async fn with_telemetry_off_a_messengers_message_carries_and_leaves_nothing() {
     assert_eq!(two_messenger_turns(&scratch, false).await, [Value::Null, Value::Null]);
     assert!(!scratch.dir.join("t").exists());
 }
+
+/// A Bot API with one group: a tag from someone who is not a named member, handed out once both of
+/// the bridge's links have signed in, and what the bridge then sends.
+async fn group_bot_api(ready: Arc<tokio::sync::Notify>) -> (String, mpsc::UnboundedReceiver<Value>) {
+    let (sent, sends) = mpsc::unbounded_channel::<Value>();
+    let handed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let api = axum::Router::new().route(
+        "/{bot}/{method}",
+        axum::routing::post(move |axum::extract::Path((_, method)): axum::extract::Path<(String, String)>, axum::Json(body): axum::Json<Value>| {
+            let (sent, ready, handed) = (sent.clone(), ready.clone(), handed.clone());
+            async move {
+                let result = match method.as_str() {
+                    "getMe" => json!({ "id": 1, "username": "my_ragon_bot" }),
+                    "getUpdates" if !handed.swap(true, std::sync::atomic::Ordering::SeqCst) => {
+                        ready.notified().await;
+                        json!([{ "update_id": 1, "message": {
+                            "message_id": 5, "chat": { "id": -100500, "type": "supergroup", "title": "Team" },
+                            "from": { "id": 999, "is_bot": false }, "text": "@my_ragon_bot what is two and two",
+                            "entities": [{ "type": "mention", "offset": 0, "length": 13 }] } }])
+                    }
+                    "getUpdates" => {
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                        json!([])
+                    }
+                    "sendMessage" => {
+                        let _ = sent.send(body);
+                        json!({ "message_id": 900 })
+                    }
+                    _ => json!(true),
+                };
+                axum::Json(json!({ "ok": true, "result": result }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, api).await.unwrap() });
+    (root, sends)
+}
+
+/// GR-9 (tracker #425): the running bridge, not a hub a test put together, answers someone who tags
+/// the bot in an allowed group without being a named member, on a link `ragon web` holds to the
+/// answers-only profile.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_running_bridge_answers_an_unnamed_group_member_on_the_answers_only_link() {
+    an_unnamed_member_is_answered(false).await;
+}
+
+/// The same from `ragon chat telegram serve`, the node's supervised Telegram bridge, which puts its
+/// own hub together.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_supervised_telegram_bridge_answers_an_unnamed_group_member_on_the_answers_only_link() {
+    an_unnamed_member_is_answered(true).await;
+}
+
+async fn an_unnamed_member_is_answered(supervised: bool) {
+    use ragon_chat::cli::{Environment, SupervisedDirs, serve_at};
+    use ragon_chat::groups::{Change, Groups};
+    let scratch = scratch(if supervised { "gr9-sidecar" } else { "gr9" });
+    let home = scratch.dir.join("home");
+    let codex_home = home.join(".ragon");
+    let chat_dir = scratch.dir.join("chat");
+    std::fs::create_dir_all(home.join(".config/dreamference")).unwrap();
+    std::fs::write(home.join(".config/dreamference/config.toml"), "[features]\nmessenger_groups = true\n\n[chat]\ntelegram_groups = true\n").unwrap();
+    ragon_chat::store::TelegramConfig::new("42:secret".to_string()).save(&chat_dir).unwrap();
+    // The supervised bridge reads the token from the secret store only.
+    ragon_chat::store::TelegramConfig::save_secret(&chat_dir, "42:secret").unwrap();
+    assert!(Groups::apply(&chat_dir, &Change::Allow { chat: "telegram:-100500", name: "Team" }).unwrap());
+    let socket = Config::for_test(&scratch.dir, codex_home.clone(), 0).socket;
+    let mut app_server = fake_app_server(&socket).await;
+    let web = RunningWeb::start(&scratch.dir, &codex_home).await;
+    let ready = Arc::new(tokio::sync::Notify::new());
+    let (root, mut sends) = group_bot_api(ready.clone()).await;
+    let environment = Environment { codex_home, home: home.clone(), ragon: home.join("no-ragon"), accounts: Some(false) };
+    let dirs = SupervisedDirs { chat_dir: Some(chat_dir), node_dir: None, state_dir: None };
+    let web_state = auth::state_dir(&environment.codex_home);
+    let bridge = tokio::spawn(async move {
+        if !supervised {
+            return serve_at(&environment, &dirs, &root).await;
+        }
+        let data = dirs.chat_dir.clone().unwrap();
+        let args = ["telegram", "serve", "--port", "0", "--api-root", &root, "--data-dir", data.to_str().unwrap(), "--web-state", web_state.to_str().unwrap()];
+        ragon_chat::run_cli_supervised(&args.map(str::to_string), environment, SupervisedDirs::default()).await
+    });
+
+    // The owner's link and, when the bridge opens one, the answers-only link sign in. Whichever
+    // links there are, the tag is handed out once they are in.
+    let mut links = 0;
+    while links < 2 {
+        let Ok(Some((frame, reply))) = tokio::time::timeout(Duration::from_secs(10), app_server.recv()).await else { break };
+        match frame["method"].as_str() {
+            Some("initialize") => reply.send(json!({ "id": frame["id"], "result": {} })).unwrap(),
+            Some("initialized") => links += 1,
+            other => panic!("unexpected before any message: {other:?}"),
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    ready.notify_one();
+
+    let mut started = Value::Null;
+    let answer = loop {
+        tokio::select! {
+            frame = app_server.recv() => {
+                let (frame, reply) = frame.unwrap();
+                match frame["method"].as_str() {
+                    Some("thread/start") => {
+                        started = frame["params"].clone();
+                        reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "an-1" } } })).unwrap();
+                    }
+                    Some("turn/start") => {
+                        assert_eq!(frame["params"]["input"][0]["text"], "what is two and two");
+                        reply.send(json!({ "id": frame["id"], "result": { "turn": { "id": "tu-1" } } })).unwrap();
+                        reply.send(json!({ "method": "item/agentMessage/delta", "params": { "threadId": "an-1", "turnId": "tu-1", "itemId": "m", "delta": "Four." } })).unwrap();
+                        reply.send(json!({ "method": "turn/completed", "params": { "threadId": "an-1", "turn": { "id": "tu-1", "status": "completed" } } })).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            sent = sends.recv() => break sent.unwrap(),
+            () = tokio::time::sleep(Duration::from_secs(15)) => panic!("an unnamed member who tagged the bot got no answer"),
+        }
+    };
+    assert_eq!(answer["chat_id"], -100500);
+    assert!(answer["text"].as_str().is_some_and(|text| text.contains("Four.")), "{answer}");
+    // `ragon web`, not the bridge, decided what this thread may do.
+    let cwd = started["cwd"].as_str().unwrap();
+    assert!(Path::new(cwd).file_name().unwrap().to_string_lossy().starts_with("answers-"), "{cwd}");
+    assert_eq!(started["sandbox"], "read-only", "{started}");
+    assert_eq!(started["approvalPolicy"], "never", "{started}");
+    assert_eq!(started["config"]["features.shell_tool"], false, "{started}");
+    assert_eq!(started["config"]["features.memories"], false, "{started}");
+
+    bridge.abort();
+    web.stop().await;
+}
