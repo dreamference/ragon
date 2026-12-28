@@ -248,20 +248,26 @@ pub fn monitor_missing_beside(install_dir: &Path) -> bool {
     sibling_missing_beside(install_dir, MONITOR_COMMAND)
 }
 
-/// How much older than `ragon` a sibling is that an update did not bring: installs and updates put them in
-/// place within seconds of each other.
-const LEFT_BEHIND: Duration = Duration::from_secs(300);
-
-/// Whether `ragon-delegate` is absent or not executable beside `ragon`, or of an earlier release: an updater
-/// that did not know it left the one that was there (tracker #1905). It has no `--version`, so its age says so;
-/// the update that this makes due puts both in place, and ends it.
+/// Whether `ragon-delegate` is absent or not executable beside `ragon`, or not of its release: an updater
+/// that did not know it left the one that was there (tracker #1905). Both are asked, so no file's age counts.
+/// One from before it could say its release is of another. A `ragon` that does not say its own decides nothing.
 pub fn delegate_due_beside(install_dir: &Path) -> bool {
-    let changed = |name| std::fs::metadata(install_dir.join(installed_name(name))).and_then(|meta| meta.modified()).ok();
-    let left_behind = || {
-        let ages = changed(DELEGATE_COMMAND).zip(changed("ragon"));
-        ages.is_some_and(|(delegate, ragon)| ragon.duration_since(delegate).is_ok_and(|older| older > LEFT_BEHIND))
-    };
-    sibling_missing_beside(install_dir, DELEGATE_COMMAND) || sibling_built_here(DELEGATE_COMMAND) && left_behind()
+    sibling_missing_beside(install_dir, DELEGATE_COMMAND)
+        || sibling_built_here(DELEGATE_COMMAND)
+            && installed_launcher_version(install_dir, &installed_name("ragon"))
+                .is_ok_and(|release| !delegate_is_of(install_dir, &release))
+}
+
+/// Whether `ragon-delegate --version` names `release`.
+fn delegate_is_of(install_dir: &Path, release: &str) -> bool {
+    let delegate = install_dir.join(installed_name(DELEGATE_COMMAND));
+    let output = output_within(std::process::Command::new(delegate).arg("--version"), VERSION_ANSWER);
+    let Ok(Some(output)) = output else { return false };
+    let said = String::from_utf8_lossy(&output.stdout);
+    let mut fields = said.split_whitespace();
+    output.status.success()
+        && fields.next() == Some(DELEGATE_COMMAND)
+        && fields.next().is_some_and(|its| its.trim_start_matches('v') == release)
 }
 
 /// Whether any sibling the release carries beside `ragon` (the automations runner and CLI, the node
