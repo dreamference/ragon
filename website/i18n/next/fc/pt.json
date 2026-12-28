@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "Não foi possível ler a memória desta máquina; no momento ela pode usar o Ragon como cliente de um nó.",
   "fc.client_os": "O motor do Mac precisa do macOS {min_os} ou superior; este Mac tem macOS {os_version}. Após atualizar, executará o Ragon como nó.",
   "fc.client_chip": "O servidor de modelos do Ragon ainda não roda neste chip; esta máquina pode usar o Ragon como cliente de um nó.",
-  "fc.client_chip_m3": "Um nó Mac precisa de um chip Apple M3 ou mais recente; este Mac pode usar o Ragon como cliente de um nó.",
+  "fc.client_chip_m2": "Um nó Mac precisa de um chip Apple M2 ou mais recente; este Mac pode usar o Ragon como cliente de um nó.",
   "fc.client_chip_generation": "O Ragon ainda não foi verificado nesta geração de chips ({chip}); no momento ela pode usar o Ragon como cliente de um nó.",
   "fc.next_node": "Instale o nó usando install.sh --role node (no Windows, install.ps1 -Role node).",
   "fc.next_client": "Instale o cliente usando install.sh (ou install.ps1 no Windows) e conecte-se a um nó na sua rede.",

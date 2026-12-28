@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "Ba a iya karanta ƙwaƙwalwar wannan na'ura ba; a halin yanzu za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
   "fc.client_os": "Injin Mac yana buƙatar macOS {min_os} ko na gaba; wannan Mac yana da macOS {os_version}. Bayan sabuntawa zai gudanar da Ragon a matsayin kumburi.",
   "fc.client_chip": "Sabar samfurin Ragon ba ta aiki a kan wannan guntu tukuna; wannan na'ura za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
-  "fc.client_chip_m3": "Kumburin Mac yana buƙatar guntun Apple M3 ko na baya-bayan nan; wannan Mac zai iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
+  "fc.client_chip_m2": "Kumburin Mac yana buƙatar guntun Apple M2 ko na baya-bayan nan; wannan Mac zai iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
   "fc.client_chip_generation": "Ba a riga an gwada Ragon a kan wannan zuri'ar guntu ({chip}) ba; a halin yanzu za ta iya amfani da Ragon a matsayin abokin ciniki na kumburi.",
   "fc.next_node": "Shigar da kumburin ta install.sh --role node (a Windows, install.ps1 -Role node).",
   "fc.next_client": "Shigar da abokin ciniki ta install.sh (ko install.ps1 a kan Windows) sannan ka haɗa zuwa kumburi a cibiyar sadarwarka.",
