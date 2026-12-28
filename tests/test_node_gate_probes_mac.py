@@ -118,11 +118,24 @@ def test_g5_uses_cold_prefill_and_matched_gb10_reference(tmp_path: Path, broken:
         }
 
 
-@pytest.mark.parametrize("broken", [False, True])
+@pytest.mark.parametrize(
+    "scenario",
+    ["matching", "top1-flip", "healthy-noise", "over-budget-25k", "over-budget-64k", "python39"],
+)
 def test_g6_compares_candidate_against_pinned_gb10_observations(
-    tmp_path: Path, broken: bool
+    tmp_path: Path, scenario: str
 ) -> None:
-    def write_side(name: str, flip: bool) -> Path:
+    broken = scenario == "top1-flip"
+    over_budget_context = {"over-budget-25k": 25000, "over-budget-64k": 64000}.get(scenario)
+
+    def long_context_shift(context: int, position: int) -> float:
+        if context == over_budget_context:
+            return 1.0
+        if scenario == "healthy-noise" and position >= context + 2:
+            return 0.01
+        return 0.0
+
+    def write_side(name: str) -> Path:
         path = tmp_path / name
         meta = {
             "candidate": CANDIDATE,
@@ -135,21 +148,45 @@ def test_g6_compares_candidate_against_pinned_gb10_observations(
             print(json.dumps(meta), file=output)
             for i in range(2490):
                 # The real checker aligns each teacher-forced prompt and position before scoring.
-                logits = [2, 3, 1, 0, -1, -2] if flip and i == 0 else [3, 2, 1, 0, -1, -2]
+                logits = (
+                    [2, 3, 1, 0, -1, -2]
+                    if name == "metal" and broken and i == 0
+                    else [3, 2, 1, 0, -1, -2]
+                )
                 print(json.dumps([0, i % 54, i // 54, logits]), file=output)
             for context in (25000, 64000):
                 for position in range(context, context + 4):
-                    print(json.dumps([context, 0, position, [3, 2, 1, 0, -1, -2]]), file=output)
+                    shift = long_context_shift(context, position) if name == "metal" else 0.0
+                    logits = [3 + shift, 2, 1, 0, -1, -2]
+                    print(json.dumps([context, 0, position, logits]), file=output)
         return path
 
-    reference = write_side("gb10", False)
-    capture = write_side("metal", broken)
+    settings: dict[str, str] = {}
+    if scenario == "python39":
+        python39 = tmp_path / "python39"
+        python39.write_text(
+            f"#!{sys.executable}\n"
+            "import builtins, hashlib, runpy, sys\n"
+            "if hasattr(hashlib, 'file_digest'):\n"
+            "    del hashlib.file_digest\n"
+            "original_zip = builtins.zip\n"
+            "builtins.zip = lambda *iterables: original_zip(*iterables)\n"
+            "sys.argv.pop(0)\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        python39.chmod(0o755)
+        settings["NODE_GATE_PYTHON"] = str(python39)
+
+    reference = write_side("gb10")
+    capture = write_side("metal")
     result = _record(
         tmp_path,
         "G6",
         NODE_GATE_MAC_L3_CAPTURE=str(capture),
         NODE_GATE_MAC_L3_REFERENCE=str(reference),
         NODE_GATE_MAC_L3_REFERENCE_SHA256=hashlib.sha256(reference.read_bytes()).hexdigest(),
+        **settings,
     )
     assert result.returncode == 0, result.stderr
     keys = _keys(tmp_path, "G6")
@@ -169,7 +206,7 @@ def test_g6_compares_candidate_against_pinned_gb10_observations(
     assert keys["top5_agreement"] == "1"
     assert "e" not in keys["mean_kl_nats"]
     assert (float(keys["mean_kl_nats"]) > 0) == broken
-    assert keys["kl_grows_with_position"] == "0"
+    assert keys["kl_grows_with_position"] == str(int(over_budget_context is not None))
     assert keys["ppl_ratio"] == "1"
     assert keys["acceptance_within_spread"] == "1"
 
