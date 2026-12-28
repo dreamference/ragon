@@ -510,6 +510,17 @@ fn an_advisor_program_that_is_not_the_signed_one_installs_nothing() {
     assert!(!bin.join(ADVISOR_COMMAND).exists());
 }
 
+/// Proof on the tree with #5088: the installed launcher says which candidate it is.
+#[test]
+fn a_launcher_stamped_with_its_build_gets_the_promoted_candidates_advisor_program() {
+    let key = SigningKey::from_bytes(&[7; 32]);
+    let (_root, bin) = installed_old();
+    update_node(&serve_advisor_build("v0.9.12", "candidate 1", &key, None), &bin, &key, OLD, true).unwrap();
+    std::fs::write(bin.join("ragon"), program("ragon 0.9.12+g012345abcdef")).unwrap();
+    update_node(&serve_advisor_build("v0.9.12", "candidate 2", &key, None), &bin, &key, "0.9.12", true).expect("it installs");
+    assert!(says(&bin.join(ADVISOR_COMMAND)).contains("advisor candidate 2"));
+}
+
 /// The program of the release before does not stay beside a newer `ragon`; a user's own file does, elsewhere.
 #[test]
 fn an_update_leaves_no_advisor_program_of_another_release() {
