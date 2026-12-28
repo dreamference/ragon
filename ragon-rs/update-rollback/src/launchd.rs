@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+/// `LAUNCHD_LABEL` of the web server's crate and of the automations' one.
+const WEB: &str = "ai.dreamference.ragon-web";
+const AUTOMATIONS: &str = "ai.dreamference.ragon-automations";
+
 pub(crate) struct Services<'a> {
     pub layout: &'a Layout,
     pub entries: Entries<'a>,
@@ -64,8 +68,40 @@ impl Services<'_> {
         for service in &services {
             own.extend(self.print(service)?.as_deref().and_then(process));
         }
+        let agents = self.agents();
         let all = os::programs().map_err(|error| format!("the running programs: {error}"))?;
-        stopping::no_session(&own, |path| self.part(path), &all, std::process::id())
+        stopping::no_session(
+            &own,
+            &agents,
+            |path| self.part(path),
+            &all,
+            std::process::id(),
+        )
+    }
+
+    /// The client's own agents of the user in front of this Mac that run now, and what a refusal says about
+    /// each. They are not stopped here: their definitions belong to the user, so root cannot trust them for
+    /// the start that has to follow (tracker #1937).
+    fn agents(&self) -> Vec<(u32, String)> {
+        let Some(user) = self.session else {
+            return Vec::new();
+        };
+        let known = [
+            (WEB, Some("ragon web stop"), "ragon web start"),
+            (AUTOMATIONS, None, "ragon automations enable"),
+        ];
+        let mut found = Vec::new();
+        for (label, stop, start) in known {
+            let target = format!("gui/{user}/{label}");
+            // Without an answer the refusal names only the process.
+            let answer = (self.tool)(&["print", &target]).ok();
+            if let Some(id) = answer.as_deref().and_then(process) {
+                let stop = stop.map_or(format!("launchctl bootout {target}"), String::from);
+                let why = format!("stop it with `{stop}`, and start it with `{start}` afterwards");
+                found.push((id, why));
+            }
+        }
+        found
     }
 
     /// A service that is switched off could be stopped, but not started again.
@@ -239,8 +275,8 @@ mod tests {
     use crate::Old;
     use std::cell::RefCell;
 
-    const WEB: &str = "gui/501/ai.dreamference.ragon-web";
-    const AUTOMATIONS: &str = "gui/501/ai.dreamference.ragon-automations";
+    const WEB_AGENT: &str = "gui/501/ai.dreamference.ragon-web";
+    const AUTOMATIONS_AGENT: &str = "gui/501/ai.dreamference.ragon-automations";
 
     thread_local! {
         /// The agent that launchd runs, and its process.
@@ -297,10 +333,10 @@ mod tests {
         };
         let (id, this) = (child.id(), std::process::id());
         let answers = [
-            refused(WEB, id),
+            refused(WEB_AGENT, id),
             // What an agent started ends with it.
-            refused(WEB, this),
-            refused(AUTOMATIONS, id),
+            refused(WEB_AGENT, this),
+            refused(AUTOMATIONS_AGENT, id),
             refused("", 0),
         ];
         child.kill().unwrap();
@@ -316,13 +352,13 @@ mod tests {
             assert!(why.contains("`ragon web start`"), "{why}");
             assert!(!why.contains("close it first"), "{why}");
         }
-        let stop = format!("stop it with `launchctl bootout {AUTOMATIONS}`");
+        let stop = format!("stop it with `launchctl bootout {AUTOMATIONS_AGENT}`");
         assert!(automations.contains(&stop), "{automations}");
         assert!(
             automations.contains("`ragon automations enable`"),
             "{automations}"
         );
         assert!(person.contains("close it first"), "{person}");
-        refused(WEB, id).unwrap();
+        refused(WEB_AGENT, id).unwrap();
     }
 }

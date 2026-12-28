@@ -55,7 +55,7 @@ impl Control<'_> {
             }
         }
         let all = os::programs().map_err(|error| format!("the running programs: {error}"))?;
-        stopping::no_session(&own, |path| self.part(path), &all, std::process::id())
+        stopping::no_session(&own, &[], |path| self.part(path), &all, std::process::id())
     }
 
     /// A service that is disabled could be stopped, but not started again.

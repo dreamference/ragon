@@ -10,6 +10,7 @@ use crate::files::{self, at};
 use crate::record::{Entry, Record, State, entry};
 use crate::{Layout, Result, os};
 use std::fs::{self, File};
+use std::iter::successors;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
@@ -157,9 +158,11 @@ pub(crate) fn no_job(args: &[String]) -> Result<()> {
 }
 
 /// Names a session of a person that a stop would end. `services` are the processes of the services: what
-/// one started ends with it. `part` says to which part of a version a program belongs.
+/// one started ends with it. `agents` are other processes that a service manager starts again, each with what
+/// to do about it. `part` says to which part of a version a program belongs.
 pub(crate) fn no_session(
     services: &[u32],
+    agents: &[(u32, String)],
     part: impl Fn(&Path) -> Option<Part>,
     programs: &[os::Program],
     this: u32,
@@ -188,18 +191,15 @@ pub(crate) fn no_session(
         if program.id == this || session(program).is_none() || waits(program) {
             continue;
         }
-        let mut id = program.id;
-        for _ in 0..64 {
-            if services.contains(&id) {
-                break;
-            }
-            id = find(id).map_or(0, |program| program.parent);
-        }
-        if !services.contains(&id) {
+        let above = |id: &u32| find(*id).map(|program| program.parent);
+        let line: Vec<u32> = successors(Some(program.id), above).take(64).collect();
+        if !line.iter().any(|id| services.contains(id)) {
+            let agent = agents.iter().find(|(id, _)| line.contains(id));
             return Err(format!(
-                "{} is running (process {}); close it first. Nothing was changed.",
+                "{} is running (process {}); {}. Nothing was changed.",
                 program.path.display(),
-                program.id
+                program.id,
+                agent.map_or("close it first", |(_, why)| why.as_str())
             ));
         }
     }
@@ -331,17 +331,17 @@ mod tests {
             program(6, 0, "/old/client/ragon-rescue"),
         ];
         // 3 is the update itself, 2 has started it and waits for it, 5 belongs to a service.
-        no_session(&[4], part, &update, 3).unwrap();
-        let why = no_session(&[], part, &update, 3).unwrap_err();
+        no_session(&[4], &[], part, &update, 3).unwrap();
+        let why = no_session(&[], &[], part, &update, 3).unwrap_err();
         assert!(why.contains("process 5"), "{why}");
         // A person's own session started the update.
         let mut nested = update;
         nested[0] = program(1, 0, "/0.9.13/client/ragon");
-        let why = no_session(&[4], part, &nested, 3).unwrap_err();
+        let why = no_session(&[4], &[], part, &nested, 3).unwrap_err();
         assert!(why.contains("process 1)"), "{why}");
         nested[0] = program(1, 0, "/bin/shell");
         nested[1] = program(2, 1, "/0.9.12/client/ragon");
-        let why = no_session(&[4], part, &nested, 3).unwrap_err();
+        let why = no_session(&[4], &[], part, &nested, 3).unwrap_err();
         assert!(why.contains("process 2)"), "{why}");
     }
 
