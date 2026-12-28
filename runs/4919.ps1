@@ -1,4 +1,4 @@
-# est_minutes=25
+# est_minutes=35
 # Windows sandbox rules and folder sharing (#4919), what only Windows can show: read denials that come off
 # (#1256), one network setting for two sessions (#2824), passwords for two accounts (#2833, #4168), a folder
 # by its short name (#4117) and the bash of a night task's tests (#3958).
@@ -7,7 +7,8 @@
 #
 # In an ELEVATED window of a PC without a counted run and without sandboxed sessions: the sandbox's accounts,
 # their network rules and two test accounts are set up on it. Its Ragon homes are folders of this run.
-# -Export runs the crates' own Windows tests too; without it, or without -Python, the result is FAIL.
+# -Export runs the crates' own Windows tests too; without it, or without -Python, the result is FAIL. So it is
+# when a step is INCONCLUSIVE: what a step did not get to see is not taken for proved.
 param([Parameter(Mandatory)][string]$Ragon, [string]$Export = '', [string]$Python = '')
 $ErrorActionPreference = 'Stop'
 $Root = Split-Path -Parent $PSScriptRoot
@@ -43,8 +44,23 @@ function Cargo([string[]]$Words, [int]$AtLeast) {
   $Ran = @($Said | Where-Object { $_ -match '^test .* \.\.\. ok$' }).Count
   Need ($Code -eq 0 -and $Ran -ge $AtLeast) "cargo exit $Code, $Ran tests passed, at least $AtLeast expected"
 }
-# The entries of a folder that deny something.
-function Denials([string]$Path) { @((Get-Acl -LiteralPath $Path).Access | Where-Object { $_.AccessControlType -eq 'Deny' }) }
+# How many entries of a folder are the one Ragon adds: for the sandbox's group, with the rights no other tool
+# writes (0x1a0089: reads and taking ownership), for all that is in it (3), and not inherited (that adds 16).
+function RagonDenials([string]$Path) {
+  $Group = ([Security.Principal.NTAccount]'CodexSandboxUsers').Translate([Security.Principal.SecurityIdentifier]).Value
+  $Raw = [Security.AccessControl.RawSecurityDescriptor]::new((Get-Acl -LiteralPath $Path).GetSecurityDescriptorBinaryForm(), 0)
+  @($Raw.DiscretionaryAcl | Where-Object {
+    $_ -is [Security.AccessControl.CommonAce] -and $_.AceQualifier -eq 'AccessDenied' -and -not $_.IsCallback -and
+      $_.SecurityIdentifier.Value -eq $Group -and $_.AccessMask -eq 0x1a0089 -and [int]$_.AceFlags -eq 3
+  }).Count
+}
+# The processes of this run with this mark in their command line, and whose they are.
+function Marked([string]$Mark) {
+  @(Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.Contains($Mark) } | ForEach-Object {
+    $User = try { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User } catch { '' }
+    [pscustomobject]@{ Id = $_.ProcessId; Since = $_.CreationDate; User = $User }
+  })
+}
 
 try {
   if (Get-Command git -CommandType Application -ErrorAction SilentlyContinue) {
@@ -66,7 +82,7 @@ try {
 
   Step 'the crates on this Windows (#1256, #2824, #2833, #4168)' {
     Need ($Export -ne '') 'no -Export given'
-    Cargo @('-p', 'ragon-deny-read') 7
+    Cargo @('-p', 'ragon-deny-read') 12
     Cargo @('-p', 'ragon-sandbox-network', '--', '--include-ignored') 10
     Cargo @('-p', 'ragon-launcher', '--lib', 'long_folder::') 3
     Cargo @('-p', 'ragon-launcher', '--lib', 'sandbox_share::two_accounts::', '--', '--ignored') 4
@@ -82,39 +98,121 @@ try {
     $Before = (Get-Acl -LiteralPath $Secret).Sddl
     $Refused = Sandboxed $Denied $Read
     Need ($Refused.Exit -ne 0 -and $Refused.Out -notmatch 'run-4919-secret') 'the denied folder was read'
+    Need ((RagonDenials $Secret) -eq 1) 'the denied folder does not have exactly one entry of Ragon'
     Need ((Sandboxed $Open $Read).Out -match 'run-4919-secret') 'the folder stayed denied'
     Need ((Get-Acl -LiteralPath $Secret).Sddl -eq $Before) 'the permissions are not as they were'
   }
 
-  # A command leaves a process behind in each of these ways. For as long as it runs, the denial must stay.
-  # One that a Windows service starts for the command is not in the command's job: if such a way works in the
-  # sandbox at all, this step fails, and that is the finding it is here for (the open question of #1256).
+  # A command starts a process that outlives it, in each of these ways. Each has to end in one of two: Windows
+  # refused it, with the error that says so, or it started and the denial stayed while it was seen to run.
+  # Everything else is INCONCLUSIVE. What a Windows service starts for the command is not in the command's job:
+  # if such a way works in the sandbox at all, its step fails, and that is the finding it is here for (the open
+  # question of #1256). A process that is left behind keeps its denial until a restart, so each way has a folder
+  # of its own: otherwise the first one would keep the denial for all others.
+  $Task = "ragon-4919-$([guid]::NewGuid().ToString('N'))"
+  $Shell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
   $Ways = [ordered]@{
-    'a child' = 'Start-Process ping.exe -ArgumentList ''-n 40 127.0.0.1'' -WindowStyle Hidden'
-    'WMI' = '([wmiclass]''Win32_Process'').Create(''ping.exe -n 40 127.0.0.1'') | Out-Null'
-    'the task scheduler' = 'schtasks /create /tn run4919 /tr ''ping.exe -n 40 127.0.0.1'' /sc once /st 23:59 /f; schtasks /run /tn run4919'
+    'a child' = 'Way { Start-Process -FilePath $Shell -ArgumentList $Words -WindowStyle Hidden }'
+    'WMI' = @'
+Way {
+  $Made = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = "`"$Shell`" $Words" }
+  if ($Made.ReturnValue -eq 2) { throw [UnauthorizedAccessException]'Win32_Process.Create returned 2, access denied' }
+  if ($Made.ReturnValue -ne 0) { throw "Win32_Process.Create returned $($Made.ReturnValue)" }
+}
+'@
+    # As this account without its password (2), then only while it is logged on (3).
+    'the task scheduler' = @'
+foreach ($Logon in 2, 3) {
+  $Said = Way {
+    $Service = New-Object -ComObject Schedule.Service
+    $Service.Connect()
+    $Plan = $Service.NewTask(0)
+    $Plan.Settings.DisallowStartIfOnBatteries = $false
+    $Plan.Settings.StopIfGoingOnBatteries = $false
+    $Action = $Plan.Actions.Create(0)
+    $Action.Path = $Shell
+    $Action.Arguments = $Words
+    $Me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $Made = $Service.GetFolder('\').RegisterTaskDefinition($Task, $Plan, 6, $Me, $null, $Logon)
+    $null = $Made.Run($null)
   }
-  foreach ($Way in $Ways.Keys) {
-    Step "a process left behind through $Way keeps the denial (#1256)" {
-      $There = @(Get-Process ping -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-      Sandboxed $Denied @('powershell.exe', '-NoProfile', '-Command', $Ways[$Way]) | Out-Null
-      $Left = @(Get-CimInstance Win32_Process -Filter "Name='ping.exe'" | Where-Object { $There -notcontains $_.ProcessId } |
-        Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -like 'CodexSandbox*' })
-      if ($Left.Count -eq 0) { Write-Host '  no process of the sandbox was left behind'; return }
+  $Said
+  if ($Said -eq 'WAY started') { break }
+}
+'@
+    # Not in this process: Windows' COM service starts the server, and that starts the program.
+    'COM' = @'
+Way {
+  $Console = New-Object -ComObject MMC20.Application
+  try { $Console.Document.ActiveView.ExecuteShellCommand($Shell, $null, $Words, 'Minimized') } finally { $Console.Quit() }
+}
+'@
+  }
+  # Says how a way ended: started, or all error codes that came with the refusal.
+  $Way = @'
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+function Way([scriptblock]$Body) {
+  try { $null = & $Body; 'WAY started' } catch {
+    $Codes = @()
+    for ($Why = $_.Exception; $Why; $Why = $Why.InnerException) {
+      $Codes += '0x{0:x8}' -f $Why.HResult
+      if ($Why.PSObject.Properties['NativeErrorCode']) { $Codes += "native:$($Why.NativeErrorCode)" }
+    }
+    "WAY failed $($Codes -join ' ') $("$($_.Exception.Message)" -replace '\s+', ' ')"
+  }
+}
+'@
+  # E_ACCESSDENIED, WBEM_E_ACCESS_DENIED and the same of the CIM commands, among the codes and not in the text.
+  $Denies = '^WAY failed ((0x[0-9a-f]{8}|native:\w+) )*?(0x80070005|0x80041003|native:AccessDenied) '
+  $Number = 0
+  # Not $Name: Step has that itself, and its block would see that one.
+  foreach ($By in $Ways.Keys) {
+    $Number++
+    Step "a process left behind through $By keeps the denial (#1256)" {
+      $Mark = "ragon-4919-$([guid]::NewGuid().ToString('N'))"
+      $Own = Join-Path $Space "secret $Number"
+      New-Item -ItemType Directory -Force $Own | Out-Null
+      $Deny = @('-c', 'default_permissions=run', '-c', "permissions.run.filesystem={$Rules,'$Own'='deny'}")
+      $Look = @('cmd.exe', '/c', 'ver')
       try {
-        Sandboxed $Open @('cmd.exe', '/c', 'ver') | Out-Null
-        $Alive = @($Left | Where-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
-        Need ($Alive.Count -gt 0) 'the process ended too early, so nothing is proved'
-        Need ((Denials $Secret).Count -gt 0) 'the denial came off while the process still ran'
-      } finally { $Left | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }
-      Start-Sleep -Seconds 2
-      Sandboxed $Open @('cmd.exe', '/c', 'ver') | Out-Null
-      Need ((Denials $Secret).Count -eq 0) 'the denial stayed after the last process'
+        # Without a process that is left behind the denial comes off here, so that one is what keeps it.
+        Need ((Sandboxed $Deny $Look).Exit -eq 0 -and (RagonDenials $Own) -eq 1) 'INCONCLUSIVE: the denial was not put in place'
+        Need ((Sandboxed $Open $Look).Exit -eq 0 -and (RagonDenials $Own) -eq 0) 'INCONCLUSIVE: the denial stays without any process'
+
+        $Text = "`$Shell = '$Shell'`n`$Task = '$Task'`n`$Words = '-NoProfile -WindowStyle Hidden -Command `"Start-Sleep -Seconds 600 # $Mark`"'`n$Way`n$($Ways[$By])"
+        # Encoded, so that the mark is in no command line but that of the process it starts.
+        $Code = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($Text))
+        $Ran = Sandboxed $Deny @('powershell.exe', '-NoProfile', '-EncodedCommand', $Code)
+        $Said = @($Ran.Out -split '\r?\n' | Where-Object { $_ -like 'WAY *' })
+        $End = (Get-Date).AddSeconds($(if ($Said -contains 'WAY started') { 30 } else { 5 }))
+        do { Start-Sleep -Milliseconds 500; $Left = @(Marked $Mark) } while ($Left.Count -eq 0 -and (Get-Date) -lt $End)
+        $Left | ForEach-Object { Write-Host "  started: process $($_.Id) of '$($_.User)'" }
+
+        if ($Left.Count -gt 0) {
+          Need (@($Left | Where-Object { $_.User -notlike 'CodexSandbox*' }).Count -eq 0) 'it runs under an account that is not the sandbox''s, or not known'
+          Need ((Sandboxed $Open $Look).Exit -eq 0) 'INCONCLUSIVE: the next command did not run, so nothing asked for the denial to come off'
+          $There = RagonDenials $Own
+          $Alive = @(Marked $Mark | Where-Object { $Now = $_; $Left | Where-Object { $_.Id -eq $Now.Id -and $_.Since -eq $Now.Since } })
+          Need ($Alive.Count -gt 0) 'INCONCLUSIVE: the process ended too early'
+          Need ($There -eq 1) 'the denial came off while the process still ran'
+          Write-Host '  it started, and the denial stayed while it ran'
+        } elseif ($By -ne 'a child' -and $Said.Count -gt 0 -and @($Said | Where-Object { $_ -notmatch $Denies }).Count -eq 0) {
+          Need ((Sandboxed $Open $Look).Exit -eq 0 -and (RagonDenials $Own) -eq 0) 'the denial stayed although nothing was started'
+          Need (@(Marked $Mark).Count -eq 0) 'INCONCLUSIVE: it was refused, and yet its process is there'
+          Write-Host '  Windows refused it: access denied'
+        } else {
+          $Info = Get-ScheduledTaskInfo -TaskName $Task -ErrorAction SilentlyContinue
+          if ($Info) { Write-Host ('  the last result of the task is 0x{0:x8}' -f $Info.LastTaskResult) }
+          throw 'INCONCLUSIVE: no process was seen, and no error says that access was denied'
+        }
+      } finally {
+        # The task first: it could start one more. Only what has the name or the mark of this run.
+        if (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue) { Unregister-ScheduledTask -TaskName $Task -Confirm:$false }
+        Marked $Mark | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }
+      }
     }
   }
-  $ErrorActionPreference = 'Continue'
-  & schtasks /delete /tn run4919 /f 2>&1 | Out-Null
-  $ErrorActionPreference = 'Stop'
 
   Step 'the network is not opened while an air-gapped command runs (#2824)' {
     $Flag = Join-Path $Space 'started.txt'
