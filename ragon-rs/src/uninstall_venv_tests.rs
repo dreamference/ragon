@@ -62,6 +62,17 @@ fn remove(home: &Home, venv: &Path) -> (Vec<String>, Vec<String>) {
     (kept, left)
 }
 
+/// Tracker #4313: a home folder that cannot be looked at may be in the folder that would go.
+#[test]
+fn nothing_goes_while_the_home_folder_cannot_be_looked_at() {
+    let (home, venv) = home("circle");
+    let circle = home.0.join("circle");
+    symlink(&circle, &circle).unwrap();
+    let why = fit(&venv, &circle.join("home")).expect_err("the folder would go");
+    assert!(why.contains(&circle.display().to_string()), "{why}");
+    assert_eq!(fit(&venv, &home.0.join("gone")), Ok(venv), "a home that is not there is in no folder");
+}
+
 #[test]
 fn a_venv_of_the_installers_goes_whole() {
     let (home, venv) = home("whole");

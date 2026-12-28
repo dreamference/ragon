@@ -2657,6 +2657,27 @@ esac
         assert!(refuse_node_own(&client.join("ragon.exe"), &install).is_ok());
     }
 
+    /// Tracker #4313: a place that cannot be looked at may be the node's own, so it is not taken for the
+    /// client's.
+    #[cfg(unix)]
+    #[test]
+    fn a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason() {
+        let install = node("own-unknown");
+        let circle = install.root.parent().unwrap().join("circle");
+        let _ = std::fs::remove_file(&circle);
+        std::os::unix::fs::symlink(&circle, &circle).unwrap();
+        let client = install.root.parent().unwrap().join("ragon.exe");
+        std::fs::write(&client, "client").unwrap();
+        let behind = NodeInstall { root: circle.join("Ragon"), ..install.clone() };
+        for (exe, node) in [(circle.join("ragon.exe"), &install), (client.clone(), &behind)] {
+            let answer = refuse_node_own(&exe, node).map_err(|error| format!("{error:#}"));
+            let why = answer.expect_err("a place nobody could look at was taken for another");
+            assert!(why.contains(&circle.display().to_string()) && why.contains("nothing was changed"), "{why}");
+        }
+        let gone = install.root.parent().unwrap().join("gone/ragon.exe");
+        assert!(refuse_node_own(&gone, &install).is_ok(), "what is not there is not the node's");
+    }
+
     #[test]
     fn a_release_without_its_own_ragon_exe_is_refused_before_any_download() {
         let install = node("nobinaries");

@@ -1054,6 +1054,18 @@ pub(crate) mod tests {
         assert!(refuse_node_own(Path::new("/definitely/elsewhere/ragon"), &node).is_ok());
     }
 
+    /// Tracker #4313: a place that cannot be looked at may be the node's own, so it is not taken for the
+    /// client's.
+    #[test]
+    fn a_ragon_that_cannot_be_looked_at_is_refused_with_the_reason() {
+        let (dir, node) = node("mac-own-unknown");
+        let circle = dir.path().join("circle");
+        symlink(&circle, &circle).unwrap();
+        let answer = refuse_node_own(&circle.join("ragon"), &node).map_err(|error| format!("{error:#}"));
+        let why = answer.expect_err("a place nobody could look at was taken for the client's");
+        assert!(why.contains(&circle.display().to_string()) && why.contains("nothing was changed"), "{why}");
+    }
+
     #[test]
     fn the_engine_asset_is_the_tarball_install_sh_unpacks() {
         assert_eq!(engine_asset("v0.9.11"), "ragon-engine-macos-arm64-0.9.11.tar.gz");
