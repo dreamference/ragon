@@ -322,6 +322,15 @@ impl ExtensionRoute {
         Some((*generation, Arc::new(dispatcher)))
     }
 
+    /// Closes the agent's windows in the paired Firefox; the link and the picks stay.
+    pub(crate) fn close_idle(&self) -> bool {
+        let dispatcher = {
+            let current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+            current.as_ref().map(|current| Arc::clone(&current.dispatcher))
+        };
+        dispatcher.is_some_and(|dispatcher| dispatcher.is_open() && dispatcher.close_idle())
+    }
+
     pub fn dispatch<G: NavigationGate, W: Write>(
         &self,
         gate: &G,

@@ -3007,6 +3007,8 @@ pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
     after_screenshot_capture: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     idle: IdleTimer,
     idle_close_enabled: bool,
+    /// The paired Firefox, whose agent windows the same idle clock closes.
+    firefox: std::sync::OnceLock<Arc<crate::ext_pair::ExtensionRoute>>,
 }
 
 /// The session's idle clock (`BU29`, §5.2): browser tool calls in flight, when the last one
@@ -3090,6 +3092,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             poll_interval: DEFAULT_POLL_INTERVAL,
             idle: IdleTimer::new(),
             idle_close_enabled: false,
+            firefox: std::sync::OnceLock::new(),
         }
     }
 
@@ -3105,6 +3108,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
     /// Lets the idle close end the session, without the memory check of a browser Ragon starts.
     pub(crate) fn enable_idle_close(&mut self) {
         self.idle_close_enabled = true;
+    }
+
+    /// Puts the paired Firefox under this dispatcher's idle clock.
+    pub(crate) fn share_idle_close(&self, firefox: &Arc<crate::ext_pair::ExtensionRoute>) {
+        let _ = self.firefox.set(Arc::clone(firefox));
     }
 
     pub(crate) fn idle_close_enabled(&self) -> bool {
@@ -3153,10 +3161,11 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
             return false;
         }
         // The activity lock stays held, so a call cannot begin between the check and the close.
+        let firefox = self.firefox.get().is_some_and(|firefox| firefox.close_idle());
         let Ok(mut session) = self.session.lock() else {
-            return false;
+            return firefox;
         };
-        session.close_idle().unwrap_or(true)
+        session.close_idle().unwrap_or(true) || firefox
     }
 
     /// Access the underlying session mutex for `BU9` acting tools.

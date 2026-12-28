@@ -424,6 +424,10 @@ pub(crate) fn dispatch_with_firefox<W: Write>(
     let act_dispatcher = crate::act_tools::ActDispatcher::with_action_gate(
         crate::mutations::MutationGate::with_origin_gate(home.clone(), requirements.clone(), dispatcher.shared_origin_gate()),
     );
+    let firefox = firefox.map(std::sync::Arc::new);
+    if let Some(route) = &firefox {
+        dispatcher.share_idle_close(route);
+    }
     // The closure owns the dispatcher; the watcher ends with it.
     crate::read_tools::watch_airgap(std::sync::Arc::downgrade(&dispatcher));
     move |name: &str, arguments: &Value, call: &Call<'_, W>| {

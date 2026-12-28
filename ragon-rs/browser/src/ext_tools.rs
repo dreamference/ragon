@@ -41,6 +41,7 @@ pub const UNSUPPORTED: &str = "is not available on the extension route; nothing 
 pub const LINK_GONE: &str = "the link to your Firefox ended; no tool will use another browser in this conversation. Run `ragon browser pair` and start a new conversation";
 pub const AIRGAPPED: &str =
     "the extension route uses your own browser and is unavailable under /airgapped on";
+const IDLE_CLOSED: &str = "[the agent's window in your Firefox was closed after ten minutes without use; browser_open opens a new one]";
 pub const NEED_PAGE: &str = "no page is open: use browser_open first";
 pub const STALE: &str = "the page changed; take a snapshot";
 pub const SECRET_REFUSAL: &str =
@@ -86,6 +87,8 @@ struct ThreadState {
     approved_origin: Option<String>,
     /// Ref -> (kind, secret) of the active tab's last snapshot.
     refs: HashMap<String, (String, bool)>,
+    /// The idle close took the window; the next answer says so.
+    idle_closed: bool,
     /// Every origin whose page text this thread has read. Never cleared by an answer: each
     /// source stays a source for every later destination (§7.1).
     read_origins: BTreeSet<String>,
@@ -398,7 +401,8 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             Ok(h) => h,
             Err(e) => return Some(e),
         };
-        Some(match name {
+        let idle_closed = std::mem::take(&mut st.idle_closed);
+        let mut output = match name {
             "browser_open" => self.open(&mut st, gate, &thread, arguments, call),
             "browser_snapshot" => self.snapshot_tool(&mut st, gate, &thread, arguments, call),
             "browser_find" => self.find(&mut st, gate, &thread, arguments, call),
@@ -410,7 +414,32 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
             "browser_fill_form" => self.fill_form(&mut st, gate, &thread, arguments, call),
             "browser_close" => self.close(&mut st, &thread),
             other => ToolOutput::error(format!("{other} {UNSUPPORTED}")),
-        })
+        };
+        if idle_closed {
+            output.text.push_str("\n\n");
+            output.text.push_str(IDLE_CLOSED);
+        }
+        Some(output)
+    }
+
+    /// The idle close (§5.2): every conversation's own window goes, the person's Firefox stays.
+    /// What a conversation read stays on record. Returns whether a window was closed.
+    pub(crate) fn close_idle(&self) -> bool {
+        let threads: Vec<String> = lock(&self.threads)
+            .iter()
+            .filter(|(_, state)| state.scope_open && !state.lost)
+            .map(|(thread, _)| thread.clone())
+            .collect();
+        let mut closed = false;
+        for thread in threads {
+            // A conversation with a call running is not idle.
+            let Ok(mut state) = self.hold(&thread) else { continue };
+            if !self.close(&mut state, &thread).is_error {
+                state.idle_closed = true;
+                closed = true;
+            }
+        }
+        closed
     }
 
     fn blank(&self, st: &mut ThreadState, thread: &str) {
