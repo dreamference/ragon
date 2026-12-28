@@ -7,6 +7,7 @@ import pytest
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
 from dreamference.vllm_server import VLLMServerManager
 from dreamference.vllm_server.model_gate import ModelGate
+from dreamference.vllm_server.psi_guard_unit import PsiGuardUnit
 
 
 def _docker(monkeypatch, returncode, stderr=""):
@@ -23,8 +24,20 @@ def _docker(monkeypatch, returncode, stderr=""):
 
 
 def test_a_refused_docker_stop_is_not_reported_as_stopped(monkeypatch, capsys):
-    _docker(monkeypatch, 1, "Error response from daemon: cannot stop container: permission denied")
+    calls = _docker(
+        monkeypatch, 1, "Error response from daemon: cannot stop container: permission denied"
+    )
+    teardown = []
+    monkeypatch.setattr(
+        PsiGuardUnit, "guard_what_runs", lambda: teardown.append("memory guard") or []
+    )
+    for name in ("stop", "stop_accounts", "stop_web"):
+        monkeypatch.setattr(
+            ModelGate, name, classmethod(lambda cls, *args, name=name: teardown.append(name))
+        )
     assert VLLMServerManager().stop_server(8000) is False
+    assert calls == [["docker", "stop", "dreamference-vllm-8000"]]
+    assert teardown == []
     out = capsys.readouterr().out
     assert "stopped." not in out
     assert "still running" in out
