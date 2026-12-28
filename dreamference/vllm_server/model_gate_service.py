@@ -216,7 +216,7 @@ REFUSED_DRAIN_IDLE_S: Final[float] = 0.25
 REFUSED_BODY_DRAIN_BYTES: Final[int] = 32 * 1024
 HTTP_NOT_FOUND: Final[int] = 404
 IDS_TTL_S: Final[float] = 5.0
-# How long the answer to a question for a missing name stands: wrong names ask no more often.
+# The least time from one question for a missing name to the next: wrong names ask no more often.
 ASK_AGAIN_S: Final[float] = 1.0
 
 # The primary's accounts service (`dreamference/accounts/accounts_service.py`, port `ACCOUNTS_PORT`)
@@ -527,8 +527,9 @@ class ModelGateService:
         self.ids: list[str] = []
         self.listed: Any = None  # the model list the ids came from
         self.ids_at = 0.0
-        self.afresh: list[str] | None = None  # what the last question for a missing name found
-        self.afresh_until = 0.0
+        # What the last question for a missing name found, and when that question was asked.
+        self.afresh: tuple[float, list[str] | None] = (0.0, None)
+        self.afresh_next = 0.0  # not before this may the next one be asked
         self.afresh_lock = asyncio.Lock()
 
     def load_telemetry(self) -> tuple[Any, Any] | None:
@@ -4428,14 +4429,23 @@ class ModelGateService:
         """The engine's ids for a name the kept ones lack; None when it did not answer (#4932).
 
         The kept list may be older than the name, and an engine that does not answer proves
-        nothing: a 404 needs this list. Requests that come while the engine is asked share the
-        answer, and so do those of the next `ASK_AGAIN_S`, so wrong names cannot flood the engine.
+        nothing: a 404 needs this list. It is always the answer to a question asked after the
+        request came in, since the engine may have loaded the name just before that. Requests that
+        wait together share one question, and two questions are `ASK_AGAIN_S` apart, so wrong names
+        cannot flood the engine.
         """
+        came = time.monotonic()
         async with self.afresh_lock:
-            if time.monotonic() >= self.afresh_until:
-                self.afresh = await self.ask_ids()
-                self.afresh_until = time.monotonic() + ASK_AGAIN_S
-            return self.afresh
+            asked, ids = self.afresh
+            if asked > came:
+                return ids
+            # Those who come during this wait share the question that follows it.
+            await asyncio.sleep(max(0.0, self.afresh_next - time.monotonic()))
+            asked = time.monotonic()
+            self.afresh_next = asked + ASK_AGAIN_S  # Also when the caller goes away meanwhile.
+            ids = await self.ask_ids()
+            self.afresh = (asked, ids)
+            return ids
 
     async def unserved(self, model: str) -> tuple[int, dict[str, Any]] | None:
         """The refusal of an adapter's name while no adapters are served (#1706), or None."""
