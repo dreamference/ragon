@@ -5,6 +5,7 @@
 
 import hashlib
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -43,18 +44,53 @@ def test_unlock_leaves_the_request_the_sign_in_reads(capsys) -> None:
     assert "ann is unlocked at its next sign-in" in capsys.readouterr().out
 
 
+def access_log(days_ago: int, text: str, cut: str = "") -> Path:
+    """The web server's file of that UTC day (`public_log.rs`), or an older cut of it."""
+    folder = Path("~/.local/state/dreamference/web-public").expanduser()
+    folder.mkdir(parents=True, exist_ok=True)
+    day = datetime.now(UTC).date() - timedelta(days=days_ago)
+    path = folder / f"access-{day.isoformat()}.log{cut}"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
 def test_log_shows_the_newest_lines_of_the_access_log_in_order(capsys) -> None:
     assert run("log") == 0
     assert "No request from the internet has been logged." in capsys.readouterr().out
-    folder = Path("~/.local/state/dreamference/web-public").expanduser()
-    folder.mkdir(parents=True)
-    (folder / "access-2026-01-01.log").write_text("day-one\n", encoding="utf-8")
-    (folder / "access-2026-01-02.log.1").write_text("two-early\n", encoding="utf-8")
-    (folder / "access-2026-01-02.log").write_text("two-late\ntwo-last\n", encoding="utf-8")
+    access_log(3, "day-one\n")
+    access_log(2, "two-early\n", ".1")
+    access_log(2, "two-late\ntwo-last\n")
     assert run("log", "--lines", "3") == 0
     assert capsys.readouterr().out == "two-early\ntwo-late\ntwo-last\n"
     assert run("log") == 0
     assert capsys.readouterr().out == "day-one\ntwo-early\ntwo-late\ntwo-last\n"
+
+
+def test_log_removes_what_is_past_its_30_days_and_never_shows_it(capsys) -> None:
+    expired = [access_log(31, "old-visitor\n"), access_log(31, "older-visitor\n", ".1")]
+    other = expired[0].with_name("access-notes.log")
+    other.write_text("not-a-day\n", encoding="utf-8")
+    assert run("log") == 0
+    assert capsys.readouterr().out == "No request from the internet has been logged.\n"
+    assert not any(path.exists() for path in expired)
+    assert other.exists()
+    kept = access_log(28, "recent-visitor\n")
+    access_log(31, "old-visitor\n")
+    assert run("log") == 0
+    assert capsys.readouterr().out == "recent-visitor\n"
+    assert kept.exists()
+
+
+def test_log_does_not_show_an_expired_file_it_cannot_remove(capsys, monkeypatch) -> None:
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    path = access_log(31, "old-visitor\n")
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert run("log") == 1
+    out = capsys.readouterr().out
+    assert "old-visitor" not in out
+    assert f"{path} is past its 30 days and could not be removed" in out
 
 
 def test_status_and_renew_with_the_page_off(capsys) -> None:
