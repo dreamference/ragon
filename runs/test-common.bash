@@ -122,4 +122,23 @@ if [[ $(uname -s) == Linux ]]; then
         fi
     done
 fi
+# reviewer-added test: a script that calls check_run_tools itself finds npm where only nvm has it.
+if [[ $(uname -s) == Linux ]]; then
+    fake="$scratch/fake"
+    nvm="$scratch/home/.nvm/versions/node/v24.19.0/bin"
+    mkdir -p "$fake/runs" "$fake/desktop/electron" "$fake/desktop/ui" "$fake/ragon-rs/web" "$nvm" "$scratch/bin"
+    cp "$test_dir/common.bash" "$test_dir/4773.sh" "$fake/runs/"
+    ln -s /usr/bin/* "$scratch/bin/" 2>/dev/null || true
+    rm -f "$scratch/bin/npm"
+    printf '#!/bin/sh\necho stand-in-npm\nexit 1\n' > "$nvm/npm"
+    chmod +x "$nvm/npm"
+    rc=0
+    env HOME="$scratch/home" PATH="$scratch/bin" RUN_REPO="$fake" RUN_PLATFORM=linux \
+        RUN_EVIDENCE="$scratch/evidence-4773" "$BASH" "$fake/runs/4773.sh" > "$scratch/out" 2>&1 || rc=$?
+    if [[ $rc != 1 ]] || ! grep -Fxq stand-in-npm "$scratch/out"; then
+        tail -n 8 "$scratch/out" >&2
+        exit 1
+    fi
+fi
+
 printf 'Bash %s: 15 receipt cases passed\n' "$BASH_VERSION"
