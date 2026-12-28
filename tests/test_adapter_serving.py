@@ -17,6 +17,7 @@ import json
 import os
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -24,6 +25,7 @@ import time
 import types
 import urllib.error
 import urllib.request
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import ClassVar
@@ -2073,6 +2075,277 @@ def test_a_start_that_breaks_off_after_it_took_the_port_leaves_no_list_of_an_eng
         assert gate_list().read_bytes() == first
     else:
         assert listed() == {"rust": AdapterServing.container_path(newer)}
+
+
+def killed(*_args, **_kwargs):
+    os.kill(os.getpid(), signal.SIGKILL)
+
+
+def interrupted(*_args, **_kwargs):
+    raise KeyboardInterrupt
+
+
+def once_it_wrote_the_list(patch, what, port=8000):
+    """Has `what` happen when the gate's list is in place and its writer does not know it yet."""
+    real = pathlib.Path.replace
+
+    def replacing(path, target):
+        done = real(path, target)
+        if pathlib.Path(target) == gate_list(port):
+            what()
+        return done
+
+    patch.setattr(pathlib.Path, "replace", replacing)
+
+
+def once_docker_runs(patch, what):
+    """Has `what` happen when a start is about to have its engine."""
+    docker = subprocess.run
+
+    def running(command, *args, **kwargs):
+        if command[:2] == ["docker", "run"]:
+            what()
+        return docker(command, *args, **kwargs)
+
+    patch.setattr(subprocess, "run", running)
+
+
+def once_the_old_engine_is_gone(patch, what):
+    """Has `what` happen when a start has removed the port's engine and written nothing yet."""
+    real = VLLMServerManager._remove_old_engine
+
+    def removing(self, *args):
+        real(self, *args)
+        what()
+
+    patch.setattr(VLLMServerManager, "_remove_old_engine", removing)
+
+
+@contextlib.contextmanager
+def in_a_process(work):
+    """Runs `work` in a process of its own, with this test's stand-ins; answers with its number."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)  # Threads of the test runner.
+        child = os.fork()
+    if not child:
+        try:
+            work()
+        finally:
+            os._exit(3)
+    try:
+        yield child
+    finally:
+        with contextlib.suppress(ProcessLookupError, ChildProcessError):
+            os.kill(child, signal.SIGKILL)
+            os.waitpid(child, 0)
+
+
+def ends_killed(work):
+    """Runs `work` in a process of its own that kills itself on the way."""
+    with in_a_process(work) as child:
+        _, status = os.waitpid(child, 0)
+        assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL, status
+
+
+def docker_answers(patch, what):
+    """What docker says of the port's engine from now on: "it is gone", "it runs" or "nothing"."""
+    docker = subprocess.run
+
+    def answering(command, *args, **kwargs):
+        if command[:3] != ["docker", "ps", "-q"]:
+            return docker(command, *args, **kwargs)
+        if what == "nothing":
+            raise subprocess.TimeoutExpired(command, 10)
+        running = "c0ffee\n" if what == "it runs" else ""
+        return subprocess.CompletedProcess(command, 0, running, "")
+
+    patch.setattr(subprocess, "run", answering)
+
+
+def comes_next(monkeypatch, mgr, what):
+    """The next command on the port; a start that ends before it has changed anything there."""
+    if what != "a start":
+        (mgr.stop_server if what == "a stop" else mgr.remove_server)(8000)
+        return
+    with monkeypatch.context() as patch:
+        patch.setattr(AdvisorServeOnly, "admission", cut_off)
+        with pytest.raises(SystemExit, match="cut off"):
+            mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+
+
+def serve(mgr):
+    mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8000, background=False)
+
+
+needs_fork = pytest.mark.skipif(not hasattr(os, "fork"), reason="it needs a process it can fork")
+NEXT = ["a start", "a stop", "a removal"]
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("docker_says", ["it is gone", "it runs", "nothing"])
+def test_a_start_interrupted_as_it_writes_its_list_leaves_none_without_an_engine(
+    verified, monkeypatch, engines, living_library, docker_says
+):
+    """#4932: the list is in place, and the interrupt comes before the start knows it."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    newer = install(commit="3" * 40)
+    with monkeypatch.context() as patch:
+        docker_answers(patch, docker_says)
+        once_it_wrote_the_list(patch, interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            serve(mgr)
+    if docker_says == "it is gone":
+        assert not gate_list().exists(), "the gate would give out what no engine has"
+        return
+    assert listed() == {"rust": AdapterServing.container_path(newer)}
+    # What docker could not say then, it says to the next command.
+    comes_next(monkeypatch, mgr, "a stop")
+    assert gate_list().exists() is (docker_says == "it runs")
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+@pytest.mark.parametrize(
+    "where", [once_the_old_engine_is_gone, once_it_wrote_the_list, once_docker_runs]
+)
+def test_whoever_comes_after_a_killed_start_withdraws_the_list_no_engine_has(
+    verified, monkeypatch, engines, living_library, where, following
+):
+    """#4932: the old engine's list or the new one's; the next start may end before the port."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    newer = install(commit="3" * 40)
+    with monkeypatch.context() as patch:
+        where(patch, killed)
+        ends_killed(lambda: serve(mgr))
+    engines.clear()
+    assert gate_list().exists(), "the case needs the list the killed start left"
+    comes_next(monkeypatch, mgr, following)
+    assert not gate_list().exists(), "the gate would give out what no engine has"
+    serve(mgr)
+    assert listed() == {"rust": AdapterServing.container_path(newer)}
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_a_killed_start_of_the_base_alone_leaves_no_list_of_the_engine_it_removed(
+    verified, monkeypatch, engines, following
+):
+    """#4932: it writes no list, and the one of the engine before it has no engine any more."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    AdapterStore.drop("rust")
+    with monkeypatch.context() as patch:
+        once_the_old_engine_is_gone(patch, killed)
+        ends_killed(lambda: serve(mgr))
+    comes_next(monkeypatch, mgr, following)
+    assert not gate_list().exists()
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_the_list_of_a_killed_start_is_known_after_an_adapter_was_taken_off_it(
+    verified, monkeypatch, engines, following
+):
+    """#4932: `adapter remove` writes the list again; it is still the one no engine has."""
+    install()
+    install("cpp", commit="4" * 40)
+    mgr, _ = quiet_server(monkeypatch, engines)
+    with monkeypatch.context() as patch:
+        once_it_wrote_the_list(patch, killed)
+        ends_killed(lambda: serve(mgr))
+    AdapterServing.withdraw("rust")
+    assert list(listed()) == ["cpp"]
+    comes_next(monkeypatch, mgr, following)
+    assert not gate_list().exists()
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_a_silent_docker_leaves_a_killed_starts_list_to_the_command_after(
+    verified, monkeypatch, engines, following
+):
+    """#4932: its engine may run, so nothing is decided until docker answers."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    with monkeypatch.context() as patch:
+        once_it_wrote_the_list(patch, killed)
+        ends_killed(lambda: serve(mgr))
+    listing = gate_list().read_bytes()
+    with monkeypatch.context() as patch:
+        docker_answers(patch, "nothing")
+        comes_next(monkeypatch, mgr, following)
+        assert gate_list().read_bytes() == listing
+    comes_next(monkeypatch, mgr, following)
+    assert not gate_list().exists()
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_a_killed_start_whose_engine_runs_keeps_its_list(verified, monkeypatch, engines, following):
+    """#4932: the engine came all the same; its list is no more in question from then on."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    with monkeypatch.context() as patch:
+        once_docker_runs(patch, killed)
+        ends_killed(lambda: serve(mgr))
+    listing = gate_list().read_bytes()
+    with monkeypatch.context() as patch:
+        docker_answers(patch, "it runs")
+        comes_next(monkeypatch, mgr, following)
+    assert gate_list().read_bytes() == listing
+    comes_next(monkeypatch, mgr, following)
+    assert gate_list().read_bytes() == listing
+
+
+@needs_fork
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_the_list_of_a_start_that_still_runs_is_left_to_it(
+    verified, monkeypatch, engines, following
+):
+    """#4932: its engine is not there yet, and docker says so; the start is alive."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    told, tell = os.pipe()
+
+    def about_to_run():
+        os.write(tell, b".")
+        signal.pause()
+
+    with monkeypatch.context() as patch:
+        once_docker_runs(patch, about_to_run)
+        with in_a_process(lambda: serve(mgr)) as child:
+            os.close(tell)
+            assert os.read(told, 1) == b".", "the start ended early"
+            os.close(told)
+            listing = gate_list().read_bytes()
+            comes_next(monkeypatch, mgr, following)
+            assert os.waitpid(child, os.WNOHANG) == (0, 0), "the case needs the start alive"
+            assert gate_list().read_bytes() == listing
+
+
+@pytest.mark.usefixtures("airgap_off")
+@pytest.mark.parametrize("following", NEXT)
+def test_a_start_that_ended_well_has_nothing_of_its_list_in_question(
+    verified, monkeypatch, engines, following
+):
+    """#4932: only a start that broke off is looked after; an ordinary stop changes no list."""
+    install()
+    mgr, _ = quiet_server(monkeypatch, engines)
+    serve(mgr)
+    listing = gate_list().read_bytes()
+    comes_next(monkeypatch, mgr, following)
+    assert gate_list().read_bytes() == listing
 
 
 @pytest.mark.usefixtures("airgap_off")
