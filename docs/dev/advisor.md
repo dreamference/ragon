@@ -119,7 +119,7 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 ## Drafts (`advisor_drafts`)
 
-`[features] advisor_drafts = true` in the Dreamference config lets the pair of two DGX Spark guess three tokens a step with the model's own draft layer and check them together. It is off by default until its batch review (the switch `advisor-drafts`); `FAST_PAIR` in `dreamference/advisor/env.py` is the one default of this switch and of `advisor_8bit_weights`. On the real pair it gave 16.74 against 9.28 tokens a second, with 120 of 120 answers equal.
+`[features] advisor_drafts = true` in the Dreamference config lets the pair of two DGX Spark guess three tokens a step with the model's own draft layer and check them together. It is off by default until its batch review (the switch `advisor-drafts`); `DRAFTS_ON` in `dreamference/advisor/env.py` is its default. On the real pair it gave 16.74 against 9.28 tokens a second, with 120 of 120 answers equal.
 
 - Set it on both boxes, then run `ragon-admin advisor setup` again on both. Setup writes the count (`StageLayout.drafts`) into the state file, and every start of a stage reads it there. So a pair that runs, an update and a setup that is undone keep the drafts they had, whatever the switch says meanwhile; `status` says when the two differ. Nothing starts a stage by itself after a restart of the box: that takes a setup, which reads the switch.
 - Each half's record names its drafts, so a pair with drafts on one half only is not healthy, and `status` on either box says which half has them. The engine itself would accept such a pair and answer without drafts, so the two never connect: a half 1 with drafts listens on port 7612, one without on port 7611 (with 8-bit weights 7614 and 7613), and half 0 asks the port of its own setup. For every question, and again right before its stage starts, a front with drafts asks the stage at that port whether it is there (milliseconds; it answers without leaving its work). If it is not, the question is refused with status 503 before a stage starts, whole and streamed answers alike, with the text of `status` when the other half's record says that the drafts differ. When the other half is set up anew after that check, stage 0 finds nobody at its port. It waits for a half there, up to the engine's 15 minutes, and ends; the question then gets the same 503.
@@ -131,11 +131,11 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 ## 8-bit weights (`advisor_8bit_weights`)
 
-`[features] advisor_8bit_weights = true` in the Dreamference config lets the pair of two DGX Spark hold at 8 bits the weights that the checkpoint has at 16 (`--weights w8` of the stage program). It is off by default and independent of `advisor_drafts`: all four combinations work.
+The pair of two DGX Spark holds at 8 bits the weights that the checkpoint has at 16 (`--weights w8` of the stage program). This is the default (`EIGHT_BIT_ON` in `dreamference/advisor/env.py`). For 16-bit weights set `[features] advisor_8bit_weights = false` in the Dreamference config of both boxes. The switch is independent of `advisor_drafts`: all four combinations work.
 
 **What it gives.** Answers are written faster: 22.5 tokens a second with drafts (the median of 15 answers to five code prompts, 512 tokens each). An earlier build measured both forms on these prompts: 22.56 against 17.57. A stage also takes 2.6 to 3 GiB less memory.
 
-**What it costs.** Prompts are read about 1.8 times more slowly, and the advisor reads more than it writes. That is why 16-bit weights stay the default. Measured on two DGX Spark with drafts (tracker #10); reading times are medians of ten questions, whole answers are one question per length:
+**What it costs.** Prompts are read about 1.8 times more slowly. Whoever asks long questions and wants short answers is faster with 16-bit weights. Measured on two DGX Spark with drafts (tracker #10); reading times are medians of ten questions, whole answers are one question per length:
 
 | Prompt | Reading, 16-bit | Reading, 8-bit | Whole answer, 16-bit | Whole answer, 8-bit | 8-bit is faster from an answer of |
 |---|---|---|---|---|---|
@@ -145,13 +145,13 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 | 32,000 tokens | 92.3 s | 164.6 s | 203.8 s | 276.0 s | 6,974 tokens |
 | 40,000 tokens | 115.8 s | 205.9 s | 227.9 s | 315.7 s | 7,193 tokens |
 
-So it pays off for long answers after short prompts. The last column is calculated from the reading and writing speeds.
+So 8 bits pay off for long answers after short prompts. The last column is calculated from the reading and writing speeds.
 
 **The answers** are not token for token those of 16-bit weights, and they are as good: of 200 questions, 50 of them with 10,000 to 40,000 tokens, each form got 172 right, and each won 9 that the other lost. An earlier night of 385 pairs with short prompts found no loss either (344 right against 348, p = 0.27). Tool calls were not part of either run.
 
 **The rules are those of drafts.**
 
-- Set it on both boxes, then run `ragon-admin advisor setup` again on both. Setup writes the choice into the state file (`weights`: `"w8"`), and every start of a stage reads it there. A state file without `weights` means 16-bit: with the switch off it is the file of before there was a choice. So an update and a setup that is undone keep what a pair has, whatever the switch or its default says meanwhile, and `status` says when they differ.
+- To change it, set the switch on both boxes, then run `ragon-admin advisor setup` again on both. Setup writes the choice into the state file (`weights`: `"w8"`), and every start of a stage reads it there. A state file without `weights` means 16-bit: with the switch off it is the file of before there was a choice. So a pair from before 8 bits became the default stays at 16 until its setup runs again on both boxes. So an update and a setup that is undone keep what a pair has, whatever the switch or its default says meanwhile, and `status` says when they differ.
 - A Ragon from before this setting does not know the other ports. After going back to one, a pair with 8-bit weights shows as not answering until the setup has run again on both boxes; it then has 16-bit weights.
 - Each half's record names its weights when they are 8-bit. A pair whose halves differ is not healthy, and `status` on either box says which half has which. Each of the four combinations has its own port for the stage link: 7611, and 1 more with drafts and 2 more with 8-bit weights. So halves that differ never connect. A front with 8-bit weights asks for the other half before every question, as one with drafts does, and refuses with status 503 and the text of `status`. A front with neither asks nobody before a question to a healthy pair, and refuses one in the same words once it has seen that the halves differ (see the drafts).
 - The engine refuses such a pair by itself too, unlike one that differs in drafts: the link's `HELLO` names the weights, so stage 0 never comes up and ends with exit code 3 after its 15 minutes, without an answer (`test_weight_form` in the engine's `tests/tools/advisor_pair_cli.py`).

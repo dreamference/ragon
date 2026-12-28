@@ -84,24 +84,25 @@ def refused_as_in_status(pair: list[AdvisorBox], *named: str) -> None:
     assert started(pair[0]) == before
 
 
-def test_a_settings_file_that_names_neither_switch_follows_the_one_default(boxes) -> None:  # noqa: F811
-    """The one test of `FAST_PAIR`: both are off, so the pair of before runs. It changes with that line."""
+def test_a_settings_file_that_names_neither_switch_has_8bit_weights_and_no_drafts(boxes) -> None:  # noqa: F811
+    """The one test of the two defaults: 8-bit weights and no drafts. It changes with those lines."""
     for box in (boxes[1], boxes[0]):
         (box.home / "ragon.toml").write_text("")
         box.setup()
-    assert running(boxes[1]) == [str(boxes[1].program), *expected(boxes[1], False, False)[1:]]
-    assert running(boxes[0]) == front_command(boxes[0], expected(boxes[0], False, False))
+    assert running(boxes[1]) == [str(boxes[1].program), *expected(boxes[1], False, True)[1:]]
+    assert running(boxes[0]) == front_command(boxes[0], expected(boxes[0], False, True))
     said = boxes[0].run("status").stdout
-    assert "drafts: off\n" in said and "weights: 16-bit\n" in said and "keeps" not in said
+    assert "drafts: off\n" in said and "weights: 8-bit\n" in said and "keeps" not in said
     assert ask(boxes)[0] == 200
 
 
-@pytest.mark.parametrize("default", [False, True])
-def test_the_one_default_decides_both_switches_and_only_where_the_file_is_silent(
-    tmp_path: Path, monkeypatch, default: bool
+@pytest.mark.parametrize(("drafts", "eight_bit"), FOUR)
+def test_each_default_decides_its_own_switch_and_only_where_the_file_is_silent(
+    tmp_path: Path, monkeypatch, drafts: bool, eight_bit: bool
 ) -> None:
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    monkeypatch.setattr(advisor_env, "FAST_PAIR", default)
+    monkeypatch.setattr(advisor_env, "DRAFTS_ON", drafts)
+    monkeypatch.setattr(advisor_env, "EIGHT_BIT_ON", eight_bit)
     settings = tmp_path / "ragon.toml"
 
     def chosen(text: str) -> tuple[int, str]:
@@ -109,7 +110,7 @@ def test_the_one_default_decides_both_switches_and_only_where_the_file_is_silent
         env = AdvisorCommand.default_env(str(settings))
         return env.draft, env.weights
 
-    silent = (3, "w8") if default else (0, "")
+    silent = (3 if drafts else 0, "w8" if eight_bit else "")
     assert chosen("") == chosen("[features]\n") == silent
     assert chosen("[features]\nadvisor_drafts = false\nadvisor_8bit_weights = false\n") == (0, "")
     assert chosen("[features]\nadvisor_drafts = true\nadvisor_8bit_weights = true\n") == (3, "w8")
@@ -462,7 +463,8 @@ def test_a_mac_never_has_8bit_weights_also_before_its_first_setup(
         said: list[str] = []
         AdvisorService(each, said.append)._say_needed(AdvisorState(half=1))
         assert [line.split(" is on")[0] for line in said] == [DRAFTS, SWITCH]
-    monkeypatch.setattr(advisor_env, "FAST_PAIR", True)
+    monkeypatch.setattr(advisor_env, "DRAFTS_ON", True)
+    monkeypatch.setattr(advisor_env, "EIGHT_BIT_ON", True)
     settings.write_text("")
     env = AdvisorCommand.default_env(str(settings))
     assert (env.draft, env.weights) == (0, "")
@@ -482,7 +484,8 @@ def test_windows_has_no_8bit_switch_and_says_so(tmp_path: Path, monkeypatch) -> 
     AdvisorService(windows, said.append)._say_not_here()
     assert [line.split(" is on")[0] for line in said] == [DRAFTS, SWITCH]
     windows.drafts = windows.eight_bit = None  # not named: nobody asked for them here
-    monkeypatch.setattr(advisor_env, "FAST_PAIR", True)
+    monkeypatch.setattr(advisor_env, "DRAFTS_ON", True)
+    monkeypatch.setattr(advisor_env, "EIGHT_BIT_ON", True)
     said.clear()
     AdvisorService(windows, said.append)._say_not_here()
     assert (windows.draft, windows.weights, said) == (0, "", [])
