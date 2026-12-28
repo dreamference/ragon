@@ -1590,17 +1590,15 @@ fn an_arabic_line_detected_in_pieces_is_read_from_the_right() {
     let collections: Vec<_> = docs.enabled().cloned().collect();
     let read =
         ragon_docs::read::read(&collections, &format!("documents:{id}"), None, 6000).unwrap();
-    // The page's first line: "تفتح المكتبة صباح يوم الاثنين".
-    let at = |word: &str| {
-        read.text
-            .find(word)
-            .unwrap_or_else(|| panic!("no `{word}` in {:?}", read.text))
-    };
-    assert!(
-        at("تفتح") < at("المكتبة") && at("المكتبة") < at("صباح"),
-        "read in the wrong order: {:?}",
-        read.text
-    );
+    // The page's four lines, every word of each, read from the right.
+    for line in [
+        "تفتح المكتبة صباح يوم الاثنين",
+        "يجب إرجاع الكتب قبل الظهر",
+        "على كل صندوق ملصق مطبوع",
+        "تذكر الفاتورة ثلاثة عشر برميلا",
+    ] {
+        assert!(read.text.contains(line), "no `{line}` in {:?}", read.text);
+    }
 }
 
 /// Tracker #1090: a lock on another file system with the same inode number is not this file's.
