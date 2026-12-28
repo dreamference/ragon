@@ -21,5 +21,53 @@
     {"name": "the status with a word", "request": ["advisor-status", "now"], "exit": null},
     {"name": "the record with a word", "request": ["advisor-record", "all"], "exit": null},
     {"name": "another word", "request": ["advisor"], "exit": null}
-  ]
+  ],
+  "chain": {
+    "about": "Three Macs, each with one stage, as dreamference/node/node_advisor_serve.py answers and ragon-rs/supervisor/src/advisor_chain.rs on a Mac. `stage`: which stage is set up here, null: none. `asker`: whose key asks, by its place in `keys`; the last one is paired and no member. `front`: what stage 0 says of the whole at /v1/models. `broken`: what is wrong here. Every case exits with 0.",
+    "split": "0-15/16-31/32-47",
+    "manifest": "m1",
+    "program": "a stage program\n",
+    "build": "edc8c66e0bb93bfbc77714a012a0c8771c1e78867156ac1bafaafd0878e0071a",
+    "keys": [
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFkdmlzb3ItY2hhaW4ta2V5LW9mLW1hY2hpbmUtMC14",
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFkdmlzb3ItY2hhaW4ta2V5LW9mLW1hY2hpbmUtMS14",
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFkdmlzb3ItY2hhaW4ta2V5LW9mLW1hY2hpbmUtMi14",
+      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFkdmlzb3ItY2hhaW4ta2V5LW9mLW1hY2hpbmUtMy14"
+    ],
+    "cases": [
+      {"name": "the status of stage 0", "stage": 0, "front": "ready", "asker": 1, "request": ["advisor-status"], "stdout": "ready\n"},
+      {"name": "the record of stage 0", "stage": 0, "front": "ready", "asker": 1, "request": ["advisor-record"], "stdout": "{\"half\": 0, \"build\": \"edc8c66e0bb93bfbc77714a012a0c8771c1e78867156ac1bafaafd0878e0071a\", \"manifest\": \"m1\", \"split\": \"0-15/16-31/32-47\"}\n"},
+      {"name": "the status of stage 0 for a node that is no member", "stage": 0, "front": "ready", "asker": 3, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 0 for a node that is no member", "stage": 0, "front": "ready", "asker": 3, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 0 that is down", "stage": 0, "broken": "down", "asker": 1, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 0 that is down", "stage": 0, "broken": "down", "asker": 1, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 1", "stage": 1, "asker": 2, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 1", "stage": 1, "asker": 2, "request": ["advisor-record"], "stdout": "{\"half\": 1, \"build\": \"edc8c66e0bb93bfbc77714a012a0c8771c1e78867156ac1bafaafd0878e0071a\", \"manifest\": \"m1\", \"split\": \"0-15/16-31/32-47\"}\n"},
+      {"name": "the status of stage 1 for a node that is no member", "stage": 1, "asker": 3, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 1 for a node that is no member", "stage": 1, "asker": 3, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 1 that is down", "stage": 1, "broken": "down", "asker": 2, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 1 that is down", "stage": 1, "broken": "down", "asker": 2, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 2", "stage": 2, "asker": 0, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 2", "stage": 2, "asker": 0, "request": ["advisor-record"], "stdout": "{\"half\": 2, \"build\": \"edc8c66e0bb93bfbc77714a012a0c8771c1e78867156ac1bafaafd0878e0071a\", \"manifest\": \"m1\", \"split\": \"0-15/16-31/32-47\"}\n"},
+      {"name": "the status of stage 2 for a node that is no member", "stage": 2, "asker": 3, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 2 for a node that is no member", "stage": 2, "asker": 3, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 2 that is down", "stage": 2, "broken": "down", "asker": 0, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 2 that is down", "stage": 2, "broken": "down", "asker": 0, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 0 for the machine of stage 2", "stage": 0, "front": "ready", "asker": 2, "request": ["advisor-status"], "stdout": "ready\n"},
+      {"name": "the record of stage 1 for the machine of stage 0", "stage": 1, "asker": 0, "request": ["advisor-record"], "stdout": "{\"half\": 1, \"build\": \"edc8c66e0bb93bfbc77714a012a0c8771c1e78867156ac1bafaafd0878e0071a\", \"manifest\": \"m1\", \"split\": \"0-15/16-31/32-47\"}\n"},
+      {"name": "the status of stage 0 while another stage is down", "stage": 0, "front": "loading", "asker": 1, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 0 while another stage is down", "stage": 0, "front": "loading", "asker": 1, "request": ["advisor-record"], "stdout": "{\"half\": 0, \"build\": \"edc8c66e0bb93bfbc77714a012a0c8771c1e78867156ac1bafaafd0878e0071a\", \"manifest\": \"m1\", \"split\": \"0-15/16-31/32-47\"}\n"},
+      {"name": "the status of stage 0 whose front does not answer", "stage": 0, "asker": 1, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 2 whose process number is another process now", "stage": 2, "broken": "pid", "asker": 1, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 0 whose process number is another process now", "stage": 0, "front": "ready", "broken": "pid", "asker": 1, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 2 without a file of its model", "stage": 2, "broken": "model", "asker": 1, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 0 without a file of its model", "stage": 0, "front": "ready", "broken": "model", "asker": 1, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of stage 2 with another program than setup recorded", "stage": 2, "broken": "program", "asker": 1, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of stage 0 with another program than setup recorded", "stage": 0, "front": "ready", "broken": "program", "asker": 1, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of a stage that three machines do not have", "stage": 3, "asker": 1, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the status of a machine that is not set up yet", "stage": null, "asker": 1, "request": ["advisor-status"], "stdout": "not ready\n"},
+      {"name": "the record of a machine that is not set up yet", "stage": null, "asker": 1, "request": ["advisor-record"], "stdout": "not ready\n"},
+      {"name": "the key of a machine that is not set up yet", "stage": null, "asker": 1, "request": ["advisor-key"], "stdout": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGFkdmlzb3ItdmVjdG9yLWtleS1vZi10aGlzLWJveC0x\n"}
+    ]
+  }
 }
