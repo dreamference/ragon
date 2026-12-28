@@ -1,8 +1,5 @@
 # Advisor on three Macs (preview)
 
-!!! warning "This release cannot set it up yet"
-    Setup needs an engine program for the Mac, `ragon-mac-stage`, and releases do not include it yet. A Mac's own node program also does not answer the requests that the three machines send each other. Until a release has both, setup says what is missing and changes nothing.
-
 The [advisor](advisor.md) is a second, larger model that a session can ask for advice when a task is stuck. This preview spreads such a model over three Macs that you paired, for example three Mac minis. Each Mac holds one part of the model, called a stage. A question goes through all three stages, one after the other, so all three must be there for an answer.
 
 While a Mac holds a stage, its own model server is off, because the memory is not enough for both. That is so on the first Mac too, where you work: your sessions need a model from another node, for example a DGX Spark. Three Macs alone give you an advisor and no session. Search and speech on the three Macs go on.

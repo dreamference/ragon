@@ -132,7 +132,7 @@ def test_the_page_on_three_macs_promises_nothing_and_quotes_the_product() -> Non
     service = (REPO / "dreamference" / "advisor" / "service.py").read_text(encoding="utf-8")
 
     assert page.startswith("# Advisor on three Macs (preview)\n")
-    assert "This release cannot set it up yet" in page and "off unless you switch it on" in page
+    assert "cannot set it up" not in page and "off unless you switch it on" in page
     assert "[features]\nadvisor_mac_chain = true" in page
     assert "Speed: measured later" in page and "Memory for each stage: measured later" in page
     assert not re.search(r"\d\s*(?:GB|GiB|tokens|seconds|minutes)", page)
