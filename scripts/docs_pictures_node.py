@@ -11,6 +11,8 @@ container: Admin shows that machine, and its host name must not be one the pictu
 `RAGON_DOCS_WEB=<dir>` points `desktop/electron/e2e/docs-pictures.e2e.ts` at it.
 """
 
+from __future__ import annotations
+
 import argparse
 import json
 import os
@@ -54,6 +56,43 @@ class OneModel(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def serves(record: Path) -> bool:
+    """Whether `web/server.json` says the server bound `PORT`.
+
+    It is written only after the bind, in a folder this run made, so no other program's listener can
+    put it there.
+    """
+    try:
+        return json.loads(record.read_text())["port"] == PORT
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
+def answers(url: str) -> bool:
+    """Whether the server at `url` answers, with any status."""
+    try:
+        urllib.request.urlopen(url, timeout=5).close()
+    except urllib.error.HTTPError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def started(web: subprocess.Popen[bytes], record: Path, url: str) -> bool:
+    """Waits until the server this run started is the one at `url`; False when it never is.
+
+    Another listener may hold the port, and the child takes a while to notice: an answer alone does
+    not say whose server it is.
+    """
+    deadline = time.monotonic() + WAIT_SECONDS
+    while not (serves(record) and answers(url + "login") and web.poll() is None):
+        if web.poll() is not None or time.monotonic() > deadline:
+            return False
+        time.sleep(0.5)
+    return True
 
 
 def main() -> int:
@@ -104,19 +143,11 @@ def main() -> int:
         ]  # fmt: skip
         with subprocess.Popen(command, env=env) as web:
             url = f"http://127.0.0.1:{PORT}/"
-            deadline = time.monotonic() + WAIT_SECONDS
-            while True:
-                try:
-                    urllib.request.urlopen(url + "login", timeout=5).close()
-                    break
-                except urllib.error.HTTPError:
-                    break  # it answered
-                except (urllib.error.URLError, OSError):
-                    if web.poll() is not None or time.monotonic() > deadline:
-                        web.kill()
-                        sys.stderr.write("ragon web did not answer\n")
-                        return 1
-                    time.sleep(0.5)
+            # The login is published only for this child.
+            if not started(web, ragon_home / "web" / "server.json", url):
+                web.kill()
+                sys.stderr.write(f"ragon web did not start on port {PORT}\n")
+                return 1
             for name, value in (("password", password), ("user", USER), ("url", url)):
                 (base / name).write_text(value + "\n")
             return web.wait()
