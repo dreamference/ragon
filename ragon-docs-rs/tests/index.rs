@@ -3875,6 +3875,58 @@ fn another_session_takes_over_indexing() {
 }
 
 #[test]
+#[cfg(unix)]
+fn unreadable_documents_drop_stale_text_and_retry() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let folder = home.join("Documents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let report = folder.join("report.txt");
+    let other = folder.join("other.txt");
+    std::fs::write(&report, "old quartz passage").unwrap();
+    std::fs::write(&other, "temporary emerald passage").unwrap();
+    index_fixed(&home, "", false);
+
+    let db = ragon_docs::config::db_path("documents");
+    let conn = ragon_docs::store::open_rw(&db).unwrap();
+    let doc_id = |path: &str| -> i64 {
+        conn.query_row("SELECT id FROM documents WHERE path = ?", [path], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    let chunks = |id| -> i64 {
+        conn.query_row(
+            "SELECT count(*) FROM chunks WHERE doc_id = ?",
+            [id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let report_id = doc_id("report.txt");
+    let other_id = doc_id("other.txt");
+    assert_eq!((chunks(report_id), chunks(other_id)), (1, 1));
+
+    std::fs::write(&report, b"now contains a NUL\0 byte and cannot be indexed").unwrap();
+    let permissions = std::fs::metadata(&other).unwrap().permissions();
+    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0)).unwrap();
+    assert!(
+        std::fs::File::open(&other).is_err(),
+        "run as an unprivileged user"
+    );
+    index_fixed(&home, "", false);
+    assert_eq!((chunks(report_id), chunks(other_id)), (0, 0));
+    assert_eq!(doc_id("other.txt"), other_id);
+
+    std::fs::set_permissions(&other, permissions).unwrap();
+    index_fixed(&home, "", false);
+    assert_eq!(doc_id("other.txt"), other_id);
+    assert_eq!(chunks(other_id), 1);
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn a_session_scans_again_after_the_scan_interval() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
