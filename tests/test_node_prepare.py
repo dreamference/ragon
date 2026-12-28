@@ -70,6 +70,7 @@ def test_a_step_still_missing_afterwards_fails_and_is_named(monkeypatch, as_root
     assert "Still to do: advertising." in capsys.readouterr().out
 
 
+@pytest.mark.skipif(node_prepare.pwd is None, reason="sudo node prepare needs POSIX accounts")
 @pytest.mark.parametrize("level", ["off", "on", None], ids=["online", "airgapped", "unresolved"])
 def test_sudo_prepare_uses_installing_users_airgap_setting(
     monkeypatch, tmp_path, as_root, fake_ragon_airgapped, capsys, level
