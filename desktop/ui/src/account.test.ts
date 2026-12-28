@@ -87,7 +87,9 @@ describe("the one rule of the account gate (#4314)", () => {
     const unnamed = { primaryId: undefined, apiKeyId: undefined };
     const confirmed = [ann, state({ apiKey: true }), state({ accounts: false }), state({ setup: true })];
     expect(confirmed.map((each) => accountConfirmed({ ...each, ...unnamed }))).toEqual([true, true, true, true]);
-    expect(confirmed.map((each) => windowOwner({ ...each, ...unnamed }))).toEqual([null, null, null, null]);
+    const owners = confirmed.map((each) => windowOwner({ ...each, ...unnamed }));
+    expect(owners[2]).not.toBeNull();
+    expect([owners[0], owners[1], owners[3]]).toEqual([null, null, null]);
     // Nobody signed in, a sign-in without its name, and what only a node that answers can say.
     const open = [null, state(), state({ signedIn: true }), state({ signedIn: true, user: " " }), { ...ann, reachable: false }, { ...ann, error: "busy" }, { ...ann, replaced: { name: "x", id: "x", certificate: "0f" } }];
     expect(open.map(accountConfirmed)).toEqual(open.map(() => false));

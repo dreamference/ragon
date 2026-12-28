@@ -20,12 +20,17 @@ export const OTHER_ACCOUNT = "It cannot be confirmed that this window still belo
 
 /**
  * Which account the window's words belong to, to be compared after a wait (#4288), or null when that cannot be told: nobody
- * is confirmed, or without the ids. Each is named with its node, so none is taken for another; display names may be shared.
+ * is confirmed, or without the ids. A confirmed model server without accounts can name itself by host.
  */
 export function windowOwner(state: AccountState | null): string | null {
   const who = whoIsIn(state);
-  const node = state?.primaryId;
-  return who && who.id !== null && node?.trim() ? JSON.stringify([who.kind, node, who.id]) : null;
+  if (!state || !who || who.id === null) return null;
+  if (state.primaryId?.trim()) return JSON.stringify([who.kind, state.primaryId, who.id]);
+  if (who.kind === "no accounts") {
+    const host = state.primary?.trim() || state.node?.trim();
+    if (host) return JSON.stringify(["no accounts", "host", host, who.id]);
+  }
+  return null;
 }
 
 /**
