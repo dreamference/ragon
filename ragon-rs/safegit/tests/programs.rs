@@ -7,23 +7,22 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+#[path = "../../tests/support/own_main.rs"]
+mod own_main;
+
 const CASE: &str = "RAGON_PROGRAMS_CASE";
 /// The relative names of the project from inside it: none may lead to a program there.
 const RELATIVE: [&str; 3] = [".", "", "../project"];
 
-type Case = (&'static str, fn(), fn(&Layout));
-const CASES: &[Case] = &[("the_projects_own_git_is_not_started", start_git, the_projects_own_git_is_not_started)];
-
 struct Layout {
     root: PathBuf,
-    case: &'static str,
 }
 
 impl Layout {
-    fn new(case: &'static str) -> Self {
-        let root = std::env::temp_dir().join(format!("ragon-programs-{case}-{}", std::process::id()));
+    fn new() -> Self {
+        let root = std::env::temp_dir().join(format!("ragon-safegit-programs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        let layout = Self { root, case };
+        let layout = Self { root };
         layout.stand_in("project", "git");
         layout.stand_in("tools", "git");
         layout
@@ -35,11 +34,11 @@ impl Layout {
         std::fs::copy(std::env::current_exe().unwrap(), folder.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))).unwrap();
     }
 
-    /// What the case says when it runs in the project with this search path.
+    /// What the asking says when it runs in the project with this search path.
     fn run(&self, path: &[&Path]) -> String {
         let out = Command::new(std::env::current_exe().unwrap())
             .current_dir(self.root.join("project"))
-            .env(CASE, self.case)
+            .env(CASE, "1")
             .env("PATH", std::env::join_paths(path).unwrap())
             .output()
             .unwrap();
@@ -60,7 +59,8 @@ fn start_git() {
     }
 }
 
-fn the_projects_own_git_is_not_started(layout: &Layout) {
+fn the_projects_own_git_is_not_started() {
+    let layout = Layout::new();
     let tools = layout.root.join("tools");
     for relative in RELATIVE {
         let said = layout.run(&[Path::new(relative), &tools]);
@@ -77,15 +77,8 @@ fn main() {
         println!("started in {}", own.parent().unwrap().file_name().unwrap().to_string_lossy());
         return;
     }
-    if let Ok(asked) = std::env::var(CASE) {
-        let (_, inside, _) = CASES.iter().find(|(name, ..)| *name == asked).unwrap();
-        return inside();
+    if std::env::var_os(CASE).is_some() {
+        return start_git();
     }
-    let mut failed = 0;
-    for (name, _, check) in CASES {
-        let ended = std::panic::catch_unwind(|| check(&Layout::new(name)));
-        println!("test {name} ... {}", if ended.is_ok() { "ok" } else { "FAILED" });
-        failed += u32::from(ended.is_err());
-    }
-    assert_eq!(failed, 0, "{failed} of {} failed", CASES.len());
+    own_main::run(&[("the_projects_own_git_is_not_started", the_projects_own_git_is_not_started)]);
 }

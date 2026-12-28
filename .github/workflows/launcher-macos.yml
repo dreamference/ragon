@@ -42,7 +42,8 @@ jobs:
     needs: select
     if: ${{ needs.select.outputs.run == 'true' && (inputs.full || vars.LAUNCHER_MACOS_CI == 'true' || github.event_name == 'workflow_dispatch') }}
     runs-on: macos-15
-    timeout-minutes: 120
+    # Without a cache the job took 111 minutes on 24 December; on 27 December the build alone took 118 (#5089).
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Only the pinned upstream fork; the ragon-engine submodule plays no part in the tests.

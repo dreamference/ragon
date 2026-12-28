@@ -4,10 +4,13 @@
 //! of this test (no harness), and each says which folder it lies in. `nice` starts what it was given,
 //! looked up again as the real one does.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ragon_delegate::exec::{RunSpec, Runner, SystemRunner, absolute_program};
+
+#[path = "../../tests/support/own_main.rs"]
+mod own_main;
 
 const CASE: &str = "RAGON_PROGRAMS_CASE";
 
@@ -37,6 +40,16 @@ fn main() {
         }
         return;
     }
+    own_main::run(&[
+        ("the_projects_own_program_is_not_started", the_projects_own_program_is_not_started),
+        ("a_batch_run_does_not_start_the_projects_own_program", a_batch_run_does_not_start_the_projects_own_program),
+        ("a_batch_run_looks_on_its_own_search_path", a_batch_run_looks_on_its_own_search_path),
+    ]);
+}
+
+/// Runs one test with the stand-ins' folder and a way to run a case in its project.
+fn with_stand_ins(test: impl FnOnce(&dyn Fn(&str) -> PathBuf, &dyn Fn(&str, &[&Path]) -> String)) {
+    let own = std::env::current_exe().unwrap();
     let root = std::env::temp_dir().join(format!("ragon-delegate-programs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let stand_in = |folder: &str, name: &str| {
@@ -48,7 +61,6 @@ fn main() {
     }
     stand_in("tools", "nice");
     stand_in("only-nice", "nice");
-    let (tools, only_nice, other) = (root.join("tools"), root.join("only-nice"), root.join("other"));
     let run = |case: &str, path: &[&Path]| {
         let out = Command::new(&own)
             .current_dir(root.join("project"))
@@ -58,21 +70,35 @@ fn main() {
             .unwrap();
         String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
     };
-    let here = Path::new(".");
-    let (mixed, alone) = (run("plain", &[here, &tools]), run("plain", &[here]));
-    let batch = run("batch", &[here, &tools]);
-    let batch_alone = run("batch", &[here, &only_nice]);
-    let own_path = run(&format!("path={}", other.display()), &[here, &tools]);
+    test(&|folder| root.join(folder), &run);
     let _ = std::fs::remove_dir_all(&root);
-    assert!(mixed.contains("started in tools"), "{mixed}");
-    assert!(mixed.contains(&format!("named {}", tools.display())), "{mixed}");
-    assert!(!alone.contains("started in"), "{alone}");
-    assert!(alone.contains("refused: ") && alone.contains("tool was not found"), "{alone}");
-    println!("test the_projects_own_program_is_not_started ... ok");
-    assert!(batch.contains("nice in tools") && batch.contains("started in tools"), "{batch}");
-    assert!(!batch_alone.contains("started in"), "{batch_alone}");
-    assert!(batch_alone.contains("refused: ") && batch_alone.contains("tool was not found"), "{batch_alone}");
-    println!("test a_batch_run_does_not_start_the_projects_own_program ... ok");
-    assert!(own_path.contains("started in other"), "the run's own search path counts: {own_path}");
-    println!("test a_batch_run_looks_on_its_own_search_path ... ok");
+}
+
+fn the_projects_own_program_is_not_started() {
+    with_stand_ins(|folder, run| {
+        let (here, tools) = (Path::new("."), folder("tools"));
+        let (mixed, alone) = (run("plain", &[here, &tools]), run("plain", &[here]));
+        assert!(mixed.contains("started in tools"), "{mixed}");
+        assert!(mixed.contains(&format!("named {}", tools.display())), "{mixed}");
+        assert!(!alone.contains("started in"), "{alone}");
+        assert!(alone.contains("refused: ") && alone.contains("tool was not found"), "{alone}");
+    });
+}
+
+fn a_batch_run_does_not_start_the_projects_own_program() {
+    with_stand_ins(|folder, run| {
+        let here = Path::new(".");
+        let batch = run("batch", &[here, &folder("tools")]);
+        let alone = run("batch", &[here, &folder("only-nice")]);
+        assert!(batch.contains("nice in tools") && batch.contains("started in tools"), "{batch}");
+        assert!(!alone.contains("started in"), "{alone}");
+        assert!(alone.contains("refused: ") && alone.contains("tool was not found"), "{alone}");
+    });
+}
+
+fn a_batch_run_looks_on_its_own_search_path() {
+    with_stand_ins(|folder, run| {
+        let said = run(&format!("path={}", folder("other").display()), &[Path::new("."), &folder("tools")]);
+        assert!(said.contains("started in other"), "the run's own search path counts: {said}");
+    });
 }

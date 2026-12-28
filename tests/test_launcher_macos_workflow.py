@@ -50,6 +50,11 @@ def test_it_tests_the_launcher_and_the_supervisor_in_the_export_never_in_codex()
     assert "codex/" not in run
 
 
+def test_the_time_limit_leaves_room_for_a_build_without_a_cache():
+    """The build alone took 118 minutes on GitHub's Mac, so a limit of 120 cancelled the tests (#5089)."""
+    assert workflow()["jobs"]["launcher"]["timeout-minutes"] >= 180
+
+
 def test_the_workflow_has_read_only_permissions():
     assert workflow()["permissions"] == {"contents": "read"}
 
