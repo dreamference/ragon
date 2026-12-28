@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import cache
@@ -308,8 +309,9 @@ COUNTED: Final[dict[str, dict[str, str]]] = {
 NAMED: Final[re.Pattern[str]] = re.compile(
     r"(?<![A-Za-z0-9_-])(?=[a-z]*[A-Z-])[A-Za-z][A-Za-z0-9]+(?:-[A-Za-z0-9]+)*(?![A-Za-z0-9])"
 )
-# Such a name where it labels the measurement behind it: nothing but spaces or a colon between them.
-LABEL: Final[re.Pattern[str]] = re.compile(rf"({NAMED.pattern})[\s:\uff1a]*$")
+# A name that at least this share of the translations leave as it is, is the name of a product, a system or a company;
+# they translate every other word.
+KEPT: Final[float] = 0.75
 # The languages that write no space between words.
 UNSPACED: Final[frozenset[str]] = frozenset({"ja", "zh"})
 
@@ -547,32 +549,81 @@ def exchanged(text: str, other: str, matched: list[tuple[Figure, Figure]]) -> bo
     return False
 
 
-def label(text: str, one: Figure) -> str:
-    """Return the name that stands directly before a figure, as the label of a benchmark bar does, or nothing."""
-    name = LABEL.search(text[: one.span[0]])
-    return name[1] if name and name[1] not in UNITS else ""
-
-
-def relabelled(text: str, other: str, matched: list[tuple[Figure, Figure]]) -> bool:
-    """Return True when a measurement stands under another label in the translated text than in the English one.
-
-    Only a figure with a unit and a name directly before it in English is compared: a date or a version number has
-    no unit, and the word before it is translated. A translation may word a measurement so that no name
-    stands there; then the name must still stand somewhere in it as often as in English.
-    """
-    for one, its in matched:
-        name = label(text, one)
-        if not name or one.units == {""}:
-            continue
-        theirs = label(other, its)
-        if theirs != name and (theirs or times(name, other) < times(name, text)):
-            return True
-    return False
+def named(text: str) -> frozenset[str]:
+    """Return the names in a text, and whatever else is written like one."""
+    return frozenset(name[0] for name in NAMED.finditer(text)) - UNITS.keys()
 
 
 def times(name: str, text: str) -> int:
-    """Return how often a name stands in a text as a word of its own."""
-    return len(re.findall(rf"(?<![A-Za-z0-9_-]){re.escape(name)}(?![A-Za-z0-9_-])", text))
+    """Return how often a name stands in a text, also as a part of a compound: German "Apple-Silicon-Mac"."""
+    return len(re.findall(rf"(?<![A-Za-z0-9]){re.escape(name)}s?(?![A-Za-z0-9])", text))
+
+
+def measured(text: str, style: Style) -> list[tuple[int, int]]:
+    """Return where the figures with a unit stand in a text."""
+    return [one.span for one in figures(text, style, READINGS[0]) if one.units != {""}]
+
+
+def products(blocks: list[tuple[list[str], list[list[str]]]], style: Style) -> frozenset[str]:
+    """Return the names of the products that the site's figures are about, as the English pages name them.
+
+    They stand in the first cell of a table row with a measurement, among other words; a product's name is one that
+    the translations leave as it is. What labels a benchmark bar is a name in any case.
+
+    Args:
+        blocks: The lines of each English block, and those of its translations.
+        style: How English writes figures.
+    """
+    kept: Counter[str] = Counter()
+    every: Counter[str] = Counter()
+    heads: set[str] = set()
+    labels: set[str] = set()
+    for lines, others in blocks:
+        text = "\n".join(lines)
+        for name in named(text):
+            stands = times(name, text)
+            every[name] += len(others)
+            kept[name] += sum(times(name, "\n".join(other)) == stands for other in others)
+        found = [(line, measured(line, style)) for line in lines] if len(lines) > 1 else []
+        if any(spans for _, spans in found):
+            heads |= named(lines[0])
+        for line, spans in found[1:]:
+            if spans and spans[-1][1] == len(line):
+                labels |= named(line)
+    return labels | {name for name in heads if kept[name] >= KEPT * every[name]}
+
+
+def same_products(lines: list[str], style: Style, others: list[str], names: frozenset[str]) -> bool:
+    """Return True when each line of a translated block names the products of the English line.
+
+    A bar of a table and a cell are lines of their own, so a figure keeps the product of its bar and of its row.
+    Within a line, products on two sides of a measurement stay on their sides: the languages turn "Linux on AMD
+    Ryzen" around, and may put a product before or behind its figure, but keep the order of two measurements.
+
+    Args:
+        lines: The lines of the English block.
+        style: How English writes figures.
+        others: The lines of the translated one.
+        names: The names of products.
+    """
+    if not any(c.isdigit() for line in lines for c in read(line, style)[1]):
+        return True
+    if len(lines) != len(others):
+        return False
+    longest = sorted(names, key=lambda name: (-len(name), name))
+    said = re.compile(rf"(?<![A-Za-z0-9])({'|'.join(map(re.escape, longest))})s?(?![A-Za-z0-9])")
+    for line, other in zip(lines, others, strict=True):
+        theirs = [name[1] for name in said.finditer(other)] if names else []
+        ours = [(name[1], name.start()) for name in said.finditer(line)] if names else []
+        if len(ours) != len(theirs):
+            return False
+        at = 0
+        for end in [*(start for start, _ in measured(line, style)), len(line)]:
+            group = [name for name, start in ours[at:] if start < end]
+            if sorted(group) != sorted(theirs[at : at + len(group)]):
+                return False
+            at += len(group)
+    return True
 
 
 def figures(
@@ -638,7 +689,7 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
             left.remove(match)
             matched.append((figure, match))
         else:
-            if not (left or exchanged(text, other, matched) or relabelled(text, other, matched)):
+            if not (left or exchanged(text, other, matched)):
                 return True
     return False
 

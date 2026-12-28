@@ -223,17 +223,24 @@ class Section:
     blocks: list[str] = field(default_factory=list)
     rows: set[int] = field(default_factory=set)
     tops: set[int] = field(default_factory=set)
+    cells: dict[int, list[str]] = field(default_factory=dict)
 
     def whole(self) -> str:
         """Return the section's text."""
         return "\n\n".join(self.blocks)
 
-    def add_row(self, text: str, top: bool) -> None:
-        """Add a table row; ``top`` is true for the first one of a table."""
+    def add_row(self, text: str, top: bool, cells: list[str]) -> None:
+        """Add a table row; ``top`` is true for the first one of a table, ``cells`` are the lines of its cells."""
         self.rows.add(len(self.blocks))
+        self.cells[len(self.blocks)] = cells
         if top:
             self.tops.add(len(self.blocks))
         self.blocks.append(text)
+
+    def lines(self) -> list[list[str]]:
+        """Return the lines of the title and of each block: a row has one for each cell, paragraph and bar."""
+        blocks = [self.cells.get(number, [block]) for number, block in enumerate(self.blocks)]
+        return [[self.title], *blocks]
 
     def pieces(self) -> list[tuple[int, ...]]:
         """Return the passages to cut, each as the numbers of its blocks.
@@ -320,16 +327,30 @@ class Section:
         """Return the digits of the text, sorted: a translation states the same figures."""
         return sorted(unicodedata.digit(one) for one in self.whole() if one.isdigit())
 
-    def agrees(self, style: figures.Style, other: Section, other_style: figures.Style) -> bool:
-        """Return True when a translation states the same prices and figures in the same places.
+    def agrees(
+        self,
+        style: figures.Style,
+        other: Section,
+        other_style: figures.Style,
+        names: frozenset[str] = frozenset(),
+    ) -> bool:
+        """Return True when a translation states the same prices and figures in the same places, of the same products.
 
         Args:
             style: How this section's language, English, writes figures.
             other: The translated section, cut into the same blocks.
             other_style: How its language writes figures.
+            names: The names of the products on the pages.
         """
-        return self.digits() == other.digits() and figures.agree(
-            [self.title, *self.blocks], style, [other.title, *other.blocks], other_style
+        return (
+            self.digits() == other.digits()
+            and figures.agree(
+                [self.title, *self.blocks], style, [other.title, *other.blocks], other_style
+            )
+            and all(
+                figures.same_products(lines, style, theirs, names)
+                for lines, theirs in zip(self.lines(), other.lines(), strict=True)
+            )
         )
 
 
@@ -344,6 +365,10 @@ def site_builder(root: Path) -> Any:
         sys.modules[name] = module
         spec.loader.exec_module(module)
     return sys.modules[name]
+
+
+# Stands between the lines of a table's cell while a page is read; ``str.split`` takes it for a space.
+LINE: Final[str] = "\x1f"
 
 
 class PageReader(HTMLParser):
@@ -361,14 +386,15 @@ class PageReader(HTMLParser):
         self._row: list[str] | None = None
         self._top = False
 
-    def block(self, row: bool = False) -> None:
-        """Close the running paragraph, heading text or table row."""
+    def block(self, row: list[str] | None = None) -> None:
+        """Close the running paragraph, heading text or table row, which comes with its cells as they were read."""
         said = re.sub(r" +([,.;:)])", r"\1", " ".join("".join(self._text).split()))
         self._text.clear()
         if said:
             section = self.sections[-1][1]
-            if row:
-                section.add_row(said, self._top)
+            if row is not None:
+                lines = (" ".join(line.split()) for cell in row for line in cell.split(LINE))
+                section.add_row(said, self._top, [line for line in lines if line])
                 self._top = False
             else:
                 section.blocks.append(said)
@@ -404,7 +430,7 @@ class PageReader(HTMLParser):
         elif tag in ("td", "th") and self._row is not None:
             self._row.append("")
         elif tag in ("p", "li", "div", "span", "br"):
-            self._add(" ")
+            self._add(LINE if tag in ("p", "li", "div", "br") else " ")
 
     def handle_endtag(self, tag: str) -> None:
         """Close what ``handle_starttag`` opened."""
@@ -417,17 +443,17 @@ class PageReader(HTMLParser):
             self._text.clear()
             self._open(title)
         elif tag == "tr" and self._row is not None:
-            cells = [" ".join(cell.split()) for cell in self._row]
-            self._row = None
+            row, self._row = self._row, None
+            cells = [" ".join(cell.split()) for cell in row]
             if not self._head:
                 self._head, self._top = cells, True
             elif len(cells) > 1:
                 self._text.append(labelled(self._head, cells))
-                self.block(row=True)
+                self.block(row)
         elif tag in ("p", "li", "div", "pre") and self._row is None and self._heading is None:
             self.block()
         elif tag in ("p", "li", "div", "span"):
-            self._add(" ")
+            self._add(LINE if tag in ("p", "li", "div", "br") else " ")
 
     def handle_data(self, data: str) -> None:
         """Keep the visible text."""
@@ -639,6 +665,7 @@ class SiteIndex:
             ]
 
         passages: list[Passage] = []
+        pages: list[tuple[list[Section], dict[str, list[Section]]]] = []
         for render, path, name in SITE_PAGES:
             english = read(
                 next(one for one in languages if one["code"] == "en"), render, path, name
@@ -654,11 +681,22 @@ class SiteIndex:
                 for code, sections in others.items()
                 if [(len(section.blocks), section.rows) for section in sections] == shape
             }
+            pages.append((english, others))
+        names = figures.products(
+            [
+                (lines, [sections[number].lines()[place] for sections in others.values()])
+                for english, others in pages
+                for number, section in enumerate(english)
+                for place, lines in enumerate(section.lines())
+            ],
+            styles["en"],
+        )
+        for english, others in pages:
             for number, section in enumerate(english):
                 same = {
                     code: sections[number]
                     for code, sections in others.items()
-                    if section.agrees(styles["en"], sections[number], styles[code])
+                    if section.agrees(styles["en"], sections[number], styles[code], names)
                 }
                 for piece in section.pieces():
                     local = {code: other.passage(piece) for code, other in same.items()}
