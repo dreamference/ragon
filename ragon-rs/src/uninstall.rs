@@ -503,7 +503,7 @@ pub fn run_cli(args: &[String]) -> i32 {
     };
     #[cfg(unix)]
     if options.node && let Some(mac) = mac::Mac::here() {
-        return uninstall_mac_node(&mac, args, &options, &exe, bin);
+        return uninstall_mac_node(&mac, args, &options, &exe, bin, crate::update_rollback::undo_before_uninstall);
     }
     let is_node = !cfg!(windows) && ragon_node_locator::is_node();
     if options.node && cfg!(windows) {
@@ -541,8 +541,15 @@ pub fn run_cli(args: &[String]) -> i32 {
 /// `--node` on a Mac: the node, then this user's client. The node's own ragon, which goes with the
 /// node, can do the first half alone (the client may be gone already).
 #[cfg(unix)]
-fn uninstall_mac_node(mac: &mac::Mac, args: &[String], options: &Options, exe: &Path, bin: PathBuf) -> i32 {
-    let undo = match crate::update_rollback::undo_before_uninstall() {
+fn uninstall_mac_node(
+    mac: &mac::Mac,
+    args: &[String],
+    options: &Options,
+    exe: &Path,
+    bin: PathBuf,
+    rollback: impl FnOnce() -> Result<Option<crate::update_rollback::Undo>, String>,
+) -> i32 {
+    let undo = match rollback() {
         Ok(undo) => undo,
         Err(reason) => {
             eprintln!("❌ Not uninstalled: {reason}.");
