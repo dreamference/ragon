@@ -184,6 +184,47 @@ mod tests {
     }
 
     #[test]
+    fn colliding_root_names_keep_both_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = Repo {
+            root: dir.path().to_path_buf(),
+            main_root: dir.path().to_path_buf(),
+            is_git: false,
+        };
+        let scip = dir.path().join("input.scip");
+        std::fs::write(&scip, b"").unwrap();
+        for (root, symbol) in [("part one", "first"), ("part-one", "second")] {
+            let input = dir.path().join(format!("{symbol}.db"));
+            let db = rusqlite::Connection::open(&input).unwrap();
+            db.execute_batch("CREATE TABLE global_symbols (id INTEGER PRIMARY KEY, symbol TEXT);")
+                .unwrap();
+            db.execute("INSERT INTO global_symbols VALUES (1, ?1)", [symbol])
+                .unwrap();
+            drop(db);
+            install(
+                &repo,
+                RunEntry {
+                    indexer: "scip-python".into(),
+                    root: root.into(),
+                    ..Default::default()
+                },
+                &input,
+                &scip,
+            )
+            .unwrap();
+        }
+        let manifest = Manifest::load(&repo.scip_dir());
+        for (root, expected) in [("part one", "first"), ("part-one", "second")] {
+            let run = &manifest.runs[&key("scip-python", root)];
+            let db = rusqlite::Connection::open(repo.scip_dir().join(&run.store)).unwrap();
+            let symbol: String = db
+                .query_row("SELECT symbol FROM global_symbols", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(symbol, expected);
+        }
+    }
+
+    #[test]
     fn slug_and_key_format_root_names() {
         assert_eq!(slug("rust-analyzer", ""), "rust-analyzer-root");
         assert_eq!(
