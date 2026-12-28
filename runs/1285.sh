@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=5 needs=none platform=linux,spark scope=shared
+# est_minutes=5 needs=none platform=linux,spark scope=shared tools=python3.11
 # covers: The built bridge on a real homeserver with separate accounts: who can read a room, for all six points of the issue.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

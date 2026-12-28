@@ -4,6 +4,30 @@ $ErrorActionPreference = 'Stop'
 # Capture native failures ourselves so diagnostics reach the evidence log.
 $PSNativeCommandUseErrorActionPreference = $false
 
+function Get-MissingRunTools([string]$ScriptPath) {
+    $tools = @()
+    foreach ($line in Get-Content -LiteralPath $ScriptPath) {
+        if ($line -match '^\s*$') { continue }
+        if ($line -notmatch '^\s*#') { break }
+        $comment = $line -creplace '^\s*#', ''
+        if ($comment -cmatch '(?:^|\s)tools=(\S+)') { $tools = $Matches[1] -split ',' }
+    }
+    $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
+    foreach ($tool in $tools) {
+        if ($tool -cin @('pytest', 'python3.11')) {
+            if (!(Get-Command -Name $python -CommandType Application -ErrorAction SilentlyContinue)) {
+                $tool
+                continue
+            }
+            $check = if ($tool -ceq 'pytest') { 'import pytest' } else { 'import sys; sys.exit(sys.version_info < (3, 11))' }
+            & $python -c $check 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { $tool }
+        } elseif (!(Get-Command -Name $tool -CommandType Application -ErrorAction SilentlyContinue)) {
+            $tool
+        }
+    }
+}
+
 function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) {
     $fixture = $null
     $result = 'FAIL'
@@ -19,6 +43,11 @@ function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) 
         if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64' -or
             [Environment]::OSVersion.Platform -ne 'Win32NT') {
             throw 'This proof requires Windows x64'
+        }
+        $missing = @(Get-MissingRunTools $MyInvocation.ScriptName)
+        if ($missing.Count) {
+            Write-Output ("TOOLS-MISSING " + ($missing -join ' '))
+            exit 75
         }
         $source = (Resolve-Path -LiteralPath $env:RUN_REPO).Path
         $evidence = (New-Item -ItemType Directory -Force -Path $env:RUN_EVIDENCE).FullName

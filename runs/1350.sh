@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=30 needs=none platform=mac scope=platform-specific
+# est_minutes=30 needs=none platform=mac scope=platform-specific tools=cargo,npm
 # covers: Mac LaunchAgent, scheduled app-server and packaged runner checks, plus refusal without a scheduler. Windows and the ragon web launchd tick are separate.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

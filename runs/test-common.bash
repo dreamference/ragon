@@ -103,7 +103,8 @@ chmod +x "$HOME/.cargo/bin/run-tool-5086"
 PYTHON_CHECK_STATUS=0 "$BASH" "$scratch/tools.bash" > "$scratch/out" 2>&1
 grep -Fxq proof-ran "$scratch/out"
 grep -q 'RUN-RESULT issue=1234 result=PASS' "$scratch/out"
-unset RUN_PYTHON
+cp "$HOME/.cargo/bin/run-tool-5086" "$HOME/.cargo/bin/npm"
+export PATH="$HOME/.cargo/bin:$PATH" PYTHON_CHECK_STATUS=0
 
 # A Linux script must refuse a kit built from another commit before it uses it.
 if [[ $(uname -s) == Linux ]]; then
@@ -121,4 +122,4 @@ if [[ $(uname -s) == Linux ]]; then
         fi
     done
 fi
-printf 'Bash %s: 13 receipt cases passed\n' "$BASH_VERSION"
+printf 'Bash %s: 15 receipt cases passed\n' "$BASH_VERSION"

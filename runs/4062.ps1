@@ -1,4 +1,4 @@
-# est_minutes=4 needs=none platform=windows scope=platform-specific
+# est_minutes=4 needs=none platform=windows scope=platform-specific tools=npm.cmd
 # covers: Windows packaged desktop Decline and source phone-page vectors. Live phone and packaged desktop on Linux are separate.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '4062' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {

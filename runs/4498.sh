@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux scope=shared kit=none
+# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=python3.11
 # The product-side checks use pytest's temporary service-manager fixtures.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1

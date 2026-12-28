@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=150 needs=none platform=mac scope=platform-specific kit=none
+# est_minutes=150 needs=none platform=mac scope=platform-specific kit=none tools=cargo
 # covers: 20 unfiltered browser crate passes on macOS 12.3 arm64 with real Chromium and concurrent product tests. Keeps the first recurring DevTools startup failure.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

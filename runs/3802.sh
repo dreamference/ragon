@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=12 needs=none platform=mac,linux scope=platform-specific
+# est_minutes=12 needs=none platform=mac,linux scope=platform-specific tools=npm
 # covers: Unit request fields and packaged approval and routing smoke. Packaged checks do not assert additionalPermissions, grantRoot, or synced network host.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

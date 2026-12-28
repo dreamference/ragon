@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=25 needs=screen platform=mac scope=platform-specific
+# est_minutes=25 needs=screen platform=mac scope=platform-specific tools=npm
 # covers: Three steer/access, two restart, and three remote-session cases in the same arm64 package.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
