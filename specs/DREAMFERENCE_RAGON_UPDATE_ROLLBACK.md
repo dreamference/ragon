@@ -210,7 +210,7 @@ The same service starts containers by the launch record (§3), so that a version
 - A container that only the other version made is not removed. It stays down as if a person had stopped it.
 - An update stops containers, which afterwards looks like the stop of a person. So what was written down when the version was left decides which ones run again, also for a new version, which has no containers of its own yet, and for a version whose rollback failed. What was decided later wins: a stop by the guard against a full memory or by a person, and a restart policy that a person took away. That is looked up again right before each container is started, because the ones before it can take minutes. Between the note and the return of the version a stop by a person cannot be told from the one of the update.
 - Such a start counts for `on-failure:<number>` as any other one. It is written to `containers.tries` before Docker is asked, and settled afterwards or by the next run, so it also counts when the run is cut off in between. A container that ran is started once more even if the number is used up, because it had not crashed.
-- An undo of the set-up puts back what is still on the list before it gives the restart policies back. In its last run, in a later boot, an entry that still cannot be put back goes if the container that it would replace is there: that one stays, and the service says so. If that one is gone, or the entry's own container does not start, the entry stays, and the undo ends only when it is served. The message names the file to remove for whoever wants to do without the container.
+- An undo of the set-up puts back what is still on the list before it gives the restart policies back. In its last run, in a later boot, an entry that still cannot be put back goes if the container that it would replace is there: that one stays, and the service says so. It also runs as before if a run that was cut off had stopped it: right before that stop the entry gets the last start of that container, which tells this stop from the one of a person. If that one is gone, or a container that has to start does not, the entry stays, and the undo ends only when it is served. The message names the file to remove for whoever wants to do without the container.
 - Docker makes what a list says with every right. So `containers.wanted`, and the `containers.json` of a version, are read only if nobody but an administrator can write them. Otherwise the run ends with an error that names the file, and touches no container.
 - A container that was made again shows the ID of its image, and not the name, in `docker inspect`.
 
@@ -227,6 +227,9 @@ The states of an entry of `containers.wanted`, by what has its name when a run l
 | The container that the list names for removal | removes it, makes the old one, starts it if it ran | goes | `a_version_that_comes_back_gets_its_own_containers`, `a_container_that_is_made_again_has_its_anonymous_volumes` |
 | The same, and an image, a folder, a volume or a revision is missing | says what, removes nothing | stays | `a_container_that_cannot_be_put_back_says_why_and_keeps_no_other_down` |
 | The same, in the last run of the undo | says why, and that one keeps its place | goes | `the_undo_gives_a_container_up_in_the_next_boot` |
+| The same, and a run that was cut off had stopped it | says why, and starts that one again | goes | `the_undo_starts_again_what_a_cut_off_run_stopped` |
+| The same, and it does not start | says why | stays | `the_undo_keeps_its_list_until_what_it_stopped_runs_again` |
+| The same, stopped by a person | says why, and it stays down | goes | `the_undo_starts_nothing_again_that_a_person_stopped` |
 | Nothing: a run was cut off after the removal | makes it | goes | `the_undo_makes_a_container_whose_return_was_interrupted` |
 | Nothing, and it cannot be made | says why, also in the last run of the undo | stays | `the_undo_keeps_a_missing_container_on_the_list_until_it_is_made` |
 | One that an earlier run has made and started | nothing | goes | `an_entry_that_was_already_served_changes_nothing` |
@@ -255,7 +258,8 @@ Then the service, for each entry of `containers.wanted`:
 
 | Step | On the disk | The next run |
 |---|---|---|
-| The replacement is stopped | the entry, with the ID of the replacement | removes it and goes on |
+| The stop of a replacement that is up is noted | the entry, with the ID and the last start of the replacement | takes the note away if it still runs, and begins again |
+| The replacement is stopped | the same | removes it and goes on; the last run of the undo starts it again if the old one cannot be made |
 | The replacement is removed | the entry | makes the container |
 | The container is made | the entry; the container has the label of the version | knows it by the label and starts it |
 | The start is noted in `containers.tries` | the entry, and a start that was only begun | Docker shows no new start, so it counts for nothing, and the container is started |
