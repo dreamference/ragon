@@ -273,6 +273,71 @@ describe("managed worktrees", () => {
       expect(run(ignored, "for-each-ref") + run(ignored, "status", "--porcelain")).toBe(before);
     }, 45_000);
 
+    /** A commit made here that only a tag made here names, and no HEAD log that tells of it. */
+    const tagOnly = (ignored: string, ...options: string[]) => {
+      commitIn(ignored);
+      run(ignored, "tag", ...options, "kept");
+      run(ignored, "reset", "-q", "--hard", "HEAD~1");
+      run(ignored, "reflog", "expire", "--expire=now", "--all");
+    };
+    it.each([
+      ["expired", (ignored: string) => tagOnly(ignored)],
+      ["expired, and the tag is annotated", (ignored: string) => tagOnly(ignored, "-a", "-m", "kept")],
+      ["off", (ignored: string) => {
+        run(ignored, "config", "core.logAllRefUpdates", "false");
+        fs.rmSync(path.join(ignored, ".git", "logs"), { recursive: true });
+        tagOnly(ignored);
+      }],
+      ["expired, and git gc packed the clone", (ignored: string) => { tagOnly(ignored); run(ignored, "gc", "-q", "--prune=now"); }],
+      // git gc leaves objects/info/packs behind; these leave less, and set-head makes the clone look younger than its packed tags.
+      ["expired, and its tags and objects were packed one by one", (ignored: string) => {
+        tagOnly(ignored);
+        run(ignored, "repack", "-a", "-d", "-n", "-q");
+        run(ignored, "pack-refs", "--all");
+        run(ignored, "remote", "set-head", "origin", "--delete");
+        run(ignored, "remote", "set-head", "origin", "main");
+      }],
+      ["expired, and only its tags were packed", (ignored: string) => {
+        tagOnly(ignored);
+        run(ignored, "pack-refs");
+        run(ignored, "remote", "set-head", "origin", "--delete");
+        run(ignored, "remote", "set-head", "origin", "main");
+      }],
+    ])("are not removed while only a tag made in an ignored clone names a commit and its HEAD log is %s", async (_state, work) => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      work(ignored);
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/build\/lib is a git repository of its own.*tag/);
+      expect(run(ignored, "log", "-1", "--format=%s", "kept")).toBe("work");
+    }, 45_000);
+
+    it.each([
+      ["was once at a release only a tag of its remote names", (ignored: string) => { run(ignored, "switch", "-q", "--detach", "v0"); run(ignored, "switch", "-q", "main"); }],
+      ["is at such a release", (ignored: string) => run(ignored, "switch", "-q", "--detach", "v0")],
+    ])("are removed when a clean clone in an ignored folder %s", async (_state, visit) => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      visit(ignored);
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(fs.existsSync(checkout)).toBe(false);
+    }, 45_000);
+
+    // Git keeps no sure sign of where these tags came from, so the worktree stays and the notice says why.
+    it.each([
+      ["git gc packed the clone", (ignored: string) => run(ignored, "gc", "-q")],
+      ["the tag was fetched after the clone was made", (ignored: string) => {
+        const upstream = path.join(ignored, "..", "..", "..", "upstream");
+        run(path.dirname(ignored), "clone", "-q", run(ignored, "remote", "get-url", "origin"), upstream);
+        run(upstream, "commit", "-q", "--allow-empty", "-m", "later release");
+        run(upstream, "tag", "v2");
+        run(upstream, "push", "-q", "origin", "v2");
+        run(ignored, "fetch", "-q", "--tags");
+      }],
+    ])("are not removed, and the notice says why, when only a tag names a commit and %s", async (_state, change) => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      change(ignored);
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/build\/lib is a git repository of its own.*cannot tell/);
+      expect(fs.existsSync(ignored)).toBe(true);
+    }, 45_000);
+
     it("are removed when a clone in an ignored folder is clean and every commit is on its remote", async () => {
       const { source, root, checkout, ignored } = await ignoredClone();
       expect(run(ignored, "tag", "--no-merged", "origin/main")).toBe("v0");
