@@ -126,18 +126,24 @@ fn counters(dir: &Path) -> Value {
 
 #[test]
 fn a_peer_that_came_just_before_the_stop_is_heard() {
-    let (_home, dir, mut store) = running();
-    let sent = event("app", "desktop.send");
-    // Held still, so that every peer waits at the door when the stop comes.
-    store.signal("-STOP");
-    for _ in 0..8 {
-        let mut peer = UnixStream::connect(socket(&dir, "app")).unwrap();
-        peer.write_all(&frames(&sent, 3)).unwrap();
+    for sign in ["the leash", "SIGTERM"] {
+        let (_home, dir, mut store) = running();
+        let sent = event("app", "desktop.send");
+        // Held still, so that every peer waits at the door when the stop comes.
+        store.signal("-STOP");
+        for _ in 0..8 {
+            let mut peer = UnixStream::connect(socket(&dir, "app")).unwrap();
+            peer.write_all(&frames(&sent, 3)).unwrap();
+        }
+        if sign == "SIGTERM" {
+            store.signal("-TERM");
+        } else {
+            drop(store.0.stdin.take());
+        }
+        store.signal("-CONT");
+        assert_eq!(store.end(), Some(0), "{sign}");
+        assert_eq!(stored(&dir), vec![sent; 24], "{sign}");
     }
-    store.signal("-TERM");
-    store.signal("-CONT");
-    assert_eq!(store.end(), Some(0));
-    assert_eq!(stored(&dir), vec![sent; 24]);
 }
 
 #[test]
