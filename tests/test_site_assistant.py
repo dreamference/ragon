@@ -763,6 +763,17 @@ def _alone(site: SiteIndex, passage: Passage, tmp_path: Path, language: str = "e
     return _text(events)
 
 
+def _sizing(site: SiteIndex, code: str) -> str:
+    """Return what is shown beside "users are unlimited": what the page says of one machine's users."""
+    import languages
+
+    passage = site.core[_number(site, "Ragon for companies: Sizing") - 1]
+    shown = passage.local.get(code, passage)
+    # A translation whose figures cannot be matched is not shown (ja, vi and zh today).
+    note = f"{languages.ENGLISH_ONLY[code]}\n" if shown is passage and code != "en" else ""
+    return f"{note}{shown.title}\n{shown.text}"
+
+
 def _free_half(text: str) -> bool:
     return "the software is free and open source" in text and "\nFree\n" in text
 
@@ -1415,10 +1426,11 @@ def test_a_passage_is_shown_from_the_page_in_the_visitors_language(
     events = list(_assistant(tmp_path, model, site).answer(question, page))
     code = reads[:2]
     passage = site.core[number - 1].local.get(code, site.core[number - 1])
-    # What it costs comes with it, from the same language's page.
+    # What it costs comes with it, and what one machine serves, from the same language's page.
     plans = site.core[_number(site, "Ragon for companies", "Three plans") - 1].local.get(code)
     plans = plans or site.core[_number(site, "Ragon for companies", "Three plans") - 1]
-    assert _text(events) == "\n\n".join(f"{one.title}\n{one.text}" for one in (passage, plans))
+    shown = [f"{one.title}\n{one.text}" for one in (passage, plans)]
+    assert _text(events) == "\n\n".join([*shown, _sizing(site, code)])
     assert events[-1]["sources"][0]["url"].startswith(f"/{code}/companies/")
     language = next(one for one in BUILDER.languages() if one["code"] == code)
     page_text = BUILDER.render_companies(language, BUILDER.languages())
@@ -1693,7 +1705,9 @@ def test_a_translation_with_a_wrong_price_falls_back_to_english(
     for code in OTHERS:
         model = FakeModel(chooses=str(number), reads=f"{code}: What does Enterprise cost?")
         events = list(_assistant(tmp_path, model, index).answer("¿?", code))
-        assert _text(events) == f"{languages.ENGLISH_ONLY[code]}\n{plans.title}\n{plans.text}"
+        # Only the plans are in English: the passage that comes with them has no wrong figure.
+        english = f"{languages.ENGLISH_ONLY[code]}\n{plans.title}\n{plans.text}"
+        assert _text(events) == f"{english}\n\n{_sizing(site, code)}"
 
 
 # What is put at each place of a price: a sign, a unit, a word, another currency or another figure.
@@ -1793,7 +1807,9 @@ def test_a_price_with_a_sign_or_a_unit_falls_back_to_english(
     for code in OTHERS:
         model = FakeModel(chooses=str(number), reads=f"{code}: What does Enterprise cost a year?")
         events = list(_assistant(tmp_path, model, index).answer("\u00bf?", code))
-        assert _text(events) == f"{languages.ENGLISH_ONLY[code]}\n{plans.title}\n{plans.text}"
+        # Only the plans are in English: the passage that comes with them has no wrong figure.
+        english = f"{languages.ENGLISH_ONLY[code]}\n{plans.title}\n{plans.text}"
+        assert _text(events) == f"{english}\n\n{_sizing(site, code)}"
 
 
 @pytest.mark.parametrize(
@@ -2491,9 +2507,10 @@ def test_plans_companion_requires_both_halves_and_unlimited_users_pairs_with_siz
     whole = companies.read_text(encoding="utf-8")
     rest = whole.split('<h2 id="plans">')[1]
     cards = rest[rest.index('<div class="cp-three">') : rest.index('<h2 id="features">')]
+    lead = "<p>{{companies.page_lead}}</p>\n"
     without = {
-        # The opening, which says that the software is free, gets an address of its own.
-        "free": whole.replace("<h1>", '<h1 id="opening">'),
+        # The sentence which says that the software is free moves below a heading of its own.
+        "free": whole.replace(lead, "") + f'<h2 id="opening">{{{{companies.title}}}}</h2>\n{lead}',
         # The plans move below another heading; the sentence above them stays.
         "paid": whole.replace(cards, "<p>See below.</p>\n")
         + f'<h2 id="cards">{{{{companies.page_plans_title}}}}</h2>\n{cards}',
