@@ -19,8 +19,10 @@ from pathlib import Path
 from typing import Final
 
 from dreamference.config import DreamferenceConfig
+from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.node.service_key import ServiceKey
 
+HTTP_SCHEME: Final[str] = "http"
 LOG_NAME: Final[str] = "first-run.log"
 # What one command line of `ragon-admin` is when run from this same Python, wherever it is installed.
 ADMIN_CODE: Final[str] = "import sys; from dreamference.cli import main; sys.exit(main())"
@@ -171,7 +173,11 @@ class FirstRun:
             # A second `init` must not restart a server that already answers.
             return True, f"already serving {wanted}"
         start = cls.log_size(log)
-        if cls.admin(log, config, config_path, ["server", "start", *model_flag]) != 0:
+        address = urllib.parse.urlparse(config.vllm_host)
+        if address.scheme != HTTP_SCHEME or address.port is None:
+            return False, "the local model server requires an http:// address with an explicit port"
+        command = ["server", "start", "--port", str(cls.local_server_port(config)), *model_flag]
+        if cls.admin(log, config, config_path, command) != 0:
             return False, cls.airgap_refusal(log, start) or "the model server did not start"
         return True, f"serving {wanted}"
 
@@ -314,6 +320,23 @@ class FirstRun:
             bool: True for a loopback URL.
         """
         return urllib.parse.urlparse(config.vllm_host).hostname in LOOPBACK_NAMES
+
+    @classmethod
+    def local_server_port(cls, config: DreamferenceConfig, port: int | None = None) -> int:
+        """Resolve the port of the server managed on this machine.
+
+        Args:
+            config: The active configuration, which may instead name a remote server.
+            port: An explicit command-line port, when supplied.
+
+        Returns:
+            The explicit port, the loopback URL's port, or the default local server port.
+        """
+        if port is not None:
+            return port
+        if not cls.serves_here(config):
+            return DEFAULT_MODEL_PORT
+        return urllib.parse.urlparse(config.vllm_host).port or DEFAULT_MODEL_PORT
 
     @classmethod
     def duration(cls, seconds: float) -> str:

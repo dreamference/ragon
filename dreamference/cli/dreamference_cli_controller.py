@@ -2084,14 +2084,12 @@ class DreamferenceCLIController:
         Returns:
             str: The running server's engine, or why it cannot be told; empty with no server.
         """
-        from urllib.parse import urlparse
-
         from dreamference.cli.first_run import FirstRun
 
         # A container here says nothing about a server on another machine.
         if not FirstRun.serves_here(config):
             return "unknown (the server is on another machine)" if healthy else ""
-        port = urlparse(config.vllm_host).port or DEFAULT_MODEL_PORT
+        port = FirstRun.local_server_port(config)
         inspected = cls._container_config(f"dreamference-vllm-{port}")
         return cls._engine_fact(inspected) if inspected or healthy else ""
 
@@ -2511,7 +2509,6 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--port",
             type=int,
-            default=DEFAULT_MODEL_PORT,
             help="Port for the model server's /v1 API",
         )
         start_server_parser.add_argument(
@@ -2659,7 +2656,7 @@ class DreamferenceCLIController:
             else "Stop the running model server",
         )
         stop_parser.add_argument(
-            "--port", type=int, default=DEFAULT_MODEL_PORT, help="Port of the server to stop"
+            "--port", type=int, help="Port of the server to stop"
         )
         stop_parser.add_argument(
             "--diffusion-port",
@@ -2676,7 +2673,7 @@ class DreamferenceCLIController:
             else "Remove the model server's container",
         )
         remove_parser.add_argument(
-            "--port", type=int, default=DEFAULT_MODEL_PORT, help="Port of the server to remove"
+            "--port", type=int, help="Port of the server to remove"
         )
         remove_parser.add_argument(
             "--diffusion-port",
@@ -2698,7 +2695,6 @@ class DreamferenceCLIController:
         server_logs_parser.add_argument(
             "--port",
             type=int,
-            default=DEFAULT_MODEL_PORT,
             help="Port of the server to tail logs for",
         )
 
@@ -2716,7 +2712,6 @@ class DreamferenceCLIController:
         logs_parser.add_argument(
             "--port",
             type=int,
-            default=DEFAULT_MODEL_PORT,
             help="Port of the server to tail logs for",
         )
 
@@ -6461,6 +6456,8 @@ class DreamferenceCLIController:
             cls.display_header()
             sys.exit(0 if clear_tensorizer_cache() else 1)
         elif args.command == _ARG_ENDPOINTS:
+            from dreamference.cli.first_run import FirstRun
+
             cls.display_header()
             table = Table(
                 title="Available Endpoints (standard /v1 API)",
@@ -6492,8 +6489,11 @@ class DreamferenceCLIController:
             cred_table = Table(title="OpenAPI-compatible Credentials", show_header=False)
             cred_table.add_column("Key", style="bold cyan")
             cred_table.add_column("Value", style="white")
-            cred_table.add_row("Base URL (localhost)", f"http://localhost:{DEFAULT_MODEL_PORT}/v1")
-            cred_table.add_row("Base URL (LAN IP)", f"http://{local_ip}:{DEFAULT_MODEL_PORT}/v1")
+            port = FirstRun.local_server_port(config)
+            cred_table.add_row("Base URL (localhost)", f"http://localhost:{port}/v1")
+            cred_table.add_row("Base URL (LAN IP)", f"http://{local_ip}:{port}/v1")
+            if not FirstRun.serves_here(config):
+                cred_table.add_row("Configured base URL", f"{config.vllm_host.rstrip('/')}/v1")
             if ModelMatrixRegistry.diffusion_enabled():
                 cred_table.add_row(
                     "Diffusion model URL", f"http://localhost:{DEFAULT_DIFFUSION_PORT}/v1"
@@ -6509,6 +6509,10 @@ class DreamferenceCLIController:
             )
 
         elif args.command == _ARG_SERVER:
+            from dreamference.cli.first_run import FirstRun
+
+            if hasattr(args, "port"):
+                args.port = FirstRun.local_server_port(config, args.port)
             if args.server_command == _ARG_START:
                 cls._handle_server_start(args, config, raw_argv)
             if args.server_command == _ARG_STOP:
@@ -6916,10 +6920,13 @@ class DreamferenceCLIController:
                 print("✅ ragon's app-server daemon stopped.")
 
         elif args.command == _ARG_LOGS:
+            from dreamference.cli.first_run import FirstRun
+
             cls.display_header()
-            vllm_mgr = VLLMServerManager(host=f"http://localhost:{args.port}")
+            port = FirstRun.local_server_port(config, args.port)
+            vllm_mgr = VLLMServerManager(host=f"http://localhost:{port}")
             try:
-                vllm_mgr.show_request_logs(port=args.port)
+                vllm_mgr.show_request_logs(port=port)
             except KeyboardInterrupt:
                 print("\nStopped tailing logs.")
 
