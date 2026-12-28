@@ -7736,3 +7736,46 @@ def test_swe_bench_container_argv_makes_a_mocked_sudo_fail(bench):
     at = stripped.index("--security-opt")
     del stripped[at : at + 2]
     assert sudo_in_container(["docker", *stripped], image).returncode == 0
+
+
+@pytest.mark.parametrize("failure", ["pull", "docker run", "prepare", "legacy"])
+def test_a_failed_pull_is_tried_again_on_resume(bench, monkeypatch, failure):
+    instance = "acme__widget-1"
+    store = SweBenchRunStore("r1")
+    docker = bench["docker"]
+    # Pin a valid image before simulating an infrastructure failure during the agent phase.
+    SweBenchEvaluator.validate("verified", [instance], bench["settings"])
+    with monkeypatch.context() as settings:
+        if failure == "pull":
+            docker.present.clear()
+            docker.unpullable.add(f"{REPOSITORY}:acme-widget-1")
+        elif failure in {"docker run", "prepare"}:
+            docker_run = docker.run
+
+            def broken(args, *extra, **kwargs):
+                if (failure == "docker run" and args[0] == "run") or (
+                    failure == "prepare" and PREPARE_SCRIPT in args
+                ):
+                    return subprocess.CompletedProcess(args, 1, "", "test infrastructure failure")
+                return docker_run(args, *extra, **kwargs)
+
+            settings.setattr(docker, "run", broken)
+        if failure != "legacy":
+            assert run(bench, instances=[instance]) == 0
+            assert store.state(instance)["status"] == "error"
+            assert store.predictions() == []
+        else:
+            assert run(bench, instances=[instance]) == 0
+            store.predictions_path.unlink()
+            store.append_prediction(instance, "model", "")
+            store.write_state(
+                instance,
+                {"status": "error", "notes": ["the image could not be pulled"]},
+            )
+            assert SweBenchEvaluator.grade(store, bench["settings"])[instance]["empty"]
+    docker.unpullable.clear()
+    assert run(bench, evaluate=True) == 0
+    assert store.state(instance)["status"] == "done"
+    [prediction] = store.predictions()
+    assert prediction["model_patch"]
+    assert store.grading(1)["results"][instance]["resolved"]
