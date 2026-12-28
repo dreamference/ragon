@@ -107,7 +107,10 @@ def test_the_homebrew_check_runs_for_each_mac_build_without_a_secret() -> None:
     found = job("build-clients.yml", "homebrew")
     build = job("build-clients.yml", "build")
     assert found["needs"] == ["build"]
-    assert found["if"] == "${{ contains(inputs.targets || 'apple-darwin', 'apple-darwin') }}"
+    assert found["name"] == "Homebrew install - ${{ matrix.target }}"
+    # Not skipped because another leg of `build` is red; skipped when no Mac was asked for.
+    asked = "contains(inputs.targets || 'apple-darwin', 'apple-darwin')"
+    assert found["if"] == "${{ !cancelled() && " + asked + " }}"
     matrix = dict(found["strategy"]["matrix"])
     assert matrix.pop("exclude") == [{"target": "x86_64-unknown-linux-gnu"}]
     assert matrix == build["strategy"]["matrix"]
