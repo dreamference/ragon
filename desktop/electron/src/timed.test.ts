@@ -60,7 +60,7 @@ vi.mock("node:child_process", async (original) => {
     if (keeps) holder.keepers.push(child);
     if (builds) holder.builders.push(child);
     if (builds && holder.late) {
-      const [stay, late] = [child.stdio[6] as import("node:stream").Writable, holder.late];
+      const [stay, late] = [(child.stdio as unknown as import("node:stream").Writable[])[6], holder.late];
       const end = stay.end.bind(stay) as () => typeof stay;
       stay.end = (() => { setTimeout(end, late); return stay; }) as typeof stay.end;
     }
