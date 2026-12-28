@@ -809,6 +809,44 @@ async fn a_threads_files_are_listed_and_given_and_never_at_air_gap_on() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 }
 
+#[tokio::test]
+async fn ask_browser_download_requires_the_owner_and_a_file_in_that_question() {
+    let _env = AIRGAP_ENV.lock().await;
+    let scratch = scratch("ask-download");
+    let server = Server::new(config(&scratch.dir, 3100, Vec::new())).unwrap();
+    let owner = sign_in(&server).await;
+    let root = server.ask_root();
+    let folder = ragon_web_server::ask::new_folder(&root).unwrap();
+    let other = ragon_web_server::ask::new_folder(&root).unwrap();
+    ragon_web_server::ask::link_thread(&root, "question", &folder).unwrap();
+    ragon_web_server::ask::link_thread(&root, "other", &other).unwrap();
+    std::fs::create_dir(folder.join("output")).unwrap();
+    std::fs::write(folder.join("output/report.zip"), "file bytes").unwrap();
+    std::fs::write(other.join("other.txt"), "outside the question").unwrap();
+    std::fs::hard_link(other.join("other.txt"), folder.join("linked.txt")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&other, folder.join("elsewhere")).unwrap();
+
+    let code = auth::issue_login_code(&server.config.state_dir).unwrap();
+    let (_, headers, _) = call(&server, request("GET", &format!("/login?code={code}&bridge=1")).body(Body::empty()).unwrap()).await;
+    let bridge = headers[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap();
+    let download = "/api/ask/download?thread=question&name=output%2Freport.zip";
+    let get = |uri: &str, cookie: &str| request("GET", uri).header(header::COOKIE, cookie).body(Body::empty()).unwrap();
+    assert_eq!(call(&server, get(download, "")).await.0, StatusCode::UNAUTHORIZED);
+
+    let (status, headers, body) = call(&server, get(download, &owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/octet-stream");
+    assert_eq!(headers[header::CONTENT_DISPOSITION], "attachment; filename=\"report.zip\"; filename*=UTF-8''report.zip");
+    assert_eq!(body, "file bytes");
+    assert_eq!(call(&server, get(download, bridge)).await.0, StatusCode::FORBIDDEN);
+    for name in ["other.txt", "linked.txt", "elsewhere/other.txt", "%2Foutput%2Freport.zip", "output%2F..%2Fother.txt", "C%3Aother.txt"] {
+        let uri = format!("/api/ask/download?thread=question&name={name}");
+        assert_eq!(call(&server, get(&uri, &owner)).await.0, StatusCode::NOT_FOUND, "{name}");
+    }
+    assert_eq!(call(&server, get("/api/ask/download?thread=other&name=output%2Freport.zip", &owner)).await.0, StatusCode::NOT_FOUND);
+}
+
 /// `/api/ask/file` sends no file over 100 MB (tracker #3086): a sparse file one byte over the cap is
 /// refused with 413 and the same folder's small file still goes; `/api/ask/files` lists both.
 #[tokio::test]
