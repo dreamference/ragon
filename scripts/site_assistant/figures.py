@@ -470,9 +470,10 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
         other_style: How its language writes figures.
     """
     if other_style.code == TELUGU and (mac := MAC_REQUIREMENTS.search(text)):
-        # Match both complete clauses, including which minimum belongs to which Mac.
+        # Match both complete clauses, including which minimum belongs to which Mac, and compare the rest.
         telugu = f"(M2 లేదా కొత్తది, {mac[1]} GB+; M5: {mac[2]} GB+ చేత్తో;"
-        other = other.replace(telugu, mac[0], 1)
+        if telugu in other:
+            text, other = text.replace(mac[0], "(", 1), other.replace(telugu, "(", 1)
     english = figures(text, style, READINGS[0])
     # A space between two groups of digits may stand between thousands, or between two figures.
     for pattern in READINGS:
