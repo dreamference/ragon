@@ -18,8 +18,6 @@ import { appEnv, holdTurn, packagedExe, welcomed, workMode, type SeededChat } fr
 import { hasCallOutput, patchItem, shellCallItem, startStub, userTexts, type Stub, type StubResponder } from "./real-stub";
 
 const out = process.env.RAGON_DOCS_PICTURES ?? "";
-// The first launch names the machine the model runs on.
-process.env.RAGON_E2E_STUB_NODE = "my-node";
 const size = { width: 1280, height: 800 };
 
 let stub: Stub | null = null;
@@ -29,6 +27,7 @@ test.afterEach(async () => {
   await closeDriven(app);
   await stub?.close();
   app = stub = null;
+  delete process.env.RAGON_E2E_STUB_NODE;
 });
 
 /** The app in light colours at the pictures' size, two pixels to a point. `firstLaunch` leaves the home untouched. */
@@ -281,8 +280,12 @@ test("ask", async () => {
 });
 
 test("install", async () => {
+  // The first launch names the machine the model runs on.
+  process.env.RAGON_E2E_STUB_NODE = "my-node";
   const page = await start("Ready.", () => {}, true);
-  await page.waitForTimeout(8_000);
+  await expect(page.getByRole("heading", { name: "Welcome to Ragon" })).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText("The model runs on my-node.")).toBeVisible();
+  await page.waitForTimeout(1_000);
   await save(page, "install");
 });
 
