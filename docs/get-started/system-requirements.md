@@ -17,7 +17,7 @@ See [how to install a node](installation.md#install-node), [Apple silicon Mac](.
 
 ## Memory tiers and 32 GiB refusal
 
-Every node platform uses the same 64 GB entry and 128 GB full memory tiers for the default 27B model, except Linux on AMD Ryzen AI Max, where a 64 GB machine is a client only:
+Every node platform uses the same 64 GB entry and 128 GB full memory tiers for the default 27B model, except Linux on AMD Ryzen AI Max, where Ragon 0.9.12 supports a 64 GB machine as a client only. Node support for that configuration is deferred to [0.9.13 (#5248)](https://github.com/dreamference/ragon-tracker/issues/5248).
 
 - **128 GB (full node):** runs the model with headroom for parallel conversations at the default 196,608-token context (up to 262,144 maximum).
 - **64 GB (entry node):** runs the same model at the same single-conversation speed, with fewer conversations at once.

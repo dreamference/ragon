@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># మోడల్‌ను ఒక్కసారి డౌన్‌లోడ్ చేస్తుంది (~20 GB), తర్వాత సర్వ్ చేస్తుంది</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># అంతే</span></pre></div>
-<p class="note">ఇది NVIDIA DGX Spark పై, Linux లేదా Windows 11 లోని AMD Ryzen AI Max సిస్టమ్‌లపై (64 GB ఎంట్రీ, 128 GB పూర్తి) మరియు Apple silicon Mac పై నడుస్తుంది. స్క్రిప్ట్ ప్రతి డౌన్‌లోడ్ చెక్‌సమ్ తనిఖీ చేసి <code>sudo</code> కమాండ్‌ను ముందుగా చూపుతుంది. మీరు <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ముందుగా స్క్రిప్ట్ చదవవచ్చు</a>.</p>
+<p class="note">ఇది NVIDIA DGX Spark పై, Linux లేదా Windows 11 లోని AMD Ryzen AI Max సిస్టమ్‌లపై (Windows 11: 64 GB ఎంట్రీ, 128 GB పూర్తి; Linux: 128 GB నోడ్, 0.9.12లో 64 GB క్లయింట్ మాత్రమే) మరియు Apple silicon Mac పై నడుస్తుంది. స్క్రిప్ట్ ప్రతి డౌన్‌లోడ్ చెక్‌సమ్ తనిఖీ చేసి <code>sudo</code> కమాండ్‌ను ముందుగా చూపుతుంది. మీరు <a href="https://github.com/dreamference/ragon/blob/main/install.sh">ముందుగా స్క్రిప్ట్ చదవవచ్చు</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac, Linux క్లయింట్లు</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark మరియు అనుకూల మెషీన్లలో 128 GB ఏకీకృత మెమరీ, DGX OS 7 ఉంటాయి. AMD Ryzen AI Max ఉన్న Linux మరియు Windows 11 (64 GB ఎంట్రీ, 128 GB పూర్తి; 32 GB మెషీన్లు GiB సందేశంతో తిరస్కరించబడతాయి) మరియు Apple silicon Mac (M5 Max, M5 Pro) పై కూడా Ragon నోడ్‌గా నడుస్తుంది; AMD మరియు Mac నోడ్‌లలో ఇంకా చిత్ర ఇన్‌పుట్ లేదు.</p>
+<p class="sub flush">DGX Spark మరియు అనుకూల మెషీన్లలో 128 GB ఏకీకృత మెమరీ, DGX OS 7 ఉంటాయి. AMD Ryzen AI Max ఉన్న Linux మరియు Windows 11 (Windows 11: 64 GB ఎంట్రీ, 128 GB పూర్తి; Linux: 128 GB నోడ్, 0.9.12లో 64 GB క్లయింట్ మాత్రమే; 32 GB మెషీన్లు GiB సందేశంతో తిరస్కరించబడతాయి) మరియు Apple silicon Mac (M5 Max, M5 Pro) పై కూడా Ragon నోడ్‌గా నడుస్తుంది; AMD మరియు Mac నోడ్‌లలో ఇంకా చిత్ర ఇన్‌పుట్ లేదు.</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>ప్రశ్నలు</h2>
 <details><summary>నాకు DGX Spark కావాలా?</summary>
-<p>DGX Spark మోడల్‌ను నడుపుతుంది. AMD Ryzen AI Max ఉన్న Linux (64 GB లేదా 128 GB) పై కూడా Ragon పూర్తి మద్దతుతో నడుస్తుంది; Apple silicon Mac (M5 Max, M5 Pro, 64 GB లేదా 128 GB), AMD Ryzen AI Max ఉన్న Windows 11 మద్దతు పొందుతాయి. ఏ Linux, macOS, Windows 11 కంప్యూటరైనా క్లయింట్ కాగలదు (Windows <a href="#install">PowerShell వరుస</a> వాడుతుంది).</p></details>
+<p>DGX Spark మోడల్‌ను నడుపుతుంది. AMD Ryzen AI Max ఉన్న Linux (128 GB) పై కూడా Ragon పూర్తి మద్దతుతో నడుస్తుంది; Apple silicon Mac (M5 Max, M5 Pro, 64 GB లేదా 128 GB), AMD Ryzen AI Max ఉన్న Windows 11 మద్దతు పొందుతాయి. ఏ Linux, macOS, Windows 11 కంప్యూటరైనా క్లయింట్ కాగలదు (Windows <a href="#install">PowerShell వరుస</a> వాడుతుంది). Ragon 0.9.12లో AMD Ryzen AI Max, 64 GB మెమరీ ఉన్న Linux మెషీన్‌కు క్లయింట్‌గా మాత్రమే మద్దతు ఉంది. నోడ్ మద్దతు 0.9.13కు వాయిదా పడింది.</p></details>
 <details><summary>ఇది నిజంగా ఉచితమేనా?</summary>
 <p>అవును. Ragon AGPL కింద ఓపెన్ సోర్స్, మోడల్ వెయిట్‌లు ఉచితం. మీకు అయ్యే నిర్వహణ ఖర్చు కరెంటు మాత్రమే.</p></details>
 <details><summary>మెషీన్ కాకుండా నాకు ఇంకా ఏమి కావాలి?</summary>

@@ -1,6 +1,6 @@
 # Linux on AMD Ryzen AI Max
 
-Run the model on your own Linux machine with an **AMD Ryzen AI Max+ 395** (128 GB; a 64 GB machine is a client only). You do not install ROCm.
+Run the model on your own Linux machine with an **AMD Ryzen AI Max+ 395** and **128 GB** of memory. In Ragon 0.9.12, a **64 GB** machine can [connect as a client](connect.md). Node support for that configuration is deferred to [0.9.13 (#5248)](https://github.com/dreamference/ragon-tracker/issues/5248).
 
 On Ubuntu 24.04, first set the [graphics memory](#graphics-memory-setting) in the firmware and add yourself to two groups (then log out and in):
 

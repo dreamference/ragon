@@ -13,7 +13,9 @@ See [Connect from another computer](connect.md) for what `node enable` opens up.
 
 ## What can be a node
 
-A node needs 64 GB of memory or more. Smaller machines, including 32 GiB ones, are clients.
+A node typically needs at least 64 GB of memory. Check the platform tiers below.
+
+In Ragon 0.9.12, a 64 GB AMD Ryzen AI Max machine running Linux is supported as a client. Node support for that configuration is deferred to [0.9.13 (#5248)](https://github.com/dreamference/ragon-tracker/issues/5248).
 
 | Node platform | Memory tiers | Engine & capabilities | Status |
 | --- | --- | --- | --- |

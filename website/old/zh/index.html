@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># 模型只下载一次（约 20 GB），随后即开始提供服务</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># 就这么简单</span></pre></div>
-<p class="note">它支持 NVIDIA DGX Spark 与兼容机器、运行 Linux 或 Windows 11 的 AMD Ryzen AI Max 系统（64 GB 入门，128 GB 完整）以及 Apple silicon Mac。脚本会校验每次下载的校验和，并在执行前显示每条 <code>sudo</code> 命令。你可以<a href="https://github.com/dreamference/ragon/blob/main/install.sh">先阅读安装脚本</a>。</p>
+<p class="note">它支持 NVIDIA DGX Spark 与兼容机器、运行 Linux 或 Windows 11 的 AMD Ryzen AI Max 系统（Windows 11: 64 GB 入门，128 GB 完整; Linux: 128 GB 可作节点，64 GB 在 0.9.12 中仅作客户端）以及 Apple silicon Mac。脚本会校验每次下载的校验和，并在执行前显示每条 <code>sudo</code> 命令。你可以<a href="https://github.com/dreamference/ragon/blob/main/install.sh">先阅读安装脚本</a>。</p>
 <div class="clients">
 <div class="client">
 <h3>Mac 和 Linux 客户端</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark 与兼容机器共享 128 GB 统一内存与 DGX OS 7。Ragon 还可作为节点运行在搭载 AMD Ryzen AI Max 的 Linux 与 Windows 11（64 GB 入门，128 GB 完整；32 GB 机器以 GiB 提示拒绝）以及 Apple silicon Mac（M5 Max 与 M5 Pro）上；AMD 与 Mac 节点暂不支持图片输入。</p>
+<p class="sub flush">DGX Spark 与兼容机器共享 128 GB 统一内存与 DGX OS 7。Ragon 还可作为节点运行在搭载 AMD Ryzen AI Max 的 Linux 与 Windows 11（Windows 11: 64 GB 入门，128 GB 完整; Linux: 128 GB 可作节点，64 GB 在 0.9.12 中仅作客户端；32 GB 机器以 GiB 提示拒绝）以及 Apple silicon Mac（M5 Max 与 M5 Pro）上；AMD 与 Mac 节点暂不支持图片输入。</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>常见问题</h2>
 <details><summary>我必须有 DGX Spark 吗？</summary>
-<p>由 DGX Spark 运行模型。Ragon 还完整支持在搭载 AMD Ryzen AI Max 的 Linux（64 GB 或 128 GB）上运行模型；Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）和搭载 AMD Ryzen AI Max 的 Windows 11 获得支持。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用<a href="#install">PowerShell 命令</a>）。</p></details>
+<p>由 DGX Spark 运行模型。Ragon 还完整支持在搭载 AMD Ryzen AI Max 的 Linux（128 GB）上运行模型；Apple silicon Mac（M5 Max 与 M5 Pro，64 GB 或 128 GB）和搭载 AMD Ryzen AI Max 的 Windows 11 获得支持。任何 Linux、macOS 或 Windows 11 电脑都可作为客户端连接（Windows 使用<a href="#install">PowerShell 命令</a>）。在 Ragon 0.9.12 中，配备 AMD Ryzen AI Max 和 64 GB 内存的 Linux 机器仅支持用作客户端。节点支持推迟到 0.9.13。</p></details>
 <details><summary>真的免费吗？</summary>
 <p>是的。Ragon 以 AGPL 开源，模型权重也是免费的。你唯一的运行成本是电费。</p></details>
 <details><summary>除了这台机器，我还需要什么？</summary>
