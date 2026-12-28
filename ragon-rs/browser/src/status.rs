@@ -1270,6 +1270,70 @@ mod tests {
         assert!(is_node(&fixture.home()));
     }
 
+    /// Tracker #1265: the browser is installed, but its folder is one that a launch refuses. The real command, as
+    /// its own process with a home of its own.
+    #[test]
+    fn a_browser_folder_that_a_launch_refuses_is_not_called_available() {
+        use std::os::unix::fs::PermissionsExt;
+        const TEST: &str = "status::tests::a_browser_folder_that_a_launch_refuses_is_not_called_available";
+        const CHILD: &str = "RAGON_TEST_BROWSER_STATUS_FOLDER";
+        if let Some(format) = std::env::var_os(CHILD) {
+            let json: &[String] = if format == "json" { &["--json".to_owned()] } else { &[] };
+            assert_eq!(run(json), 0);
+            return;
+        }
+        let dir = crate::downloads::canonical_tempdir();
+        let home = dir.path().join("home");
+        let executable = dir.path().join("chromium");
+        fs::write(&executable, "").unwrap();
+        let folder = |path: &Path, mode: u32| {
+            fs::create_dir_all(path).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let status = |format: &str| {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "--nocapture", TEST])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env(CHILD, format)
+                .env("HOME", &home)
+                .env("CODEX_HOME", &home)
+                .env("RAGON_BROWSER_EXECUTABLE", &executable)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let refused = |named: &str| {
+            let text = status("text");
+            let line = text.lines().find(|line| line.starts_with("clean browser: ")).unwrap();
+            assert!(line.starts_with("clean browser: cannot start: "), "{text}");
+            assert!(line.contains(named), "{text}");
+            let json = status("json");
+            assert!(json.contains("\"available\":false"), "{json}");
+            assert!(json.contains(named), "{json}");
+        };
+        let ready = || {
+            let text = status("text");
+            assert!(text.contains(&format!("clean browser: available ({})", executable.display())), "{text}");
+            let json = status("json");
+            assert!(json.contains("\"available\":true"), "{json}");
+            assert!(json.contains("\"refused\":null"), "{json}");
+        };
+
+        folder(&home, 0o775);
+        refused(&format!("run: chmod go-w '{}'", home.display()));
+        // The command it names is enough, and asking for the status makes no folder.
+        folder(&home, 0o755);
+        ready();
+        assert!(!home.join("browser").exists());
+
+        folder(&home.join("browser"), 0o775);
+        refused("the folder browser in it is open to other accounts");
+        folder(&home.join("browser"), 0o755);
+        ready();
+    }
+
     /// Tracker #784: the real command, as its own process with a home of its own.
     #[test]
     fn a_damaged_airgap_layers_switch_is_named_in_the_status() {
