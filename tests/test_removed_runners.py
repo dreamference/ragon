@@ -295,6 +295,20 @@ def test_admin_says_it_once_and_keeps_the_choice(
     assert NOTICE not in json.dumps(_admin(action, inputs))
 
 
+def test_an_admin_action_that_runs_a_command_says_it_once(
+    admin_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The command says it on the stderr that Admin keeps as the log; the summary is what shows."""
+    monkeypatch.setattr(
+        DreamferenceCLIController, "_run_google", classmethod(lambda _cls, _c: print("Stopped."))
+    )
+    answer = _admin("google.stop", {})
+    assert answer["summary"].startswith("Stopped. The Cline ")
+    assert json.dumps(answer).count(NOTICE) == 1
+    assert answer["log"] == ["Stopped."]
+    assert 'agent_runner = "cline"' in admin_config.read_text()
+
+
 def test_a_queued_admin_job_says_it_too(
     admin_config: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
