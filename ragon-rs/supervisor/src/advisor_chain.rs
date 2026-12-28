@@ -175,7 +175,11 @@ impl Mac<'_> {
         !files.is_empty() && !foreign && files.iter().all(|(name, bytes)| bytes.as_u64().is_some_and(|bytes| size(name) == Some(bytes)))
     }
 
+    /// The hash of the program that a start would run now, as `InstalledStage.build` in Python has it.
     fn hash(&self) -> Option<String> {
+        if !ragon_safegit::programs::runnable(&self.program) {
+            return None;
+        }
         let (mut program, mut hash) = (std::fs::File::open(&self.program).ok()?, sha2::Sha256::new());
         std::io::copy(&mut program, &mut hash).ok()?;
         Some(format!("{:x}", hash.finalize()))
