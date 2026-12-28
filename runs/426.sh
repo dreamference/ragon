@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=12 needs=none platform=linux,spark scope=shared kit=none
+# est_minutes=12 needs=none platform=linux,spark scope=shared kit=none tools=cargo
 # covers: the subdomain name service serves HTTPS to the node's name command, and the running public page takes a renewed tunnel credential without a restart.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
