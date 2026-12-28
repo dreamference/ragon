@@ -1166,7 +1166,10 @@ class AdapterServing:
                 return replace(prepared, found=AdapterLists.stamp(path))
         except (OSError, ValueError) as error:
             say(f"⚠️  Adapters are not served at this start: {error}.")
-            if not isinstance(error, UnknownListError):
+            if isinstance(error, UnknownListError):
+                # A list that could not be read is kept for the next start, so it is not in question.
+                cls.conclude(prepared, port)
+            else:
                 cls._withdraw_list(path, prepared)
         # The library made for them is nobody's now.
         AdapterGenerations.release(prepared.lease)
