@@ -430,7 +430,10 @@ mod tests {
             text.contains("Sources:\n[1] Times — https://times.example/\n\n<untrusted"),
             "{text}"
         );
-        assert!(text.starts_with("Not read: https://pier.example/ ("), "{text}");
+        assert!(
+            text.starts_with("Not read: https://pier.example/ ("),
+            "{text}"
+        );
         assert!(!text.contains("Please complete"), "{text}");
     }
 

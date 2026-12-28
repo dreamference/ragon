@@ -435,7 +435,10 @@ mod tests {
             &"Sites ask visitors: are you a robot? ".repeat(40),
         );
         assert!(!is_robot_check(&article));
-        assert!(!is_robot_check(&answered("Robots", "A short page about robots.")));
+        assert!(!is_robot_check(&answered(
+            "Robots",
+            "A short page about robots."
+        )));
     }
     use crate::public_only::{Domains, Internet, Refused};
     use std::io::{BufRead, Write};
