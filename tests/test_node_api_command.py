@@ -22,7 +22,9 @@ def wire(monkeypatch, tmp_path):
     seen = {"ssh": [], "api": []}
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(AdminAudit, "_journal", staticmethod(lambda line: None))
-    monkeypatch.setattr(NodePairing, "find", classmethod(lambda cls, name: {"node": NODE}))
+    monkeypatch.setattr(
+        NodePairing, "find", classmethod(lambda cls, name, **kwargs: {"node": NODE})
+    )
 
     def ssh(cls, record, request, capture=True, input_text=None):
         seen["ssh"].append(request)

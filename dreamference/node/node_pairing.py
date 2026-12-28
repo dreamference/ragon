@@ -1525,7 +1525,9 @@ class NodePairing:
         return sorted(records, key=lambda record: record.get("name", ""))
 
     @classmethod
-    def find(cls, name: str, browse: bool = True) -> dict[str, Any] | None:
+    def find(
+        cls, name: str, browse: bool = True, *, advertised: bool = False
+    ) -> dict[str, Any] | None:
         """Finds a node that `paired` lists by name, address or id, and refreshes its address from the network.
 
         the pairing is with the node's id, and DHCP may have moved it.
@@ -1533,12 +1535,14 @@ class NodePairing:
         Args:
             name: What the user typed.
             browse: Whether to look the node up on the network for its current address.
+            advertised: With browsing enabled, also accept a name from node discovery
+                when there is no stored match.
 
         Returns:
             Optional[Dict[str, Any]]: The record, or None if no paired node matches. None also when
             several do, and standard error names them.
         """
-        record = cls._look_up(name, cls.paired)
+        record = cls._look_up(name, cls.paired, advertised=browse and advertised)
         if record is None or KeyAccounts.own_state(record) != CONFIRMED:
             return None
         if browse:
@@ -1560,9 +1564,13 @@ class NodePairing:
 
     @classmethod
     def _look_up(
-        cls, name: str, records: Callable[[], list[dict[str, Any]]]
+        cls,
+        name: str,
+        records: Callable[[], list[dict[str, Any]]],
+        *,
+        advertised: bool = False,
     ) -> dict[str, Any] | None:
-        found = cls.fitting(name, records)
+        found = cls.fitting(name, records, advertised=advertised)
         if len(found) > 1:
             sys.stderr.write(f"⚠️  {cls.several(name, found)}\n")
         return found[0] if len(found) == 1 else None
@@ -1575,7 +1583,11 @@ class NodePairing:
 
     @classmethod
     def fitting(
-        cls, name: str, records: Callable[[], list[dict[str, Any]]] | None = None
+        cls,
+        name: str,
+        records: Callable[[], list[dict[str, Any]]] | None = None,
+        *,
+        advertised: bool = False,
     ) -> list[dict[str, Any]]:
         """Finds every node that a name fits: two nodes may report one name (#1964).
 
@@ -1583,6 +1595,7 @@ class NodePairing:
             name: A name, an address, an id or the beginning of one. A whole id is one node's,
                 whatever the others are called.
             records: The records to look in; by default those of `on_record`.
+            advertised: Also consider advertised names of those records when there is no stored match.
 
         Returns:
             list[dict[str, Any]]: Their records. Only the one of a list of one may be used.
@@ -1596,9 +1609,10 @@ class NodePairing:
         if canonical == wanted:
             record = cls._monitor_record(wanted)
             return [] if record is None else [record]
+        stored = (records or cls.on_record)()
         found = [
             record
-            for record in (records or cls.on_record)()
+            for record in stored
             if wanted
             in (
                 record.get("name", "").lower(),
@@ -1607,6 +1621,11 @@ class NodePairing:
             )
             or (len(wanted) >= MIN_PARTIAL_ID_LENGTH and record["node"].lower().startswith(wanted))
         ]
+        if not found and advertised and stored:
+            node_ids = {
+                node.get("node") for node in NodeBrowser.browse() if node["name"].lower() == wanted
+            }
+            return [record for record in stored if record["node"] in node_ids]
         return [record for record in found if record["node"].lower() == wanted] or found
 
     @classmethod
