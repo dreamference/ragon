@@ -134,6 +134,8 @@ SGLANG_GAUGES: Final[tuple[str, ...]] = (
 LOG_ANSWERED: Final[re.Pattern[str]] = re.compile(r'"POST /v1/\S+ HTTP/[\d.]+" 200')
 SERVED_BEFORE: Final[str] = "Served before"
 IMAGE_PATH_SEPARATOR: Final[str] = "/"
+# How long Docker may take to say whether it has an image; it answers from its own disk.
+IMAGE_CHECK_TIMEOUT_S: Final[float] = 10
 TENSORIZER_TRUE: Final[str] = "True"
 ATTENTION_AUTO: Final[str] = "auto"
 MISTRAL_MARKER: Final[str] = "mistral"
@@ -315,6 +317,7 @@ class VLLMServerManager:
         # stalls the whole host is as dangerous as one that stalls while loading.
         self.watchdog: MemoryPressureWatchdog | None = None
         self.psi_guard_running = False
+        self.image_check_timed_out: bool = False
 
         from dreamference.vllm_server.diagnostics import ContainerDiagnostics
 
@@ -567,8 +570,10 @@ class VLLMServerManager:
             docker_image (str): Name of Docker image to check.
 
         Returns:
-            bool: True if image exists in local Docker daemon.
+            bool: True if image exists in local Docker daemon. False too when it did not answer in
+                time: that is printed, and `image_check_timed_out` is set.
         """
+        self.image_check_timed_out = False
         if shutil.which("docker") is None:
             return False
         try:
@@ -576,8 +581,16 @@ class VLLMServerManager:
                 ["docker", "image", "inspect", docker_image],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                timeout=IMAGE_CHECK_TIMEOUT_S,
             )
             return res.returncode == 0
+        except subprocess.TimeoutExpired:
+            self.image_check_timed_out = True
+            _say(
+                f"⚠️ Docker did not answer within {IMAGE_CHECK_TIMEOUT_S:g} s whether the image "
+                f"'{docker_image}' is here."
+            )
+            return False
         except (OSError, subprocess.SubprocessError):
             return False
 
@@ -594,6 +607,9 @@ class VLLMServerManager:
         """
         if self.is_image_present(docker_image):
             return True
+        if self.image_check_timed_out:
+            # It may be here: a pull or a build would ask the same Docker, with no limit.
+            return False
 
         # A registry-qualified reference belongs to somebody else and has to be fetched, not built.
         # Building it would tag this project's own Dockerfile output with a third-party name and
@@ -1207,6 +1223,12 @@ class VLLMServerManager:
             base_args.extend(["--tool-call-parser", tool_call_parser])
         if reasoning_parser:
             base_args.extend(["--reasoning-parser", reasoning_parser])
+        # Before the image is asked anything: without Docker every question is one more wait.
+        if not self.is_docker_available():
+            raise DockerUnavailableError(
+                "Docker is required to run vLLM but is not available. "
+                "Please ensure Docker is installed and the daemon is running (`docker ps` must succeed)."
+            )
         if guided_decoding_backend:
             base_args.extend(
                 self.build_structured_outputs_args(guided_decoding_backend, docker_image)
@@ -1217,9 +1239,6 @@ class VLLMServerManager:
         generation_overrides = resolved(None, "generation_overrides", DEFAULT_GENERATION_OVERRIDES)
         if generation_overrides:
             base_args.extend(["--override-generation-config", json.dumps(generation_overrides)])
-
-        docker_available = self.is_docker_available()
-        is_docker_launch = docker_available  # Always prefer Docker when available
 
         # One resolved loader, emitted once. This used to hardcode fastsafetensors here and append
         # a second --load-format for tensorizer below, leaving two copies of the flag on the
@@ -1237,7 +1256,7 @@ class VLLMServerManager:
         # Ask the image whether it can import tensorizer. The image name says nothing about this.
         t_uri = None
         if use_tensorizer and is_model_tensorized(model):
-            t_uri = self._tensorizer_uri(model, docker_image, is_docker_launch)
+            t_uri = self._tensorizer_uri(model, docker_image, is_docker_launch=True)
         if t_uri:
             load_format = "tensorizer"
             base_args.extend(
@@ -1275,31 +1294,25 @@ class VLLMServerManager:
             if no_draft
             else self.resolve_speculative_config(model, draft_model, num_speculative_tokens)
         )
-        if docker_available:
-            cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, token_env)
-            # Weights that are on the disk are loaded from it, never asked for at the Hub.
-            from dreamference.hardware.model_downloader import ModelDownloader
+        cmd = self._docker_run_prefix(port, gpu_memory_utilization, recipe, token_env)
+        # Weights that are on the disk are loaded from it, never asked for at the Hub.
+        from dreamference.hardware.model_downloader import ModelDownloader
 
-            drafter = speculative or {}
-            cmd.extend(
-                ModelDownloader.offline_env_args(
-                    model, recipe.get("revision"), drafter.get("model"), drafter.get("revision")
-                )
+        drafter = speculative or {}
+        cmd.extend(
+            ModelDownloader.offline_env_args(
+                model, recipe.get("revision"), drafter.get("model"), drafter.get("revision")
             )
-            # Persist torch.compile output across container lifetimes. This lands inside the
-            # dreamference cache volume _docker_run_prefix mounts, so no extra -v is needed; the recipe
-            # env above cannot override it, since a per-model cache root would defeat the point.
-            cmd.extend(["-e", f"VLLM_CACHE_ROOT={CONTAINER_VLLM_CACHE_ROOT}"])
-            cmd.extend(["-e", "CUTE_DSL_ARCH=sm_121a"])
-            cmd.extend(["-e", "VLLM_LOGGING_LEVEL=DEBUG"])
-            cmd.extend(["-e", "VLLM_DEBUG_LOG_API_SERVER_RESPONSE=1"])
-            cmd.extend(["-e", "VLLM_DEBUG_LOG_API_SERVER_REQUEST=1"])
-            cmd.extend(["--entrypoint", "vllm", docker_image, "serve", hf_model, *base_args])
-        else:
-            raise DockerUnavailableError(
-                "Docker is required to run vLLM but is not available. "
-                "Please ensure Docker is installed and the daemon is running (`docker ps` must succeed)."
-            )
+        )
+        # Persist torch.compile output across container lifetimes. This lands inside the
+        # dreamference cache volume _docker_run_prefix mounts, so no extra -v is needed; the recipe
+        # env above cannot override it, since a per-model cache root would defeat the point.
+        cmd.extend(["-e", f"VLLM_CACHE_ROOT={CONTAINER_VLLM_CACHE_ROOT}"])
+        cmd.extend(["-e", "CUTE_DSL_ARCH=sm_121a"])
+        cmd.extend(["-e", "VLLM_LOGGING_LEVEL=DEBUG"])
+        cmd.extend(["-e", "VLLM_DEBUG_LOG_API_SERVER_RESPONSE=1"])
+        cmd.extend(["-e", "VLLM_DEBUG_LOG_API_SERVER_REQUEST=1"])
+        cmd.extend(["--entrypoint", "vllm", docker_image, "serve", hf_model, *base_args])
 
         if quantization:
             cmd.extend(["--quantization", quantization])
