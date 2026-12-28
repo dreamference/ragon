@@ -6,7 +6,13 @@ the desktop only by the SSH alias it is given, and the node under test by what t
 time (its mDNS name, and its overlay name from the overlay client), so the repository holds no
 host name or address.
 
-    run_desktop_qa.py --host <ssh alias> [--report-dir DIR] [--memory 6G] [--cpu 400%]
+    run_desktop_qa.py --host <ssh alias> [--office-guest <ssh alias>] [--report-dir DIR]
+                      [--memory 6G] [--cpu 400%]
+
+Where the desktop's `soffice --version` fails, its script leaves desk check's three office cases out
+and says why; they then run on `--office-guest`, a Linux guest with a working LibreOffice
+(scripts/qa/desk_office_guest.sh). The run fails when that guest fails them, cannot be reached, is
+held by a counted run, or none was named.
 
 The desktop runs scripts/qa/desktop_linux_qa.sh, fed on standard input, inside a transient user
 scope capped in memory and CPU, at the lowest CPU and I/O priority: it is someone's desktop. The
@@ -36,14 +42,21 @@ SCRIPTS = {
     "linux": Path(__file__).with_name("desktop_linux_qa.sh"),
     MACOS: Path(__file__).with_name("macos_qa.sh"),
 }
+OFFICE_GUEST_SCRIPT = Path(__file__).with_name("desk_office_guest.sh")
+OFFICE_SKIPPED = "Desk check: office files on this desktop"
+OFFICE_ON_GUEST = "Desk check: office files on the guest"
 STAND_IN = Path(__file__).parents[1] / "audit_model_server.py"
 TITLES = {"linux": "Desktop QA", MACOS: "macOS QA"}
 REPORTS = Path.home() / ".local/state/dreamference/qa"
 INBOX = Path.home() / ".local/bin/coord-inbox"
 NOTIFY = Path.home() / ".local/bin/owner-notify"
+# The fleet's booking tool, where the node has one: `locked <box>` exits 77 for a counted run.
+FILL = Path.home() / ".local/bin/coord-fill"
+HELD = 77
 MARK = "QA-RESULT "
 PASS = "pass"
 FAIL = "fail"
+SKIP = "skip"
 UNREACHABLE = "unreachable"
 SSH_FAILED = 255
 
@@ -84,7 +97,12 @@ def script_input(platform: str) -> bytes:
 
 
 def run_remote(
-    host: str, platform: str, memory: str, cpu: str, env: dict[str, str]
+    host: str,
+    platform: str,
+    memory: str,
+    cpu: str,
+    env: dict[str, str],
+    script: bytes | None = None,
 ) -> tuple[int | None, str]:
     """Run the QA script on the desktop; returns ssh's exit code (None: it timed out) and the output."""
     assignments = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
@@ -109,7 +127,7 @@ def run_remote(
     try:
         done = subprocess.run(
             [*command, host, remote],
-            input=script_input(platform),
+            input=script_input(platform) if script is None else script,
             capture_output=True,
             timeout=(1 if platform == MACOS else 3) * 3600,
             check=False,
@@ -118,6 +136,49 @@ def run_remote(
         output = expired.stdout or b""
         return None, output.decode(errors="replace") if isinstance(output, bytes) else str(output)
     return done.returncode, (done.stdout + done.stderr).decode(errors="replace")
+
+
+def results(output: str) -> list[dict[str, Any]]:
+    """The checks a QA script printed."""
+    checks = []
+    for line in output.splitlines():
+        if line.startswith(MARK):
+            with contextlib.suppress(ValueError):
+                checks.append(json.loads(line[len(MARK) :]))
+    return checks
+
+
+def held(host: str) -> str:
+    """Why nothing may run on ``host`` now ("" if it is free or the node books no machines)."""
+    if not FILL.exists():
+        return ""
+    done = subprocess.run(
+        [str(FILL), "locked", host], capture_output=True, text=True, timeout=60, check=False
+    )
+    return done.stdout.strip() if done.returncode == HELD else ""
+
+
+def run_office_guest(host: str | None, memory: str, cpu: str) -> tuple[list[dict[str, Any]], str]:
+    """The office cases on the guest: exactly one pass or fail check, and the guest's output."""
+    output, checks, code = "", [], None
+    if not host:
+        why = "no guest was named (--office-guest)"
+    elif why := held(host):
+        why = f"the guest is held: {why}"
+    else:
+        code, output = run_remote(host, "linux", memory, cpu, {}, OFFICE_GUEST_SCRIPT.read_bytes())
+        checks = [check for check in results(output) if check.get("name") == OFFICE_ON_GUEST]
+        if code == SSH_FAILED:
+            why = "could not reach the guest"
+        elif code is None:
+            why = "the guest run timed out"
+        else:
+            why = f"the guest run did not pass (ssh exit {code})"
+    if code == 0 and len(checks) == 1 and checks[0].get("status") == PASS:
+        return checks, output
+    detail = str(checks[0].get("detail", "")) if len(checks) == 1 else ""
+    failure = {"name": OFFICE_ON_GUEST, "status": FAIL, "seconds": 0}
+    return [{**failure, "detail": f"{why}: {detail}" if detail else why}], output
 
 
 def markdown(report: dict[str, Any]) -> str:
@@ -155,6 +216,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--host", required=True, help="the desktop's SSH alias")
     parser.add_argument("--platform", choices=sorted(SCRIPTS), default="linux")
+    parser.add_argument(
+        "--office-guest", help="SSH alias of a Linux guest for the office cases the desktop skips"
+    )
     parser.add_argument("--report-dir", type=Path, default=None)
     parser.add_argument("--memory", default="6G", help="the desktop scope's memory cap")
     parser.add_argument("--cpu", default="400%", help="the desktop scope's CPU quota")
@@ -171,11 +235,11 @@ def main() -> int:
         "QA_WEB_PORT": "3100",
     }
     code, output = run_remote(args.host, args.platform, args.memory, args.cpu, env)
-    checks = []
-    for line in output.splitlines():
-        if line.startswith(MARK):
-            with contextlib.suppress(ValueError):
-                checks.append(json.loads(line[len(MARK) :]))
+    checks = results(output)
+    if any(c.get("name") == OFFICE_SKIPPED and c.get("status") == SKIP for c in checks):
+        guest, guest_output = run_office_guest(args.office_guest, args.memory, args.cpu)
+        checks += guest
+        output += f"\n== the office guest\n{guest_output}"
     failed = [check["name"] for check in checks if check.get("status") == FAIL]
     if not checks:
         result = UNREACHABLE if code == SSH_FAILED else "broken"
