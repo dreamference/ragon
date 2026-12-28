@@ -18,7 +18,7 @@ FetchContent_Declare(whisper_src
     GIT_TAG 96ec4d9823e9d0211944172da35f9f29134af990)
 FetchContent_MakeAvailable(whisper_src)
 
-add_executable(ragon-voice service.cpp audio.cpp inference.cpp)
+add_executable(ragon-voice service.cpp audio.cpp gpu_driver.cpp inference.cpp)
 find_path(AV_INCLUDE libavformat/avformat.h REQUIRED)
 target_include_directories(ragon-voice PRIVATE "${AV_INCLUDE}" "${whisper_src_SOURCE_DIR}/examples"
     "${whisper_src_SOURCE_DIR}/examples/server")
@@ -34,7 +34,7 @@ if(VOICE_VULKAN)
 endif()
 if(WIN32)
     target_compile_definitions(ragon-voice PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_link_libraries(ragon-voice PRIVATE ws2_32)
+    target_link_libraries(ragon-voice PRIVATE version ws2_32)
 endif()
 install(TARGETS ragon-voice RUNTIME DESTINATION bin)
 if(MSVC)

@@ -536,6 +536,9 @@
 /sidecars/voice/checks/Cargo.toml               @dreamference/web
 /sidecars/voice/checks/admission.rs             @dreamference/web
 /sidecars/voice/checks/tests/placement.rs        @dreamference/web
+/sidecars/voice/gpu_driver.cpp                       @dreamference/web
+/sidecars/voice/gpu_driver.hpp                       @dreamference/web
+/tests/test_voice_gpu_driver.py                      @dreamference/web
 /sidecars/voice/gpu_marker.hpp                       @dreamference/web
 /sidecars/voice/gpu_marker_test.cpp                  @dreamference/web
 /tests/test_voice_gpu_marker.py                      @dreamference/web
