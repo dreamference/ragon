@@ -19,8 +19,9 @@ KINDS = {HOST, "gpu", "model"}
 BACKENDS = {"", "hip", "metal"}
 # CTest's JUnit word for a test that passed.
 PASSED = "run"
-# The engine's host test that every program of its target `check` is built, the GPU tests' programs too.
-CHECK_PROGRAMS, CHECK = "check_programs", "check"
+# The engine's host test that all of its programs are built, the GPU tests' too. `all` builds them and runs nothing;
+# the engine's own target `check` would also run the GPU tests.
+CHECK_PROGRAMS, ALL = "check_programs", "all"
 OLDER = Path(__file__).with_name("engine_ctest_classes")
 
 
@@ -63,8 +64,8 @@ def host_tests(engine: Path, registered: Path) -> list[str]:
 
 
 def programs(build: Path, host: list[str], targets: set[str]) -> list[str]:
-    """The build targets the host tests' commands name, and `check` for the test that looks at all of its programs."""
-    found = {CHECK} & targets if CHECK_PROGRAMS in host else set()
+    """The build targets the host tests' commands name, and `all` for the test that wants every program."""
+    found = {ALL} & targets if CHECK_PROGRAMS in host else set()
     for line in (build / "CTestTestfile.cmake").read_text(encoding="utf-8").splitlines():
         match = re.match(r"add_test\((?:\[=*\[)?([^\]\s]+?)(?:\]=*\])? (.*)\)$", line)
         if match and match[1] in host:
