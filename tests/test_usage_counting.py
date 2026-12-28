@@ -5,6 +5,7 @@ one: staged, in a process of its own, where nodes and accounts matter, and in th
 engine that sends exact bytes everywhere else.
 """
 
+import asyncio
 import base64
 import contextlib
 import http.client
@@ -14,6 +15,7 @@ import socket
 import sqlite3
 import threading
 import time
+import tracemalloc
 from typing import ClassVar
 
 import pytest
@@ -24,7 +26,9 @@ from dreamference.vllm_server import (
     model_gate_claude_route,
     model_gate_key_meter,
     model_gate_nodes,
+    model_gate_raw_usage,
     model_gate_service,
+    model_gate_unframed,
 )
 from tests.fixtures.recorded_engine import completion
 from tests.test_front_door_gate import (  # noqa: F401 - fixtures
@@ -704,6 +708,7 @@ def test_a_fault_in_the_counting_stops_and_delays_no_answer(desk, monkeypatch, f
     answers = {}
     for name in ("sound", fault):
         if name != "sound":
+            settled(desk.state, 3)  # no write is open that would make the file anew
             meter = model_gate_key_meter.ModelGateKeyMeter
             if fault == "reader":
                 monkeypatch.setattr(meter, "passes", broken)
@@ -731,3 +736,281 @@ def test_a_fault_in_the_counting_stops_and_delays_no_answer(desk, monkeypatch, f
         blocker.execute("ROLLBACK")
         blocker.close()
         assert len(settled(desk.state, 6, 10)) == 6, "what waited for the file is not lost"
+
+
+# -- an answer that the client left ----------------------------------------------------------------
+
+SPOKEN = 'He said "caf\u00e9 \U0001f600 \\ u12" and\nleft. ' * 6
+CALL = {"id": "call_1", "type": "function", "function": {"name": "look", "arguments": '{"a": 1}'}}
+JSON_ANSWERS = {
+    "chat": {
+        "id": "chatcmpl-1",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": SPOKEN, "tool_calls": [CALL]},
+                "logprobs": None,
+                "finish_reason": "stop",
+            }
+        ],
+    },
+    "completions": {"id": "cmpl-1", "choices": [{"index": 0, "text": SPOKEN}]},
+    "responses": {
+        "id": "resp_1",
+        "status": "completed",
+        "error": None,
+        "output": [
+            {
+                "id": "msg_1",
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "annotations": [], "text": SPOKEN}],
+            }
+        ],
+    },
+}
+
+
+def metered(text, *, left=True, cut_into=65536, path=CHAT, body=TURN):
+    """What a meter says of an answer that came in pieces."""
+    meter = model_gate_key_meter.ModelGateKeyMeter(path, json.dumps(body).encode())
+    for at in range(0, len(text), cut_into):
+        assert meter.feed(text[at : at + cut_into]) == text[at : at + cut_into]
+    return meter, meter.used(200, left=left)
+
+
+@pytest.mark.parametrize("ascii_only", [True, False], ids=["escaped", "utf-8"])
+@pytest.mark.parametrize("route", JSON_ANSWERS)
+def test_a_json_answer_that_was_left_is_charged_for_the_text_until_there(route, ascii_only):
+    """At whatever byte it is cut: no framing, no more than the whole of it, and all that was said."""
+    record = JSON_ANSWERS[route]
+    text = json.dumps(record | {"usage": CACHED}, ensure_ascii=ascii_only).encode()
+    begins = text.index(b"He said")
+    ends = text.index(b'"', text.rindex(b"left. "))
+    reported = text.rindex(b"}")  # the end of the report; the answer's own is still to come
+    spoken = len(SPOKEN.encode())
+    before = 0
+    for end in range(1, len(text)):
+        meter, used = metered(text[:end])
+        assert metered(text[:end], left=False)[1] is None, "the engine's own stop is free"
+        if end >= reported:
+            assert used == CACHED and meter.charge(used) == (40, 60, 9, False)
+            continue
+        assert used is not meter.usage, (end, "half a report is none")
+        assert used["output_tokens"] == meter.written // 3 and meter.written >= before
+        before = meter.written
+        assert end > begins or before == 0, text[:end]
+        assert end < ends or before >= spoken, text[:end]
+        # An escape is up to six bytes long, a character up to two of those.
+        assert end > ends or before >= (end - begins - 12) // 6, text[:end]
+    assert spoken <= before <= spoken + len('look{"a": 1}')
+
+
+@pytest.mark.parametrize("path", [CHAT, RESPONSES])
+def test_a_client_that_leaves_a_json_answer_pays_for_what_it_got(desk, path):
+    route = "chat" if path == CHAT else "responses"
+    sent = TURN if path == CHAT else {"model": "m", "input": "hi"}
+    record = JSON_ANSWERS[route]
+    text = json.dumps(record | {"usage": COUNTED}).encode()
+    part = text[: text.rindex(b"left. ")]
+    first = head("application/json", len(text)) + part
+    desk.leave(sent, first, part[-20:], silent=True, path=path)
+    # One that failed is free, though its client left it too.
+    failed = json.dumps({"error": ERROR, "choices": [{"text": SPOKEN}]}).encode()[:-9]
+    desk.leave(sent, head("application/json", 900) + failed, failed[-9:], path=path)
+    desk.ask(sent, whole({"choices": [], "usage": COUNTED}), path=path)
+    ((_, _, cached, output, estimated), last) = settled(desk.state, 2)
+    assert (cached, estimated) == (0, 1) and last[1:] == (100, 0, 9, 0)
+    assert len(SPOKEN.encode()) // 3 - 5 <= output <= len(SPOKEN.encode()) // 3
+
+
+@pytest.mark.parametrize("name", ["text", "framing"])
+def test_a_long_json_answer_that_was_left_is_charged_for_its_text(name):
+    """Of a longer answer only the first part is kept; it stands for the rest."""
+    row = {"token": "x", "bytes": [120], "top_logprobs": []}
+    record = {
+        "text": {"choices": [{"message": {"role": "assistant", "content": "word " * 600_000}}]},
+        "framing": {
+            "choices": [{"text": "word " * 20_000, "logprobs": {"content": [row] * 50_000}}]
+        },
+    }[name]
+    text = json.dumps(record).encode()
+    assert len(text) > 2 * model_gate_key_meter.READ_WHOLE
+    meter, _ = metered(text[:-9])
+    most = {"text": 3_000_000, "framing": 300_000}[name]
+    assert most // 3 - 1000 <= meter.written <= most
+
+
+# -- what is held of an answer ----------------------------------------------------------------------
+
+
+def in_pieces(meter, data, size):
+    """Feeds `data`; what went on, the most that was held, and the bytes copied on the way.
+
+    The copies are what each piece had allocated beyond what was there before it.
+    """
+    out, most, copied, passed = [], 0, 0, 0
+    pieces = [data[at : at + size] for at in range(0, len(data), size)]
+    tracemalloc.start()
+    try:
+        start = tracemalloc.get_traced_memory()[0]
+        for piece in pieces:
+            before = tracemalloc.get_traced_memory()[0]
+            tracemalloc.reset_peak()
+            out.append(meter.feed(piece))
+            now, peak = tracemalloc.get_traced_memory()
+            copied += peak - before
+            # What went on is not held, and a piece that went on as it was is no new memory.
+            passed += len(out[-1]) if out[-1] is not piece else 0
+            most = max(most, now - start - passed)
+    finally:
+        tracemalloc.stop()
+    return b"".join([*out, meter.rest()]), most, copied
+
+
+def long_event(route, size):
+    """A stream whose longest line has `size` bytes, and what the client may get of it."""
+    if route == "responses":
+        # vLLM names the type last, and repeats the tools: one of them has a field "error".
+        tools = [{"type": "function", "parameters": {"properties": {"error": {"type": "string"}}}}]
+        usage = {"input_tokens": 100, "output_tokens": 9}
+        response = {"tools": tools, "output": [{"text": "x" * size}], "status": "completed"}
+        data = event({"response": response | {"usage": usage}, "type": "response.completed"})
+        return data, data
+    data = said("a") + said("word " * (size // 5)) + said("b")
+    return data + report(CACHED) + OVER, data + OVER
+
+
+@pytest.mark.parametrize("route", ["asked", "hidden", "responses"])
+def test_a_long_line_is_held_in_part_and_goes_on_unchanged(route):
+    bound = model_gate_key_meter.READ_WHOLE
+    data, passed = long_event(route, 6 * bound)
+    path = RESPONSES if route == "responses" else CHAT
+    body = TURN | (ASKED if route == "asked" else STREAM)
+    meter = model_gate_key_meter.ModelGateKeyMeter(path, json.dumps(body).encode())
+    assert meter.hides == (route == "hidden")
+    got, most, copied = in_pieces(meter, data, 2000)
+    assert got == (passed if meter.hides else data[: len(got)]) and (meter.hides or got)
+    assert most < 2 * bound, "held"
+    assert copied < 12 * len(data), "copied"
+    used = meter.used(200, left=False)
+    assert meter.fault == "" and used is not None and used is meter.usage
+    assert meter.charge(used)[:3] == ((100, 0, 9) if route == "responses" else (40, 60, 9))
+
+
+@pytest.mark.parametrize("size", [1, 700, 65536])
+def test_a_line_over_the_bound_changes_no_byte_however_it_is_cut(monkeypatch, size):
+    """Beside the hidden report, before and after it, and at the end of a stream without an end."""
+    monkeypatch.setattr(model_gate_key_meter, "READ_WHOLE", 3000)
+    long = said('a "quoted" \\ word ' * 900)
+    ask = json.dumps(TURN | STREAM).encode()
+    for data, passed in (
+        (long + report(CACHED) + OVER, long + OVER),
+        (report(CACHED) + long + OVER, long + OVER),
+        (report(CACHED).rstrip() + b"\n" + long + OVER, long + OVER),
+        (b": " + b"x" * 9000 + b"\r\n\r\n" + report(CACHED) + OVER, None),
+        (long + long.rstrip(), long + long.rstrip()),
+    ):
+        meter = model_gate_key_meter.ModelGateKeyMeter(CHAT, ask)
+        got = b"".join(meter.feed(data[at : at + size]) for at in range(0, len(data), size))
+        assert len(meter.held) <= 16384 + size, "no line is kept for ever"
+        assert got + meter.rest() == (passed or data.replace(report(CACHED), b""))
+    # Left in the middle of it: the text in the part that was kept is paid for.
+    meter = model_gate_key_meter.ModelGateKeyMeter(CHAT, ask)
+    cut = long[:9000]
+    got = b"".join(meter.feed(cut[at : at + size]) for at in range(0, len(cut), size))
+    assert got == cut
+    assert 800 <= meter.used(200, left=True)["output_tokens"] <= 3000
+
+
+def test_a_response_that_failed_in_a_long_line_is_free():
+    response = {"output": [{"text": "x" * 3_000_000}], "status": "failed"}
+    usage = {"input_tokens": 100, "output_tokens": 9}
+    data = event({"response": response | {"usage": usage}, "type": "response.failed"})
+    meter = model_gate_key_meter.ModelGateKeyMeter(RESPONSES, json.dumps(TURN | STREAM).encode())
+    got, most, _ = in_pieces(meter, data, 20_000)
+    assert got == data[: len(got)] and most < 2 * model_gate_key_meter.READ_WHOLE
+    assert meter.used(200, left=True) is None
+
+
+@pytest.mark.parametrize("first", [True, False], ids=["type first", "type last"])
+@pytest.mark.parametrize("kind", ["response.created", "response.completed"])
+def test_what_a_client_sent_is_no_report_in_a_long_line(kind, first):
+    """A response repeats the request's tools, and their fields may look like its end and report."""
+    fake = {"type": "response.failed", "usage": {"input_tokens": 1, "output_tokens": 1}}
+    tool = {
+        "type": "function",
+        "parameters": {"a": fake, "b": fake | {"type": "response.completed"}},
+    }
+    tools = [tool | {"description": "x" * 1_500_000}, tool | {"description": "x" * 1_500_000}]
+    usage = {"input_tokens": 100, "output_tokens": 9} if kind == "response.completed" else None
+    response = {"error": None, "tools": tools, "usage": usage, "user": None}
+    named, rest = {"type": kind}, {"response": response, "sequence_number": 7}
+    data = event(named | rest if first else rest | named)
+    meter = model_gate_key_meter.ModelGateKeyMeter(RESPONSES, json.dumps(TURN | STREAM).encode())
+    got, most, _ = in_pieces(meter, data, 20_000)
+    assert got == data[: len(got)] and most < 2 * model_gate_key_meter.READ_WHOLE
+    used = meter.used(200, left=True)
+    assert used is not None and meter.ended == (usage is not None)
+    assert used == usage if usage else (used is not meter.usage and used["output_tokens"] == 0)
+
+
+def test_a_line_without_an_end_in_the_place_of_a_chunks_size_is_not_kept():
+    body = model_gate_unframed.ModelGateUnframed([(b"transfer-encoding", b"chunked")])
+    with pytest.raises(ValueError, match="too long"):
+        for _ in range(1000):
+            body.feed(b"1;" + b"x" * 1000)
+    assert len(body.line) < 100_000
+
+
+# -- rows that wait for the disk --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("ending", ["written", "failed first", "stopped"])
+def test_a_row_that_is_dropped_is_said_with_the_number(tmp_path, monkeypatch, ending):
+    """A write is held open while more rows come than may wait: each is in the file or in the log."""
+    monkeypatch.setattr(model_gate_raw_usage, "WAITING", 50)
+    monkeypatch.setattr(model_gate_raw_usage, "AGAIN_S", 0.01)
+    monkeypatch.setattr(model_gate_raw_usage, "FLUSH_S", 0.2 if ending == "stopped" else 10)
+    (tmp_path / "runtime").mkdir()
+    lines, begun, free = [], threading.Event(), threading.Event()
+    sound = model_gate_raw_usage.ModelGateRawUsage.insert
+
+    def slow(self, batch):
+        first = not begun.is_set()
+        begun.set()
+        assert free.wait(20)
+        if first and ending == "failed first":
+            raise sqlite3.OperationalError("disk I/O error")
+        sound(self, batch)
+
+    monkeypatch.setattr(model_gate_raw_usage.ModelGateRawUsage, "insert", slow)
+
+    async def run():
+        rows_of = model_gate_raw_usage.ModelGateRawUsage(str(tmp_path), lines.append)
+        for number in range(30):
+            rows_of.add("u", (number, 0, 0, False))
+        await asyncio.to_thread(begun.wait, 20)
+        began = time.monotonic()
+        for number in range(30, 80):
+            rows_of.add("u", (number, 0, 0, False))
+        assert lines == [], "those of the open write are not lost, and there is room for the others"
+        for number in range(80, 110):
+            rows_of.add("u", (number, 0, 0, False))
+        assert time.monotonic() - began < 1, "no answer waits"
+        if ending == "stopped":
+            await getattr(rows_of, "close", rows_of.flush)()
+            free.set()
+            return
+        free.set()
+        await rows_of.flush()
+        rows_of.add("u", (110, 0, 0, False))
+        await rows_of.flush()
+
+    asyncio.run(run())
+    dropped = [line for line in lines if line[0].isdigit()]
+    assert [int(line.split()[0]) for line in dropped] == [30, 80][: 1 + (ending == "stopped")]
+    assert len(lines) == 2 + (ending != "written"), "one series, not a line for each row"
+    if ending != "stopped":
+        kept = [*range(30), *range(60, 111)]
+        assert [row[1] for row in rows(tmp_path)] == kept

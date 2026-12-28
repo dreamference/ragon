@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # est_minutes=3
 # One meter counts every model request on HTTP once (tracker #2242, row W2 of the usage limits).
+# It also cuts JSON answers at every byte, feeds lines of megabytes in small pieces and holds a write
+# open while rows of usage overflow: what was received is charged, little is held, each loss is said.
 # It starts gates, nodes and stand-in engines of its own on loopback ports and needs no model.
 set -u
 cd -- "$(dirname -- "$0")/.." || exit 1
