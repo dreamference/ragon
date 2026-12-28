@@ -130,6 +130,11 @@ def _mentions(text: str, word: str) -> bool:
 CITED_URL: Final[re.Pattern] = re.compile(r"https?://[^\s)>\]\"'`]+")
 SOURCE_LINE: Final[re.Pattern] = re.compile(r"^\s*\[(\d+)\]\s*(.*)$")
 MARKER: Final[re.Pattern] = re.compile(r"\[(\d+)\]")
+# Markers written after the last full stop of a line ("... of an alarm. [2]") belong to the
+# sentence before it, not to a sentence of their own with no words.
+CLOSING_MARKERS: Final[re.Pattern] = re.compile(
+    r"""([.!?]["'”’*_]*)[ \t]+((?:\[\d+\][ \t]*)+)$""", re.MULTILINE
+)
 
 
 def fetched_urls(web_log: list[dict]) -> set[str]:
@@ -160,7 +165,7 @@ def citations(answer: str) -> list[tuple[str, str]]:
             prose.append(line)
     found: list[tuple[str, str]] = []
     text = "\n".join(prose)
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
+    for sentence in re.split(r"(?<=[.!?])\s+|\n+", CLOSING_MARKERS.sub(r" \2\1", text)):
         for number in MARKER.findall(sentence):
             if number in sources:
                 found.append((sources[number], MARKER.sub("", sentence).strip()))

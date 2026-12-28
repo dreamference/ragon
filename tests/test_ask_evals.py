@@ -1068,3 +1068,26 @@ def test_the_summary_reports_the_citation_rate():
     ]
     assert RUNNER.citation_rate(records) == ["citations: 2, fetched 100%, supporting 50%"]
     assert RUNNER.citation_rate([{"cited": 0}]) == []
+
+
+# Tracker #5135, row 18: the citation as a recorded answer wrote it, after the full stop.
+@pytest.mark.parametrize(
+    "line",
+    [
+        "So it claims a launch time of within eight minutes of an alarm. [2]",
+        'The page says it "launches within eight minutes." [2]',
+        "It launches **within eight minutes of an alarm.** [2] [2]",
+    ],
+)
+def test_a_marker_after_the_full_stop_cites_the_sentence_before_it(line):
+    answer = f"{line}\n\nSources:\n[2] Orrin Quay lifeboat times — {_PAGE_A}"
+    spec = {"supports": {_PAGE_A: ["eight"]}}
+    assert checks.citation_report(answer, _log(_PAGE_A), spec)["failures"] == []
+
+
+def test_a_marker_after_the_full_stop_does_not_borrow_an_unrelated_sentence():
+    answer = f"It opens daily.\nSee the page. [1]\n\n[1] Page — {_PAGE_A}"
+    spec = {"supports": {_PAGE_A: ["opens"]}}
+    assert checks.citation_report(answer, _log(_PAGE_A), spec)["failures"] == [
+        f"citation {_PAGE_A} does not support its claim"
+    ]
