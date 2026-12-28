@@ -166,18 +166,21 @@ export function AccountGate(props: {
     if (companyTimer.current) clearTimeout(companyTimer.current);
     companyTimer.current = null;
   };
-  useEffect(() => stopTimer, []);
+  const generation = useRef(0);
+  useEffect(() => () => { ++generation.current; stopTimer(); }, []);
   // The server said the login is over: a failure ends the wait with a word; a success is the account's own update.
   useEffect(() => {
     const ended = props.companyEnded;
     if (!ended || !endsThisLogin(companyStatus, ended)) return;
     stopTimer();
     setCompanyStatus({ code: null, error: ended.success ? null : say(text, "CompanyDenied"), busy: false });
-  }, [props.companyEnded?.seq]);
+  }, [props.companyEnded?.seq, companyStatus.loginId]);
   const startCompany = async () => {
     if (!props.company || companyStatus.busy || companyStatus.code) return;
     setCompanyStatus({ ...COMPANY_IDLE, busy: true });
+    const attempt = ++generation.current;
     const next = await pressCompany(text, props.company);
+    if (attempt !== generation.current) return;
     setCompanyStatus(next.status);
     if (next.status.code && next.timeoutMs > 0) {
       stopTimer();

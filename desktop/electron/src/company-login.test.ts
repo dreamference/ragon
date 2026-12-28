@@ -90,10 +90,10 @@ describe("company sign-in in the window", () => {
       throw new Error("no browser");
     });
     const s = server({ "account/login/start": started });
-    expect(await login.start(s)).toEqual({ ok: false, message: "no browser" });
+    expect(await login.start(s)).toEqual({ ok: false, message: "Company sign-in ended. Start again." });
     expect(s.calls.at(-1)).toEqual(["account/login/cancel", { loginId: "L1" }]);
     const failing = server({ "account/login/start": { error: { message: "refused" } } });
-    expect(await new CompanyLogin(async () => {}).start(failing)).toEqual({ ok: false, message: "refused" });
+    expect(await new CompanyLogin(async () => {}).start(failing)).toEqual({ ok: false, message: "Company sign-in ended. Start again." });
   });
 
   it("two presses before the first answer leave one waiting code: the first is cancelled", async () => {
@@ -112,7 +112,7 @@ describe("company sign-in in the window", () => {
     };
     const login = new CompanyLogin(async () => undefined, 60_000);
     const [a, b] = await Promise.all([login.start(s), login.start(s)]);
-    expect(a.ok && b.ok).toBe(true);
+    expect([a.ok, b.ok]).toEqual([false, true]);
     const cancelled = calls.filter(([m]) => m === "account/login/cancel").map(([, p]) => (p as { loginId: string }).loginId);
     expect(cancelled).toEqual(["L1"]);
     await login.cancel(s);

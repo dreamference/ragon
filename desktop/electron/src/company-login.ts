@@ -35,6 +35,7 @@ export function webAddress(value: unknown): string | null {
 
 /** One company sign-in at a time per window process. */
 export class CompanyLogin {
+  private attempt = 0;
   private loginId: string | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
@@ -42,38 +43,46 @@ export class CompanyLogin {
     private readonly open: (url: string) => Promise<void>,
     private readonly timeoutMs: number = COMPANY_TIMEOUT_MS,
     private readonly onTimeout: () => void = () => {},
+    private readonly onEnded: (id: string) => void = () => {},
   ) {}
 
   /** Starts the server's device-code login, opens its page, and returns the code to show. */
   async start(server: Requester): Promise<CompanyStart> {
     // A second press ends the first, so the server never holds two waiting codes of this window.
-    await this.cancel(server);
+    const cancelling = this.cancel(server);
+    const attempt = this.attempt;
+    await cancelling;
+    const ended = { ok: false as const, message: "Company sign-in ended. Start again." };
     let answer: Answer;
     try {
       answer = (await server.request("account/login/start", { type: "chatgptDeviceCode" })) as Answer;
-    } catch (error) {
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    } catch {
+      return ended;
     }
-    if (answer?.error) return { ok: false, message: str(answer.error.message) ?? "Company sign-in could not start." };
+    if (answer?.error) return ended;
     const result = answer?.result;
     const loginId = str(result?.loginId);
     const userCode = str(result?.userCode);
     const url = webAddress(result?.verificationUrl);
     if (!result || result.type !== "chatgptDeviceCode" || !loginId || !userCode || !url) {
-      return { ok: false, message: "The server's answer was not understood." };
+      return ended;
     }
-    // A press that answered meanwhile holds a code too: end it (and its timer) before this one replaces it.
-    if (this.loginId !== null) void this.cancel(server);
+    if (attempt !== this.attempt) {
+      await this.cancelId(server, loginId);
+      return ended;
+    }
     this.loginId = loginId;
     this.timer = setTimeout(() => {
-      void this.cancel(server).then(() => this.onTimeout());
+      void this.cancel(server);
+      this.onTimeout();
     }, this.timeoutMs);
     try {
       await this.open(url);
-    } catch (error) {
-      await this.cancel(server);
-      return { ok: false, message: error instanceof Error ? error.message : String(error) };
+    } catch {
+      if (attempt === this.attempt) await this.cancel(server);
+      return ended;
     }
+    if (attempt !== this.attempt || this.loginId !== loginId) return ended;
     return { ok: true, loginId, userCode, timeoutMs: this.timeoutMs };
   }
 
@@ -84,6 +93,7 @@ export class CompanyLogin {
 
   /** The login finished on its own (the server said so): forget it without cancelling. */
   finished(loginId: string | null): void {
+    if (loginId === null && this.loginId) this.onEnded(this.loginId);
     if (loginId === null || loginId === this.loginId) this.clear();
   }
 
@@ -92,6 +102,11 @@ export class CompanyLogin {
     const loginId = this.loginId;
     this.clear();
     if (!loginId) return;
+    this.onEnded(loginId);
+    await this.cancelId(server, loginId);
+  }
+
+  private async cancelId(server: Requester, loginId: string): Promise<void> {
     try {
       await server.request("account/login/cancel", { loginId });
     } catch {
@@ -100,6 +115,7 @@ export class CompanyLogin {
   }
 
   private clear(): void {
+    ++this.attempt;
     this.loginId = null;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
