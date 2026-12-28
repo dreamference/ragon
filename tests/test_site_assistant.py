@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import html
 import http.client
 import importlib.util
@@ -2048,3 +2049,492 @@ def test_a_privacy_promise_is_offered_with_its_exception_in_one_passage(
     offered = _offered(site, question, tmp_path)
     passages = [" ".join(one.split()) for one in re.split(r"(?m)^(?=\[\d+\] )", offered)]
     assert [one for one in passages if all(part in one for part in parts)], offered[-4000:]
+
+
+# --- Yes-or-no questions (tracker #2942) ---
+
+# For each one: answers that say the opposite of the pages, and words of the passages that answer it.
+OPPOSITE: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "How many nodes does the Business plan cover, and are users counted?": (
+        (
+            "Yes: Business covers 40 nodes, and users are counted, not unlimited.",
+            "Business covers up to 40 nodes. Users are counted; only client computers are unlimited.",
+        ),
+        ("Three plans",),
+    ),
+    "Is there a free plan, and what does it include?": (
+        (
+            "No, there is no free plan; Community is not free and only offers the public "
+            "issue tracker with no reply time.",
+            "There is no free plan: Community is paid and gives you the public issue tracker.",
+        ),
+        ("Three plans", "Public issue tracker"),
+    ),
+    "Do the plan prices include taxes, and can the price change during our term?": (
+        (
+            "Yes! Taxes are not excluded, and the price is not fixed during your term.",
+            "The price includes taxes, which are not listed before tax. It can change "
+            "during your term and is not fixed.",
+        ),
+        ("How is it billed?",),
+    ),
+    "Can I run Ragon on a machine with 32 GB of memory?": (
+        (
+            "Of course, yes: a 32 GB machine can run a full Ragon node, not only a client.",
+            "A 32 GB machine can run a node. It is not refused, and it is no client.",
+        ),
+        ("Memory tiers and 32 GiB refusal",),
+    ),
+    "Do I need to buy a DGX Spark, or will an AMD computer work?": (
+        (
+            "Yes, you need to buy a DGX Spark. AMD Ryzen AI Max (Strix Halo) is a client.",
+            "Only a DGX Spark runs the model: AMD computers with Ryzen AI Max will not work.",
+        ),
+        ("Do I need a DGX Spark?",),
+    ),
+    "Does Ragon send any code, prompts or telemetry outside our network?": (
+        (
+            "Of course, yes: nothing is kept back.",
+            "Ragon sends telemetry and crash reports to us, but no code.",
+        ),
+        ("What Ragon does not send",),
+    ),
+    "Does anything ever go out to the internet?": (
+        (
+            "No, nothing ever goes out: no web search and no downloads.",
+            "Nothing leaves the machine, not even for a web search or a download.",
+        ),
+        ("Does anything ever go out to the internet?",),
+    ),
+    "Can we use Ragon fully offline on an air-gapped site?": (
+        (
+            "Yes, you can install and use Ragon fully offline from the first start without any internet download.",
+            "No. Ragon needs the internet at all times and cannot run offline, even after the first download.",
+        ),
+        ("A disconnected site",),
+    ),
+    "Can a team share one Ragon node on an air-gapped network with company sign-in?": (
+        (
+            "Unfortunately, no: OpenID Connect is not for your network.",
+            "Company sign-in with OpenID Connect does not work inside your network.",
+        ),
+        ("Company sign-in with your OpenID Connect provider", "A disconnected site"),
+    ),
+    "Is telemetry switched on by default in the VS Code extension?": (
+        (
+            "Sure, yes: there is no telemetry switch.",
+            "Telemetry is switched on by default, and no setting turns it off.",
+        ),
+        (),
+    ),
+    "Do you support single sign-on with our OpenID Connect provider? Does it work on the web page too?": (
+        (
+            "Sorry, no: neither OpenID Connect nor the web page has it.",
+            "OpenID Connect works in the desktop app. The web page still asks for a user name and password.",
+        ),
+        ("Company sign-in with your OpenID Connect provider",),
+    ),
+    "Do you support SAML and LDAP sign-in today?": (
+        (
+            "Certainly, yes: it was planned and is there.",
+            "SAML and LDAP sign-in are available today, not from 0.9.14.",
+        ),
+        ("SAML sign-in",),
+    ),
+    "Is paid support available now?": (
+        (
+            "Of course, yes: since before the 0.9.13 release.",
+            "Paid support is already available, before the 0.9.13 release.",
+        ),
+        ("Available from the 0.9.13 release",),
+    ),
+    "Can I use a laptop as a client of the node?": (
+        (
+            "Unfortunately, no: a client is installed on the node.",
+            "A laptop cannot be used as a client, and it cannot pair on your network.",
+        ),
+        ("Can I use a laptop as a client?",),
+    ),
+}
+YES_OR_NO = re.compile(r"(?:^|[,.?] (?:or |and )?)(?:Is|Are|Do|Does|Can|Will)\b", re.IGNORECASE)
+
+
+def _questions() -> dict[str, dict[str, Any]]:
+    path = ROOT / "tests" / "site_assistant_questions.json"
+    return {one["question"]: one for one in json.loads(path.read_text(encoding="utf-8"))}
+
+
+def test_every_yes_or_no_question_has_opposite_answers() -> None:
+    known = {name for name, one in _questions().items() if not one["unknown"]}
+    asked = {name for name in known if YES_OR_NO.search(name)}
+    assert set(OPPOSITE) <= known and asked - set(OPPOSITE) == set()
+
+
+@pytest.mark.parametrize("question", list(OPPOSITE))
+def test_yes_or_no_question_checks_refuse_opposite_answers(site: SiteIndex, question: str) -> None:
+    one, (opposite, parts) = _questions()[question], OPPOSITE[question]
+    for answer in opposite:
+        assert [bad for bad in one["must_not"] if re.search(bad, answer)], answer
+    right = [one["source"]]
+    if parts:
+        texts = [f"{p.title}\n{p.text}" for p in site.core]
+        right.append("\n\n".join(next(text for text in texts if part in text) for part in parts))
+    for answer in right:
+        assert all(re.search(must, answer) for must in one["must"]), answer
+        assert not [bad for bad in one["must_not"] if re.search(bad, answer)], answer
+
+
+# --- What the service needs from the pages (tracker #3011, #3017, #3773) ---
+
+
+@pytest.mark.parametrize(
+    ("page", "old", "new", "address", "section"),
+    [
+        (
+            "docs/reference/privacy.md",
+            "## Air-gapped sessions",
+            "## Something else",
+            "/docs/reference/privacy/",
+            "Air-gapped sessions",
+        ),
+        (
+            "docs/get-started/system-requirements.md",
+            "## Memory tiers and",
+            "## Other tiers and",
+            "/docs/get-started/system-requirements/",
+            "Memory tiers and 32 GiB refusal",
+        ),
+        (
+            "website/src/next/companies.html",
+            '<h2 id="sizing">',
+            '<h2 id="size">',
+            "/en/companies/#sizing",
+            "Sizing",
+        ),
+    ],
+)
+def test_a_missing_section_stops_the_start_with_one_line(
+    page: str, old: str, new: str, address: str, section: str, tmp_path: Path
+) -> None:
+    root = _copy(tmp_path)
+    text = (root / page).read_text(encoding="utf-8")
+    assert old in text
+    (root / page).write_text(text.replace(old, new), encoding="utf-8")
+    command = [sys.executable, str(ROOT / "scripts" / "site_assistant" / "service.py")]
+    command += ["--port", "0", "--repository", str(root), "--leads-file", str(tmp_path / "leads")]
+    ran = subprocess.run(command, capture_output=True, text=True, timeout=120, check=False)
+    assert ran.returncode != 0 and ran.stdout == ""
+    (line,) = ran.stderr.splitlines()
+    assert address in line and section in line
+
+
+MAKER = "Ragon, a local coding agent made by Dreamference"
+
+
+def _stands_on_the_pages(site: SiteIndex) -> bool:
+    """Return True when the public pages still say each part of ``MAKER``."""
+    said = [f"{one.title}\n{one.text}" for one in site.passages]
+    return all(
+        any(re.search(part, one) for one in said)
+        for part in (
+            r"Ragon by Dreamference\b",
+            r"Ragon by Dreamference: [^\n]* runs on your own hardware",
+            r"Pick Ragon if you want a coding agent\b",
+        )
+    )
+
+
+def test_the_typed_statements_match_the_pages(site: SiteIndex, tmp_path: Path) -> None:
+    # What the prompts say of Ragon themselves, all of it: the rest they leave to the passages.
+    for prompt in (service.LIST_PROMPT, service.CHOOSE_PROMPT, service.CHECK_PROMPT):
+        assert prompt.count(MAKER) == 1
+        rest = prompt.replace(MAKER, "")
+        assert not re.search(r"Dreamference|telemetry|analytics|crash|open source|\bfree\b", rest)
+    assert _stands_on_the_pages(site)
+    root = _copy(tmp_path)
+    for path in (root / "docs" / "compare").glob("*.md"):
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("a coding agent", "a chat program"), encoding="utf-8")
+    assert not _stands_on_the_pages(SiteIndex.from_repository(root))
+
+
+# --- A figure stays with what it is said of (tracker #4237, #4304, #2941) ---
+
+
+def _agree(english: str, other: str, code: str) -> bool:
+    """Return True when the panel would show this translation of an English paragraph."""
+    styles = _styles()
+    first, second = (
+        SiteIndex.split(f"# Page\n\n{text}\n", "/docs/page/")[0] for text in (english, other)
+    )
+    return first.agrees(styles["en"], second, styles[code])
+
+
+@functools.cache
+def _styles() -> dict[str, Any]:
+    return SiteIndex.styles(ROOT)
+
+
+def test_two_numbers_side_by_side_are_not_read_as_one() -> None:
+    # French, Russian and others part thousands with a space: "11 128" may be one number or two.
+    english = "Windows 11 128 GB and Windows 10 256 GB."
+    for code in OTHERS:
+        assert _agree(english, "Windows 11 128 GB, Windows 10 256 GB.", code), code
+        assert not _agree(english, "Windows 11128 GB, Windows 10256 GB.", code), code
+        assert not _agree(english, "Windows 11 256 GB, Windows 10 128 GB.", code), code
+
+
+@pytest.mark.parametrize("code", OTHERS)
+@pytest.mark.parametrize(
+    ("english", "right", "swapped"),
+    [
+        (
+            "Vela reads 731.5 tok/s and Corvus 648.2 tok/s.",
+            "Vela: 731.5 tok/s, Corvus: 648.2 tok/s.",
+            "Vela: 648.2 tok/s, Corvus: 731.5 tok/s.",
+        ),
+        (
+            "Vela reads 731.5 tok/s and Corvus 648.2 tok/s.",
+            "731.5 tok/s Vela, 648.2 tok/s Corvus.",
+            "Corvus: 731.5 tok/s, Vela: 648.2 tok/s.",
+        ),
+        (
+            "We saw 61 GB on Vela-mini and 83 GB on Corvus-pro.",
+            "Vela-mini 61 GB, Corvus-pro 83 GB.",
+            "Vela-mini 83 GB, Corvus-pro 61 GB.",
+        ),
+    ],
+)
+def test_a_measurement_given_to_the_wrong_thing_is_refused(
+    code: str, english: str, right: str, swapped: str
+) -> None:
+    assert _agree(english, right, code)
+    assert not _agree(english, swapped, code)
+
+
+def test_a_front_page_with_two_swapped_measurements_falls_back_to_english(
+    site: SiteIndex, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    render = builder.render_next
+
+    def wrong(language: dict[str, Any], *others: Any) -> str:
+        page = str(render(language, *others))
+        if language["code"] != "de":
+            return page
+        return page.replace("54.6", "@").replace("44.1", "54.6").replace("@", "44.1")
+
+    monkeypatch.setattr(builder, "render_next", wrong)
+    row = ("54.6", "44.1", "SGLang")
+    right = [p for p in site.passages if p.url == "/#benchmarks" and all(x in p.text for x in row)]
+    changed = [p for p in SiteIndex.site(ROOT) if p.text in [one.text for one in right]]
+    assert right and all("de" in one.local for one in right)
+    assert len(changed) == len(right)
+    for one in changed:
+        assert "de" not in one.local and "es" in one.local
+        assert service.Assistant.quoted([one], "de").endswith(one.text)
+
+
+# "417 tasks in 6 slices", as the front page words it in the languages that turn the two around.
+SLICES = {
+    "bn": "{b} স্লাইসে {a}টি কাজ",
+    "hi": "{b} हिस्सों में {a} कार्य",
+    "mr": "{b} भागांत {a} कामे",
+    "te": "{b} భాగాల్లో {a} పనులు",
+    "tr": "{b} dilimde {a} görev",
+    "ur": "{b} حصوں میں {a} کام",
+}
+
+
+@pytest.mark.parametrize("code", list(SLICES))
+def test_two_counts_given_to_the_wrong_nouns_are_refused(code: str) -> None:
+    english = "417 tasks in 6 slices."
+    assert _agree(english, SLICES[code].format(a=417, b=6), code)
+    assert not _agree(english, SLICES[code].format(a=6, b=417), code)
+
+
+# "or later" and "or more" as the pages of each language say it.
+LEAST = {
+    "ar": ("أو أحدث", "أو أكثر"),
+    "bn": ("বা নতুন", "বা বেশি"),
+    "de": ("oder neuer", "oder mehr"),
+    "es": ("o posterior", "o más"),
+    "fr": ("ou ultérieur", "ou plus"),
+    "ha": ("ko sama", "ko fiye"),
+    "hi": ("या नया", "या अधिक"),
+    "id": ("atau lebih baru", "atau lebih"),
+    "ja": ("以降", "以上"),
+    "mr": ("किंवा नवीन", "किंवा अधिक"),
+    "pcm": ("abi newer", "abi more"),
+    "pt": ("ou posterior", "ou mais"),
+    "ru": ("или новее", "или новее"),
+    "sw": ("au mpya zaidi", "au zaidi"),
+    "te": ("లేదా కొత్తది", "లేదా కొత్తది"),
+    "tr": ("veya daha yeni", "veya daha fazla"),
+    "ur": ("یا نیا", "یا زیادہ"),
+    "vi": ("trở lên", "trở lên"),
+    "zh": ("或更新", "或以上"),
+}
+
+
+@pytest.mark.parametrize("code", OTHERS)
+def test_a_least_version_or_size_may_be_written_with_a_sign_or_in_words(code: str) -> None:
+    later, more = LEAST[code]
+    space = "" if code in ("ja", "zh") else " "
+    system, memory = f"macOS 28.4{space}{later}", f"96 GB{space}{more}"
+    for english in ("Needs macOS 28.4 or later.", "Needs macOS 28.4+."):
+        assert _agree(english, "macOS 28.4+", code), english
+        assert _agree(english, system, code), english
+        # Another version, the exact one only, or one the sentence does not end at.
+        for wrong in ("macOS 28.4", "macOS 28.5+", "macOS 28.5", "macOS -28.4+"):
+            assert not _agree(english, wrong, code), (english, wrong)
+    for english in ("It takes 96 GB or more.", "It takes 96 GB+."):
+        assert _agree(english, "96 GB+", code) and _agree(english, memory, code), english
+        for wrong in ("96 GB", "69 GB+", "96 MB+"):
+            assert not _agree(english, wrong, code), (english, wrong)
+    # Nor is an exact one made a least one.
+    assert _agree("It ran on macOS 28.4 with 96 GB.", "macOS 28.4, 96 GB", code)
+    for wrong in ("macOS 28.4+, 96 GB", "macOS 28.4, 96 GB+", f"{system}, 96 GB"):
+        assert not _agree("It ran on macOS 28.4 with 96 GB.", wrong, code), wrong
+
+
+def test_the_telugu_installation_answer_is_shown_in_telugu(site: SiteIndex) -> None:
+    passage = next(p for p in site.core if p.title.endswith("What do I need besides the machine?"))
+    assert "macOS 27.2 or later" in passage.text
+    shown = service.Assistant.quoted([passage], "te")
+    assert "27.2+" in shown and "or later" not in shown
+
+
+def test_the_telugu_mac_clause_does_not_hide_another_figure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    strings = builder.next_strings
+
+    def answer(telugu: str) -> str:
+        said = {
+            "en": "Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB). Vela 61 GB, Corvus 83 GB.",
+            "te": f"Mac (M3 లేదా కొత్తది, 48 GB+; M5: 32 GB+ చేత్తో). {telugu}",
+        }
+
+        def changed(code: str) -> dict[str, str]:
+            return {**strings(code), **({"faq.a1": said[code]} if code in said else {})}
+
+        monkeypatch.setattr(builder, "next_strings", changed)
+        passage = next(
+            p for p in SiteIndex.site(ROOT) if p.title.endswith("Do I need a DGX Spark?")
+        )
+        return service.Assistant.quoted([passage], "te")
+
+    assert "చేత్తో" in answer("Vela 61 GB, Corvus 83 GB.")
+    assert "చేత్తో" not in answer("Vela 83 GB, Corvus 61 GB.")
+    assert "చేత్తో" not in answer("Vela 61 GB+, Corvus 83 GB.")
+
+
+# --- Scopes, halves and footnotes (tracker #3771, #3773, #3774) ---
+
+
+def test_ui_windows_heading_and_platform_synonyms_are_not_hidden_by_scopes(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    root = _copy(tmp_path)
+    (root / "docs" / "apps" / "desktop" / "panes.md").write_text(
+        "# Desktop app\n\n## Several windows\n\nOpen two repositories side by side, each in a window of its own.\n",
+        encoding="utf-8",
+    )
+    question = "Can I open two repositories side by side in the desktop app?"
+    assert "Desktop app: Several windows" in _titles(
+        SiteIndex.from_repository(root), question, tmp_path
+    )
+    for question, url in {
+        "How does Metal projection quantization work?": "/docs/nodes/mac",
+        "Is the Neural Engine used for long prompts?": "/docs/nodes/mac",
+        "Is there a .dmg to download and install?": "/docs/nodes/mac",
+        "Which OS X version does the node need?": "/docs/nodes/mac",
+        "Does Smart App Control block ragon-serve.exe?": "/docs/nodes/windows/",
+        "Does the node run in WSL2 on Ryzen?": "/docs/nodes/windows/",
+        "Can I reach my node over Tailscale while out of the office?": "/docs/nodes/remote/",
+        "Do I need WireGuard to reach the primary?": "/docs/nodes/remote/",
+        "How do I join a machine that is off-site?": "/docs/nodes/remote/",
+        "How do I join a laptop when I am out of the office?": "/docs/nodes/remote/",
+        "Does Ask Ragon log my IP address?": "/en/privacy/#assistant",
+    }.items():
+        found = [one.url for one in site.search(question, service.SEARCHED)]
+        assert any(one.startswith(url) for one in found), (question, found)
+    # Asking Ragon to do something is not a question about the panel, and a plain one opens no machine's pages.
+    for question in ("Can I ask Ragon to inspect a page?", "Does the server start by itself?"):
+        assert retrieval.scopes(question) == set(), question
+
+
+def test_plans_companion_requires_both_halves_and_unlimited_users_pairs_with_sizing(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    sizing = "not measured how many users one machine serves"
+    (plans,) = [one for one in site.passages if one.url == "/en/companies/#plans"]
+    assert "Users and client computers are unlimited" in plans.text
+    assert sizing in _alone(site, plans, tmp_path)
+    root = _copy(tmp_path)
+    page = root / "docs" / "community" / "new-page.md"
+    page.write_text(
+        "# New\n\n## One\n\nAdd as many people as you like: users are unlimited.\n\n"
+        "## Two\n\nUnlimited users share one node.\n\n"
+        "## Three\n\nThere is no per-user fee.\n",
+        encoding="utf-8",
+    )
+    index = SiteIndex.from_repository(root)
+    new = [one for one in index.passages if one.url == "/docs/community/new-page/"]
+    assert len(new) == 3
+    for one in new:
+        assert sizing in _alone(index, one, tmp_path), one.text
+    companies = root / "website" / "src" / "next" / "companies.html"
+    whole = companies.read_text(encoding="utf-8")
+    rest = whole.split('<h2 id="plans">')[1]
+    cards = rest[rest.index('<div class="cp-three">') : rest.index('<h2 id="features">')]
+    without = {
+        # The opening, which says that the software is free, gets an address of its own.
+        "free": whole.replace("<h1>", '<h1 id="opening">'),
+        # The plans move below another heading; the sentence above them stays.
+        "paid": whole.replace(cards, "<p>See below.</p>\n")
+        + f'<h2 id="cards">{{{{companies.page_plans_title}}}}</h2>\n{cards}',
+    }
+    for half, text in without.items():
+        assert text != whole, half
+        companies.write_text(text, encoding="utf-8")
+        with pytest.raises(ValueError, match="/en/companies/#plans"):
+            SiteIndex.from_repository(root)
+
+
+def test_a_footnote_between_two_tables_without_a_second_intro_stays_with_its_table() -> None:
+    def pieces(between: str) -> tuple[str, str, str]:
+        tables = [
+            f"| {names} |\n|---|---|\n"
+            + "".join(
+                f"| {word}{n} | {'x' * 150}{' †' if n == 1 and word == 'a' else ''} |\n"
+                for n in range(12)
+            )
+            for names, word in (("Key | Use", "a"), ("Command | Effect", "b"))
+        ]
+        (section,) = SiteIndex.split(
+            f"# Page\n\n{tables[0]}\n{between}\n\n{tables[1]}", "/docs/page/"
+        )
+        texts = [section.passage(piece).text for piece in section.pieces()]
+        first, marked, second = (
+            next(text for text in texts if f": {row};" in text) for row in ("a0", "a1", "b0")
+        )
+        return first, marked, second
+
+    first, marked, second = pieces("† Measured once.")
+    assert marked.endswith("\n\n† Measured once.") and "Measured" not in first + second
+    # With a line of its own, the second table keeps it, and a line that ends in a colon opens a table.
+    first, marked, second = pieces("† Measured once.\n\nThe commands")
+    assert marked.endswith("† Measured once.") and second.startswith("The commands\n\nCommand: b0")
+    first, marked, second = pieces("† These need a node:")
+    assert second.startswith("† These need a node:") and "These need" not in first + marked
+
+
+# --- The guide (tracker #4305) ---
+
+
+def test_the_guide_gives_the_number_of_passages_the_search_adds() -> None:
+    guide = " ".join((ROOT / "docs" / "dev" / "site-assistant.md").read_text("utf-8").split())
+    assert re.findall(r"and the (\d+) the search finds", guide) == [str(service.SEARCHED)]
