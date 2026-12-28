@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=spark,linux scope=shared
+# est_minutes=3 needs=none platform=spark,linux scope=shared tools=python3.11
 # covers: The public_names entry on an installed build: ragon-name is there and claims, updates and releases a name; the refusals ask nobody.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1

@@ -1,4 +1,4 @@
-# est_minutes=3 needs=none platform=windows scope=platform-specific
+# est_minutes=3 needs=none platform=windows scope=platform-specific tools=npm.cmd
 # covers: Windows packaged developer approval card and local card rendering. Mac runs the live sync-host checks.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '3802' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {

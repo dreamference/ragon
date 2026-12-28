@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Run script of #4773: removing a worktree that holds another git repository's work is refused.
-# est_minutes=2 needs=none platform=linux kit=none scope=shared
+# est_minutes=2 needs=none platform=linux kit=none scope=shared tools=npm
 # The tests make their own repositories in a private folder; no model, no app, no display.
 set -uo pipefail
 repo=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd -P)}
 head=${RUN_HEAD:-$(git -C "$repo" rev-parse HEAD 2>/dev/null || echo unknown)}
 platform=${RUN_PLATFORM:-linux}
+source "$repo/runs/common.bash" || exit 1
+check_run_tools "$0" || exit 1
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-4773.XXXXXX")
 fixture=$(cd "$fixture" && pwd -P)
 evidence=${RUN_EVIDENCE:-}

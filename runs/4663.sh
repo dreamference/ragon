@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=9 needs=screen platform=mac scope=shared
+# est_minutes=9 needs=screen platform=mac scope=shared tools=npm
 # covers: Packaged Ask reaches a bare model API after its info 404. Remembered-primary behavior is separate.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

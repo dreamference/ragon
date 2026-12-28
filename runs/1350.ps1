@@ -1,4 +1,4 @@
-# est_minutes=30 needs=none platform=windows scope=platform-specific
+# est_minutes=30 needs=none platform=windows scope=platform-specific tools=cargo.exe,npm.cmd
 # covers: Windows due-time scheduling, source service registration, and an edit through the kit's launcher and runner. Checks refusal without a scheduler. The installed scheduler tick, ragon web start and its sign-in task, and the Mac run are separate.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 $runRoot = Join-Path ([IO.Path]::GetTempPath()) 'coord-run'

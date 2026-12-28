@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=5 needs=none platform=linux,spark scope=shared
+# est_minutes=5 needs=none platform=linux,spark scope=shared tools=python3.11
 # covers: The built ragon ends, or goes on with, each turn whose model node refuses, cuts or falls silent.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

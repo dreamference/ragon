@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=5 needs=none platform=mac,linux scope=shared kit=none
+# est_minutes=5 needs=none platform=mac,linux scope=shared kit=none tools=npm
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
