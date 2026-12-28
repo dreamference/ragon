@@ -11,6 +11,7 @@ import type { BrowserWindow } from "electron";
 import { describe, afterEach, expect, it, vi } from "vitest";
 import { startProgram } from "../../shared/leader";
 import { systemProgram } from "../../shared/programs";
+import { Asked } from "../../ui/src/approval-scope";
 import { runProgram } from "../../shared/server";
 import { binName } from "../e2e/node-bin";
 import { AdminForwarder, type AdminTransport } from "./admin-forward";
@@ -110,6 +111,9 @@ vi.mock("electron", () => ({
     clearCache: desktop.clearCache,
   }) },
 }));
+
+// The SSH child fixture supplies decoded JSON lines. The project still owns the approval and writes it.
+vi.mock("./ssh-socket", () => ({ socketStdio: (child: unknown) => child }));
 
 // Even an accidentally broadened fixture must never start an installed program or connect.
 vi.mock("node:child_process", () => {
@@ -456,6 +460,50 @@ it("keeps reading automations in the main process after sign-out (#4408)", async
   signedOutAfterLogout(f);
   await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
   await expect(f.handle({ type: "automations/request", method: "GET", path }, f.own)).resolves.toEqual({ automations: [] });
+});
+
+it.each(["send", "approve", "read"] as const)("checks SSH project %s after sign-out in the main process (#4407)", async (action) => {
+  const f = fixture();
+  switchOn(f.agent, "remote_sessions");
+  signedOutAfterLogout(f);
+  const { child, input } = fakeChild();
+  desktop.spawn.mockReturnValueOnce(child);
+  const cwd = "/fixture/project";
+  const project = new SshProject(f.agent, vi.fn(), vi.fn());
+  f.sshProjects.set(f.own.webContents.id, project);
+  const send = (message: unknown) => f.handle({ type: "ssh-project/send", message }, f.own);
+  const tell = (message: object) => child.stdout.write(JSON.stringify(message) + "\n");
+  try {
+    const opening = project.open("fixture-ssh", "fixture-host", cwd);
+    child.stdout.write(`RAGON_PROJECT_CWD=${cwd}\n`);
+    await opening;
+    await send({ id: 1, method: "thread/start" });
+    tell({ id: 1, result: { thread: { id: thread, cwd } } });
+    const approval = {
+      id: 7, method: "item/commandExecution/requestApproval",
+      params: { threadId: thread, turnId: "turn-1", itemId: "item-1", command: "true", cwd, availableDecisions: ["accept", "decline"] },
+    };
+    const asked = new Asked();
+    asked.take(approval);
+    tell(approval);
+    const message = {
+      send: { id: 8, method: "turn/start", params: { threadId: thread, input: [{ type: "text", text: "Check" }] } },
+      approve: { id: 7, result: { decision: "accept" }, seen: asked.seen(7) },
+      read: { id: 8, method: "thread/list" },
+    }[action];
+
+    await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+    const sentBefore = input.mock.calls.length;
+    if (action === "read") {
+      await expect(send(message)).resolves.toBeNull();
+      expect(input).toHaveBeenCalledTimes(sentBefore + 1);
+    } else {
+      await expect(send(message)).rejects.toThrow(signInFirst);
+      expect(input).toHaveBeenCalledTimes(sentBefore);
+    }
+  } finally {
+    project.close();
+  }
 });
 
 /** A primary node on the loopback address that gives one answer to every request, and what it was asked. */

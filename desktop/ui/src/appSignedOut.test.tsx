@@ -183,6 +183,56 @@ it.each([
   } });
 });
 
+it.each(["Send", "Approve once"] as const)("keeps the open SSH dialog and its draft after refusing %s (#4407)", async (action) => {
+  account = ANN;
+  answers["ssh-project/enabled"] = () => true;
+  answers["ssh-project/open"] = () => FOLDER;
+  answers["ssh-project/send"] = (message) => {
+    const request = message.message!;
+    if (request.id !== undefined && request.method) {
+      const result = request.method === "thread/list" ? { data: [THREAD], nextCursor: null }
+        : request.method === "thread/resume" ? { thread: THREAD } : {};
+      tell("ssh-project://message", { id: request.id, result });
+    }
+    return null;
+  };
+  await open();
+  await vi.waitFor(() => expect(labelled("Open SSH project")).toBeDefined());
+  await click(labelled("Open SSH project"));
+  const dialog = () => document.querySelector<HTMLElement>('[aria-label="SSH project"]')!;
+  await act(async () => dialog().querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));
+  const dialogButton = (label: string) => [...dialog().querySelectorAll("button")].find((entry) => entry.textContent === label)!;
+  await vi.waitFor(() => expect(dialogButton("Audit")).toBeDefined());
+  await click(dialogButton("Audit"));
+  const draft = () => dialog().querySelector("textarea")!;
+  await vi.waitFor(() => expect(draft()).not.toBeNull());
+  await write(draft(), "  Keep these words  ");
+  await news("ssh-project://message", {
+    id: 7, method: "item/commandExecution/requestApproval",
+    params: { threadId: THREAD.id, turnId: "turn-1", itemId: "item-1", command: "true", cwd: FOLDER, availableDecisions: ["accept", "decline"] },
+  });
+  const button = () => dialogButton(action);
+  await vi.waitFor(() => expect(button()?.disabled).toBe(false));
+  account = OUT;
+  await accountChanged();
+  await vi.waitFor(() => expect(gate()).not.toBeNull());
+
+  const before = sent.length;
+  await click(button());
+  await settle();
+  expect(sent.slice(before).filter((message) => message.type === "ssh-project/send")).toEqual([]);
+  expect(draft().value).toBe("  Keep these words  ");
+  expect(dialog().textContent).toContain("Sign in first: nothing was sent or opened.");
+
+  await news("ssh-project://message", { method: "item/agentMessage/delta", params: { delta: "Read-only result" } });
+  await news("ssh-project://message", { method: "turn/completed", params: { turn: { id: "turn-1", error: null } } });
+  account = ANN;
+  await accountChanged();
+  await vi.waitFor(() => expect(gate()).toBeNull());
+  expect(draft().value).toBe("  Keep these words  ");
+  expect(dialog().textContent).toContain("Read-only result");
+});
+
 describe("the window while nobody is signed in (#4314)", () => {
   it("sends no question that Quick Entry or a link brings, and does once somebody is signed in", async () => {
     await open();
