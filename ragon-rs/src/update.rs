@@ -955,9 +955,18 @@ pub(crate) fn install_app_from_setup(setup: &Path) -> anyhow::Result<()> {
 /// How a folder or a file is judged that others may be able to change.
 type Judge = fn(&Path) -> ragon_update_rollback::Result<()>;
 
-/// Whether this process may start a setup from `place`.
-fn may_start_setup(_place: &Path, _administrator: bool, _trusted: Judge) -> anyhow::Result<()> {
-    Ok(())
+/// Whether this process may start a setup from `place`. With an administrator's rights only where no ordinary
+/// user can put another file in its place after it was compared (tracker #4195).
+fn may_start_setup(place: &Path, administrator: bool, trusted: Judge) -> anyhow::Result<()> {
+    if !administrator {
+        return Ok(());
+    }
+    trusted(place).map_err(|why| {
+        anyhow::anyhow!(
+            "{why}, and its setup is not started with administrator rights from there. Run the same command from an \
+             ordinary terminal, without administrator rights, to install the app"
+        )
+    })
 }
 
 fn run_app_setup(setup: &Path, administrator: bool, trusted: Judge) -> anyhow::Result<()> {
