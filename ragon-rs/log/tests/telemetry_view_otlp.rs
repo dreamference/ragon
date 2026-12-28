@@ -539,3 +539,37 @@ fn sentinel_text_in_otlp_files_never_reaches_the_admin_view() {
         .collect();
     assert_eq!(recorded_bytes, vec![42, 34, 30]);
 }
+
+/// Any number of files can lie in the folders, empty ones too; the view holds the newest of them.
+#[test]
+fn the_view_holds_a_limited_number_of_segments_the_newest_ones() {
+    const MOST: u64 = 4096;
+    let dir = tempfile::tempdir().unwrap();
+    let now = 1_800_000_000_000u64;
+    let root = TraceContext::root().unwrap();
+    let span =
+        Record::span(op("web", "web.turn"), &root, None, now * 1_000_000, 1_000, Outcome::Ok);
+    write_otlp_batches(dir.path(), now - 10, 1, &[vec![span]]);
+    for number in 2..=MOST {
+        let (folder, signal) = if number % 2 == 0 { ("otlp", "logs-") } else { ("traces", "") };
+        fs::create_dir_all(dir.path().join(folder)).unwrap();
+        let name = format!("{signal}{}-{number}.jsonl", now - 9);
+        fs::write(dir.path().join(folder).join(name), "").unwrap();
+    }
+    let total = || view::overview(dir.path(), now, 1)["total"].clone();
+    assert_eq!(total(), 1);
+    write_otlp_raw(dir.path(), "logs", now - 9, MOST + 1, "");
+    assert_eq!(total(), 0);
+}
+
+/// A counters file longer than any the store writes is not read to its end; it counts as a damaged one.
+#[test]
+fn the_view_does_not_read_a_counters_file_over_its_size_limit() {
+    let dir = tempfile::tempdir().unwrap();
+    for (bytes, written) in [(1 << 20, 5), ((1 << 20) + 1, 0)] {
+        let saved = format!("{:bytes$}", r#"{"schema_version":1,"written":5}"#);
+        fs::write(dir.path().join(COUNTERS_FILE), saved).unwrap();
+        let overview = view::overview(dir.path(), 1_800_000_000_000, 1);
+        assert_eq!(overview["written"], written, "{bytes} bytes");
+    }
+}
