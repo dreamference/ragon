@@ -169,9 +169,15 @@ fn unreadable_changed_file_reports_partial_scan() {
     let access = std::fs::File::open(&path);
     let (_, out) = f.run(&["refs", "make_circle"]);
     std::fs::set_permissions(&path, permissions).unwrap();
-    assert_eq!(access.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        access.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
     assert!(out.contains("heuristic (text) shapes/extra.py:1"), "{out}");
-    assert!(out.contains("not checked") && out.contains("shapes/report.py"), "{out}");
+    assert!(
+        out.contains("not checked") && out.contains("shapes/report.py"),
+        "{out}"
+    );
     assert!(!out.contains("all searched"), "{out}");
 }
 
@@ -183,7 +189,10 @@ fn a_file_replaced_by_a_directory_is_counted_as_deleted() {
     std::fs::create_dir(&path).unwrap();
     let (_, out) = f.run(&["refs", "make_circle"]);
     assert!(!out.contains("exact shapes/cli.py:"), "{out}");
-    assert!(out.contains("dropped 2 rows in files deleted since the snapshot"), "{out}");
+    assert!(
+        out.contains("dropped 2 rows in files deleted since the snapshot"),
+        "{out}"
+    );
 }
 
 #[test]
@@ -554,6 +563,33 @@ fn search_outline_show() {
         out.contains("    9      return circle.area() + square.area()"),
         "{out}"
     );
+}
+
+#[test]
+fn show_pages_to_the_actual_definition_end() {
+    let f = fixture();
+    f.write(
+        "shapes/report.py",
+        &format!(
+            "\n\n\n\n\ndef summary():\n{}    return 8675309\n",
+            "    pass\n".repeat(448)
+        ),
+    );
+    rusqlite::Connection::open(&f.graph_db)
+        .unwrap()
+        .execute("UPDATE nodes SET end_line = 455 WHERE name = 'summary'", [])
+        .unwrap();
+
+    let (_, page) = f.run(&["show", "summary", "--offset", "401"]);
+    assert!(page.contains("shapes/report.py:6-455"), "{page}");
+    assert!(page.contains("  455      return 8675309"), "{page}");
+
+    let mcp_page = mcp_tool(
+        &f,
+        "code_show",
+        serde_json::json!({ "name": "summary", "offset": 401 }),
+    );
+    assert!(mcp_page.contains("  455      return 8675309"), "{mcp_page}");
 }
 
 #[test]
