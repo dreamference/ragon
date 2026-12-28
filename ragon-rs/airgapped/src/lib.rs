@@ -1176,6 +1176,10 @@ fn clock_of(
     watched: &[Option<(u64, u128)>],
     sessions: &[PathBuf],
 ) -> Option<std::time::Duration> {
+    #[cfg(all(test, target_os = "linux"))]
+    if tests::SILENT_DISK.with(std::cell::Cell::get) == Some(disk) {
+        return None;
+    }
     let on_disk = folders.iter().filter(|(_, of)| *of == disk);
     if let Some(now) = on_disk.into_iter().find_map(|(folder, _)| nameless(folder, disk)) {
         return Some(now);
@@ -1228,6 +1232,53 @@ fn clock_of(
         let (changed, id) = changed_and_id(&path, &file.metadata().ok()?).ok()?;
         (id?.0 == disk).then(|| step(changed))
     })
+}
+
+/// Gives a tmpfs that takes no file from this user the time of one that does: the kernel keeps the
+/// times of all of them with one clock. `/run` is root's, and every login's runtime folder, a tmpfs of
+/// its own, lies below it. No other file system is asked for another one's time.
+#[cfg(target_os = "linux")]
+fn share_tmpfs_clock(disks: &std::collections::BTreeSet<u64>, clocks: &mut Vec<(u64, std::time::Duration)>) {
+    let silent: Vec<u64> = disks.iter().copied().filter(|disk| clocks.iter().all(|(of, _)| of != disk)).collect();
+    if silent.is_empty() {
+        return;
+    }
+    let Some(mounts) = mount_table() else {
+        return;
+    };
+    let shared = clocks.iter().filter(|(disk, _)| is_tmpfs(&mounts, *disk)).map(|(_, now)| *now).max();
+    if let Some(now) = shared {
+        clocks.extend(silent.into_iter().filter(|disk| is_tmpfs(&mounts, *disk)).map(|disk| (disk, now)));
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn share_tmpfs_clock(_: &std::collections::BTreeSet<u64>, _: &mut Vec<(u64, std::time::Duration)>) {}
+
+/// What is mounted where, in the words of proc_pid_mountinfo(5).
+#[cfg(target_os = "linux")]
+fn mount_table() -> Option<String> {
+    #[cfg(test)]
+    if let Some(table) = tests::MOUNT_TABLE.with(|table| table.borrow().clone()) {
+        return Some(table);
+    }
+    let table = std::fs::read("/proc/self/mountinfo").ok()?;
+    Some(String::from_utf8_lossy(&table).into_owned())
+}
+
+/// Whether every mount of `disk` in `mounts`, and there is one, is a tmpfs.
+#[cfg(target_os = "linux")]
+fn is_tmpfs(mounts: &str, disk: u64) -> bool {
+    // As makedev(3) packs them.
+    let major = ((disk >> 8) & 0xfff) | ((disk >> 32) & 0xffff_f000);
+    let minor = (disk & 0xff) | ((disk >> 12) & 0xffff_ff00);
+    let of_disk = format!("{major}:{minor}");
+    let mut types = mounts
+        .lines()
+        .filter(|line| line.split(' ').nth(2) == Some(of_disk.as_str()))
+        .map(|line| line.split_once(" - ").and_then(|(_, rest)| rest.split(' ').next()))
+        .peekable();
+    types.peek().is_some() && types.all(|kind| kind == Some("tmpfs"))
 }
 
 /// The folder of [`clock_of`] in this program's own ones, for nothing else: those are above the levels
@@ -1533,7 +1584,8 @@ impl Open {
             let above = std::iter::zip(&seen.above, &places.above).filter(|(state, folder)| !is_root(folder, state));
             let watched: Vec<_> = seen.around.iter().chain(above.map(|(state, _)| state)).map(|state| state.id).collect();
             let clock = |disk| Some((disk, clock_of(disk, &folders, &watched, &self.folders)?));
-            let clocks: Vec<_> = disks.into_iter().filter_map(clock).collect();
+            let mut clocks: Vec<_> = disks.iter().copied().filter_map(clock).collect();
+            share_tmpfs_clock(&disks, &mut clocks);
             (seen, places) = self.look()?;
             if seen.is_settled(&places, &clocks) {
                 return Some(seen);
@@ -1934,6 +1986,13 @@ mod tests {
         pub(super) static NAMED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
         #[cfg(target_os = "linux")]
         pub(super) static LOGIN_RUNTIME: std::cell::RefCell<Option<Option<PathBuf>>> =
+            const { std::cell::RefCell::new(None) };
+        /// The disk that takes no file in this test (`clock_of`), as root's `/run` takes none.
+        #[cfg(target_os = "linux")]
+        pub(super) static SILENT_DISK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+        /// What this test says is mounted (`mount_table`).
+        #[cfg(target_os = "linux")]
+        pub(super) static MOUNT_TABLE: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -2519,6 +2578,62 @@ mod tests {
     #[test]
     fn an_ordinary_session_is_open_and_does_not_wait_long() {
         in_a_home_of_its_own("hidden_change_probe", "ordinary");
+    }
+
+    /// Run by the test below in a child process, as [`user_policy_probe`] is: the session works on a
+    /// disk where no file can be made, and what is mounted is said for the test.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn silent_disk_probe() {
+        use std::os::unix::fs::MetadataExt;
+        let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
+            return;
+        };
+        let top = Path::new("/dev/shm").join(format!("ragon-silent-disk-{}", std::process::id()));
+        let work = top.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let disk = |path: &Path| std::fs::metadata(path).unwrap().dev();
+        let (silent, own) = (disk(&work), disk(&home));
+        assert_ne!(silent, own, "the test needs a second disk");
+        let line = |disk: u64, kind: &str| {
+            let major = ((disk >> 8) & 0xfff) | ((disk >> 32) & 0xffff_f000);
+            let minor = (disk & 0xff) | ((disk >> 12) & 0xffff_ff00);
+            format!("36 35 {major}:{minor} / /a\\040place rw,nosuid shared:5 - {kind} name rw\n")
+        };
+        let look = |mounts: String| {
+            MOUNT_TABLE.set(Some(mounts));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Open::now(&["thread-of-no-session"], &[&work])
+        };
+        assert!(look(String::new()).is_some(), "each disk says its own time");
+        SILENT_DISK.set(Some(silent));
+        let both = line(own, "tmpfs") + &line(silent, "tmpfs");
+        let open = look(both.clone()).expect("one tmpfs says the time of the other");
+        assert!(open.still());
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let policy = work.join("dreamference.toml");
+        std::fs::write(&policy, "ragon_airgapped = \"on\"\n").unwrap();
+        std::fs::remove_file(&policy).unwrap();
+        assert!(!open.still(), "it was on in between");
+        for (mounts, why) in [
+            (line(own, "ext4") + &line(silent, "ext4"), "two disks of another kind"),
+            (line(own, "ext4") + &line(silent, "tmpfs"), "the other one is no tmpfs"),
+            (line(own, "tmpfs") + &line(silent, "nfs4"), "it is no tmpfs itself"),
+            (both + &line(silent, "overlay"), "nobody can say which it is"),
+            (line(own, "tmpfs"), "it is not in the table"),
+            (String::new(), "nothing is in the table"),
+        ] {
+            assert!(look(mounts).is_none(), "{why}");
+        }
+        std::fs::remove_dir_all(&top).unwrap();
+        println!("user policy probe done");
+    }
+
+    /// #5089: a login's runtime folder lies below root's `/run`, a tmpfs where the user makes no file.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_is_open_where_a_tmpfs_above_takes_no_file() {
+        in_a_home_of_its_own("silent_disk_probe", "tmpfs");
     }
 
     /// #2622: the same where every file has a name, as on macOS and Windows.

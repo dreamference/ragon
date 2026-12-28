@@ -5,6 +5,9 @@
 use std::path::Path;
 use std::process::Command;
 
+#[path = "../../tests/support/own_main.rs"]
+mod own_main;
+
 const CASE: &str = "RAGON_LOCATOR_CASE";
 
 fn main() {
@@ -17,6 +20,11 @@ fn main() {
         println!("netbird said {:?}", ragon_node_locator::netbird_status());
         return;
     }
+    own_main::run(&[("the_projects_own_netbird_is_not_asked", the_projects_own_netbird_is_not_asked)]);
+}
+
+fn the_projects_own_netbird_is_not_asked() {
+    let own = std::env::current_exe().unwrap();
     let root = std::env::temp_dir().join(format!("ragon-locator-programs-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     for folder in ["project", "tools"] {
@@ -47,5 +55,4 @@ fn main() {
         assert!(both.contains("netbird said Some(\"from tools"), "PATH entry {entry:?}: {both}");
         assert!(alone.contains("netbird said") && !alone.contains("from project"), "PATH entry {entry:?} alone: {alone}");
     }
-    println!("test the_projects_own_netbird_is_not_asked ... ok");
 }

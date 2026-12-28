@@ -298,7 +298,7 @@ fn a_page_port_lost_before_this_machine_became_primary_is_said_once() {
     let port = stranger.local_addr().unwrap().port();
     let mut console = Console::new(ledger, paths, Recorded::default()).on_port(port);
     let calls = RefCell::default();
-    let mut step = |console: &mut Console<Recorded>, role: Role| {
+    let step = |console: &mut Console<Recorded>, role: Role| {
         let mut probes = healthy(NOW);
         probes.role = role;
         console.step(enabled(), &mut probes, &mut Manager(&calls), NOW)
