@@ -90,7 +90,7 @@ Before installing a node, you can check your hardware offline with `fit.sh` or `
 
     ```powershell
     irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
-    .\install.ps1 -Role node
+    powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node
     ```
 
 - **Linux on AMD Ryzen AI Max node**: an Ubuntu 24.04 x86-64 machine with an **AMD Ryzen AI Max+ 395** and **128 GB of memory** (with the firmware graphics memory carve-out set to **64 GB**, never `Auto`; a 64 GB machine is a client only) installs with `--role node`. Read its setup guide first: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).

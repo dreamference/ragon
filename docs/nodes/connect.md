@@ -241,7 +241,7 @@ unless you agree; saying no leaves your SSH settings as they are.
 | Node | To agree | To undo it later, at the machine itself |
 |---|---|---|
 | [Mac](mac.md#what-the-installer-does) | Answer `y` | `bash install.sh --role node --undo-remote-login` |
-| [Windows](windows.md#ssh-for-pairing) | Type `yes` | `.\install.ps1 -Role node -UndoSsh` in an elevated PowerShell |
+| [Windows](windows.md#ssh-for-pairing) | Type `yes` | `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -UndoSsh` in an elevated PowerShell |
 
 ### A computer that only uses the node
 

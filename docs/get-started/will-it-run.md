@@ -1,6 +1,6 @@
 # Will it run on your machine?
 
-<p>The offline fit check (`fit.sh` and `fit.ps1`) ships as a release asset.</p>
+The offline fit check (`fit.sh` and `fit.ps1`) ships as a release asset.
 
 The fit check reads your chip, memory, graphics, operating system and free disk before you install Ragon. It tells you in a few seconds whether the machine can run the model itself or should use Ragon as a client.
 
@@ -17,7 +17,7 @@ sh ./fit.sh
 On Windows, in PowerShell:
 
 ```powershell
-.\fit.ps1
+powershell -ExecutionPolicy Bypass -File .\fit.ps1
 ```
 
 If your release has no fit script for your operating system, use the [system requirements](system-requirements.md) to check your machine.
