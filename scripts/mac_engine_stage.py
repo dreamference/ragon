@@ -4,7 +4,7 @@
 A release whose version is the one .github/release-engine-macos.json pins does not build the Mac
 engine on a runner: mac-engine.yml skips its build, and the release job takes the tarball staged as
 an asset of the draft release the pin names (a draft makes no tag and is not public), refusing it
-unless its SHA-256 and the SHA-256 of its bin/ragon-serve are the pinned ones. It then goes through
+unless the SHA-256 of the archive and each of its two engine programs matches the pin. It then goes through
 the checksum check, the asset check, SHA256SUMS and its signature like any other build's file.
 Any other version (a release candidate, a dry run) builds the engine as before.
 
@@ -48,6 +48,7 @@ KEYS = (
     "staged_release",
     "tarball_sha256",
     "ragon_serve_sha256",
+    "ragon_mac_stage_sha256",
     "minos",
     "built_on",
 )
@@ -65,7 +66,7 @@ def load_pin(path: Path = PIN) -> dict:
         )
     if not HEX40.fullmatch(pin["engine_commit"]):
         raise SystemExit(f"{path.name}: engine_commit is not a full commit id")
-    for key in ("tarball_sha256", "ragon_serve_sha256"):
+    for key in ("tarball_sha256", "ragon_serve_sha256", "ragon_mac_stage_sha256"):
         if not HEX64.fullmatch(pin[key]):
             raise SystemExit(f"{path.name}: {key} is not a SHA-256")
     return pin
@@ -89,31 +90,30 @@ def sha256(data: bytes) -> str:
 
 
 def check(tarball: Path, pin: dict) -> None:
-    """Refuses a tarball whose SHA-256, or whose bin/ragon-serve's, is not the pinned one."""
+    """Refuses a tarball whose archive or engine program differs from its pin."""
     if tarball.name != pin["asset"]:
         raise SystemExit(f"{tarball.name} is not the pinned asset {pin['asset']}")
     got = sha256(tarball.read_bytes())
     if got != pin["tarball_sha256"]:
         raise SystemExit(f"{tarball.name} is {got}, the pin is {pin['tarball_sha256']}")
     with tarfile.open(tarball) as tar:
-        try:
-            member = tar.extractfile(SERVE)
-        except KeyError:
-            member = None
-        if member is None:
-            raise SystemExit(f"{tarball.name} has no {SERVE}")
-        serve = sha256(member.read())
-        for name in (STAGE, "bin/ragon-admin"):
+        for name, key in (
+            (SERVE, "ragon_serve_sha256"),
+            (STAGE, "ragon_mac_stage_sha256"),
+            ("bin/ragon-admin", None),
+        ):
             try:
                 entry = tar.getmember(name)
             except KeyError:
                 raise SystemExit(f"{tarball.name} has no {name}") from None
             if not entry.isfile() or not entry.mode & 0o111:
                 raise SystemExit(f"{name} in {tarball.name} is not an executable file")
-    if serve != pin["ragon_serve_sha256"]:
-        raise SystemExit(
-            f"{SERVE} in {tarball.name} is {serve}, the pin is {pin['ragon_serve_sha256']}"
-        )
+            if key:
+                member = tar.extractfile(entry)
+                assert member is not None  # regular file above
+                digest = sha256(member.read())
+                if digest != pin[key]:
+                    raise SystemExit(f"{name} in {tarball.name} is {digest}, the pin is {pin[key]}")
 
 
 def gh_api(path: str, *headers: str) -> bytes:
