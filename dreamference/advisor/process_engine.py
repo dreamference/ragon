@@ -229,6 +229,8 @@ class ProcessAdvisorEngine:
                 text=True,
                 timeout=PS_TIMEOUT_S,
                 check=False,
+                # `ps` writes the time in the caller's language and zone, and a request over ssh has others.
+                env={**os.environ, "LC_ALL": "C", "TZ": "UTC0"},
             )
         except (OSError, subprocess.SubprocessError):
             return None
