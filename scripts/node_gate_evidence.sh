@@ -48,9 +48,47 @@ node_gate_prov_ok() {
 
 NODE_GATE_SHORT_DEFERRED='0.9.13 (#5250)'
 
+# Rows a stage leaves to 0.9.13 (#5250). `release12` is what 0.9.12 is gated on: install and start
+# (G1), pairing (G2, G3), an answer from the model (ANSWER) and a restart (G16; on a Mac the engine
+# kill). Each moved row is named, so a row nobody named stays required.
 node_gate_short_defers() {
-  [ "${stage:-full}" = short ] || return 1
-  case "$1" in G19|G20) return 0 ;; *) return 1 ;; esac
+  case "${stage:-full}:$1" in
+    short:G19|short:G20) return 0 ;;
+    release12:G4|release12:G5|release12:G6|release12:G7|release12:G8|release12:G9) return 0 ;;
+    release12:G10|release12:G11|release12:G12|release12:G13|release12:G14|release12:G15) return 0 ;;
+    release12:G17|release12:G18|release12:G19|release12:G20) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# The stages that judge Mac G16 on the engine kill and leave the power cut to 0.9.13.
+node_gate_power_cut_deferred() { case "${stage:-full}" in short|release12) return 0 ;; *) return 1 ;; esac; }
+
+# ANSWER (release12 only): the running model answers a question over the API. Needs: CURL, engine_url,
+# work, dry_run, auth_token_file and record (the gate's own).
+NODE_GATE_ANSWER_LIMIT_S=120
+node_gate_answer() {
+  local model hdr="$work/answer.hdr" out="$work/answer.json"
+  if [ "$dry_run" -eq 1 ]; then record ANSWER dry "would ask the model at $engine_url for 17 times 3"; return; fi
+  : > "$hdr"; chmod 600 "$hdr"
+  if [ -n "$auth_token_file" ]; then
+    awk 'NR==1 { sub(/\r$/, ""); printf "Authorization: Bearer %s\n", $0 }' "$auth_token_file" > "$hdr" \
+      || { record ANSWER fail "cannot read the token file"; return; }
+  fi
+  model="$("$CURL" -fsS --max-time 5 "$engine_url/v1/models" 2>/dev/null | sed -n 's/.*"id"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  if [ -z "$model" ]; then rm -f "$hdr"; record ANSWER fail "no model at $engine_url/v1/models"; return; fi
+  if ! "$CURL" -fsS --max-time "$NODE_GATE_ANSWER_LIMIT_S" -H "Content-Type: application/json" -H @"$hdr" \
+    -d "{\"model\":\"$model\",\"messages\":[{\"role\":\"user\",\"content\":\"What is 17 times 3? Reply with the number only.\"}],\"max_tokens\":2048,\"temperature\":0}" \
+    "$engine_url/v1/chat/completions" > "$out" 2> "$work/answer.err"; then
+    rm -f "$hdr"; record ANSWER fail "no answer: $(tail -n 1 "$work/answer.err")"; return
+  fi
+  rm -f "$hdr"
+  # Only the message's content counts, never the model's reasoning, which has its own key.
+  if grep -Eq '"content"[[:space:]]*:[[:space:]]*"[^"0-9]*51[^"0-9]*"' "$out"; then
+    record ANSWER pass "$model answered 17 times 3 with 51"
+  else
+    record ANSWER fail "$model did not answer 17 times 3 with 51"
+  fi
 }
 
 # node_gate_prepare: the gate (not its caller) runs the checked-in probe of every row that has one,
@@ -77,8 +115,8 @@ node_gate_prepare() {
       *) continue ;;
     esac
     node_gate_short_defers "$row" && continue
-    # Mac short G16 uses the live engine restart check without the power-cut journal.
-    if [ "${stage:-full}" = short ] && [ "$platform:$row" = mac:G16 ]; then continue; fi
+    # Mac G16 uses the live engine restart check without the power-cut journal.
+    if [ "$platform:$row" = mac:G16 ] && node_gate_power_cut_deferred; then continue; fi
     if [ "$platform" = mac ] && [ "${stage:-full}" = preview ]; then
       case " ${ENGINE_CHECKS:-} " in *" $row "*) continue ;; esac
     fi

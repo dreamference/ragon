@@ -9,7 +9,9 @@
 # preview behind `--role node` with a stand-in engine once G1-G3, G9-G14, G16 and G18 pass; the
 # checks that need the Metal engine (G4-G8, G15, G19, G20) are skipped with a reason.
 # `--stage full` is the 1.0 cut: every check in scope is required and a skip is a failure.
-# `--stage short` is the 0.9.12 proof: G19/G20 and the G16 power cut move to 0.9.13 (#5250).
+# `--stage short` is every row but G19, G20 and the G16 power cut, which move to 0.9.13 (#5250).
+# `--stage release12` is what 0.9.12 is gated on: G1, G2, G3, ANSWER (the model answers a question)
+# and G16's engine kill. Every other row is listed as moved to 0.9.13 (#5250), not run.
 # Scope (SCOPE_CHECKS): the checks the release does not ship are recorded as `scope` with the
 # release that brings them, at either stage; never run, never a failure, always in the report.
 #
@@ -101,12 +103,13 @@ evidence_dir=""
 candidate=""
 report=""
 client_results=""
+auth_token_file=""
 
 usage() {
   cat >&2 <<'EOF'
-usage: mac_node_gate.sh [--stage preview|full|short] [--dry-run] [--engine-url URL]
+usage: mac_node_gate.sh [--stage preview|full|short|release12] [--dry-run] [--engine-url URL]
                         [--evidence DIR] [--candidate SHA] [--client-results FILE]...
-                        [--report FILE]
+                        [--auth-token-file FILE] [--report FILE]
 EOF
   exit 2
 }
@@ -119,12 +122,13 @@ while [ $# -gt 0 ]; do
     --evidence) evidence_dir="${2:-}"; shift 2 || usage ;;
     --candidate) candidate="${2:-}"; shift 2 || usage ;;
     --client-results) client_results="$client_results ${2:-}"; shift 2 || usage ;;
+    --auth-token-file) auth_token_file="${2:-}"; shift 2 || usage ;;
     --report) report="${2:-}"; shift 2 || usage ;;
     -h|--help) usage ;;
     *) echo "mac_node_gate: unknown argument: $1" >&2; usage ;;
   esac
 done
-case "$stage" in preview|full|short) ;; *) echo "mac_node_gate: --stage is preview, full or short" >&2; exit 2 ;; esac
+case "$stage" in preview|full|short|release12) ;; *) echo "mac_node_gate: --stage is preview, full, short or release12" >&2; exit 2 ;; esac
 
 os="$($UNAME -s 2>/dev/null || echo unknown)"
 if [ "$dry_run" -eq 0 ] && [ "$os" != "Darwin" ]; then
@@ -340,14 +344,14 @@ check_G15() {
 check_G16() {
   # Kill the engine at work (run here); the power cut is evidence. G16.env keys: power_cut_back (1/0), filevault.
   local pid power_cut="power cut from ${evidence_dir:-<evidence dir>}/G16.env"
-  if [ "$stage" = short ]; then power_cut="power cut deferred to $NODE_GATE_SHORT_DEFERRED"; fi
+  if node_gate_power_cut_deferred; then power_cut="power cut deferred to $NODE_GATE_SHORT_DEFERRED"; fi
   run G16 "kill -9 \$($ENGINE_PID_CMD)  # then wait for /v1/models"
   if [ "$dry_run" -eq 1 ]; then
     record G16 dry "kill and restart listed, restart $(limit_note "$G16_RESTART_LIMIT_S"); $power_cut"
     return
   fi
   limit_unset G16 "$G16_RESTART_LIMIT_S" && return
-  if [ "$stage" != short ]; then need_evidence G16 || return; fi
+  if ! node_gate_power_cut_deferred; then need_evidence G16 || return; fi
   pid="$($ENGINE_PID_CMD | head -n 1)"
   if [ -z "$pid" ]; then record G16 fail "no engine pid from: $ENGINE_PID_CMD"; return; fi
   kill -9 "$pid"
@@ -368,7 +372,7 @@ check_G16() {
   done
   local bad="" good=""
   good=" restart=$(( $(date +%s) - start ))s pid=$pid->$new"
-  if [ "$stage" = short ]; then
+  if node_gate_power_cut_deferred; then
     good="$good $power_cut"
   else
     expect G16 power_cut_back eq 1
@@ -538,6 +542,7 @@ for check in $ALL_CHECKS; do
   if in_list "$check" "$CLIENT_CHECKS"; then merge_client "$check"; continue; fi
   "check_$check"
 done
+if [ "$stage" = release12 ]; then node_gate_answer; fi
 
 # --- Report ------------------------------------------------------------------------------
 failed=0

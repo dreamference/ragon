@@ -14,7 +14,9 @@
 #
 # Stages:
 #   --stage full    (default): all 20 checks G1-G20 are required; any skip or miss exits 1.
-#   --stage short   : 0.9.12 proof; G19 and G20 move to 0.9.13 (#5250).
+#   --stage short   : every row but G19 and G20, which move to 0.9.13 (#5250).
+#   --stage release12: what 0.9.12 is gated on: G1, G2, G3, ANSWER (the model answers a question) and
+#                     G16. Every other row is listed as moved to 0.9.13 (#5250), not run.
 #   --stage preview : stand-in staging; engine/quality checks (G4-G6, G8, G15, G19, G20) skip
 #                     with a recorded reason while node plumbing checks run.
 #
@@ -86,7 +88,7 @@ auth_token_file=""
 
 usage() {
   cat >&2 <<'EOF'
-usage: amd_linux_node_gate.sh [--stage full|short|preview] [--dry-run] [--engine-url URL]
+usage: amd_linux_node_gate.sh [--stage full|short|release12|preview] [--dry-run] [--engine-url URL]
                               [--evidence DIR] [--candidate SHA] [--auth-token-file FILE]
                               [--report FILE]
 EOF
@@ -108,8 +110,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$stage" in
-  full|short|preview) ;;
-  *) echo "amd_linux_node_gate: --stage must be full, short or preview" >&2; exit 2 ;;
+  full|short|release12|preview) ;;
+  *) echo "amd_linux_node_gate: --stage must be full, short, release12 or preview" >&2; exit 2 ;;
 esac
 
 os="$("$UNAME" -s 2>/dev/null || echo unknown)"
@@ -761,6 +763,7 @@ for check in $ALL_CHECKS; do
   fi
   "check_$check"
 done
+if [ "$stage" = release12 ]; then node_gate_answer; fi
 
 # --- Write report & compute exit code ---------------------------------------------------
 failed=0
