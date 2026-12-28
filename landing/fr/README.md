@@ -15,7 +15,7 @@ C'est pour les développeurs qui possèdent, ou prévoient de faire tourner, un 
 
 ## Pourquoi Ragon
 
-- **Pas de compte cloud.** Vous vous connectez à votre propre nœud. Aucuns frais par token et aucune télémétrie d'utilisation. [Détails sur la confidentialité](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Pas de compte cloud.** Aucuns frais par token et aucune télémétrie d'utilisation. [Détails sur la confidentialité](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **La recherche web est facultative.** Lorsqu'une recherche est demandée, par vous ou par l'agent, la requête est envoyée à un moteur de recherche et peut contenir du texte de votre projet.
 - **Bloquez le réseau pour les commandes de l'agent.** Sous Linux, saisissez `/airgapped on`. Sous macOS, exécutez `ragon airgapped default on` dans un terminal, puis redémarrez Ragon.
 - **Vérifiez les connexions.** Sur un nœud Linux où `strace` est installé, `ragon-admin audit egress` affiche quelles destinations réseau une session de test a contactées.

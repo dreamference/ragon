@@ -15,7 +15,7 @@ Ragon ist für Entwickler gedacht, die einen DGX Spark, einen PC mit AMD Ryzen A
 
 ## Warum Ragon
 
-- **Kein Cloud-Konto.** Du meldest dich an deinem eigenen Node an. Keine Gebühr pro Token und keine Nutzungs-Telemetrie. [Details zum Datenschutz](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Kein Cloud-Konto.** Keine Gebühr pro Token und keine Nutzungs-Telemetrie. [Details zum Datenschutz](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Websuche ist optional.** Bei einer Suche, die du oder der Agent anstößt, geht die Suchanfrage an eine Suchmaschine und kann Text aus deinem Projekt enthalten.
 - **Netzwerk für Befehle des Agenten blockieren.** Gib unter Linux `/airgapped on` ein. Führe unter macOS `ragon airgapped default on` in einem Terminal aus und starte Ragon danach neu.
 - **Verbindungen prüfen.** Auf einem Linux-Node mit installiertem `strace` zeigt `ragon-admin audit egress`, welche Netzwerkziele eine Testsitzung kontaktiert hat.

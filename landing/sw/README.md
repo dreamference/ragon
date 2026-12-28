@@ -15,7 +15,7 @@ Hii ni kwa wasanidi programu wanaomiliki au wanaopanga kuendesha DGX Spark, komp
 
 ## Kwa nini Ragon
 
-- **Hakuna akaunti ya wingu.** Unaingia kwenye nodi yako mwenyewe. Hakuna ada ya kila token, wala hakuna telemetri ya matumizi. [Maelezo ya faragha](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Hakuna akaunti ya wingu.** Hakuna ada ya kila token, wala hakuna telemetri ya matumizi. [Maelezo ya faragha](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Utafutaji wa wavuti ni wa hiari.** Wewe au wakala unapoomba utafutaji, maneno ya utafutaji hutumwa kwa injini ya utafutaji na yanaweza kujumuisha maandishi kutoka kwenye mradi wako.
 - **Zuia mtandao kwa amri za wakala.** Kwenye Linux, ingiza `/airgapped on`. Kwenye macOS, endesha `ragon airgapped default on` ndani ya terminal, kisha anzisha Ragon upya.
 - **Kagua miunganisho.** Kwenye nodi ya Linux yenye `strace` iliyosakinishwa, `ragon-admin audit egress` inaonyesha anwani za mtandao ambazo kipindi cha majaribio kiliwasiliana nazo.

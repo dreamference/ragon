@@ -15,7 +15,7 @@ Ragon 既是编程智能体，也是聊天助手，可以在终端里使用，�
 
 ## 为什么选 Ragon
 
-- **无需云账户。** 你登录的是自己的节点。不按 token 收费，也没有使用情况遥测。[隐私详情](https://ragon.dreamference.ai/docs/reference/privacy/)。
+- **无需云账户。** 不按 token 收费，也没有使用情况遥测。[隐私详情](https://ragon.dreamference.ai/docs/reference/privacy/)。
 - **网页搜索是可选的。** 当你或智能体请求搜索时，查询会发送到搜索引擎，其中可能包含你项目里的文本。
 - **阻断智能体命令的网络访问。** 在 Linux 上，输入 `/airgapped on`。在 macOS 上，则在终端里运行 `ragon airgapped default on`，然后重启 Ragon。
 - **检查网络连接。** 在装有 `strace` 的 Linux 节点上，`ragon-admin audit egress` 会显示一次测试会话连接过哪些网络目标。

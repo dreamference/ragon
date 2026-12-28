@@ -15,7 +15,7 @@ Ini ditujukan untuk pengembang yang memiliki, atau berencana menjalankan, DGX Sp
 
 ## Mengapa Ragon
 
-- **Tanpa akun cloud.** Anda masuk ke node Anda sendiri. Tidak ada biaya per token maupun telemetri penggunaan. [Detail privasi](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Tanpa akun cloud.** Tidak ada biaya per token maupun telemetri penggunaan. [Detail privasi](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Pencarian web bersifat opsional.** Saat Anda atau agen meminta pencarian, kueri dikirim ke mesin pencari dan dapat memuat teks dari proyek Anda.
 - **Blokir jaringan untuk perintah agen.** Di Linux, ketik `/airgapped on`. Di macOS, jalankan `ragon airgapped default on` di terminal, lalu mulai ulang Ragon.
 - **Periksa koneksinya.** Di node Linux dengan `strace` terpasang, `ragon-admin audit egress` menunjukkan tujuan jaringan mana saja yang dihubungi oleh sebuah sesi uji.

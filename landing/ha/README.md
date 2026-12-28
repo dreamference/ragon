@@ -15,7 +15,7 @@ Ragon na masu haɓaka software ne waɗanda suke da DGX Spark, ko PC mai AMD Ryze
 
 ## Me ya sa Ragon
 
-- **Babu asusun girgije.** A node ɗinka ne ka ke shiga. Babu kuɗi ga kowane token, kuma babu sa ido kan yadda ake amfani da shi. [Cikakken bayani game da sirri](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Babu asusun girgije.** Babu kuɗi ga kowane token, kuma babu sa ido kan yadda ake amfani da shi. [Cikakken bayani game da sirri](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Binciken yanar gizo zaɓi ne.** Lokacin da kai ko wakili ke neman bincike, tambayar tana tafiya zuwa injin bincike, kuma tana iya ɗaukar rubutu daga aikinka.
 - **Toshi hanyar sadarwa ga umarnin wakili.** A Linux, ka rubuta `/airgapped on`. A macOS, ka gudanar da `ragon airgapped default on` a cikin terminal, sannan ka sake fara Ragon.
 - **Ka duba haɗin.** A kan node ɗin Linux da aka shigar da `strace`, `ragon-admin audit egress` yana nuna wuraren cibiyar sadarwa da zaman gwaji ya yi haɗi da su.

@@ -15,7 +15,7 @@ Ragon, bir DGX Spark’a, AMD Ryzen AI Max+ 395 işlemcili bir PC’ye veya Appl
 
 ## Neden Ragon?
 
-- **Bulut hesabına gerek yok.** Kendi düğümünüze giriş yaparsınız. Token başına ücret yoktur, kullanım telemetrisi de yoktur. [Gizlilik ayrıntıları](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Bulut hesabına gerek yok.** Token başına ücret yoktur, kullanım telemetrisi de yoktur. [Gizlilik ayrıntıları](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Web araması isteğe bağlıdır.** Siz ya da ajan bir arama istediğinde, sorgu bir arama motoruna gönderilir ve projenizden metin içerebilir.
 - **Ajan komutları için ağı engelleyin.** Linux'ta `/airgapped on` yazın. macOS'ta bir terminalde `ragon airgapped default on` komutunu çalıştırın, ardından Ragon'u yeniden başlatın.
 - **Bağlantıları kontrol edin.** `strace` kurulu bir Linux düğümünde `ragon-admin audit egress`, bir test oturumunun hangi ağ hedefleriyle iletişim kurduğunu gösterir.

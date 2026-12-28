@@ -15,7 +15,7 @@ Es para desarrolladores que poseen o planean usar un DGX Spark, un PC con AMD Ry
 
 ## Por qué Ragon
 
-- **Sin cuenta en la nube.** Inicias sesión en tu propio nodo. Sin tarifas por token ni telemetría de uso. [Detalles de privacidad](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Sin cuenta en la nube.** Sin tarifas por token ni telemetría de uso. [Detalles de privacidad](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **La búsqueda web es opcional.** Cuando la pides tú o la pide el agente, la consulta se envía a un motor de búsqueda y puede incluir texto de tu proyecto.
 - **Bloquea la red para los comandos del agente.** En Linux, escribe `/airgapped on`. En macOS, ejecuta `ragon airgapped default on` en una terminal y luego reinicia Ragon.
 - **Comprueba las conexiones.** En un nodo Linux con `strace` instalado, `ragon-admin audit egress` muestra a qué destinos de red se conectó una sesión de prueba.

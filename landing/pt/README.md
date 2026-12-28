@@ -15,7 +15,7 @@ O Ragon é um agente de programação e assistente de chat que funciona no termi
 
 ## Por que o Ragon
 
-- **Sem conta na nuvem.** Você faz login no seu próprio nó. Sem cobrança por token e sem telemetria de uso. [Detalhes de privacidade](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Sem conta na nuvem.** Sem cobrança por token e sem telemetria de uso. [Detalhes de privacidade](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **A busca na web é opcional.** Quando você ou o agente pede uma busca, a consulta vai para um mecanismo de busca e pode incluir texto do seu projeto.
 - **Bloqueie a rede para os comandos do agente.** No Linux, digite `/airgapped on`. No macOS, execute `ragon airgapped default on` em um terminal e depois reinicie o Ragon.
 - **Verifique as conexões.** Em um nó Linux com `strace` instalado, `ragon-admin audit egress` mostra quais destinos de rede uma sessão de teste contatou.

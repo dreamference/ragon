@@ -15,7 +15,7 @@ It is for developers who own, or plan to run, a DGX Spark, an AMD Ryzen AI Max+ 
 
 ## Why Ragon
 
-- **No cloud account.** You sign in to your own node. No per-token fee and no usage telemetry. [Privacy details](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **No cloud account.** No per-token fee and no usage telemetry. [Privacy details](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Web search is optional.** When you or the agent asks for a search, the query goes to a search engine and can include text from your project.
 - **Block the network for agent commands.** On Linux, enter `/airgapped on`. On macOS, run `ragon airgapped default on` in a terminal, then restart Ragon.
 - **Check the connections.** On a Linux node with `strace` installed, `ragon-admin audit egress` shows which network destinations a test session contacted.

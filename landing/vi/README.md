@@ -15,7 +15,7 @@ Dành cho các nhà phát triển sở hữu hoặc dự định chạy DGX Spar
 
 ## Vì sao chọn Ragon
 
-- **Không cần tài khoản đám mây.** Bạn đăng nhập vào node của chính mình. Không tính phí theo token và không có telemetry về việc sử dụng. [Chi tiết về quyền riêng tư](https://ragon.dreamference.ai/docs/reference/privacy/).
+- **Không cần tài khoản đám mây.** Không tính phí theo token và không có telemetry về việc sử dụng. [Chi tiết về quyền riêng tư](https://ragon.dreamference.ai/docs/reference/privacy/).
 - **Tìm kiếm web là tùy chọn.** Khi bạn hoặc agent yêu cầu một lượt tìm kiếm, truy vấn sẽ được gửi đến một công cụ tìm kiếm và có thể chứa văn bản từ dự án của bạn.
 - **Chặn mạng đối với các lệnh của agent.** Trên Linux, nhập `/airgapped on`. Trên macOS, chạy `ragon airgapped default on` trong terminal, sau đó khởi động lại Ragon.
 - **Kiểm tra các kết nối.** Trên node Linux có cài `strace`, `ragon-admin audit egress` cho thấy một phiên thử nghiệm đã kết nối đến những điểm nào trên mạng.
