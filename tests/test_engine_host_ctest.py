@@ -22,7 +22,11 @@ case "$(basename "$0") $*" in
     echo "$2" > "$FIXTURE/ran"
     while [[ $1 != --output-junit ]]; do shift; done
     cp "$FIXTURE/report.xml" "$2" ;;
-  "cmake -S "*) mkdir -p "$FIXTURE/out/build"; : > "$FIXTURE/out/build/CTestTestfile.cmake" ;;
+  "cmake -S "*)
+    # As CMake without proxygen: only the built-in HTTP front gives a server, and with it the server's port test.
+    [[ " $* " == *" -DRAGON_SERVE_MINI_HTTP=ON "* ]] ||
+      sed -i 's/{"name": "serve_ports"}, //' "$FIXTURE/registered.json"
+    mkdir -p "$FIXTURE/out/build"; : > "$FIXTURE/out/build/CTestTestfile.cmake" ;;
 esac
 """
 
@@ -135,10 +139,38 @@ def test_build_targets_come_from_the_registered_commands(tmp_path: Path) -> None
     ]
 
 
-@pytest.mark.skipif(
+def run_gate(tmp_path: Path, engine: Path, report: str) -> subprocess.CompletedProcess[str]:
+    """The gate's own script, with TOOL in place of the downloads and build tools."""
+    (engine / "scripts").mkdir()
+    (engine / "scripts/build_xgrammar.sh").touch()
+    (tmp_path / "report.xml").write_text(f"<testsuite>{report}</testsuite>", encoding="utf-8")
+    tools = tmp_path / "bin"
+    tools.mkdir()
+    for name in ("cmake", "ctest", "curl", "ninja", "sha256sum"):
+        (tools / name).write_text(TOOL, encoding="utf-8")
+        (tools / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FIXTURE": str(tmp_path)}
+    command = ["bash", str(GATE), str(engine), str(tmp_path / "out")]
+    return subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+
+
+needs_linux = pytest.mark.skipif(
     sys.platform != "linux",
     reason="the gate builds the engine with CUDA on Linux; it uses GNU realpath and bash 4",
 )
+
+
+@needs_linux
+def test_the_gate_builds_the_server_without_proxygen(tmp_path: Path) -> None:
+    engine = engine_with(tmp_path, "host api\nhost serve_ports\n")
+    inventory(tmp_path, "serve_ports", "api")
+    ran = '<testcase name="api" status="run"/><testcase name="serve_ports" status="run"/>'
+    result = run_gate(tmp_path, engine, ran)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "ran").read_text() == "^(api|serve_ports)$\n"
+
+
+@needs_linux
 @pytest.mark.parametrize(
     ("listing", "status", "error"),
     [
@@ -151,22 +183,9 @@ def test_the_gate_runs_the_engines_host_class_and_nothing_unclassified(
     tmp_path: Path, listing: str, status: str, error: str | None
 ) -> None:
     engine = engine_with(tmp_path, listing)
-    (engine / "scripts").mkdir()
-    (engine / "scripts/build_xgrammar.sh").touch()
     inventory(tmp_path, "advisor_new", "api", "kernels")
-    (tmp_path / "report.xml").write_text(
-        f'<testsuite><testcase name="advisor_new" status="{status}"/>'
-        '<testcase name="api" status="run"/></testsuite>',
-        encoding="utf-8",
-    )
-    tools = tmp_path / "bin"
-    tools.mkdir()
-    for name in ("cmake", "ctest", "curl", "ninja", "sha256sum"):
-        (tools / name).write_text(TOOL, encoding="utf-8")
-        (tools / name).chmod(0o755)
-    env = {**os.environ, "PATH": f"{tools}:{os.environ['PATH']}", "FIXTURE": str(tmp_path)}
-    command = ["bash", str(GATE), str(engine), str(tmp_path / "out")]
-    result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+    ran = f'<testcase name="advisor_new" status="{status}"/><testcase name="api" status="run"/>'
+    result = run_gate(tmp_path, engine, ran)
     if error is None:
         assert result.returncode == 0, result.stderr
         assert (tmp_path / "ran").read_text() == "^(advisor_new|api)$\n"
