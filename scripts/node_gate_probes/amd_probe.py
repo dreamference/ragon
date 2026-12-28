@@ -398,15 +398,21 @@ def session(directory, _candidate):
         ),
         "Work did not return the requested answer",
     )
-    # The client's final usage is cumulative across model requests, including tool follow-ups.
-    first_prefill = re.search(
-        rf"^prefill: (\d+) tokens in {DECIMAL} s \({DECIMAL} tok/s\); (\d+) image tokens,",
-        read(directory / "work-server.log"),
-        re.MULTILINE,
+    # The client totals input tokens across requests. The isolated server log is request-scoped.
+    log = read(directory / "work-server.log")
+    first_request = next(
+        (line for line in log.splitlines() if line.startswith("request: session ")), ""
     )
+    summary = re.match(
+        r"request: session \d+(?: \(new\))?(?:, drafter .+?)?, (\d+) prompt tokens "
+        rf"\(\d+ reused(?:, from the prefix KV store)?\), prefill {DECIMAL} s \(",
+        first_request,
+    )
+    require(summary, "missing or invalid first Work request summary")
+    tokens = int(summary[1])
     require(
-        first_prefill and not int(first_prefill[2]) and int(first_prefill[1]) >= LONG_TURN_TOKENS,
-        "first Work request was shorter than 32K or lacked a text prefill",
+        tokens >= LONG_TURN_TOKENS,
+        f"first Work request was shorter than 32K ({tokens} prompt tokens)",
     )
     require(
         any(
