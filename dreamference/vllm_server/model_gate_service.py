@@ -2386,7 +2386,7 @@ class ModelGateService:
             if self.key_usage is not None:
                 await self.key_usage.close()
             if self.usage_rows is not None:
-                await self.usage_rows.flush()
+                await self.usage_rows.close()
             loop.remove_signal_handler(signal.SIGTERM)
             os.kill(os.getpid(), signal.SIGTERM)
 
@@ -4549,7 +4549,7 @@ class ModelGateService:
             if self.key_usage is not None:
                 await self.key_usage.close()
             if self.usage_rows is not None:
-                await self.usage_rows.flush()
+                await self.usage_rows.close()
 
 
 def _address(text: str) -> tuple[str, int]:

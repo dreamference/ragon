@@ -38,7 +38,7 @@ INSERT: Final[str] = (
     " (request_id, subject, day, new_input, cached_input, output, estimated)"
     " VALUES (?, ?, ?, ?, ?, ?, ?)"
 )
-# Rows that wait for the disk; more push the oldest out.
+# Rows that wait for the disk behind the batch that is being written; more push the oldest out.
 WAITING: Final[int] = 10_000
 AGAIN_S: Final[float] = 1.0
 AT_MOST_S: Final[float] = 30.0
@@ -55,11 +55,13 @@ class ModelGateRawUsage:
 
         Args:
             state_dir: The gate's state.
-            log: Says a fault, once.
+            log: Says a fault and a series of lost rows, once each.
         """
         self.db = Path(state_dir) / "runtime" / DB_NAME
         self.log = log
-        self.rows: deque[Row] = deque(maxlen=WAITING)
+        self.rows: deque[Row] = deque()
+        self.batch: list[Row] = []  # what is being written, until it is
+        self.lost = 0  # since the last batch that was written
         self.task: asyncio.Task[None] | None = None
         self.said = ""
 
@@ -72,6 +74,11 @@ class ModelGateRawUsage:
         """
         new, cached, output, estimated = counts
         day = datetime.now(UTC).date().isoformat()
+        if len(self.rows) >= WAITING:
+            self.rows.popleft()
+            self.lost += 1
+            if self.lost == 1:
+                self.log("the disk is too slow for primary raw usage: the oldest rows are dropped")
         self.rows.append((uuid.uuid4().hex, subject, day, new, cached, output, int(estimated)))
         if self.task is None or self.task.done():
             self.task = asyncio.get_running_loop().create_task(self.write())
@@ -81,13 +88,31 @@ class ModelGateRawUsage:
         if self.task is not None and not self.task.done():
             await asyncio.wait((self.task,), timeout=FLUSH_S)
 
+    async def close(self) -> None:
+        """Waits like `flush` when the gate stops, and says how many rows do not outlive it."""
+        await self.flush()
+        self.say_lost()
+        if waiting := len(self.batch) + len(self.rows):
+            self.log(f"{waiting} rows of primary raw usage were not yet written at the stop")
+
+    def say_lost(self) -> None:
+        """Says how many rows a series of losses had, once it is over."""
+        if self.lost:
+            self.log(f"{self.lost} rows of primary raw usage were dropped")
+            self.lost = 0
+
     async def write(self) -> None:
-        """Writes the rows until none is left; a file that takes none is tried again."""
+        """Writes the rows until none is left; a file that takes none is tried again.
+
+        A batch stays until it is written, so only the rows behind it can be pushed out.
+        """
         pause = AGAIN_S
-        while self.rows:
-            batch = list(self.rows)
+        while self.batch or self.rows:
+            if not self.batch:
+                self.batch = list(self.rows)
+                self.rows.clear()
             try:
-                await asyncio.to_thread(self.insert, batch)
+                await asyncio.to_thread(self.insert, self.batch)
             except (OSError, sqlite3.Error) as error:
                 if str(error) != self.said:
                     self.said = str(error)
@@ -96,9 +121,8 @@ class ModelGateRawUsage:
                 pause = min(2 * pause, AT_MOST_S)
                 continue
             self.said, pause = "", AGAIN_S
-            written = {row[0] for row in batch}
-            while self.rows and self.rows[0][0] in written:
-                self.rows.popleft()
+            self.batch = []
+            self.say_lost()
 
     def insert(self, rows: list[Row]) -> None:
         """Adds rows to the file, in one transaction."""

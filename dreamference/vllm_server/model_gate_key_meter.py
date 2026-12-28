@@ -5,6 +5,7 @@ Copied beside `model_gate_key_usage.py` into the gate's container (standard libr
 
 import json
 import re
+import string
 from collections.abc import Iterator
 from typing import Any, Final
 
@@ -38,6 +39,7 @@ BASE64_FROM: Final[int] = 512  # characters; no word is as long
 BASE64_RUN: Final[re.Pattern[bytes]] = re.compile(rb"[A-Za-z0-9+/_=-]{512,}")
 RUN_START: Final[re.Pattern[bytes]] = re.compile(rb"[A-Za-z0-9+/_=-]*")
 RUN_END: Final[re.Pattern[bytes]] = re.compile(rb"[A-Za-z0-9+/_=-]{1,511}\Z")
+LINE_END: Final[bytes] = b"\n"
 DATA: Final[bytes] = b"data:"
 DATA_SCHEME: Final[str] = "data:"
 DONE: Final[bytes] = b"[DONE]"
@@ -47,16 +49,48 @@ HTTP_OK: Final[int] = 200
 ENDS: Final[tuple[str, ...]] = ("response.completed", "response.incomplete")
 FAILS: Final[tuple[str, ...]] = ("response.failed", "error")
 FAILED_STATES: Final[tuple[str, ...]] = ("failed", "cancelled", "in_progress", "queued")
-# A JSON answer up to this size is read whole at its end; of a longer one only these are looked for.
-# A quote inside a text is escaped there, so what the model wrote matches none of them.
+# A JSON answer and a line of a stream up to this size are read whole at their end. Of a longer one
+# only this much is kept for an estimate, and the rest is looked through for the report and the end.
+# A quote inside a text is escaped there, so what the model wrote matches none of these.
 READ_WHOLE: Final[int] = 1 << 20
 OVERLAP: Final[int] = 4096
+LOOK_AT: Final[int] = 4 * OVERLAP  # small pieces are looked through together
 USAGE_OBJECT: Final[re.Pattern[bytes]] = re.compile(
     rb'"usage"\s*:\s*(\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\})'
 )
 FAILURE: Final[re.Pattern[bytes]] = re.compile(
     rb'"error"\s*:\s*[{"]|"status"\s*:\s*"(?:failed|cancelled)"'
 )
+# How the end of a longer line says what event it was, when its start does not. The event repeats the
+# request's tools, which may have any names in them: only the last bracket is sure to be its own.
+LAST_EVENT: Final[re.Pattern[bytes]] = re.compile(
+    rb'"type"\s*:\s*"(response\.[a-z_.]+)"\s*(?:,\s*"sequence_number"\s*:\s*\d+\s*)?\}\s*\Z'
+)
+# The strings in an answer that the model wrote; the others are its framing.
+GENERATED: Final[tuple[str, ...]] = (
+    "content",
+    "text",
+    "reasoning",
+    "reasoning_content",
+    "refusal",
+    "name",
+    "arguments",
+    "input",
+    "code",
+    "query",
+)
+# Where JSON that was cut stands: its strings, the last one perhaps without an end, and its brackets.
+TOKENS: Final[re.Pattern[str]] = re.compile(
+    r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:(")|\\?\Z)|[\[\]{}]', re.DOTALL
+)
+QUOTE: Final[str] = '"'
+USAGE: Final[str] = "usage"
+CLOSES: Final[dict[str, str]] = {"{": "}", "[": "]"}
+HALF_ESCAPE: Final[re.Pattern[str]] = re.compile(r"(?<!\\)((?:\\\\)*)\\(?:u[0-9a-fA-F]{0,3})?\Z")
+HALF_WORD: Final[str] = string.ascii_letters + string.digits + "+-."
+# What may be missing before the brackets, in a string and outside of one.
+MENDS_STRING: Final[tuple[str, ...]] = ('"', '":null')
+MENDS: Final[tuple[str, ...]] = ("", "null", ":null", '"":null')
 # What names the request's session in its body (`group_endpoint/session_key.py`).
 SESSION_FIELDS: Final[tuple[str, ...]] = (
     "prompt_cache_key",
@@ -97,7 +131,13 @@ class ModelGateKeyMeter:
         self.pieces = 0
         self.written = 0
         self.names: dict[str, Any] = {}  # what the body says of its session
-        self.whole: bytearray | None = None  # a JSON answer, until it is longer than `READ_WHOLE`
+        self.whole: bytearray | None = None  # a JSON answer, its first `READ_WHOLE` bytes at most
+        self.length = 0  # of all of it
+        self.long = False  # the JSON answer, or the line that is being read, is longer than that
+        self.kind = ""  # the event of such a line, as its start names it
+        self.found: object = (
+            None  # the last report in it, which counts when the line ends a response
+        )
         self.json: bool | None = None  # what the answer is; None before its first byte
         self.ended = False  # the answer is whole
         self.failed = False
@@ -160,11 +200,11 @@ class ModelGateKeyMeter:
         """
         if self.fault:
             return piece
-        before = bytes(self.held)
         try:
             kept = self.observe(piece)
         except Exception as error:  # noqa: BLE001 - no fault in the counting may stop an answer
             self.fault = f"{type(error).__name__}: {error}"
+            before = b"" if self.long else bytes(self.held)
             self.held.clear()
             return before + piece if self.hides and not self.json else piece
         return kept if self.hides else piece
@@ -180,34 +220,94 @@ class ModelGateKeyMeter:
         if self.json:
             self.observe_json(piece)
             return piece
-        *whole, rest = piece.split(b"\n")
+        *whole, rest = piece.split(LINE_END)
         kept = bytearray()
-        for line in whole:
-            full = bytes(self.held) + line
-            self.held.clear()
-            if self.passes(full):
-                kept += full + b"\n"
-        self.held += rest
+        for part in whole:
+            kept += self.take(part, LINE_END)
+        kept += self.take(rest)
         return bytes(kept)
+
+    def take(self, part: bytes, end: bytes = b"") -> bytes:
+        """Reads the next part of a line; what may go on now.
+
+        A line waits for its end, since it may be the report. One that is longer than `READ_WHOLE`
+        is not the report that is hidden, which is a few numbers: it goes on as it comes.
+        """
+        if self.fault:
+            return part + end
+        line = part
+        if not self.long:
+            self.held += part
+            if not end and len(self.held) <= READ_WHOLE:
+                return b""
+            line = bytes(self.held)
+            self.held.clear()
+        passes = True
+        try:
+            if self.long or not end:
+                self.skim(line, last=bool(end))
+            else:
+                passes = self.passes(line)
+        except Exception as error:  # noqa: BLE001 - as in `feed`
+            self.fault = f"{type(error).__name__}: {error}"
+            self.held.clear()
+        return line + end if passes else b""
+
+    def skim(self, part: bytes, *, last: bool) -> None:
+        """Reads a part of a line that is too long to be kept.
+
+        The text in its first part counts in an estimate. The end of a response is such a line when
+        the answer and the tools it repeats are long: its report and how it ended are looked for.
+        """
+        if not self.long:
+            self.long, self.hidden, self.found = True, False, None
+            record = self.mended(part[len(DATA) :]) if part.startswith(DATA) else None
+            record = record or {}
+            self.kind = str(record.get("type", ""))
+            self.count({"type": DELTA, **record})  # the type may be behind the text
+        self.look(part, last=last)
+        if last:
+            end = LAST_EVENT.search(self.held)
+            kind = end[1].decode() if end is not None else self.kind
+            self.held.clear()
+            self.long = False
+            self.judge({"type": kind})
+            if kind in ENDS:
+                self.ended = True
+                self.report(self.found)
+
+    def look(self, piece: bytes, *, last: bool = False) -> None:
+        """Looks for a report, and in JSON for a failure, in what is not kept but for an overlap."""
+        self.held += piece
+        if len(self.held) < LOOK_AT and not last:
+            return
+        window = bytes(self.held)
+        del self.held[:-OVERLAP]
+        if self.json:
+            self.failed = self.failed or FAILURE.search(window) is not None
+        for found in USAGE_OBJECT.finditer(window):
+            self.found = json.loads(found[1])
+            if self.json:
+                self.report(self.found)
 
     def observe_json(self, piece: bytes) -> None:
         """Keeps a JSON answer, or looks for its report and its failure in one that is too long."""
-        self.written += len(piece)
-        if self.whole is not None:
+        self.length += len(piece)
+        if self.whole is not None and not self.long:
             self.whole += piece
             if len(self.whole) <= READ_WHOLE:
                 return
-            piece, self.whole = bytes(self.whole), None
-        window = bytes(self.held) + piece
-        self.held[:] = window[-OVERLAP:]
-        self.failed = self.failed or FAILURE.search(window) is not None
-        for found in USAGE_OBJECT.finditer(window):
-            self.report(json.loads(found[1]))
+            piece, self.long = bytes(self.whole), True
+            del self.whole[READ_WHOLE:]
+        self.look(piece)
 
     def rest(self) -> bytes:
         """The end of an answer whose last line was not ended."""
         if self.json or self.fault:
             return b""
+        if self.long:
+            self.take(b"", LINE_END)
+            return b""  # What came of it went on.
         line = bytes(self.held)
         self.held.clear()
         try:
@@ -222,28 +322,86 @@ class ModelGateKeyMeter:
         self.failed = self.failed or bool(self.json)
 
     def close(self) -> None:
-        """Reads what can only be read at the end of an answer; a second call does nothing."""
+        """Reads what can only be read at the end of an answer; a second call does nothing.
+
+        A JSON answer that was cut is read as far as it came: whoever left it pays for the text that
+        was there, or by the report when all of that was there.
+        """
         self.rest()
-        if self.json and self.whole is None:
-            self.ended = self.held.rstrip().endswith(b"}")
         if self.whole is None:
             return
         text, self.whole = bytes(self.whole), None
+        record = None if self.long else self.parsed(text)
+        self.ended = record is not None
+        if self.long:
+            self.look(b"", last=True)
+            self.ended = self.held.rstrip().endswith(b"}")
         self.held.clear()
-        self.json, self.written = False, 0
+        self.json = False
+        record = self.mended(text) if record is None else record
+        if record is None:
+            return
+        self.judge(record)
+        self.report(record.get("usage"))
+        # The part of a long answer that was not kept has as much text in it as the part that was.
+        self.written = self.generated(record) * self.length // len(text)
+
+    @staticmethod
+    def parsed(text: str | bytes) -> dict[str, Any] | None:
+        """The object that a text is; None when it is none."""
         try:
             record = json.loads(text)
         except (ValueError, RecursionError):
-            return  # It was cut.
-        self.ended = True
-        if isinstance(record, dict):
-            self.judge(record)
-            self.report(record.get("usage"))
-            choices = record.get("choices")
-            choices = choices if isinstance(choices, list) else []
-            rows = [row for row in choices if isinstance(row, dict)]
-            said = [[row.get("message"), row.get("text")] for row in rows]
-            self.written = self.size([*said, record.get("output")])
+            return None
+        return record if isinstance(record, dict) else None
+
+    @classmethod
+    def mended(cls, text: bytes) -> dict[str, Any] | None:
+        """What an object that was cut says until there; None when it cannot be read.
+
+        A number or a word at the end may be a part of one and is left out, and so is a report that
+        was not there to its end.
+        """
+        said = text.decode("utf-8", "ignore")
+        ends: list[str] = []
+        inside = False
+        for token in TOKENS.finditer(said):
+            mark = token[0][0]
+            if mark == QUOTE:
+                inside = token[1] is None
+            elif mark in CLOSES:
+                ends.append(CLOSES[mark])
+            elif ends:
+                ends.pop()
+        said = HALF_ESCAPE.sub(r"\1", said) if inside else said.rstrip(HALF_WORD)
+        closing = "".join(reversed(ends))
+        for missing in MENDS_STRING if inside else MENDS:
+            record = cls.parsed(said + missing + closing)
+            if record is not None:
+                if len(ends) > 1 and next(reversed(record), "") == USAGE:
+                    del record[USAGE]
+                return record
+        return None
+
+    @classmethod
+    def generated(cls, record: dict[str, Any]) -> int:
+        """The bytes that the model wrote in a JSON answer, on any of the routes."""
+        found: list[str] = []
+        left = [record.get("choices"), record.get("output")]
+        while left:
+            one = left.pop()
+            if isinstance(one, dict):
+                found += [one[name] for name in GENERATED if isinstance(one.get(name), str)]
+                left += one.values()
+            elif isinstance(one, list):
+                left += one
+        return cls.size(found)
+
+    def count(self, record: dict[str, Any]) -> None:
+        """Adds what the model wrote in one event of a stream."""
+        written = sum(len(text.encode("utf-8", "replace")) for text in self.texts(record))
+        self.pieces += written > 0
+        self.written += written
 
     def judge(self, record: dict[str, Any]) -> None:
         """Notes a failure that an answer or an event of it tells."""
@@ -274,9 +432,7 @@ class ModelGateKeyMeter:
             return True
         if not isinstance(record, dict):
             return True
-        written = sum(len(text.encode("utf-8", "replace")) for text in self.texts(record))
-        self.pieces += written > 0
-        self.written += written
+        self.count(record)
         self.judge(record)
         response = record.get("response")
         if isinstance(response, dict) and record.get("type") in ENDS:

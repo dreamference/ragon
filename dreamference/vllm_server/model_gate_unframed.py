@@ -9,6 +9,7 @@ CONTENT_LENGTH: Final[bytes] = b"content-length"
 TRANSFER_ENCODING: Final[bytes] = b"transfer-encoding"
 CHUNKED: Final[bytes] = b"chunked"
 LINE_END: Final[bytes] = b"\r\n"
+LINE_LIMIT: Final[int] = 1 << 16  # of the line with a chunk's size
 
 
 class ModelGateUnframed:
@@ -61,6 +62,8 @@ class ModelGateUnframed:
             stop = len(data) if end < 0 else end + 1
             self.line += data[at:stop]
             at = stop
+            if len(self.line) > LINE_LIMIT:
+                raise ValueError("the line with a chunk's size is too long")
             if end >= 0:
                 self.next_chunk()
         return bytes(parts)
