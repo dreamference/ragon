@@ -2088,3 +2088,38 @@ fn a_slow_git_holds_the_start_of_a_session_for_two_seconds_at_most() {
     read_only_turn_ends(&b, written(&b.dir.join("tracked.txt")));
     assert_eq!(asked(&stub), 1);
 }
+
+#[test]
+fn shell_created_files_are_reviewed_and_private_inputs_stay_out_of_the_diff() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let outside = tempfile::tempdir().unwrap();
+    git(&b.dir, &["init", "--quiet"]);
+    std::fs::write(b.dir.join(".gitignore"), "ignored.env\nrollout.jsonl\nadvisor/\n").unwrap();
+    git(&b.dir, &["add", "--", ".gitignore"]);
+    commit(&b.dir, "initial");
+    session_starts(&b, "startup");
+
+    std::fs::write(b.dir.join("parser.py"), "def parse():\n    return 'new parser'\n").unwrap();
+    std::fs::write(b.dir.join("config.txt"), "API_KEY=fixture-should-stay-private\n").unwrap();
+    std::fs::write(b.dir.join("ignored.env"), "ignore-marker-should-stay-private\n").unwrap();
+    #[cfg(unix)]
+    {
+        let target = outside.path().join("outside.txt");
+        std::fs::write(&target, "outside-marker-should-stay-private\n").unwrap();
+        std::os::unix::fs::symlink(&target, b.dir.join("escape.txt")).unwrap();
+    }
+
+    read_only_turn_ends(&b, written(&b.dir));
+    ragon_advise::ask(&b.env, "Review the parser", &b.dir).unwrap();
+    let requests = stub.requests();
+    let packets: Vec<_> = requests.iter().filter(|r| r.path == "/v1/chat/completions").collect();
+    assert_eq!(packets.len(), 2, "both Stop and manual advise must send a packet");
+    for packet in packets {
+        assert!(packet.body.contains("parser.py") && packet.body.contains("new parser"));
+        assert!(!packet.body.contains("fixture-should-stay-private"));
+        assert!(!packet.body.contains("ignore-marker-should-stay-private"));
+        assert!(!packet.body.contains("outside-marker-should-stay-private"));
+        assert!(!packet.body.contains(&*outside.path().to_string_lossy()));
+    }
+}
