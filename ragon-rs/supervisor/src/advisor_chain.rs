@@ -177,7 +177,7 @@ impl Mac<'_> {
 
     /// The hash of the program that a start would run now, as `InstalledStage.build` in Python has it.
     fn hash(&self) -> Option<String> {
-        if !ragon_safegit::programs::runnable(&self.program) {
+        if !startable(&self.program) {
             return None;
         }
         let (mut program, mut hash) = (std::fs::File::open(&self.program).ok()?, sha2::Sha256::new());
@@ -203,6 +203,25 @@ impl Mac<'_> {
         let (head, body) = answer.split_once("\r\n\r\n")?;
         (head.split_whitespace().nth(1) == Some("200")).then(|| body.to_string())
     }
+}
+
+/// Whether this account may start `program`, as `shutil.which` asks in Python. The execute bits alone do
+/// not say it: the owner of a file with mode 0641 may not start it, though others may.
+#[cfg(unix)]
+fn startable(program: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    unsafe extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: i32) -> i32;
+    }
+    const X_OK: i32 = 1;
+    let Ok(path) = std::ffi::CString::new(program.as_os_str().as_bytes()) else { return false };
+    // SAFETY: a string that ends in a zero byte and outlives the call.
+    program.is_file() && unsafe { access(path.as_ptr(), X_OK) } == 0
+}
+
+#[cfg(not(unix))]
+fn startable(program: &Path) -> bool {
+    program.is_file()
 }
 
 /// `NodeServe.key_tag` of a public key's line: what the forced command of that key names.
