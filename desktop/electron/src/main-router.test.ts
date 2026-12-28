@@ -1034,19 +1034,37 @@ const cases = {
   },
   "worktree/remove": (f) => {
     // What a clean managed worktree of the fixture repository has: its own Git directory with the link back, and a ref that keeps HEAD.
+    // The answers are those of git 2.43; the snapshot is taken with or without a name.
     const common = path.join(f.home, ".git");
     const admin = path.join(common, "worktrees", "fixture");
+    const tree = "b".repeat(40);
+    const setAside = (args: string[]) => {
+      const aside = args[args.length - 1];
+      expect(path.basename(aside)).toBe("fixture");
+      expect(path.dirname(path.dirname(aside))).toBe(path.dirname(checkout));
+      expect(path.basename(path.dirname(aside))).toMatch(/^\.ragon-remove-/);
+      expect(fs.existsSync(checkout)).toBe(false);
+      expect(fs.existsSync(aside)).toBe(true);
+      return aside;
+    };
     const { base, checkout, commands } = worktreeFixture(f,
-      [["rev-parse", "--absolute-git-dir"], admin],
+      [["rev-parse", "HEAD"], `${sha}\n`],
+      [["rev-parse", "--absolute-git-dir"], `${admin}\n`],
       [["rev-parse", "--git-common-dir"], common],
+      [["read-tree", "HEAD"], ""], [["add", "-A"], ""],
+      [["write-tree"], `${tree}\n`], [["rev-parse", "HEAD^{tree}"], `${tree}\n`],
+      [["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", sha, "--"], ""],
       [["ls-tree", "-r", "-d", "-z", "--full-tree", "HEAD"], ""],
       [["for-each-ref", "--format=%(symref)%09%(objectname)"], `\t${sha}\n`],
       [["rev-parse", "--symbolic-full-name", "HEAD"], "refs/heads/main\n"],
       [["show-ref", "--head", "--hash"], `${sha}\n`],
       [["rev-list", "--max-count=1", "--single-worktree", "--all", "HEAD", "--stdin"], ""],
-      [["worktree", "remove", "--force", "*"], (_cwd, args) => {
-        expect(args.at(-1)).toBe(checkout);
-        fs.rmSync(checkout, { recursive: true });
+      [["worktree", "repair", "*"], (_cwd, args) => {
+        setAside(args);
+        return "";
+      }],
+      [["worktree", "remove", "--force", "--force", "*"], (_cwd, args) => {
+        fs.rmSync(setAside(args), { recursive: true });
         return "";
       }],
     );
@@ -1056,7 +1074,10 @@ const cases = {
     fs.writeFileSync(path.join(admin, "gitdir"), `${path.join(checkout, ".git")}\n`);
     fs.writeFileSync(path.join(checkout, ".git"), `gitdir: ${admin}\n`);
     return [{ ...base, checkout, snapshot: null }, value(null, () => {
-      expect(commands).toHaveBeenLastCalledWith(["worktree", "remove", "--force", "*"], f.home);
+      expect(commands).toHaveBeenCalledWith(["write-tree"], checkout);
+      expect(commands.mock.calls.slice(-2)).toEqual([
+        [["worktree", "repair", "*"], f.home], [["worktree", "remove", "--force", "--force", "*"], f.home],
+      ]);
       expect(fs.existsSync(path.dirname(checkout))).toBe(false);
     })];
   },
