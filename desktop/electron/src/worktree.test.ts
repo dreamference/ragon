@@ -1820,6 +1820,9 @@ describe("a worktree with a session at work", () => {
   const line = (type: string, payload: Record<string, unknown>) => JSON.stringify({ timestamp: "2026-12-28T00:00:00Z", type, payload });
   const event = (type: string) => line("event_msg", { type, turn_id: "1" });
 
+  const rollout = (home: string, folder = "sessions/2026/12/28") =>
+    path.join(home, folder, `rollout-2026-12-28T00-00-00-${id}.jsonl`);
+
   /** A worktree and an agent home holding an open thread with these rollout lines. */
   async function session(lines: (cwd: string) => string[] | null, folder = "sessions/2026/12/28") {
     const { source, root } = repo();
@@ -1831,7 +1834,7 @@ describe("a worktree with a session at work", () => {
     const written = lines(made.root);
     if (written) {
       fs.mkdirSync(path.join(home, folder), { recursive: true });
-      fs.writeFileSync(path.join(home, folder, `rollout-2026-12-28T00-00-00-${id}.jsonl`), `${written.join("\n")}\n`);
+      fs.writeFileSync(rollout(home, folder), `${written.join("\n")}\n`);
     }
     return { source, root, made, home };
   }
@@ -1856,12 +1859,51 @@ describe("a worktree with a session at work", () => {
       (cwd: string) => [line("session_meta", { id, cwd }), event("task_started"), event("task_complete")],
       (cwd: string) => [line("session_meta", { id, cwd }), event("task_started"), event("turn_aborted")],
       () => [line("session_meta", { id, cwd: os.tmpdir() }), event("task_started")],
-      () => null,
     ]) {
       const { source, root, made, home } = await session(lines);
       await worktree.remove(source, made.root, root, "thread-1", home);
       expect(fs.existsSync(made.root)).toBe(false);
     }
+  });
+
+  it.each([
+    ["is missing", () => null],
+    ["ends mid-record", (cwd: string) => [line("session_meta", { id, cwd }), event("task_started"),
+      event("task_complete"), '{"type":"event_msg","payload":{"type":"task_sta']],
+  ] as const)("keeps a locked worktree when the rollout %s", async (_reason, lines) => {
+    const { source, root, made, home } = await session(lines);
+    await expect(worktree.remove(source, made.root, root, "thread-1", home)).rejects.toThrow("cannot tell");
+    expect(fs.existsSync(path.join(made.root, "src", "main.py"))).toBe(true);
+  });
+
+  it.each([true, false])("keeps a checkout written during removal (running turn: %s)", async (running) => {
+    const { source, root, made, home } = await session((cwd) => [
+      line("session_meta", { id, cwd }), event("task_started"), event("task_complete"),
+    ]);
+    const file = path.join(made.root, "src", "main.py");
+    fs.writeFileSync(file, "before the snapshot\n");
+    let wrote = false;
+    userFs.setUserFs({
+      readFile: async (place) => {
+        // madeAt reads the HEAD log after the snapshot, before the nested-work scan.
+        if (path.basename(place) === "HEAD" && path.basename(path.dirname(place)) === "logs" && !wrote) {
+          wrote = true;
+          if (running) fs.appendFileSync(rollout(home), event("task_started") + "\n");
+          fs.writeFileSync(file, "work written during removal\n");
+        }
+        return fs.promises.readFile(place, "utf8");
+      },
+    });
+    try {
+      await expect(worktree.remove(source, made.root, root, "thread-1", home)).rejects.toThrow(
+        running ? "has a turn running" : "changed during removal",
+      );
+    } finally {
+      userFs.setUserFs(null);
+    }
+    expect(wrote).toBe(true);
+    expect(fs.readFileSync(file, "utf8")).toBe("work written during removal\n");
+    expect((await worktree.list(source, root)).map((entry) => entry.root)).toContain(made.root);
   });
 
   it("is kept, with the reason, when it cannot be told", async () => {
