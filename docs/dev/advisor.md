@@ -133,12 +133,21 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 
 `[features] advisor_8bit_weights = true` in the Dreamference config lets the pair of two DGX Spark hold at 8 bits the weights that the checkpoint has at 16 (`--weights w8` of the stage program). It is off by default and independent of `advisor_drafts`: all four combinations work.
 
-**What it gives.** With drafts, 22.56 against 17.57 tokens a second (the median of 15 answers to five code prompts, 512 tokens each). A stage also takes 2.6 to 3 GiB less memory.
+**What it gives.** Answers are written faster: 22.5 tokens a second with drafts (the median of 15 answers to five code prompts, 512 tokens each). An earlier build measured both forms on these prompts: 22.56 against 17.57. A stage also takes 2.6 to 3 GiB less memory.
 
-**What it costs.**
+**What it costs.** Prompts are read about 1.8 times more slowly, and the advisor reads more than it writes. That is why 16-bit weights stay the default. Measured on two DGX Spark with drafts (tracker #10); reading times are medians of ten questions, whole answers are one question per length:
 
-- Long prompts are read more slowly: one of 41,236 tokens takes 211 s instead of 120 s. So it pays off for long answers after short prompts.
-- The answers are not token for token those of 16-bit weights. A quality night of 385 pairs found no loss (344 right against 348, p = 0.27), but it covered short prompts only: no long context and no tool calls.
+| Prompt | Reading, 16-bit | Reading, 8-bit | Whole answer, 16-bit | Whole answer, 8-bit | 8-bit is faster from an answer of |
+|---|---|---|---|---|---|
+| 10,000 tokens | 29.0 s | 52.4 s | 146.2 s | 168.4 s | 1,951 tokens |
+| 16,000 tokens | 46.2 s | 82.9 s | 155.9 s | 192.5 s | 2,283 tokens |
+| 24,000 tokens | 69.0 s | 123.5 s | 182.8 s | 234.6 s | 4,550 tokens |
+| 32,000 tokens | 92.3 s | 164.6 s | 203.8 s | 276.0 s | 6,974 tokens |
+| 40,000 tokens | 115.8 s | 205.9 s | 227.9 s | 315.7 s | 7,193 tokens |
+
+So it pays off for long answers after short prompts. The last column is calculated from the reading and writing speeds.
+
+**The answers** are not token for token those of 16-bit weights, and they are as good: of 200 questions, 50 of them with 10,000 to 40,000 tokens, each form got 172 right, and each won 9 that the other lost. An earlier night of 385 pairs with short prompts found no loss either (344 right against 348, p = 0.27). Tool calls were not part of either run.
 
 **The rules are those of drafts.**
 
