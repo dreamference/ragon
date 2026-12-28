@@ -40,7 +40,13 @@ function turnOf(text: string): { running: boolean; cwd: string | null } {
   let cwd: string | null = null;
   for (const line of text.split("\n")) {
     if (!line.trim()) continue;
-    const record = JSON.parse(line) as { type?: string; payload?: { type?: string; cwd?: unknown } };
+    let record: { type?: string; payload?: { type?: string; cwd?: unknown } } | null;
+    try {
+      record = JSON.parse(line);
+    } catch {
+      throw new Error("the rollout contains an invalid JSON record");
+    }
+    if (!record || typeof record.type !== "string") throw new Error("the rollout contains a record without a type");
     if (record.type === "event_msg") {
       if (STARTED.has(record.payload?.type ?? "")) running = true;
       else if (ENDED.has(record.payload?.type ?? "")) running = false;
