@@ -46,6 +46,11 @@
 /docs/assets/bird.svg                           @dreamference/docs
 /docs/assets/first-task-request.png             @dreamference/docs
 /docs/assets/first-task-review.png              @dreamference/docs
+/docs/assets/desktop/ask.png                      @dreamference/docs
+/docs/assets/desktop/web.png                      @dreamference/docs
+/docs/assets/desktop/admin.png                    @dreamference/docs
+/docs/assets/desktop/install.png                  @dreamference/docs
+/docs/assets/desktop/use.png                      @dreamference/docs
 /docs/overrides/brand.py                        @dreamference/docs
 /docs/overrides/main.html                       @dreamference/docs
 /docs/overrides/partials/header.html            @dreamference/docs
@@ -1041,6 +1046,7 @@
 /scripts/web_signin_release_check.py          @dreamference/nodes @dreamference/security
 /tests/test_web_signin_release_check.py       @dreamference/nodes @dreamference/security
 /scripts/web_signin_browser_run.py            @dreamference/nodes @dreamference/security
+/scripts/docs_pictures_node.py                    @dreamference/docs
 /scripts/desktop_signin_release_check.py      @dreamference/release @dreamference/desktop
 /tests/test_desktop_signin_release_check.py   @dreamference/release @dreamference/desktop
 /scripts/placement_box_proof.py                  @dreamference/nodes
@@ -1887,6 +1893,7 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+/runs/898.sh                                      @dreamference/docs
 /runs/4761.sh @dreamference/release
 /runs/784.sh @dreamference/release
 /runs/1285.sh @dreamference/release
