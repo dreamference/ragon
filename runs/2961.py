@@ -11,6 +11,7 @@ from pathlib import Path
 from mac_login import key, serve, tag, wait
 
 from dreamference.advisor.link_authorization import STATE_REL
+from dreamference.advisor.native_model_server import NativeModelServer
 from dreamference.advisor.process_engine import LINK_PORT, ProcessAdvisorEngine
 from dreamference.advisor.state import AdvisorState
 
@@ -26,6 +27,9 @@ class Front(http.server.BaseHTTPRequestHandler):
         self.wfile.write(b'{"data": [{"id": "m", "state": "ready"}]}')
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Front).serve_forever()
 """
+# The node program answers on an installed Mac only, where setup writes a start time in one form. This
+# Mac has no node, so the setup's own code is told that it has.
+NativeModelServer.installed_mac = staticmethod(lambda: True)
 fixture = Path(sys.argv[1])
 chain = json.loads((Path(sys.argv[2]) / "ragon-rs/vectors/advisor/node-requests.json").read_text())[
     "chain"
@@ -98,7 +102,7 @@ def set_up(stage: int, pid: int) -> None:
     ).write(root)  # fmt: skip
     (root / "model").mkdir(exist_ok=True)
     (root / "model/w.safetensors").write_bytes(b"www")
-    # As setup records it, in the language and time zone of this shell.
+    # As setup records it on an installed Mac, whatever the language and time zone of this shell.
     (root / "engine.pid").write_text(f"{pid} {ProcessAdvisorEngine._start_identity(pid)}")
 
 
