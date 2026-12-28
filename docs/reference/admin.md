@@ -138,7 +138,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 | `--max-context` | Context length in tokens for this start, below the recipe's (the retry after a memory-short start) |
 | `--no-draft` | Start without the speculative drafter (the retry after a memory-short start) |
 | `--quantization` | Quantization method (int8, fp8, awq) |
-| `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: the other engines start with the drafter of the model's recipe and say so. |
+| `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: SGLang and ragon-serve ignore it and use the drafter of the model's recipe when drafting is on. |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |
 | `--hf-token` | HuggingFace API access token. |
 | `--num-scheduler-steps` | Refused: no engine Ragon starts takes a scheduler-step count. |
