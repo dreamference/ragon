@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # est_minutes=1 needs=none platform=linux scope=shared kit=none tools=python3.11
-# The source may be an exported tree without .git that cannot be written.
+# The program starts a copy of this script in an empty folder; RUN_REPO is the source, an exported tree that cannot be written.
 set -euo pipefail
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=${RUN_REPO:-$(cd "$(dirname "$0")/.." && pwd)}
 head=${RUN_HEAD:-$(git -C "$root" rev-parse HEAD)}
 result=FAIL
 fixture=$(mktemp -d)
