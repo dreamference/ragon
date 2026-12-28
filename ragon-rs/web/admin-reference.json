@@ -2581,7 +2581,7 @@
      "kind": "model",
      "optional": true,
      "pageOnly": false,
-     "help": "Speculative decoding draft model (e.g. qwen2.5-coder-1.5b)",
+     "help": "Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: the other engines start with the drafter of the model's recipe and say so",
      "helpKey": "server.start.draftModel"
     },
     "numSpeculativeTokens": {
@@ -16059,7 +16059,7 @@
     {
      "name": "--draft-model",
      "dest": "draft_model",
-     "help": "Speculative decoding draft model (e.g. qwen2.5-coder-1.5b)"
+     "help": "Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: the other engines start with the drafter of the model's recipe and say so"
     },
     {
      "name": "--num-speculative-tokens",
@@ -16344,7 +16344,22 @@
     {
      "name": "--yes",
      "dest": "yes",
-     "help": "Never wait for input: run through `sudo -n` (root, NOPASSWD or a fresh sudo timestamp), with no terminal needed; change nothing if sudo would ask"
+     "help": "Approve the reversible preview without a prompt. In standard setup, run through `sudo -n` with no terminal needed; change nothing if sudo would ask"
+    },
+    {
+     "name": "--reversible",
+     "dest": "reversible",
+     "help": "Preview and confirm reversible Linux sysctl settings (requires administrator)"
+    },
+    {
+     "name": "--dry-run",
+     "dest": "dry_run",
+     "help": "Display the reversible setup plan only"
+    },
+    {
+     "name": "--restore",
+     "dest": "restore",
+     "help": "Restore the settings recorded by reversible setup"
     }
    ],
    "action": "host.setup"
