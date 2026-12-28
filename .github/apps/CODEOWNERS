@@ -407,6 +407,7 @@
 /ragon-rs/release-signing.pub                    @dreamference/release @dreamference/security
 /ragon-rs/src/no_new_privs.rs                    @dreamference/security
 /ragon-rs/src/relay_cmd.rs                       @dreamference/agent
+/ragon-rs/src/removed_runners.rs                 @dreamference/agent
 /dreamference/runner/agent_privilege_guard.py     @dreamference/security @dreamference/agent
 /tests/test_agent_run_queue.py                   @dreamference/nodes
 /tests/test_agent_runs_automation.py             @dreamference/nodes

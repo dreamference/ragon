@@ -126,6 +126,7 @@ pub mod remote_default;
 pub mod remote_join;
 pub mod remote_place;
 pub mod remote_wait;
+mod removed_runners;
 pub mod request_class;
 pub mod sandbox_share;
 #[cfg(any(target_os = "linux", windows))]
@@ -713,6 +714,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "server"
     {
+        removed_runners::say_to_a_person(&user_args[index..]);
         #[cfg(target_os = "macos")]
         if user_args.get(index + 1).map(String::as_str) == Some("job") {
             std::process::exit(ragon_supervisor::job_cli::run(
@@ -749,6 +751,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if let Some(index) = subcommand
         && user_args[index] == "node"
     {
+        removed_runners::say_to_a_person(&user_args[index..]);
         // A Mac node's forced command: the job operations, handed to the node supervisor
         // (node_job_macos.rs; specs/DREAMFERENCE_MAC_NODE.md §4.5).
         #[cfg(target_os = "macos")]
@@ -1151,6 +1154,10 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
 
     // While the texts of the turns are being recorded, every session says so.
     if let Some(line) = content_debug::startup_line() {
+        notice::say(&line);
+    }
+    // A saved choice of a runner that Ragon no longer has.
+    if let Some(line) = removed_runners::notice() {
         notice::say(&line);
     }
     // The interactive TUI (no subcommand, or a prompt) says once what a night run finished.

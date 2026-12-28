@@ -15,7 +15,7 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.log_level_spec import LogLevelSpec
 from dreamference.config.ports import DEFAULT_VLLM_HOST
-from dreamference.config.removed_runners import REMOVED_RUNNERS
+from dreamference.config.removed_runners import REMOVED_RUNNERS, RemovedRunners
 from dreamference.hardware import check_model_compatibility
 from dreamference.hardware.model_matrix_registry import (
     DEFAULT_DIFFUSION_MODEL_ALIAS,
@@ -256,7 +256,7 @@ class DreamferenceConfig:
             )
 
         # 6. Agent runner. Ragon's own, 'codex', is the only one; a removed runner's name left
-        # in a file or the environment is remembered, for the CLI to say so, and not used.
+        # in a file or the environment is remembered, for the CLI and Admin to say so, and not used.
         self.agent_runner: str = (
             agent_runner
             if agent_runner is not None
@@ -272,6 +272,7 @@ class DreamferenceConfig:
         if self.agent_runner in REMOVED_RUNNERS:
             self.removed_runner = self.agent_runner
             self.agent_runner = DEFAULT_AGENT_RUNNER
+            RemovedRunners.met(self.removed_runner)
 
         # 7. HuggingFace access token. Whether save_config() may write it is decided by where it
         # came from: a token from the environment stays there, because the file is by default
@@ -686,9 +687,18 @@ class DreamferenceConfig:
                     data[key] = self.file_data[key]
 
         self._keep_network_keys(data, out_path)
-        return ConfigFileStorageManager.save_config_dict(
-            out_path, data, owned=CONFIG_KEYS | RETIRED_KEYS
-        )
+        return ConfigFileStorageManager.save_config_dict(out_path, data, owned=self._owned_keys())
+
+    def _owned_keys(self) -> frozenset[str]:
+        """Returns the keys a save writes or removes; it leaves every other key as it was.
+
+        A removed runner's name stays in the file, for every later start to say so, until the
+        file's owner takes it out.
+        """
+        owned = frozenset(CONFIG_KEYS | RETIRED_KEYS)
+        if str(self.file_data.get("agent_runner")).lower() in REMOVED_RUNNERS:
+            return owned - {"agent_runner"}
+        return owned
 
     def _keep_network_keys(self, data: dict[str, Any], out_path: Path) -> None:
         """Leaves a repository's file's network keys as they were, and gives it none.

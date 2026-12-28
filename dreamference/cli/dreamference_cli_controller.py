@@ -6170,7 +6170,7 @@ class DreamferenceCLIController:
 
         if config.removed_runner:
             # stderr: stdout is the command's own, and a protocol's for some.
-            print(RemovedRunners.message(config.removed_runner), file=sys.stderr)
+            print(RemovedRunners.saved_message(config.removed_runner), file=sys.stderr)
         runner = CodexRunner(config=config)
 
         # Rich from here on: the commands above it (`mcp`, `images mcp`) never draw with it.
