@@ -1,0 +1,36 @@
+diff --git a/codex-rs/install-context/src/bundle_tests.rs b/codex-rs/install-context/src/bundle_tests.rs
+--- a/codex-rs/install-context/src/bundle_tests.rs
++++ b/codex-rs/install-context/src/bundle_tests.rs
+@@ -47,6 +47,32 @@
+     Ok(())
+ }
+ 
++/// A link in another folder starts the program: the helper is the one beside the real program (#3664).
++#[cfg(unix)]
++#[test]
++fn code_mode_host_program_is_beside_the_executable_a_symlink_names() -> std::io::Result<()> {
++    let install_dir = tempfile::tempdir()?;
++    let link_dir = tempfile::tempdir()?;
++    let exe_path = install_dir.path().join("ragon");
++    let link_path = link_dir.path().join("ragon");
++    fs::write(&exe_path, "")?;
++    fs::write(install_dir.path().join(CODE_MODE_HOST_EXECUTABLE_NAME), "")?;
++    std::os::unix::fs::symlink(&exe_path, &link_path)?;
++    let context = InstallContext {
++        method: InstallMethod::Other,
++        package_layout: None,
++    };
++
++    assert_eq!(
++        context.code_mode_host_program_from_exe(Some(&link_path)),
++        install_dir
++            .path()
++            .canonicalize()?
++            .join(CODE_MODE_HOST_EXECUTABLE_NAME)
++    );
++    Ok(())
++}
++
+ #[cfg(windows)]
+ #[test]
+ fn winget_root_requires_metadata_for_the_actual_executable() -> std::io::Result<()> {
