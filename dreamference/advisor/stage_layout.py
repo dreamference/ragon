@@ -25,6 +25,7 @@ class StageLayout:
     environment: tuple[tuple[str, str], ...] = ()
     text_only: bool = True  # whether setup switches the machine's desktop off
     drafts: int = 0  # tokens a step with `[features] advisor_drafts` on; 0: this setup cannot draft
+    released: bool = False  # whether a release carries the program; else it is one on PATH
     weights: str = ""  # their form with `[features] advisor_8bit_weights` on; "": always 16-bit
 
     @property
@@ -63,6 +64,7 @@ class StageLayout:
 
 PAIR = StageLayout(
     program="ragon-glm53-pair",
+    released=True,
     model="glm-5.3-advisor",
     layers=("0-23", "24-44"),
     repo="nvidia/GLM-5.3-Flash-NVFP4",

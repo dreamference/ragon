@@ -59,7 +59,8 @@ Mac engine. It is made again only when the engine commit changes.
 3. `python3 scripts/advisor_spark_stage.py check <file>` must pass. Then the file goes into a **draft** release
    with that name, together with the other staged files of the release.
 
-The job `advisor-program` fetches the file from the draft, checks both sums, and the release job adds it to
+The job `advisor-program` fetches the file from the draft and checks both sums. The release job checks the
+merged file against the pin again, stops a full release that lacks it, and adds it to
 `ragon-aarch64-unknown-linux-gnu.sha256sums`, which the installer and `ragon update` read. A draft, a file or a
 sum that is not as pinned stops the release with one line.
 
