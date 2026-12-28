@@ -145,9 +145,9 @@ def test_the_test_of_all_check_programs_gets_them_built(tmp_path: Path) -> None:
         f'add_test(check_programs "/usr/bin/python3" "/src/check_programs.py" "{tmp_path}")\n',
         encoding="utf-8",
     )
-    targets = {"check", "ragon-api-tests", "ragon-kernel-tests"}
+    targets = {"all", "check", "ragon-api-tests", "ragon-kernel-tests"}
     built = classes.programs(tmp_path, ["api", "check_programs"], targets)
-    assert built == ["check", "ragon-api-tests"]
+    assert built == ["all", "ragon-api-tests"]  # `check` would run the GPU tests
     assert classes.programs(tmp_path, ["api"], targets) == ["ragon-api-tests"]
 
 
