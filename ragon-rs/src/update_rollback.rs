@@ -474,7 +474,7 @@ fn installation_for(
     config: Option<PathBuf>,
     admin: Option<PathBuf>,
     trusted: fn(&Path) -> ragon_update_rollback::Result<()>,
-    _administrator: bool,
+    administrator: bool,
 ) -> anyhow::Result<Option<Here>> {
     if let Some(kept) = below_generations(exe, &folders.generations) {
         return match Place::of_generation(&folders, &kept, trusted).map_err(anyhow::Error::msg)? {
@@ -493,7 +493,16 @@ fn installation_for(
         crate::mac_node_update::installed().map(|node| node.prefix)
     };
     let app = crate::update::recorded_app(client);
-    let app_unknown = app.as_ref().err().map(|why| format!("whether the desktop app is installed is not known: {why:#}"));
+    let why_unknown = match &app {
+        Err(why) => Some(format!("{why:#}")),
+        // A set-up with these rights takes over what the record names. As in `update::installed_app`, only a
+        // record that a user cannot have written says what that is (tracker #4268).
+        Ok(Some(_)) if administrator => {
+            client.parent().and_then(|folder| trusted(&folder.join(crate::update::APP_RECORD)).err())
+        }
+        Ok(_) => None,
+    };
+    let app_unknown = why_unknown.map(|why| format!("whether the desktop app is installed is not known: {why}"));
     let installed = Installed {
         client: Some(client.into()),
         app: app.ok().flatten(),
