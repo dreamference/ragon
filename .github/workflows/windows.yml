@@ -27,6 +27,10 @@ on:
     branches: ["windows/**"]
   workflow_dispatch:
     inputs:
+      engine_proof:
+        description: Check only the pinned Windows node engine
+        type: boolean
+        default: false
       windows_x64_runner:
         description: "Runner for the x86-64 build and tools: box (the WINDOWS_X64_RUNNER variable's, if set) or github"
         type: choice
@@ -84,6 +88,7 @@ jobs:
   # Codex build finishes.
   tools:
     name: Tools - ${{ matrix.target }}
+    if: ${{ !inputs.engine_proof }}
     runs-on: ${{ fromJSON(matrix.runner) }}
     timeout-minutes: 90
     strategy:
@@ -192,6 +197,7 @@ jobs:
 
   ragon:
     name: ragon - ${{ matrix.target }}
+    if: ${{ !inputs.engine_proof }}
     runs-on: ${{ fromJSON(matrix.runner) }}
     # The certificate lives only in the release environment, which only main and release/* may use;
     # a job asks for it only when signing is asked for, so every other run builds unsigned.
@@ -491,7 +497,7 @@ jobs:
   checks:
     name: Install and air gap - ${{ matrix.target }}
     needs: ragon
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && !inputs.engine_proof }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -1083,11 +1089,11 @@ jobs:
   # executable with PATH cut to System32, so a missing DLL fails here and not on a node), checks
   # the zip holds exactly the pinned files, has the zip answer one question
   # (scripts/ci/windows_engine_zip_check.py, with the checkpoint staged in the pin's
-  # check_model_dir), and uploads it with its .sha256sums. Only a release
-  # build on the self-hosted runner runs it: building the engine needs HIP and vcpkg on the runner.
+  # check_model_dir), and uploads it with its .sha256sums. Release builds and manual engine
+  # proofs use the self-hosted runner holding the staged engine.
   engine:
     name: Node engine - windows-gfx1151
-    if: ${{ inputs.version != '' && (inputs.windows_engine_runner != '' || (inputs.windows_x64_runner != 'github' && vars.WINDOWS_X64_RUNNER != '')) }}
+    if: ${{ (inputs.version != '' || inputs.engine_proof) && (inputs.windows_engine_runner != '' || (inputs.windows_x64_runner != 'github' && vars.WINDOWS_X64_RUNNER != '')) }}
     runs-on: ${{ fromJSON(inputs.windows_engine_runner || vars.WINDOWS_X64_RUNNER || '"windows-latest"') }}
     # Above the serving check's own limit (LIMIT_S, 8 minutes) plus packing and upload.
     timeout-minutes: 25
@@ -1120,11 +1126,20 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
+      - name: Read the engine proof version from the pin
+        id: engine-version
+        if: ${{ inputs.engine_proof }}
+        shell: pwsh
+        working-directory: engine-pin
+        run: |
+          $pin = Get-Content -Raw .github/release-engine-windows.json | ConvertFrom-Json
+          if ($pin.version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+\z') { throw 'The Windows engine pin must name a release version' }
+          "version=$($pin.version)" >> $env:GITHUB_OUTPUT
       - name: Package the signed-off engine
         shell: pwsh
         working-directory: engine-pin
         env:
-          RAGON_VERSION: ${{ inputs.version }}
+          RAGON_VERSION: ${{ inputs.version || steps.engine-version.outputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           $pin = Get-Content -Raw .github/release-engine-windows.json | ConvertFrom-Json
@@ -1210,7 +1225,7 @@ jobs:
         shell: pwsh
         working-directory: engine-pin
         env:
-          RAGON_VERSION: ${{ inputs.version }}
+          RAGON_VERSION: ${{ inputs.version || steps.engine-version.outputs.version }}
           PYTHONUTF8: "1"
         run: |
           $ErrorActionPreference = 'Stop'
@@ -1238,7 +1253,7 @@ jobs:
   # fetch the archive beside the engine's.
   sidecars:
     name: Sidecar archive
-    if: ${{ inputs.version != '' }}
+    if: ${{ !inputs.engine_proof && inputs.version != '' }}
     uses: ./.github/workflows/windows-sidecars.yml
     with:
       version: ${{ inputs.version }}
@@ -1520,6 +1535,7 @@ jobs:
   # GitHub's runner always: a service and a task need an administrator.
   supervisor-drills:
     name: Supervisor drills (service and scheduled task)
+    if: ${{ !inputs.engine_proof }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -1587,6 +1603,7 @@ jobs:
   # hardware. GitHub's runner always: the check needs no build and no administrator.
   fit-check:
     name: Fit check (fit.ps1, PowerShell 5.1)
+    if: ${{ !inputs.engine_proof }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
