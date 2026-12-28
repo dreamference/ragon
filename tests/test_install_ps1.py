@@ -461,7 +461,10 @@ def test_windows_ci_runs_the_signed_stand_in_tests_under_powershell_5_1(test):
     jobs = yaml.safe_load(WINDOWS_YML.read_text(encoding="utf-8"))["jobs"]
     steps = [s for s in jobs["fit-check"]["steps"] if test in s.get("run", "")]
     assert [s["shell"] for s in steps] == ["powershell"]
-    assert not any("if" in s or "continue-on-error" in s for s in [jobs["fit-check"], *steps])
+    # Only a manual engine proof, which checks nothing but the node engine, leaves this job out.
+    assert jobs["fit-check"]["if"] == "${{ !inputs.engine_proof }}"
+    assert "continue-on-error" not in jobs["fit-check"]
+    assert not any("if" in s or "continue-on-error" in s for s in steps)
     for name in (test, "signed-release.ps1"):
         (ROOT / "tests" / "windows" / name).read_text(encoding="utf-8").encode("ascii")
 

@@ -55,25 +55,31 @@ check_ci w.yml "$FIX" "${JOB:-build / gate}|${STEP:-Proof}" --source '.github/wo
 finish_run
 CHILD
 
-fresh() { rm -rf "$STUB/api"; mkdir "$STUB/api"; : > "$STUB/runs"; }
+fresh() {
+    rm -rf "$STUB/api"
+    mkdir "$STUB/api"
+    : > "$STUB/runs"
+    : > "$STUB/windows"
+}
 
 # run ID HEAD [STATUS] [BRANCH] [REPO] [EVENT] [ATTEMPT]; the first one named is the newest
 run() {
-    printf '%s\n' "$1 $2 ${3:-completed} ${4:-next/0.9.12} ${5:-dreamference/ragon} ${6:-push} ${7:-1}" >> "$STUB/runs"
+    printf '%s\n' "$1 $2 ${3:-completed} ${4:-next/0.9.12} ${5:-dreamference/ragon} ${6:-push} ${7:-1}" >> "$STUB/${WORKFLOW:-runs}"
 }
 
-# job ID HEAD CONCLUSION STEP_CONCLUSION [NAME] [ATTEMPT] [TOTAL] [RUNNER]
+# job ID HEAD CONCLUSION STEP_CONCLUSION [NAME] [ATTEMPT] [TOTAL] [RUNNER] [STEP]
 job() {
-    python3 - "$STUB/api" "$1" "$2" "$3" "$4" "${5:-build / gate}" "${6:-1}" "${7:-1}" "${8:-ubuntu-latest}" <<'PY'
+    python3 - "$STUB/api" "$1" "$2" "$3" "$4" "${5:-build / gate}" "${6:-1}" "${7:-1}" "${8:-ubuntu-latest}" "${9:-Proof}" <<'PY'
 import json
 import sys
 from pathlib import Path
 
-api, run, head, conclusion, step, name, attempt, total, runner = sys.argv[1:]
+api, run, head, conclusion, step, name, attempt, total, runner, proof = sys.argv[1:]
 reply = json.dumps({"total_count": int(total), "jobs": [{
     "name": name, "head_sha": head, "run_id": int(run), "run_attempt": int(attempt), "status": "completed",
     "conclusion": conclusion, "html_url": f"https://example.invalid/{run}", "labels": [runner],
-    "steps": [{"name": "Set up", "conclusion": "success"}, {"name": "Proof", "conclusion": step},
+    "steps": [{"name": "Set up", "conclusion": "success"}, {"name": "Package the signed-off engine", "conclusion": "success"},
+              {"name": proof, "conclusion": step},
               {"name": "Later", "conclusion": conclusion}],
 }]})
 Path(api, f"runs_{run}_attempts_{attempt}_jobs").write_text(reply)
@@ -90,24 +96,27 @@ import sys
 from pathlib import Path
 
 stub = Path(sys.argv[1])
-runs = []
-for line in (stub / "runs").read_text().splitlines():
-    number, head, status, branch, repo, event, attempt = line.split()
-    runs.append({"id": int(number), "head_sha": head, "status": status, "head_branch": branch, "event": event,
-                 "head_repository": None if repo == "gone" else {"full_name": repo}, "run_attempt": int(attempt)})
-    (stub / "api" / f"runs_{number}").write_text(json.dumps(runs[-1]))
-(stub / "api/workflows_w.yml_runs").write_text(json.dumps({"workflow_runs": runs}))
+for record, workflows in (("runs", ("w.yml", "release-dry-run.yml")), ("windows", ("windows.yml",))):
+    runs = []
+    for line in (stub / record).read_text().splitlines():
+        number, head, status, branch, repo, event, attempt = line.split()
+        runs.append({"id": int(number), "head_sha": head, "status": status, "head_branch": branch, "event": event,
+                     "created_at": f"2026-01-01T00:00:{int(number):02}Z",
+                     "head_repository": None if repo == "gone" else {"full_name": repo}, "run_attempt": int(attempt)})
+        (stub / "api" / f"runs_{number}").write_text(json.dumps(runs[-1]))
+    for workflow in workflows:
+        (stub / "api" / f"workflows_{workflow}_runs").write_text(json.dumps({"workflow_runs": runs}))
 PY
     rm -rf "$scratch/evidence"
-    PATH="$scratch/bin:$PATH" RUN_REPO="$test_dir/.." RUN_PLATFORM=linux RUN_EVIDENCE="$scratch/evidence" RUN_ISSUE=1 \
+    PATH="$scratch/bin:$PATH" RUN_REPO="$test_dir/.." RUN_PLATFORM=linux RUN_EVIDENCE="$scratch/evidence" RUN_ISSUE="${issue:-1}" \
         RUN_HEAD=0123456789012345678901234567890123456789 \
-        "$BASH" "$scratch/child.bash" > "$scratch/out" 2>&1 || rc=$?
+        "$BASH" "${entry:-$scratch/child.bash}" > "$scratch/out" 2>&1 || rc=$?
     local last receipts want=
     last=$(tail -n 1 "$scratch/out")
     receipts=$(grep -c '^RUN-RESULT ' "$scratch/out" || true)
     case $expected in 0) want=PASS ;; 1) want=FAIL ;; esac
     if [[ $rc != "$expected" ]] ||
-        { [[ -n $want ]] && [[ $receipts != 1 || $last != "RUN-RESULT issue=1 result=$want "* ]]; } ||
+        { [[ -n $want ]] && [[ $receipts != 1 || $last != "RUN-RESULT issue=${issue:-1} result=$want "* ]]; } ||
         { [[ -z $want ]] && [[ $receipts != 0 || $last != 'Hosted evidence pending: '* ]]; }; then
         printf '%s: expected exit %s, got %s\n' "$scenario" "$expected" "$rc" >&2
         tail -n 6 "$scratch/out" >&2
@@ -168,6 +177,48 @@ commit "Revert fix
 
 This reverts commit $fix." > "$scratch/revert"
 fresh; run 1 "$after"; job 1 "$after" success success; expect 'fix reverted after the run' 75
+
+# Run the real #689 entry point, replacing only the ancestry anchor with our fixture commit.
+issue=689
+entry=$scratch/689.sh
+sed "s/2a1d0517942d2bcf5564bfbce7bc1c89efe32715/$fix/" "$test_dir/689.sh" > "$entry"
+# Start this part of the fixture before the generic revert.
+origin reset --quiet --hard "$after"
+cp "$test_dir/../.github/workflows/windows.yml" "$STUB/origin/.github/workflows/"
+cp "$test_dir/../.github/release-engine-windows.json" "$STUB/origin/.github/"
+origin add -A
+pinned=$(commit 'Windows proof sources')
+sed -i 's/242c6dde6bea2b5109533d5bc8df8a0d813cb55c/1111111111111111111111111111111111111111/' \
+    "$STUB/origin/.github/release-engine-windows.json"
+origin add -A
+wrong_pin=$(commit 'Different engine')
+
+windows_run() {
+    WORKFLOW=windows run "$1" "$2" completed "${3:-next/0.9.12}" dreamference/ragon workflow_dispatch
+}
+windows_job() {
+    job "$1" "$2" "$3" "$4" "${5:-Node engine - windows-gfx1151}" 1 1 "${6:-self-hosted}" 'The zip serves a completion'
+}
+fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" success success
+expect '689 standalone proof' 0
+fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" skipped skipped
+expect '689 standalone skipped engine' 75
+fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" success skipped
+expect '689 standalone proof without its answer' 75
+fresh; windows_run 1 "$wrong_pin"; windows_job 1 "$wrong_pin" success success
+expect '689 standalone wrong pin' 75
+fresh; windows_run 1 "$pinned" r12/other; windows_job 1 "$pinned" success success
+expect '689 standalone wrong branch' 75
+fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" success success 'Node engine - windows-gfx1151' windows-latest
+expect '689 proof without the self-hosted runner' 75
+fresh; run 1 "$pinned"; windows_job 1 "$pinned" success success 'build / windows / Node engine - windows-gfx1151'
+expect '689 dry run proof' 0
+fresh; run 1 "$wrong_pin"; windows_job 1 "$wrong_pin" success success 'build / windows / Node engine - windows-gfx1151'
+expect '689 dry run wrong pin' 75
+fresh; expect '689 no hosted run' 75
+fresh; run 1 "$pinned"; windows_job 1 "$pinned" success success 'build / windows / Node engine - windows-gfx1151'
+windows_run 2 "$pinned"; windows_job 2 "$pinned" skipped skipped
+expect '689 newer skipped dispatch beside a dry run proof' 0
 
 [[ $failed == 0 ]] || exit 1
 printf '%s hosted cases passed\n' "$cases"
