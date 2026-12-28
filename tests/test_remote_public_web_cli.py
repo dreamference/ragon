@@ -76,6 +76,50 @@ def test_log_shows_the_newest_lines_of_the_access_log_in_order(capsys) -> None:
     assert "No refused request from the internet has been logged." in capsys.readouterr().out
 
 
+@NEEDS_PAGE
+def test_log_removes_what_is_past_its_30_days_and_never_shows_it(capsys) -> None:
+    expired = [
+        access_log(31, "old-visitor"),
+        access_log(31, "older-visitor", segment=".older"),
+        access_log(30, "just-expired", segment=".failed"),
+    ]
+    other = expired[0].with_name("access-notes.jsonl")
+    other.write_text("not-a-day\n", encoding="utf-8")
+    assert run("log") == 0
+    assert capsys.readouterr().out == "No request from the internet has been logged.\n"
+    assert not any(path.exists() for path in expired)
+    assert other.exists()
+    kept = access_log(28, "recent-visitor")
+    access_log(31, "old-visitor")
+    assert run("log") == 0
+    assert shown(capsys) == ["recent-visitor"]
+    assert kept.exists()
+
+
+@NEEDS_PAGE
+def test_log_does_not_show_an_expired_file_it_cannot_remove(capsys, monkeypatch) -> None:
+    def refuse(self: Path, missing_ok: bool = False) -> None:
+        raise PermissionError(13, "Permission denied", str(self))
+
+    path = access_log(31, "old-visitor")
+    monkeypatch.setattr(Path, "unlink", refuse)
+    assert run("log") == 1
+    out = capsys.readouterr().out
+    assert "old-visitor" not in out
+    assert f"{path} is past its 30 days and could not be removed" in out
+
+
+@NEEDS_PAGE
+def test_log_removes_nothing_through_a_link(capsys) -> None:
+    path = access_log(31, "old-visitor")
+    moved = path.parent.with_name("elsewhere")
+    path.parent.rename(moved)
+    path.parent.symlink_to(moved)
+    assert run("log") == 1
+    assert "Could not read the public access log" in capsys.readouterr().out
+    assert (moved / path.name).exists()
+
+
 def test_status_and_renew_with_the_page_off(capsys) -> None:
     assert run("status") == 0
     assert "The public page is off." in capsys.readouterr().out
