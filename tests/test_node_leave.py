@@ -655,9 +655,13 @@ def test_a_node_leaves_only_for_the_primary_it_follows(paired):
     assert ask(good).returncode == 0
 
 
-def test_a_leave_that_stops_halfway_is_repeated(paired):
-    """What cannot be deleted keeps the primary's key there, so the next minute tries again."""
+def test_a_leave_that_stops_halfway_is_repeated(paired, tmp_path, monkeypatch):
+    """Even a long failure reason tells what happened before the next retry."""
     node = paired[NODE]
+    long_home = tmp_path / ("long-directory-" * 14) / "node"
+    long_home.parent.mkdir()
+    node.home.rename(long_home)
+    monkeypatch.setattr(node, "home", long_home)
     before = tree(node.home)
     blocked = node.home / f"{CONFIG}/service-key"
     blocked.unlink()
