@@ -1,7 +1,8 @@
 //! The node's access log of the public listener (specs/DREAMFERENCE_RAGON_PUBLIC_WEB.md §9,
 //! PW-47): one line per request, sign-in attempt and Full Access or "never ask" choice, in
 //! `~/.local/state/dreamference/web-public/`, mode 0600 in a 0700 folder, one file a day, cut by
-//! size, kept 30 days.
+//! size, kept 30 days. The old days go on a timer ([`keep_expiring`]), with or without traffic, and
+//! whenever `ragon-admin web public log` runs (`remote_public_web_admin.py`, the same names and days).
 //!
 //! What a line can hold is fixed by [`AccessLog::write`]'s callers: a time, an address, a method, a
 //! path without its query, a status, an account name, a sign-in's result. No password, cookie,
@@ -68,9 +69,7 @@ impl AccessLog {
         let path = self.folder.join(format!("access-{}.log", day(today)));
         match std::fs::metadata(&path) {
             Ok(meta) if meta.len() + line.len() as u64 > MAX_FILE => cut(&path),
-            Ok(_) => {}
-            // The first line of a day: the old days go.
-            Err(_) => self.expire(today),
+            _ => {}
         }
         let mut options = std::fs::OpenOptions::new();
         options.append(true).create(true);
@@ -81,18 +80,51 @@ impl AccessLog {
         }
         options.open(path)?.write_all(line.as_bytes())
     }
+}
 
-    fn expire(&self, today: time::Date) {
-        let oldest = day(today.saturating_sub(time::Duration::days(KEPT_DAYS - 1)));
-        let Ok(entries) = std::fs::read_dir(&self.folder) else { return };
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let Some(date) = name.strip_prefix("access-").and_then(|rest| rest.get(..10)) else { continue };
-            if date < oldest.as_str() {
-                let _ = std::fs::remove_file(entry.path());
+/// Removes the days past [`KEPT_DAYS`] now and then every `every`, for as long as the process runs:
+/// nobody has to visit the page, and it may be off. A node without the folder gets none.
+pub async fn keep_expiring(folder: PathBuf, every: std::time::Duration) {
+    let mut said = None;
+    loop {
+        let failed = expire(&folder, time::OffsetDateTime::now_utc().date()).err().map(|error| error.to_string());
+        if failed != said {
+            if let Some(error) = &failed {
+                eprintln!("public access log: an expired file stays: {error}");
             }
+            said = failed;
+        }
+        tokio::time::sleep(every).await;
+    }
+}
+
+/// Tries every expired file; Err is the last that could not be removed.
+fn expire(folder: &Path, today: time::Date) -> std::io::Result<()> {
+    let oldest = day(today.saturating_sub(time::Duration::days(KEPT_DAYS - 1)));
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let mut result = Ok(());
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Some(date) = day_of(&name) else { continue };
+        if date < oldest.as_str()
+            && let Err(error) = std::fs::remove_file(entry.path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            result = Err(error);
         }
     }
+    result
+}
+
+/// The day in `access-YYYY-MM-DD.log` and its cuts; None for any other file.
+fn day_of(name: &str) -> Option<&str> {
+    let (date, rest) = name.strip_prefix("access-")?.split_at_checked(10)?;
+    let shaped = date.bytes().enumerate().all(|(at, b)| if at == 4 || at == 7 { b == b'-' } else { b.is_ascii_digit() });
+    (shaped && rest.starts_with(".log")).then_some(date)
 }
 
 fn day(date: time::Date) -> String {
