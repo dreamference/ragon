@@ -334,3 +334,48 @@ def test_product_picture_rules_and_live_controls(tmp_path: Path, check: str) -> 
         check=True,
         timeout=45,
     )
+
+
+def test_live_controls_settle_page_assets_and_fail_on_control_requests(tmp_path: Path) -> None:
+    """Deferred page assets and browser icons pass; a control network request fails."""
+    chrome = site_browser()
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("the browser integration test needs Node")
+    page = _built_next_page(tmp_path)
+    for path in ("/next/next.js", "/next/next.css"):
+        page = page.replace(f'"{path}"', f'".{path}"')
+    script = str(ROOT / "tests" / "fixtures" / "site_demo_browser.mjs")
+    runner = [str(Path(node).resolve()), script]
+
+    assert '<img class="mark-light" ' in page
+    lazy_asset_page = page.replace(
+        '<img class="mark-light" ',
+        '<img class="mark-light" loading="lazy" ',
+        1,
+    )
+    lazy_fixture = tmp_path / "live_lazy_asset.html"
+    lazy_fixture.write_text(lazy_asset_page, encoding="utf-8")
+    subprocess.run(
+        [*runner, chrome, str(tmp_path / "profile_lazy"), str(lazy_fixture), "live-controls"],
+        check=True,
+        timeout=45,
+    )
+
+    target_control = "data-airgap><code"
+    assert target_control in page
+    broken_page = page.replace(
+        target_control,
+        "data-airgap onclick=\"fetch('./next/next.css').catch(()=>{})\"><code",
+        1,
+    )
+    broken_fixture = tmp_path / "live_broken_control.html"
+    broken_fixture.write_text(broken_page, encoding="utf-8")
+    failed = subprocess.run(
+        [*runner, chrome, str(tmp_path / "profile_broken"), str(broken_fixture), "live-controls"],
+        capture_output=True,
+        text=True,
+        timeout=45,
+    )
+    assert failed.returncode != 0
+    assert "product controls must operate offline" in failed.stderr
