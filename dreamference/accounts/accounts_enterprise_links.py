@@ -399,9 +399,9 @@ class AccountsEnterpriseLinks:
         now = self.state.clock()
         # The link has its own copy: an older release suspended without the accounts' mark.
         since = db.execute(
-            "SELECT MIN(since) FROM (SELECT since FROM provider_suspensions WHERE user_id = ?1"
-            " UNION ALL SELECT suspended FROM enterprise_links WHERE user_id = ?1)",
-            (user_id,),
+            "SELECT MIN(since) FROM (SELECT since FROM provider_suspensions WHERE user_id = :user_id"
+            " UNION ALL SELECT suspended FROM enterprise_links WHERE user_id = :user_id)",
+            {"user_id": user_id},
         ).fetchone()[0]
         if since is None or not self.accounts.suspension_over(since, now):
             return None
