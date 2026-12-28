@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=240 needs=model,gpu,clean-install platform=mac scope=platform-specific tools=curl,git,ssh,tar
+# est_minutes=240 needs=model,gpu,clean-install platform=mac scope=platform-specific tools=curl,git,ssh,ssh-keygen,tar
 # covers: the advisor on three installed Mac nodes: install, pairing, setup from the last Mac to the first, all three stages
 # answering, ten questions, a session with advice, a stopped stage with the session going on without advice, setup
 # again, removal, and each Mac's own model server answering again.
@@ -8,21 +8,41 @@
 # It runs on the FIRST of the three Macs and reaches the other two over ssh.
 #   RUN_ADVISOR_MACS   "user@first user@second user@third". Each logs in to the other two without a question, and each
 #                      user may run sudo without a password.
-#   RUN_SESSION_NODE   A fourth node on the network whose model the sessions use: the first Mac's own is off then.
+#   RUN_SESSION_NODE   A fourth node on the network whose model the sessions use: the first Mac's own is off then. Its
+#                      name, id or address. The run fails when a session goes to any other place.
 #   RUN_KIT            The release files of this head (what `install.sh --from` takes) and their manifest.json, signed, or
 #                      an unsigned local copy: VERSION `this-<commit>` and the sum of fit.sh written into install.sh. Every
 #                      file is checked against SHA256SUMS, and kit.log says whether the kit is signed.
-# A Mac that already has this very build keeps it; one with another Ragon node is refused before any change.
+# A Mac that already has this very build keeps it, when every installed file is the kit's; one with another Ragon node
+# is refused before any change. link.log names the network interface between the Macs.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 92 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=model,gpu,clean-install' || exit 1
 
 WAIT_MIN=30 # how long a node's own model server may take to load
-MACS=() found=() before=() names=()
+LOST='The advisor did not answer, so this session goes on without advice.'
+MACS=() found=() before=() names=() ids=()
 
-# ---- What runs on a Mac. Each function is sent there whole, so it uses nothing from outside itself. ----------------
+# ---- What runs on a Mac. Each function is sent there whole with tree_sums, and uses nothing else of this file. ------
 
-look_at_mac() { # <sum of the kit's stage program>: is this Mac fit for the run, and what is there before it?
+tree_sums() { # <folder>: a line for each file and link in it, without the installer's own record
+    (cd "$1" && find . -type f ! -path ./.install-record -exec shasum -a 256 {} + &&
+        find . -type l -exec sh -c 'for link; do printf "link to %s  %s\n" "$(readlink "$link")" "$link"; done' sh {} +)
+}
+
+installed_files() { # What the installer placed on this Mac, or nothing where there is no node.
+    set -euo pipefail
+    prefix=/usr/local/lib/ragon client="$HOME/.local/share/dreamference/ragon"
+    [ -e "$prefix/engine" ] || return 0
+    {
+        echo "version $(cat "$client/VERSION")"
+        tree_sums "$prefix/engine/" | sed 's|  \./|  engine/|'
+        tree_sums "$prefix/bin" | sed 's|  \./|  node/|'
+        tree_sums "$client/bin" | sed 's|  \./|  client/|'
+    } | LC_ALL=C sort
+}
+
+look_at_mac() { # Is this Mac fit for the run, and what is there before it?
     set -eu
     prefix=/usr/local/lib/ragon advisor="$HOME/.local/share/dreamference/advisor"
     /usr/bin/sudo -n /usr/bin/true || { echo "sudo asks for a password here" >&2; return 1; }
@@ -30,9 +50,7 @@ look_at_mac() { # <sum of the kit's stage program>: is this Mac fit for the run,
     [ ! -s "$advisor/engine.pid" ] || { echo "an advisor is set up here" >&2; return 1; }
     node=absent
     if [ -e "$prefix/engine" ]; then
-        here="$(shasum -a 256 "$prefix/engine/bin/ragon-mac-stage" 2>/dev/null | cut -d' ' -f1)" || here=none
-        [ "$here" = "$1" ] || { echo "another Ragon node is installed here" >&2; return 1; }
-        node=same
+        node=same # its files were compared before
     elif [ -e "$HOME/.local/share/dreamference/ragon/bin/ragon" ]; then
         echo "a Ragon client without a node is installed here" >&2
         return 1
@@ -65,6 +83,8 @@ switch_on() {
     rm "$config.run-92"
 }
 
+node_id() { "$HOME/.local/bin/ragon" node id | sed -n 1p; }
+
 node_name() { "$HOME/.local/bin/ragon" node id | sed -n 2p; }
 
 pair_with() { "$HOME/.local/bin/ragon" node pair "$1"; }
@@ -85,6 +105,20 @@ stage_memory() { # [process]: without one, what setup started; on the first Mac 
     pid="${1:-$(cut -d' ' -f1 "$HOME/.local/share/dreamference/advisor/engine.pid")}"
     said="$(/usr/bin/footprint -p "$pid" 2>/dev/null | grep -i -m 1 footprint)" || said="resident KB: $(ps -o rss= -p "$pid")"
     printf '%s\n' "$said"
+}
+
+link_interface() { # The network interface on the way to the next stage, by the address that this Mac's stage was given.
+    set -eu
+    words="$(ps -ww -o args= -p "$(cut -d' ' -f1 "$HOME/.local/share/dreamference/advisor/engine.pid")")"
+    next="$(printf '%s\n' "$words" | sed -n 's/.*--peer"\{0,1\},\{0,1\} "\{0,1\}\([^", ]*\):[0-9][0-9]*.*/\1/p')"
+    [ -n "$next" ]
+    family=-inet
+    case "$next" in *:*) family=-inet6 ;; esac
+    port="$(/sbin/route -n get "$family" "$next" | awk '$1 == "interface:" { print $2 }')"
+    [ -n "$port" ]
+    kind="$(/usr/sbin/networksetup -listallhardwareports |
+        awk -v port="$port" '/^Hardware Port: / { kind = substr($0, 16) } $1 == "Device:" && $2 == port { print kind }')"
+    printf '%s (%s)\n' "$port" "${kind:-kind not known}"
 }
 
 stop_stage() { # The process that this run's own setup recorded, by its number.
@@ -136,7 +170,7 @@ on() { # <0|1|2> <function> [argument]...
     local mac=$1 call script
     shift
     printf -v call ' %q' "$@"
-    script="$(declare -f "$1"); {$call; } < /dev/null; exit"
+    script="$(declare -f tree_sums "$1"); {$call; } < /dev/null; exit"
     if [[ $mac == 0 ]]; then bash -c "$script" < /dev/null; else ssh -o BatchMode=yes "${MACS[mac]}" bash -s <<< "$script"; fi
 }
 
@@ -186,7 +220,17 @@ calls() { # <answered|all>: how many questions went to the advisor in this run
     if [[ $1 == answered ]]; then grep -c '"outcome":"answered"' "$log" || true; else grep -c '"outcome"' "$log" || true; fi
 }
 
-session() { # <name>: one real session that changes a file and runs its test, with the model of the fourth node
+in_session() { # <name> <folder> [task]: over the fourth node, or it fails; what was said is in <name>.log
+    local log=$RUN_EVIDENCE/$1
+    RAGON_NODE=$RUN_SESSION_NODE RAGON_ADVISOR_LEVEL=auto python3 "$RUN_REPO/runs/92.py" "$HOME/.local/bin/ragon" "$2" \
+        "$RUN_SESSION_NODE" "${ids[*]} ${names[*]}" "${3:-}" > "$log.log" 2> "$log.err" && return
+    tail -n 3 "$log.err" >&2
+    return 1
+}
+
+says_no_advice() { grep -Fxq "hook stop: $LOST" "$RUN_EVIDENCE/$1.log"; } # the hook's own line, whole
+
+session() { # <name>: one real session that changes a file and runs its test
     local work=$fixture/$1
     mkdir -p "$work"
     git -C "$work" init -q
@@ -194,12 +238,38 @@ session() { # <name>: one real session that changes a file and runs its test, wi
     printf 'from double import double\n\nassert double(5) == 10\nprint("test passed")\n' > "$work/test_double.py"
     git -C "$work" add -A
     git -C "$work" -c user.name=run -c user.email=run@example.invalid commit -qm start
-    RAGON_NODE=$RUN_SESSION_NODE RAGON_ADVISOR_LEVEL=auto python3 "$RUN_REPO/runs/92.py" "$HOME/.local/bin/ragon" "$work" \
-        'Fix double.py so that `python3 test_double.py` passes, run that test, and finish.' > "$RUN_EVIDENCE/$1.log" 2>&1
+    in_session "$1" "$work" 'Fix double.py so that `python3 test_double.py` passes, run that test, and finish.'
     (cd "$work" && python3 test_double.py)
 }
 
-kit_is_whole() { # Every file is the one that SHA256SUMS lists. install.sh checks the signature of a signed kit.
+kit_is_signed() { # By a release key that this checkout's install.sh names, never by one that the kit brings.
+    awk -v quote="'" '!on && index($0, "RELEASE_KEYS=" quote) == 1 { on = 1; $0 = substr($0, 15) }
+        on { end = index($0, quote); if (end) $0 = substr($0, 1, end - 1)
+             if (NF && $1 !~ /^#/) print "ragon-release " $1 " " $2
+             if (end) exit }' "$RUN_REPO/install.sh" > "$fixture/signers"
+    ssh-keygen -Y verify -f "$fixture/signers" -I ragon-release -n ragon-release -s "$RUN_KIT/SHA256SUMS.sig" \
+        < "$RUN_KIT/SHA256SUMS" > "$RUN_EVIDENCE/signature.log" 2>&1
+}
+
+kit_files() { # What installed_files prints on a Mac that has this kit
+    local file name sum
+    mkdir "$fixture/kit-engine"
+    tar -xzf "$RUN_KIT"/ragon-engine-macos-arm64-*.tar.gz -C "$fixture/kit-engine"
+    echo "version $(cat "$RUN_KIT/VERSION")"
+    tree_sums "$fixture/kit-engine" | sed 's|  \./|  engine/|'
+    rm -rf "$fixture/kit-engine"
+    for name in ragon ragon-telemetry-export; do # what the node's own service runs
+        file=$RUN_KIT/$name-aarch64-apple-darwin.gz
+        [[ ! -f $file ]] || printf '%s  node/%s\n' "$(gzip -dc "$file" | shasum -a 256 | cut -d' ' -f1)" "$name"
+    done
+    for file in "$RUN_KIT"/*-aarch64-apple-darwin.gz; do
+        name=${file##*/}
+        sum=$(gzip -dc "$file" | shasum -a 256 | cut -d' ' -f1)
+        printf '%s  client/%s\n' "$sum" "${name%-aarch64-apple-darwin.gz}"
+    done
+}
+
+kit_is_whole() { # Every file is the one that SHA256SUMS lists.
     local file name
     (cd "$RUN_KIT" && shasum -a 256 --check --strict --quiet --ignore-missing SHA256SUMS) || return 1
     for file in "$RUN_KIT"/*; do
@@ -217,18 +287,29 @@ read -r -a MACS <<< "${RUN_ADVISOR_MACS:-}"
 }
 require_kit || exit 1
 kit_is_whole || { echo 'the kit is damaged; nothing was changed' >&2; exit 1; }
-signed=signed
-[[ -f $RUN_KIT/SHA256SUMS.sig ]] || signed=unsigned
+signed=unsigned
+if [[ -f $RUN_KIT/SHA256SUMS.sig ]]; then
+    kit_is_signed || { echo "the kit's signature is not that of a release key; nothing was changed" >&2; exit 1; }
+    signed=signed
+fi
 echo "kit: $signed, $(cat "$RUN_KIT/VERSION"), SHA256SUMS $(shasum -a 256 < "$RUN_KIT/SHA256SUMS" | cut -d' ' -f1)" | tee "$RUN_EVIDENCE/kit.log"
 [[ $RUN_PLATFORM == mac ]] || exit 1
 export RAGON_ADVISOR_HOME=$fixture/advisor-calls
 engine=$(ls "$RUN_KIT"/ragon-engine-macos-arm64-*.tar.gz)
-sum=$(tar -xOzf "$engine" bin/ragon-mac-stage | shasum -a 256 | cut -d' ' -f1)
-tar -tzf "$engine" bin/ragon-admin > /dev/null
+tar -tzf "$engine" bin/ragon-mac-stage bin/ragon-admin > /dev/null
+kit_files | LC_ALL=C sort > "$RUN_EVIDENCE/files-kit.log"
 
 check "look at the three Macs and change nothing"
 for mac in 0 1 2; do
-    line=$(on "$mac" look_at_mac "$sum")
+    on "$mac" installed_files > "$RUN_EVIDENCE/files-$mac.log"
+    [[ ! -s $RUN_EVIDENCE/files-$mac.log ]] || diff "$RUN_EVIDENCE/files-kit.log" "$RUN_EVIDENCE/files-$mac.log" > "$RUN_EVIDENCE/differs-$mac.log" || {
+        echo "another Ragon node than this kit's is installed on Mac $((mac + 1)):" >&2
+        head -n 10 "$RUN_EVIDENCE/differs-$mac.log" >&2
+        exit 1
+    }
+done
+for mac in 0 1 2; do
+    line=$(on "$mac" look_at_mac)
     found[mac]=${line%% *} before[mac]=${line#* }
 done
 prepare_mac() { # <0|1|2>: the node, its own model server and the switch
@@ -250,7 +331,9 @@ for mac in 0 1 2; do
     jobs[mac]=$!
 done
 for mac in 0 1 2; do wait "${jobs[mac]}"; done
-for mac in 0 1 2; do names[mac]=$(on "$mac" node_name); done
+for mac in 0 1 2; do names[mac]=$(on "$mac" node_name) ids[mac]=$(on "$mac" node_id); done
+check "a session goes to the fourth node, and that is none of the three"
+in_session fourth-node "$fixture"
 check "pair each Mac with the other two"
 for mac in 0 1 2; do
     for other in 0 1 2; do
@@ -264,6 +347,11 @@ all_answer status
 for mac in 0 1 2; do
     on "$mac" server_is_off
     on "$mac" stage_memory | sed "s/^/Mac $((mac + 1)): /" | tee -a "$RUN_EVIDENCE/memory.log"
+done
+
+for mac in 0 1; do
+    link=$(on "$mac" link_interface 2> /dev/null) || link='not known'
+    echo "link from Mac $((mac + 1)) to Mac $((mac + 2)): $link" | tee -a "$RUN_EVIDENCE/link.log"
 done
 
 check "ten questions"
@@ -303,7 +391,7 @@ check "a session with advice"
 session with-advice
 advised=$(calls answered) asked=$(calls all)
 [[ $advised -gt 10 ]]
-if grep -F 'goes on without advice' "$RUN_EVIDENCE/with-advice.log"; then exit 1; fi
+if says_no_advice with-advice; then exit 1; fi
 
 check "the third Mac's stage stops, and a session goes on without advice"
 on 2 stop_stage
@@ -311,7 +399,7 @@ if on 0 advisor status > "$RUN_EVIDENCE/lost.log" 2>&1; then exit 1; fi
 grep -Eq '^stage 2 .*: not answering$' "$RUN_EVIDENCE/lost.log"
 session without-advice
 [[ $(calls answered) == "$advised" && $(calls all) -gt $asked ]] # it asked, got no answer, and finished its work
-grep -F 'goes on without advice' "$RUN_EVIDENCE/without-advice.log" # and it told the person so
+says_no_advice without-advice # and it told the person so
 
 set_up_all again
 all_answer status-again

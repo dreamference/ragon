@@ -1,19 +1,55 @@
 """One session for runs/92.sh, held over `ragon app-server` as the terminal and the desktop app hold theirs.
 
 `ragon exec` prints that a hook ran, but not what it told the person, and that sentence is what the run looks for.
-Usage: 92.py <ragon> <folder> <task>. It prints what the agent and the hooks say; exit 0 when the turn is completed.
+Usage: 92.py <ragon> <folder> <node> <stage nodes> [task]. `node` is the name, id or address of the node whose model
+the session must use, `stage nodes` the ids and names of the machines that hold a stage. It prints one line for the
+node and for each thing that the agent and the hooks say; exit 0 when the node is the right one and the turn is
+completed. Without a task it only looks at the node.
 """
 
 import json
 import subprocess
 import sys
 import threading
+import urllib.parse
 
 LIMIT_S = 1800
 COMPLETED = "completed"
+SESSION_NODE = (
+    "RAGON_SESSION_NODE"  # `ragon` hands the node that it chose to the session's commands in it
+)
 
 
-def main(ragon: str, folder: str, task: str) -> int:
+def session_node(config: dict, provider: str) -> dict:
+    """The node that the session's model requests go to, by the settings that the session runs with."""
+    host = urllib.parse.urlsplit(config["model_providers"][provider]["base_url"]).hostname
+    told = ((config.get("shell_environment_policy") or {}).get("set") or {}).get(SESSION_NODE, "")
+    if not told.startswith("{"):
+        sys.exit(f"the session uses {host}, which is no node that ragon found")
+    node = json.loads(told)
+    if urllib.parse.unquote(host) != node["address"].strip("[]").lower():
+        sys.exit(f"the session's requests go to {host} and not to its node {node.get('name')}")
+    return node
+
+
+def refusal(node: dict, wanted: str, stages: list[str]) -> str:
+    """Why `node` is not the one that the run needs, or ""."""
+    names = {
+        node.get(key, "").lower().removesuffix(".local") for key in ("node", "name", "address")
+    }
+    if wanted.lower().removesuffix(".local") not in names:
+        return f"the session uses the node {node.get('name')} ({node.get('node')}) and not {wanted}"
+    if names & {stage.lower().removesuffix(".local") for stage in stages}:
+        return f"{wanted} holds a stage of the advisor, and its own model server is off"
+    return ""
+
+
+def show(who: str, text: str) -> None:
+    """One line, whatever is in the text, so that nobody's words look like another's."""
+    print(f"{who}: " + text.replace("\n", "\\n"), flush=True)
+
+
+def main(ragon: str, folder: str, wanted: str, stages: str, task: str = "") -> int:
     """Runs one turn in `folder`."""
     server = subprocess.Popen(
         [ragon, "app-server"], cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
@@ -31,9 +67,9 @@ def main(ragon: str, folder: str, task: str) -> int:
             method, params = message.get("method"), message.get("params", {})
             if method == "hook/completed":
                 for entry in params["run"]["entries"]:
-                    print(f"hook {params['run']['eventName']}: {entry['text']}", flush=True)
+                    show(f"hook {params['run']['eventName']}", entry["text"])
             elif method == "item/completed" and params["item"]["type"] == "agentMessage":
-                print(f"agent: {params['item']['text']}", flush=True)
+                show("agent", params["item"]["text"])
             if "error" in message:
                 sys.exit(f"the app server refused: {message['error']}")
             if wanted(message):
@@ -52,8 +88,15 @@ def main(ragon: str, folder: str, task: str) -> int:
         thread = request(
             2, "thread/start", cwd=folder, approvalPolicy="never", sandbox="workspace-write"
         )
+        config = request(3, "config/read", cwd=folder)["config"]
+        node = session_node(config, thread["modelProvider"])
+        show("node", f"{node.get('name')} ({node.get('node')})")
+        if why := refusal(node, wanted, stages.split()):
+            sys.exit(why)
+        if not task:
+            return 0
         words = [{"type": "text", "text": task}]
-        request(3, "turn/start", threadId=thread["thread"]["id"], input=words)
+        request(4, "turn/start", threadId=thread["thread"]["id"], input=words)
         ended = until(lambda message: message.get("method") == "turn/completed")
     finally:
         server.stdin.close()
