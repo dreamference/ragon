@@ -33,6 +33,7 @@ set -u
 
 # --- Thresholds. Spec §8: "they may tighten, never silently loosen" (pinned by tests/test_mac_node_gate.py).
 GATE_MEMORY_GB=128                    # MN5: the 128 GB Mac Studio is the gate box
+RELEASE12_MEMORY_GB=64                # --stage release12 only (#852): docs/nodes/mac.md offers an M5 Pro with 64 GB as a node
 M3_HOST_GAP_MS_MAX=1                  # Metal spec §7 M3: host gap <= 1 ms per step
 M3_DECODE_BYTE_MODEL_FRACTION_MIN=0.90 # Metal spec §7 M3: one-stream decode >= 90% of §5's byte model
 M4_PREFILL_PROMPT_TOKENS_MIN=35000    # Metal spec §7 M4: a 35K-token prefill, rate recorded (no pass line)
@@ -250,14 +251,14 @@ check_G1() {
     fi
     return
   fi
-  local bad="" mem mem_gb arm console fv boot now
+  local bad="" mem mem_gb arm console fv boot now floor="$GATE_MEMORY_GB" measured=""
+  [ "$stage" = "release12" ] && floor="$RELEASE12_MEMORY_GB"
   arm="$("$SYSCTL" -n hw.optional.arm64 2>/dev/null)"
   [ "$arm" = "1" ] || bad="$bad not-apple-silicon"
   mem="$("$SYSCTL" -n hw.memsize 2>/dev/null)"
-  num_ge "${mem:-0}" "${GATE_MEMORY_GB}000000000" || {
-    mem_gb="$(fmt_gb "$mem")"
-    bad="$bad memory=${mem_gb}GB<${GATE_MEMORY_GB}GB"
-  }
+  mem_gb="$(fmt_gb "$mem")"
+  num_ge "${mem:-0}" "${floor}000000000" || bad="$bad memory=${mem_gb}GB<${floor}GB"
+  [ "$stage" = "release12" ] && measured="; memory=${mem_gb}GB>=${floor}GB"
   "$LAUNCHCTL" print "system/$DAEMON_LABEL" >/dev/null 2>&1 || bad="$bad daemon-not-loaded"
   console="$("$STAT" -f %Su /dev/console 2>/dev/null)"
   [ "$console" = "root" ] || bad="$bad someone-logged-in"
@@ -277,7 +278,7 @@ check_G1() {
     if [ $((now - boot)) -gt "$G1_HEALTH_LIMIT_S" ]; then bad="$bad no-health-within-${G1_HEALTH_LIMIT_S}s"; break; fi
     sleep 5
   done
-  if [ -n "$bad" ]; then record G1 fail "${bad# }; FileVault: $fv"; else record G1 pass "healthy $(( $(date +%s) - boot ))s after boot; FileVault: $fv"; fi
+  if [ -n "$bad" ]; then record G1 fail "${bad# }; FileVault: $fv"; else record G1 pass "healthy $(( $(date +%s) - boot ))s after boot; FileVault: $fv$measured"; fi
 }
 
 check_G4() {

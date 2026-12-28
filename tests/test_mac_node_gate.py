@@ -575,7 +575,7 @@ def test_release12_stage_requires_exactly_its_named_mac_rows(
         ("full", 64, "fail", "memory=64GB<128GB"),
     ],
 )
-def test_only_release12_takes_a_64_gb_mac(  # noqa: PLR0913 - one per column of the table
+def test_only_release12_takes_a_64_gb_mac(
     tmp_path: Path, stand_in: str, stage: str, gib: int, status: str, said: str
 ) -> None:
     """The 0.9.12 stage gates a 64 GB node, and says what it measured; the other stages keep 128 GB."""

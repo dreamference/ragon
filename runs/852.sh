@@ -10,12 +10,13 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, rich, argon2, cryptography
     prepare_run_python
 fi
 cd "$RUN_REPO"
-run_pytest 18 \
+run_pytest 22 \
     tests/test_amd_linux_node_gate.py::test_short_stage_runs_only_required_amd_rows \
     tests/test_mac_node_gate.py::test_short_stage_lists_every_required_mac_row \
     'tests/test_mac_node_gate.py::test_real_run_g16_needs_a_new_engine_pid_after_the_kill[short]' \
     tests/test_mac_node_gate.py::test_short_stage_requires_mac_engine_kill \
     tests/test_amd_linux_node_gate.py::test_release12_stage_requires_exactly_its_named_rows \
     tests/test_mac_node_gate.py::test_release12_stage_requires_exactly_its_named_mac_rows \
+    tests/test_mac_node_gate.py::test_only_release12_takes_a_64_gb_mac \
     'tests/test_mac_node_gate.py::test_real_run_g16_needs_a_new_engine_pid_after_the_kill[release12]'
 finish_run
