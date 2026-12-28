@@ -4,7 +4,9 @@ set -eu
 cd "${RUN_REPO:-$(dirname "$0")/..}"
 gate=tests/test_release_build_built_ragon_gate.py
 result=FAIL
-if "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider \
+fixture=$(mktemp -d)
+trap 'rm -rf -- "$fixture"' EXIT
+if "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
     "$gate::test_the_scratch_fixtures_skip_on_windows_before_they_reach_for_pwd" \
     "$gate::test_the_shell_cases_skip_on_windows_before_they_write_a_stand_in" \
     "$gate::test_the_step_passes_only_when_every_test_ran"; then
