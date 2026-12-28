@@ -171,6 +171,11 @@ def client_jobs(inputs: dict[str, bool | str]) -> list[str]:
         json.loads(str(inputs["client_targets"])) if inputs["client_targets"] else CLIENT_TARGETS
     )
     jobs = [f"ragon-clients / {target}" for target in targets]
+    jobs.extend(
+        f"ragon-clients / Homebrew install - {target}"
+        for target in targets
+        if target.endswith("-apple-darwin")
+    )
     if inputs["build_mac_preview"]:
         arches = json.loads(str(inputs["dmg_arches"])) if inputs["dmg_arches"] else ("arm64", "x64")
         jobs.extend(f"desktop-mac / Mac preview - {arch}" for arch in arches)

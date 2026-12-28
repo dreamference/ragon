@@ -468,9 +468,10 @@ jobs:
   # Homebrew runs code that no lock names, and `build` can hold the Apple signing identity (#3903).
   # This one has no environment and no secret, and runs on GitHub's machines only, never on our Mac.
   homebrew:
-    name: Homebrew install, ${{ matrix.target }}
+    name: Homebrew install - ${{ matrix.target }}
     needs: [build]
-    if: ${{ contains(inputs.targets || 'apple-darwin', 'apple-darwin') }}
+    # Also after a failed leg or a later test of `build`: another Mac's package is still worth the check.
+    if: ${{ !cancelled() && contains(inputs.targets || 'apple-darwin', 'apple-darwin') }}
     strategy:
       fail-fast: false
       matrix:
