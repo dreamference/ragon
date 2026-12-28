@@ -1,7 +1,7 @@
 #!/bin/bash
 # Run script for tracker #5135: the Ask evaluation reads a refusal or a question back in the nightly wording as one
 # and a [n] after the full stop as that sentence's citation; a human check is not a numbered source.
-# est_minutes=10 needs=none platform=linux scope=shared kit=none
+# est_minutes=10 needs=none platform=linux scope=shared kit=none tools=cargo
 # The real grader over answers kept from the nightly runs: no model, no GPU, no network.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
