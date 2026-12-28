@@ -360,14 +360,17 @@ def test_a_refusal_of_the_gate_itself_is_a_bad_gateway(front, status):
 
 
 @pytest.mark.parametrize("path", PATHS)
-def test_with_the_switch_off_the_path_is_unknown_and_nobody_is_asked(monkeypatch, path):
+def test_with_the_switch_off_no_service_is_asked(monkeypatch, path):
+    """The engine has embeddings of its own, so it answers there; the other paths are not on the gate's list."""
     front = Front(monkeypatch, switched_on=False)
     try:
         front.stage(claude_api=False)
         asked = {"Content-Type": "application/json"}  # which the recorded engine reads
         status, headers, body = front.post(path, asked, b'{"input": "ping"}')
-        assert (status, json.loads(body)["error"]["code"]) == (404, "unknown_url")
-        assert path not in [seen[0] for seen in front.engine.seen]
+        engine_asked = path in [seen[0] for seen in front.engine.seen]
+        code = json.loads(body)["error"].get("code")
+        expected = (404, None, True) if path == "/v1/embeddings" else (404, "unknown_url", False)
+        assert (status, code, engine_asked) == expected
         assert headers["x-request-id"] is None
         assert front.services[path].seen == []
         assert front.service.api_services is None  # never loaded
