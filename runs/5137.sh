@@ -10,6 +10,7 @@ prepare_run_python || exit 1
 copy_source . || exit 1
 cd "$fixture/source"
 file=tests/test_engine_host_ctest.py
-run_pytest 4 "$file::test_the_gate_builds_the_server_without_proxygen" \
+run_pytest 5 "$file::test_the_gate_builds_the_server_without_proxygen" \
+    "$file::test_the_test_of_all_check_programs_gets_them_built" \
     "$file::test_the_gate_runs_the_engines_host_class_and_nothing_unclassified"
 finish_run

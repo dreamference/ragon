@@ -57,7 +57,8 @@ jobs:
     needs: select
     if: ${{ !cancelled() && (needs.select.result != 'success' || needs.select.outputs.run != 'false') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # One engine takes about 35 minutes; two are tested while the packages still name an older one.
+    timeout-minutes: 120
     env:
       # vision_input links the user-mode CUDA driver even on its CPU-only path.
       LD_LIBRARY_PATH: /usr/local/cuda-13.0/compat
