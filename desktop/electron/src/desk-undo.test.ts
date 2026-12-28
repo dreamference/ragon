@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { runDeskUndo } from "../../ui/src/desk-undo";
 import { isWorkingFolder, listSnapshots, requireDeskWork, resolveFolder, undo, undoArguments, vetFolder } from "./desk-undo";
 
 const HOME = path.join(os.tmpdir(), "a-user-home");
@@ -121,6 +122,20 @@ describe.skipIf(process.platform === "win32")("running ragon desk undo", () => {
 
     await undo(fake.ragon, work, "t", target, HOME, envOf(fake));
     expect(fs.readFileSync(fake.log, "utf8")).toContain("--for-task\nt\n");
+  });
+  it("names files left in place after a successful undo (#4695)", async () => {
+    const note = "Note: large report.zip is over 200 MiB and was left in place.";
+    const fake = fakeRagon(
+      '{"restored":{"id":1},"saved_present":{"id":2},"preserved_oversized":["large report.zip"]}',
+      0, note + "\n", '[{"id":1,"kind":"before_change","task_id":"t","created_at":5}]',
+    );
+    const work = path.join(fake.dir, "w");
+    seed(path.join(fake.dir, "ch"), work);
+    const perform = (dir: string) => undo(fake.ragon, dir, "t", "change", HOME, envOf(fake));
+    const api = { list: async () => [], change: perform, task: perform, back: perform };
+
+    const outcome = await runDeskUndo("change", work, api, () => undefined);
+    expect(outcome).toEqual({ ok: true, message: `The change was undone. Press it again to go one change further back. ${note}` });
   });
   it("undoes the last change of the active task", async () => {
     const fake = fakeRagon('{"restored":{"id":3},"saved_present":{"id":5}}', 0, "", '[{"id":3,"kind":"before_change","task_id":"t","created_at":5}]');
