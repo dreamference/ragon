@@ -4,42 +4,59 @@
 # browser is cleared away and replaced once, an unused one is closed, the agent's window in a paired Firefox too (#1291);
 # a long home folder gets a short private socket (#4343); the kill switch and DevTools tests wait for what they need
 # (#2932, #2933); the summary lines (#1138).
-# Needs Rust and bash; the crates are built outside the Codex workspace, against stand-in browsers. No model, no GPU.
+# The crates are built in the exported Codex workspace, as a release does, against stand-in browsers: this needs Rust,
+# the codex submodule and PYTHON (default python3) with the repository's packages. No model, no GPU.
 # A real browser, macOS and Windows are not run here.
+# RAGON_RUN_HOME: a folder to build in that is kept, so that a second run is short. RAGON_RUN_JOBS: cargo's jobs per crate.
 # est_minutes=15
 set -u
 cd "$(dirname "$0")/.." || exit 1
-root=$PWD result=PASS
+result=PASS
 work=$(mktemp -d) || exit 1
-# RAGON_RUN_HOME: a folder to build in that is kept, so that a second run is short.
-target=${RAGON_RUN_HOME:-$work}/target
-locks=
-cleanup() {
-    rm -rf -- "$work"
-    for lock in $locks; do rm -f -- "$lock"; done
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$work"' EXIT
+home=${RAGON_RUN_HOME:-$work}
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 
-# part CRATE LEAST TESTS...: all tests of the crate, at least LEAST of them, and the named ones among them.
+if ! PYTHONPATH=$PWD "${PYTHON:-python3}" - "$home/source" <<'PY'
+import sys
+from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+sys.exit(not CodexBrandedBuilder.prepare_source(sys.argv[1]))
+PY
+then
+    echo "the workspace could not be exported"
+    result=FAIL
+fi
+
+# build CRATE FOLDER ARGS...: all tests of a crate, into its own log and build folder.
+build() {
+    crate=$1 folder=$2
+    shift 2
+    (cd "$home/source/codex-rs/$folder" && cargo test --release --no-fail-fast -j "${RAGON_RUN_JOBS:-4}" \
+        --target-dir "$home/target-$crate" "$@") >"$work/$crate.log" 2>&1
+    echo $? >"$work/$crate.code"
+}
+build browser . -p ragon-browser &
+build automations-runner ragon/automations-runner &
+wait
+
+# part CRATE LEAST TESTS...: the crate's tests passed, at least LEAST of them, and the named ones among them.
 part() {
     crate=$1 least=$2
     shift 2
-    lock=$root/ragon-rs/$crate/Cargo.lock
-    [ -e "$lock" ] || locks="$locks $lock"
     echo "== $crate"
-    cargo test --release --no-fail-fast -j "${RAGON_RUN_JOBS:-4}" --target-dir "$target" \
-        --manifest-path "ragon-rs/$crate/Cargo.toml" >"$work/$crate.log" 2>&1
-    code=$?
+    code=$(cat "$work/$crate.code")
     grep -E '^(test |error|warning: unused)|panicked at|^test result' "$work/$crate.log" | grep -v ' \.\.\. ok$'
     passed=$(grep -cE '^test .* \.\.\. ok$' "$work/$crate.log")
     echo "$crate: exit $code, $passed passed"
-    if [ "$code" -ne 0 ] || [ "$passed" -lt "$least" ]; then
+    if [ "$code" != 0 ] || [ "$passed" -lt "$least" ]; then
         tail -n 60 "$work/$crate.log"
         result=FAIL
     fi
     for name in "$@"; do
         grep -qE "^test (.*::)?$name \.\.\. ok$" "$work/$crate.log" || { echo "FAILED or not run: $name"; result=FAIL; }
     done
+    if [ -n "${RAGON_RUN_HOME:-}" ]; then cp "$work/$crate.log" "$home/$crate.log"; fi
 }
 
 part browser 600 \
