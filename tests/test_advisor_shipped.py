@@ -45,8 +45,11 @@ linux_box = pytest.mark.skipif(
 )
 
 
+INSTALLED = ".local/share/dreamference/ragon/bin"  # the release's programs
+
+
 def _program(folder: Path, name: str, text: str) -> None:
-    folder.mkdir(exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
     far = {word: str(folder / word) for word in ("peer", "status")}
     path.write_text(text.format(python=sys.executable, **far))
@@ -101,7 +104,7 @@ def test_the_shipped_setup_refuses_an_untrusted_peer_in_one_line(
 ) -> None:
     from dreamference.node.node_pairing import NodePairing
 
-    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    _program(tmp_path / INSTALLED, "ragon-glm53-pair", FAKE_STAGE)
     monkeypatch.setattr(NodePairing, "resolve_wait_s", 0)
     monkeypatch.setattr(NodePairing, "_advertised", classmethod(lambda cls, node: None))
     _pair("unpinned", "a" * 32, pinned=False, address="localhost", address_fixed=True)
@@ -203,7 +206,7 @@ def test_the_shipped_setup_refuses_a_native_windows_node_before_it_writes_anythi
     from dreamference.node.node_serve import NodeServe
 
     native, name, kept = case
-    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    _program(tmp_path / INSTALLED, "ragon-glm53-pair", FAKE_STAGE)
     _pair("peer", "a" * 32, pinned=False, **RECORDS[kept])
     _advertises(monkeypatch, {"address": "localhost", "name": name})
     if native == "peer":
@@ -230,7 +233,7 @@ def test_a_native_node_refuses_setup_without_looking_for_the_other_box(
     from dreamference.node.node_pairing import NodePairing
     from dreamference.node.node_serve import NodeServe
 
-    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    _program(tmp_path / INSTALLED, "ragon-glm53-pair", FAKE_STAGE)
     _pair("peer", "a" * 32, pinned=False)
     NodeServe.authorized_keys().write_text(NATIVE_LINE + "\n")
     looked: list[str] = []
@@ -292,7 +295,7 @@ def test_the_shipped_setup_runs_a_real_engine_and_remove_stops_it(
     from dreamference.advisor import process_engine, ssh_link_probe
     from dreamference.node.node_pairing import NodePairing
 
-    _program(tmp_path / "bin", "ragon-glm53-pair", FAKE_STAGE)
+    _program(tmp_path / INSTALLED, "ragon-glm53-pair", FAKE_STAGE)
     far = SimpleNamespace(path=NodePairing.key_path(), peer="")
     peer = StagePeer(far)
     (tmp_path / "bin" / "peer").write_text(far.peer)
@@ -329,7 +332,7 @@ def test_the_shipped_half_1_is_healthy_only_when_half_0_says_so(
 
     _pair("peer", "a" * 32, pinned=False)
     _advertises(monkeypatch, {"address": "localhost", "name": name})
-    _program(tmp_path / "bin", "ragon-glm53-pair", LISTENING_STAGE)
+    _program(tmp_path / INSTALLED, "ragon-glm53-pair", LISTENING_STAGE)
     (tmp_path / "bin" / "peer").write_text("ssh-ed25519 AAAApeer")
     monkeypatch.setattr(process_engine, "LINK_PORT", _free_port())
     try:
