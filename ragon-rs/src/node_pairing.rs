@@ -1199,12 +1199,18 @@ pub fn run_node_side(args: &[String]) -> i32 {
 }
 
 /// What a client asks a node over its first login: (the command that prints the node id and its
-/// name, the command that authorises the key). A Linux or Mac node has `ragon-admin` (its `ragon
-/// node id` is Usage there); a Windows node has none and answers `ragon node` itself.
+/// name, the command that authorises the key). A Linux node has `ragon-admin` (its `ragon node id`
+/// is Usage there). An installed Mac node has none there and answers by its own `ragon`, which is named
+/// by its path: sshd on a Mac gives a command `/usr/bin:/bin:/usr/sbin:/sbin` and nothing of the user's.
+/// Only a machine that says it is a Mac is asked there.
+/// Both are one command, because each command is a login that may ask for the password again, and fish
+/// reads them as sh does. A Windows node answers `ragon node` itself.
 const PAIR_REMOTE_COMMANDS: [(&str, &str); 2] = [
     (
-        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
-        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
+        "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node id; \
+\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
+        "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node authorize; \
+\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
     ),
     ("ragon node id", "ragon node authorize"),
 ];
