@@ -37,7 +37,7 @@ SHORT = (
     "ragon-glm53-pair: refused: the stage plans 100143 MiB and must leave 10240 MiB available, "
     "but only 104900 MiB is available: short by 5483 MiB."
 )
-PORT_TAKEN, PORT_TRIES = "Address already in use", 5  # as the program's own log says it
+PORT_TAKEN, PORT_TRIES = "already in use", 5  # in the program's own log, and in what the setup says
 SSH = """#!{python}
 import json, os, sys
 others = json.load(open({config!r}))["others"]
@@ -276,8 +276,9 @@ class AdvisorBox:
         )
         done = self.run(*words)
         for _ in range(PORT_TRIES):
-            log = self.root / "engine.log"
-            if done.returncode == 0 or not log.exists() or PORT_TAKEN not in log.read_text():
+            log = self.root / "engine.log"  # none when the setup itself refused the front's port
+            said = done.stdout + done.stderr + (log.read_text() if log.exists() else "")
+            if done.returncode == 0 or PORT_TAKEN not in said:
                 break
             self._move_port("link" if self.half else "front")
             done = self.run(*words)
