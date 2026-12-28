@@ -2460,7 +2460,7 @@ def _fake_cloudflare(monkeypatch, existing):
         if path.startswith("/zones?name="):
             return 200, {"result": [{"id": "z1"}]}
         if method == "GET":
-            return 200, {"result": existing}
+            return 200, {"result": existing, "result_info": {"total_count": len(existing)}}
         return 200, {"result": {}}
 
     monkeypatch.setattr(RemotePublicCertificate, "_cloudflare", classmethod(call))

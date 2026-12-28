@@ -18,6 +18,7 @@ from dreamference.chat import image_search_mcp, image_search_sidecar, speech_sid
 from dreamference.chat.gmail_client import GmailClient
 from dreamference.chat.google_service import GoogleService
 from dreamference.chat.image_search_sidecar import ImageSearchSidecar
+from dreamference.chat.speech_model_fetch import SpeechModelFetch
 from dreamference.chat.speech_sidecar import SpeechSidecar
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
 from dreamference.remote.remote_access import RemoteAccess
@@ -121,8 +122,8 @@ def test_voice_cli_lifecycle(monkeypatch, capsys):
         ),
         (
             [
-                *("docker", "exec", container, "curl", "-sSf", "-X", "POST"),
-                "http://127.0.0.1:8000/v1/models/Systran/faster-whisper-small",
+                *("docker", "exec", container),
+                *SpeechModelFetch.command("Systran/faster-whisper-small", 900),
             ],
             0,
             "",

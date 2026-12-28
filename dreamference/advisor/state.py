@@ -7,10 +7,11 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from dreamference.advisor.stage_layout import MAC_CHAIN, StageLayout
+from dreamference.advisor.stage_layout import EIGHT_BIT, MAC_CHAIN, StageLayout
 
 TARGET_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@:\\-]{0,120}\.target")
 STATE_NAME = "state.json"
+MOST_DRAFTS = 64  # the engine's own limit
 MACHINE_FIELDS = {"name", "node", "key"}
 PEER_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@-]{0,127}")
 
@@ -38,6 +39,9 @@ class AdvisorState:
     `services_off` names what `AdvisorServeOnly` stopped here and has to start again, and `stopping`
     those of them whose stop has not been confirmed.
 
+    `draft` is how many tokens a step the stage drafts, and `weights` the form it holds its weights in
+    ("" for 16-bit, as in a record from before there was another). Every start of it reads both here.
+
     `program` is the stage program that a Windows setup registers with the service manager, and
     `setup_id` the id it registers it under: the proof that the service is this setup's.
     """
@@ -54,6 +58,8 @@ class AdvisorState:
     build: str = ""
     manifest: str = ""
     split: str = ""
+    draft: int = 0
+    weights: str = ""
     program: str = ""
     setup_id: str = ""
     services_off: list[str] = field(default_factory=list)
@@ -95,6 +101,7 @@ class AdvisorState:
         self.installed, self.half, self.program, self.setup_id = False, None, "", ""
         self.url = self.ca_file = ""
         self.files, self.build, self.manifest, self.split = {}, "", "", ""
+        self.draft, self.weights = 0, ""
         self.machines = []
 
     @staticmethod
@@ -168,6 +175,9 @@ class AdvisorState:
                 for names in (known.get("services_off", []), known.get("stopping", []))
             )
             and (target is None or isinstance(target, str))
+            and type(known.get("draft", 0)) is int
+            and 0 <= known.get("draft", 0) <= MOST_DRAFTS
+            and known.get("weights", "") in ("", EIGHT_BIT)  # it goes into a command
             and isinstance(machines, list)
             and len(machines) in (0, MAC_CHAIN.stages)
             and all(isinstance(each, dict) and each.keys() == MACHINE_FIELDS for each in machines)
@@ -175,7 +185,7 @@ class AdvisorState:
         )
 
     def write(self, root: Path) -> None:
-        """Writes the file atomically."""
+        """Writes the file atomically; 16-bit weights are not named, as in one from before there was a choice."""
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         tmp = root / f".state.{os.getpid()}.tmp"
         tmp.unlink(missing_ok=True)
@@ -183,5 +193,8 @@ class AdvisorState:
             tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600
         )
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(asdict(self)))
+            fields = asdict(self)
+            if not self.weights:
+                del fields["weights"]
+            handle.write(json.dumps(fields))
         tmp.replace(self._path(root))

@@ -1,6 +1,6 @@
 # Linux on AMD Ryzen AI Max
 
-Run the model on your own Linux machine with an **AMD Ryzen AI Max+ 395** (64 GB or more). You do not install ROCm.
+Run the model on your own Linux machine with an **AMD Ryzen AI Max+ 395** (128 GB; a 64 GB machine is a client only). You do not install ROCm.
 
 On Ubuntu 24.04, first set the [graphics memory](#graphics-memory-setting) in the firmware and add yourself to two groups (then log out and in):
 
@@ -16,7 +16,7 @@ The node works like a DGX Spark node: model server, search, image and speech ser
 | Item | Requirement |
 | --- | --- |
 | Processor and graphics | AMD Ryzen AI Max+ 395 with Radeon 8060S (`gfx1151`, PCI ID `1002:1586`) |
-| Memory | 64 GB (entry tier) or 128 GB (full tier), unified between the CPU and the GPU |
+| Memory | 128 GB, unified between the CPU and the GPU. A 64 GB machine cannot reserve enough for the model and is a client only |
 | Operating system | Ubuntu 24.04 LTS, x86-64 |
 | Kernel | 6.18.4 or newer, the Ubuntu 24.04 HWE kernel 6.17.0-19 or newer, or the OEM kernel 6.14.0-1018 or newer |
 | Firmware | `linux-firmware` from the Ubuntu archive, kept up to date |
@@ -57,15 +57,15 @@ Choose the value by the size of your machine:
 | Machine | Setting | Why |
 | --- | --- | --- |
 | 128 GB | **64 GB** | The model and its sessions fit in the GPU's own memory, which runs at full speed. |
-| 64 GB | **36 to 40 GB** | The same reason, on the smaller machine. |
+| 64 GB | Client only | The model server needs a carve-out of at least 60 GB, which leaves Linux no room. |
 | Any | Not `Auto` | The factory `Auto` setting gives the GPU 0.5 to 4 GB. |
 
 The installer refuses the factory `Auto` setting. It reads the carve-out and the RAM Linux has left:
 
-- A carve-out of 48 GB or more, with at least 24 GB of RAM left, is a full node.
-- A carve-out of 34 GB or more, with at least 16 GB of RAM left, is an entry node. It runs fewer
+- A carve-out of 60 GB or more, with at least 24 GB of RAM left, is a full node.
+- The same carve-out, with 16 to 24 GB of RAM left, is an entry node. It runs fewer
   conversations at once.
-- Below 34 GB the installer refuses the node. It also refuses a carve-out so large that Linux keeps
+- Below 60 GB the installer refuses the node. It also refuses a carve-out so large that Linux keeps
   less than 16 GB.
 
 A smaller carve-out is refused because the model would run from memory the GPU borrows from the
@@ -137,10 +137,13 @@ sudo reboot
 
 ### The installer refuses the memory
 
-The message gives the carve-out in GiB, the 34 GB minimum, and the firmware setting to raise. If the carve-out
+The message gives the carve-out in GiB, the 60 GB minimum, and the firmware setting to raise. If the carve-out
 is too large, the message gives instead the RAM left to Linux and the 16 GB it needs.
 Follow the [graphics memory setting](#graphics-memory-setting) section, reboot, and run the installer again.
 With `--role node` it stops; without a role it installs the client instead and tells you to run again.
+
+If the fit check at the start says **client only**, no firmware setting helps. With `--role node` the
+installer stops before it installs anything; without a role it installs the client.
 
 ### Permission denied on `/dev/kfd`
 

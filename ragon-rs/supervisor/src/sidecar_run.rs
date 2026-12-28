@@ -203,6 +203,10 @@ pub fn make(plan: &Plan, airgapped: &Arc<AtomicBool>) -> Made {
 /// [`make`], with the node's browse and the state directory its answers are written to: a plan
 /// that is handed a browse ([`Plan::browses`]) asks it before each start.
 pub fn make_browsing(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<(&Browse, &Path)>) -> Made {
+    make_with_level(plan, airgapped, browsing, None)
+}
+
+fn make_with_level(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<(&Browse, &Path)>, _level: Option<&crate::cli::AirgapReader>) -> Made {
     let probe: Box<dyn Probe + Send> = match (&plan.health, plan.health_port()) {
         (Health::Http { path, .. }, Some(port)) => Box::new(HttpProbe {
             host: "127.0.0.1".into(),
@@ -213,6 +217,12 @@ pub fn make_browsing(plan: &Plan, airgapped: &Arc<AtomicBool>, browsing: Option<
         (Health::Tcp { .. }, Some(port)) => Box::new(TcpProbe(port)),
         _ => Box::new(Alive),
     };
+    // The commands of a Night Shift task never run as the account that holds the node's keys.
+    #[cfg(windows)]
+    if plan.id == "night" {
+        let process = crate::night_service::process(&plan.args, airgapped.clone(), _level.cloned());
+        return (process.unwrap_or_else(|| Box::new(Unstartable("the launcher named no model server".into()))), probe);
+    }
     let dir = plan.log_path.parent().map(Path::to_path_buf).unwrap_or_default();
     let stem = plan.log_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| plan.id.clone());
     let log = Arc::new(std::sync::Mutex::new(crate::sidecar_log::Log::new(&dir, &stem).without_content(crate::telemetry::on())));
@@ -1200,6 +1210,17 @@ pub fn build(
     browse: Option<Browse>,
     say: &dyn Fn(&str),
 ) -> Fleet {
+    build_with_level(state_dir, sidecars_dir, handed, browse, None, say)
+}
+
+pub(crate) fn build_with_level(
+    state_dir: &Path,
+    sidecars_dir: Option<&Path>,
+    handed: Vec<(String, Vec<String>)>,
+    browse: Option<Browse>,
+    level: Option<crate::cli::AirgapReader>,
+    say: &dyn Fn(&str),
+) -> Fleet {
     let (folders, tier) = here(state_dir);
     let data_root = folders.data_root.clone();
     let settings_path = data_root.join(sidecar::SETTINGS_FILE);
@@ -1262,7 +1283,7 @@ pub fn build(
     let plans = plans.unwrap_or_else(|| handed_plans(&unbounded(), &Settings::default()));
     let check: PortCheck = Arc::new(check_port);
     let flag = Arc::new(AtomicBool::new(false));
-    let fleet = Fleet::new(plans, |plan| make_browsing(plan, &flag, browse.as_ref().map(|b| (b, state_dir))), check)
+    let fleet = Fleet::new(plans, |plan| make_with_level(plan, &flag, browse.as_ref().map(|b| (b, state_dir)), level.as_ref()), check)
         .with_airgap_flag(flag.clone())
         .with_gpu_budget(gpu_budget_mb)
         .with_budget(tier, budget_mb)

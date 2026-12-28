@@ -119,12 +119,11 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
         '.replace("codex --remote", "ragon --remote").replace("codex agents", "ragon agents"));'
     ) in cli_main
     assert 'println!("{line}");\n        }\n    }\n    if is_fatal' not in cli_main
-    # The --remote dial trusts CODEX_CA_CERTIFICATE (the primary's node CA) beside the native roots,
-    # with the HTTP client's own loader; unset, it dials exactly as before (0044).
+    # The launcher says whom the --remote dial trusts: the primary under its own id, any other server
+    # by CODEX_CA_CERTIFICATE beside the native roots; unset, it dials exactly as before (0044).
     client = tmp_path / "src" / "codex-rs" / "app-server-client"
     remote = (client / "src" / "remote.rs").read_text(encoding="utf-8")
-    assert "codex_http_client::maybe_build_rustls_client_config_with_custom_ca()" in remote
-    assert ".map(tokio_tungstenite::Connector::Rustls)" in remote
+    assert "ragon_launcher::remote_default::dial_tls(&websocket_url)?" in remote
     assert "/*disable_nagle*/ false,\n            connector," in remote
     assert "connect_async_with_config(" not in remote
     # Both Noise rendezvous dialers trust the same CA; unset, they dial as before (0052).
@@ -135,7 +134,7 @@ def test_every_patch_applies_to_the_pinned_submodule_and_leaves_it_untouched(tmp
     executor = (exec_server / "remote.rs").read_text(encoding="utf-8")
     assert "client_transport::rendezvous_tls_mode()" in executor
     assert "TungsteniteDefault" not in executor
-    assert "codex-http-client = { workspace = true }" in (client / "Cargo.toml").read_text(
+    assert 'ragon-launcher = { path = "../ragon" }' in (client / "Cargo.toml").read_text(
         encoding="utf-8"
     )
     # The managed daemon's updater fetches the primary's install script (the gate named in
@@ -695,6 +694,10 @@ def test_the_patches_stay_small():
     # Tracker #3632: 0075 sets the inner sandbox stage's parent-death signal again, which Ubuntu's
     # bwrap AppArmor profile clears. Its allowance is its own size.
     assert sizes.pop("0075-sandbox-parent-death.patch") <= 1_590
+    # Tracker #2588: 0078 lets ragon-rs/granted_file.rs open and mount a writable root that is a file.
+    # Its allowance is its own size, with one test of Codex's own, inline in bwrap.rs, that looked for
+    # the mount by name.
+    assert sizes.pop("0078-one-file-write-grant.patch") <= 2_526
     # Tracker #2772: 0001 rebrands the expected usage lines of the plugin marketplace help test, which
     # is inline in cli/src/main.rs, where the test patches of codex-tests/ cannot reach (815 bytes).
     # #2809: `/app` runs `ragon app`; most of the patch removes the vendor app's launch script.
@@ -703,6 +706,8 @@ def test_the_patches_stay_small():
     assert sizes.pop("0079-app-opens-ragon.patch") <= 4_925
     # #4073: a request is logged with its size, not its body. Its allowance is its own size.
     assert sizes.pop("0081-http-log-without-body.patch") <= 862
+    # #3802: patch-specific allowance approved 2026-12-27T05:19Z.
+    assert sizes.pop("0082-patch-approval-waiters.patch") <= 4_269
     assert sum(sizes.values()) - sign_in_growth - log_growth < 133_294
 
 

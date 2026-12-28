@@ -7,7 +7,7 @@ description: Compare Ragon and LM Studio for local coding, model choice, and clo
 
 This page shows whether you need a coding agent on a node of your own (Ragon) or a desktop app for trying and serving local models (LM Studio).
 
-A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. LM Studio is an app for downloading and running language models on your own computer, with chat, questions about documents and a local server. [Ragon overview](https://ragon.dreamference.ai/docs/), [LM Studio overview](https://lmstudio.ai/docs/app).
+A turnkey local AI engine. Fully compatible with Claude and Codex. Match Anthropic and OpenAI on hardware you own. Runs entirely on your DGX Spark, Apple silicon Mac or AMD Ryzen AI Max PC. It is open source under the AGPL. API support varies by endpoint and field. See the [compatibility table](../reference/claude-api.md) for supported requests and known gaps. LM Studio is an app for downloading and running language models on your own computer, with chat, questions about documents and a local server. [Ragon overview](https://ragon.dreamference.ai/docs/), [LM Studio overview](https://lmstudio.ai/docs/app).
 
 This page is written by the Ragon project, which builds Ragon.
 

@@ -87,6 +87,8 @@ from dreamference.chat.speech_sidecar import SpeechSidecar  # noqa: E402
 # `server start` on a node also starts image search and speech-to-text when absent (ASK §19.6).
 REAL_IMAGE_SEARCH_START = ImageSearchSidecar.start
 REAL_SPEECH_START = SpeechSidecar.start
+# It also asks a speech server that runs to fetch a missing model: the machine may have one.
+REAL_SPEECH_FETCH = SpeechSidecar._fetch_model_in_background
 from dreamference.node.node_advertiser import NodeAdvertiser as _NodeAdvertiser  # noqa: E402
 
 # Runs a command through sudo; the fixture below replaces it, and a test of it restores it.
@@ -187,6 +189,7 @@ def _isolate_services(monkeypatch):
     monkeypatch.setattr(GoogleService, "start", classmethod(lambda cls: True))
     monkeypatch.setattr(ImageSearchSidecar, "start", classmethod(lambda cls, *a, **k: True))
     monkeypatch.setattr(SpeechSidecar, "start", classmethod(lambda cls, *a, **k: True))
+    monkeypatch.setattr(SpeechSidecar, "_fetch_model_in_background", lambda: True)
     monkeypatch.setattr(ForgeService, "setup", classmethod(lambda cls, show_password=True: True))
 
     # The forge's sign-in step asks the node's own accounts service on loopback; a test never
@@ -2870,6 +2873,21 @@ def built_example(tmp_path_factory) -> Callable[[str], str]:
 
 # The model server's public port and the engine's behind the gate (vllm_server/model_gate.py).
 MODEL_SERVER_PORTS: tuple = (8000, 18000)
+
+
+@pytest.fixture(autouse=True)
+def _model_server_ports_are_free(monkeypatch):
+    """A start looks whether its ports are free; whether this machine serves a model is not its affair."""
+    from dreamference.config.port_claim import PortClaim
+    from dreamference.config.ports import DEFAULT_MODEL_PORT, NODE_LINK_PORT_OFFSET
+
+    taken = PortClaim.taken
+    ours = {*MODEL_SERVER_PORTS, DEFAULT_MODEL_PORT + NODE_LINK_PORT_OFFSET}
+    monkeypatch.setattr(
+        PortClaim,
+        "taken",
+        staticmethod(lambda address, port: port not in ours and taken(address, port)),
+    )
 
 
 # The sign-in tests against the real accounts service (tests/test_web_signin_real.py) must also reach

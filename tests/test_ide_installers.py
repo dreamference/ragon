@@ -95,6 +95,13 @@ def refuse_external_services(event, args):
 
 sys.addaudithook(refuse_external_services)
 
+if sys.argv[1:3] == ["run", "--agent"] and sys.argv[3] == "openhands":
+    from dreamference.node.service_key import ServiceKey
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    ServiceKey.write("sk-ragon-fixture-local")
+    ModelGateTls.ensure(names=["localhost"])
+
 from dreamference.cli import main
 from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 from dreamference.vllm_server import SandboxPrerequisite, VLLMServerManager

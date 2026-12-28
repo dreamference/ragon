@@ -28,6 +28,11 @@ pub fn port_beside(model: u16, offset: u16) -> u16 {
     model.checked_add(offset).unwrap_or_else(|| model - offset)
 }
 
+/// What a start says about a port that another program holds, as dreamference/config/port_claim.py.
+pub fn port_taken(port: u16) -> String {
+    format!("port {port} is already in use. Stop the program that holds it, then start again.")
+}
+
 /// A single-quoted PowerShell string.
 fn ps(text: &str) -> String {
     // PowerShell ends a single-quoted string at any of its four single-quote characters, the

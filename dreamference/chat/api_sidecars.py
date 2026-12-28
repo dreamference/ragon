@@ -27,9 +27,11 @@ from typing import Final
 from dreamference.chat import embedding
 from dreamference.chat.api_sidecar import EMBEDDINGS, SIDECARS, SPEECH, ApiSidecar
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
-from dreamference.chat.speech_sidecar import RUNNING, STT_IMAGE, SpeechSidecar
+from dreamference.chat.speech_model_fetch import SpeechModelFetch
+from dreamference.chat.speech_sidecar import RUNNING, STT_FETCH_LIMIT_S, STT_IMAGE
 from dreamference.config.container_log_options import LABEL, ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
+from dreamference.config.port_claim import PortClaim
 from dreamference.node.node_settings import LINUX, NodeSettings
 from dreamference.runner import docs_index_setup
 
@@ -123,13 +125,13 @@ class ApiSidecars:
         if not pull:
             command[1:1] = ["--pull", "never"]
         ran = cls._docker(*command, timeout=600)
+        ran = PortClaim.published(ran, sidecar.port)
         if ran.returncode != 0:
-            # Docker leaves a container behind whose port was taken.
-            cls.remove(sidecar)
+            PortClaim.remove_made(ran)
             return ran.stderr.strip()[-200:] or f"docker ended with {ran.returncode}"
         if sidecar is SPEECH:
-            script = SpeechSidecar.fetch_script(sidecar.model)
-            asked = cls._docker("exec", "-d", sidecar.container, "sh", "-c", script)
+            fetch = SpeechModelFetch.command(sidecar.model, STT_FETCH_LIMIT_S)
+            asked = cls._docker("exec", "-d", sidecar.container, *fetch)
             if asked.returncode != 0:
                 return f"its model could not be fetched: {asked.stderr.strip()[-200:]}"
         return ""

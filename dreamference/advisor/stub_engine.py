@@ -18,9 +18,24 @@ class StubAdvisorEngine:
         """The stub always runs."""
         return ""
 
+    def cannot_draft(self, model_dir: Path | None, half: int) -> str:
+        """The stub drafts."""
+        return ""
+
+    def cannot_hold_8bit(self) -> str:
+        """The stub knows every form."""
+        return ""
+
+    def port_refusal(self, half: int) -> str:
+        """The stub takes no port."""
+        return ""
+
     def load(self, model_dir: Path, half: int) -> None:
         """Records the half."""
         self.loaded_half = half
+
+    def admit_drafts(self, model_dir: Path) -> None:
+        """The stub always has the memory."""
 
     def unload(self) -> None:
         """Forgets the half."""

@@ -1,0 +1,256 @@
+# Shared fixture and receipt handling for the Bash run scripts.
+start_run() {
+    issue=$1
+    receipt=$2
+    run_done=0
+    fixture=
+    trap 'end_run "$?"' EXIT
+    trap 'exit 1' TERM HUP INT
+    if [[ -z ${RUN_REPO:-} || -z ${RUN_PLATFORM:-} || -z ${RUN_EVIDENCE:-} ||
+          ${RUN_ISSUE:-} != "$issue" || ! ${RUN_HEAD:-} =~ ^[0-9a-f]{40}$ ]]; then
+        printf '%s\n' 'Invalid run environment' >&2
+        return 1
+    fi
+    mkdir -p "$RUN_EVIDENCE" || return 1
+    RUN_EVIDENCE=$(cd "$RUN_EVIDENCE" && pwd -P) || return 1
+    fixture=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-$issue.XXXXXX") || return 1
+    local absolute_fixture
+    absolute_fixture=$(cd "$fixture" && pwd -P) || return 1
+    fixture=$absolute_fixture
+    export CI=1 GIT_TERMINAL_PROMPT=0 TMPDIR="$fixture"
+    export PATH="$PATH:/opt/homebrew/bin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/v24.19.0/bin"
+}
+
+end_run() {
+    local rc=$1 result=FAIL
+    trap - EXIT
+    if declare -F cleanup_run >/dev/null; then
+        cleanup_run || rc=1
+    fi
+    if [[ -n ${fixture:-} ]]; then
+        rm -rf -- "$fixture" || rc=1
+    fi
+    if [[ $rc == 0 && $run_done == 1 ]]; then
+        result=PASS
+    else
+        rc=1
+    fi
+    printf "$receipt\n" "$issue" "$result" "${RUN_PLATFORM:-unknown}" "${RUN_HEAD:-unknown}"
+    exit "$rc"
+}
+
+finish_run() {
+    run_done=1
+}
+
+expect_vitest_passes() {
+    node - "$@" <<'JS'
+const [log, expected, pattern] = process.argv.slice(2);
+const result = require(log);
+const tests = result.testResults.flatMap(file => file.assertionResults);
+const match = pattern === undefined ? null : new RegExp(pattern);
+const selected = tests.filter(test => !match || match.test(test.fullName));
+const passed = Number(expected);
+const pending = tests.length - selected.length;
+if (result.success !== true || selected.length !== passed ||
+    selected.some(test => test.status !== "passed") ||
+    result.numPassedTests !== passed || result.numFailedTests !== 0 ||
+    result.numPendingTests !== pending || result.numTodoTests !== 0 ||
+    result.numTotalTests !== passed + pending) {
+  throw new Error(`Expected ${passed} passes and no skipped selections in ${log}`);
+}
+JS
+}
+
+expect_cargo_pass() {
+    local log=$1 name=$2
+    grep -Fxq "test $name ... ok" "$log" || return 1
+    grep -Eq '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; [0-9]+ filtered out' "$log"
+}
+
+expect_playwright_passes() {
+    local log=$1 expected=$2
+    if awk -v expected="$expected" '
+        $1 ~ /^[0-9]+$/ && $2 == "passed" {
+            summaries++
+            passed = $1
+        }
+        $1 ~ /^[1-9][0-9]*$/ && $2 ~ /^(skipped|failed|flaky|interrupted|did)$/ {
+            incomplete = 1
+        }
+        END { exit !(summaries == 1 && passed == expected && !incomplete) }
+    ' "$log"; then
+        return 0
+    fi
+    printf 'Expected exactly %s Playwright passes in %s\n' "$expected" "$log" >&2
+    return 1
+}
+
+copy_source() {
+    mkdir -p "$fixture/source" || return 1
+    (cd "$RUN_REPO" && tar --exclude=node_modules --exclude=target -cf - "$@") |
+        tar -xf - -C "$fixture/source" || return 1
+    chmod -R u+rwX "$fixture/source"
+}
+
+install_js() {
+    npm ci --ignore-scripts --no-audit --no-fund
+}
+
+require_mac_session() {
+    [[ $RUN_PLATFORM == mac && $(uname -s) == Darwin && $(uname -m) == arm64 ]] || return 1
+    launchctl print "gui/$(id -u)" > /dev/null
+}
+
+require_kit() {
+    if [[ -z ${RUN_KIT:-} ]]; then
+        printf '%s\n' 'RUN_KIT is required' >&2
+        return 1
+    fi
+    RUN_KIT=$(cd "$RUN_KIT" && pwd -P) || return 1
+    python3 - "$RUN_KIT/manifest.json" "$RUN_HEAD" "$RUN_PLATFORM" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+
+manifest_path, head, platform = sys.argv[1:]
+manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+if (manifest.get("head"), manifest.get("platform")) != (head, platform):
+    sys.exit("RUN_KIT manifest does not match RUN_HEAD and RUN_PLATFORM")
+PYTHON
+}
+
+mac_app() {
+    local app
+    for app in "$RUN_KIT/Ragon.app" "$RUN_KIT/Applications/Ragon.app" "$RUN_KIT"; do
+        if [[ -x $app/Contents/MacOS/Ragon ]]; then
+            printf '%s\n' "$app/Contents/MacOS/Ragon"
+            return
+        fi
+    done
+    printf 'No Ragon.app in RUN_KIT\n' >&2
+    return 1
+}
+
+require_linux() {
+    [[ $RUN_PLATFORM == linux && $(uname -s) == Linux ]]
+}
+
+# A Docker without containers, first on the PATH, so that a test that looks for one of the machine's containers
+# runs the same on every box. Its calls are kept in docker.log beside the evidence.
+use_empty_docker() {
+    mkdir -p "$fixture/bin" || return 1
+    printf '%s\n' '#!/bin/sh' "printf '%s\\n' \"\$*\" >> '$RUN_EVIDENCE/docker.log'" \
+        'case "$1" in ps|images) exit 0 ;; esac' 'echo "Error: No such object" >&2' 'exit 1' \
+        > "$fixture/bin/docker" || return 1
+    chmod +x "$fixture/bin/docker" || return 1
+    export PATH="$fixture/bin:$PATH"
+}
+
+linux_launcher() {
+    local launcher
+    for launcher in "${RUN_KIT:?}/bin/ragon" "$RUN_KIT/ragon" \
+        "$RUN_KIT/resources/ragon" "$RUN_KIT"/Ragon-linux-*/resources/ragon; do
+        if [[ -f $launcher && -x $launcher ]]; then
+            realpath "$launcher"
+            return
+        fi
+    done
+    printf 'No Linux ragon in RUN_KIT\n' >&2
+    return 1
+}
+
+# Provision the test imports without installing the project or its model runtimes.
+prepare_run_python() {
+    local python=python3
+    if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+        python=/opt/homebrew/bin/python3
+        if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
+            printf '%s\n' 'Python 3.11 or newer is required' >&2
+            return 1
+        fi
+    fi
+    export PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
+    "$python" -m venv "$fixture/venv" 2>&1 | tee "$RUN_EVIDENCE/python.log" || return 1
+    export PATH="$fixture/venv/bin:$PATH"
+    python3 -m pip install --no-input --no-cache-dir \
+        pytest requests pyyaml toml rich argon2-cffi cryptography numpy "$@" \
+        2>&1 | tee -a "$RUN_EVIDENCE/python.log"
+}
+
+run_pytest() {
+    local expected=$1
+    shift
+    export PYTHONPATH="$PWD"
+    python3 -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
+        --junitxml="$RUN_EVIDENCE/pytest.xml" "$@" 2>&1 | tee "$RUN_EVIDENCE/pytest.log"
+    python3 - "$RUN_EVIDENCE/pytest.xml" "$expected" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+cases = ET.parse(sys.argv[1]).findall(".//testcase")
+assert len(cases) == int(sys.argv[2]), f"Ran {len(cases)} cases, expected {sys.argv[2]}"
+assert not any(
+    case.find(tag) is not None for case in cases for tag in ("error", "failure", "skipped")
+), "Every selected case must pass"
+PY
+}
+
+linux_app() {
+    local app
+    for app in "${RUN_KIT:?}/Ragon" "$RUN_KIT/desktop/Ragon" "$RUN_KIT"/Ragon-linux-*/Ragon; do
+        if [[ -f $app && -x $app && -f $(dirname "$app")/resources/app.asar ]]; then
+            realpath "$app"
+            return
+        fi
+    done
+    printf 'No packaged Linux desktop in RUN_KIT\n' >&2
+    return 1
+}
+
+prepare_linux_desktop() {
+    export RAGON_GATE_APP
+    RAGON_GATE_APP=$(linux_app)
+    cd "$fixture/source/desktop/electron"
+    install_js 2>&1 | tee "$RUN_EVIDENCE/electron-deps.log"
+}
+
+prepare_scripted_desktop() {
+    node node_modules/electron/install.js 2>&1 | tee "$RUN_EVIDENCE/electron-runtime.log"
+    node_modules/.bin/asar extract "$(dirname "$RAGON_GATE_APP")/resources/app.asar" "$fixture/app"
+    mv "$fixture/app/.vite" .
+}
+
+run_playwright() {
+    local name=$1 expected=$2
+    shift 2
+    local output="$RUN_EVIDENCE/$name.json"
+    xvfb-run -a node_modules/.bin/playwright test -c e2e/playwright.config.ts \
+        --workers=1 --retries=0 --max-failures=1 --reporter=json --output="$RUN_EVIDENCE/$name" "$@" > "$output"
+    node - "$output" "$expected" <<'JS'
+const report = require(process.argv[2]);
+function testsIn(suite) {
+    return [
+        ...(suite.specs ?? []).flatMap(spec => spec.tests),
+        ...(suite.suites ?? []).flatMap(testsIn),
+    ];
+}
+const tests = testsIn(report);
+if (tests.length !== Number(process.argv[3]) || tests.some(test =>
+    test.expectedStatus !== "passed" || test.results.length !== 1 || test.results[0].status !== "passed"
+)) {
+    throw new Error(`Expected ${process.argv[3]} passing Playwright cases: ${JSON.stringify(report.stats)}`);
+}
+console.log(`${tests.length} cases passed`);
+JS
+}
+
+check_vitest() {
+    local report=$1 expected=$2
+    node - "$report" "$expected" <<'JS'
+const { numPassedTests, numFailedTests, success } = require(process.argv[2]);
+if (!success || numPassedTests !== Number(process.argv[3]) || numFailedTests) {
+    throw new Error(`Expected ${process.argv[3]} passing cases, got ${numPassedTests}`);
+}
+JS
+}

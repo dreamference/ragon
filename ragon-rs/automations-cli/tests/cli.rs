@@ -1806,8 +1806,13 @@ fn a_former_primary_of_the_cluster_gets_no_cookie() {
 #[test]
 fn cli_run_uses_the_port_in_local_server_json() {
     let h = Harness::new();
-    let created = fixture_json(fixture_cli(&h).args([
+    let id = "local-job";
+    // Seed the store without asking the installed node's service. This test exercises
+    // the real CLI's run request against the local web server fixture.
+    let created = h.run(&[
         "add",
+        "--id",
+        id,
         "--name",
         "Local job",
         "--rrule",
@@ -1816,9 +1821,8 @@ fn cli_run_uses_the_port_in_local_server_json() {
         ".",
         "--prompt",
         "fixture only",
-        "--json",
-    ]));
-    let id = created["id"].as_str().unwrap();
+    ]);
+    assert_eq!(created.exit_code, 0, "{}", created.stderr);
     let (port, calls) = spawn_http_fixture("ragon_session=local-fixture", |_, _, _| ApiResponse {
         status: 202,
         body: json!({"accepted": true, "run_id": "run-from-server-json"}),

@@ -15,15 +15,23 @@ from functools import partial
 from pathlib import Path
 from typing import Final
 
+from dreamference.advisor.draft_admission import DraftAdmission
+from dreamference.advisor.draft_check import DRAFT, OFFERED, OLD_PROGRAM, WITHOUT, DraftCheck
 from dreamference.advisor.http_constants import DEFAULT_PORT, HOST, MODELS_PATH
 from dreamference.advisor.installed_stage import InstalledStage
 from dreamference.advisor.link_binding import KEY_NAME, NEXT_NAME, PEERS_NAME
 from dreamference.advisor.mac_processes import MACOS, MacProcesses
+from dreamference.advisor.pair_settings import OFFERED as WEIGHTS_OFFERED
+from dreamference.advisor.pair_settings import OLD_PROGRAM as NO_EIGHT_BIT
+from dreamference.advisor.pair_settings import WEIGHTS, PairSettings
 from dreamference.advisor.stage_hello import StageHello
-from dreamference.advisor.stage_log import StageLog
+from dreamference.advisor.stage_log import NO_MEMORY, StageLog
 from dreamference.advisor.stage_record import StageRecord
 from dreamference.advisor.start_memory import StartMemory
 from dreamference.advisor.state import AdvisorState
+from dreamference.config.port_claim import SERVING, PortClaim, PortTakenError
+from dreamference.config.ports import NODE_LINK_PORT_OFFSET
+from dreamference.node.cluster_tls import ClusterTls
 
 LINK_PORT: Final[int] = 7611
 STOP_WAIT_S: Final[float] = 10.0
@@ -36,6 +44,7 @@ GIVE_UP_S: Final[float] = 60.0
 LOADED: Final[re.Pattern[bytes]] = re.compile(rb"^stage \d+: .* loaded in ", re.MULTILINE)
 POLL_S: Final[float] = 0.1
 ZOMBIE: Final[str] = "Z"
+LINK_BIND: Final[str] = "0.0.0.0"  # as the front binds the port for its primary
 PEER: Final[str] = "--peer"  # the option with the next stage's address
 PID_NAME: Final[str] = "engine.pid"
 LOG_NAME: Final[str] = "engine.log"
@@ -49,9 +58,6 @@ GATE: Final[tuple[str, ...]] = (
 PS_TIMEOUT_S: Final[int] = 5
 PROBE_TIMEOUT_S: Final[float] = 3.0  # above the front's own 2 s probe of the peer
 STATE_READY: Final[str] = "ready"
-TCP_ESTABLISHED: Final[str] = "01"
-TCP_LISTEN: Final[str] = "0A"
-SERVING: Final[frozenset[str]] = frozenset({TCP_LISTEN, TCP_ESTABLISHED})
 KILL_SIGNAL: Final[int] = getattr(signal, "SIGKILL", signal.SIGTERM)  # Windows has no SIGKILL
 
 
@@ -92,7 +98,7 @@ class ProcessAdvisorEngine:
         self._alive = alive or self._pid_alive
         self._identity = identity or self._start_identity
         self.port = DEFAULT_PORT  # the loopback port of half 0's front; replaceable
-        self.link_port = LINK_PORT  # the port of the stage link; replaceable
+        self.link_port = LINK_PORT  # of a pair with neither drafts nor 8-bit weights; replaceable
         self.start_wait_s = START_WAIT_S  # how long a stage may load; replaceable
         # Whether stage 0 calls all stages ready, asked by the others, and what the other machines'
         # stages run; both replaceable, "no" and nothing until they are set.
@@ -111,6 +117,33 @@ class ProcessAdvisorEngine:
         if shutil.which(self.binary):
             return ""
         return f"its engine program ({self.binary}) is not installed"
+
+    def cannot_draft(self, model_dir: Path | None, half: int) -> str:
+        """Why this box cannot draft, or ""; without `model_dir` only the program is asked."""
+        if model_dir:
+            return DraftCheck(self.layout).model_refusal(model_dir, half)
+        return "" if PairSettings.program_offers(self.binary, OFFERED) else OLD_PROGRAM
+
+    def cannot_hold_8bit(self) -> str:
+        """Why the program here cannot hold its weights at 8 bits, or ""."""
+        return "" if PairSettings.program_offers(self.binary, WEIGHTS_OFFERED) else NO_EIGHT_BIT
+
+    def port_refusal(self, half: int) -> str:
+        """Why another program keeps half 0's front from its ports, or "".
+
+        Asked before a running engine is stopped, so a start that cannot succeed costs nothing.
+        The ports that engine holds itself are free for the next one.
+        """
+        if half != 0:
+            return ""
+        wanted = [(HOST, self.port)]
+        if ClusterTls.has_node_files():
+            wanted.append((LINK_BIND, self.port + NODE_LINK_PORT_OFFSET))
+        own = self._pid()
+        for address, port in wanted:
+            if PortClaim.taken(address, port) and not (own and self._holds(own, address, port)):
+                return str(PortTakenError(port))
+        return ""
 
     def _spawn_detached(self, argv: list[str], log: Path) -> int:
         """Starts the process behind its gate; `_release` lets it run."""
@@ -198,8 +231,12 @@ class ProcessAdvisorEngine:
             return None
         return done.stdout.strip() or None
 
+    def _stage_port(self) -> int:
+        """The port of the stage link of the recorded setup."""
+        return PairSettings.link_port(self.link_port, AdvisorState.read(self.root))
+
     def argv(self, model_dir: Path, half: int) -> list[str]:
-        """The stage command of `half`.
+        """The stage command of `half`, with the drafts and the weights that its setup recorded.
 
         Raises:
             RuntimeError: The link key files are missing, or the next stage has no address.
@@ -213,13 +250,16 @@ class ProcessAdvisorEngine:
         if last > 1:  # two stages have one cut, and `--layers` says it
             argv += ["--stage-cuts", ",".join(map(str, layout.firsts[1:]))]
         if half > 0:
-            argv += ["--listen", str(self.link_port)]
+            argv += ["--listen", str(self._stage_port())]
         if half < last:
             address = self.peer_address()
             if not address:
                 raise RuntimeError("the peer is not on the network")
-            argv += [PEER, f"{address}:{self.link_port}"]
+            argv += [PEER, f"{address}:{self._stage_port()}"]
             argv += ["--up-wait", str(NEXT_WAIT_S)] if last > 1 else []
+        state = AdvisorState.read(self.root)
+        argv += [DRAFT, str(state.draft)] if state.draft else []
+        argv += [WEIGHTS, state.weights] if state.weights else []
         argv += ["--link-key", str(key), "--link-peers", str(peers)]
         return [*argv, "--next-link-peers", str(behind)] if 0 < half < last else argv
 
@@ -312,9 +352,24 @@ class ProcessAdvisorEngine:
                 reason = logged.reason()
                 more.append(reason[:1].upper() + reason[1:])
             more += [held_back] if held_back else []
+            if DRAFT in argv and NO_MEMORY in str(error):
+                more.append(WITHOUT)
             if more and isinstance(error, RuntimeError):
                 raise RuntimeError(". ".join([str(error), *more])) from error
             raise
+
+    def admit_drafts(self, model_dir: Path) -> None:
+        """Has the stage program judge half 0's memory for drafts, after the same step as before a question.
+
+        Raises:
+            RuntimeError: It refuses, with its reason; nothing it started is left running.
+        """
+        log = self.root / LOG_NAME
+        held_back = self.memory.give_back(partial(self._note, log))
+        environment = dict(self.layout.environment)
+        why = DraftAdmission(self.argv(model_dir, 0), model_dir, environment).refusal(log)
+        if why:
+            raise RuntimeError(f"{why}. {held_back}" if held_back else why)
 
     @staticmethod
     def _note(log: Path, line: str) -> None:
@@ -322,7 +377,7 @@ class ProcessAdvisorEngine:
             out.write(f"{line}\n")
 
     def _port(self, half: int) -> int:
-        return self.port if half == 0 else self.link_port
+        return self.port if half == 0 else self._stage_port()
 
     def _wait_listening(self, pid: int, argv: list[str], half: int, log: StageLog) -> str:
         """Waits for the process's own socket on its port; another process there does not count.
@@ -426,30 +481,17 @@ class ProcessAdvisorEngine:
         """Whether process `pid` itself listens on local port `port` or holds a connection there."""
         if sys.platform == MACOS:
             return MacProcesses().serves(pid, port)
-        return bool(cls._tcp_states(pid, port) & SERVING)
+        return bool(PortClaim.states(pid, port) & SERVING)
 
-    @staticmethod
-    def _tcp_states(pid: int, port: int) -> set[str]:
-        """The states of the TCP sockets process `pid` itself holds on local port `port`."""
-        proc = Path(f"/proc/{pid}")
-        sockets = set()
-        for fd in (proc / "fd").iterdir():
-            try:
-                target = str(fd.readlink())
-            except FileNotFoundError:
-                continue
-            if target.startswith("socket:["):
-                sockets.add(target[8:-1])
-        states = set()
-        for table in ("tcp", "tcp6"):
-            try:
-                rows = (proc / "net" / table).read_text(encoding="ascii").splitlines()[1:]
-            except FileNotFoundError:
-                continue  # IPv6 may be disabled
-            for fields in map(str.split, rows):
-                if fields[9] in sockets and fields[1].endswith(f":{port:04X}"):
-                    states.add(fields[3])
-        return states
+    @classmethod
+    def _holds(cls, pid: int, address: str, port: int) -> bool:
+        """Whether process `pid` is proven to be all that keeps a front from `address` and `port`."""
+        if sys.platform == MACOS:
+            return MacProcesses().serves(pid, port)
+        try:
+            return PortClaim.held_only_by(PortClaim.sockets(pid), address, port)
+        except OSError:
+            return False
 
     def _ready(self) -> bool:
         """Whether half 0's front answers `/v1/models` with a ready model."""

@@ -115,6 +115,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # skills takes safegit by path (../safegit): staged beside it, not tested here.
+          rm -rf "$RUNNER_TEMP/safegit"
+          cp -r ragon-rs/safegit "$RUNNER_TEMP/safegit"
           for crate in airgapped node-locator skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
@@ -139,16 +142,30 @@ jobs:
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
           trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
           cargo test --release --manifest-path ragon-rs/watchdog/Cargo.toml
-      # The limits a scheduled run is held to here, and the scheduler that starts it (#1350).
+      # The limits a scheduled run is held to here, and the scheduler that starts it (#1350, #295).
+      # Every `#[ignore]` in these three crates runs from its parent test (`lock_holder_process`) or
+      # in `checks` (`scheduled_cron_edits_its_worktree_through_the_real_app_server`,
+      # `windows_service_registration_records_one_run`), so any other ignored line fails the step.
       - name: Test scheduled automations
         shell: bash
         run: |
           set -euo pipefail
+          log="$(mktemp "${RUNNER_TEMP:-/tmp}/automations-tests.XXXXXX")"
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
-          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml; rm -f "$log" "$log".*' EXIT
           for crate in automations automations-runner automations-sched; do
-            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml"
+            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml" | tr -d '\r' | tee "$log.$crate"
+            grep -q '^test .* \.\.\. ok$' "$log.$crate"
           done
+          grep -q '^test a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none \.\.\. ok$' "$log.automations"
+          # The logs are named, not globbed: a log that cannot be read fails the step.
+          ignored="$(cat "$log.automations" "$log.automations-runner" "$log.automations-sched" |
+            { grep -v -E '^test (lock_holder_process|scheduled_cron_edits_its_worktree_through_the_real_app_server|windows_service_registration_records_one_run) \.\.\. ignored($|, )' || true; } |
+            { grep '^test .* \.\.\. ignored' || true; })"
+          if [ -n "$ignored" ]; then
+            printf 'unexpected ignored automations tests:\n%s\n' "$ignored" >&2
+            exit 1
+          fi
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
@@ -299,6 +316,18 @@ jobs:
           cargo test --release -p ragon-web-server --lib -- $button | Tee-Object -Variable lib
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ($lib -notcontains "test cli::tests::$button ... ok") { throw "$button did not run" }
+      # The files of one user's sandbox setup and another's, between two real accounts that the tests make
+      # and take away: an administrator, so GitHub's runner only. Names and results are all it prints.
+      - name: Sandbox files of two accounts
+        if: ${{ !cancelled() && runner.environment == 'github-hosted' }}
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          $said = cargo test --release -p ragon-launcher --lib sandbox_share::two_accounts:: -- --ignored 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $said | Select-String '^(test |error)' | ForEach-Object { $_.Line }
+          if ($code -ne 0) { exit $code }
+          if (-not ($said -match "^test result: ok\. 4 passed")) { throw "not all four tests ran" }
       - name: Launcher tests
         if: ${{ !cancelled() }}
         shell: pwsh
@@ -321,6 +350,18 @@ jobs:
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The stop of an Advisor whose engine does not read a long question (tracker #3649), on real pipes
+      # and a real job object. The file is empty on every other system, so a run of no test is an error.
+      - name: Advisor stop test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          $said = cargo test --release -p ragon-supervisor --test advisor_stage_windows 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $said | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($said -match "^test result: ok\. 1 passed")) { throw "the Advisor stop test did not run" }
       # A sandboxed command without network reaches no service on this machine (tracker #3669). The
       # test creates the sandbox's accounts and filters, so it runs on GitHub's Arm runner only, which
       # is an administrator's and is thrown away. A test that did not run fails the step.
@@ -430,6 +471,9 @@ jobs:
           # desk is its own workspace in the export (not a member), so it is named by manifest.
           $env:CARGO_TARGET_DIR = Join-Path $HOME ".cache/dreamference/ragon-codex/target-standalone"
           cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --test sandbox_shell -- --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Undo moves the user's files: its private store and its junction checks run here (#1076).
+          cargo test --release --manifest-path "$env:RAGON_EXPORT/ragon/desk/Cargo.toml" --lib -- undo snapshot
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # install.ps1, the air gap and the egress audit, from the build the ragon job uploaded, on GitHub's
@@ -614,31 +658,48 @@ jobs:
             Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
           }
       # A second user's elevated setup (WINDOWS_ARM §23.4 W11): the sandbox accounts get new passwords,
-      # and every user set up before must get them too. A stand-in second profile holds a passwords
-      # file from before; after this user's setup it must hold the new one, and this user's sandbox runs.
+      # and every user set up before must get them too. A second account with a profile of its own holds
+      # the files from before; after this user's setup it must hold the new ones, and this user's sandbox
+      # runs.
       - name: Sandbox setup on a PC with two users
         if: ${{ !cancelled() }} # a red audit above must not hide this result
         shell: powershell
         run: |
           $ErrorActionPreference = "Stop"
           $ragon = Join-Path $env:RUNNER_TEMP "ragon-install\bin\ragon.exe"
-          $mine = Join-Path $env:USERPROFILE ".ragon\.sandbox-secrets\sandbox_users.json"
-          $other = Join-Path (Split-Path $env:USERPROFILE) "ragon-ci-other\.ragon\.sandbox-secrets"
-          New-Item -ItemType Directory -Force $other | Out-Null
-          $otherFile = Join-Path $other "sandbox_users.json"
-          Copy-Item $mine $otherFile
-          $before = Get-Content -Raw $otherFile
-          $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-          $ErrorActionPreference = "Continue"
-          $out = & $ragon sandbox setup --elevated --user $user --codex-home (Join-Path $env:USERPROFILE ".ragon") 2>&1 | Out-String
-          Write-Host "setup: exit $LASTEXITCODE, $out"
-          $ErrorActionPreference = "Stop"
-          $after = Get-Content -Raw $otherFile
-          if ($after -eq $before) { throw "the other user's passwords file was not updated" }
-          if ($after -ne (Get-Content -Raw $mine)) { throw "the other user's passwords file differs from this user's" }
-          $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
-          if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
-          Remove-Item -Recurse -Force (Split-Path (Split-Path $other))
+          $home1 = Join-Path $env:USERPROFILE ".ragon"
+          $name = "ragon-ci-other"
+          $password = ConvertTo-SecureString ("Aa1!" + [guid]::NewGuid().ToString("N")) -AsPlainText -Force
+          $account = New-LocalUser -Name $name -Password $password
+          try {
+            Add-Type -Namespace RagonCi -Name Profiles -MemberDefinition '[DllImport("userenv.dll", CharSet = CharSet.Unicode)] public static extern int CreateProfile(string sid, string name, System.Text.StringBuilder path, uint length);'
+            $path = New-Object System.Text.StringBuilder 260
+            $made = [RagonCi.Profiles]::CreateProfile($account.SID.Value, $name, $path, 260)
+            if ($made -ne 0) { throw "no profile for the second account ($made)" }
+            $home2 = Join-Path $path.ToString() ".ragon"
+            $files = ".sandbox\setup_marker.json", ".sandbox-secrets\sandbox_users.json"
+            foreach ($file in $files) {
+              New-Item -ItemType Directory -Force (Split-Path (Join-Path $home2 $file)) | Out-Null
+              Copy-Item (Join-Path $home1 $file) (Join-Path $home2 $file)
+            }
+            $secrets = Join-Path $home2 $files[1]
+            $before = Get-Content -Raw $secrets
+            $user = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+            $ErrorActionPreference = "Continue"
+            $out = & $ragon sandbox setup --elevated --user $user --codex-home $home1 2>&1 | Out-String
+            Write-Host "setup: exit $LASTEXITCODE, $out"
+            $ErrorActionPreference = "Stop"
+            $after = Get-Content -Raw $secrets
+            if ($after -eq $before) { throw "the other user's passwords file was not updated" }
+            if ($after -ne (Get-Content -Raw (Join-Path $home1 $files[1]))) { throw "the other user's passwords file differs from this user's" }
+            $rights = (Get-Acl $secrets).GetSecurityDescriptorSddlForm("Owner, Access")
+            if ($rights -ne "O:BAD:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;$($account.SID.Value))") { throw "the other user's passwords file has other rights than its setup gives" }
+            $echo = & $ragon sandbox -- cmd.exe /c echo shared 2>&1 | Out-String
+            if ($echo -notmatch "shared") { throw "this user's sandbox did not run after the setup: $echo" }
+          } finally {
+            Get-CimInstance Win32_UserProfile -Filter "SID = '$($account.SID.Value)'" | Remove-CimInstance
+            Remove-LocalUser -Name $name
+          }
       # A saved automation through the installed ragon and its sandbox (#1350), then the server that runs
       # them at their time: `ragon web start` makes the task of the sign-in; `ragon uninstall`, below, takes
       # both away.
@@ -649,11 +710,13 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP "ragon-install\bin"
           $env:RAGON_BIN = Join-Path $dir "ragon.exe"
           if (-not (Test-Path (Join-Path $dir "ragon-automation-run-one.exe"))) { throw "install.ps1 brought no runner" }
+          $name = "scheduled_cron_edits_its_worktree_through_the_real_app_server"
           Rename-Item ragon-rs\Cargo.toml Cargo.toml.launcher
-          cargo test --release --manifest-path ragon-rs\automations-runner\Cargo.toml --test scheduled_app_server -- --ignored --nocapture
+          cargo test --release --manifest-path ragon-rs\automations-runner\Cargo.toml --test scheduled_app_server -- --ignored --nocapture | Tee-Object -Variable said
           $code = $LASTEXITCODE
           Rename-Item ragon-rs\Cargo.toml.launcher Cargo.toml
           if ($code -ne 0) { throw "the scheduled run failed (exit $code)" }
+          if (-not (@($said) -like 'test result: ok. 1 passed; 0 failed; 0 ignored;*')) { throw "$name did not run" }
           & $env:RAGON_BIN web start
           if ($LASTEXITCODE -ne 0) { throw "ragon web start failed (exit $LASTEXITCODE)" }
           Get-ScheduledTask -TaskName "Ragon web (*" | Get-ScheduledTaskInfo | Format-List TaskName, LastRunTime, LastTaskResult
@@ -1464,6 +1527,8 @@ jobs:
             registered::a_service_brings_a_killed_engine_back_and_status_says_so \
             registered::an_install_closes_its_state_folder_and_refuses_what_another_account_put_there \
             registered::a_job_of_the_service_reads_none_of_its_keys \
+            registered::a_night_task_of_the_service_reads_none_of_its_keys \
+            registered::a_stop_request_is_bound_to_the_observed_service_process \
             registered::a_service_of_another_program_with_the_job_services_name_is_left_alone \
             registered::an_uninstall_refuses_another_programs_service_and_leaves_its_profile \
             registered::an_uninstall_takes_its_own_accounts_profiles_and_no_other \

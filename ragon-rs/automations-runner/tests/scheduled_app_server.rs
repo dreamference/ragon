@@ -91,6 +91,7 @@ fn scheduled_cron_edits_its_worktree_through_the_real_app_server() {
     command
         .current_dir(&project)
         .env("HOME", &home)
+        .env("USERPROFILE", &home)
         .env("CODEX_HOME", &home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("RAGON_BIN", ragon)
@@ -189,6 +190,7 @@ fn plain_git() -> Command {
 fn git(home: &Path, project: &Path, args: &[&str]) {
     let result = plain_git()
         .env("HOME", home)
+        .env("USERPROFILE", home)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .current_dir(project)
         .args([

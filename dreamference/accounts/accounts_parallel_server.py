@@ -2,6 +2,7 @@
 
 import socket
 import threading
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,11 +23,22 @@ class AccountsParallelServer(ThreadingHTTPServer):
         self, address: tuple[str, int], handler: Callable[..., BaseHTTPRequestHandler]
     ) -> None:
         """Reserve a bounded number of connection slots before starting any thread."""
+        self.maintenance: Callable[[], None] | None = None
+        self._next_maintenance = time.monotonic() + 3600
         self._connections = threading.BoundedSemaphore(MAX_CONNECTIONS)
         self._accounts = threading.Lock()
         self._callbacks = threading.BoundedSemaphore(MAX_CALLBACKS)
         self._provider = threading.Lock()
         super().__init__(address, handler)
+
+    def service_actions(self) -> None:
+        """Run primary maintenance hourly while the listener is idle or serving."""
+        super().service_actions()
+        now = time.monotonic()
+        if self.maintenance is not None and now >= self._next_maintenance:
+            self._next_maintenance = now + 3600
+            with self.account_request(callback=False):
+                self.maintenance()
 
     def process_request(self, request: Request, client_address: tuple[str, int]) -> None:
         """Hold new connections in the listen queue while every slot is taken."""

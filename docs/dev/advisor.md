@@ -1,4 +1,4 @@
-# Advisor (preview)
+# Advisor
 
 SKELETON. Structure and limits only. Every number on this page is a `TODO(report)` marker that names the
 report that will supply it; nothing here is measured yet, and the page makes no comparison with any public figure.
@@ -117,6 +117,58 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 4. Half 1 stays loaded. Half 0 loads its layers for each question and frees them after the answer. While the Advisor is set up the two
    boxes serve it only; a command switches them back.
 
+## Drafts (`advisor_drafts`)
+
+`[features] advisor_drafts = true` in the Dreamference config lets the pair of two DGX Spark guess three tokens a step with the model's own draft layer and check them together. It is off by default until its batch review (the switch `advisor-drafts`); `FAST_PAIR` in `dreamference/advisor/env.py` is the one default of this switch and of `advisor_8bit_weights`. On the real pair it gave 16.74 against 9.28 tokens a second, with 120 of 120 answers equal.
+
+- Set it on both boxes, then run `ragon-admin advisor setup` again on both. Setup writes the count (`StageLayout.drafts`) into the state file, and every start of a stage reads it there. So a pair that runs, an update and a setup that is undone keep the drafts they had, whatever the switch says meanwhile; `status` says when the two differ. Nothing starts a stage by itself after a restart of the box: that takes a setup, which reads the switch.
+- Each half's record names its drafts, so a pair with drafts on one half only is not healthy, and `status` on either box says which half has them. The engine itself would accept such a pair and answer without drafts, so the two never connect: a half 1 with drafts listens on port 7612, one without on port 7611 (with 8-bit weights 7614 and 7613), and half 0 asks the port of its own setup. For every question, and again right before its stage starts, a front with drafts asks the stage at that port whether it is there (milliseconds; it answers without leaving its work). If it is not, the question is refused with status 503 before a stage starts, whole and streamed answers alike, with the text of `status` when the other half's record says that the drafts differ. When the other half is set up anew after that check, stage 0 finds nobody at its port. It waits for a half there, up to the engine's 15 minutes, and ends; the question then gets the same 503.
+- A front without drafts works as it did before drafts existed. It asks nobody before its stage starts, and a stream has its headers at once. So a half 1 that comes back while stage 0 loads still answers. It looks for a half 1 that is set up differently once when it starts, and whenever `/v1/models` is asked while the stage link is silent (`status` on either box does that). A difference it has seen refuses the question with status 503 and the text of `status`, before a stage starts and before the headers of a stream; it looks again for each such question, so a half that was set up anew is taken at once. A difference that nobody has seen yet, or a half 1 whose record cannot be had, leaves stage 0 without anybody at port 7611 after its load. It waits up to the engine's 15 minutes, as it does for a half 1 that is down. Then a whole answer gets status 503, and a stream ends without an answer and without `[DONE]`. `status` on either box says that the drafts differ. A half without drafts sends the same record as before.
+- Setup refuses, before it changes anything, an engine program whose `--help` does not name `--draft`, and before it starts anything a model without the draft layer (the layer behind the last one).
+- The engine program judges the memory: it refuses before it loads anything, and drafts leave its floor of 8,192 MiB as it is. They take about 6,000 MiB more on half 1 and 250 MiB on half 0. Half 1 loads in setup, so it is refused there. Half 0 loads for each question, so setup starts its stage program with one short question and stops it at its line `stage 0: plans ...`: the program writes that line once it has found the memory, before it opens the weights or dials half 1 (`DraftAdmission`). So this loads nothing and needs no half 1. The front opens only after that, so no question starts a second stage beside it. A refusal on either half ends the setup and puts an earlier one back; that one is started without being judged again.
+- Memory can become short after setup. Then a pair with drafts refuses the question with status 503, `error` and the reason `low_memory`, whole or streamed: the headers of a stream leave only when the stage has produced its first token. The refusal says how to go on without drafts; nothing is tried again without them. Without drafts a whole answer gets status 503 with the program's exit code, and a stream ends without `[DONE]`.
+- Three Macs and Windows have no drafts. With the switch on, setup and `status` say so there.
+
+## 8-bit weights (`advisor_8bit_weights`)
+
+`[features] advisor_8bit_weights = true` in the Dreamference config lets the pair of two DGX Spark hold at 8 bits the weights that the checkpoint has at 16 (`--weights w8` of the stage program). It is off by default and independent of `advisor_drafts`: all four combinations work.
+
+**What it gives.** Answers are written faster: 22.5 tokens a second with drafts (the median of 15 answers to five code prompts, 512 tokens each). An earlier build measured both forms on these prompts: 22.56 against 17.57. A stage also takes 2.6 to 3 GiB less memory.
+
+**What it costs.** Prompts are read about 1.8 times more slowly, and the advisor reads more than it writes. That is why 16-bit weights stay the default. Measured on two DGX Spark with drafts (tracker #10); reading times are medians of ten questions, whole answers are one question per length:
+
+| Prompt | Reading, 16-bit | Reading, 8-bit | Whole answer, 16-bit | Whole answer, 8-bit | 8-bit is faster from an answer of |
+|---|---|---|---|---|---|
+| 10,000 tokens | 29.0 s | 52.4 s | 146.2 s | 168.4 s | 1,951 tokens |
+| 16,000 tokens | 46.2 s | 82.9 s | 155.9 s | 192.5 s | 2,283 tokens |
+| 24,000 tokens | 69.0 s | 123.5 s | 182.8 s | 234.6 s | 4,550 tokens |
+| 32,000 tokens | 92.3 s | 164.6 s | 203.8 s | 276.0 s | 6,974 tokens |
+| 40,000 tokens | 115.8 s | 205.9 s | 227.9 s | 315.7 s | 7,193 tokens |
+
+So it pays off for long answers after short prompts. The last column is calculated from the reading and writing speeds.
+
+**The answers** are not token for token those of 16-bit weights, and they are as good: of 200 questions, 50 of them with 10,000 to 40,000 tokens, each form got 172 right, and each won 9 that the other lost. An earlier night of 385 pairs with short prompts found no loss either (344 right against 348, p = 0.27). Tool calls were not part of either run.
+
+**The rules are those of drafts.**
+
+- Set it on both boxes, then run `ragon-admin advisor setup` again on both. Setup writes the choice into the state file (`weights`: `"w8"`), and every start of a stage reads it there. A state file without `weights` means 16-bit: with the switch off it is the file of before there was a choice. So an update and a setup that is undone keep what a pair has, whatever the switch or its default says meanwhile, and `status` says when they differ.
+- A Ragon from before this setting does not know the other ports. After going back to one, a pair with 8-bit weights shows as not answering until the setup has run again on both boxes; it then has 16-bit weights.
+- Each half's record names its weights when they are 8-bit. A pair whose halves differ is not healthy, and `status` on either box says which half has which. Each of the four combinations has its own port for the stage link: 7611, and 1 more with drafts and 2 more with 8-bit weights. So halves that differ never connect. A front with 8-bit weights asks for the other half before every question, as one with drafts does, and refuses with status 503 and the text of `status`. A front with neither asks nobody before a question to a healthy pair, and refuses one in the same words once it has seen that the halves differ (see the drafts).
+- The engine refuses such a pair by itself too, unlike one that differs in drafts: the link's `HELLO` names the weights, so stage 0 never comes up and ends with exit code 3 after its 15 minutes, without an answer (`test_weight_form` in the engine's `tests/tools/advisor_pair_cli.py`).
+- Setup refuses, before it changes anything, an engine program whose `--help` does not name `--weights` with `w8`.
+- Macs and Windows do not have it, also before a first setup. With the switch on, setup and `status` say so there.
+
+**Memory.** The engine program judges it, as for drafts, by the weights it is started with. This is what must be free (MiB of `MemAvailable`) before a stage loads, with a cut at layer 24, chunks of 512 and 65,536 tokens of context. The higher figure is for a box whose file cache is empty.
+
+| Weights | Drafts | Half 0 | Half 1 |
+|---|---|---|---|
+| 16-bit | off | 104,025 to 107,540 | 104,373 to 107,888 |
+| 16-bit | 3 | 104,259 to 107,774 | 110,383 to 113,898 |
+| 8-bit | off | 100,919 to 104,434 | 101,654 to 105,169 |
+| 8-bit | 3 | 101,153 to 104,668 | 107,519 to 111,034 |
+
+With 8-bit weights and drafts the plan itself is 95,328,580,164 bytes on half 0 and 102,003,857,196 on half 1; 10,240 MiB must stay free beside it. Setup has half 0 judged before a question only when drafts are on: 8-bit weights alone need less than the pair needed before.
+
 ## Three Macs (`advisor_mac_chain`)
 
 `[features] advisor_mac_chain = true` lets three paired machines hold one model, one stage each. It is off by default. While it is off, `setup` does not know `--machines`, no hook is registered for a recorded chain, and `status` asks no other machine; `remove` always works.
@@ -128,11 +180,11 @@ The peer must be a node you paired (its key and pinned host key); the link betwe
 - A consult that fails shows “The advisor did not answer, so this session goes on without advice.” whatever `advisor_time_limit` says. A question the user skipped shows nothing.
 - Stage 1 listens only once stage 2 is there. It waits for it for 300 s after its own load (`--up-wait`). Setup allows 900 s for the load. From the program's line that the load is over (`stage 1: ... loaded in ...`) it allows those 300 s and 60 s more, so it can report when stage 2 does not come up. At either limit it says what the stage was doing, asks stage 2 itself and says whether it answered, and stops the stage. Setup describes recognized refusals in fixed wording and gives the log path for details. The stage's own text stays in that log.
 - Setup on the machine of stage 0 exits 1 and names the stages while one of them does not answer. Its own stage stays set up.
-- The program is `ragon-mac-stage`, and releases do not include it yet. Node and engine agreed on its options, exit codes and output in `tests/data/mac_stage_options.json`. The stand-in stages refuse what is not in it, and `tests/test_mac_stage_options.py` runs the node's own commands through the real program when it is on the PATH or named in `RAGON_MAC_STAGE_PROGRAM`. The model's files are not pinned in this build, so nothing is downloaded. A native Mac node does not answer the requests between the machines yet, so setup refuses there, as for a native Windows node.
+- The program is `ragon-mac-stage`, and releases do not include it yet. Node and engine agreed on its options, exit codes and output in `tests/data/mac_stage_options.json`. The stand-in stages refuse what is not in it, and `tests/test_mac_stage_options.py` runs the node's own commands through the real program when it is on the PATH or named in `RAGON_MAC_STAGE_PROGRAM`. Setup checks the three-stage manifest against its release pin before fetching any model file. The pin covers the checkpoint files and their stage assignments. A native Mac node does not answer the requests between the machines yet, so setup refuses there, as for a native Windows node.
 
 `python3 scripts/advisor_answer_gate.py --prompts P --reference R --out NEW` runs on the machine of stage 0. It asks the 120 recorded questions and compares the tokens, gaps and digests of every answer. Exit 0: all are the same; 1: one differs; 2: not everything could be asked. With `--minutes M` it starts no question after M minutes, and the same command goes on where it stopped; the stage program refuses a file with answers of another program, config, index or stop set. `tests/test_advisor_answer_gate.py` runs it against three stand-in stages. Speed and memory are measured later, on the real machines.
 
-Two more scripts prepare it. `scripts/advisor_gate_prompts.py` renders the questions with the checkpoint's own `chat_template.jinja` and `tokenizer.json` and writes the hash of the token ids into each line; the stage program stops with exit code 5 when its own rendering differs. `scripts/advisor_stage_answers.py` records the reference: all three stages as processes on one Mac that has the memory for the whole model, joined over its loopback address. It proves that three machines answer as one does, not that the model's answers are good. It also asks three Macs whose stages were started by hand (`--peer`), and `advisor_answer_gate.py --compare-only` judges those answers. `--compare-only` needs both files of answers with their records (below). Every stage folder needs the checkpoint's `generation_config.json`: it alone names the end of a turn as a stop token.
+Two more scripts prepare it. `scripts/advisor_gate_prompts.py` renders the questions with the checkpoint's own `chat_template.jinja` and `tokenizer.json` and writes the hash of the token ids into each line; the stage program stops with exit code 5 when its own rendering differs. `scripts/advisor_stage_answers.py` records the reference: all three stages as processes on one Mac that has the memory for the whole model, joined over its loopback address. It proves that three machines answer as one does, not that the model's answers are good. It also asks three Macs whose stages were started by hand (`--peer`), and `advisor_answer_gate.py --compare-only` judges those answers. `--compare-only` needs both files of answers with their records (below). The program takes its stop tokens from stage 0's folder, and only the checkpoint's `generation_config.json` names the end of a turn (248046). So the recorder and the gate ask nothing when that file is missing or does not name it, and they refuse answers whose run did not stop there. Copy the published file into every stage folder.
 
 **What a file of answers belongs to.** The stage program identifies a model by its config and index only, and both stay the same when a weight file gets other bytes. So `scripts/advisor_answer_record.py` keeps `ANSWERS.record.json` beside the answers: the SHA-256 of each question's line, of every `*.safetensors` file of each stage, and of the answers so far. Every block hashes the weight files again before a question is asked, and refuses to go on when a question, a limit, a weight file or an answer changed. Answers without a record are never continued or compared. A stop can leave one last answer that the record does not count yet: the gate stays open on such a file, and the next block cuts that answer off and asks it again.
 
@@ -267,7 +319,8 @@ To pin another pack, run `python -m dreamference.cli.advisor_windows_weights pac
 - If the link drops, the answer fails cleanly, Ragon is never blocked, and the pair reconnects by itself.
 - Speed: TODO(P-speed report): tokens per second as measured on our own pair. No figure is claimed before that
   report, and none is compared with a public result unless we ran the same test ourselves (D-claims).
-- Preview: if the speed bar is not met by the release, the Advisor ships as Preview. It is ON by default: once `ragon-admin advisor setup` has run (it fetches the model; nothing is fetched before), every session uses it with no further switch, and `ragon-admin advisor setup` and `status` say "Preview". It may be slow; remove it any time with `ragon-admin advisor remove`. The release does not wait for it. The app's Advisor line carries the same label.
+- Sessions use the advisor by default after setup. To remove it, run `ragon-admin advisor remove`.
+- The DGX Spark pair is a product feature and carries no Preview label. Three Macs and Windows keep theirs. `[features] advisor_out_of_preview = false` brings the label back: `ragon-admin advisor` reads it from the Dreamference config, and the product site reads it at build time from `DREAMFERENCE_CONFIG_PATH` or the checkout’s `dreamference.toml`.
 
 ## 0.9.11 security review
 

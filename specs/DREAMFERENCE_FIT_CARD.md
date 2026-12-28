@@ -60,6 +60,7 @@ A machine's tier is decided by three facts, in this order. The first that fails 
    - **48 GB: under study** (FC1; today client only, except on a Mac, where a 48 GB Mac gets the warning tier of 32 GB Macs below until FC1 gives it a row of its own: lead default, owner may veto, question Q135). The estimate: about 2 conversations at 65K after the memory fixes; not viable before them [E] (internal estimate of 2026-11-30, the Metal paged-KV estimate).
    - **32 GB on a Mac: a node with a clear warning** (owner ruling of 2026-12-08 on the Mac memory guard of 0.9.10: the start reserve equals the request reserve, and the request guard stays active). The model's fixed part alone (25-28 GiB on Metal today) leaves almost no room [M], so the card says so and the guard may stop a request to protect the Mac.
    - **32 GB on other machines, and below 32 GB everywhere: client only.**
+   - Linux on AMD `gfx1151` is a client below 96 GB: the engine needs 60 GB reserved for the GPU, which a 64 GB machine cannot spare.
    - Sizes between the steps (96 GB) take the step below (64 GB: entry).
 3. **Free disk.** The release table's `disk_needed_gb` (model, drafter, engine and headroom). Less than that is not a different tier: the answer stays the tier and the "what to do next" line says how much to free.
 

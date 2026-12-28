@@ -517,10 +517,10 @@ async fn locate(host: &str) -> anyhow::Result<(PathBuf, Target)> {
 }
 
 /// The CA file the session trusts: the primary's pin, bundled with the gate's when they differ.
-fn session_ca(plan: Option<crate::remote_attach::Plan>, via_gate: bool) -> std::io::Result<Option<PathBuf>> {
+fn session_ca(plan: Option<&crate::remote_attach::Plan>, via_gate: bool) -> std::io::Result<Option<PathBuf>> {
     let Some(plan) = plan else { return Ok(None) };
     if via_gate {
-        return Ok(Some(plan.pin.ca_path));
+        return Ok(Some(plan.pin.ca_path.clone()));
     }
     let gate_ca = std::env::var_os(crate::auth::CA_ENV).and_then(|path| std::fs::read_to_string(path).ok());
     let bundle = plan.pin.ca_path.with_file_name(BUNDLE_FILE);
@@ -529,7 +529,11 @@ fn session_ca(plan: Option<crate::remote_attach::Plan>, via_gate: bool) -> std::
 }
 
 /// The CA and the token handed to Codex, in this process's environment only.
-fn hand_over(ca: Option<&Path>, token: Option<(&'static str, String)>) {
+pub(crate) fn hand_over(plan: Option<&crate::remote_attach::Plan>, ca: Option<&Path>, token: Option<(&'static str, String)>) {
+    if let Some(plan) = plan {
+        let gate = plan.target.http_url();
+        crate::proxy::trust_only_at(&gate, crate::auth::pin::trust(plan.pin.pem.as_bytes(), &plan.pin.node_id, &gate));
+    }
     // SAFETY: on the launcher's start-up path, before the Codex session spawns threads of its own,
     // as `auth::start` does for the same variables.
     unsafe {
@@ -542,11 +546,37 @@ fn hand_over(ca: Option<&Path>, token: Option<(&'static str, String)>) {
     }
 }
 
+/// How Codex's own connection of a remote session checks the server at `address` (patch 0044). A former
+/// primary keeps a certificate of its cluster with the cluster's names, so a server passes under a primary's
+/// authority only as that primary (tracker #2548): the one met at `address`, else the one whose authority
+/// Codex was handed. Any other server, one the user typed, passes by its name as in Codex.
+///
+/// # Errors
+/// An authority cannot be read.
+pub fn dial_tls(address: &str) -> std::io::Result<Option<tokio_tungstenite::Connector>> {
+    // Codex leaves the default port out, so the address is read as a URL and not by `parse_target`.
+    if let Some(gate) = reqwest::Url::parse(address).ok().filter(|url| url.scheme() == "wss").map(|url| url.as_str().replacen("wss", "https", 1))
+        && let Some(trust) = crate::proxy::trust_at(&gate).map_or_else(|| handed_over(&gate), |met| Ok(Some(met)))?
+    {
+        return Ok(Some(tokio_tungstenite::Connector::Rustls(std::sync::Arc::new(trust.config().map_err(std::io::Error::other)?))));
+    }
+    let given = codex_http_client::maybe_build_rustls_client_config_with_custom_ca().map_err(std::io::Error::other)?;
+    Ok(given.map(tokio_tungstenite::Connector::Rustls))
+}
+
+/// What the authority handed to Codex vouches for at `gate`; `None` when it is not one primary's own.
+fn handed_over(gate: &str) -> std::io::Result<Option<ragon_remote_node::primary_trust::Trust>> {
+    let Some(file) = std::env::var_os(crate::auth::CA_ENV).map(PathBuf::from) else { return Ok(None) };
+    let Some(id) = crate::auth::pin::node_of(&file) else { return Ok(None) };
+    let trust = crate::auth::pin::trust(&std::fs::read(&file)?, &id, gate);
+    Ok(Some(ragon_remote_node::primary_trust::Trust { system: true, ..trust }))
+}
+
 /// Says where the primary at `base` runs the session; nothing when it does not say.
 ///
 /// # Errors
-/// Another machine than the pinned primary answers there. Codex would give it the token: it compares the
-/// authority and the name only.
+/// Another machine than the pinned primary answers there. Codex's own connection would refuse it too
+/// ([`dial_tls`]); here the reason is said.
 pub(crate) async fn say_place(client: &reqwest::Client, base: &str, token: &str) -> anyhow::Result<()> {
     match crate::remote_place::send(client, base, token).await {
         Ok(view) => crate::notice::say(&crate::remote_place::session_notice(&view)),
@@ -587,9 +617,9 @@ pub async fn fill(args: Vec<OsString>, bare: &Bare, host: &str) -> anyhow::Resul
         };
         say_place(&client, &session.http_url(), token).await?;
     }
-    let ca = session_ca(plan, target.via_gate)?;
+    let ca = session_ca(plan.as_ref(), target.via_gate)?;
     let args = replace(args, &target.address).map_err(anyhow::Error::msg)?;
-    hand_over(ca.as_deref(), token);
+    hand_over(plan.as_ref(), ca.as_deref(), token);
     Ok(args)
 }
 
@@ -634,8 +664,8 @@ async fn try_reconnect(address: &str, host: &str) -> anyhow::Result<()> {
     } else {
         None
     };
-    let ca = session_ca(plan, target.via_gate)?;
-    hand_over(ca.as_deref(), token);
+    let ca = session_ca(plan.as_ref(), target.via_gate)?;
+    hand_over(plan.as_ref(), ca.as_deref(), token);
     Ok(())
 }
 
@@ -826,9 +856,9 @@ mod tests {
         let (_, target) = runtime.block_on(locate(&gate)).unwrap();
         assert_eq!(target, Target { primary: "fixture-id".into(), address: "wss://fixture.local:443/".into(), via_gate: false });
         let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, &target.primary, &target.address, Some("-"), None).unwrap();
-        let ca = session_ca(Some(plan), target.via_gate).unwrap();
+        let ca = session_ca(Some(&plan), target.via_gate).unwrap();
         assert!(ca.as_ref().unwrap().ends_with(BUNDLE_FILE));
-        hand_over(ca.as_deref(), None);
+        hand_over(Some(&plan), ca.as_deref(), None);
         assert_eq!(users(), ["username=someone"], "beside the remote session");
         // By its id, not only by the first authority of that file.
         assert_eq!(crate::proxy::trust_at(&gate).and_then(|trust| trust.node).as_deref(), Some("secondary-id"));

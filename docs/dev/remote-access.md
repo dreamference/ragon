@@ -46,6 +46,7 @@ KakaoTalk reaches the node through a second public name, `hooks.<the box's paren
 
 - `ragon-admin remote hooks on [--name <name>] [--staging]` makes the DNS record, the certificate, the box's haproxy rule and the tunnel's second port. `--staging` tests against Let's Encrypt's staging CA and serves nothing.
 - `ragon-admin remote hooks off` closes the name: the box and tunnel first, then the records and certificate.
+  It says closed only when `remote.json` and `hooks.json` both do. What only `hooks.json` has stays there with `"enabled": null` (the listener is closed) until the box, the tunnel and the DNS records are confirmed, so a repeated `off` checks them again.
 - `ragon-admin remote hooks status` says whether the name is open and presents this node's current certificate.
 
 Without `hooks on` the bridge opens no socket; `ragon chat kakao setup` says so and no Kakao request can arrive.

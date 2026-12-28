@@ -77,6 +77,7 @@ def test_run_session_waits_for_server_and_propagates_exit_code(cfg, monkeypatch,
 
     assert ClineRunner(config=cfg).run_session(prompt="add unit tests", debug=True) == 2
     out = capsys.readouterr().out
+    assert "/apikey new" in out
     assert installed == [True]
     assert launched == [["codium", str(tmp_path)]]
     assert f"Base URL:     {TEST_HOST}/v1" in out

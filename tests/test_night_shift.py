@@ -4,6 +4,7 @@ A scripted agent drives the unit tests. The release-binary test explicitly opts 
 the real launcher against CI's loopback model double. Every test owns its queue and repository.
 """
 
+import itertools
 import json
 import os
 import re
@@ -16,9 +17,10 @@ import subprocess
 import sys
 import textwrap
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
-from threading import Thread
+from threading import Barrier, Thread
 from types import SimpleNamespace
 from typing import ClassVar
 
@@ -385,6 +387,8 @@ def test_one_night_runs_the_release_agent_in_bubblewrap(
             "nudges": 0,
         }
     )
+    # `run` leaves the flag on the class; monkeypatch puts it back for the tests that follow.
+    monkeypatch.setattr(NightShiftRunner, "ignore_sessions", False)
     assert (
         NightShiftRunner.run(
             minutes=1,
@@ -2071,6 +2075,9 @@ def fake_host(monkeypatch):
         ("samples", []),
     ):
         monkeypatch.setattr(FakeHost, name, value)
+    # `run` and the SWE-bench runner leave this set on the class: one test's run must not stop
+    # the next one seeing an open session (dreamference/ragon-tracker#4668).
+    monkeypatch.setattr(NightShiftRunner, "ignore_sessions", False)
     monkeypatch.setattr(NightShiftRunner, "host", FakeHost)
     monkeypatch.setattr(NightShiftRunner, "sleep", staticmethod(lambda seconds: time.sleep(0.001)))
     return FakeHost
@@ -2155,6 +2162,9 @@ def test_one_steady_request_keeps_the_model_busy(fake_host, monkeypatch):
 
     def advance(seconds):
         clock["now"] += seconds
+        # The window's end is read from the real clock: a wait that never sees the session
+        # would spin for the whole hour, so the stand-in clock ends it.
+        assert clock["now"] < 1000.0 + 3600, "the open session was never seen"
         if clock["now"] >= 1000.0 + 600:
             FakeHost.sessions = [1]
 
@@ -3134,7 +3144,6 @@ def test_a_session_here_holds_up_this_machines_lane_and_not_a_replicas(
             )
         ),
     )
-    monkeypatch.setattr(NightShiftRunner, "admit", classmethod(lambda cls, *args: None))
     monkeypatch.setattr(FakeHost, "sessions", [4242])  # someone is working here
     assert (
         NightShiftRunner.run(
@@ -3153,6 +3162,57 @@ def test_a_session_here_holds_up_this_machines_lane_and_not_a_replicas(
     report = next((setup["night"] / "reports").glob("*.md")).read_text(encoding="utf-8")
     assert report.count("- Model server: spark-2's (the task ran on this machine)") == 2
     assert "Also using spark-2's model server" in report
+
+
+@pytest.mark.parametrize(
+    ("in_use", "takes_them"),
+    [("http://x", "spark-2"), (REPLICA["host"], None)],
+    ids=["this-machine-in-use", "replica-in-use"],
+)
+def test_a_lane_still_in_use_gets_no_task_while_the_idle_one_takes_them(
+    setup, fake_host, monkeypatch, in_use, takes_them
+):
+    # ragon-tracker#4838: each lane waits out its own idle interval. One server keeps serving
+    # someone (no TUI open, nothing running at the instant of a look), the other is quiet.
+    monkeypatch.setenv("FAKE_RAGON_MODE", "change")
+    for index in range(2):
+        queue(
+            setup["night"],
+            setup["repo"],
+            task_text=f"Task {index}",
+            task_id=f"20151001-0100-c{index}0",
+        )
+    local = {**REPLICA, "name": "this machine", "node": None, "host": "http://x"}
+    monkeypatch.setattr(
+        NightShiftRunner,
+        "lanes",
+        classmethod(lambda cls, host, settings: ([local, dict(REPLICA)], [])),
+    )
+    served = itertools.count()
+    monkeypatch.setattr(
+        FakeHost,
+        "metrics",
+        classmethod(
+            lambda cls, host, timeout=3.0: {
+                "running": 0.0,
+                "served": float(next(served)) if host == in_use else 1.0,
+                "kv_pool": 144870.0,
+            }
+        ),
+    )
+    assert (
+        NightShiftRunner.run(
+            minutes=1,
+            idle_minutes=0.0005,
+            night_dir=setup["night"],
+            ragon_bin=setup["ragon"],
+            vllm_host="http://x",
+            settings=NightShiftSettings({}),
+        )
+        == 0
+    )
+    tasks = NightShiftQueue.tasks(setup["night"])
+    assert [task["result"].get("model_node") for task in tasks] == [takes_them, takes_them]
 
 
 def test_a_replica_counts_only_its_own_tasks_and_never_a_session_here(fake_host, monkeypatch):
@@ -4359,3 +4419,32 @@ def test_test_timeout_stops_a_task_s_test_run_and_says_so(setup, tmp_path, monke
         assert not finished.exists()
     finally:
         stop.touch()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_overlapping_runs_preserve_both_morning_reports(tmp_path, monkeypatch, existing):
+    started = datetime(2026, 1, 2, tzinfo=UTC)
+    first = tmp_path / "reports" / "2026-01-02.md"
+    if existing:
+        first.parent.mkdir()
+        first.write_text("earlier report", encoding="utf-8")
+    contested = first.with_stem(first.stem + "-2") if existing else first
+    barrier = Barrier(2, timeout=10)
+    original_open = Path.open
+
+    def synchronized_open(path, mode="r", *args, **kwargs):
+        if path == contested and mode in {"w", "x"}:
+            barrier.wait()
+        return original_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", synchronized_open)
+    notes = ["admission: ready\n", "node: terminé\n"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(NightShiftReport.write, tmp_path, started, note) for note in notes]
+        paths = [future.result() for future in futures]
+
+    following = first.with_stem(first.stem + ("-3" if existing else "-2"))
+    assert set(paths) == {contested, following}
+    assert [path.read_bytes() for path in paths] == [note.encode("utf-8") for note in notes]
+    if existing:
+        assert first.read_text(encoding="utf-8") == "earlier report"

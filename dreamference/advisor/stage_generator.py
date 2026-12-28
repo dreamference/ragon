@@ -9,17 +9,23 @@ import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
+from itertools import chain, islice
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Final
 
-from dreamference.advisor.generation_error import GenerationError
+from dreamference.advisor.draft_check import DRAFT, WITHOUT
+from dreamference.advisor.generation_error import LOW_MEMORY, GenerationError
 from dreamference.advisor.http_constants import MAX_BODY, RUN_TIMEOUT_S
+from dreamference.advisor.pair_settings import PairSettings
+from dreamference.advisor.stage_log import CLOSE_OTHERS, NO_MEMORY
 from dreamference.advisor.start_memory import StartMemory
 
 if TYPE_CHECKING:
     from tokenizers import Tokenizer
 
+LOW_MEMORY_EXIT: Final = 75  # the program's, before it loads anything
+EXIT_S: Final = 5.0  # between the end of the program's output and its exit
 MAX_TOKEN_ID: Final = (1 << 32) - 1
 
 
@@ -51,12 +57,20 @@ class StageGenerator:
         self._decode = decode or self._decode_ids
         self.scratch = scratch
         self.memory = memory
+        # With drafts or 8-bit weights, why no stage may start now, or ""; the front sets it.
+        self.refusal: Callable[[], str] | None = None
 
     def _give_back(self) -> str:
-        """Gives memory back before the stage starts, with a line in the log; what to do when some stays."""
-        if self.memory is None:
-            return ""
-        return self.memory.give_back(self._note)
+        """Gives memory back before the stage starts, with a line in the log; what to do when some stays.
+
+        Raises:
+            GenerationError: The stage may not start; giving back takes seconds, and the pair may have
+                changed meanwhile.
+        """
+        held_back = "" if self.memory is None else self.memory.give_back(self._note)
+        if self.refusal and (why := self.refusal()):
+            raise GenerationError(why)
+        return held_back
 
     @staticmethod
     def _note(line: str) -> None:
@@ -143,18 +157,40 @@ class StageGenerator:
             raise GenerationError("missing final stage record")
 
     def stream(self, messages: list[dict], max_tokens: int, client: socket.socket) -> Iterator[str]:
-        """Decode stage-0 token IDs while the request is connected and close the link on exit."""
+        """Decode stage-0 token IDs while the request is connected and close the link on exit.
+
+        The first piece is "" and says that the stage generates: an error before it means that nothing
+        was generated.
+        """
         with tempfile.TemporaryDirectory(prefix="advisor-", dir=self.scratch) as tmp:
             argv = self._command(Path(tmp) / "prompts.jsonl", messages, max_tokens)
             held_back = self._give_back()
             try:
-                yield from self._stream_command(argv, max_tokens, client)
+                yield from self._stream_command(argv, max_tokens, client, held_back)
             except GenerationError:
                 if held_back:
                     self._note(held_back)
                 raise
 
-    def _stream_command(self, argv: list[str], limit: int, client: socket.socket) -> Iterator[str]:
+    @staticmethod
+    def _failure(argv: Sequence[str], code: int, held_back: str) -> GenerationError:
+        """The error of a stage program that ended with `code`; with a pair setting it tells when memory was short."""
+        failed, reason = f"the stage program exited {code}", None
+        if code == LOW_MEMORY_EXIT and PairSettings.in_command(argv):
+            more = f" for its drafts. {WITHOUT}" if DRAFT in argv else f". {CLOSE_OTHERS}"
+            failed, reason = f"{failed}: {NO_MEMORY}{more}", LOW_MEMORY
+        return GenerationError(f"{failed}. {held_back}" if held_back else failed, reason=reason)
+
+    @staticmethod
+    def _did_not_fit(argv: Sequence[str], process: subprocess.Popen) -> bool:
+        """Whether a program with drafts or 8-bit weights ended because memory was short."""
+        with suppress(subprocess.TimeoutExpired):
+            return PairSettings.in_command(argv) and process.wait(EXIT_S) == LOW_MEMORY_EXIT
+        return False
+
+    def _stream_command(
+        self, argv: list[str], limit: int, client: socket.socket, held_back: str
+    ) -> Iterator[str]:
         from tokenizers import Tokenizer
         from tokenizers.decoders import DecodeStream
 
@@ -173,8 +209,16 @@ class StageGenerator:
         ):
             assert process.stdout is not None
             ids = self._ids(self._stage_lines(process.stdout), limit)
-            answer = self._answer_ids(tokenizer, ids)
-            yield from filter(None, (decoder.step(tokenizer, token) for token in answer))
+            try:
+                first = list(islice(ids, 1))
+                if first:
+                    yield ""
+                answer = self._answer_ids(tokenizer, chain(first, ids))
+                yield from filter(None, (decoder.step(tokenizer, token) for token in answer))
+            except GenerationError as error:
+                if error.reason is None and self._did_not_fit(argv, process):
+                    raise self._failure(argv, LOW_MEMORY_EXIT, held_back) from error
+                raise
             if process.wait():
                 raise GenerationError("incomplete advisor stream")
 
@@ -207,9 +251,12 @@ class StageGenerator:
                 check=False,
             )
             if done.returncode != 0:
-                failed = f"the stage program exited {done.returncode}"
-                raise GenerationError(f"{failed}. {held_back}" if held_back else failed)
+                raise self._failure(argv, done.returncode, held_back)
             lines = out.read_text(encoding="utf-8").splitlines() if out.exists() else []
             if not lines:
                 raise GenerationError("the stage program wrote no answer")
-            return self._decode(self.ckpt, json.loads(lines[-1])["ids"])
+            if not PairSettings.in_command(argv):
+                return self._decode(self.ckpt, json.loads(lines[-1])["ids"])
+            with out.open("rb") as records:  # only what a stream would take
+                ids = list(self._ids(self._stage_lines(records), max_tokens))
+            return self._decode(self.ckpt, ids)

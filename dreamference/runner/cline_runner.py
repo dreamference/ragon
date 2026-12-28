@@ -94,7 +94,7 @@ class ClineRunner:
         _say("  API Provider: OpenAI Compatible")
         _say(f"  Base URL:     {self.config.vllm_host}/v1")
         _say(f"  Model ID:     {hf_model}")
-        _say("  API Key:      gb10-local-token")
+        _say("  API Key:      Use /apikey new in Ragon on the target node to create a key.")
         if prompt:
             _say(f"  Prompt:       {prompt}")
 

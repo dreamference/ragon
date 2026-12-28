@@ -1,4 +1,5 @@
 {
+  "hero.api_support": "API support varies by endpoint and field.",
   "hero.title": "Match Anthropic and OpenAI on hardware you own.",
   "hero.lede": "By default, no telemetry leaves the machine.",
   "hero.install": "Install",

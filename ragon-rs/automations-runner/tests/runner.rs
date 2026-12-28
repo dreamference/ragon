@@ -2335,6 +2335,7 @@ fn run_one_executes_heartbeat_with_empty_cwds_over_shared_unix_websocket() {
         .arg("run-ws-1")
         .env("CODEX_HOME", &fx.codex_home)
         .env("HOME", fx._tmp.path())
+        .env("USERPROFILE", fx._tmp.path())
         .env("RAGON_BIN", &ragon_stub)
         .env("RAGON_APP_SERVER_SOCKET", &sock_path)
         .output()
@@ -2537,7 +2538,6 @@ fn a_large_screenshot_does_not_fail_the_run_or_lose_its_denials() {
 // DK-6: scheduled desk tasks are ordinary automations with the same undo snapshot as a live task.
 
 #[test]
-#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn a_scheduled_desk_task_produces_its_file_and_its_undo_snapshot() {
     use ragon_desk::undo::{SnapshotStore, UndoTarget};
     let disabled = fixture();
@@ -2585,7 +2585,6 @@ fn system_host_desk_work_switch_reads_codex_home_config_toml() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn system_host_scheduled_desk_run_reads_codex_home_config_toml() {
     use ragon_automations_runner::run::SystemHost;
     use ragon_desk::undo::SnapshotStore;
@@ -2664,7 +2663,6 @@ fn a_desk_run_that_cannot_be_snapshotted_does_not_start() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn a_saturated_task_history_cannot_start_a_desk_run() {
     let fx = Fixture { desk_work: true, ..fixture() };
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
@@ -2682,7 +2680,6 @@ fn a_saturated_task_history_cannot_start_a_desk_run() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn desk_exclusions_are_published_before_thread_start() {
     let fx = Fixture { desk_work: true, ..fixture() };
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
@@ -2697,7 +2694,6 @@ fn desk_exclusions_are_published_before_thread_start() {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "Undo is not available on Windows yet (issue 1076)")]
 fn too_many_undo_exclusions_stop_the_run_before_work() {
     let fx = Fixture { desk_work: true, ..fixture() };
     let auto = automation(&fx, AutomationKind::Cron, "p", RunMode::Local);
@@ -2805,6 +2801,7 @@ fn run_one_heartbeat_without_a_reachable_socket_skips_and_never_spawns_an_app_se
             .arg(run_id)
             .env("CODEX_HOME", &fx.codex_home)
             .env("HOME", fx._tmp.path())
+            .env("USERPROFILE", fx._tmp.path())
             .env("RAGON_BIN", &ragon_stub)
             .env("RAGON_APP_SERVER_SOCKET", &sock)
             .output()

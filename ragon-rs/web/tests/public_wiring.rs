@@ -93,7 +93,7 @@ fn loopback() -> SocketAddr {
 
 async fn start(home: &Home, airgap: Arc<AtomicBool>) -> Result<Option<Running>, String> {
     let level = airgap.clone();
-    public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25)).await
+    public_wiring::start_on(&home.0, Front::deny(), loopback(), loopback(), Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25)).await.map_err(|error| error.to_string())
 }
 
 fn proxy_v2() -> Vec<u8> { proxy_v2_with(TAG) }
@@ -170,6 +170,47 @@ async fn tls_waits_for_a_certificate_and_all_listeners_obey_the_air_gap_and_sett
     assert!(start(&home, Arc::new(AtomicBool::new(true))).await.unwrap_err().contains("airgapped"));
     home.settings("enabled = true\nname = ");
     assert!(start(&home, Arc::default()).await.is_err(), "an unreadable setting");
+}
+
+/// Tracker #4866. The test runs itself again to read what the page writes to stderr.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tls_port_lost_after_the_start_leaves_http_up_and_is_said_once() {
+    const AGAIN: &str = "RAGON_TEST_LATE_TLS_PORT";
+    if std::env::var_os(AGAIN).is_none() {
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_tls_port_lost_after_the_start_leaves_http_up_and_is_said_once", "--nocapture"])
+            .env(AGAIN, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{said}");
+        assert_eq!(said.matches("is already in use. Stop the program that holds it").count(), 1, "{said}");
+        return;
+    }
+    let home = Home::new();
+    home.settings(&enabled(false));
+    let stranger = std::net::TcpListener::bind(loopback()).unwrap();
+    let tls = stranger.local_addr().unwrap();
+    let tick = Duration::from_millis(25);
+    let running = public_wiring::start_on(&home.0, Front::deny(), tls, loopback(), Arc::new(|| false), tick, tick).await.unwrap().unwrap();
+    assert!(plain_get(running.http_addr, "/").await.starts_with("HTTP/1.1 404"));
+    let leaf = home.certificate(false);
+    let record = home.0.join(public_wiring::STORE).join("names.json");
+    std::fs::write(&record, format!(r#"{{"own":"{NAME}","project":null}}"#)).unwrap();
+    std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
+    tokio::time::sleep(tick * 20).await;
+    assert!(running.tls_addr().is_none());
+    assert!(plain_get(running.http_addr, "/").await.starts_with("HTTP/1.1 301"), "HTTP goes on");
+    drop(stranger);
+    for _ in 0..200 {
+        if running.tls_addr().is_some() {
+            break;
+        }
+        tokio::time::sleep(tick).await;
+    }
+    assert_eq!(running.tls_addr(), Some(tls));
+    assert_eq!(tls_get(tls, "/").await.0, leaf);
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

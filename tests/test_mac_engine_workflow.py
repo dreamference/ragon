@@ -10,6 +10,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import subprocess
 import tarfile
 from pathlib import Path
 
@@ -109,6 +110,40 @@ def test_only_the_tarball_is_uploaded_so_sha256sums_lists_it():
     assert upload["with"]["if-no-files-found"] == "error"
     # release.yml sums every file the builds upload.
     assert "find artifacts -type f" in (WORKFLOWS / "release.yml").read_text(encoding="utf-8")
+
+
+def test_the_packed_runtime_runs_the_real_image_daemon_away_from_the_signing_key(
+    tmp_path, monkeypatch
+):
+    job = load("mac-engine.yml")["jobs"]["image-daemon"]
+    assert job["needs"] == ["build"]
+    assert "environment" not in job and "continue-on-error" not in job and "if" not in job
+    assert "secrets." not in json.dumps(job)
+    run = next(s for s in job["steps"] if s.get("name") == "The daemon embeds and searches")
+    assert run["env"] == {"RAGON_RELEASE_GATE": "1"}
+    assert "sidecars/python/bin/python3" in run["run"]
+    prepare = job["steps"][job["steps"].index(run) - 1]
+    assert "tar -xzf dist/ragon-engine-macos-arm64-*.tar.gz" in prepare["run"]
+    assert 'pip install -e ".[dev]" pytest' in prepare["run"]
+    assert "pip install" not in run["run"]
+    assert "pytest -q tests/test_mac_image_daemon_real.py" in run["run"]
+    python = tmp_path / "python"
+    python.write_text('#!/bin/bash\nprintf "%s\\n" "$PYTEST_SUMMARY"\nexit "$PYTEST_STATUS"\n')
+    python.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tmp_path), prepend=":")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    for summary, status, expected in (
+        ("2 passed in 1.00s", "0", 0),
+        ("2 passed, 1 warning in 1.00s", "0", 0),
+        ("1 passed, 1 skipped in 1.00s", "0", 1),
+        ("2 passed in 1.00s", "1", 1),
+    ):
+        monkeypatch.setenv("PYTEST_SUMMARY", summary)
+        monkeypatch.setenv("PYTEST_STATUS", status)
+        result = subprocess.run(
+            ["/bin/bash", "-c", run["run"]], capture_output=True, text=True, check=False
+        )
+        assert result.returncode == expected, result.stdout + result.stderr
 
 
 def test_the_job_is_codeowned():

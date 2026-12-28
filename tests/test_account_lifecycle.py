@@ -371,3 +371,85 @@ def test_restoring_a_disabled_admin_never_revives_the_scoped_key(fx: Fixture) ->
     assert fx.store.admin_key_hashes(fx.uid) == []
     with pytest.raises(AccountsError, match="active admin session"):
         fx.store.mint_admin_key(fx.uid, session["session_id"], "ci", 60)
+
+
+def test_purge_removes_only_the_kept_accounts_phone_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = AccountsStore(primary_name="fixture", audit_sink=lambda line: True)
+    admin = store.create_user("admin", "adminpw")
+    person = store.create_user("person", "personpw")
+    roots = store.path.parent.parent / "users"
+    for user in (admin, person):
+        home = roots / user["user_id"]
+        (home / "web").mkdir(parents=True)
+        (home / "web/served-account.json").write_text(json.dumps({"user_id": user["user_id"]}))
+        (home / "ask").mkdir()
+        (home / "ask/voice").write_bytes(b"fixture")
+        (home / "night").mkdir()
+        (home / "night/task").write_bytes(b"keep")
+    life = AccountLifecycle(store)
+    life.remove("person", "admin")
+    assert (roots / person["user_id"] / "ask/voice").is_file()
+    life.purge("person", "admin", "adminpw")
+    assert not (roots / person["user_id"] / "ask/voice").exists()
+    assert (roots / admin["user_id"] / "ask/voice").read_bytes() == b"fixture"
+    assert (roots / person["user_id"] / "night/task").read_bytes() == b"keep"
+
+
+@pytest.mark.parametrize("alternate_store", [False, True])
+def test_purge_discloses_unmanaged_phone_copies(tmp_path, alternate_store):
+    store = AccountsStore(
+        tmp_path / "alternate.db" if alternate_store else None,
+        primary_name="fixture",
+        audit_sink=lambda line: True,
+    )
+    store.create_user("admin", "adminpw")
+    uid = store.create_user("person", "personpw")["user_id"]
+    data = AccountsStore.default_path().parent.parent
+    copies = [
+        tmp_path / "custom-move-root",
+        tmp_path / "custom-render",
+        data / "backups/move-threads-fixture",
+    ]
+    if alternate_store:
+        copies.append(data / "users" / uid)
+    for copy in copies:
+        (copy / "web").mkdir(parents=True)
+        (copy / "web/served-account.json").write_text(json.dumps({"user_id": uid}))
+        (copy / "ask").mkdir()
+        (copy / "ask/voice").write_bytes(b"keep")
+    life = AccountLifecycle(store)
+    removal = life.remove("person", "admin")
+    result = life.purge("person", "admin", "adminpw")
+    for message in (removal["message"], result["message"]):
+        assert uid in message
+        assert "--root" in message and "--out" in message and "backup" in message
+        if alternate_store:
+            assert "database only" in message
+    assert all((copy / "ask/voice").read_bytes() == b"keep" for copy in copies)
+
+
+def test_legacy_keep_uses_original_removal_time(fx):
+    uid = fx.uid
+    fx.store.remove_user("ana")
+    with fx.store.db:
+        fx.store.db.execute("UPDATE users SET removed = ? WHERE user_id = ?", (fx.now, uid))
+    fx.now += KEEP_SECONDS - 1
+    assert fx.life.sweep() == [] and fx.wiped == []
+    [row] = fx.life.removed()
+    assert row["userId"] == uid and row["keptUntil"] == fx.now + 1
+    fx.now += 1
+    assert fx.life.sweep() == ["ana"] and fx.wiped == ["ana"]
+    assert not fx.store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+
+
+def test_overdue_legacy_erasure_preserves_account_id_for_unmanaged_copies(fx):
+    uid = fx.uid
+    fx.store.remove_user("ana")
+    with fx.store.db:
+        fx.store.db.execute("UPDATE users SET removed = ? WHERE user_id = ?", (fx.now, uid))
+    fx.now += KEEP_SECONDS + DAY
+    assert fx.life.sweep() == ["ana"]
+    assert fx.wiped == ["ana"]
+    assert not fx.store.db.execute("SELECT 1 FROM users WHERE user_id = ?", (uid,)).fetchone()
+    assert any(uid in line and "backup" in line and "--root" in line for line in fx.lines)

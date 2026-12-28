@@ -52,6 +52,7 @@ def _supports_gnu_base64() -> bool:
     return probe.returncode == 0 and probe.stdout == base64.b64encode(content)
 
 
+@unittest.skipIf(sys.platform == "win32", "runs Ubuntu release.yml bash steps")
 @unittest.skipUnless(shutil.which("jq"), "the release step needs jq")
 class ScoopManifestTests(unittest.TestCase):
     """Run the exact release shell step with no credentials or HTTP calls."""

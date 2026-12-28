@@ -92,7 +92,7 @@ class World:
                     for r in world.records
                     if r["name"] == query["name"] and r["type"] == query["type"]
                 ]
-                return 200, {"result": found}
+                return 200, {"result": found, "result_info": {"total_count": len(found)}}
             if method == "POST":
                 world.add({k: v for k, v in body.items() if k != "ttl"})
                 return 200, {"result": {}}

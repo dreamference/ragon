@@ -364,3 +364,28 @@ def test_the_access_list_step_fails_where_a_crate_ran_no_test_or_a_red_one(tmp_p
     # It got as far as that crate's tests, so nothing else stopped it.
     assert calls[-1] == f"{crate.replace('_', '-')} root=yes"
     assert ("no access_list test ran in" in output) is (result == "none")
+
+
+def test_every_reader_of_a_service_knows_the_guard_that_the_set_up_writes():
+    """#3882: whose service it is, is judged without the guard, and only that exact text is one."""
+    crate = ROOT / "ragon-rs" / "update-rollback" / "src"
+    reader = (ROOT / "ragon-rs/supervisor/src/start_guard.rs").read_text(encoding="utf-8")
+    maker = (ROOT / "ragon-rs/supervisor/src/job_service.rs").read_text(encoding="utf-8")
+    install = (ROOT / "install.ps1").read_text(encoding="utf-8")
+    # Windows: one text before the command line.
+    written = (crate / "services.rs").read_text(encoding="utf-8")
+    assert r"""format!("\"{}\" --start={name} -- ", self.rescue.display())""" in written
+    assert r"""format!("\"{rescue}\" --start={service} -- ")""" in reader
+    assert '$Guard = "`"$Rescue`" --start=$Service-$Work -- "' in install
+    # The program, at its fixed place.
+    places = (crate / "platform.rs").read_text(encoding="utf-8")
+    rescue = (crate / "rescue.rs").read_text(encoding="utf-8")
+    assert "Ragon-Generations" in places
+    assert '.join(format!("ragon-rescue{}", std::env::consts::EXE_SUFFIX))' in places
+    assert r'WINDOWS_RESCUE: &str = r"Ragon-Generations\ragon-rescue.exe"' in reader
+    assert r'"Ragon-Generations\ragon-rescue.exe"' in install
+    assert "/usr/local/lib/ragon-generations" in places
+    assert 'MAC_RESCUE: &str = "/usr/local/lib/ragon-generations/ragon-rescue"' in reader
+    # The set-up of one service asks for its guard in the words that ragon-rescue reads.
+    assert 'const GUARD: &str = "--guard=";' in rescue
+    assert 'format!("--guard={service}")' in maker

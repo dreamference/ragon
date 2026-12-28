@@ -337,7 +337,7 @@ fn runner(store: Store, opts: &JobOptions, airgapped: Option<AirgapReader>) -> i
                 runner.run(&stop);
                 0
             });
-            return crate::windows_service::run_as_service(name, body).unwrap_or_else(|e| {
+            return crate::windows_service::run_worker_as_service(name, body).unwrap_or_else(|e| {
                 eprintln!("server job runner --service: not started by the service manager: {e}");
                 1
             });

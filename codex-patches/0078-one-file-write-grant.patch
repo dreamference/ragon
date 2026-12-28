@@ -1,0 +1,66 @@
+--- a/codex-rs/linux-sandbox/src/bwrap.rs
++++ b/codex-rs/linux-sandbox/src/bwrap.rs
+@@ -444,2 +444,3 @@
+         .collect::<Vec<_>>();
++    let granted_files = granted_file::open_all(&mut writable_roots);
+     if writable_roots.is_empty()
+@@ -645,5 +646,3 @@
+         let mount_root = symlink_target.as_deref().unwrap_or(root);
+-        bwrap_args.args.push("--bind".to_string());
+-        bwrap_args.args.push(path_to_string(mount_root));
+-        bwrap_args.args.push(path_to_string(mount_root));
++        granted_file::bind(&mut bwrap_args.args, granted_files.get(root), mount_root)?;
+         append_daemon_socket_masks(&mut bwrap_args.args, mount_root, &daemon_directories)?;
+@@ -792,2 +791,6 @@
+ 
++    // Last: the first of these is /dev/null for the masks above.
++    bwrap_args
++        .preserved_files
++        .extend(granted_files.into_values());
+     Ok(bwrap_args)
+@@ -1486,2 +1489,5 @@
+ 
++#[path = "../../ragon/granted_file.rs"]
++mod granted_file;
++
+ #[cfg(test)]
+@@ -2654,8 +2660,6 @@ mod tests {
+             .position(|window| {
+-                window
+-                    == [
+-                        "--bind",
+-                        allowed_file_str.as_str(),
+-                        allowed_file_str.as_str(),
+-                    ]
++                window[0] == "--bind-fd"
++                    && std::fs::read_link(format!("/proc/self/fd/{}", window[1]))
++                        .is_ok_and(|opened| opened == allowed_file.as_path())
++                    && window[2] == allowed_file_str
+             })
+--- a/codex-rs/linux-sandbox/src/launcher.rs
++++ b/codex-rs/linux-sandbox/src/launcher.rs
+@@ -64,3 +64,3 @@
+ 
+-fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
++pub(crate) fn translate_legacy_bwrap_fd_mounts(argv: &mut Vec<String>) -> Result<(), String> {
+     let command_separator = argv
+@@ -74,6 +74,10 @@
+     while argument_index < command_separator {
+-        if argv[argument_index] != "--ro-bind-fd" {
+-            argument_index += 1;
+-            continue;
+-        }
++        let bind = match argv[argument_index].as_str() {
++            "--ro-bind-fd" => "--ro-bind",
++            "--bind-fd" => "--bind",
++            _ => {
++                argument_index += 1;
++                continue;
++            }
++        };
+ 
+@@ -108,3 +112,3 @@
+         verified_fds.push(fd);
+-        argv[argument_index] = "--ro-bind".to_string();
++        argv[argument_index] = bind.to_string();
+         argv[argument_index + 1] = format!("/proc/self/fd/{fd}");

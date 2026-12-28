@@ -823,12 +823,7 @@ pub fn install_app_from_dmg(
         let _ = std::fs::remove_dir_all(&staging);
         return Err(error);
     }
-    let _ = std::fs::remove_dir_all(&aside);
-    if app.exists() {
-        std::fs::rename(app, &aside).with_context(|| format!("could not move {} aside", app.display()))?;
-    }
-    std::fs::rename(&staging, app)?;
-    let _ = std::fs::remove_dir_all(&aside);
+    publish_desktop_app(app, &staging, &aside)?;
     let _ = run("xattr", &[OsStr::new("-dr"), OsStr::new("com.apple.quarantine"), app.as_os_str()]);
     Ok(())
 }
@@ -862,12 +857,28 @@ pub fn install_app_from_deb(
         let _ = std::fs::remove_dir_all(&staging);
         return Err(error);
     }
-    let _ = std::fs::remove_dir_all(&aside);
-    if app.exists() {
-        std::fs::rename(app, &aside).with_context(|| format!("could not move {} aside", app.display()))?;
+    publish_desktop_app(app, &staging, &aside)?;
+    Ok(())
+}
+
+/// Publish the staged directory and restore the installed copy if publication fails.
+fn publish_desktop_app(app: &Path, staging: &Path, aside: &Path) -> anyhow::Result<()> {
+    let had_app = app.try_exists()?;
+    if had_app {
+        let _ = std::fs::remove_dir_all(aside);
+        std::fs::rename(app, aside).with_context(|| format!("could not move {} aside", app.display()))?;
     }
-    std::fs::rename(&staging, app)?;
-    let _ = std::fs::remove_dir_all(&aside);
+    if let Err(error) = std::fs::rename(staging, app) {
+        if had_app {
+            std::fs::rename(aside, app).with_context(|| {
+                format!("could not publish {} ({error}) or restore it from {}", app.display(), aside.display())
+            })?;
+        }
+        return Err(error.into());
+    }
+    if had_app {
+        let _ = std::fs::remove_dir_all(aside);
+    }
     Ok(())
 }
 
@@ -970,15 +981,38 @@ fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf,
         },
     };
     let record = parse_app_record(&text)?;
-    if !record.path.exists() {
-        println!(
-            "ℹ️  The desktop app is no longer at {}; `ragon update` stops updating it",
-            record.path.display()
-        );
-        let _ = std::fs::remove_file(&file);
-        return None;
+    if record.path.try_exists().ok()? {
+        return Some((file, record));
     }
-    Some((file, record))
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
+        // A dangling link is still the user's directory entry. Never replace it with a backup.
+        match record.path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return None,
+        }
+        let name = record.path.file_name()?.to_string_lossy();
+        let aside = record.path.with_file_name(format!(".{name}.old"));
+        match aside.symlink_metadata() {
+            Ok(meta) if root.is_none() && meta.is_dir() => {
+                match std::fs::rename(&aside, &record.path) {
+                    Ok(()) => return Some((file, record)),
+                    Err(error) => {
+                        eprintln!("⚠️  Could not restore the desktop app from {}: {error}", aside.display());
+                        return None;
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Leave the record for a later unprivileged update if recovery is unsafe or uncertain.
+            _ => return None,
+        }
+    }
+    println!(
+        "ℹ️  The desktop app is no longer at {}; `ragon update` stops updating it",
+        record.path.display()
+    );
+    let _ = std::fs::remove_file(&file);
+    None
 }
 
 /// The Homebrew formula writes this file beside the programs (scripts/publish_homebrew.sh).
@@ -3059,6 +3093,41 @@ mod tests {
 
     use super::*;
 
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn interrupted_desktop_swap_restores_the_recorded_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let record = AppRecord { path: dir.path().join("Ragon"), version: "v1".into() };
+        let file = dir.path().join(APP_RECORD);
+        let aside = dir.path().join(".Ragon.old");
+        let staging = dir.path().join(".Ragon.new");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::create_dir(&aside).unwrap();
+        std::fs::create_dir(&staging).unwrap();
+        std::fs::write(aside.join("marker"), "installed").unwrap();
+        std::fs::write(staging.join("marker"), "unfinished").unwrap();
+        std::fs::write(&file, format_app_record(&record)).unwrap();
+
+        let (_, found) = installed_app_with(&bin, None).expect("interrupted swap stays recorded");
+        assert_eq!(found, record);
+        assert_eq!(std::fs::read_to_string(record.path.join("marker")).unwrap(), "installed");
+        assert_eq!(std::fs::read_to_string(staging.join("marker")).unwrap(), "unfinished");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), format_app_record(&record));
+    }
+
+    #[test]
+    fn interrupted_desktop_swap_rolls_back_a_failed_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = dir.path().join("Ragon.app");
+        std::fs::create_dir(&app).unwrap();
+        std::fs::write(app.join("marker"), "installed").unwrap();
+        // Successful tool exits with no staged directory force the final rename to fail.
+        let result = install_app_from_dmg(&dir.path().join("app.dmg"), dir.path(), &app, &|_, _| Ok(()));
+        assert!(result.is_err());
+        assert_eq!(std::fs::read_to_string(app.join("marker")).unwrap(), "installed");
+    }
+
     /// Tracker #4169: with root's rights the record of the user's folder is a hint, never an order. The
     /// second argument is who counts as root.
     #[cfg(unix)]
@@ -3136,6 +3205,11 @@ mod tests {
         assert!(file.is_symlink() && other.exists());
         std::fs::remove_file(&file).unwrap();
         record(&folder.join("gone"));
+        let aside = folder.join(".gone.old");
+        std::fs::create_dir(&aside).unwrap();
+        assert_eq!(place(Some(me)), None);
+        assert!(file.is_file() && aside.is_dir() && !folder.join("gone").exists());
+        std::fs::remove_dir(&aside).unwrap();
         assert_eq!(place(None), None);
         assert!(!file.exists(), "the user's own update forgets an app that is gone");
     }

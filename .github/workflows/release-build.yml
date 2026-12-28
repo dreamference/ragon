@@ -1152,12 +1152,14 @@ jobs:
       # Tracker #1163: the Linux primary's own tests against the node without Python (macOS, Windows).
       # `cargo test` above built the example; a missing one fails the tests, it skips none.
       # #1118: the same for its report and its two ports.
+      # #4866, #4867: and for every sidecar port the node refuses when it is taken. The rows of that file
+      # that need another service's binary skip here, and `-rs` names them.
       - name: Test the cluster certificates and the ports against the Rust node
         run: |
           python -m pip install pytest
           RAGON_CLUSTER_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/cluster_node" \
             python -m pytest -q -rs tests/test_cluster_certificates.py tests/test_node_report.py \
-            tests/test_node_primary_ports.py
+            tests/test_node_primary_ports.py tests/test_native_service_port_conflicts.py
           # Tracker #369: the same node asks the real primary to pair.
           RAGON_PAIRING_NODE="$HOME/.cache/dreamference/ragon-codex/target/release/examples/pairing_request" \
             python -m pytest -q -rs tests/test_secondary_pairing_native.py
@@ -1314,7 +1316,7 @@ jobs:
       # Audit row 146 (tracker #843): the remote control plane's configuration, first token and owner setup
       # against NetBird's own server, in a network namespace with only loopback. The tests are #[ignore]d
       # because they need that server; the pinned image is the one release-check-suites.yml takes it from.
-      - name: Remote control plane against the real NetBird server
+      - name: Prepare the native NetBird server tests
         env:
           NETBIRD_SERVER_IMAGE: netbirdio/netbird-server:0.80.0@sha256:05b3d8d6d056e5062a2965d4d6e5d6d83f09f2bf9133947a8e5972e0e0e7a261
           CARGO_PROFILE_RELEASE_DEBUG: none
@@ -1322,16 +1324,26 @@ jobs:
         run: |
           set -euo pipefail
           container="$(docker create "$NETBIRD_SERVER_IMAGE")"
+          trap 'docker rm "$container" > /dev/null' EXIT
           docker cp "$container:/go/bin/netbird-server" "$RUNNER_TEMP/netbird-server"
-          docker rm "$container" > /dev/null
+          test -x "$RUNNER_TEMP/netbird-server"
+          command -v openssl curl
+          bwrap --die-with-parent --unshare-net --dev-bind / / /bin/true
+          export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target"
+          cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
+          PATH="$HOME/.cargo/bin:$PATH" cargo test --release -p ragon-remote-node --test native_server --no-run
+      - name: Remote control plane against the real NetBird server
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: none
+          CARGO_PROFILE_RELEASE_STRIP: debuginfo
+        run: |
+          set -euo pipefail
           export NETBIRD_SERVER_BIN="$RUNNER_TEMP/netbird-server"
           export CARGO_TARGET_DIR="$HOME/.cache/dreamference/ragon-codex/target"
           cd "$HOME/.cache/dreamference/ragon-codex/src/codex-rs"
-          native_server=(cargo test --release -p ragon-remote-node --test native_server)
-          PATH="$HOME/.cargo/bin:$PATH" "${native_server[@]}" --no-run
           PATH="$HOME/.cargo/bin:$PATH" bwrap --die-with-parent --unshare-net --dev-bind / / \
-            "${native_server[@]}" --offline -- --include-ignored 2>&1 | tee "$RUNNER_TEMP/native-server.log"
-          grep -q '^test result: ok\. 2 passed;' "$RUNNER_TEMP/native-server.log" || { echo "::error::the two NetBird server tests did not both run"; exit 1; }
+            cargo test --release -p ragon-remote-node --test native_server --offline -- --include-ignored 2>&1 | tee "$RUNNER_TEMP/native-server.log"
+          grep -q '^test result: ok\. 2 passed; 0 failed; 0 ignored;' "$RUNNER_TEMP/native-server.log" || { echo "::error::the two NetBird server tests did not both pass"; exit 1; }
       # The vendor commands the patches remove stay removed: typed into the built ragon on a
       # pseudo-terminal, with a stand-in model server.
       - name: Check the removed commands are refused by the built ragon

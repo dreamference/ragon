@@ -24,3 +24,18 @@ def test_windows_runs_the_lib_unit_tests_of_the_supervisor():
         line.startswith("cargo test") and "-p ragon-supervisor" in line and "--lib" in line
         for line in lines
     ), "no cargo test -p ragon-supervisor --lib in the step"
+
+
+def test_windows_runs_the_native_stop_of_an_advisor_that_reads_nothing():
+    """The file is empty on every other system, and a run of no test exits 0: the count is checked."""
+    source = ROOT / "ragon-rs" / "supervisor" / "tests" / "advisor_stage_windows.rs"
+    text = source.read_text(encoding="utf-8")
+    assert "#![cfg(windows)]" in text
+    tests = text.count("#[test]")
+    found = [s for s in steps("windows.yml") if "--test advisor_stage_windows" in s.get("run", "")]
+    assert len(found) == 1, "one step of windows.yml runs advisor_stage_windows.rs"
+    assert found[0].get("if") == "${{ !cancelled() }}" and not found[0].get("continue-on-error")
+    run = found[0]["run"]
+    assert "cargo test --release -p ragon-supervisor --test advisor_stage_windows 2>&1" in run
+    assert "if ($code -ne 0) { exit $code }" in run
+    assert f'-match "^test result: ok\\. {tests} passed")) {{ throw' in run

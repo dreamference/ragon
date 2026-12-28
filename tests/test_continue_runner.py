@@ -129,3 +129,24 @@ def test_session_returns_1_when_vscode_binary_disappears(runner, monkeypatch, ca
     monkeypatch.setattr(ContinueInstaller, "get_vscode_executable", classmethod(lambda cls: None))
     assert runner.run_session() == 1
     assert "❌ Failed to launch" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("local, provisioned", [(True, True), (True, False), (False, True)])
+def test_continue_credentials_match_the_endpoint(runner, local, provisioned):
+    from secrets import token_hex
+
+    from dreamference.node.service_key import ServiceKey, is_private_path
+
+    key = "sk-ragon-" + token_hex(24)
+    if provisioned:
+        ServiceKey.write(key)
+    if local:
+        runner.config.vllm_host = "http://localhost:8000"
+    path = runner.ensure_continue_config()
+    data = json.loads(path.read_text())
+    for model in [*data["models"], data["tabAutocompleteModel"]]:
+        if local and provisioned:
+            assert model.get("apiKey") == key
+            assert is_private_path(path)
+        else:
+            assert "apiKey" not in model

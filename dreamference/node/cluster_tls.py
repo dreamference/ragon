@@ -74,6 +74,12 @@ class ClusterTls:
         return Path(DIRECTORY).expanduser()
 
     @classmethod
+    def has_node_files(cls, folder: Path | None = None) -> bool:
+        """Whether this machine has a node's certificate, so opens a port for its primary."""
+        home = folder or cls.directory()
+        return all((home / name).is_file() for name in (NODE_FILE, TRUST_FILE))
+
+    @classmethod
     def node_name(cls, node_id: str) -> str:
         """Returns the name in a node's certificate: the `server_hostname` to connect with.
 

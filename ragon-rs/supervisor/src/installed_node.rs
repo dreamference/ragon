@@ -102,12 +102,16 @@ pub const DISPLAY_NAME: &str = "Ragon node model server";
 /// Find the installed node by its service command line. If a command line is unreadable,
 /// ownership is unknown: both the service key and the display name can be custom.
 pub fn among(services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
+    among_guarded(&crate::start_guard::rescue(), services)
+}
+
+fn among_guarded(rescue: &str, services: &[Service]) -> Result<Option<FoundNode>, Unsure> {
     let entry = |(name, line): &Service| {
         let line = match line {
             Ok(line) => line,
             Err(Closed { reason, .. }) => return Some(Entry::Unread(format!("the service {name} cannot be read: {reason}"))),
         };
-        let words = split_windows(line);
+        let words = split_windows(crate::start_guard::read(rescue, name, line).own);
         let at = words.windows(3).position(|three| three == ["server", "run", "--service"])?;
         Some(match crate::cli::parse(&words[at + 1..]) {
             Ok(options) => Entry::Node(FoundNode { name: name.clone(), program: PathBuf::from(&words[0]), state: options.state_dir }),
@@ -133,12 +137,13 @@ pub enum Registered {
 /// is the one `server install` writes: ragon, then `server run --service --name <service>
 /// --state-dir`. Where that ragon lies is not asked: the folder on PATH is a link, and an update
 /// moves the program. `own_program` is the file name of the program that asks (a drill's, or a
-/// renamed one). Capitals make no difference to Windows.
-pub fn registered(service: &str, own_program: &str, line: Option<&str>, account: Option<&str>) -> Registered {
+/// renamed one), `rescue` that of the guard that may stand before the line (src/start_guard.rs).
+/// Capitals make no difference to Windows.
+pub fn registered(service: &str, own_program: &str, rescue: &str, line: Option<&str>, account: Option<&str>) -> Registered {
     let (Some(line), Some(account)) = (line, account) else {
         return if line.is_none() && account.is_none() { Registered::Nothing } else { Registered::Foreign };
     };
-    let line = line.trim_start().to_lowercase();
+    let line = crate::start_guard::read(rescue, service, line).own.trim_start().to_lowercase();
     let words = split_windows(&line);
     let service = service.to_lowercase();
     let [exe, rest @ ..] = words.as_slice() else { return Registered::Foreign };
@@ -151,6 +156,11 @@ pub fn registered(service: &str, own_program: &str, line: Option<&str>, account:
         && rest.len() > 6
         && rest[..6] == ["server", "run", "--service", "--name", service.as_str(), "--state-dir"];
     if ours { Registered::Node { own_account: account.to_lowercase() == format!(r"nt service\{service}") } } else { Registered::Foreign }
+}
+
+/// The file name of this program, for [`registered`].
+pub fn own_program() -> String {
+    std::env::current_exe().ok().and_then(|exe| Some(exe.file_name()?.to_string_lossy().into_owned())).unwrap_or_default()
 }
 
 /// The words of a Windows command line, as `CommandLineToArgvW` reads what
@@ -285,6 +295,8 @@ pub mod services {
 mod tests {
     use super::*;
 
+    const RESCUE: &str = r"C:\Program Files\Ragon-Generations\ragon-rescue.exe";
+
     #[test]
     fn one_node_is_known_only_when_nothing_else_may_be_one() {
         let node = |name: &str| FoundNode { name: name.into(), program: "/x/ragon".into(), state: format!("/{name}").into() };
@@ -416,17 +428,26 @@ mod tests {
         words.extend(crate::cli::run_args(&options, true));
         let made = crate::cli::windows_command_line(&words);
         let own = r"NT SERVICE\ragon-node";
-        let judge = |line: &str, account: &str| registered("ragon-node", "ragon.exe", Some(line), Some(account));
+        let judge = |line: &str, account: &str| registered("ragon-node", "ragon.exe", RESCUE, Some(line), Some(account));
         let node = |own_account| Registered::Node { own_account };
 
         assert_eq!(judge(&made, own), node(true));
-        assert_eq!(registered("RAGON-Node", "ragon.exe", Some(&made), Some("nt service\\Ragon-NODE")), node(true));
+        assert_eq!(registered("RAGON-Node", "ragon.exe", RESCUE, Some(&made), Some("nt service\\Ragon-NODE")), node(true));
         assert_eq!(judge(&made.replace("Program Files\\Ragon", "PATH link"), own), node(true), "through the link on PATH");
         assert_eq!(judge(&made.replace("ragon.exe", "ragon-supervisor.exe"), own), node(true));
-        assert_eq!(registered("ragon-node", "Drill.exe", Some(&made.replace("ragon.exe", "drill.exe")), Some(own)), node(true));
+        assert_eq!(registered("ragon-node", "Drill.exe", RESCUE, Some(&made.replace("ragon.exe", "drill.exe")), Some(own)), node(true));
         for account in ["LocalSystem", r"NT AUTHORITY\LocalService", r"DOMAIN\shared$", r"NT SERVICE\ragon-node-2", ""] {
             assert_eq!(judge(&made, account), node(false), "{account}");
         }
+
+        // Tracker #3882: the guard of update rollback changes nothing about whose service it is.
+        let guarded = format!("{}{made}", crate::start_guard::before(RESCUE, "ragon-node"));
+        assert_eq!(judge(&guarded, own), node(true));
+        assert_eq!(judge(&guarded, "LocalSystem"), node(false));
+        assert_eq!(judge(&guarded.replace("ragon-rescue.exe", "wrap.exe"), own), Registered::Foreign);
+        assert_eq!(judge(&guarded.replace("--start=ragon-node ", "--start=other "), own), Registered::Foreign);
+        let found = among_guarded(RESCUE, &[("ragon-node".into(), Ok(guarded))]).unwrap().unwrap();
+        assert_eq!((found.program, found.state), (PathBuf::from(&words[0]), PathBuf::from(r"C:\Program Data\R")));
 
         let tail = made.split_once("\" ").unwrap().1;
         for line in [
@@ -444,7 +465,7 @@ mod tests {
         ] {
             assert_eq!(judge(&line, own), Registered::Foreign, "{line}");
         }
-        assert_eq!(registered("ragon-node", "ragon.exe", None, None), Registered::Nothing);
-        assert_eq!(registered("ragon-node", "ragon.exe", Some(&made), None), Registered::Foreign, "half read");
+        assert_eq!(registered("ragon-node", "ragon.exe", RESCUE, None, None), Registered::Nothing);
+        assert_eq!(registered("ragon-node", "ragon.exe", RESCUE, Some(&made), None), Registered::Foreign, "half read");
     }
 }

@@ -272,6 +272,47 @@ fn switch_off_or_another_node_has_no_page_and_no_sender() {
     assert!(recorded.asked.borrow().is_empty());
 }
 
+/// Tracker #4866. The test runs itself again to read what the watchdog writes to stderr.
+#[test]
+fn a_page_port_lost_before_this_machine_became_primary_is_said_once() {
+    const AGAIN: &str = "RAGON_TEST_LATE_PAGE_PORT";
+    if std::env::var_os(AGAIN).is_none() {
+        let name = "status_tests::a_page_port_lost_before_this_machine_became_primary_is_said_once";
+        let ran = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(AGAIN, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stderr);
+        assert!(ran.status.success(), "{said}");
+        let advice = "is already in use. Stop the program that holds it";
+        assert_eq!(said.matches(advice).count(), 1, "{said}");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let ledger = dir.path().join("ledger");
+    FileLedger::initialize_verified_install(&ledger).unwrap();
+    let paths = folder(dir.path(), "http://127.0.0.1:6167");
+    airgap(&paths, "on");
+    let stranger = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = stranger.local_addr().unwrap().port();
+    let mut console = Console::new(ledger, paths, Recorded::default()).on_port(port);
+    let calls = RefCell::default();
+    let mut step = |console: &mut Console<Recorded>, role: Role| {
+        let mut probes = healthy(NOW);
+        probes.role = role;
+        console.step(enabled(), &mut probes, &mut Manager(&calls), NOW)
+    };
+    step(&mut console, Role::NonPrimary);
+    for _ in 0..3 {
+        assert_eq!(step(&mut console, Role::Primary), Outcome::Healthy);
+        assert!(console.addresses().is_empty());
+    }
+    drop(stranger);
+    step(&mut console, Role::Primary);
+    assert_eq!(console.addresses()[0].port(), port);
+}
+
 #[test]
 fn the_page_owns_port_3197_on_loopback_only() {
     let board = Board::default();

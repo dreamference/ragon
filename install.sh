@@ -279,9 +279,8 @@ kernel_meets_floor() {
 # system RAM is 4.5-7.3% slower to decode, 29-32% slower to prefill and loads 3-5x slower, so the weights,
 # the drafter and the KV page pool must sit in the carve-out. Keep these equal to STRIX_* in
 # dreamference/hardware/gpu_platform.py (a test does).
-STRIX_FULL_MIN_VRAM_GB=48    # a 128 GB machine with 64 GiB (68.7 GB) reserved: full speed
+STRIX_MIN_VRAM_GB=60       # the least that starts one session; a 128 GB machine reserves 64 GiB (68.7 GB)
 STRIX_FULL_MIN_RAM_GB=24   # Linux beside it
-STRIX_ENTRY_MIN_VRAM_GB=34   # a 64 GB machine with 36-40 GB reserved: an entry node
 STRIX_ENTRY_MIN_RAM_GB=16
 
 # Prints what the memory is on a Strix Halo and sets STRIX_TIER (full, entry or none) and STRIX_WHY.
@@ -310,15 +309,15 @@ strix_memory_facts() {
     say "   memory: GPU carve-out $(( best_vram * 10 / 1073741824 / 10 )).$(( best_vram * 10 / 1073741824 % 10 )) GiB, GTT $(( best_gtt * 10 / 1073741824 / 10 )).$(( best_gtt * 10 / 1073741824 % 10 )) GiB, RAM seen by Linux $(( ram * 10 / 1073741824 / 10 )).$(( ram * 10 / 1073741824 % 10 )) GiB ($(( ram_avail_kb / 1048576 )) GiB available), machine $(( (ram + best_vram) / 1073741824 )) GiB"
     say "   kernel $(uname -r), command line options:${options:- none of amdgpu.*, ttm.*, iommu}"
     STRIX_TIER="none"
-    local setting="the firmware's UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory (64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine)"
-    if [ "$best_vram" -ge $(( STRIX_FULL_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_FULL_MIN_RAM_GB * 1000000000 )) ]; then
+    local setting="the firmware's UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory (64 GB on a 128 GB machine; a 64 GB machine is client only)"
+    if [ "$best_vram" -ge $(( STRIX_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_FULL_MIN_RAM_GB * 1000000000 )) ]; then
         STRIX_TIER="full"
         say "   memory: the carve-out holds the model, its drafter and the KV pool: full speed."
-    elif [ "$best_vram" -ge $(( STRIX_ENTRY_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_ENTRY_MIN_RAM_GB * 1000000000 )) ]; then
+    elif [ "$best_vram" -ge $(( STRIX_MIN_VRAM_GB * 1000000000 )) ] && [ "$ram" -ge $(( STRIX_ENTRY_MIN_RAM_GB * 1000000000 )) ]; then
         STRIX_TIER="entry"
         say "   memory: an entry node: fewer conversations at once."
-    elif [ "$best_vram" -lt $(( STRIX_ENTRY_MIN_VRAM_GB * 1000000000 )) ]; then
-        STRIX_WHY="the GPU carve-out is $(( best_vram * 10 / 1073741824 / 10 )).$(( best_vram * 10 / 1073741824 % 10 )) GiB, below the $STRIX_ENTRY_MIN_VRAM_GB GB the model, its drafter and the KV pool need. Set $setting. Ragon never runs silently from borrowed system RAM (about 30% slower to prefill, 5-7% slower to decode, 3-5x slower to load) and never changes firmware, the boot loader or kernel arguments"
+    elif [ "$best_vram" -lt $(( STRIX_MIN_VRAM_GB * 1000000000 )) ]; then
+        STRIX_WHY="the GPU carve-out is $(( best_vram * 10 / 1073741824 / 10 )).$(( best_vram * 10 / 1073741824 % 10 )) GiB, below the $STRIX_MIN_VRAM_GB GB the model, its drafter, the KV pool and the engine's reserve need. Set $setting. Ragon never runs silently from borrowed system RAM (about 30% slower to prefill, 5-7% slower to decode, 3-5x slower to load) and never changes firmware, the boot loader or kernel arguments"
     else
         STRIX_WHY="the carve-out is too large: Linux is left $(( ram * 10 / 1073741824 / 10 )).$(( ram * 10 / 1073741824 % 10 )) GiB of RAM, below the $STRIX_ENTRY_MIN_RAM_GB GB it needs beside the GPU's memory. Set $setting. Ragon never changes firmware, the boot loader or kernel arguments"
     fi
@@ -423,13 +422,38 @@ mac_remote_login_state() {
 mac_pairing_enabled() {
     local config="$HOME/.config/dreamference/config.toml"
     [ -f "$config" ] || return 1
+    # A python3 with tomllib reads the file as Ragon does; a malformed one is off. Apple's
+    # python3 (3.9, or 3.8) has none: like install.ps1, read only the literal
+    # `node_pairing_v2 = true` of one [features] table, with strings and comments taken out first.
     python3 -I - "$config" 2>/dev/null <<'PYTHON'
+import re
 import sys
-import tomllib
 
-with open(sys.argv[1], "rb") as config:
-    enabled = tomllib.load(config).get("features", {}).get("node_pairing_v2")
-sys.exit(0 if enabled is True else 1)
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+if tomllib:
+    with open(sys.argv[1], "rb") as config:
+        features = tomllib.load(config).get("features")  # a malformed file exits 1
+    sys.exit(0 if isinstance(features, dict) and features.get("node_pairing_v2") is True else 1)
+
+with open(sys.argv[1], encoding="utf-8") as config:
+    text = config.read()
+# A multiline string may end in one or two quotes of its own before the closing three.
+strings = r'(?s)"""(?:\\.|(?!""")[^\\])*"{3,5}|\x27{3}(?:(?!\x27{3}).)*\x27{3,5}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|#[^\r\n]*'
+text = re.sub(strings, lambda found: "" if found[0].startswith("#") else '""', text)
+tables = switches = 0
+inside = False
+for line in text.splitlines():
+    if re.match(r"\s*\[", line):
+        inside = bool(re.fullmatch(r"\s*\[\s*features\s*\]\s*", line))
+        tables += inside
+    elif inside and re.match(r"\s*node_pairing_v2\s*=", line):
+        if not re.fullmatch(r"\s*node_pairing_v2\s*=\s*true\s*", line):
+            sys.exit(1)
+        switches += 1
+sys.exit(0 if tables == 1 and switches == 1 else 1)
 PYTHON
 }
 
@@ -511,6 +535,9 @@ mac_undo_remote_login() {
     [ -d "$MAC_SSH_RECEIPT" ] || { say "The installer has no Remote Login (SSH) change to undo."; return 0; }
     [ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ] \
         || fail "Undo Remote Login locally on the Mac. Disabling it can disconnect SSH sessions."
+    # sudo drops the SSH session's variables, so under it an SSH session cannot be told apart.
+    [ -z "${SUDO_USER:-}" ] \
+        || fail "Run the undo without sudo, in a terminal on the Mac: it asks for the administrator password itself."
     mac_ssh_consent "Turning off macOS Remote Login (SSH) blocks network SSH sign-ins and may disconnect SSH sessions." \
         "Restore Remote Login (SSH) to off? [y/N]" || return 0
     SUDO=""
@@ -1139,7 +1166,11 @@ fit_check() {
     say "🔎 fit: $word ($chip${mem:+, $mem GB})"
     if [ "$tier" = client ] && [ "$ROLE" = "node" ] && [ "$MAC_NODE" = 0 ]; then
         sentence="$(sh "$1" 2>/dev/null < /dev/null | awk '/^  Tier:/ { t = 1; next } t && NF && !s { sub(/^ +/, ""); s = $0 } END { print s }')" || sentence=""
-        fail "this machine cannot be a Ragon node: ${sentence:-it is client only.} Nothing was installed. Install the client here (--role client) and use a node on your network."
+        sentence="${sentence:-it is client only.}"
+        # Only a node somebody asked for stops here; the default role becomes the client.
+        [ "$ROLE_DEFAULTED" = 1 ] || fail "this machine cannot be a Ragon node: $sentence Nothing was installed. Install the client here (--role client) and use a node on your network."
+        say "⚠️  Not installing the node: $sentence Installing the client."
+        ROLE="client"
     fi
     if [ "$short" -gt 0 ] 2>/dev/null && [ "$MAC_NODE" = 0 ]; then
         step off "⚠️  disk: free $short GB more before the node's model download"

@@ -354,10 +354,39 @@ impl Running {
     }
 }
 
+/// Why the page did not start. A taken port ends the whole server; anything else only the page.
+#[derive(Debug)]
+pub enum StartError {
+    PortTaken(String),
+    Other(String),
+}
+
+impl std::fmt::Display for StartError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (StartError::PortTaken(why) | StartError::Other(why)) = self;
+        f.write_str(why)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+impl From<String> for StartError {
+    fn from(why: String) -> StartError {
+        StartError::Other(why)
+    }
+}
+
+fn not_bound(addr: SocketAddr, error: std::io::Error) -> StartError {
+    match error.kind() {
+        std::io::ErrorKind::AddrInUse => StartError::PortTaken(ragon_supervisor::firewall::port_taken(addr.port())),
+        _ => StartError::Other(format!("cannot listen on {addr}: {error}")),
+    }
+}
+
 /// Starts the public listeners when the node's setting asks for them. `airgap_on` is the level check
 /// (true when it is on or cannot be read). Ok(None) is "off, nothing started"; Err is the sentence for
 /// stderr, and nothing is left running.
-pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>, front: Front) -> Result<Option<Running>, String> {
+pub async fn start(home: &Path, airgap_on: Arc<dyn Fn() -> bool + Send + Sync>, front: Front) -> Result<Option<Running>, StartError> {
     start_on(
         home,
         front,
@@ -379,7 +408,7 @@ pub async fn start_on(
     airgap_on: Arc<dyn Fn() -> bool + Send + Sync>,
     airgap_check: Duration,
     reload_every: Duration,
-) -> Result<Option<Running>, String> {
+) -> Result<Option<Running>, StartError> {
     let path = home.join(SETTINGS);
     if read_settings(&path)?.is_none() {
         return Ok(None);
@@ -389,19 +418,19 @@ pub async fn start_on(
     if airgap_on() {
         // Attempt both records even if one inode cannot be updated.
         let spent = permit.and_then(|grant| grant.spend());
-        return Err(match (spent, record_off(&path, &settings)) {
+        let why = match (spent, record_off(&path, &settings)) {
             (_, Ok(())) => "/airgapped is on: the public page is recorded as off".to_owned(),
             (Ok(()), Err(error)) => format!("/airgapped is on: the public restart permission is spent ({error})"),
             (Err(grant), Err(setting)) => format!("/airgapped is on: cannot record shutdown ({grant}; {setting})"),
-        });
+        };
+        return Err(why.into());
     }
     let permit = permit?;
     let Front { router: front, signin, server } = front;
     let names = LiveNames::open(home.join(STORE), &settings.name, settings.staging, front);
     let tls = public_cert::reloadable_tls_config(names.clone()).map_err(|error| error.to_string())?;
     let secret = RouteSecret::new(read_credential(home)?).map_err(|e| e.to_string())?;
-    permit.spend()?;
-    if !tls_addr.ip().is_loopback() { return Err("public TLS requires a loopback address".into()); }
+    if !tls_addr.ip().is_loopback() { return Err("public TLS requires a loopback address".to_owned().into()); }
     let bound_tls = Arc::new(std::sync::OnceLock::new());
     let bound = bound_tls.clone();
     let tag = secret.clone();
@@ -412,10 +441,12 @@ pub async fn start_on(
         let _ = bound.set(addr);
         Ok(listener)
     };
-    let initial = if names.can_serve_tls() { Some(bind_tls().map_err(|e| e.to_string())?) } else { None };
-    let http_listener = public::bind_loopback(http_addr).map_err(|error| format!("cannot listen on {http_addr}: {error}"))?;
+    let initial = if names.can_serve_tls() { Some(bind_tls().map_err(|error| not_bound(tls_addr, error))?) } else { None };
+    let http_listener = public::bind_loopback(http_addr).map_err(|error| not_bound(http_addr, error))?;
     let http_addr = http_listener.local_addr().map_err(|e| e.to_string())?;
     let http_listener = PlainListener::with_credential(http_listener, secret.clone(), Arc::new(public::is_route_source)).map_err(|error| error.to_string())?;
+    // Only now: a start that finds a port taken leaves the permission as it was.
+    permit.spend()?;
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let stop_signal = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
         let _ = rx.wait_for(|stopped| *stopped).await;
@@ -455,11 +486,26 @@ pub async fn start_on(
     let tls_task = tokio::spawn(async move {
         let listener = match initial {
             Some(listener) => listener,
-            None => loop {
-                tokio::select! {
-                    _ = tls_stop.wait_for(|s| *s) => return Ok(()),
-                    _ = tokio::time::sleep(reload_every) => {
-                        if names.can_serve_tls() { break bind_tls()?; }
+            None => {
+                let mut said = None;
+                loop {
+                    tokio::select! {
+                        _ = tls_stop.wait_for(|s| *s) => return Ok(()),
+                        _ = tokio::time::sleep(reload_every) => {}
+                    }
+                    if !names.can_serve_tls() {
+                        continue;
+                    }
+                    // HTTP answers already and goes on: a port lost since the start is said once and tried again.
+                    match bind_tls() {
+                        Ok(listener) => break listener,
+                        Err(error) => {
+                            let why = not_bound(tls_addr, error).to_string();
+                            if said.as_ref() != Some(&why) {
+                                eprintln!("the public page has no TLS yet and tries again: {why}");
+                                said = Some(why);
+                            }
+                        }
                     }
                 }
             }

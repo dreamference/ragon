@@ -25,6 +25,7 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
+from dreamference.config.port_claim import PortClaim
 
 GOOGLE_CONTAINER_NAME: Final[str] = "dreamference-gmail"
 # Python 3.14.7 slim, the multi-architecture index, pinned by digest: the Google service holds
@@ -281,6 +282,7 @@ class GoogleService:
             check=False,
             env={**os.environ, SECRET_ENV: secret},
         )
+        result = PortClaim.published(result, GOOGLE_HOST_PORT)
         if result.returncode != 0:
             cls.problem = f"Could not start the Google service: {result.stderr.strip()[:200]}"
         return result.returncode == 0

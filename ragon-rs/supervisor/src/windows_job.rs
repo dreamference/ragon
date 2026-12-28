@@ -49,6 +49,22 @@ pub struct JobLimits {
     pub max_processes: u32,
 }
 
+/// Puts this process in a Job Object of its own for the rest of its life: when it ends, however it
+/// ends, everything it started ends too.
+///
+/// # Errors
+/// Windows made no job, or would not take this process into it.
+pub fn end_all_with_this_process() -> io::Result<()> {
+    let job = Job::new()?;
+    // SAFETY: a valid job handle and the pseudo-handle of this process.
+    if unsafe { AssignProcessToJobObject(job.0, GetCurrentProcess()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // Closing the handle is what kills: only the end of this process may.
+    std::mem::forget(job);
+    Ok(())
+}
+
 /// `percent` of one processor as Windows counts it: hundredths of a percent of all of them. None when
 /// that is the whole machine.
 fn cpu_rate(percent: u32, processors: u32) -> Option<u32> {

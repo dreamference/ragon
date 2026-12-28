@@ -35,6 +35,7 @@ powershell -ExecutionPolicy Bypass -File .\fit.ps1
 - **Model server (`ragon-serve.exe`)**: runs directly on the Radeon GPU.
 - **A Windows service (`ragon-node`)**: starts the model server with Windows and restarts it if memory runs short.
 - **A second Windows service (`ragon-node-jobs`)**: runs the jobs that other machines send, under an account that cannot read the node's keys. `ragon-node` starts and stops it.
+- **A third Windows service (`ragon-node-night`)**: works the Night Shift tasks that other machines hand over, under another such account. `ragon-node` starts and stops it too.
 - **Terminal agent, web UI and desktop app**: `ragon`, `ragon web`, `ragon-app`, `ragon server start|stop|status` and `ragon audit egress` (checks what reaches the network) are installed for your Windows account.
 
 ## SSH for pairing

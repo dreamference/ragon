@@ -1145,18 +1145,22 @@ impl ChatRepos {
         repo: &str,
     ) -> std::io::Result<()> {
         let _io_guard = self.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut current = load_current_repos(codex_home);
+        let mut current = load_current_repos_to_change(codex_home)?;
         current.insert(chat_key.to_string(), repo.to_string());
         save_current_repos(codex_home, &current)
     }
 
     /// Clears `current_repo[chat_key]` in `$CODEX_HOME/chat-repos/current.json` and returns the previous repo.
-    pub fn clear_current_repo(&self, codex_home: &Path, chat_key: &str) -> Option<String> {
+    pub fn clear_current_repo(
+        &self,
+        codex_home: &Path,
+        chat_key: &str,
+    ) -> std::io::Result<Option<String>> {
         let _io_guard = self.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut current = load_current_repos(codex_home);
+        let mut current = load_current_repos_to_change(codex_home)?;
         let prev = current.remove(chat_key);
-        let _ = save_current_repos(codex_home, &current);
-        prev
+        save_current_repos(codex_home, &current)?;
+        Ok(prev)
     }
 
     /// Reads `current_repo[chat_key]` from `$CODEX_HOME/chat-repos/current.json`.
@@ -1647,7 +1651,8 @@ pub fn current_repos_path(codex_home: &Path) -> PathBuf {
     root_dir(codex_home).join("current.json")
 }
 
-/// Reads `$CODEX_HOME/chat-repos/current.json` (`chat_key -> repo`).
+/// Reads `$CODEX_HOME/chat-repos/current.json` (`chat_key -> repo`) to look something up: empty when
+/// missing or unreadable. What is saved back comes from `load_current_repos_to_change`.
 pub fn load_current_repos(codex_home: &Path) -> HashMap<String, String> {
     let Ok(text) = std::fs::read_to_string(current_repos_path(codex_home)) else {
         return HashMap::new();
@@ -1658,6 +1663,16 @@ pub fn load_current_repos(codex_home: &Path) -> HashMap<String, String> {
     map.into_iter()
         .filter_map(|(k, v)| Some((k, v.as_str()?.to_string())))
         .collect()
+}
+
+/// Reads the chats' current repositories to save them back whole: empty only when there is no file yet.
+fn load_current_repos_to_change(codex_home: &Path) -> std::io::Result<HashMap<String, String>> {
+    let read = || match std::fs::read_to_string(current_repos_path(codex_home)) {
+        Ok(text) => Ok(serde_json::from_str::<HashMap<String, String>>(&text)?),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(HashMap::new()),
+        Err(err) => Err(err),
+    };
+    read().map_err(|err| unreadable("current.json", &err))
 }
 
 /// Atomically writes `$CODEX_HOME/chat-repos/current.json` via a temp file + rename (`0600`).
@@ -1710,11 +1725,35 @@ pub fn count_porcelain_lines_sync(server: &Server, checkout_dir: &Path) -> u32 {
     buf.split(|&b| b == b'\n').filter(|line| !line.is_empty()).count() as u32
 }
 
-/// Reads `$CODEX_HOME/chat-repos/index.json` (empty list when missing).
+/// Reads `$CODEX_HOME/chat-repos/index.json` to look something up: empty when missing or unreadable,
+/// without the records that cannot be read. What is saved back comes from `load_index_to_change`.
 pub fn load_index(codex_home: &Path) -> Vec<CheckoutRecord> {
     let Ok(text) = std::fs::read_to_string(index_path(codex_home)) else { return Vec::new() };
     let Ok(Value::Array(items)) = serde_json::from_str::<Value>(&text) else { return Vec::new() };
     items.iter().filter_map(CheckoutRecord::from_json).collect()
+}
+
+/// Reads the index to save it back whole: empty only when there is no file yet. Anything else that
+/// cannot be read is an error, or the save would erase the checkouts it hides.
+fn load_index_to_change(codex_home: &Path) -> std::io::Result<Vec<CheckoutRecord>> {
+    let read = || {
+        let text = match std::fs::read_to_string(index_path(codex_home)) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+        let items: Vec<Value> = serde_json::from_str(&text)?;
+        items
+            .iter()
+            .map(|item| CheckoutRecord::from_json(item).ok_or_else(|| std::io::Error::other("a record in it is damaged")))
+            .collect()
+    };
+    read().map_err(|err| unreadable("index.json", &err))
+}
+
+/// The error for a file under `chat-repos/` that is left as it is because it cannot be read.
+fn unreadable(name: &str, err: &std::io::Error) -> std::io::Error {
+    std::io::Error::new(err.kind(), format!("chat-repos/{name} cannot be read, so it was not changed: {err}"))
 }
 
 /// Atomically writes `$CODEX_HOME/chat-repos/index.json` via a temp file + rename (`0600`).
@@ -1778,11 +1817,14 @@ pub fn is_repo_thread(codex_home: &Path, thread_id: &str) -> bool {
 /// Appends `thread_id` to `app_threads` on the checkout record in `$CODEX_HOME/chat-repos/index.json`
 /// whose `dir` matches `cwd` (after canonicalisation when the folder exists on disk), writing the index whole.
 pub fn record_app_thread(codex_home: &Path, cwd: &Path, thread_id: &str) -> std::io::Result<bool> {
-    if thread_id.is_empty() || !is_repo_checkout(codex_home, cwd) {
+    if thread_id.is_empty() {
+        return Ok(false);
+    }
+    let mut records = load_index_to_change(codex_home)?;
+    if !is_repo_checkout(codex_home, cwd) {
         return Ok(false);
     }
     let canonical = cwd.canonicalize().ok();
-    let mut records = load_index(codex_home);
     let mut matched = false;
     let mut changed = false;
     for record in &mut records {
@@ -2666,7 +2708,16 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
     }
 
-    let snapshot = load_index(&server.config.codex_home);
+    let snapshot = {
+        let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
+        load_index_to_change(&server.config.codex_home)
+    };
+    let snapshot = match snapshot {
+        Ok(records) => records,
+        Err(err) => {
+            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+        }
+    };
     let existing_snapshot = if let Some(tid) = requested_thread {
         let Some(rec) = snapshot.iter().find(|r| r.thread == tid && r.repo == forge_repo.repo).cloned() else {
             return json_response(
@@ -2775,6 +2826,7 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         };
 
     let candidate_dir_str = candidate_worktree_dir.to_string_lossy().into_owned();
+    let new_branch = candidate_branch.clone();
     let now = now_secs();
 
     enum OpenIndexOutcome {
@@ -2789,13 +2841,17 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
             remove_branch: Option<String>,
         },
         NotFound(String),
+        ReadErr(String),
         SaveErr(String),
     }
 
-    let outcome = {
+    let outcome = 'index: {
         let _idx_guard = server.chat_repos.index_lock.lock().await;
         let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut records = load_index(&server.config.codex_home);
+        let mut records = match load_index_to_change(&server.config.codex_home) {
+            Ok(records) => records,
+            Err(e) => break 'index OpenIndexOutcome::ReadErr(e.to_string()),
+        };
         if let Some(tid) = requested_thread {
             if let Some(item) = records.iter_mut().find(|r| r.thread == tid && r.repo == forge_repo.repo) {
                 item.last_used = now;
@@ -2895,6 +2951,13 @@ async fn open_repo(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         OpenIndexOutcome::NotFound(msg) => {
             return json_response(StatusCode::NOT_FOUND, json!({ "error": msg }));
         }
+        // No record names the worktree this request made, and nothing is in it yet.
+        OpenIndexOutcome::ReadErr(err) => {
+            if created_new_worktree {
+                cleanup_losing_worktree(&server, &base_git, &candidate_worktree_dir, new_branch.as_deref()).await;
+            }
+            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
+        }
         OpenIndexOutcome::SaveErr(err) => {
             return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
         }
@@ -2955,9 +3018,18 @@ async fn repo_off(State(server): State<Arc<Server>>, headers: HeaderMap, body: B
         return json_response(StatusCode::BAD_REQUEST, json!({ "error": "valid bridge and chat are required" }));
     }
     let chat_key = chat_key_of(bridge, chat);
-    let prev_repo = server
+    let prev_repo = match server
         .chat_repos
-        .clear_current_repo(&server.config.codex_home, &chat_key);
+        .clear_current_repo(&server.config.codex_home, &chat_key)
+    {
+        Ok(prev) => prev,
+        Err(err) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": err.to_string() }),
+            );
+        }
+    };
     let records = load_index(&server.config.codex_home);
     let matching_record = prev_repo
         .as_deref()
@@ -5186,6 +5258,31 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         Ok(false) => {}
     }
 
+    if let Err(err) = {
+        let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
+        load_index_to_change(&server.config.codex_home)
+    } {
+        return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+    }
+
+    let prev_head = match run_git_checked(&server, Some(&worktree_dir), &["rev-parse", "--verify", "HEAD"], false).await {
+        Ok(out) => out.trim().to_string(),
+        Err(err) => return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err })),
+    };
+    let prev_branch = run_git(&server, Some(&worktree_dir), &["symbolic-ref", "-q", "--short", "HEAD"], false)
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let default_ref = format!("refs/heads/{default_branch}");
+    let prev_default_tip = run_git(&server, Some(&base_git), &["rev-parse", "--verify", "--quiet", &default_ref], false)
+        .await
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+
     if let Err(resp) = consume_mutation_nonce(&server, &mreq, "main") {
         return resp;
     }
@@ -5202,17 +5299,56 @@ async fn repo_main(State(server): State<Arc<Server>>, headers: HeaderMap, body: 
         return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err }));
     }
 
-    {
+    let save_err = {
         let _idx_guard = server.chat_repos.index_lock.lock().await;
         let _io_guard = server.chat_repos.index_io_lock.lock().unwrap_or_else(|p| p.into_inner());
-        let mut records = load_index(&server.config.codex_home);
-        if let Some(item) = records.iter_mut().find(|r| r.thread == record.thread) {
-            item.branch = Some(default_branch.clone());
-            item.last_used = now_secs();
+        match load_index_to_change(&server.config.codex_home) {
+            Ok(mut records) => {
+                if let Some(item) = records.iter_mut().find(|r| r.thread == record.thread) {
+                    item.branch = Some(default_branch.clone());
+                    item.last_used = now_secs();
+                    save_index(&server.config.codex_home, &records)
+                        .err()
+                        .map(|err| (StatusCode::INTERNAL_SERVER_ERROR, err.to_string()))
+                } else {
+                    Some((
+                        StatusCode::NOT_FOUND,
+                        format!("No checkout `{}` for `{}`.", record.thread, record.repo),
+                    ))
+                }
+            }
+            Err(err) => Some((StatusCode::INTERNAL_SERVER_ERROR, err.to_string())),
         }
-        if let Err(err) = save_index(&server.config.codex_home, &records) {
-            return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": err.to_string() }));
+    };
+    if let Some((status, err)) = save_err {
+        match prev_branch.as_deref() {
+            Some(branch) if branch == default_branch => {
+                let _ = run_git_checked(
+                    &server,
+                    Some(&worktree_dir),
+                    &["checkout", "-B", &default_branch, "--no-track", &prev_head],
+                    false,
+                )
+                .await;
+            }
+            Some(branch) => {
+                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", branch], false).await;
+                if let Some(ref tip) = prev_default_tip {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
+                } else {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
+                }
+            }
+            None => {
+                let _ = run_git_checked(&server, Some(&worktree_dir), &["checkout", "--detach", &prev_head], false).await;
+                if let Some(ref tip) = prev_default_tip {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", &default_ref, tip], false).await;
+                } else {
+                    let _ = run_git(&server, Some(&base_git), &["update-ref", "-d", &default_ref], false).await;
+                }
+            }
         }
+        return json_response(status, json!({ "error": err }));
     }
 
     json_response(
@@ -8922,6 +9058,418 @@ mod tests {
         assert!(records.iter().any(|r| r.repo == "org/alpha" && r.app_threads == vec!["app-alpha-1".to_string()]));
         assert!(records.iter().any(|r| r.repo == "org/beta"));
         assert!(records.iter().any(|r| r.repo == "org/gamma"));
+    }
+
+    /// The home of a node with `org/first` opened by chat `c1`, and `org/second` in its forge.
+    async fn node_with_a_checkout(s: &Scratch) -> (Arc<Server>, String, Value) {
+        let entries: Vec<Value> = ["org/first", "org/second"]
+            .iter()
+            .map(|name| {
+                json!({
+                    "full_name": name,
+                    "default_branch": "main",
+                    "updated_at": "2015-10-20T10:00:00Z",
+                    "private": false,
+                    "archived": false,
+                    "mirror": false,
+                    "permissions": { "pull": true, "push": true, "admin": true },
+                    "clone_url": format!("file://{}", make_bare_repo(&s.dir, name).display()),
+                })
+            })
+            .collect();
+        let (forge_url, _forge_handle) = start_fake_forge(Value::Array(entries)).await;
+        let (server, _probe) = test_server(&s.dir, Some(forge_url), true);
+        let cookie = owner_cookie(&server).await;
+        let request = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1" });
+        let (st, first, body) = post_json(&server, &cookie, "/api/repos/open", request).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        (server, cookie, first)
+    }
+
+    /// The worktrees of `org/second` under the node's checkout root.
+    fn second_worktrees(server: &Server) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(root_dir(&server.config.codex_home).join("org/second")) else {
+            return Vec::new();
+        };
+        entries.map(|e| e.unwrap().path()).filter(|p| !p.ends_with("base.git")).collect()
+    }
+
+    /// Damaged forms of the index `good`: not text, not JSON, cut short, no list, one bad record.
+    fn damaged_indexes(good: &[u8]) -> Vec<(&'static str, Vec<u8>)> {
+        let mut one_bad: Value = serde_json::from_slice(good).unwrap();
+        let mut bad = one_bad[0].clone();
+        bad.as_object_mut().unwrap().remove("base");
+        one_bad.as_array_mut().unwrap().push(bad);
+        vec![
+            ("not text", [good, b"\xff"].concat()),
+            ("empty", Vec::new()),
+            ("cut short", good[..good.len() / 2].to_vec()),
+            ("no list", b"{}".to_vec()),
+            ("one bad record", serde_json::to_vec(&one_bad).unwrap()),
+        ]
+    }
+
+    /// Bug #4791: opening a repository saved its own record over an index it could not read.
+    #[tokio::test]
+    async fn an_index_that_cannot_be_read_is_never_saved_over_by_an_open() {
+        let s = scratch("index-damaged");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let again = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1", "thread": first["thread"] });
+        for (what, bytes) in damaged_indexes(&good) {
+            std::fs::write(&index, &bytes).unwrap();
+            for request in [&second, &again] {
+                let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", request.clone()).await;
+                assert_eq!(std::fs::read(&index).unwrap(), bytes, "{what}: the index was saved over");
+                assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{what}: {body}");
+                assert!(body.contains("chat-repos/index.json"), "{what}: {body}");
+            }
+            assert_eq!(second_worktrees(&server), Vec::<PathBuf>::new(), "{what}");
+        }
+        std::fs::write(&index, &good).unwrap();
+        for request in [second, again] {
+            let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", request).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+        }
+        assert_eq!(load_index(&server.config.codex_home).len(), 2);
+    }
+
+    /// The steps of bug #4791: the read permission is gone, the folder can still be written.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_index_without_read_permission_keeps_its_checkouts() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = scratch("index-unreadable");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&index).is_ok() {
+            return; // root reads it all the same
+        }
+        let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second).await;
+        std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(std::fs::read(&index).unwrap(), good, "the index was saved over");
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        let again = json!({ "repo": "org/first", "bridge": "signal", "chat": "c1", "thread": first["thread"] });
+        let (st, reopened, body) = post_json(&server, &cookie, "/api/repos/open", again).await;
+        assert_eq!(st, StatusCode::OK, "{body}");
+        assert_eq!(reopened["cwd"], first["cwd"]);
+    }
+
+    /// A probe that damages the index when the request runs this git command: after the request's
+    /// first read of the index and before the one it saves back.
+    struct DamagingProbe(PathBuf, &'static str);
+
+    impl HostProbe for DamagingProbe {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(500 * GB)
+        }
+
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+
+        fn git_timeout(&self, subcommand: &str) -> Duration {
+            if subcommand == self.1 {
+                std::fs::write(&self.0, b"\xff").unwrap();
+            }
+            Duration::from_secs(60)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_index_damaged_during_an_open_is_kept_and_the_new_worktree_removed() {
+        let s = scratch("index-damaged-late");
+        let (server, cookie, _) = node_with_a_checkout(&s).await;
+        let index = index_path(&server.config.codex_home);
+        server.chat_repos.set_probe(Arc::new(DamagingProbe(index.clone(), "clone")));
+        let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second).await;
+        assert_eq!(std::fs::read(&index).unwrap(), b"\xff", "the index was saved over");
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(second_worktrees(&server), Vec::<PathBuf>::new());
+        let base_git = root_dir(&server.config.codex_home).join("org/second/base.git");
+        assert_eq!(git_stdout(&base_git, &["branch", "--list", "phone/*"]).trim(), "");
+    }
+
+    #[tokio::test]
+    async fn an_index_damaged_during_a_switch_to_main_is_kept() {
+        let s = scratch("index-damaged-main");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(server.config.user_config.as_ref().unwrap(), "[chat_repos]\nallow_main = [\"org/first\"]\n").unwrap();
+        let index = index_path(&server.config.codex_home);
+        let thread = first["thread"].as_str().unwrap();
+        let old_branch = first["branch"].as_str().unwrap();
+        let wt_dir = PathBuf::from(first["cwd"].as_str().unwrap());
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        server.chat_repos.set_probe(Arc::new(DamagingProbe(index.clone(), "checkout")));
+        let request = json!({ "thread": thread, "confirm": nonce });
+        let (st, _, body) = post_json(&server, &cookie, "/api/repos/main", request).await;
+        assert_eq!(std::fs::read(&index).unwrap(), b"\xff", "the index was saved over");
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert_eq!(
+            git_stdout(&wt_dir, &["symbolic-ref", "--short", "HEAD"]).trim(),
+            old_branch,
+            "the worktree switched branches although the index could not be saved"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_switch_to_main_with_a_damaged_sibling_record_keeps_branch_index_and_nonce() {
+        let s = scratch("index-sibling-damaged-main");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(
+            server.config.user_config.as_ref().unwrap(),
+            "[chat_repos]\nallow_main = [\"org/first\"]\n",
+        )
+        .unwrap();
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        let thread = first["thread"].as_str().unwrap();
+        let old_branch = first["branch"].as_str().unwrap();
+        let wt_dir = PathBuf::from(first["cwd"].as_str().unwrap());
+        let base_git = root_dir(&server.config.codex_home).join("org/first/base.git");
+        let main_before = git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]);
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+
+        let mut with_bad_sibling: Value = serde_json::from_slice(&good).unwrap();
+        let mut bad = with_bad_sibling[0].clone();
+        bad["thread"] = json!(if thread == "deadbeef" { "feedface" } else { "deadbeef" });
+        bad.as_object_mut().unwrap().remove("base");
+        with_bad_sibling.as_array_mut().unwrap().push(bad);
+        let damaged = serde_json::to_vec(&with_bad_sibling).unwrap();
+        std::fs::write(&index, &damaged).unwrap();
+
+        let (st, resp, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/main",
+            json!({ "thread": thread, "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+        assert!(resp.get("error").and_then(Value::as_str).is_some(), "{body}");
+        assert_eq!(std::fs::read(&index).unwrap(), damaged, "the index bytes changed");
+        assert_eq!(
+            git_stdout(&wt_dir, &["symbolic-ref", "--short", "HEAD"]).trim(),
+            old_branch,
+            "the worktree switched branches despite a damaged sibling record"
+        );
+        assert_eq!(git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]), main_before, "the base's main moved");
+
+        // Repairing the index allows retrying with the same confirmation nonce.
+        std::fs::write(&index, &good).unwrap();
+        let (st_ok, switched, body_ok) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/main",
+            json!({ "thread": thread, "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(st_ok, StatusCode::OK, "refusal must not spend the mutation nonce: {body_ok}");
+        assert_eq!(switched["branch"], "main");
+        assert_eq!(git_stdout(&wt_dir, &["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+    }
+
+    struct UnreadableOnceProbe {
+        path: PathBuf,
+        subcommand: &'static str,
+        fired: std::sync::atomic::AtomicBool,
+    }
+
+    impl HostProbe for UnreadableOnceProbe {
+        fn free_bytes(&self, _path: &Path) -> Result<u64, String> {
+            Ok(500 * GB)
+        }
+
+        fn swe_night_running(&self) -> bool {
+            false
+        }
+
+        fn git_timeout(&self, subcommand: &str) -> Duration {
+            if subcommand == self.subcommand
+                && !self.fired.swap(true, std::sync::atomic::Ordering::SeqCst)
+            {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o000)).unwrap();
+                    if std::fs::read(&self.path).is_ok() {
+                        let saved = std::fs::read(&self.path).unwrap();
+                        std::fs::write(self.path.with_extension("bak"), saved).unwrap();
+                        std::fs::remove_file(&self.path).unwrap();
+                        std::fs::create_dir(&self.path).unwrap();
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    let saved = std::fs::read(&self.path).unwrap();
+                    std::fs::write(self.path.with_extension("bak"), saved).unwrap();
+                    std::fs::remove_file(&self.path).unwrap();
+                    std::fs::create_dir(&self.path).unwrap();
+                }
+            }
+            Duration::from_secs(60)
+        }
+    }
+
+    #[tokio::test]
+    async fn an_index_unreadable_between_check_and_save_in_main_keeps_git_and_index_in_sync() {
+        let s = scratch("index-unreadable-late-main");
+        let (server, cookie, first) = node_with_a_checkout(&s).await;
+        std::fs::write(
+            server.config.user_config.as_ref().unwrap(),
+            "[chat_repos]\nallow_main = [\"org/first\"]\n",
+        )
+        .unwrap();
+        let index = index_path(&server.config.codex_home);
+        let good = std::fs::read(&index).unwrap();
+        let thread = first["thread"].as_str().unwrap();
+        let old_branch = first["branch"].as_str().unwrap();
+        let wt_dir = PathBuf::from(first["cwd"].as_str().unwrap());
+
+        std::fs::write(wt_dir.join("branch-only.txt"), "ahead\n").unwrap();
+        git_sync(
+            &wt_dir,
+            &["-c", "user.name=owner", "-c", "user.email=owner@127.0.0.1", "add", "branch-only.txt"],
+        );
+        git_sync(
+            &wt_dir,
+            &["-c", "user.name=owner", "-c", "user.email=owner@127.0.0.1", "commit", "-m", "branch work"],
+        );
+        let branch_head = git_stdout(&wt_dir, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let base_git = root_dir(&server.config.codex_home).join("org/first/base.git");
+        let main_before = git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]);
+        let nonce = get_nonce(&server, &cookie, thread, "main").await;
+        server.chat_repos.set_probe(Arc::new(UnreadableOnceProbe {
+            path: index.clone(),
+            subcommand: "checkout",
+            fired: std::sync::atomic::AtomicBool::new(false),
+        }));
+
+        let (st, _, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/main",
+            json!({ "thread": thread, "confirm": nonce }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+
+        if index.is_dir() {
+            std::fs::remove_dir(&index).unwrap();
+            std::fs::rename(index.with_extension("bak"), &index).unwrap();
+        } else {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&index, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        }
+        assert_eq!(std::fs::read(&index).unwrap(), good, "the index was saved over");
+
+        let records = load_index(&server.config.codex_home);
+        let rec = records.iter().find(|r| r.thread == thread).unwrap();
+        let actual_branch = git_stdout(&wt_dir, &["symbolic-ref", "--short", "HEAD"]).trim().to_string();
+        assert_eq!(actual_branch, old_branch, "Git stayed on main after the index read failed");
+        assert_eq!(rec.branch.as_deref(), Some(actual_branch.as_str()));
+        assert_eq!(git_stdout(&wt_dir, &["rev-parse", "HEAD"]).trim(), branch_head);
+        assert!(wt_dir.join("branch-only.txt").exists());
+        assert_eq!(git_stdout(&base_git, &["for-each-ref", "refs/heads/main"]), main_before, "the base's main moved");
+    }
+
+    #[test]
+    fn a_thread_is_not_recorded_over_an_index_with_a_record_that_cannot_be_read() {
+        let s = scratch("index-record-thread");
+        let home = s.dir.join("home");
+        let checkout = root_dir(&home).join("org/first/signal-deadbeef");
+        std::fs::create_dir_all(&checkout).unwrap();
+        let good = json!({
+            "thread": "deadbeef", "repo": "org/first", "bridge": "signal", "chat": "c1", "device": "owner",
+            "dir": checkout.to_string_lossy(), "branch": "phone/deadbeef", "base": "main", "app_threads": [],
+            "read_only": false, "created": 1, "last_used": 1,
+        });
+        let good = serde_json::to_vec(&json!([good])).unwrap();
+        for (what, bytes) in damaged_indexes(&good) {
+            std::fs::write(index_path(&home), &bytes).unwrap();
+            assert!(record_app_thread(&home, &checkout, "thr-1").is_err(), "{what}");
+            assert_eq!(std::fs::read(index_path(&home)).unwrap(), bytes, "{what}");
+        }
+        std::fs::remove_file(index_path(&home)).unwrap();
+        assert!(!record_app_thread(&home, &checkout, "thr-1").unwrap(), "no index yet");
+    }
+
+    /// The chats' current repositories are saved whole by the same open.
+    #[tokio::test]
+    async fn current_repositories_that_cannot_be_read_are_never_saved_over() {
+        let s = scratch("current-damaged");
+        let (server, cookie, _) = node_with_a_checkout(&s).await;
+        let home = &server.config.codex_home;
+        let current = current_repos_path(home);
+        let good = std::fs::read(&current).unwrap();
+        for bytes in [[&good[..], b"\xff"].concat(), b"[]".to_vec(), br#"{"signal:c1":1}"#.to_vec()] {
+            std::fs::write(&current, &bytes).unwrap();
+            let second = json!({ "repo": "org/second", "bridge": "signal", "chat": "c2" });
+            let (st, _, body) = post_json(&server, &cookie, "/api/repos/open", second).await;
+            assert_eq!(std::fs::read(&current).unwrap(), bytes, "an open saved over it");
+            assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+            assert!(server.chat_repos.clear_current_repo(home, "signal:c2").is_err());
+            assert_eq!(std::fs::read(&current).unwrap(), bytes, "an /off saved over it");
+        }
+        std::fs::write(&current, &good).unwrap();
+        assert_eq!(server.chat_repos.current_repo(home, "signal:c1").as_deref(), Some("org/first"));
+    }
+
+    #[tokio::test]
+    async fn repo_off_with_a_damaged_entry_for_another_chat_returns_an_error_and_keeps_current_json() {
+        let s = scratch("off-current-sibling-damaged");
+        let (server, cookie, _) = node_with_a_checkout(&s).await;
+        let current = current_repos_path(&server.config.codex_home);
+        let damaged = br#"{"signal:c1":"org/first","signal:c2":1}"#.to_vec();
+        std::fs::write(&current, &damaged).unwrap();
+
+        let (st, resp, body) = post_json(
+            &server,
+            &cookie,
+            "/api/repos/off",
+            json!({ "bridge": "signal", "chat": "c1" }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::INTERNAL_SERVER_ERROR, "/off must answer an error: {body}");
+        assert_ne!(resp.get("ok"), Some(&json!(true)), "/off must never answer ok:true on error: {body}");
+        assert!(
+            resp.get("error")
+                .and_then(Value::as_str)
+                .is_some_and(|e| e.contains("chat-repos/current.json")),
+            "{body}"
+        );
+        assert_eq!(std::fs::read(&current).unwrap(), damaged, "current.json bytes were changed");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let chat_repos_dir = root_dir(&server.config.codex_home);
+            std::fs::remove_dir_all(&chat_repos_dir).unwrap();
+            std::fs::set_permissions(&server.config.codex_home, std::fs::Permissions::from_mode(0o500)).unwrap();
+            let unwritable = std::fs::create_dir(&chat_repos_dir).is_err();
+            if unwritable {
+                let (st_w, resp_w, body_w) = post_json(
+                    &server,
+                    &cookie,
+                    "/api/repos/off",
+                    json!({ "bridge": "signal", "chat": "c1" }),
+                )
+                .await;
+                assert_eq!(st_w, StatusCode::INTERNAL_SERVER_ERROR, "/off must propagate write error: {body_w}");
+                assert_ne!(resp_w.get("ok"), Some(&json!(true)), "{body_w}");
+            }
+            std::fs::set_permissions(&server.config.codex_home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
     }
 
     #[tokio::test]

@@ -190,6 +190,13 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
 
     # Keep real HTTP for the model. The Hugging Face architecture lookup has no
     # fixture model to find, and no other endpoint should be contacted.
+    from secrets import token_hex
+
+    from dreamference.node.service_key import ServiceKey
+
+    key = "sk-ragon-" + token_hex(24)
+    ServiceKey.write(key)
+    monkeypatch.setenv("no_proxy", "localhost")
     request = requests.Session.request
 
     def request_fixture(session, method, url_requested, **kwargs):
@@ -198,7 +205,15 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
             response.status_code = 404
             return response
         assert url_requested.startswith(f"{url}/"), url_requested
-        session.trust_env = False
+        if method.upper() == "POST":
+            assert kwargs["headers"].get("Authorization") == "Bearer " + key
+            with monkeypatch.context() as net:
+                net.setenv("http_proxy", "http://proxy.invalid")
+                net.delenv("no_proxy", raising=False)
+                net.delenv("NO_PROXY", raising=False)
+                settings = session.merge_environment_settings(url_requested, {}, None, None, None)
+                assert requests.utils.select_proxy(url_requested, settings["proxies"]) is None
+                return request(session, method, url_requested, **kwargs)
         return request(session, method, url_requested, **kwargs)
 
     monkeypatch.setattr(requests.Session, "request", request_fixture)
@@ -251,6 +266,48 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
     assert "KV Cache Dtype: fp8" in out
     assert "Prefix Caching: Off (recipe)" in out
     assert out.count("fixture-reply") == 4
+
+
+@pytest.mark.parametrize(
+    "host, provisioned",
+    [
+        ("http://node.example:8000", True),
+        ("http://localhost.example:8000", True),
+        ("http://localhost@node.example:8000", True),
+        ("http://localhost:8000", False),
+    ],
+)
+def test_main_model_inspect_sends_no_credential_without_a_local_key(
+    config_path, model_endpoint, monkeypatch, host, provisioned
+):
+    from dreamference.node.service_key import ServiceKey
+
+    url, _, requests_received = model_endpoint
+    if provisioned:
+        ServiceKey.write("sk-ragon-fixture-inspect")
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", host)
+    monkeypatch.setenv("no_proxy", "localhost")
+    request = requests.Session.request
+    credentials = []
+
+    def request_fixture(session, method, url_requested, **kwargs):
+        if url_requested.startswith("https://huggingface.co/"):
+            response = requests.Response()
+            response.status_code = 404
+            return response
+        # The named host is answered by the fixture server; the headers are inspect's own.
+        assert url_requested.startswith(f"{host}/"), url_requested
+        credentials.append((kwargs.get("headers") or {}).get("Authorization"))
+        return request(session, method, url_requested.replace(host, url, 1), **kwargs)
+
+    monkeypatch.setattr(requests.Session, "request", request_fixture)
+    monkeypatch.setattr(
+        subprocess, "run", lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 1, "", "")
+    )
+
+    assert _run(config_path, "main-model", "inspect") == 0
+    assert requests_received
+    assert set(credentials) == {None}
 
 
 def test_server_start_uses_the_alias_saved_by_main_model_set(config_path, monkeypatch):

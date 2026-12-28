@@ -1,5 +1,7 @@
 use super::*;
+use ragon_remote_node::public_cert::RunOutput;
 use ragon_remote_node::setup::Processes;
+use ragon_supervisor::json;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -18,7 +20,8 @@ fn extension_numbers_leave_the_setup_record_readable() {
             format!(r#"{{"dns_name":"box.example.org","future":{n}}}"#),
         )
         .unwrap();
-        assert!(matches!(existing_record(&dirs), Ok(Some(_))), "{n}");
+        let found = records(&dirs, &[dirs.state.join(record_fault::SWITCH_FILE)]);
+        assert!(found.record.is_some() && found.refusal().is_none(), "{n}");
     }
 }
 
@@ -420,4 +423,70 @@ fn setup_refuses_up_front_where_it_cannot_finish() {
         let why = unsupported_platform(os).unwrap();
         assert!(why.contains(os) && why.contains("Nothing was changed"), "{why}");
     }
+}
+
+/// `setup` for `dns_name` on a folder of its own, with an ssh that does not get in: the outcome
+/// and what ssh was asked.
+fn set_up_on(root: &Path, dns_name: &str) -> (Result<(), Failure>, Vec<String>) {
+    use super::super::remove::tests::Asked;
+    let dirs = RemoteDirs::unix(root);
+    let switches = [dirs.state.join("hooks.json")];
+    let install = root.join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join(control_plane::program_name(cfg!(windows))), "x").unwrap();
+    let mut ssh = Asked { commands: Vec::new(), answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() } };
+    let args = SetupArgs { dns_name: dns_name.into(), narrow_ca: true, yes: true, ..Default::default() };
+    let outcome = set_up_here(&args, &dirs, &switches, &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
+    (outcome, ssh.commands)
+}
+
+#[test]
+fn setup_asks_the_box_nothing_when_the_records_cannot_be_used_or_name_hooks() {
+    use super::super::remove::tests::{NOT_USABLE, held, placed};
+    for (named, record, switch) in NOT_USABLE {
+        for dns_name in ["remote.example.org", "another.example.org"] {
+            let root = tempfile::tempdir().unwrap();
+            let dirs = RemoteDirs::unix(root.path());
+            let before = placed(&dirs, record, switch);
+            let (outcome, asked) = set_up_on(root.path(), dns_name);
+            let (code, why) = outcome.unwrap_err();
+            assert_eq!(code, 1);
+            assert!(why.contains(named) && why.contains("Nothing was changed"), "{record:?} {switch:?}: {why}");
+            assert!(asked.is_empty(), "{record:?} {switch:?}: {asked:?}");
+            assert_eq!(held(&dirs), before, "{record:?} {switch:?}");
+        }
+    }
+}
+
+#[test]
+fn setup_goes_on_to_the_box_over_a_record_without_hooks() {
+    use super::super::remove::tests::placed;
+    let sound = r#"{"dns_name": "remote.example.org", "ssh": "the-box", "public_certificate": {"issued": "x"}, "relay_pushed": false}"#;
+    for (record, switch) in [(None, None), (Some(sound), None), (Some(sound), Some(r#"{"enabled": false}"#))] {
+        let root = tempfile::tempdir().unwrap();
+        placed(&RemoteDirs::unix(root.path()), record, switch);
+        let (outcome, asked) = set_up_on(root.path(), "remote.example.org");
+        assert!(outcome.unwrap_err().1.contains("no way in") && asked.len() == 1, "{asked:?}");
+    }
+}
+
+/// Tracker #4257: a purge that succeeds must not leave the next setup refused.
+#[test]
+fn a_windows_purge_allows_setup_again_with_the_profile_listener_off() {
+    use super::super::remove::tests::{removed_with, split_layout};
+    let root = tempfile::tempdir().unwrap();
+    let (node, _profile, switches) = split_layout(root.path(), r#"{"dns_name": "remote.example.org"}"#, r#"{"enabled": false}"#);
+    let purge = super::super::remove::RemoveArgs { purge: true, yes: true };
+    let (purged, asked, _) = removed_with(&node, &switches, root.path().join("supervisor").join("node"), &purge);
+    assert_eq!((purged, asked.len()), (Ok(()), 1));
+    assert!(!node.record().exists());
+
+    let install = root.path().join("install");
+    std::fs::create_dir_all(&install).unwrap();
+    std::fs::write(install.join(control_plane::program_name(cfg!(windows))), "x").unwrap();
+    let mut ssh = super::super::remove::tests::Asked { commands: Vec::new(), answer: RunOutput { code: 255, stdout: String::new(), stderr: "no way in".into() } };
+    let args = SetupArgs { dns_name: "remote.example.org".into(), narrow_ca: true, yes: true, ..Default::default() };
+    let outcome = set_up_here(&args, &node, &switches, &install, Some("01234567-89ab-cdef-0123-456789abcdef".into()), &mut ssh);
+    // The ssh here gets in nowhere: setup must have got as far as asking the box.
+    assert!(!ssh.commands.is_empty(), "{outcome:?}");
 }

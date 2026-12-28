@@ -286,6 +286,10 @@ def no_image(start, airgap_off, monkeypatch):
         if argv[0] != "docker":
             return real_run(argv, *args, **kwargs)
         returncode = 0
+        # A sidecar that runs and has its port.
+        says = {"inspect": "running 0\n", "logs": "[diffusion] serving m on :8001\n"}
+        if argv[1] in says:
+            return subprocess.CompletedProcess(argv, 0, stdout=says[argv[1]], stderr="")
         if argv[1:3] == ["image", "inspect"]:
             returncode = int(not seen["here"])
         else:

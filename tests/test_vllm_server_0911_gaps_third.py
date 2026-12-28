@@ -56,15 +56,19 @@ def test_the_library_links_are_made_the_windows_way_too(monkeypatch):
     assert calls == [(AdapterServing.library_name(entry), "models--x\\snapshots\\abc", True)]
 
 
-def test_a_dangling_old_link_is_removed_and_a_real_folder_with_the_prefix_is_kept():
+def test_only_a_recorded_old_link_is_removed_and_a_real_folder_with_the_prefix_is_kept():
     hub = ModelDownloader.get_hf_cache_dir()
     hub.mkdir(parents=True, exist_ok=True)
     old = hub / AdapterServing.library_name({"name": "gone"})
-    old.symlink_to("models--missing")
+    AdapterServing.link_library([{"name": "gone", "snapshot": "models--missing"}])
+    assert old.is_symlink()
+    unrecorded = hub / AdapterServing.library_name({"name": "mine"})
+    unrecorded.symlink_to("models--missing")
     real = hub / AdapterServing.library_name({"name": "folder"})
     real.mkdir()
     AdapterServing.link_library([])
     assert not old.is_symlink()
+    assert unrecorded.is_symlink()
     assert real.is_dir()
 
 

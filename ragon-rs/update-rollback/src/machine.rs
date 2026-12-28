@@ -588,6 +588,15 @@ impl Machine<'_> {
         }
     }
 
+    /// See [`Entries::guard_one`].
+    pub(crate) fn guard_one(&self, service: &str) -> Result<bool> {
+        let layout = self.place.layout(self.folders);
+        self.own_services()?;
+        ours::no_other_names(&layout.state)?;
+        self.entries(&layout, &self.folders.rescue())
+            .guard_one(service)
+    }
+
     /// Whether this version can stop and start the services here.
     #[expect(clippy::unused_self, reason = "elsewhere it depends on the machine")]
     fn has_control(&self) -> bool {

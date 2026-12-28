@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import os
 import pathlib
 import signal
 
@@ -111,24 +112,17 @@ def test_on_windows_the_adapter_link_is_made_to_a_directory(tmp_path, monkeypatc
     hub.mkdir()
     calls = []
 
-    class Link:
-        def symlink_to(self, target, target_is_directory=False):
-            calls.append((target, target_is_directory))
+    def record_link(link, target, target_is_directory=False):
+        calls.append((link, target, target_is_directory))
 
-    class Hub:
-        def glob(self, pattern):
-            return []
-
-        def __truediv__(self, name):
-            return Link()
-
+    monkeypatch.setattr(type(hub), "symlink_to", record_link)
     monkeypatch.setattr(
-        "dreamference.vllm_server.adapter_serving.ModelDownloader.get_hf_cache_dir", lambda: Hub()
+        "dreamference.vllm_server.adapter_serving.ModelDownloader.get_hf_cache_dir", lambda: hub
     )
-    monkeypatch.setattr("dreamference.vllm_server.adapter_serving.os.name", "nt")
+    monkeypatch.setattr("dreamference.vllm_server.adapter_serving.WINDOWS_OS", os.name)
     monkeypatch.setattr("dreamference.vllm_server.adapter_serving.Path", pathlib.PureWindowsPath)
     AdapterServing.link_library([{"name": "rust", "snapshot": "models--x/snapshots/abc"}])
-    assert calls == [("models--x\\snapshots\\abc", True)]
+    assert calls == [(hub / "lora.rust", "models--x\\snapshots\\abc", True)]
 
 
 def test_a_posix_absolute_snapshot_is_outside_the_hub_whatever_the_platform(tmp_path, monkeypatch):

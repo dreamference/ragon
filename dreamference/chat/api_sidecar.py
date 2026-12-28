@@ -9,7 +9,7 @@ EMBEDDINGS_CONTAINER: Final[str] = "dreamference-embeddings"
 TTS_CONTAINER: Final[str] = "dreamference-tts"
 # Measured on a DGX Spark: one text of 2,048 tokens peaks at 1,556 MiB, the model itself at 944 MiB.
 EMBEDDINGS_CAP_MIB: Final[int] = 2048
-# An estimate until it is measured on a node: 0.33 GB of weights, the server and one sentence.
+# Measured on a DGX Spark: one text of 4,000 characters peaks at 1,269 MiB, two at once at 1,844.
 TTS_CAP_MIB: Final[int] = 2048
 
 

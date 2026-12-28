@@ -404,6 +404,14 @@ impl Server {
         *self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(listener);
     }
 
+    /// Closes the door that `open_door` opened and takes its socket away; another server's stays.
+    #[cfg(unix)]
+    pub fn close_door(&self, home: &std::path::Path) {
+        if self.door.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take().is_some() {
+            let _ = std::fs::remove_file(crate::door::socket_path(home));
+        }
+    }
+
     /// Names the folder of the node's CA, whose certificate `/ragon/v1/ca.pem` then serves. The server
     /// certificate beside it is the one this server was started with, so its name is taken here.
     pub fn set_node_ca_dir(&self, dir: PathBuf) {

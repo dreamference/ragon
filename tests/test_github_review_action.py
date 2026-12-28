@@ -95,6 +95,7 @@ def recorded_node() -> Iterator[ReviewNodeServer]:
             thread.join()
 
 
+@unittest.skipIf(sys.platform == "win32", "runs Linux and macOS composite bash steps")
 class ReviewActionTest(unittest.TestCase):
     """Run each real Bash step while substituting the GitHub CLI boundary."""
 
