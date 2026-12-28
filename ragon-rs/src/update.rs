@@ -3507,7 +3507,7 @@ pub(crate) mod tests {
             std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let name = format!("{}::an_app_left_unrestored_says_what_to_do", module_path!().split_once("::").unwrap().1);
-        for case in ["roots own interrupted swap", "a link to nothing", "a copy that is no folder"] {
+        for case in ["roots own interrupted swap", "a link to nothing", "a copy that is no folder", "the record is a dangling link"] {
             let dir = tempfile::tempdir().unwrap();
             let folder = dir.path().canonicalize().unwrap();
             std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -3530,6 +3530,12 @@ pub(crate) mod tests {
                     std::os::unix::fs::symlink(folder.join("nowhere"), &app).unwrap();
                     &app
                 }
+                "the record is a dangling link" => {
+                    std::fs::create_dir(&aside).unwrap();
+                    std::fs::remove_file(&file).unwrap();
+                    std::os::unix::fs::symlink(folder.join("missing-record"), &file).unwrap();
+                    &file
+                }
                 _ => {
                     std::fs::write(&aside, "not an app").unwrap();
                     &aside
@@ -3541,7 +3547,10 @@ pub(crate) mod tests {
             let lines: Vec<&str> = said.lines().filter(|line| line.contains("desktop app")).collect();
             assert_eq!(lines.len(), 1, "{case}: {said}");
             assert!(lines[0].contains(named.to_str().unwrap()) && lines[0].contains("`ragon update`"), "{case}: {}", lines[0]);
-            assert!(file.is_file(), "{case}: the record is kept");
+            assert!(file.symlink_metadata().is_ok(), "{case}: the record is kept");
+            if case == "the record is a dangling link" {
+                assert!(aside.is_dir() && !app.exists(), "{case}: the backup is kept");
+            }
         }
     }
 
