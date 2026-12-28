@@ -41,6 +41,22 @@ def test_every_line_of_the_lock_is_pinned_by_hash():
     assert {"faster-whisper", "onnxruntime", "pillow", "numpy", "lxml"} <= names
 
 
+def test_advisor_certificate_wheel_is_in_the_mac_lock():
+    assert any(line.startswith("cryptography==") for line in msb.LOCK.read_text().splitlines())
+
+
+def test_sidecar_runtime_without_advisor_certificate_wheel_is_refused(tmp_path):
+    py = tmp_path / msb.PYTHON
+    py.parent.mkdir(parents=True)
+    py.touch(mode=0o755)
+    site = tmp_path / "python/lib/python3.12/site-packages"
+    for member in ("dreamference/chat/mac_sidecars.py", "searx/webapp.py"):
+        (site / member).parent.mkdir(parents=True)
+        (site / member).touch()
+    with pytest.raises(SystemExit, match="cryptography"):
+        msb.check_layout(tmp_path)
+
+
 def test_links_become_copies(tmp_path):
     (tmp_path / "bin").mkdir()
     (tmp_path / "bin" / "python3.12").write_bytes(b"py")

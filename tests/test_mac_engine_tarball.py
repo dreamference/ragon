@@ -167,6 +167,14 @@ def test_members_outside_the_folder_are_refused(name):
         met.check_members(["bin/ragon-serve", "sidecars/python/bin/python3", name])
 
 
+def test_advisor_stage_is_required_in_the_engine_package(tmp_path):
+    stage = _stage(tmp_path)
+    (stage / "bin/ragon-mac-stage").unlink(missing_ok=True)
+    (stage / "bin/ragon-admin").touch()
+    with pytest.raises(SystemExit, match="bin/ragon-mac-stage"):
+        met.check_members(met.pack(stage, tmp_path / "engine.tar.gz"))
+
+
 def test_the_serve_must_be_there_and_nothing_beside_bin_and_lib():
     with pytest.raises(SystemExit, match="no bin/ragon-serve"):
         met.check_members(["lib/libx.dylib", "sidecars/python/bin/python3"])
