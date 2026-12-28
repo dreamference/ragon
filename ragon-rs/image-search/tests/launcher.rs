@@ -3,7 +3,11 @@
 //! that holds a `ragon` which would answer "off". The stand-ins are copies of this test (no harness).
 
 use std::io::Write;
+use std::path::Path;
 use std::process::{Command, Stdio};
+
+#[path = "../../tests/support/own_main.rs"]
+mod own_main;
 
 const ASKED: &str = "RAGON_LAUNCHER_ASKED";
 
@@ -17,9 +21,19 @@ fn main() {
         // The sidecar's start is refused, so the tool answers without its wait.
         std::process::exit(i32::from(std::env::args().nth(1).as_deref() == Some("server")));
     }
+    own_main::run(&[
+        ("a_launcher_without_its_full_path_leaves_the_air_gap_closed", a_launcher_without_its_full_path_leaves_the_air_gap_closed),
+        ("the_installed_launcher_is_asked", the_installed_launcher_is_asked),
+    ]);
+}
+
+/// Runs one test with the stand-ins' folder and a way to call the tool with a launcher, which gives
+/// the tool's answer and what the stand-ins were asked.
+fn with_stand_ins(test: impl FnOnce(&Path, &dyn Fn(&str) -> (String, String))) {
+    let own = std::env::current_exe().unwrap();
     let root = std::env::temp_dir().join(format!("ragon-image-launcher-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
-    let name = format!("ragon{}", std::env::consts::EXE_SUFFIX);
+    let name = launcher_name();
     for folder in ["project", "installed", "node"] {
         std::fs::create_dir_all(root.join(folder)).unwrap();
         std::fs::copy(&own, root.join(folder).join(&name)).unwrap();
@@ -44,18 +58,31 @@ fn main() {
         let out = tool.wait_with_output().unwrap();
         (String::from_utf8_lossy(&out.stdout).into_owned(), std::fs::read_to_string(&asked).unwrap_or_default())
     };
-    let missing = root.join("nowhere").join(&name);
-    let refused: Vec<_> = ["ragon", &name, "./ragon", "", missing.to_str().unwrap()].map(|launcher| (launcher.to_string(), run(launcher))).into();
-    let installed = run(root.join("installed").join(&name).to_str().unwrap());
+    test(&root, &run);
     let _ = std::fs::remove_dir_all(&root);
-    for (launcher, (answer, asked)) in refused {
-        assert!(answer.contains("/airgapped on"), "{launcher:?}: {answer}");
-        assert_eq!(asked, "", "{launcher:?} started the project's own program");
-    }
-    println!("test a_launcher_without_its_full_path_leaves_the_air_gap_closed ... ok");
-    let (answer, asked) = installed;
-    assert!(asked.starts_with("installed airgapped\n"), "{asked}");
-    assert!(asked.contains("installed server\n"), "the sidecar's start: {asked}");
-    assert!(!answer.contains("/airgapped on"), "{answer}");
-    println!("test the_installed_launcher_is_asked ... ok");
+}
+
+fn launcher_name() -> String {
+    format!("ragon{}", std::env::consts::EXE_SUFFIX)
+}
+
+fn a_launcher_without_its_full_path_leaves_the_air_gap_closed() {
+    with_stand_ins(|root, run| {
+        let name = launcher_name();
+        let missing = root.join("nowhere").join(&name);
+        for launcher in ["ragon", &name, "./ragon", "", missing.to_str().unwrap()] {
+            let (answer, asked) = run(launcher);
+            assert!(answer.contains("/airgapped on"), "{launcher:?}: {answer}");
+            assert_eq!(asked, "", "{launcher:?} started the project's own program");
+        }
+    });
+}
+
+fn the_installed_launcher_is_asked() {
+    with_stand_ins(|root, run| {
+        let (answer, asked) = run(root.join("installed").join(launcher_name()).to_str().unwrap());
+        assert!(asked.starts_with("installed airgapped\n"), "{asked}");
+        assert!(asked.contains("installed server\n"), "the sidecar's start: {asked}");
+        assert!(!answer.contains("/airgapped on"), "{answer}");
+    });
 }
