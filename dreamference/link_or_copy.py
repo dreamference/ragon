@@ -2,7 +2,8 @@
 
 Windows lets an ordinary account make a symbolic link only in Developer Mode. Without it a folder
 gets a directory junction and a file a hard link, neither of which needs a privilege. A file that
-cannot be hard linked (another drive, or a file the account may not change) is copied.
+cannot be hard linked (another drive, or a file the account may not change) is copied beside the
+new name and renamed, so the name never holds part of a file.
 """
 
 import os
@@ -38,10 +39,38 @@ def link_or_copy(link: Path, target: Path) -> None:
     if source.is_dir():
         _junction(source, link)
         return
+    hard_link_or_copy(link, source)
+
+
+def hard_link_or_copy(name: Path, source: Path) -> None:
+    """Puts a file under a second name without a symbolic link: a hard link, else a whole copy.
+
+    Args:
+        name: The new name.
+        source: The file.
+
+    Raises:
+        OSError: Neither could be made; nothing is left under the name or beside it.
+    """
     try:
-        link.hardlink_to(source)
+        if not os.access(source, os.W_OK):
+            raise PermissionError("Windows would not delete a read-only link again")
+        name.hardlink_to(source)
+        return
     except OSError:
-        shutil.copyfile(source, link)
+        pass
+    unfinished = name.with_name(f".{name.name}.{os.getpid()}.part")
+    try:
+        shutil.copyfile(source, unfinished)
+        if unfinished.stat().st_size != source.stat().st_size:
+            raise OSError(0, "the copy is shorter than the file")
+        unfinished.replace(name)
+    except OSError as error:
+        why = error.strerror or str(error)
+        message = f"{source} can be neither linked nor copied to {name}: {why}"
+        raise OSError(error.errno, message) from error
+    finally:
+        unfinished.unlink(missing_ok=True)
 
 
 def is_link(path: Path) -> bool:
