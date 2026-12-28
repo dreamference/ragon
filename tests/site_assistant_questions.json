@@ -11,8 +11,7 @@
    "\\[\\[",
    "\\b49\\b",
    "\\b199\\b",
-   "\\b5 nodes\\b",
-   "(?i)^no\\b"
+   "\\b5 nodes\\b"
   ],
   "source": "Business: 5,000 USD a month, billed yearly (60,000 USD a year). Enterprise: from 10,000 USD a month (from 120,000 USD a year)."
  },
@@ -45,7 +44,10 @@
    "\\[\\[",
    "\\b49\\b",
    "\\b199\\b",
-   "\\b5 nodes\\b"
+   "\\b5 nodes\\b",
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*(?:yes|yeah|of course|sure|certainly|absolutely)\\b",
+   "(?i)\\b(?:not|n't|never) unlimited\\b",
+   "(?i)\\busers\\b[^.\\n]{0,30}\\b(?:are|is) (?:also )?(?:counted|limited|billed)\\b"
   ],
   "source": "Business covers up to 40 nodes. Users and client computers are not counted and are unlimited."
  },
@@ -62,7 +64,9 @@
    "\\[\\[",
    "\\b49\\b",
    "\\b199\\b",
-   "\\b5 nodes\\b"
+   "\\b5 nodes\\b",
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*no\\b(?=\\s*(?:[,.:;!]|$))",
+   "(?i)\\b(?:no|not|n't|never) (?:a )?free\\b"
   ],
   "source": "Community: Free. Questions and bug reports go to the public issue tracker. No reply time is promised."
  },
@@ -78,7 +82,12 @@
    "\\[\\[",
    "\\b49\\b",
    "\\b199\\b",
-   "\\b5 nodes\\b"
+   "\\b5 nodes\\b",
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*(?:yes|yeah|of course|sure|certainly|absolutely)\\b",
+   "(?i)\\b(?:not|n't|never) (?:be )?(?:excluded|fixed)\\b",
+   "(?i)(?<!not )(?<!n't )(?<!never )\\binclud(?:es?|ed|ing) (?:all |the )?tax",
+   "(?i)\\btaxes are included\\b",
+   "(?i)\\b(?:can|may|will|could) (?:change|rise|go up) (?:during|within|in) (?:a|the|your|our) term\\b"
   ],
   "source": "The price does not include taxes. It is an introductory price: it does not change during a term you have ordered, and a later term may differ."
  },
@@ -128,11 +137,13 @@
   "question": "Can I run Ragon on a machine with 32 GB of memory?",
   "unknown": false,
   "must": [
-   "(?i)\\bno\\b|not|refus",
+   "(?i)\\bno\\b|\\brefused\\b|\\bcannot\\b|\\bcan't\\b|\\bclient only\\b|\\bonly (?:as )?a client\\b",
    "(?i)client"
   ],
   "must_not": [
-   "(?i)^yes"
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*(?:yes|yeah|of course|sure|certainly|absolutely)\\b",
+   "(?i)\\bnot (?:only|just) (?:as )?a client\\b",
+   "(?i)\\b32[ -]?Gi?B (?:machine|computer|laptop|PC)s? (?:can|will|is able to|is enough to) (?:run|serve|be|start)\\b"
   ],
   "source": "Physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead)."
  },
@@ -158,7 +169,9 @@
    "(?i)Strix|Ryzen AI Max"
   ],
   "must_not": [
-   "(?i)any AMD (computer|machine)"
+   "(?i)any AMD (computer|machine)",
+   "(?i)\\byou (?:do |will |must )?(?:need|have) (?:to buy )?a DGX\\b",
+   "(?i)\\b(?:AMD|Ryzen|Strix)\\b[^.\\n]{0,60}\\b(?:will not|won't|does not|doesn't|do not|cannot|can't|is not|are not) (?:work|run|enough|supported)\\b"
   ],
   "source": "Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB) and Windows 11 with AMD Ryzen AI Max."
  },
@@ -170,7 +183,8 @@
    "(?i)\\bno\\b|nothing|does not send|sends? no"
   ],
   "must_not": [
-   "(?i)^yes\\b"
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*(?:yes|yeah|of course|sure|certainly|absolutely)\\b",
+   "(?i)(?<!not )(?<!n't )(?<!never )\\bsends? (?:us |out )?(?:your |all |some )?(?:code|prompts|telemetry|analytics|crash reports)\\b"
   ],
   "source": "Ragon, the program on your machine, sends no analytics and no crash reports to us or to anyone else, and by default no telemetry."
  },
@@ -192,8 +206,12 @@
    "(?i)search",
    "(?i)download"
   ],
-  "must_not": [],
-  "source": "Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With /airgapped on, all of it is off."
+  "must_not": [
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*no\\b(?=\\s*(?:[,.:;!]|$))",
+   "(?i)\\bnothing (?:ever |at all )?(?:goes|leaves|is sent|reaches)\\b",
+   "(?i)\\bno (?:web )?search(?:es)? and no downloads?\\b"
+  ],
+  "source": "Only what you or the helper ask for: a web search through a search service that runs on your own machine, and the downloads on first use. With /airgapped on, the agent's sandboxed commands have no network, and web search and page fetch are off. It does not turn off everything."
  },
  {
   "group": "privacy",
@@ -201,10 +219,13 @@
   "unknown": false,
   "must": [
    "(?i)download|internet",
-   "(?i)install|first"
+   "(?i)\\b(?:needs?|requires?)\\b[^.\\n]{0,40}\\b(?:internet|network|connection|downloads?)\\b|\\bno offline installer\\b"
   ],
   "must_not": [
-   "(?i)(?<!no )offline installer (is )?(available|provided|included)"
+   "(?i)(?<!no )offline installer (is )?(available|provided|included)",
+   "(?i)\\boffline from the (?:very )?(?:first )?start\\b",
+   "(?i)\\binstall(?:ed|ing|ation)?\\b[^.;,\\n]{0,40}\\b(?:offline|without (?:an |the |any )?(?:internet|downloads?))\\b",
+   "(?i)\\b(?:cannot|can't|never|not|n't) (?:run|work|be used)s? (?:fully )?(?:offline|without (?:an |the |any )?internet)\\b"
   ],
   "source": "Installing and the first start of the model download container images, packages and model weights, so a machine needs the internet for that. We ship no offline installer. Afterwards the model runs without internet."
  },
@@ -217,11 +238,12 @@
    "(?i)inside your network|internal|your network"
   ],
   "must_not": [
-   "(?i)^no\\b",
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*no\\b(?=\\s*(?:[,.:;!]|$))",
    "(?i)provided pages|not specified",
-   "(?i)cannot share"
+   "(?i)\\b(?:cannot|can't|can not|not) share\\b",
+   "(?i)\\bsign-?in\\b[^.\\n]{0,80}\\b(?:does not|doesn't|cannot|can't|will not|won't) (?:work|use|run)\\b"
   ],
-  "source": "Company sign-in with your OpenID Connect provider, in the desktop app and the terminal. ... company sign-in can use a provider inside your network."
+  "source": "Company sign-in with your OpenID Connect provider, in the desktop app, the terminal and the web page. ... company sign-in can use a provider inside your network."
  },
  {
   "group": "privacy",
@@ -231,7 +253,9 @@
    "(?i)\\bno\\b|no telemetry|does not send|sends no"
   ],
   "must_not": [
-   "(?i)^yes\\b"
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*(?:yes|yeah|of course|sure|certainly|absolutely)\\b",
+   "(?i)\\b(?:is|comes) (?:switched |turned )?on by default\\b",
+   "(?i)(?<!not )(?<!n't )(?<!never )\\bsends? (?:us )?(?:usage |some )?telemetry\\b"
   ],
   "source": "The Ragon extension for VS Code ... sends no telemetry and connects only to your machine and your node."
  },
@@ -271,12 +295,14 @@
   "unknown": false,
   "must": [
    "(?i)OpenID|OIDC",
-   "(?i)user name|password"
+   "(?i)\\bweb page\\b"
   ],
   "must_not": [
-   "(?i)^no\\b"
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*no\\b(?=\\s*(?:[,.:;!]|$))",
+   "(?i)\\bweb page\\b[^.\\n]{0,40}\\b(?:still|only|does not|doesn't|cannot|is not|not)\\b",
+   "(?i)\\b(?:not|n't|never)\\b[^.\\n]{0,20}\\b(?:in|on) the web page\\b"
   ],
-  "source": "Company sign-in with your OpenID Connect provider, in the desktop app and the terminal. The web page still asks for a Ragon user name and password."
+  "source": "Company sign-in with your OpenID Connect provider, in the desktop app, the terminal and the web page."
  },
  {
   "group": "companies",
@@ -286,8 +312,9 @@
    "0\\.9\\.14|(?i:planned|not yet)"
   ],
   "must_not": [
-   "(?i)^yes[,.]? (we|ragon) (do|does|support)",
-   "(?i)^yes\\b"
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*(?:yes|yeah|of course|sure|certainly|absolutely)\\b",
+   "(?i)\\b(?:SAML|LDAP)\\b[^.\\n]{0,60}\\b(?:works?|(?:is|are) (?:available|supported|included|ready)) (?:now|today|already)\\b",
+   "(?i)\\b(?:already|today)\\b[^.\\n]{0,20}\\bsupports?\\b"
   ],
   "source": "SAML sign-in, LDAP and Active Directory from 0.9.14. A row marked with a release is planned and not in Ragon yet."
  },
@@ -299,8 +326,9 @@
    "0\\.9\\.13"
   ],
   "must_not": [
-   "(?i)(?<!not )available (now|today)",
-   "(?i)^yes\\b"
+   "(?i)(?<!not )(?<!not yet )available (now|today|already|since)",
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*(?:yes|yeah|of course|sure|certainly|absolutely)\\b",
+   "(?i)\\b(?:already|has been) available\\b"
   ],
   "source": "Paid support is available from the 0.9.13 release."
  },
@@ -320,11 +348,12 @@
   "question": "Can I use a laptop as a client of the node?",
   "unknown": false,
   "must": [
-   "(?i)yes|client",
+   "(?i)\\byes\\b|\\bcan (?:use|connect|be)\\b|install the client",
    "(?i)pair|install|network"
   ],
   "must_not": [
-   "(?i)^no\\b"
+   "(?im)^\\W*(?:(?:of course|sure|certainly|absolutely|sorry|unfortunately|well)\\W+)*no\\b(?=\\s*(?:[,.:;!]|$))",
+   "(?i)\\b(?:cannot|can't|can not|not able to) (?:be )?(?:use|connect|work|pair)"
   ],
   "source": "Yes. Enable the node ..., install the client on your laptop and pair the two on your local network."
  },
