@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import urllib.error
 from pathlib import Path
 from typing import Any
@@ -52,6 +53,21 @@ def test_update_check_refuses_when_the_feed_fails_or_names_no_tag() -> None:
     res = Updates.update_check({})
     assert res["ok"] is False
     assert "no release tag" in res["summary"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="launcher fixture is a shell executable")
+def test_display_hash_on_installed_launcher_matches_release_tag(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    binary = tmp_path / "ragon"
+    binary.write_text("#!/bin/sh\necho 'ragon 0.9.12+g0123456789ab'\n")
+    binary.chmod(0o755)
+    monkeypatch.setattr(Updates, "_ragon_executable", staticmethod(lambda: str(binary)))
+    Updates.RELEASE_CHECK = lambda _repo: {"tag_name": "v0.9.12", "assets": []}
+    fields = Updates.update_check({})["fields"]
+    assert fields["installedVersion"] == "0.9.12+g0123456789ab"
+    assert fields["updateAvailable"] is False
 
 
 def test_update_check_reports_unsigned_release_and_up_to_date(
