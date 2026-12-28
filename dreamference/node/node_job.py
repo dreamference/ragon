@@ -41,6 +41,7 @@ from typing import Any, BinaryIO, Final
 from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.config.file_lock import FileLock
 from dreamference.git_bash import GitBash
+from dreamference.node.service_key import KEY_VARIABLE
 from dreamference.runner.safe_git import SafeGit
 
 GIT_DIR_FLAG: Final[str] = "--git-dir"
@@ -586,8 +587,13 @@ class NodeJob:
         writable: Sequence[str] = (),
         readable: Sequence[str] = (),
         environment: dict[str, str] | None = None,
+        descriptors: list[int] | None = None,
     ) -> list[str]:
         """The bubblewrap command line a job's command runs under.
+
+        Every user of the machine can read a process's arguments, and systemd logs a scope's. So a
+        key among the variables is not one of them: bubblewrap reads it from a pipe (`--args`),
+        which it closes before the command starts.
 
         Args:
             tree: The job's worktree, writable.
@@ -597,10 +603,15 @@ class NodeJob:
             writable: Other folders bound read-write (the environment while setup builds it).
             readable: Folders bound read-only (a built environment, the node's allowed data).
             environment: Variables set on top of the fixed ones (`RAGON_ENV`, a longer `PATH`).
+            descriptors: Gets the pipe's end that the process must inherit (`pass_fds`) and the
+                caller closes once it has started. One command line starts one process.
 
         Returns:
             List[str]: The argv. Every tmpfs comes before the binds, because bubblewrap hides
             a bind made under a later tmpfs.
+
+        Raises:
+            ValueError: A key is to be set, and the caller takes no descriptor.
         """
         home = str(Path("~").expanduser())
         # bubblewrap stays process 1 of the job with the environment it was started with, which
@@ -652,8 +663,17 @@ class NodeJob:
             "ROCR_VISIBLE_DEVICES": "",
         }
         variables.update(environment or {})
+        secret = variables.pop(KEY_VARIABLE, None)
         for key, value in variables.items():
             argv += ["--setenv", key, value]
+        if secret is not None:
+            if descriptors is None or not secret.isprintable():
+                raise ValueError(f"{KEY_VARIABLE} cannot be handed to the sandbox safely")
+            reading, writing = os.pipe()
+            descriptors.append(reading)
+            with os.fdopen(writing, "wb") as pipe:
+                pipe.write(b"\0".join([b"--setenv", KEY_VARIABLE.encode(), secret.encode(), b""]))
+            argv += ["--args", str(reading)]
         return [*argv, "--chdir", str(tree), "--", *command]
 
     @classmethod

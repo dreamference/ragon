@@ -2,10 +2,11 @@
 
 Row 95 of the fake-tests audit: the real service-key provisioning, the real sandbox command line
 `NightShiftTaskRun.remote_sandbox` builds and the real gate in front of a real accounts service.
-The key is read out of the sandbox's own `--setenv` words, so dropping the credential setup
-from the sandbox makes the call fail with 401.
+The key is read out of what bubblewrap itself reads, its `--setenv` words and the descriptor of
+its `--args`, so dropping the credential setup from the sandbox makes the call fail with 401.
 """
 
+import os
 import time
 
 from test_model_gate_auth import call, enforce, live  # noqa: F401 - the live-gate fixture
@@ -33,7 +34,12 @@ def sandbox_environment(setup):  # noqa: F811
         model_host="http://127.0.0.1:8000",
     )
     argv = NightShiftTaskRun.__dict__["remote_sandbox"](run, [setup["ragon"], "exec"], {})
-    return {argv[i + 1]: argv[i + 2] for i, word in enumerate(argv) if word == "--setenv"}
+    words = list(argv)
+    for descriptor in run.sandbox_descriptors:
+        assert argv[argv.index("--args") + 1] == str(descriptor)
+        with os.fdopen(descriptor, encoding="utf-8") as given:
+            words += given.read().split("\0")
+    return {words[i + 1]: words[i + 2] for i, word in enumerate(words) if word == "--setenv"}
 
 
 def test_a_remote_task_sandbox_carries_a_key_the_enforcing_gate_accepts(
