@@ -15,10 +15,10 @@ Invoke-IssueRun '5079' 'RUN-RESULT issue={0} result={1} platform={2} head={3} ne
     Push-Location (Join-Path $checkout 'desktop/electron')
     try {
         Install-Js 'electron-deps.log'
-        # The race was between two parts of one test: several runs of that one, then all tests of the holder.
+        # The test keeps the builder there past its own end, so one run shows the fault: twice alone, then all tests of the holder.
         $one = 'is built in a folder that nobody else has rights in'
         $suite = 'the holder built ahead'
-        foreach ($run in @(1..5 | ForEach-Object { , @("folder-$_", $one, 1) }) + , @('holder', $suite, 13)) {
+        foreach ($run in @(1..2 | ForEach-Object { , @("folder-$_", $one, 1) }) + , @('holder', $suite, 13)) {
             $name, $selection, $count = $run
             $clock = [Diagnostics.Stopwatch]::StartNew()
             # Returns only once the test run has ended: one that stays open is ended, and failed, by the runner's limit.

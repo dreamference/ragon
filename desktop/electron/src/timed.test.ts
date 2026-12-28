@@ -34,7 +34,9 @@ const holder = vi.hoisted(() => {
     /** What is done with the built holder just before it is run for the first time, and the holders that keep it. */
     first: undefined as ((file: string) => void) | undefined, keepers: [] as { kill(): boolean; exitCode: number | null; signalCode: string | null }[],
     /** What hangs: the PowerShell that builds the holder, or the holder that is to keep it; and those that build one. */
-    hang: "" as "" | "build" | "keep", builders: [] as { exitCode: number | null; signalCode: string | null }[],
+    hang: "" as "" | "build" | "keep",
+    /** How many ms later than it is told to the PowerShell that builds the holder may end. */
+    late: 0, builders: [] as { exitCode: number | null; signalCode: string | null }[],
     get change() { return change; },
     set change(to: (script: string) => string) { change = to; unused(); },
     get refuse() { return refuse; },
@@ -57,6 +59,11 @@ vi.mock("node:child_process", async (original) => {
     const child = real.spawn(file, args?.map?.((arg) => (arg.includes("RagonLeader") ? holder.change(arg) : arg)) ?? args, options);
     if (keeps) holder.keepers.push(child);
     if (builds) holder.builders.push(child);
+    if (builds && holder.late) {
+      const [stay, late] = [child.stdio[6] as import("node:stream").Writable, holder.late];
+      const end = stay.end.bind(stay) as () => typeof stay;
+      stay.end = (() => { setTimeout(end, late); return stay; }) as typeof stay.end;
+    }
     if (ahead && child.stdin) {
       const one = { at: Date.now(), ended: 0, told: false, child };
       holder.started.push(one);
@@ -68,7 +75,7 @@ vi.mock("node:child_process", async (original) => {
   };
   return { ...real, spawn: start, default: { ...real, spawn: start } };
 });
-afterEach(() => { holder.change = holder.plain; holder.refuse = false; holder.first = undefined; holder.hang = ""; });
+afterEach(() => { holder.change = holder.plain; holder.refuse = false; holder.first = undefined; holder.hang = ""; holder.late = 0; });
 
 const ROOT = path.join(__dirname, "..", "..", "..");
 
@@ -912,6 +919,8 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
     execFileSync(`${process.env.SystemRoot}\\System32\\icacls.exe`, [shared, "/grant", "*S-1-1-0:(OI)(CI)F"]);
     for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, shared);
     const [builders, keepers, started] = [holder.builders.length, holder.keepers.length, holder.started.length];
+    // On a fast computer it is still there as the test ends (#5079); on every one with this.
+    holder.late = 5_000;
     try {
       const file = await anew();
       expect(path.dirname(path.dirname(file))).toBe(shared);
