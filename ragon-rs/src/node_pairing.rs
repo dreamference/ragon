@@ -702,7 +702,7 @@ pub enum Served {
     ModelTransfer { key: String, probe: bool },
     /// `advisor-probe <bytes>`, `advisor-key`, `advisor-status`, `advisor-record`: about this box's half
     /// of an Advisor pair (ragon_supervisor::advisor_answers). Refused as any unknown request while no
-    /// setup offers one here, and always on a node other than a Windows one.
+    /// setup offers one on a Windows node; a Mac answers for its stage (`advisor_chain`).
     Advisor(Vec<String>),
 }
 
@@ -883,10 +883,26 @@ fn serve_advisor(words: &[String], tag: &str) -> i32 {
     use ragon_supervisor::advisor_answers;
 
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    if cfg!(target_os = "macos")
+        && let Some(home) = home()
+    {
+        let own = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+        let mac = ragon_supervisor::advisor_chain::Mac::of(&home, &engine_of(own.as_deref()));
+        if let Some(code) = mac.serve(words, tag, &mut out, &mut err) {
+            return code;
+        }
+    }
     advisor_answers::folder().and_then(|folder| advisor_answers::serve(&folder, words, tag, &advisor_answers::since_boot, &mut out, &mut err)).unwrap_or_else(|| {
         eprintln!("{REFUSAL}");
         2
     })
+}
+
+/// The engine folder of the Mac node that the program `own` belongs to: beside its `bin`, which holds
+/// for an install with another prefix too, else where the installer puts it (`own` is the client's).
+fn engine_of(own: Option<&Path>) -> PathBuf {
+    let beside = own.and_then(Path::parent).and_then(Path::parent).map(|prefix| prefix.join("engine"));
+    beside.filter(|engine| engine.is_dir()).unwrap_or_else(|| crate::mac_engine::INSTALLED_ENGINE_DIR.into())
 }
 
 /// `ragon node advisor-stage ...`: this box's half of the Advisor pair, for the service manager alone.
@@ -925,12 +941,13 @@ fn find_half(stage: &ragon_supervisor::advisor_stage::Stage) -> Option<String> {
     })
 }
 
-/// The two requests a pairing itself needs, which a Mac node's forced command (node_job_macos.rs)
-/// answers here too; None for any other request.
+/// The two requests a pairing itself needs and the four of the Advisor's setup, which a Mac node's
+/// forced command (node_job_macos.rs) answers here too; None for any other request.
 pub fn serve_pairing(args: &[String], request: &str) -> Option<i32> {
     match split_request(request).and_then(|words| route(&words))? {
         Served::Info => Some(serve_info()),
         Served::Certificate(operation) => Some(serve_certificate(&operation, serve_key(args).unwrap_or_default())),
+        Served::Advisor(words) => serve_key(args).map(|tag| serve_advisor(&words, tag)),
         _ => None,
     }
 }
@@ -1199,12 +1216,18 @@ pub fn run_node_side(args: &[String]) -> i32 {
 }
 
 /// What a client asks a node over its first login: (the command that prints the node id and its
-/// name, the command that authorises the key). A Linux or Mac node has `ragon-admin` (its `ragon
-/// node id` is Usage there); a Windows node has none and answers `ragon node` itself.
+/// name, the command that authorises the key). A Linux node has `ragon-admin` (its `ragon node id`
+/// is Usage there). An installed Mac node has none there and answers by its own `ragon`, which is named
+/// by its path: sshd on a Mac gives a command `/usr/bin:/bin:/usr/sbin:/sbin` and nothing of the user's.
+/// Only a machine that says it is a Mac is asked there.
+/// Both are one command, because each command is a login that may ask for the password again, and fish
+/// reads them as sh does. A Windows node answers `ragon node` itself.
 const PAIR_REMOTE_COMMANDS: [(&str, &str); 2] = [
     (
-        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
-        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
+        "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node id; \
+\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
+        "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node authorize; \
+\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
     ),
     ("ragon node id", "ragon node authorize"),
 ];
@@ -1519,6 +1542,64 @@ mod tests {
         assert_eq!(parse_node_answer(&format!("{id}\nbox\n")), Some((id.into(), "box".into())));
         assert_eq!(parse_node_answer("usage: ragon node\n"), None);
         assert_eq!(parse_node_answer(""), None);
+    }
+
+    #[test]
+    fn the_engine_of_a_mac_node_is_the_one_beside_its_own_program() {
+        let prefix = tempfile::tempdir().unwrap();
+        let own = prefix.path().join("bin/ragon");
+        let installed = Path::new(crate::mac_engine::INSTALLED_ENGINE_DIR);
+        assert_eq!((engine_of(Some(&own)).as_path(), engine_of(None).as_path()), (installed, installed));
+        std::fs::create_dir(prefix.path().join("engine")).unwrap();
+        assert_eq!(engine_of(Some(&own)), prefix.path().join("engine"));
+    }
+
+    /// Both systems at the same PATH of ssh, with a program at the Mac's fixed place and none of `ragon-admin`.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_mac_is_paired_through_the_ragon_at_its_fixed_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let id = "0123abcd-0123-4abc-8abc-0123456789ab";
+        for (system, answers) in [("Darwin", "fixed"), ("Linux", "on-path")] {
+            let home = tempfile::tempdir().unwrap();
+            let script = |path: &str, text: &str| {
+                let path = home.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            let ragon = |path: &str, name: &str| {
+                script(path, &format!("[ \"$1 $2\" = 'node id' ] && printf '{id}\\n{name}\\n' || echo \"{name} $1 $2 $(cat)\""));
+            };
+            let run = |command: &str| {
+                let command = command.replace("/usr/local/lib/ragon", home.path().join("mac").to_str().unwrap());
+                let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", home.path().join("bin").display());
+                let mut shell = std::process::Command::new("/bin/sh");
+                shell.args(["-c", &command]).env_clear().env("HOME", home.path()).env("PATH", path);
+                let mut shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+                let _ = std::io::Write::write_all(&mut shell.stdin.take().unwrap(), b"the key");
+                let done = shell.wait_with_output().unwrap();
+                (done.status.success(), String::from_utf8(done.stdout).unwrap())
+            };
+            // As `pair` does it: who answers with an id is sent the key.
+            let pair = || {
+                PAIR_REMOTE_COMMANDS.iter().find_map(|(ask, authorise)| {
+                    let (_, name) = Some(run(ask)).filter(|(done, _)| *done).and_then(|(_, said)| parse_node_answer(&said))?;
+                    Some((name, run(authorise).1))
+                })
+            };
+            script("bin/uname", &format!("echo {system}"));
+            assert_eq!(pair(), None, "{system} without Ragon");
+            ragon("mac/bin/ragon", "fixed");
+            if system == "Linux" {
+                assert_eq!(pair(), None, "a program at a Mac's place is not looked at on Linux");
+            }
+            ragon("bin/ragon", "on-path");
+            assert_eq!(pair(), Some((answers.into(), format!("{answers} node authorize the key\n"))), "{system}");
+            script(".local/share/dreamference/venv/bin/ragon-admin", &format!("[ \"$2\" = id ] && echo {id} || echo \"admin $1 $2 $(cat)\""));
+            script("bin/hostname", "echo box");
+            assert_eq!(pair(), Some(("box".into(), "admin node authorize the key\n".into())), "{system} with ragon-admin");
+        }
     }
 
     fn command(tag: &str) -> String {
@@ -1956,6 +2037,9 @@ mod tests {
         }
         for refused in [&["advisor-probe"][..], &["advisor-probe", "-1"], &["advisor-key", "private"], &["advisor-stage"]] {
             assert_eq!(route(&words(refused)), None, "{refused:?}");
+        }
+        for request in ["advisor-key", "advisor-status", "advisor-record", "advisor-probe 1"] {
+            assert_eq!(serve_pairing(&[], request), None, "without the tag of a key nobody is a member");
         }
         assert_eq!(route(&words(&["unpair"])), Some(Served::Unpair));
         for operation in ["certificate-read", "certificate-install"] {

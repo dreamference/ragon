@@ -19,8 +19,8 @@ const FILES: [(&str, &str); 8] = [
 /// Texts with a program's name that name no command of this kind for a person to type.
 const NO_COMMAND: [&str; 3] = [
     // What ssh runs on the other machine.
-    "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
-    "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
+    "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node id; \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
+    "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node authorize; \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
     // The comment on a primary's key.
     "ragon-admin-primary-v1",
 ];
