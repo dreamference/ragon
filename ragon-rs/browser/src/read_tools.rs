@@ -1320,7 +1320,11 @@ impl BrowserSession {
                     for event in events {
                         self.handle_event(event);
                     }
-                    return Err(err);
+                    // Which command stayed unanswered tells a slow machine from a lost reply.
+                    return Err(match err.kind() {
+                        io::ErrorKind::TimedOut => io::Error::new(err.kind(), format!("{err} waiting for {method}")),
+                        _ => err,
+                    });
                 }
             };
             if let Some(msg_id) = message["id"].as_u64() {
