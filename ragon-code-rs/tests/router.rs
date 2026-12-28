@@ -6,6 +6,11 @@ mod common;
 use common::{fixture, git};
 use ragon_code::manifest::Manifest;
 
+fn shapes_store(f: &common::Fixture) -> std::path::PathBuf {
+    let dir = f.repo.scip_dir();
+    dir.join(&Manifest::load(&dir).runs["scip-python:shapes"].store)
+}
+
 fn rows<'a>(out: &'a str, tag: &str) -> Vec<&'a str> {
     out.lines()
         .filter(|l| l.starts_with(&format!("{tag} ")) && !l.starts_with(&format!("{tag} =")))
@@ -409,7 +414,7 @@ fn json_output() {
 #[test]
 fn an_unknown_store_schema_is_not_read() {
     let f = fixture();
-    let db = f.repo.scip_dir().join("scip-python-shapes.db");
+    let db = shapes_store(&f);
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch("CREATE TABLE extra (x);")
@@ -429,7 +434,7 @@ fn a_store_whose_own_tables_were_swapped_for_a_view_is_not_read() {
     // The fingerprint leaves ragon-code's own tables out, so a store shipped in a clone could make
     // `ragon_names` a view, and a recursive one never ends.
     let f = fixture();
-    let db = f.repo.scip_dir().join("scip-python-shapes.db");
+    let db = shapes_store(&f);
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute_batch(
@@ -453,7 +458,7 @@ fn a_manifest_names_only_a_store_file_in_its_own_directory() {
     let f = fixture();
     let dir = f.repo.scip_dir();
     let outside = f.dir.path().join("outside.db");
-    std::fs::rename(dir.join("scip-python-shapes.db"), &outside).unwrap();
+    std::fs::rename(shapes_store(&f), &outside).unwrap();
     let key = "scip-python:shapes";
     for store in [
         outside.to_str().unwrap().to_string(),
@@ -1341,7 +1346,7 @@ fn a_graph_node_that_ends_before_it_starts_does_not_break_a_location_query() {
 #[cfg(not(windows))]
 fn text_rows_for_a_graph_only_answer_keep_a_path_with_a_colon() {
     let f = fixture();
-    rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db"))
+    rusqlite::Connection::open(shapes_store(&f))
         .unwrap()
         .execute_batch("CREATE TABLE extra (x);")
         .unwrap();
@@ -1369,7 +1374,7 @@ fn an_exact_outline_lists_a_definition_once_when_its_duplicate_is_not_adjacent()
     // Two definitions over one range, one of them recorded twice: the rows of equal range come
     // back in any order, so the duplicates need not be neighbours.
     let f = fixture();
-    let db = rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db")).unwrap();
+    let db = rusqlite::Connection::open(shapes_store(&f)).unwrap();
     db.execute_batch(
         "CREATE TEMP TABLE summary AS SELECT r.* FROM defn_enclosing_ranges r
            JOIN global_symbols g ON g.id = r.symbol_id WHERE g.symbol LIKE '%report`/summary().';
@@ -1431,7 +1436,7 @@ fn put_varint(out: &mut Vec<u8>, mut value: u64) {
 /// Sets the SCIP role bits of every occurrence on one line (from 1) of a file in a recorded
 /// store, as an indexer that tells imports and writes apart would have written them.
 fn set_roles(f: &common::Fixture, file: &str, line: u64, roles: u8) {
-    let db = rusqlite::Connection::open(f.repo.scip_dir().join("scip-python-shapes.db")).unwrap();
+    let db = rusqlite::Connection::open(shapes_store(f)).unwrap();
     let chunks: Vec<(i64, Vec<u8>)> = db
         .prepare(
             "SELECT c.id, c.occurrences FROM chunks c JOIN documents d ON d.id = c.document_id

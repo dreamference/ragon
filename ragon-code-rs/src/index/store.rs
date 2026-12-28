@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
+use sha2::{Digest, Sha256};
 
 use crate::changed::GitView;
 use crate::manifest::{now_rfc3339, FileStamp, Manifest, RunEntry};
@@ -23,6 +24,11 @@ pub fn slug(indexer: &str, root: &str) -> String {
         root.replace(['/', ' '], "-")
     };
     format!("{indexer}-{root}")
+}
+
+/// A bounded filename, derived from the exact root spelling, in a namespace separate from old stores.
+fn store_stem(indexer: &str, root: &str) -> String {
+    format!("v2-{indexer}-{:x}", Sha256::digest(root.as_bytes()))
 }
 
 /// The manifest key of a run: `scip-python:shapes`.
@@ -89,7 +95,7 @@ pub fn install(
     let dir = repo.scip_dir();
     std::fs::create_dir_all(&dir)?;
     scip_store::postprocess(converted, scip_file).context("post-processing the converted store")?;
-    let stem = slug(&entry.indexer, &entry.root);
+    let stem = store_stem(&entry.indexer, &entry.root);
     let staged_db = dir.join(format!(".{stem}.db.new"));
     let staged_scip = dir.join(format!(".{stem}.scip.new"));
     // Fresh copies: the staging names are predictable, and a planted symlink is not followed.
@@ -105,9 +111,19 @@ pub fn install(
     entry.status = "ok".to_string();
     entry.run_id = format!("{}-{}", now_rfc3339(), std::process::id());
     let mut manifest = Manifest::load(&dir);
+    let key = key(&entry.indexer, &entry.root);
+    if let Some(old) = manifest.runs.get(&key).map(|run| run.store.clone()) {
+        // A legacy store shared by two roots contains only the last one's data.
+        for (other_key, run) in &mut manifest.runs {
+            if *other_key != key && !old.is_empty() && run.store == old {
+                run.store.clear();
+                run.status = "deferred: legacy store name collision".into();
+            }
+        }
+    }
     manifest
         .runs
-        .insert(key(&entry.indexer, &entry.root), entry.clone());
+        .insert(key, entry.clone());
     manifest.save(&dir)?;
     Ok(entry)
 }
@@ -169,7 +185,7 @@ mod tests {
         std::fs::write(&outside, "keep").unwrap();
         let scip_dir = repo.scip_dir();
         std::fs::create_dir_all(&scip_dir).unwrap();
-        let stem = slug("scip-python", "pkg");
+        let stem = store_stem("scip-python", "pkg");
         std::os::unix::fs::symlink(&outside, scip_dir.join(format!(".{stem}.db.new"))).unwrap();
         let entry = RunEntry {
             indexer: "scip-python".into(),

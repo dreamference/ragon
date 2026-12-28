@@ -286,8 +286,16 @@ impl Context {
         let mut stores = Vec::new();
         let mut store_changes = Vec::new();
         let mut store_errors = Vec::new();
+        let mut store_counts = HashMap::new();
+        for entry in manifest.runs.values() {
+            *store_counts.entry(entry.store.clone()).or_insert(0usize) += 1;
+        }
         for (key, entry) in manifest.runs {
             if entry.store.is_empty() {
+                continue;
+            }
+            if store_counts[&entry.store] > 1 {
+                store_errors.push(format!("{key}: shared legacy store; re-index required"));
                 continue;
             }
             // Only a store file in the scip directory itself, and not a link: a manifest shipped
