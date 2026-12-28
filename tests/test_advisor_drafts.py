@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from advisor_box import NODES, AdvisorBox
+from advisor_box import NODES, PLAIN, AdvisorBox
 from test_advisor_real import _chat, _tokenizer_json, needs_proc
 from test_advisor_two_boxes import _verdicts, boxes  # noqa: F401  (a fixture)
 
@@ -29,7 +29,8 @@ SWITCH = "[features] advisor_drafts"
 
 
 def switch(box: AdvisorBox, on: bool) -> None:
-    (box.home / "ragon.toml").write_text(f"[features]\nadvisor_drafts = {str(on).lower()}\n")
+    said = f"advisor_drafts = {str(on).lower()}"
+    (box.home / "ragon.toml").write_text(PLAIN.replace("advisor_drafts = false", said))
 
 
 def drafting(pair: list[AdvisorBox], **traits: object) -> None:
@@ -92,7 +93,7 @@ def refused_as_in_status(pair: list[AdvisorBox]) -> None:
 
 
 def finds_nobody(pair: list[AdvisorBox]) -> None:
-    """A front without drafts goes on as it did before they existed: its stage starts, and nobody is there."""
+    """A front without drafts that cannot learn of a difference: its stage starts, and nobody is there."""
     before = len(started(pair[0]))
     whole, streamed = post(pair, False), post(pair, True)
     assert whole == (503, "application/json", json.dumps({"error": "the stage program exited 1"}))
@@ -140,10 +141,9 @@ def front_command(box: AdvisorBox, stage: list[str]) -> list[str]:
     ]  # fmt: skip
 
 
-@pytest.mark.parametrize("setting", ["", "[features]\nadvisor_drafts = false\n"])
-def test_without_the_switch_both_halves_run_the_command_of_before(boxes, setting: str) -> None:  # noqa: F811
+def test_without_the_switch_both_halves_run_the_command_of_before(boxes) -> None:  # noqa: F811
     for box in (boxes[1], boxes[0]):
-        (box.home / "ragon.toml").write_text(setting)
+        switch(box, False)
         box.setup()
     assert running(boxes[1]) == [str(boxes[1].program), *stage_command(boxes[1])[1:]]
     assert running(boxes[0]) == front_command(boxes[0], stage_command(boxes[0]))
@@ -215,7 +215,7 @@ def test_a_pair_with_drafts_on_one_half_only_does_not_answer_and_says_why(boxes,
         here, there = ("on", "off") if box.half == on else ("off", "on")
         assert f"has drafts {here} and {NODES[1 - box.half]} has them {there}, so" in said
         assert SWITCH in said and "setup again on both" in said
-    (finds_nobody if on else refused_as_in_status)(boxes)
+    refused_as_in_status(boxes)
     switch(boxes[1 - on], True)
     assert set_up(boxes[1 - on])[0] == 0
     assert _verdicts(boxes) == (0, "ready", 0)
@@ -233,7 +233,7 @@ def test_halves_that_differ_only_after_the_ready_check_do_not_answer(
     assert _verdicts(boxes) == (0, "ready", 0)
     switch(boxes[half], False)
     assert set_up(boxes[half])[0] == 0
-    (refused_as_in_status if half else finds_nobody)(boxes)
+    refused_as_in_status(boxes)
 
 
 def test_a_pair_with_drafts_has_a_stage_link_of_its_own(boxes) -> None:  # noqa: F811

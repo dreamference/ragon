@@ -36,7 +36,7 @@ async fn start(home: &Path, airgap: &Arc<AtomicBool>) -> Result<Option<Running>,
     let front = ragon_web_server::public_front::front(server, home).expect("the startup front builds");
     let any: SocketAddr = "127.0.0.1:0".parse().unwrap();
     let level = airgap.clone();
-    public_wiring::start_on(home, front, any, any, Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_secs(60)).await
+    public_wiring::start_on(home, front, any, any, Arc::new(move || level.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_secs(60)).await.map_err(|error| error.to_string())
 }
 
 /// Lets every user of the machine read `path`; with `below`, also what is made in that folder later.

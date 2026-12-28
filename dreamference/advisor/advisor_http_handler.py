@@ -60,7 +60,8 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
     def _stream(self, messages: list[dict], max_tokens: int) -> None:
         """Sends the answer as it comes, its headers at once.
 
-        With drafts they wait until the stage generates: what fails before is raised, with nothing sent.
+        With drafts or 8-bit weights they wait until the stage generates: what fails before is raised,
+        with nothing sent.
         """
         generator = self.server.generator  # type: ignore[attr-defined]
         with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
@@ -91,14 +92,14 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             return
 
     def _refusal(self) -> str:
-        """Why a pair with drafts takes no question now, or ""."""
+        """Why a pair with drafts or 8-bit weights takes no question now, or ""."""
         refusal = self.server.refusal  # type: ignore[attr-defined]
         return refusal() if refusal else ""
 
     def _why(self, error: Exception) -> dict[str, str]:
         """What to say of a question that got no answer.
 
-        A pair with drafts may have changed while the stage loaded; that says more than the stage's end.
+        Such a pair may have changed while the stage loaded; that says more than the stage's end.
         """
         if not isinstance(error, GenerationError):
             return {"error": str(error)}
@@ -120,9 +121,10 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             return
         told: tuple = (GenerationError, OSError, subprocess.SubprocessError)
         if self.server.refusal:  # type: ignore[attr-defined]
-            told += (ValueError, OverflowError)  # with drafts also a record that is none
+            told += (ValueError, OverflowError)  # then also a record that is none
         try:
-            if why := self._refusal():
+            known = self.server.known  # type: ignore[attr-defined]
+            if why := known() if known else self._refusal():
                 raise GenerationError(why)  # before any stage starts and any header is sent
             messages, max_tokens, streaming = parsed
             if streaming:

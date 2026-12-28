@@ -1070,6 +1070,7 @@ def test_prepare_for_ragon_serve_keeps_user_backups_and_unlisted_shortcuts(
     source = AdapterInstaller.folder_of(entry)
     personal = hub / "lora.personal-shortcut"
     personal.symlink_to(source, target_is_directory=True)
+    original_target = personal.readlink()
     backup_link = hub / "lora.backup-shortcut"
     backup_link.symlink_to("lora.backup", target_is_directory=True)
     offline_link = hub / "lora.offline-shortcut"
@@ -1087,7 +1088,8 @@ def test_prepare_for_ragon_serve_keeps_user_backups_and_unlisted_shortcuts(
     assert AdapterServing.prepare(DEFAULT_MODEL_ALIAS, "image", gated=True, engine="ragon") is True
 
     assert attempted == [], f"startup attempted to unlink unlisted user shortcuts: {attempted}"
-    assert personal.readlink() == source
+    assert personal.readlink() == original_target
+    assert personal.samefile(source)
     assert backup_link.readlink() == pathlib.Path("lora.backup")
     assert offline_link.readlink() == pathlib.Path("../offline-backup")
     assert {p.name: p.read_bytes() for p in backup.iterdir()} == {

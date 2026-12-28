@@ -159,10 +159,24 @@ def test_the_128gb_machine_with_a_64gib_carve_out_runs_at_full_speed():
     assert tier == TIER_FULL and "GPU carve-out 64.0 GiB" in text
 
 
-def test_the_64gb_entry_machine_passes_as_an_entry_node():
-    tier, text = strix_memory_verdict(_memory(36, 26))
-    assert tier == TIER_ENTRY and "fewer simultaneous conversations" in text
-    assert strix_memory_verdict(_memory(34 * 1e9 / GIB, 16 * 1e9 / GIB))[0] == TIER_ENTRY
+@pytest.mark.parametrize("ram_gib", [16, 26, 70])
+@pytest.mark.parametrize("vram_gib", [34, 36, 38, 40, 44, 48, 52, 54, 55, 56, 60, 64, 96])
+def test_every_carve_out_called_a_node_starts_one_session(vram_gib, ram_gib):
+    """Tracker #4747: the platform check called 34 to 54 GiB a node, and the planner gave it nothing."""
+    memory = _memory(vram_gib, ram_gib)
+    tier, text = strix_memory_verdict(memory)
+    sessions = gpu_platform.strix_paged_plan(memory.vram_total / 1e9, 10, 32768, 196608)[0]
+    assert tier is None or sessions >= 1, text
+
+
+def test_the_smallest_carve_out_of_a_node_starts_one_session():
+    assert gpu_platform.strix_paged_plan(gpu_platform.STRIX_MIN_VRAM_GB, 10, 32768, 196608)[0] == 1
+
+
+@pytest.mark.parametrize("vram_gib", [36, 40])
+def test_a_64gb_machine_is_refused_and_told_it_is_a_client(vram_gib):
+    tier, text = strix_memory_verdict(_memory(vram_gib, 62 - vram_gib))
+    assert tier is None and "client only" in text and "36-40" not in text
 
 
 def test_a_big_carve_out_with_little_ram_left_is_an_entry_node_or_refused():
@@ -175,7 +189,7 @@ def test_the_factory_auto_carve_out_is_refused_with_the_firmware_setting():
     tier, text = strix_memory_verdict(_memory(2, 120))
     assert tier is None
     assert "UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory" in text
-    assert "64 GB on a 128 GB machine, 36-40 GB on a 64 GB machine" in text
+    assert "set 64 GB on a 128 GB machine; a 64 GB machine is client only" in text
     assert "borrowed system RAM" in text and "does not change firmware" in text
 
 

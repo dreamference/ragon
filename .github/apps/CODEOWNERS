@@ -159,6 +159,7 @@
 /tests/ask_conformance_stage_a.py                @dreamference/quality
 /scripts/ask_conformance_admin.py              @dreamference/quality
 /scripts/advisor_stage_answers.py              @dreamference/quality
+/runs/4522.sh                                   @dreamference/quality
 /scripts/advisor_answer_record.py              @dreamference/quality
 /scripts/advisor_gate_prompts.py               @dreamference/quality
 /tests/test_advisor_stage_answers.py           @dreamference/quality
@@ -292,6 +293,9 @@
 /.github/release-clients-macos.json              @dreamference/release
 /.github/release-plugins-mirror.json             @dreamference/release
 /install.sh                                     @dreamference/release
+/runs/376.sh                                    @dreamference/release
+/runs/376.ps1                                   @dreamference/release
+/runs/4875.sh                                   @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
 /tests/windows/install-refusals.tests.ps1  @dreamference/release
@@ -300,6 +304,7 @@
 /tests/windows/raised-step.tests.ps1              @dreamference/quality
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
+/runs/4791.sh                                    @dreamference/quality
 /tests/windows/node-proof.ps1                    @dreamference/quality
 /tests/windows/night-service-proof.ps1           @dreamference/quality
 /tests/windows/web-page-native.ps1               @dreamference/quality
@@ -327,6 +332,7 @@
 /tests/test_engine_chat_workflow.py             @dreamference/release @dreamference/engine
 /tests/test_engine_host_ctest.py                @dreamference/release @dreamference/engine
 /scripts/sglang_disconnect/                      @dreamference/models
+/runs/4747.sh                                   @dreamference/quality
 /scripts/engine_hand_run.py                     @dreamference/engine @dreamference/release
 /scripts/engine_hand_run_plugin/                @dreamference/engine @dreamference/release
 /scripts/engine_server_build.sh                 @dreamference/engine @dreamference/release
@@ -343,6 +349,7 @@
 /tests/test_amd_linux_ci.py                    @dreamference/release
 /tests/test_ci_path_selection.py               @dreamference/release
 /tests/test_ci_rust_test_coverage.py          @dreamference/release
+/runs/4498.sh                                 @dreamference/release
 /tests/test_workflow_concurrency.py            @dreamference/release
 /tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
@@ -670,6 +677,8 @@
 /desktop/ui/src/admin/accessDevices.test.ts       @dreamference/desktop
 /dreamference/config/labs_registry.py             @dreamference/agent
 /dreamference/config/labs_switch.py               @dreamference/agent
+/dreamference/config/port_claim.py                @dreamference/nodes
+/dreamference/config/port_taken_error.py          @dreamference/nodes
 /desktop/electron/src/admin-connection.ts         @dreamference/desktop
 /desktop/electron/src/stand-in.test.ts           @dreamference/desktop
 /desktop/electron/src/fixtures/gh-pr-json-fields.json @dreamference/desktop
@@ -1854,12 +1863,59 @@
 /scripts/qa/windows_drafter_artifact.py @dreamference/quality
 /scripts/qa/windows_drafter_trial.sh @dreamference/quality
 /tests/test_windows_drafter_artifact.py @dreamference/quality
+
+/tests/test_service_port_conflicts.py           @dreamference/nodes
+/tests/test_port_claim.py                       @dreamference/nodes
+/tests/test_sidecar_port_publication.py        @dreamference/nodes
+/tests/test_native_service_port_conflicts.py    @dreamference/nodes
 /runs/4684.sh                                  @dreamference/release
+/runs/4763.sh                                  @dreamference/release
 /runs/2856.sh @dreamference/quality
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+/runs/4761.sh @dreamference/release
+/runs/784.sh @dreamference/release
+/runs/1285.sh @dreamference/release
+/runs/4131.sh @dreamference/release
+/runs/4259.sh @dreamference/release
+/runs/984.ps1 @dreamference/release
 
 /runs/test-common.bash @dreamference/release
 /runs/4744.sh @dreamference/nodes
 /runs/4746.sh @dreamference/nodes
+/runs/5015.sh @dreamference/release
+/runs/test-3965-receipt.bash @dreamference/release
+/runs/773.sh                                   @dreamference/quality
+/runs/600.sh                                   @dreamference/quality
+
+/tests/test_service_port_conflicts.py           @dreamference/nodes
+/tests/test_sidecar_port_publication.py        @dreamference/nodes
+/tests/test_native_service_port_conflicts.py    @dreamference/nodes
+/runs/4770.sh @dreamference/desktop
+/runs/4836.sh @dreamference/release
+/runs/4762.sh @dreamference/quality
+/runs/4757.sh @dreamference/release
+/runs/900.sh @dreamference/release
+/runs/900.ps1 @dreamference/release
+/runs/4821.sh @dreamference/quality
+/runs/4822.sh @dreamference/quality
+/runs/426.sh @dreamference/quality
+/tests/integration/openhands_keyless.py @dreamference/quality
+/runs/4773.sh @dreamference/release
+/runs/4774.sh @dreamference/desktop
+/runs/4907.sh @dreamference/agent
+/runs/5050.sh                                   @dreamference/release
+/tests/test_approval_run_scope.py                @dreamference/release
+/runs/4838.sh                                   @dreamference/night-shift
+/scripts/studies/advisor_packing/                @dreamference/engine
+/tests/test_advisor_packing_study.py             @dreamference/engine
+/runs/899.sh @dreamference/desktop
+/runs/1016.sh @dreamference/release
+/runs/945.sh @dreamference/release
+/runs/4700.sh @dreamference/release
+/runs/920.sh @dreamference/nodes
+/runs/4253.sh @dreamference/nodes
+/runs/900.sh @dreamference/release
+/runs/900.ps1 @dreamference/release
+/runs/4587.sh                                            @dreamference/quality

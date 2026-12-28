@@ -54,6 +54,8 @@ pub struct Node {
     pub node_name: String,
     /// The primary's display name (the node's own on a primary).
     pub primary_name: String,
+    /// The id of the primary the grant is sent to; empty when the node did not say.
+    pub primary_id: String,
     /// The pinned CA of an HTTPS gate.
     pub ca: Option<PathBuf>,
     /// Codex's home, where the tokens are written.
@@ -757,7 +759,7 @@ pub fn sign_in(node: &Node, grant: &Grant) -> Outcome {
             Ok(tokens) => tokens,
             Err(outcome) => return outcome,
         };
-        if let Err(error) = save(&node.codex_home, &tokens) {
+        if let Err(error) = save(&node.codex_home, &node.primary_id, &tokens) {
             return Outcome::Failed(strings::fmt(Key::CouldNotSave, &[&error.to_string()]));
         }
         reload().await;
@@ -765,8 +767,13 @@ pub fn sign_in(node: &Node, grant: &Grant) -> Outcome {
     })
 }
 
-/// Writes the tokens where Codex keeps them (the file store, the launcher's default).
-pub fn save(codex_home: &Path, tokens: &Tokens) -> anyhow::Result<()> {
+/// Writes the tokens where Codex keeps them (the file store, the launcher's default), as the entry
+/// of the primary the grant was sent to: what a token says of its primary is not proven. Codex's own
+/// writer, which would replace all of an old one-entry file, serves a node that named no primary.
+pub fn save(codex_home: &Path, primary_id: &str, tokens: &Tokens) -> anyhow::Result<()> {
+    if !primary_id.is_empty() {
+        return super::switcher::save_entry(codex_home, primary_id, super::token_entry(&tokens.id_token, &tokens.access_token, &tokens.refresh_token));
+    }
     let entry = auth_entry(tokens)?;
     codex_login::save_auth(codex_home, &entry, AuthCredentialsStoreMode::File, AuthKeyringBackendKind::Direct)?;
     Ok(())

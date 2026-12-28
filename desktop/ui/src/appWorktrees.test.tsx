@@ -11,6 +11,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { bindThread, create } from "../../electron/src/worktree";
 import * as realGit from "../../electron/src/git";
 import { installMain, settled, sent } from "./desktopMain.testkit";
 
@@ -81,17 +82,17 @@ const say = (payload: unknown) => window.dispatchEvent(new MessageEvent("message
 const thread = (id: string, cwd: string) => ({ id, preview: id, cwd, createdAt: 1, updatedAt: 1, name: id, turns: [], status: { type: "idle" }, modelProvider: "ragon", source: "vscode" });
 
 /** The window on the repo, with the app-server stood in for; the worktree settings are what Settings writes into config.toml. */
-async function open(keep: number) {
+async function open(keep: number, worktreeRoot = checkouts) {
   const answers = (method: string, params: Record<string, unknown>): unknown => {
     switch (method) {
-      case "thread/list": return { data: [thread("thread-0", repo)], nextCursor: null };
+      case "thread/list": return { data: [thread("thread-0", repo), ...started.map((entry) => thread(entry.id, entry.cwd))], nextCursor: null };
       case "thread/start": {
         const id = `thread-${started.length + 1}`;
         started.push({ id, cwd: String(params.cwd) });
         return { thread: thread(id, String(params.cwd)) };
       }
       case "turn/start": return { turn: { id: "turn-1", items: [], status: "inProgress", error: null } };
-      case "config/read": return { config: { desktop: { "git-worktree-root": checkouts, "worktree-keep-count": keep, "worktree-auto-cleanup-enabled": true } } };
+      case "config/read": return { config: { desktop: { "git-worktree-root": worktreeRoot, "worktree-keep-count": keep, "worktree-auto-cleanup-enabled": true } } };
       case "permissionProfile/list": case "model/list": case "collaborationMode/list": return { data: [] };
       case "configRequirements/read": return { requirements: null };
       case "fs/readDirectory": return { entries: [] };
@@ -169,6 +170,13 @@ const archived = async (threadId: string) => {
   await click(row.querySelector('button[aria-label="Archive"]'));
   await until(() => requests.some((request) => request.method === "thread/archive" && request.params.threadId === threadId), `${threadId} archived`);
 };
+const deleted = async (threadId: string) => {
+  vi.stubGlobal("confirm", () => true);
+  const row = host.querySelector(`[data-thread-id="${threadId}"]`);
+  await act(async () => { row?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+  await click([...host.querySelectorAll('[role="menuitem"]')].find((entry) => entry.textContent === "Delete for good…"), "Delete for good");
+  await until(() => requests.some((request) => request.method === "thread/delete" && request.params.threadId === threadId), `${threadId} deleted`);
+};
 const longAgo = (folder: string, year: number) => fs.utimesSync(folder, new Date(Date.UTC(year, 0, 1)), new Date(Date.UTC(year, 0, 1)));
 
 describe("worktrees", { timeout: 120_000 }, () => {
@@ -213,6 +221,27 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(path.join(permanent, "a.txt"))).toBe(true);
   });
 
+  it.each(["direct", "linked"])("keeps a terminal worktree and its ignored files during automatic cleanup under a %s root (#4774)", async (kind) => {
+    if (kind === "linked") {
+      const alias = path.join(dir, "linked-checkouts");
+      fs.symlinkSync(checkouts, alias, "junction");
+      checkouts = alias;
+    }
+    const terminal = await create({ sourceCwd: repo, worktreeRoot: checkouts, base: null, withChanges: false });
+    await bindThread(terminal.root, "terminal-thread");
+    fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), "\n.env\n");
+    const ignored = path.join(terminal.root, ".env");
+    fs.writeFileSync(ignored, "terminal fixture");
+    longAgo(terminal.root, 2019);
+
+    await open(1);
+    const first = await chat("Worktree", "first managed", repo);
+    await chat("Worktree", "second managed", repo);
+    await until(() => !fs.existsSync(first), "cleanup removed the older desktop checkout");
+    expect(checkedOut()).toContain(fs.realpathSync.native(terminal.root));
+    expect(fs.readFileSync(ignored, "utf8")).toBe("terminal fixture");
+  });
+
   it("with the keep count at two, the third worktree chat removes the oldest checkout and keeps the two newest (#3243)", async () => {
     await open(2);
     const one = await chat("Worktree", "one", repo);
@@ -229,4 +258,61 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.existsSync(path.join(three, "a.txt"))).toBe(true);
     expect(checkedOut()).not.toContain(one);
   });
+
+  it("the clean-up keeps a checkout with a repository of its own, says so, and still removes the next (#4773)", async () => {
+    await open(2);
+    const own = await chat("Worktree", "one", repo);
+    const lib = path.join(own, "lib");
+    fs.mkdirSync(lib);
+    run(lib, "init", "-q");
+    run(lib, "commit", "-q", "--allow-empty", "-m", "n");
+    fs.writeFileSync(path.join(lib, "work.py"), "print(1)\n");
+    longAgo(own, 2020);
+    const plain = await chat("Worktree", "two", repo);
+    longAgo(plain, 2021);
+    const shown = await chat("Worktree", "three", repo);
+    longAgo(shown, 2022);
+    // Four checkouts and two to keep: the two oldest are to go, and the first of them is refused.
+    const last = await chat("Worktree", "four", repo);
+    await until(() => !fs.existsSync(path.join(plain, "a.txt")), "the next oldest checkout is removed");
+    await until(() => host.textContent?.includes("lib is a git repository of its own"), "the window says why the oldest stays");
+    expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
+    for (const kept of [shown, last]) expect(fs.existsSync(path.join(kept, "a.txt"))).toBe(true);
+  });
+
+  it.each(["Archive", "Delete"])("%s leaves the chat's checkout when it holds a repository of its own (#4773)", async (action) => {
+    await open(5);
+    const own = await chat("Worktree", "one", repo);
+    const lib = path.join(own, "lib");
+    fs.mkdirSync(lib);
+    run(lib, "init", "-q");
+    run(lib, "commit", "-q", "--allow-empty", "-m", "n");
+    fs.writeFileSync(path.join(lib, "work.py"), "print(1)\n");
+    if (action === "Archive") await archived(started[0].id);
+    else await deleted(started[0].id);
+    await until(() => host.textContent?.includes("lib is a git repository of its own"), "the window says why it stays");
+    expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
+  });
+
+  it.each(["the worktree root changed", "the source folder is gone"] as const)(
+    "Archive still archives a worktree chat after %s (#4773)",
+    async (what) => {
+      await open(5);
+      const own = await chat("Worktree", "one", repo);
+      const id = started[0].id;
+      if (what === "the worktree root changed") {
+        act(() => root.unmount());
+        await settled();
+        root = createRoot(host);
+        const other = path.join(dir, "other-checkouts");
+        fs.mkdirSync(other);
+        await open(5, other);
+      } else {
+        fs.rmSync(repo, { recursive: true, force: true });
+      }
+      await archived(id);
+      await until(() => !host.querySelector(`[data-thread-id="${id}"]`), `${id} leaves the sidebar`);
+      expect(fs.existsSync(path.join(own, "a.txt"))).toBe(true);
+    },
+  );
 });

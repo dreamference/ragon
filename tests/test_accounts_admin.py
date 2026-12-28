@@ -30,7 +30,9 @@ def test_accounts_admin_add_list_promote_demote_remove(tmp_path, capsys):
     assert "bob is the last admin of box." in capsys.readouterr().out
     assert AccountsAdmin.run(_parse("list", "--sessions"), store) == 0
     assert "root\tuser" in capsys.readouterr().out
+    uid = store.user_by_name("root")["user_id"]
     assert AccountsAdmin.run(_parse("remove", "root"), store) == 0
+    assert store.db.execute("SELECT user_id FROM lifecycle_removed").fetchone()[0] == uid
     assert AccountsAdmin.run(_parse("remove", "ghost"), store) == 1
 
 
@@ -280,3 +282,14 @@ def test_node_user_legacy_sessions_lists_and_ends(tmp_path, capsys):
     assert live == 0
     assert AccountsAdmin.run(_parse("legacy-sessions"), store) == 0
     assert "0 legacy sessions" in capsys.readouterr().out
+
+
+def test_cli_remove_service_account_revokes_its_key(tmp_path):
+    store = _store(tmp_path, [])
+    store.create_user("admin", "adminpw")
+    service = store.ensure_service_account("abcd")
+    key = store.mint_key(service["username"])
+    assert store.verify_key(key)
+    assert AccountsAdmin.run(_parse("remove", service["username"]), store) == 0
+    assert store.verify_key(key) is None
+    assert service["user_id"] not in [user["user_id"] for user in store.list_users()]

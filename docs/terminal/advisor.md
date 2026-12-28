@@ -1,9 +1,9 @@
-# Advisor (preview)
+# Advisor
 
 !!! warning "DGX Spark setup awaits the engine program"
     Setup on DGX Spark needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing.
 
-The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. It is a preview, and nothing about your sessions changes while no advisor exists.
+The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. Nothing about your sessions changes while no advisor exists.
 
 ## Where it runs
 

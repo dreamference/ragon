@@ -101,6 +101,7 @@ def primary(kind: str, creds: Path) -> None:
         gate.TLS_SOURCE,
         gate.LISTENER_SOURCE,
         gate.DOOR_SOURCE,
+        *gate.PORT_SOURCES,
         gate.AUTH_SOURCE,
         gate.COMPAT_SOURCE,
         gate.PLACEMENT_SOURCE,

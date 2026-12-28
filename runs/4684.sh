@@ -1,14 +1,10 @@
 #!/usr/bin/env bash
-# est_minutes=1
-# Verify Windows staging on the POSIX cross-packager.
-set -u
-cd "$(dirname "$0")/.." || exit 1
-head=$(git rev-parse HEAD) || exit 1
-result=FAIL
-if [[ $(uname -s) == Linux ]] && python3 -m pytest -q \
-    tests/test_desk_bundle_build.py::test_windows_stages_npm_packages_beside_bundled_npm \
-    tests/test_desk_bundle_build.py::test_a_windows_bundle_with_any_other_link_is_refused; then
-    result=PASS
-fi
-printf 'RUN-RESULT issue=4684 result=%s platform=%s head=%s needs=none\n' "$result" "$(uname -s)" "$head"
-[[ $result == PASS ]]
+# est_minutes=2 needs=none platform=linux,spark,mac scope=shared kit=none hosted=true
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+source "$RUN_REPO/runs/ci-result.bash" || exit 1
+start_run 4684 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+# Desk bundles runs the Windows cross-packager on a hosted Linux runner.
+check_ci desk-bundles.yml aac8f2865932b1b62464c4664b750c8a920649f7 \
+    'x86_64-pc-windows-msvc|Build the archive|Check the archive against its checksum line' || exit 1
+finish_run

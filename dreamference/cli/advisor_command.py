@@ -35,6 +35,8 @@ from dreamference.config.config_file_storage_manager import ConfigFileStorageMan
 from dreamference.config.config_path_resolver import ConfigPathResolver
 
 _WINDOWS: Final = "win32"
+_LINUX: Final = "linux"
+_MAC: Final = "darwin"
 _STOP: Final = "stop"
 _REMOVE: Final = "remove"
 USAGE: Final[str] = (
@@ -57,13 +59,21 @@ STATE_ON: Final[str] = "on"
 class AdvisorCommand:
     """Runs the `advisor` group."""
 
+    @classmethod
+    def _enabled(cls, feature: str, config_path: str | None, *, default: bool = False) -> bool:
+        """Whether `[features]` has `feature = true`; `default` when it is absent, else off."""
+        switch = cls._switch(feature, config_path)
+        return default if switch is None else switch
+
     @staticmethod
-    def _enabled(feature: str, config_path: str | None) -> bool:
-        """Whether `[features]` of the settings file has `feature = true`; anything else is off."""
+    def _switch(feature: str, config_path: str | None) -> bool | None:
+        """What the settings file says of `feature`; None when it does not name it."""
         features = ConfigFileStorageManager.load_config_dict(
             ConfigPathResolver.resolve_path(config_path)
         ).get("features")
-        return isinstance(features, dict) and features.get(feature) is True
+        if not isinstance(features, dict) or feature not in features:
+            return None
+        return features[feature] is True
 
     @classmethod
     def chain_enabled(cls, config_path: str | None = None) -> bool:
@@ -143,7 +153,11 @@ class AdvisorCommand:
             windows=windows,
             windows_service=WindowsServiceManager() if windows else None,
             windows_pair_enabled=enabled,
-            drafts=cls._enabled("advisor_drafts", config_path),
+            drafts=cls._switch("advisor_drafts", config_path),
+            eight_bit=cls._switch("advisor_8bit_weights", config_path),
+            out_of_preview=sys.platform == _LINUX
+            and cls._enabled("advisor_out_of_preview", config_path, default=True),
+            mac=sys.platform == _MAC,
         )
         chain = replace(
             env,
@@ -151,6 +165,7 @@ class AdvisorCommand:
             source=HuggingFaceSource(layout=MAC_CHAIN),
             manifest_sha256=MAC_CHAIN.manifest,
             layout=MAC_CHAIN,
+            out_of_preview=False,
             own_names=cls._own_names,
         )
         if cls.chain_enabled(config_path):

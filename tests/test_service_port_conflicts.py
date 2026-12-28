@@ -1,0 +1,617 @@
+"""Start the product listeners against kernel-owned conflicts in an isolated home."""
+
+import errno
+import ipaddress
+import json
+import os
+import re
+import runpy
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from dreamference.config.ports import NODE_LINK_PORT_OFFSET
+
+if __name__ != "__main__":
+    from tests.test_advisor_real import box  # noqa: F401 - shared setup fixture
+
+LOCAL = socket.gethostbyname("localhost")
+BRIDGE = str(ipaddress.ip_address(LOCAL) + 1)
+DEADLINE = 10
+REMEDY = re.compile(
+    r"\b(choose|select|stop|release|change|specify|retry|try|instead|ss|lsof)\b|\bfree (?:the|this|up)\b",
+    re.I,
+)
+
+
+class StartupReportedError(AssertionError):
+    """The startup caller proceeded despite the occupied port."""
+
+
+class MissingAdviceError(AssertionError):
+    """The service encountered the conflict but did not give an actionable error."""
+
+
+class StillServingError(AssertionError):
+    """The process did not unwind after reaching the occupied port."""
+
+
+def module(name, *args):
+    sys.argv = [name, *map(str, args)]
+    runpy.run_module(name, run_name="__main__")
+
+
+def run_child(service, port, front, span):
+    """Record actual bind attempts separately from the service's own diagnostics."""
+    root = Path.cwd()
+    tls = Path.home() / ".local/share/dreamference/cluster-tls"
+
+    def record(event, args):
+        if event == "socket.bind" and isinstance(args[1], tuple):
+            sock, (host, number, *_) = args
+            if span and number == 0:
+                # Linux IP_LOCAL_PORT_RANGE, confined to this socket (since 6.3).
+                sock.setsockopt(socket.IPPROTO_IP, 51, struct.pack("=I", span))
+            with (root / "binds").open("a") as out:
+                print(host, number, file=out)
+
+    sys.addaudithook(record)
+    if service.startswith(("advisor", "gate", "accounts")):
+        run_front(service, port, front, root, tls)
+    else:
+        run_sidecar(service, port, front, root)
+
+
+def run_front(service, port, front, root, tls):
+    if service == "gate-bridge":
+        from dreamference.vllm_server.model_gate_door import ModelGateDoor
+
+        ModelGateDoor.docker_gateways = staticmethod(lambda: {BRIDGE: f"{BRIDGE}/32"})
+    if service.startswith("advisor"):
+        stage = [
+            "stage",
+            "--peer",
+            f"localhost:{port}",
+            "--link-key",
+            "key",
+            "--link-peers",
+            "peers",
+        ]
+        module(
+            "dreamference.advisor.http_server",
+            "--stage-argv",
+            json.dumps(stage),
+            "--ckpt",
+            root,
+            "--root",
+            root,
+            "--port",
+            front,
+        )
+    elif service.startswith("gate"):
+        options = (
+            ["--link", f"{LOCAL}:{port}", "--cluster-tls", tls] if service == "gate-link" else []
+        )
+        if service == "gate-bridge":
+            options = ["--local-only"]
+        if service == "gate-tls":
+            options = ["--tls", Path.home() / "tls"]
+        module(
+            "dreamference.vllm_server.model_gate_service",
+            "--listen",
+            f"{LOCAL}:{front}",
+            "--upstream",
+            f"{LOCAL}:1",
+            "--state",
+            root,
+            *options,
+        )
+    elif service.startswith("accounts"):
+        extra = (
+            ["--secondary", "--primary-url", "https://localhost"]
+            if service == "accounts-secondary"
+            else []
+        )
+        module(
+            "dreamference.accounts.accounts_service",
+            "--port",
+            port,
+            "--store",
+            root / "accounts.db",
+            *extra,
+        )
+
+
+def run_sidecar(service, port, front, root):
+    if service == "diffusion":
+        from dreamference.vllm_server import diffusion_openai_service as diffusion
+
+        os.environ.update({diffusion.MODEL_ID_ENV: str(root), diffusion.PORT_ENV: str(port)})
+        with patch.object(diffusion.DiffusionModelRunner, "load"):  # no weights or GPU
+            diffusion.main()
+    elif service == "speech":
+        module("dreamference.chat.speech_native", "--port", port)
+    elif service == "gmail":
+        from dreamference.chat.gmail_search_service import GmailSearchService
+
+        GmailSearchService.serve(port)
+    elif service == "images":
+        from dreamference.chat.image_search_service import serve
+
+        serve(port)
+    elif service == "embedding":
+        from dreamference.chat.embedding import limits, onnx_embedder
+
+        with patch.object(limits, "PORT", port), patch.object(onnx_embedder, "OnnxEmbedder"):
+            module("dreamference.chat.embedding", root)
+    elif service.startswith("siglip"):
+        from dreamference.chat import siglip_onnx_server as siglip
+
+        for names in siglip.MODEL_FILE_NAMES:
+            (root / names[0]).touch()
+        extra = ["--image-search-port", str(port)] if service == "siglip-images" else []
+        with patch.object(siglip.OnnxSiglipBackend, "load"):
+            raise SystemExit(siglip.main(["--model-dir", str(root), "--port", str(front), *extra]))
+    else:
+        raise ValueError(service)
+
+
+@contextmanager
+def pair(offset):
+    """Reserve both ports together, retrying collisions with parallel workers."""
+    for _ in range(100):
+        with ExitStack() as stack:
+            first = stack.enter_context(socket.socket())
+            first.bind((LOCAL, 0))
+            front = first.getsockname()[1]
+            second = stack.enter_context(socket.socket())
+            if front + offset > 65535:
+                continue
+            if not bind_second(second, front + offset):
+                continue
+            first.listen()
+            second.listen()
+            yield first, second
+            return
+    pytest.fail("could not reserve a port pair for this worker")
+
+
+def bind_second(sock, port):
+    try:
+        sock.bind((LOCAL, port))
+    except OSError as error:
+        if error.errno == errno.EADDRINUSE:
+            return False
+        raise
+    return True
+
+
+@contextmanager
+def fixed_port(number):
+    """Hold a port the product does not let a caller choose; suites on one machine take turns."""
+    import fcntl
+
+    turn = Path(tempfile.gettempdir()) / f"ragon-fixed-port-{number}.lock"
+    with turn.open("a") as lock, socket.socket() as holder:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        holder.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        holder.bind((LOCAL, number))
+        holder.listen()
+        yield holder
+
+
+def assert_session_gone(pid):
+    """A child started with `start_new_session` leaves no process of its session behind."""
+    if not Path("/proc/self/stat").exists():
+        return
+    assert not Path(f"/proc/{pid}").exists()
+    for entry in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = entry.read_bytes().rsplit(b")", 1)[1].split()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        assert int(fields[3]) != pid, f"startup left a process in session {pid}"
+
+
+def accepting(port):
+    with socket.socket() as probe:
+        probe.settimeout(1)
+        return probe.connect_ex((LOCAL, port)) == 0
+
+
+def certificate(home):
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    folder = ModelGateTls.ensure(home / "tls", ["localhost"])
+    dest = home / ".local/share/dreamference/cluster-tls"
+    dest.mkdir(parents=True)
+    (dest / "node.pem").write_bytes(
+        (folder / "server.key").read_bytes() + (folder / "server.pem").read_bytes()
+    )
+    (dest / "trust.pem").write_bytes((folder / "ca.pem").read_bytes())
+
+
+def check_service(tmp_path, service, occupied, front, span=0):
+    home = tmp_path / "home"
+    home.mkdir()
+    if service in {"advisor-link", "gate-link", "gate-tls"}:
+        certificate(home)
+    env = dict(
+        os.environ,
+        HOME=str(home),
+        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        RAGON_DATA_DIR=str(home / "images"),
+        HF_HUB_OFFLINE="1",
+    )
+    cmd = [
+        sys.executable,
+        "-m",
+        "tests.test_service_port_conflicts",
+        service,
+        str(occupied),
+        str(front),
+        str(span),
+    ]
+    with subprocess.Popen(
+        cmd,
+        cwd=tmp_path,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        start_new_session=True,
+    ) as child:
+        expired = False
+        try:
+            output, _ = child.communicate(timeout=DEADLINE)
+        except subprocess.TimeoutExpired:
+            expired = True
+            serving = service in {"advisor-link", "gate-link", "gate-bridge"} and accepting(front)
+            child.kill()
+            output, _ = child.communicate(timeout=DEADLINE)
+
+    target = 0 if span else occupied
+    attempts = tmp_path / "binds"
+    assert attempts.is_file(), output
+    binds = [line.rsplit(" ", 1) for line in attempts.read_text().splitlines()]
+    assert any(
+        value == str(target) and (service != "gate-bridge" or host == BRIDGE)
+        for host, value in binds
+    ), (binds, output)
+    if expired:
+        assert serving, f"startup timed out without the companion accepting: {output}"
+        raise StillServingError(
+            f"{service} still running after {DEADLINE}s; first port accepting={serving}: {output}"
+        )
+    assert child.returncode > 0, (child.returncode, output)
+    if front and front != occupied:
+        with socket.socket() as reclaimed:
+            reclaimed.bind((LOCAL, front))
+    assert not list(tmp_path.rglob("*.pid")), output
+    assert not list(tmp_path.rglob("*.sock")), output
+    assert_session_gone(child.pid)
+    output = "\n".join(line for line in output.splitlines() if not line.startswith(" "))
+    conflict = re.search(
+        r"in use|unavailable|cannot (bind|listen)|could not (bind|listen)|no .*port|no .*address",
+        output,
+        re.I,
+    )
+    if (
+        not conflict
+        or (not span and not re.search(rf"\b{occupied}\b", output))
+        or not REMEDY.search(output)
+    ):
+        raise MissingAdviceError(
+            f"{service} failed on port {target} without recovery instructions: {output}"
+        )
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        "advisor",
+        "gate",
+        "gate-tls",
+        *(
+            pytest.param(
+                service,
+                marks=pytest.mark.xfail(
+                    strict=True,
+                    raises=MissingAdviceError,
+                    reason="bug #4867: bind error lacks port or recovery step",
+                ),
+            )
+            for service in (
+                "accounts",
+                "accounts-secondary",
+                "diffusion",
+                "gmail",
+                "images",
+                "embedding",
+                "speech",
+                "siglip",
+            )
+        ),
+    ],
+)
+def test_occupied_service_port(tmp_path, service):
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        check_service(tmp_path, service, port, port)
+
+
+@pytest.mark.parametrize(
+    "service",
+    [
+        "advisor-link",
+        "gate-link",
+        pytest.param(
+            "siglip-images",
+            marks=pytest.mark.xfail(
+                strict=True,
+                raises=MissingAdviceError,
+                reason="bug #4867: image listener exits silently",
+            ),
+        ),
+    ],
+)
+def test_occupied_second_port(tmp_path, service):
+    offset = NODE_LINK_PORT_OFFSET if service == "advisor-link" else 1
+    with pair(offset) as (first, holder):
+        front, occupied = first.getsockname()[1], holder.getsockname()[1]
+        first.close()
+        check_service(tmp_path, service, occupied, front)
+
+
+@pytest.mark.parametrize("service", ["advisor", "gate"])
+def test_auto_port_exhaustion(tmp_path, service):
+    if not sys.platform.startswith("linux"):
+        pytest.skip("requires Linux per-socket ephemeral port ranges")
+    with pair(1) as (low, high):
+        lower, upper = low.getsockname()[1], high.getsockname()[1]
+        span = lower | (upper << 16)
+        verify_exhaustion(span)
+        check_service(tmp_path, service, lower, 0, span)
+
+
+def verify_exhaustion(span):
+    with socket.socket() as probe:
+        try:
+            probe.setsockopt(socket.IPPROTO_IP, 51, struct.pack("=I", span))
+        except OSError as error:
+            if error.errno == errno.ENOPROTOOPT:
+                pytest.skip("kernel predates per-socket ephemeral port ranges")
+            raise
+        with pytest.raises(OSError) as exhausted:
+            probe.bind((LOCAL, 0))
+        assert exhausted.value.errno == errno.EADDRINUSE
+
+
+def test_cluster_door_socket_activation(tmp_path, monkeypatch, capsys):
+    """Use systemd's real socket activator for the unit, with no system manager changes."""
+    import pwd
+
+    from dreamference.cli.host_root_helper_cmds import HostRootHelperCommand
+    from dreamference.node import cluster_door_setup as door
+
+    activate = shutil.which("systemd-socket-activate")
+    if activate is None:
+        pytest.skip("systemd socket activation requires systemd")
+    calls = []
+    units = tmp_path / "units"
+    units.mkdir()
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        monkeypatch.setattr(door, "DOOR_PORT", port)
+        monkeypatch.setattr(door.ClusterDoorSetup, "unit_dir", units)
+        monkeypatch.setattr(HostRootHelperCommand, "install", staticmethod(lambda: 0))
+        monkeypatch.setenv("SUDO_USER", "fixture")
+        monkeypatch.setattr(os, "geteuid", lambda: 0)
+        monkeypatch.setattr(pwd, "getpwnam", lambda _: SimpleNamespace(pw_dir=os.environ["HOME"]))
+
+        def systemctl(*words):
+            calls.append(words)
+            if words == ("start", door.SOCKET_UNIT):
+                unit = (units / door.SOCKET_UNIT).read_text()
+                listen = re.search(r"^ListenStream=(.+)$", unit, re.M)[1]
+                return subprocess.run(
+                    [
+                        activate,
+                        "--listen",
+                        listen,
+                        sys.executable,
+                        "-m",
+                        "dreamference.node.cluster_door",
+                    ],
+                    timeout=DEADLINE,
+                    capture_output=True,
+                    text=True,
+                )
+            return subprocess.CompletedProcess(words, 0, "inactive", "")
+
+        monkeypatch.setattr(door.ClusterDoorSetup, "systemctl", staticmethod(systemctl))
+        assert door.ClusterDoorSetup.install_as_root() == 1
+        output = capsys.readouterr().out
+        assert str(port) in output and "shows what holds" in output
+        assert ("start", door.SOCKET_UNIT) in calls
+        assert all(words[0] not in {"enable", "restart"} for words in calls)
+        assert not list(units.iterdir())
+
+
+def test_advisor_setup_with_occupied_cluster_link(box):
+    from dreamference.advisor.state import AdvisorState
+
+    one = box()
+    certificate(Path.home())
+    with pair(NODE_LINK_PORT_OFFSET) as (first, link):
+        front = first.getsockname()[1]
+        first.close()
+        one.engine.port = front
+        one.engine.start_wait_s = DEADLINE
+        status = one.service.setup(0, "peer")
+        if status == 0:
+            raise StartupReportedError(
+                f"setup returned success while port {link.getsockname()[1]} was occupied"
+            )
+        assert not AdvisorState.read(one.root).installed
+        assert one.engine._pid() is None
+        assert str(link.getsockname()[1]) in "\n".join(one.lines)
+        with socket.socket() as reclaimed:
+            reclaimed.bind((LOCAL, front))
+
+
+def test_server_start_with_occupied_gate(tmp_path, monkeypatch, capsys):
+    """Run the actual gate entry point in place of its container, with weights offline."""
+    from dreamference.vllm_server import model_gate
+    from dreamference.vllm_server.model_gate import ModelGate
+    from dreamference.vllm_server.vllm_server_manager import VLLMServerManager
+    from tests.test_model_gate import _quiet_start
+
+    run = subprocess.run
+    start, remove = ModelGate.__dict__["start"], ModelGate.__dict__["remove"]
+    from dreamference.hardware.model_downloader import ModelDownloader
+
+    monkeypatch.setattr(
+        ModelDownloader, "is_model_complete", staticmethod(lambda *args, **kw: True)
+    )
+    manager = VLLMServerManager()
+    _quiet_start(monkeypatch, manager, gate_starts=False)
+    monkeypatch.setattr(ModelGate, "start", start)
+    monkeypatch.setattr(ModelGate, "remove", remove)
+    monkeypatch.setattr(ModelGate, "stage_tls", classmethod(lambda cls: None))
+    monkeypatch.setattr(ModelGate, "app_server_launcher", classmethod(lambda cls: None))
+    monkeypatch.setattr(model_gate, "START_WAIT_S", 0.1)
+    containers = set()
+    log = ""
+    engine_started = False
+
+    def docker(command, **_):
+        nonlocal log, engine_started
+        if command[:2] == ["docker", "run"] and "--listen" in command:
+            name = command[command.index("--name") + 1]
+            containers.add(name)
+            listen = command[command.index("--listen") + 1]
+            child = run(
+                [
+                    sys.executable,
+                    "-m",
+                    "dreamference.vllm_server.model_gate_service",
+                    "--listen",
+                    listen,
+                    "--upstream",
+                    f"{LOCAL}:1",
+                    "--state",
+                    str(tmp_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=DEADLINE,
+            )
+            assert child.returncode != 0 and "in use" in child.stderr.lower(), child.stderr
+            log = child.stderr
+        elif command[:2] == ["docker", "run"]:
+            engine_started = True
+        elif command[:3] == ["docker", "rm", "-f"]:
+            containers.discard(command[3])
+        return subprocess.CompletedProcess(
+            command, 0, log if command[:2] == ["docker", "logs"] else "", ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", docker)
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        try:
+            manager.start_server(model="qwen3.8-27b-nvfp4-dflash2", port=port, background=False)
+        except SystemExit as error:
+            assert error.code != 0
+        if engine_started:
+            assert log, "fixture did not exercise the real gate bind"
+            raise StartupReportedError(
+                "server start launched an engine after the gate lost its port"
+            )
+        assert not containers
+        assert str(port) in capsys.readouterr().out
+
+
+def test_diffusion_manager_with_occupied_port(tmp_path, monkeypatch, capsys):
+    """Detached container launch succeeds before its application tries to listen."""
+    from dreamference.hardware.model_matrix_registry import (
+        DEFAULT_DIFFUSION_MODEL_ALIAS,
+        DEFAULT_MODEL_ALIAS,
+    )
+    from dreamference.vllm_server import DiffusionServerManager
+
+    run = subprocess.run
+    containers = set()
+    log = ""
+    with socket.socket() as holder:
+        holder.bind((LOCAL, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+
+        def docker(command, **_):
+            nonlocal log
+            if command[:2] == ["docker", "run"]:
+                containers.add(command[command.index("--name") + 1])
+                assert f"DREAMFERENCE_DIFFUSION_PORT={port}" in command
+                child = run(
+                    [
+                        sys.executable,
+                        "-m",
+                        "tests.test_service_port_conflicts",
+                        "diffusion",
+                        str(port),
+                        str(port),
+                        "0",
+                    ],
+                    cwd=tmp_path,
+                    env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])),
+                    capture_output=True,
+                    text=True,
+                    timeout=DEADLINE,
+                )
+                assert child.returncode != 0 and "in use" in child.stderr.lower(), child.stderr
+                log = child.stderr
+            elif command[:3] == ["docker", "rm", "-f"]:
+                containers.discard(command[3])
+            return subprocess.CompletedProcess(
+                command, 0, log if command[:2] == ["docker", "logs"] else "", ""
+            )
+
+        monkeypatch.setattr(subprocess, "run", docker)
+        manager = DiffusionServerManager(host=f"http://localhost:{port}")
+        monkeypatch.setattr(manager, "require_everything_here", lambda *args: None)
+        monkeypatch.setattr(manager, "image_is_here", lambda *_: True)
+        ok = manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS, port=port)
+        if ok or containers:
+            assert log, "fixture did not exercise the real diffusion bind"
+            raise StartupReportedError("manager reported startup or left the container behind")
+        assert str(port) in capsys.readouterr().out
+
+
+def test_gate_bridge_port(tmp_path):
+    """The host-network gate has a free loopback listener but an occupied gateway."""
+    with socket.socket() as holder:
+        holder.bind((BRIDGE, 0))
+        holder.listen()
+        port = holder.getsockname()[1]
+        check_service(tmp_path, "gate-bridge", port, port)
+
+
+if __name__ == "__main__":
+    run_child(sys.argv[1], *map(int, sys.argv[2:]))

@@ -1562,6 +1562,122 @@ def test_undo_waits_for_no_one_and_keeps_its_receipt_until_off_is_confirmed(
     assert not receipt.exists()
 
 
+@pytest.mark.parametrize(
+    ("config", "offered"),
+    [
+        pytest.param("[features]\nnode_pairing_v2 = true\n", True, id="on"),
+        pytest.param(
+            'name = "[features]"\n[features] # preview\nnode_pairing_v2 = true # on\n[other]\n',
+            True,
+            id="comments",
+        ),
+        pytest.param("[features]\nnode_pairing_v2 = false\n", False, id="off"),
+        pytest.param('[features]\nnode_pairing_v2 = "true"\n', False, id="string"),
+        pytest.param("# [features]\n# node_pairing_v2 = true\n", False, id="commented-out"),
+        pytest.param('x = """\n[features]\nnode_pairing_v2 = true\n"""\n', False, id="in-a-string"),
+        pytest.param("[other]\nnode_pairing_v2 = true\n", False, id="other-table"),
+        pytest.param(
+            'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = true\n[other]\nlabel = "other"\n',
+            True,
+            id="four-closing-quotes",
+        ),
+        # As install.ps1 reads it: other spellings are not the switch, and the rest of the file is not checked.
+        pytest.param("features.node_pairing_v2 = true\n", False, id="dotted-key"),
+        pytest.param("features = { node_pairing_v2 = true }\n", False, id="inline-table"),
+        pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", True, id="broken-elsewhere"),
+    ],
+)
+def test_the_offer_reads_the_switch_with_a_python_that_has_no_tomllib(
+    tmp_path, release_server, remote_login, monkeypatch, config, offered
+):
+    """Apple's python3, the only one on a Mac node's PATH, is older than tomllib."""
+    python = shlex.quote(sys.executable)
+    monkeypatch.setitem(
+        base.FAKE_TOOLS,
+        "python3",
+        f'''case " $* " in
+    *" - "*) {{ printf "import sys\\nsys.modules['tomllib'] = None\\n"; cat; }} | {python} "$@"; exit ;;
+esac
+exec {python} "$@"''',
+    )
+    offer_after_install(tmp_path, release_server, remote_login, config, offered)
+
+
+def offer_after_install(tmp_path, release_server, remote_login, config, offered):
+    """Install with this config.toml and a yes on the terminal; check what was offered."""
+    state, _ = remote_login
+    path = tmp_path / ".config" / "dreamference" / "config.toml"
+    path.parent.mkdir(parents=True)
+    path.write_text(config)
+    set_up_before(tmp_path)
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert ("Enable Remote Login (SSH)?" in result.stdout) == offered
+    assert state.read_text() == ("on\n" if offered else "off\n")
+
+
+@pytest.mark.skipif(sys.version_info < (3, 11), reason="this Python has no tomllib")
+@pytest.mark.parametrize(
+    ("config", "offered"),
+    [
+        pytest.param(
+            'note = """ends with a quote""""\n[features]\nnode_pairing_v2 = true\n[other]\nlabel = "other"\n',
+            True,
+            id="four-closing-quotes",
+        ),
+        pytest.param("[features]\nnode_pairing_v2 = true\n[broken\n", False, id="malformed"),
+    ],
+)
+def test_the_offer_reads_the_switch_with_tomllib(
+    tmp_path, release_server, remote_login, monkeypatch, config, offered
+):
+    """A python3 that has tomllib reads the file as Ragon does: a malformed one is off."""
+    monkeypatch.setitem(base.FAKE_TOOLS, "python3", f'exec {shlex.quote(sys.executable)} "$@"')
+    offer_after_install(tmp_path, release_server, remote_login, config, offered)
+
+
+@pytest.mark.parametrize("variable", ["SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY", "SUDO_USER"])
+def test_undo_is_refused_where_it_could_cut_the_session_it_runs_in(
+    tmp_path, release_server, remote_login, variable
+):
+    state, calls = remote_login
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    result = undo_remote_login(tmp_path, release_server, "y\n", **{variable: "someone"})
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "Restore Remote Login (SSH) to off?" not in result.stdout
+    assert state.read_text() == "on\n"
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+
+    # The receipt is kept: the same undo works at the Mac.
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+
+
+def test_undo_without_administrator_permission_changes_nothing(
+    tmp_path, release_server, remote_login, monkeypatch
+):
+    state, calls = remote_login
+    denied = 'if [ "$*" = -v ] && [ "${FAKE_SUDO_DENIED:-0}" = 1 ]; then exit 1; fi\n'
+    monkeypatch.setitem(base.FAKE_TOOLS, "sudo", denied + MAC_SUDO)
+    write_pairing_switch(tmp_path, "true")
+    result = installed(tmp_path, release_server, "--no-model", terminal_input="y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    result = undo_remote_login(tmp_path, release_server, "y\n", FAKE_SUDO_DENIED="1")
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "Undo needs administrator permission" in result.stdout + result.stderr
+    assert state.read_text() == "on\n"
+    assert calls.read_text().splitlines() == ["-setremotelogin on"]
+
+    result = undo_remote_login(tmp_path, release_server, "y\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert state.read_text() == "off\n"
+
+
 @pytest.mark.parametrize("refusal", ["FAKE_SSH_DENIED", "FAKE_SSH_NO_CHANGE"])
 def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     tmp_path, release_server, remote_login, refusal

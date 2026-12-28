@@ -14,6 +14,8 @@ pub struct Console<T> {
     board: Board,
     page: Option<StatusPage>,
     port: u16,
+    /// Why the page is not open, once it was said.
+    said: Option<String>,
 }
 
 impl<T: Transport> Console<T> {
@@ -24,6 +26,7 @@ impl<T: Transport> Console<T> {
             board: Board::default(),
             page: None,
             port: PORT,
+            said: None,
         }
     }
 
@@ -36,6 +39,17 @@ impl<T: Transport> Console<T> {
     /// The page's addresses, empty while it is off or its port is taken.
     pub fn addresses(&self) -> Vec<std::net::SocketAddr> {
         self.page.iter().flat_map(StatusPage::addresses).collect()
+    }
+
+    /// Open the page on the enabled primary, unless it is open.
+    ///
+    /// # Errors
+    /// As [`StatusPage::start`]. A program that starts ends when another one holds the port.
+    pub fn open_page(&mut self, settings: Settings, role: Role) -> std::io::Result<()> {
+        if self.page.is_none() {
+            self.page = StatusPage::start_on(self.port, settings, role, &self.board)?;
+        }
+        Ok(())
     }
 
     /// Queue a test alert. It is sent by the next [`Self::step`] on the enabled primary.
@@ -64,6 +78,7 @@ impl<T: Transport> Console<T> {
         let (role, sample, report) = (seen.role, seen.sample, seen.report);
         if !settings.primary_watchdog || role != Role::Primary {
             self.page = None;
+            self.said = None;
             *self.board() = Default::default();
             return outcome;
         }
@@ -90,12 +105,16 @@ impl<T: Transport> Console<T> {
                 status.history = history.ok();
             }
         }
-        if self.page.is_none() {
-            // A taken port is tried again on the next step; alerts do not depend on the page.
-            self.page = StatusPage::start_on(self.port, settings, role, &self.board)
-                .ok()
-                .flatten();
+        // A port taken since the start is said once and tried again on the next step; alerts do not
+        // depend on the page.
+        let why = self
+            .open_page(settings, role)
+            .err()
+            .map(|error| error.to_string());
+        if let Some(why) = why.as_ref().filter(|_| why != self.said) {
+            eprintln!("the status page is not open and is tried again: {why}");
         }
+        self.said = why;
         let pumped = self.sender.pump(settings, role, now);
         let lines = self.sender.lines();
         let mut status = self.board();

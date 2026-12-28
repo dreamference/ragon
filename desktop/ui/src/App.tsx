@@ -1578,12 +1578,28 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
       }))));
       const running = Object.values(state.threads).filter((entry) => entry.activeTurnId).map((entry) => entry.thread.id);
       const kept = protectedOwners(running, state.selected, prefsRef.current.pinnedThreads);
-      const victims = cleanupVictims(listed.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
+      // Terminal checkouts share this root. Only a matching desktop link establishes
+      // ownership; neither an old directory timestamp nor a missing owner means idle.
+      const desktopEntries = [];
+      for (const entry of listed) {
+        if (!entry.owner) continue;
+        const checkout = prefsRef.current.worktreeThreads[entry.owner]?.checkout;
+        if (!checkout) continue;
+        if (checkout !== entry.root && !(await bridge.sameFolders(checkout, [entry.root]).catch(() => [])).length) continue;
+        if (checkout === spare || prefsRef.current.permanentWorktrees.includes(checkout)) kept.add(entry.owner);
+        desktopEntries.push(entry);
+      }
+      const victims = cleanupVictims(desktopEntries.map((entry) => ({ root: entry.root, owner: entry.owner ?? null, modified: entry.modified ?? 0, permanent: entry.permanent })), wtSettings.keep, kept, prefsRef.current.permanentWorktrees, spare);
       for (const checkout of victims) {
         const owner = listed.find((entry) => entry.root === checkout)?.owner ?? null;
         const source = listed.find((entry) => entry.root === checkout)?.sourceRoot ?? sourceCwd;
-        const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
-        if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        try {
+          const kept = await bridge.worktrees.remove(source, checkout, wtSettings.root, owner ?? `cleanup-${Date.now()}`);
+          if (owner && prefsRef.current.worktreeThreads[owner]) setLink(owner, { ...prefsRef.current.worktreeThreads[owner], snapshot: kept });
+        } catch (error) {
+          // One that is refused (it holds another repository's work, say) does not end the clean-up of the others.
+          notice(error);
+        }
       }
     } catch (error) {
       notice(error);

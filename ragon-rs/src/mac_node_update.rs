@@ -71,7 +71,7 @@ impl MacNode {
     pub fn staged_engine(&self, version: &str) -> PathBuf {
         self.prefix.join(format!(".{ENGINE_PREFIX}{version}.new"))
     }
-    /// A same-version engine folder moved aside while the new one takes its name.
+    /// The engine folder that had the new version's name, moved aside while the new one takes it.
     pub fn aside_engine(&self, version: &str) -> PathBuf {
         self.prefix.join(format!(".{ENGINE_PREFIX}{version}.old"))
     }
@@ -183,8 +183,11 @@ struct Moved {
     old_exporter: bool,
     /// The release's exporter is in place.
     new_exporter: bool,
-    /// The engine folder of the same version is moved aside.
-    engine: bool,
+    /// The engine folder that had the new version's name is moved aside: the live one when the version is
+    /// the same.
+    old_engine: bool,
+    /// The release's engine folder is in place.
+    new_engine: bool,
 }
 
 /// Puts the old version back after a failed swap. Best effort and in order; returns what could not
@@ -207,8 +210,12 @@ fn undo(node: &MacNode, new_version: &str, moved: Moved) -> Vec<String> {
         // The node had none, so the version that runs again has none either.
         step(EXPORT_COMMAND, std::fs::remove_file(node.exporter()).map_err(Into::into));
     }
-    let _ = std::fs::remove_dir_all(node.engine_dir(new_version));
-    if moved.engine {
+    // Until the new folder is in place, one of that name is the node's own: the engine that runs, when the
+    // version is the same.
+    if moved.new_engine {
+        let _ = std::fs::remove_dir_all(node.engine_dir(new_version));
+    }
+    if moved.old_engine {
         step("engine folder", std::fs::rename(node.aside_engine(new_version), node.engine_dir(new_version)).map_err(Into::into));
     }
     left
@@ -272,7 +279,6 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
     if let Err(e) = note_update(node, new_version) {
         return Err(restart(format!("could not write the install record, so nothing of the node was changed: {e:#}")));
     }
-    let same = new_version == node.version;
     let mut moved = Moved::default();
     let placed = (|| -> anyhow::Result<()> {
         let _ = std::fs::remove_file(node.previous_ragon());
@@ -291,14 +297,16 @@ pub fn swap(node: &MacNode, host: &dyn MacHost, new_version: &str) -> anyhow::Re
                 .context("could not put the new telemetry exporter in place")?;
             moved.new_exporter = true;
         }
-        if same {
+        // The live engine when the version is the same, else a kept rollback or one of a run cut short.
+        if node.engine_dir(new_version).exists() {
             let _ = std::fs::remove_dir_all(node.aside_engine(new_version));
             std::fs::rename(node.engine_dir(new_version), node.aside_engine(new_version))
                 .context("could not move the current engine folder aside")?;
-            moved.engine = true;
+            moved.old_engine = true;
         }
         std::fs::rename(node.staged_engine(new_version), node.engine_dir(new_version))
             .context("could not put the new engine folder in place")?;
+        moved.new_engine = true;
         point_link(&node.engine_link(), &format!("{ENGINE_PREFIX}{new_version}"))
     })();
     if let Err(e) = placed {
@@ -825,6 +833,57 @@ mod tests {
         assert!(matches!(swap(&node, &host, "0.9.10").unwrap(), Outcome::RolledBack { restarted: true, .. }));
         assert_eq!(std::fs::read_to_string(node.engine_dir("0.9.10").join("bin/ragon-serve")).unwrap(), "old");
         assert!(!node.aside_engine("0.9.10").exists());
+    }
+
+    /// The same-version repair of a node without its exporter deleted the engine it runs when it failed before
+    /// that engine was moved aside (dreamference/ragon-tracker#4757).
+    #[test]
+    fn a_same_version_update_that_fails_before_the_engine_is_moved_leaves_the_live_engine() {
+        // Something in the way of what is moved aside ends the swap at the `ragon`, the exporter or the engine.
+        for at in ["ragon", "exporter", "engine"] {
+            let (_dir, node) = node("mac-same-early");
+            std::fs::remove_dir_all(node.staged_engine("0.9.11")).unwrap();
+            stage(&node, "0.9.10");
+            std::fs::write(node.staged_exporter(), "new").unwrap();
+            match at {
+                "ragon" => std::fs::create_dir(node.previous_ragon()).unwrap(),
+                "exporter" => {
+                    std::fs::write(node.exporter(), "old").unwrap();
+                    std::fs::create_dir(node.previous_exporter()).unwrap();
+                }
+                _ => std::fs::write(node.aside_engine("0.9.10"), "a file").unwrap(),
+            }
+            let host = Fake::new(&node);
+            let error = format!("{:#}", swap(&node, &host, "0.9.10").unwrap_err());
+            assert_eq!(std::fs::read_to_string(node.engine_link().join(ENGINE_BIN)).ok().as_deref(), Some("old"), "{at}: {error}");
+            assert!(error.contains("aside") && error.contains("the old version was started again"), "{at}: {error}");
+            assert_eq!(calls(&host), ["jobs", "stop", "start old engine-0.9.10 old"], "{at}");
+            assert_eq!(std::fs::read_to_string(node.exporter()).ok().as_deref(), (at == "exporter").then_some("old"), "{at}");
+        }
+    }
+
+    /// An engine folder that already has the new version's name, a kept rollback or one of a run cut short, is
+    /// put back when the update fails and does not stand in the way of one that works.
+    #[test]
+    fn an_engine_folder_that_was_there_under_the_new_versions_name_survives_a_failed_update() {
+        for (blocked, unhealthy) in [(true, false), (false, true), (false, false)] {
+            let (_dir, node) = node("mac-kept");
+            std::fs::create_dir_all(node.engine_dir("0.9.11").join("bin")).unwrap();
+            let kept = node.engine_dir("0.9.11").join(ENGINE_BIN);
+            std::fs::write(&kept, "kept").unwrap();
+            if blocked {
+                std::fs::create_dir(node.previous_ragon()).unwrap();
+            }
+            let mut host = Fake::new(&node);
+            host.failing_starts = if unhealthy { vec![1] } else { Vec::new() };
+            let updated = matches!(swap(&node, &host, "0.9.11"), Ok(Outcome::Updated));
+            let case = format!("blocked: {blocked}, unhealthy: {unhealthy}");
+            assert_eq!(updated, !blocked && !unhealthy, "{case}");
+            assert_eq!(std::fs::read_to_string(&kept).ok().as_deref(), Some(if updated { "new" } else { "kept" }), "{case}");
+            assert!(!node.aside_engine("0.9.11").exists(), "{case}");
+            let running = if updated { "start new engine-0.9.11 new" } else { "start old engine-0.9.10 old" };
+            assert_eq!(calls(&host).last().unwrap(), running, "{case}");
+        }
     }
 
     #[test]

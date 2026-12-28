@@ -13,3 +13,12 @@ Exit 0 for PASS or 1 for FAIL, matching the last line exactly.
 
 Bash scripts call `finish_run` after the last check. Run the receipt regression cases with
 `/bin/bash runs/test-common.bash`, including on macOS with Bash 3.2.
+
+Hosted CI checks use `ci-result.bash` with public GitHub Actions job and step
+outcomes. Git checks the CI commit against the release history. The evidence
+directory keeps the API responses and output lists the hosted job links.
+A check with incomplete or unavailable evidence exits 75 without a
+`RUN-RESULT` receipt; `hosted=true` in its header says that this means
+"not there yet", so the placer asks again later. A required step that failed
+returns a FAIL receipt. Run its regression cases with
+`bash runs/test-ci-result.bash` on Linux (needs git and python3, no network).

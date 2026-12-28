@@ -5176,7 +5176,11 @@ class DreamferenceCLIController:
 
         vllm_host = config.vllm_host
         api_base = f"{vllm_host}/v1/chat/completions"
-        api_key = "gb10-local-token"
+        from dreamference.node.service_key import ServiceKey
+
+        api_key = ServiceKey.read() if ServiceKey.local_endpoint(vllm_host) else None
+        if api_key:
+            session.trust_env = False
 
         model_name, max_model_len = cls._inspect_resolve_model(session, vllm_host, config.model)
 
@@ -5186,7 +5190,9 @@ class DreamferenceCLIController:
             )
             sys.exit(1)
 
-        headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json"}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
 
         capabilities = cls._inspect_probe_capabilities(
             session, api_base, vllm_host, model_name, headers
@@ -5358,7 +5364,8 @@ class DreamferenceCLIController:
                     main_image=getattr(args, "docker_image", None)
                     or recipe.get("docker_image", DEFAULT_VLLM_IMAGE),
                 ):
-                    diffusion_mgr = diffusion_mgr if diffusion_mgr.missing_image else None
+                    kept = diffusion_mgr.missing_image or diffusion_mgr.still_starts
+                    diffusion_mgr = diffusion_mgr if kept else None
             except Exception as exc:  # noqa: BLE001
                 print(f"⚠️  Diffusion sidecar failed to start: {exc}")
                 diffusion_mgr = None
@@ -5586,7 +5593,9 @@ class DreamferenceCLIController:
         """
         # A machine that loads a model is a node; an advertised one says `loading`.
         from dreamference.node import NodeAdvertiser
+        from dreamference.vllm_server.model_gate import ModelGate
 
+        ModelGate.require_ports(args.port, not getattr(args, "no_gate", False))
         try:
             NodeAdvertiser.on_server_starting(args.model, args.port)
             cls._ensure_node_sidecars(config, args.model)

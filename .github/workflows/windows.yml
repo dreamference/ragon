@@ -142,16 +142,30 @@ jobs:
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
           trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
           cargo test --release --manifest-path ragon-rs/watchdog/Cargo.toml
-      # The limits a scheduled run is held to here, and the scheduler that starts it (#1350).
+      # The limits a scheduled run is held to here, and the scheduler that starts it (#1350, #295).
+      # Every `#[ignore]` in these three crates runs from its parent test (`lock_holder_process`) or
+      # in `checks` (`scheduled_cron_edits_its_worktree_through_the_real_app_server`,
+      # `windows_service_registration_records_one_run`), so any other ignored line fails the step.
       - name: Test scheduled automations
         shell: bash
         run: |
           set -euo pipefail
+          log="$(mktemp "${RUNNER_TEMP:-/tmp}/automations-tests.XXXXXX")"
           mv ragon-rs/Cargo.toml ragon-rs/Cargo.toml.launcher
-          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml' EXIT
+          trap 'mv ragon-rs/Cargo.toml.launcher ragon-rs/Cargo.toml; rm -f "$log" "$log".*' EXIT
           for crate in automations automations-runner automations-sched; do
-            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml"
+            cargo test --release --no-fail-fast --manifest-path "ragon-rs/$crate/Cargo.toml" | tr -d '\r' | tee "$log.$crate"
+            grep -q '^test .* \.\.\. ok$' "$log.$crate"
           done
+          grep -q '^test a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none \.\.\. ok$' "$log.automations"
+          # The logs are named, not globbed: a log that cannot be read fails the step.
+          ignored="$(cat "$log.automations" "$log.automations-runner" "$log.automations-sched" |
+            { grep -v -E '^test (lock_holder_process|scheduled_cron_edits_its_worktree_through_the_real_app_server|windows_service_registration_records_one_run) \.\.\. ignored($|, )' || true; } |
+            { grep '^test .* \.\.\. ignored' || true; })"
+          if [ -n "$ignored" ]; then
+            printf 'unexpected ignored automations tests:\n%s\n' "$ignored" >&2
+            exit 1
+          fi
       - name: Test the Windows sidecars for the nightly gate
         if: github.workflow == 'Release dry run' && matrix.target == 'x86_64-pc-windows-msvc'
         shell: bash
@@ -336,6 +350,18 @@ jobs:
           # Who may read or write the hooks secret: a Windows access list, so only this job compiles the test.
           cargo test --release -p ragon-chat --lib hooks::tests::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The stop of an Advisor whose engine does not read a long question (tracker #3649), on real pipes
+      # and a real job object. The file is empty on every other system, so a run of no test is an error.
+      - name: Advisor stop test
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          Set-Location $env:RAGON_EXPORT
+          $said = cargo test --release -p ragon-supervisor --test advisor_stage_windows 2>&1 | Out-String -Stream
+          $code = $LASTEXITCODE
+          $said | Write-Output
+          if ($code -ne 0) { exit $code }
+          if (-not ($said -match "^test result: ok\. 1 passed")) { throw "the Advisor stop test did not run" }
       # A sandboxed command without network reaches no service on this machine (tracker #3669). The
       # test creates the sandbox's accounts and filters, so it runs on GitHub's Arm runner only, which
       # is an administrator's and is thrown away. A test that did not run fails the step.
@@ -684,11 +710,13 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP "ragon-install\bin"
           $env:RAGON_BIN = Join-Path $dir "ragon.exe"
           if (-not (Test-Path (Join-Path $dir "ragon-automation-run-one.exe"))) { throw "install.ps1 brought no runner" }
+          $name = "scheduled_cron_edits_its_worktree_through_the_real_app_server"
           Rename-Item ragon-rs\Cargo.toml Cargo.toml.launcher
-          cargo test --release --manifest-path ragon-rs\automations-runner\Cargo.toml --test scheduled_app_server -- --ignored --nocapture
+          cargo test --release --manifest-path ragon-rs\automations-runner\Cargo.toml --test scheduled_app_server -- --ignored --nocapture | Tee-Object -Variable said
           $code = $LASTEXITCODE
           Rename-Item ragon-rs\Cargo.toml.launcher Cargo.toml
           if ($code -ne 0) { throw "the scheduled run failed (exit $code)" }
+          if (-not (@($said) -like 'test result: ok. 1 passed; 0 failed; 0 ignored;*')) { throw "$name did not run" }
           & $env:RAGON_BIN web start
           if ($LASTEXITCODE -ne 0) { throw "ragon web start failed (exit $LASTEXITCODE)" }
           Get-ScheduledTask -TaskName "Ragon web (*" | Get-ScheduledTaskInfo | Format-List TaskName, LastRunTime, LastTaskResult

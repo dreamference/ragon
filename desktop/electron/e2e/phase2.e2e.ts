@@ -149,9 +149,10 @@ function scratchRepo(home: string): string {
   run("add", "-A");
   run("commit", "-q", "-m", "First version");
   const edited = ["def fetch(url, attempts=3):", ...lines];
-  edited[2] = "    step(2)  # retried";
+  // Latin-1, as an old source file has it: the byte for é is no UTF-8 (#4770).
+  edited[2] = "    step(2)  # retried apr\xe8s \xe9chec";
   edited[36] = "    step(36)  # logged at debug level";
-  fs.writeFileSync(path.join(root, "fetcher", "client.py"), edited.join("\n") + "\n");
+  fs.writeFileSync(path.join(root, "fetcher", "client.py"), edited.join("\n") + "\n", "latin1");
   fs.writeFileSync(path.join(root, "fetcher", "backoff.py"), "def backoff(attempt):\n    return min(2 ** attempt, 30)\n");
   return root;
 }
@@ -224,15 +225,23 @@ test("item 16: a hunk edited in place in the Unstaged scope, and an edit git ref
     await first.getByRole("button", { name: "Edit", exact: true }).first().click();
     const editor = first.getByRole("textbox", { name: /^Edit fetcher\/client\.py at line/ });
     await expect(editor).toHaveValue(/step\(2\)  # retried/);
-    await editor.fill((await editor.inputValue()).replace("# retried", "# retried, at most three times"));
+    // Typed over a selection, as a user does: Playwright's own reading of the box turns a byte that is no UTF-8 into U+FFFD.
+    const type = async (over: string, text: string) => {
+      await editor.evaluate((box: HTMLTextAreaElement, found) => {
+        box.focus();
+        box.setSelectionRange(box.value.indexOf(found), box.value.indexOf(found) + found.length);
+      }, over);
+      await page.keyboard.insertText(text);
+    };
+    await type("# retried", "# retried, at most three times");
     await first.getByRole("button", { name: "Save" }).click();
-    await expect.poll(() => fs.readFileSync(client, "utf8")).toContain("    step(2)  # retried, at most three times\n");
+    await expect.poll(() => fs.readFileSync(client, "latin1")).toContain("    step(2)  # retried, at most three times apr\xe8s \xe9chec\n");
     expect(fs.readFileSync(client, "utf8")).toContain("    step(36)  # logged at debug level\n");
     await expect(first).toContainText("at most three times");
     // The file changes on disk while the editor is open: the patch no longer fits, git refuses it, and the file keeps the other change.
     await first.getByRole("button", { name: "Edit", exact: true }).first().click();
-    await editor.fill((await editor.inputValue()).replace("at most three times", "never"));
-    fs.writeFileSync(client, fs.readFileSync(client, "utf8").replace("    step(3)\n", "    step(3)  # changed elsewhere\n"));
+    await type("at most three times", "never");
+    fs.writeFileSync(client, fs.readFileSync(client, "latin1").replace("    step(3)\n", "    step(3)  # changed elsewhere\n"), "latin1");
     await first.getByRole("button", { name: "Save" }).click();
     await expect(page.locator(".notice").last()).toContainText(/patch|apply|does not/i, { timeout: 10_000 });
     expect(fs.readFileSync(client, "utf8")).toContain("# retried, at most three times");
@@ -299,6 +308,8 @@ test("6 review pane: scopes, stage by hunk, comments, split view, a generated me
     await pane.locator(".review-file").first().getByRole("button", { name: "Stage hunk" }).first().click();
     await expect.poll(() => gitIn("diff", "--cached")).toContain("# retried");
     expect(gitIn("diff", "--cached")).not.toContain("debug level");
+    // Through the page and back, the line has its own bytes.
+    expect(execFileSync("git", ["show", ":fetcher/client.py"], { cwd: root }).toString("latin1")).toContain("# retried apr\xe8s \xe9chec\n");
     const scopes = pane.getByRole("navigation", { name: "Scope" });
     await scopes.getByRole("button", { name: "Staged", exact: true }).click();
     await expect(pane.locator(".review-hunk")).toHaveCount(1);

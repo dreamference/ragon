@@ -75,6 +75,8 @@ def _hashed(minis) -> list[dict]:  # noqa: F811
 def _ready(minis, files: dict[str, Path]) -> None:  # noqa: F811
     """Three stages set up, and a reference that was made with the same weights."""
     _set_up(minis)
+    text = json.dumps({"eos_token_id": RUN["stop"]})
+    (minis[0].root / "model/generation_config.json").write_text(text)
     _record(files, "reference", _hashed(minis))
 
 
@@ -262,6 +264,23 @@ def test_answers_with_another_limit_are_not_continued(minis, files) -> None:  # 
     _record(files, "out", _hashed(minis))
     assert _refused(_block(minis, files), "q-00 high was asked with another limit")
     assert _rows(files["out"]) == rows
+
+
+def test_answers_that_could_not_end_at_the_end_of_a_turn_are_refused(files) -> None:
+    """Without generation_config.json the program stops at <|endoftext|> only, and both files say so alike."""
+    rows = [row | {"run": row["run"] | {"stop": [248044]}} for row in _rows(files["reference"])]
+    _write(files["reference"], rows)
+    _write(files["out"], _again(rows))
+    for name in ("reference", "out"):
+        _record(files, name, WEIGHTS)
+    assert _refused(_compare(files), "answers would not end at the end of a turn")
+
+
+def test_a_stage_0_without_its_stop_tokens_is_asked_nothing(minis, files) -> None:  # noqa: F811
+    _ready(minis, files)
+    (minis[0].root / "model/generation_config.json").unlink()
+    assert _refused(_block(minis, files), "answers would not end at the end of a turn")
+    assert not files["out"].exists()
 
 
 @pytest.mark.parametrize("mixed", ["out", "reference"])

@@ -13,10 +13,12 @@ import stat
 from collections.abc import MutableMapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from dreamference.accounts.accounts_store import AccountsStore
 
+URL_BACKSLASH: Final[str] = "\\"
 KEY_VARIABLE: Final[str] = "RAGON_API_KEY"
 KEY_PREFIX: Final[str] = "sk-ragon-"
 KEY_NAME: Final[str] = "node"
@@ -342,6 +344,19 @@ class ServiceKey:
         if not is_private_path(path):
             return None
         return text if text.startswith(KEY_PREFIX) else None
+
+    @staticmethod
+    def local_endpoint(url: str) -> bool:
+        """Whether the configured HTTP endpoint explicitly names this machine's loopback."""
+        endpoint = urlsplit(url)
+        return (
+            endpoint.scheme in ("http", "https")
+            and endpoint.hostname in ("localhost", "127.0.0.1", "::1")
+            and endpoint.username is None
+            and not endpoint.query
+            and not endpoint.fragment
+            and URL_BACKSLASH not in url
+        )
 
     @classmethod
     def environment(cls) -> dict[str, str]:

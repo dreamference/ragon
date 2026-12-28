@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=none platform=mac scope=platform-specific kit=none
+# est_minutes=15 needs=screen platform=mac scope=platform-specific kit=none
 # covers: Native macOS title-bar request routing and offered answers. Windows requires its own run.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
 export TMPDIR=/tmp
-start_run 3965 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+start_run 3965 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=screen' || exit 1
 
 copy_source ide/vscode desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors
 cd "$fixture/source/desktop/ui"
@@ -50,6 +50,8 @@ if node test/ide-link/run-diffs.cjs "$editor" > "$RUN_EVIDENCE/title-bar-red.log
     printf '%s\n' 'The title-bar control unexpectedly passed' >&2
     exit 1
 fi
-grep -Eq 'two diffs of several files, the right one active: expected|a diff of several files, and one of a single file, which is active: expected|the button above the left diff answers the left request' \
+grep -Eq \
+    -e '^AssertionError \[ERR_ASSERTION\]: a press that could be for either diff answers nothing$' \
+    -e 'two diffs of several files, the right one active: expected|a diff of several files, and one of a single file, which is active: expected|the button above the left diff answers the left request' \
     "$RUN_EVIDENCE/title-bar-red.log" || exit 1
 finish_run

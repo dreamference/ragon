@@ -146,12 +146,13 @@ def test_the_primary_reads_the_model_of_a_chain_of_macs(certified, tmp_path, mon
         made.close()
 
 
+@pytest.mark.parametrize("check", ["refusal", "known"])
 @pytest.mark.parametrize("stream", [False, True])
 def test_the_primary_too_is_told_why_the_halves_refuse_a_question(
-    certified, tmp_path, monkeypatch, stream
+    certified, tmp_path, monkeypatch, stream, check
 ):
     certificates_of(monkeypatch, certified[OTHER])
-    made = Front(tmp_path, refusal=lambda: "the halves differ")
+    made = Front(tmp_path, **{check: lambda: "the halves differ"})
     try:
         for _ in range(2):  # the first refusal gives the one place free again
             answer = call(made, "POST", CHAT, {**QUESTION, "stream": stream})

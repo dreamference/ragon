@@ -46,7 +46,8 @@ impl StatusPage {
     /// Serve on [`PORT`], or do nothing with the switch off or away from the confirmed primary.
     ///
     /// # Errors
-    /// The IPv4 loopback address cannot be bound. A machine without IPv6 serves IPv4 only.
+    /// The IPv4 loopback address cannot be bound; a port that another program holds is named, as
+    /// dreamference/config/port_claim.py does. A machine without IPv6 serves IPv4 only.
     pub fn start(settings: Settings, role: Role, board: &Board) -> io::Result<Option<Self>> {
         Self::start_on(PORT, settings, role, board)
     }
@@ -78,7 +79,15 @@ impl StatusPage {
     }
 
     fn listen(&mut self, address: IpAddr, port: u16, board: &Board) -> io::Result<()> {
-        let listener = TcpListener::bind((address, port))?;
+        let listener = TcpListener::bind((address, port)).map_err(|error| match error.kind() {
+            io::ErrorKind::AddrInUse => io::Error::new(
+                error.kind(),
+                format!(
+                    "port {port} is already in use. Stop the program that holds it, then start again."
+                ),
+            ),
+            _ => error,
+        })?;
         let address = listener.local_addr()?;
         let board = Arc::clone(board);
         let stop = Arc::clone(&self.stop);

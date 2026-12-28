@@ -8,6 +8,10 @@
 //! `--fail-once` removes the file F and exits 1 at once, and starts as usual when there is none;
 //! `--refuse` exits 3 at once (the "do not retry" code); `--exit-after-ms` exits on its own;
 //! `--print` writes a line of text to stdout and to stderr; `--read` says whether its account may read FILE.
+//!
+//! `ragon-standin-engine --mode drive … --ckpt DIR` (Windows only; `--mode drive` has to come first) is an Advisor
+//! stage that says it is up and never reads its question: once one waits in its stdin it writes its process id to
+//! `DIR/unread.pid`, and it ends by itself after 60 s.
 
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
