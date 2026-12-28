@@ -908,6 +908,9 @@ class SweBenchRunner:
                 flush=True,
             )
         cls.wait_for_index_runs()
+        # Without a gate's hold an open session blocks this machine's lane only, so the replicas
+        # are looked for first: one of them may take the instances (tracker #5155).
+        replicas = [] if hold.priority() else cls._replica_hosts(vllm_host, settings)
         # Admission can skip the session check under the gate. Later lane starts
         # use live gate priority and the explicit session override.
         cls.admission.ignore_sessions = ignore_sessions or hold.priority()
@@ -917,6 +920,7 @@ class SweBenchRunner:
                 ragon_bin,
                 idle,
                 end or datetime.now().astimezone() + timedelta(days=365),
+                **({"replicas": replicas} if replicas else {}),
             )
         finally:
             cls.admission.ignore_sessions = ignore_sessions
@@ -932,6 +936,17 @@ class SweBenchRunner:
             "sampling": requested["sampling"] or DEFAULT_SAMPLING,
         }
         return reason or cls.loop_guard_refusal(arms, ragon_bin, cls.gate.probe(vllm_host))
+
+    @classmethod
+    def _replica_hosts(
+        cls, vllm_host: str, settings: "swe_bench_settings.SweBenchSettings"
+    ) -> list[str]:
+        """The other model servers this run may send instances to."""
+        served = cls.host.served_model(vllm_host)
+        if served is None:
+            return []
+        lanes, _ = cls.lanes(vllm_host, served, settings, 1)
+        return [lane["host"] for lane in lanes if lane.get("node") is not None]
 
     @classmethod
     def _lane_parallel(
