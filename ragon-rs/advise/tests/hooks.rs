@@ -2123,3 +2123,41 @@ fn shell_created_files_are_reviewed_and_private_inputs_stay_out_of_the_diff() {
         assert!(!packet.body.contains(&*outside.path().to_string_lossy()));
     }
 }
+
+#[test]
+fn a_turn_excludes_inherited_files_and_reviews_a_later_edit() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    session_starts(&b, "startup");
+    std::fs::write(b.dir.join("existing.txt"), "untracked before the prompt\n").unwrap();
+    let input = |turn: &str| json!({"session_id": "s1", "turn_id": turn, "cwd": b.dir,
+        "transcript_path": b.dir.join("rollout.jsonl"), "stop_hook_active": false});
+    let stop = |turn| {
+        let lines = [user("Run the tests."), call("test", "pytest"), output("test", 0, "pass"), assistant("Done.")];
+        std::fs::write(b.dir.join("rollout.jsonl"), lines.join("\n")).unwrap();
+        run_hook(Event::Stop, &input(turn).to_string(), &b.env, &|_, _| String::new())
+    };
+    let begin = |turn| {
+        if let Some(event) = Event::parse("UserPromptSubmit") {
+            assert_eq!(run_hook(event, &input(turn).to_string(), &b.env, &|_, _| String::new()), None);
+        }
+    };
+
+    begin("one");
+    stop("one");
+    assert_eq!(asked(&stub), 0, "a read-only turn leaves the starting tree alone");
+
+    std::fs::write(b.dir.join("edited.txt"), "edit between turns\n").unwrap();
+    begin("two");
+    std::fs::write(b.dir.join("same.txt"), "written during the turn\n").unwrap();
+    stop("two");
+    let requests = stub.requests();
+    let packets: Vec<_> = requests.iter().filter(|r| r.path == "/v1/chat/completions").collect();
+    assert_eq!(packets.len(), 1);
+    let packet = &packets[0].body;
+    assert!(packet.contains("written during the turn"));
+    for inherited in ["edited.txt", "gone.txt", "data.bin", "existing.txt", "edit between turns"] {
+        assert!(!packet.contains(inherited), "{inherited} was inherited");
+    }
+}
