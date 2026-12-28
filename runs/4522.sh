@@ -7,7 +7,9 @@ set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 4522 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
 prepare_run_python tokenizers || exit 1
-cd "$RUN_REPO"
+# The tests write over the files they copy, and the runner's checkout is read only.
+copy_source . || exit 1
+cd "$fixture/source"
 tests=()
 add() { # FILE NAME...: tests of tests/test_FILE.py
     local file=$1 name
