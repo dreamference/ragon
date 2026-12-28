@@ -610,6 +610,8 @@ struct NavigationIntercept<'a, 'b, G: NavigationGate, W: Write> {
     current_permitted_origin: Option<String>,
     initial_file_url: Option<String>,
     main_frame_denied: Option<ToolOutput>,
+    /// An embedded frame of this load already asked its carry-over question.
+    embedded_asked: bool,
 }
 
 /// Session state shared across reading (`BU8`) and acting (`BU9`) browser tools.
@@ -1885,6 +1887,7 @@ impl BrowserSession {
             current_permitted_origin: pre_origin,
             initial_file_url: None,
             main_frame_denied: None,
+            embedded_asked: false,
         };
         let mut denied: Option<ToolOutput> = None;
         for _ in 0..MAX_SETTLE_ROUNDS {
@@ -3313,6 +3316,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 _ => None,
             },
             main_frame_denied: None,
+            embedded_asked: false,
         };
 
         let (tab_index, session_id) = {
@@ -3525,6 +3529,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
                 _ => None,
             },
             main_frame_denied: None,
+            embedded_asked: false,
         };
 
         {
@@ -7210,6 +7215,7 @@ mod tests {
                     current_permitted_origin: Some("http://127.0.0.1:8080".to_owned()),
                     initial_file_url: None,
                     main_frame_denied: None,
+                    embedded_asked: false,
                 };
                 let mut opt = Some(&mut intercept);
                 *decided.lock().unwrap() = session
@@ -7224,6 +7230,129 @@ mod tests {
             Some("Fetch.failRequest")
         );
         assert!(recorded_methods(&recorded, "Fetch.continueRequest").is_empty());
+    }
+
+    /// A gate that counts what reaches it, refuses it, and whose air gap can be switched on.
+    #[derive(Default)]
+    struct CountingGate {
+        checks: std::sync::atomic::AtomicUsize,
+        gap: AtomicBool,
+    }
+
+    impl NavigationGate for CountingGate {
+        fn airgapped(&self, _thread_id: Option<&str>) -> bool {
+            self.gap.load(Ordering::SeqCst)
+        }
+
+        fn check_navigation<W: Write>(&self, _: &ValidatedUrl, _: &Call<'_, W>) -> Result<(), ToolOutput> {
+            self.checks.fetch_add(1, Ordering::SeqCst);
+            Err(ToolOutput::error("refused by the gate"))
+        }
+    }
+
+    fn paused_document(id: &str, frame: &str, url: &str) -> Value {
+        json!({"method": "Fetch.requestPaused", "sessionId": "agent-session-1", "params": {
+            "requestId": id, "frameId": frame, "resourceType": "Document",
+            "request": {"url": url, "method": "GET"}}})
+    }
+
+    /// Decides `events` as one page load of an unattended run in the user's own browser, after the
+    /// conversation read a page of `mail.example`. Returns each decision, the notes and the
+    /// refusals the run lists.
+    fn decide_load(gate: &CountingGate, events: &[Value], gap_before: Option<usize>) -> (Vec<String>, Vec<String>, Vec<String>) {
+        let (_dir, dispatcher, _recorded, _injector, _channel, _turn) = bu18_dispatcher(true);
+        let decided = Mutex::new((Vec::new(), Vec::new()));
+        let input = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "browser_open", "arguments": {}, "_meta": {"threadId": "thr-1"}}});
+        let mut out = Vec::new();
+        crate::mcp::run_unattended(format!("{input}\n").as_bytes(), &mut out, |_, _, call| {
+            let mut session = dispatcher.session().lock().unwrap();
+            session.browser_user_rules = true;
+            session.take_notes();
+            session.carry_handle().unwrap().lock().unwrap().record_read(Some("thr-1"), "https://mail.example/inbox");
+            let mut intercept = NavigationIntercept {
+                gate,
+                call,
+                navigating_session_id: None,
+                current_permitted_origin: Some("http://127.0.0.1:8080".to_owned()),
+                initial_file_url: None,
+                main_frame_denied: None,
+                embedded_asked: false,
+            };
+            let mut opt = Some(&mut intercept);
+            for (index, event) in events.iter().enumerate() {
+                if gap_before == Some(index) {
+                    gate.gap.store(true, Ordering::SeqCst);
+                }
+                let decision = session.decide_paused_request(event, &mut opt).unwrap();
+                decided.lock().unwrap().0.push(decision.1.to_owned());
+            }
+            decided.lock().unwrap().1 = session.take_notes();
+            ToolOutput::ok("done")
+        })
+        .unwrap();
+        let reply: Value = serde_json::from_slice(&out).unwrap();
+        let denials = reply["result"]["_meta"]["ragon/browserDenials"].as_array().cloned().unwrap_or_default();
+        let (decisions, notes) = decided.into_inner().unwrap();
+        (decisions, notes, denials.iter().map(|line| line.as_str().unwrap().to_owned()).collect())
+    }
+
+    #[test]
+    fn a_page_asks_the_carry_over_for_its_embedded_frames_once_and_loads_none_unasked() {
+        let gate = CountingGate::default();
+        let events = [
+            paused_document("r1", "ad-1", "https://one.example/frame?u=secret"),
+            paused_document("r2", "ad-2", "https://two.example/frame?u=secret"),
+            paused_document("r3", "ad-3", "https://three.example/frame?u=secret"),
+            paused_document("r4", "ad-4", "https://three.example/again?u=secret"),
+        ];
+        let (decisions, notes, denials) = decide_load(&gate, &events, None);
+        // Fewer questions, not more permission: every frame is still kept off the network.
+        assert_eq!(decisions, ["Fetch.failRequest"; 4]);
+        assert_eq!(denials.iter().filter(|line| line.contains("carry-over")).count(), 1, "{denials:?}");
+        // What was not asked about is named, once per site and without the address's query.
+        for site in ["https://two.example", "https://three.example"] {
+            assert_eq!(notes.iter().filter(|note| note.contains(site)).count(), 1, "{notes:?}");
+        }
+        assert!(!notes.iter().any(|note| note.contains("secret")), "{notes:?}");
+        // The page itself is never refused for what an embedded frame used up.
+        let main = [events[0].clone(), paused_document("r5", "main-frame", "https://two.example/page?q=1")];
+        let (_, _, denials) = decide_load(&gate, &main, None);
+        assert_eq!(denials.iter().filter(|line| line.contains("carry-over")).count(), 2, "{denials:?}");
+        assert_eq!(gate.checks.load(Ordering::SeqCst), 0);
+
+        // An embedded page of another site without a query still goes to the site's own question.
+        let plain = [events[0].clone(), paused_document("r6", "ad-1", "https://two.example/frame")];
+        let (decisions, _, _) = decide_load(&gate, &plain, None);
+        assert_eq!(decisions, ["Fetch.failRequest"; 2]);
+        assert_eq!(gate.checks.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn an_air_gap_switched_on_during_a_load_stops_its_next_request() {
+        let gate = CountingGate::default();
+        let events = [
+            paused_document("r1", "main-frame", "http://127.0.0.1:8080/one"),
+            paused_document("r2", "main-frame", "http://127.0.0.1:8080/two"),
+        ];
+        let (decisions, _, _) = decide_load(&gate, &events, Some(1));
+        assert_eq!(decisions, ["Fetch.continueRequest", "Fetch.failRequest"]);
+    }
+
+    #[test]
+    fn an_unreadable_configuration_says_that_the_browser_rules_are_off() {
+        let dir = crate::downloads::canonical_tempdir();
+        let (config, managed) = (dir.path().join("config.toml"), dir.path().join("requirements.toml"));
+        let session = || BrowserSession::with_launcher(|_| Err(io::Error::other("not started")))
+            .with_user_rules_from_config(dir.path(), &managed);
+        std::fs::write(&config, "[features]\nbrowser_user_rules = false\n").unwrap();
+        assert_eq!(session().take_choice_notice(), None);
+        std::fs::write(&config, "[features\nbrowser_user_rules = true\n").unwrap();
+        let mut session = session();
+        assert!(!session.browser_user_rules_enabled());
+        let notice = session.take_choice_notice().expect("nothing was said");
+        assert!(notice.contains("browser_user_rules") && notice.contains("could not be read"), "{notice}");
+        assert_eq!(session.take_choice_notice(), None);
     }
 
     #[test]
