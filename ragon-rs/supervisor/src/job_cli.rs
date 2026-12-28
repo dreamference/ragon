@@ -49,7 +49,7 @@ pub fn default_jobs_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("CODEX_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home).join("jobs");
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let home = ragon_airgapped::home_dir().unwrap_or_else(|| PathBuf::from("."));
     home.join(".ragon").join("jobs")
 }
 
