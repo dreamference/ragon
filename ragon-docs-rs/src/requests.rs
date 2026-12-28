@@ -6,6 +6,7 @@
 //! sandbox, so its content is untrusted: a line is `index`, `index <name>` or `rebuild <name>`
 //! with a valid collection name, and anything else is ignored.
 
+use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -52,14 +53,33 @@ pub fn path(docs_dir: &Path) -> PathBuf {
     docs_dir.join("requests")
 }
 
+const MAX_QUEUE_BYTES: u64 = 1 << 20;
+
+// Lock a stable inode across both opening the append descriptor and rotating the queue.
+fn lock_queue(docs_dir: &Path) -> Result<File> {
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(docs_dir.join("requests.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
 /// Appends a request. Fails where the directory is read-only (the agent's read-only sandbox).
 pub fn append(docs_dir: &Path, request: &Request) -> Result<()> {
     crate::store::create_private_dir(docs_dir)?;
-    let mut file = std::fs::OpenOptions::new()
+    let _lock = lock_queue(docs_dir)?;
+    let mut file = OpenOptions::new()
         .create(true)
         .append(true)
         .open(path(docs_dir))?;
-    writeln!(file, "{}", request.line())?;
+    let line = format!("{}\n", request.line());
+    anyhow::ensure!(
+        file.metadata()?.len().saturating_add(line.len() as u64) <= MAX_QUEUE_BYTES,
+        "document index request queue is full"
+    );
+    file.write_all(line.as_bytes())?;
     Ok(())
 }
 
@@ -67,11 +87,14 @@ pub fn append(docs_dir: &Path, request: &Request) -> Result<()> {
 /// regular file (a symlink planted to make the session read elsewhere) or is over 1 MiB yields
 /// nothing.
 pub fn drain(docs_dir: &Path) -> Vec<Request> {
+    let Ok(_lock) = lock_queue(docs_dir) else {
+        return Vec::new();
+    };
     let file = path(docs_dir);
     let Ok(meta) = std::fs::symlink_metadata(&file) else {
         return Vec::new();
     };
-    if !meta.file_type().is_file() || meta.len() > 1 << 20 {
+    if !meta.file_type().is_file() || meta.len() > MAX_QUEUE_BYTES {
         let _ = std::fs::remove_file(&file);
         return Vec::new();
     }
@@ -93,7 +116,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    #[ignore = "bug #4857"]
     fn drain_keeps_concurrent_rebuild() {
         use std::collections::BTreeSet;
         use std::sync::{Barrier, mpsc};
