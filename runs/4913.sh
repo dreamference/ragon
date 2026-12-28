@@ -32,7 +32,11 @@ tests() {
     ! grep -q '^SKIPPED.*pwsh' "$tmp/pytest.log" || exit 1
 }
 tests tests/test_host_setup_windows_ps1.py tests/test_host_setup_transaction.py tests/test_windows_node_memory.py
-tests tests/test_install_mac_node.py -k 'changes_settings_only_with_a_yes or mac_set_up_ended'
+# By name: the installer reads the answer that the real program gives to `server --help`.
+mac=tests/test_install_mac_node.py
+tests "$mac::test_the_mac_install_changes_settings_only_with_a_yes" \
+    "$mac::test_a_mac_release_without_the_set_up_is_passed_over_quietly" \
+    "$mac::test_the_summary_says_how_the_mac_set_up_ended"
 tests tests/test_install_node_ps1.py -k 'host_setup or offers_the_old_memory or way_back_is_the_last_step or puts_the_memory_back'
 
 # The launcher's manifest inherits from the Codex workspace; without it the supervisor is a crate of its own.
@@ -49,5 +53,15 @@ for name in memory_setup::tests::the_way_back macos_power::tests::a_setting_chan
     grep -q "^test $name.* ok$" "$tmp/lib.log" || exit 1
 done
 cargo test --manifest-path "$crate" --test host_setup --test host_setup_mac --test host_setup_windows \
-    --test memory_setup --test network_setup || exit 1
+    --test memory_setup --test network_setup 2>&1 | tee "$tmp/tests.log"
+[ "${PIPESTATUS[0]}" -eq 0 ] || exit 1
+for name in server_help_is_as_the_installers_tests_have_it \
+    a_setting_the_mac_refused_is_set_by_the_next_run \
+    a_rule_that_failed_at_the_first_connection_is_made_at_the_next \
+    a_rule_that_failed_after_the_question_is_made_at_the_next_connection \
+    a_network_set_back_before_its_rule_was_made_is_left \
+    a_set_up_that_was_cut_is_finished_at_the_next_connection_and_then_is_the_persons \
+    a_record_without_the_mark_is_read_whole_and_its_networks_are_left; do
+    grep -q "^test $name ... ok$" "$tmp/tests.log" || exit 1
+done
 result=PASS

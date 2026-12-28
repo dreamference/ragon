@@ -1792,10 +1792,27 @@ def test_a_refused_remote_login_change_leaves_the_finished_install_a_success(
     assert "no Remote Login (SSH) change to undo" in result.stdout
 
 
-# Stands in for the placed launcher of a release that sets the Mac up (tracker #4442): it knows the
-# command, and says what it was asked and whether a person was at both ends of it.
-SETUP_LAUNCHER = b"""#!/bin/bash
-if [ "$1 $2" = "server --help" ]; then echo "usage: server setup [--plan | --yes]"; exit 0; fi
+# What the real program answers to `server --help`: its usage as an error. The supervisor's own test
+# (ragon-rs/supervisor/tests/host_setup.rs) holds the built program to this file.
+SERVER_HELP = json.loads(
+    (REPO_ROOT / "ragon-rs/supervisor/tests/server-help.json").read_text(encoding="utf-8")
+)
+# The usage of a release from before the set-up.
+OLD_USAGE = "\n".join(x for x in SERVER_HELP["stderr"].splitlines() if "server setup" not in x)
+
+
+def setup_launcher(usage=SERVER_HELP["stderr"]):
+    """Stands in for the placed launcher (tracker #4442).
+
+    It answers `server --help` with `usage` as the real one does, and says what it was asked and
+    whether a person was at both ends of it.
+    """
+    answer = f"printf %s {shlex.quote(usage)} >&2; exit {SERVER_HELP['exit']}"
+    return SETUP_LAUNCHER.replace("ANSWER_HELP", answer).encode()
+
+
+SETUP_LAUNCHER = """#!/bin/bash
+if [ "$1 $2" = "server --help" ]; then ANSWER_HELP; fi
 [ "$1 $2" = "server setup" ] || exit 0
 [ -t 0 ] && [ -t 1 ] && at=terminal || at=nobody
 echo "$* ($at)" >> "$HOME/setup-calls"
@@ -1830,7 +1847,7 @@ def test_the_mac_install_changes_settings_only_with_a_yes(
         release_server,
         "--no-model",
         *flags,
-        release=mac_release(launcher=SETUP_LAUNCHER),
+        release=mac_release(launcher=setup_launcher()),
         terminal_input=answer,
     )
     assert result.returncode == 0, result.stdout + result.stderr
@@ -1839,6 +1856,33 @@ def test_the_mac_install_changes_settings_only_with_a_yes(
     # Root does what changes the Mac; the look alone needs no rights.
     as_root = "server setup" in logged(tmp_path, "sudo.log")
     assert as_root == (bool(called) and "--plan" not in called[0])
+
+
+@pytest.mark.parametrize(
+    ("flags", "answer"),
+    [
+        pytest.param([], None, id="nobody-there"),
+        pytest.param([], "yes\n", id="terminal"),
+        pytest.param(["--host-setup"], None, id="flag"),
+    ],
+)
+def test_a_mac_release_without_the_set_up_is_passed_over_quietly(
+    tmp_path, release_server, flags, answer
+):
+    assert OLD_USAGE.count("\n") > 3
+    set_up_before(tmp_path)
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        *flags,
+        release=mac_release(launcher=setup_launcher(OLD_USAGE)),
+        terminal_input=answer,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert setup_calls(tmp_path) == []
+    assert "server command" not in result.stdout + result.stderr
+    assert "this Mac's settings" not in result.stdout
 
 
 @pytest.mark.parametrize(
@@ -1856,7 +1900,7 @@ def test_the_summary_says_how_the_mac_set_up_ended(tmp_path, release_server, cod
         release_server,
         "--no-model",
         "--host-setup",
-        release=mac_release(launcher=SETUP_LAUNCHER),
+        release=mac_release(launcher=setup_launcher()),
         FAKE_SETUP_EXIT=code,
     )
     assert result.returncode == exit_code, result.stdout + result.stderr
