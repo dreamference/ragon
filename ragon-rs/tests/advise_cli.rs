@@ -237,7 +237,7 @@ mod bound_record {
         install_remote(state.path(), codex.path());
         for start in [1, 2] {
             assert_eq!(searches_of(test, codex.path(), ""), 0, "start {start} with the advisor of another machine");
-            assert_eq!(hooks(), 2);
+            assert_eq!(hooks(), 3);
         }
         assert!(std::fs::read_to_string(&config).unwrap().starts_with(users.trim_end()), "the user's own hook stays");
     }

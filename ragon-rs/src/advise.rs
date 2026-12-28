@@ -1141,7 +1141,7 @@ mod tests {
         let old = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = '\"C:\\Ragon\\ragon.exe\" advise --hook Stop'\n";
         let on = with_advisor_hooks(old, config, exe, &entries(), true, true).unwrap();
         let parsed: toml::Table = on.parse().unwrap();
-        for event in ["PostToolUse", "Stop"] {
+        for event in ["PostToolUse", "Stop", "SessionStart"] {
             let groups = parsed["hooks"][event].as_array().unwrap();
             assert_eq!(groups.len(), 1, "{on}");
             let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
@@ -1182,6 +1182,29 @@ mod tests {
             assert!(gone.contains("model = \"m\""));
         }
         assert_eq!(with_advisor_hooks("model = \"m\"\n", config, Path::new("/bin/ragon"), &[], true, false).unwrap(), "model = \"m\"\n");
+    }
+
+    /// Package #4916: Codex runs it as a session begins, beside the ledger's, which runs after a compaction.
+    #[test]
+    fn the_start_of_a_session_has_its_own_advisor_hook_beside_the_ledgers() {
+        let config = Path::new("/tmp/codex/config.toml");
+        let exe = Path::new("/bin/ragon");
+        let ledger = crate::compaction::LEDGER_HOOK;
+        let command = crate::compaction::hook_command_on(exe, &ledger, "", false);
+        let before = crate::compaction::with_session_hook("model = \"m\"\n", config, &command, &ledger, true).unwrap();
+        let on = with_advisor_hooks(&before, config, exe, &entries(), true, false).unwrap();
+        let parsed: toml::Table = on.parse().unwrap();
+        let groups = parsed["hooks"]["SessionStart"].as_array().unwrap();
+        assert_eq!(groups.len(), 2, "{on}");
+        assert_eq!(groups[0]["matcher"].as_str(), Some("compact"));
+        assert_eq!(groups[1]["matcher"].as_str(), Some("startup|clear"));
+        let hook = &groups[1]["hooks"][0];
+        assert_eq!(hook["command"].as_str(), Some("/bin/ragon advise --hook SessionStart"));
+        assert_eq!(hook["timeout"].as_integer(), Some(10));
+        assert!(hook.get("statusMessage").is_none(), "{on}");
+        assert_eq!(on.matches("trusted_hash").count(), 4, "{on}");
+        assert_eq!(with_advisor_hooks(&on, config, exe, &entries(), true, false).unwrap(), on);
+        assert_eq!(with_advisor_hooks(&on, config, exe, &[], true, false).unwrap().trim_end(), before.trim_end());
     }
 
     #[test]

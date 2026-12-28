@@ -1082,7 +1082,10 @@ fn the_event_names_codex_uses_are_accepted() {
         assert_eq!(Event::parse(name), Some(Event::PostToolUse));
     }
     assert_eq!(Event::parse("Stop"), Some(Event::Stop));
-    assert_eq!(Event::parse("SessionStart"), None);
+    for name in ["SessionStart", "session-start", "session_start"] {
+        assert!(Event::parse(name).is_some(), "{name}");
+    }
+    assert_eq!(Event::parse("SessionEnd"), None);
 }
 
 // ---- AD1 F3: air-gap `on` limits a consult to the paired local node -----------------------------
@@ -1861,4 +1864,174 @@ fn commands_that_differ_inside_quotes_are_not_one_failing_command() {
         hook(&b, Event::PostToolUse, &lines, false);
         assert_eq!(asked(&stub), consults, "{commands:?}");
     }
+}
+
+/// The hook that Codex runs before the first tool of a session. It says nothing and asks nobody.
+fn session_starts(b: &Box_, source: &str) {
+    let Some(event) = Event::parse("SessionStart") else { return };
+    let input = json!({"session_id": "s1", "transcript_path": b.dir.join("rollout.jsonl"), "cwd": b.dir, "hook_event_name": "SessionStart",
+        "model": "m", "permission_mode": "default", "source": source});
+    assert_eq!(run_hook(event, &input.to_string(), &b.env, &|_, _| String::new()), None);
+}
+
+/// A checkout with `edited.txt` changed, `docs/gone.txt` deleted and `data.bin` changed, none of it committed.
+fn inherited_changes(dir: &Path) {
+    git(dir, &["init", "--quiet"]);
+    std::fs::create_dir(dir.join("docs")).unwrap();
+    for (name, bytes) in [("edited.txt", &b"original\n"[..]), ("docs/gone.txt", b"old\n"), ("data.bin", b"\0one"), ("same.txt", b"same\n")] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    git(dir, &["add", "--", "edited.txt", "docs", "data.bin", "same.txt"]);
+    commit(dir, "x");
+    std::fs::write(dir.join("edited.txt"), "edited before the session\n").unwrap();
+    std::fs::write(dir.join("data.bin"), b"\0two").unwrap();
+    std::fs::remove_file(dir.join("docs/gone.txt")).unwrap();
+}
+
+fn commit(dir: &Path, message: &str) {
+    git(dir, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", message]);
+}
+
+/// The end of a turn that names no edit, in a session that began in the second `began`.
+fn read_only_turn_ends(b: &Box_, began: u64) {
+    let began = format!("{}.999Z", &ragon_advise::store::iso(began)[..19]);
+    let meta = json!({"timestamp": began, "type": "session_meta", "payload": {"id": "s1", "timestamp": began}}).to_string();
+    let lines = [meta, user("do the tests pass?"), call("t", "pytest"), output("t", 0, "1 passed"), assistant("Done, they pass.")];
+    hook(b, Event::Stop, &lines, false);
+}
+
+/// When `file` was last written, in seconds since 1970.
+fn written(file: &Path) -> u64 {
+    let time = std::fs::metadata(file).unwrap().modified().unwrap();
+    time.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// Package #4916: an edit made in the very second in which the session began is still from before it.
+#[test]
+fn an_inherited_edit_of_the_same_second_is_no_change_to_review() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    session_starts(&b, "startup");
+    read_only_turn_ends(&b, written(&b.dir.join("edited.txt")));
+    assert_eq!(asked(&stub), 0);
+}
+
+/// Package #4916: a file that was deleted before the session stays so when its folder is written later.
+#[test]
+fn an_inherited_deletion_is_no_change_to_review_when_its_folder_is_written() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    git(&b.dir, &["checkout", "--quiet", "--", "edited.txt", "data.bin"]);
+    session_starts(&b, "startup");
+    std::fs::write(b.dir.join("docs/untracked.tmp"), "").unwrap();
+    read_only_turn_ends(&b, written(&b.dir.join("docs")));
+    assert_eq!(asked(&stub), 0);
+}
+
+/// Package #4916, the other half: what the session itself changes is reviewed, whatever it found.
+#[test]
+fn an_edit_of_the_session_is_reviewed_beside_inherited_changes() {
+    let edits: [(&str, &dyn Fn(&Path)); 5] = [
+        ("another file", &|dir| std::fs::write(dir.join("same.txt"), "changed\n").unwrap()),
+        ("the inherited edit again", &|dir| std::fs::write(dir.join("edited.txt"), "edited in the session\n").unwrap()),
+        ("the inherited binary file again", &|dir| std::fs::write(dir.join("data.bin"), b"\0six").unwrap()),
+        ("a deletion", &|dir| std::fs::remove_file(dir.join("same.txt")).unwrap()),
+        ("the deleted file put back", &|dir| std::fs::write(dir.join("docs/gone.txt"), "old\n").unwrap()),
+    ];
+    for (name, edit) in edits {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let b = session_box(&stub);
+        inherited_changes(&b.dir);
+        session_starts(&b, "startup");
+        edit(&b.dir);
+        read_only_turn_ends(&b, written(&b.dir));
+        assert_eq!(asked(&stub), 1, "{name}");
+    }
+}
+
+/// A checkout without changes at the start: the first edit is the session's own.
+#[test]
+fn an_edit_of_a_session_that_began_clean_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    git(&b.dir, &["reset", "--quiet", "--hard"]);
+    session_starts(&b, "startup");
+    std::fs::write(b.dir.join("same.txt"), "changed\n").unwrap();
+    read_only_turn_ends(&b, written(&b.dir));
+    assert_eq!(asked(&stub), 1);
+}
+
+/// Committing what the session found changes nothing against the commit it started from.
+#[test]
+fn a_commit_of_the_inherited_changes_is_no_change_to_review() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    session_starts(&b, "startup");
+    git(&b.dir, &["add", "--update"]);
+    commit(&b.dir, "inherited");
+    read_only_turn_ends(&b, written(&b.dir.join("edited.txt")));
+    assert_eq!(asked(&stub), 0);
+}
+
+/// Only a session that begins takes what it finds as given, and only once: an edit made before a session is
+/// resumed, compacted or forked may be its own.
+#[test]
+fn only_the_first_start_of_a_session_takes_the_changes_as_inherited() {
+    for (first, later) in [(None, "resume"), (None, "compact"), (None, "fork"), (None, "a later word"), (Some("startup"), "resume"), (Some("startup"), "startup")] {
+        let stub = Stub::start(Mode::Normal, vec![]);
+        let b = session_box(&stub);
+        inherited_changes(&b.dir);
+        if let Some(first) = first {
+            session_starts(&b, first);
+        }
+        std::fs::write(b.dir.join("same.txt"), "changed in the session\n").unwrap();
+        session_starts(&b, later);
+        read_only_turn_ends(&b, written(&b.dir.join("same.txt")));
+        assert_eq!(asked(&stub), 1, "{first:?}, then {later}");
+    }
+}
+
+/// Git says of a changed submodule only that it is changed, so another edit in it would not show.
+#[test]
+fn an_edit_in_a_submodule_that_was_changed_before_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let inner = b.dir.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "--quiet"]);
+    std::fs::write(inner.join("part.txt"), "original\n").unwrap();
+    git(&inner, &["add", "--", "part.txt"]);
+    commit(&inner, "part");
+    git(&b.dir, &["init", "--quiet"]);
+    // A long change before the submodule's: only the ends of the diff are kept as text.
+    std::fs::write(b.dir.join("a.txt"), "a\n").unwrap();
+    std::fs::write(b.dir.join("z.txt"), "z\n").unwrap();
+    git(&b.dir, &["-c", "advice.addEmbeddedRepo=false", "add", "--", "a.txt", "inner", "z.txt"]);
+    commit(&b.dir, "x");
+    std::fs::write(b.dir.join("a.txt"), "changed line\n".repeat(40_000)).unwrap();
+    std::fs::write(b.dir.join("z.txt"), "changed line\n".repeat(40_000)).unwrap();
+    std::fs::write(inner.join("part.txt"), "changed before\n").unwrap();
+    session_starts(&b, "startup");
+    std::fs::write(inner.join("part.txt"), "changed in the session\n").unwrap();
+    read_only_turn_ends(&b, written(&inner.join("part.txt")));
+    assert_eq!(asked(&stub), 1);
+}
+
+/// The start of a session waits two seconds for git at most. What git did not say then is not taken as inherited.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_slow_git_holds_the_start_of_a_session_for_two_seconds_at_most() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let pipe = git_stops_at_a_pipe(&b.dir, Duration::from_secs(60));
+    let started = Instant::now();
+    session_starts(&b, "startup");
+    assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
+    std::fs::remove_file(&pipe).unwrap();
+    read_only_turn_ends(&b, written(&b.dir.join("tracked.txt")));
+    assert_eq!(asked(&stub), 1);
 }
