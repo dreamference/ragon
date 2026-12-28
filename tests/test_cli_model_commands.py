@@ -274,6 +274,7 @@ def test_main_model_inspect_runs_sample_prompts_and_reports_launch(
         ("http://node.example:8000", True),
         ("http://localhost.example:8000", True),
         ("http://localhost@node.example:8000", True),
+        ("http://user@localhost:8000", True),
         ("http://localhost:8000", False),
     ],
 )
