@@ -38,3 +38,4 @@ def _installed_version() -> str:
 
 
 __version__ = _installed_version()
+__display_version__ = __version__
