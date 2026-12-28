@@ -44,19 +44,28 @@ PAGES: Final[tuple[str, ...]] = (
     "terminal/shortcuts.md",
     "terminal/troubleshooting.md",
 )
+# Pages kept out of the site's navigation on purpose: maintainers' notes and the theme (mkdocs.yml excludes them),
+# the translated release notes (releases/index.md links them) and one landing page for search engines.
+OUTSIDE_NAV: Final[tuple[str, ...]] = ("dev/", "overrides/", "local-coding-agent.md")
+RELEASE_NOTES: Final[re.Pattern[str]] = re.compile(r"releases/\d[\d.]*/")
 # A page about a feature that is off by default names its switch, and the app reads that switch.
 SWITCHES: Final[tuple[tuple[str, str, str], ...]] = (
     ("apps/desktop/automations.md", "scheduled_view", "desktop/ui/src/automations.ts"),
     ("apps/desktop/desk.md", "desk_work", "desktop/ui/src/desk-approvals.ts"),
     ("ide.md", "ide_native_diffs", "ide/vscode/src/diff.ts"),
 )
-# A page about a view of the desktop app, or a task done in it, shows it. `desktop/electron/e2e/docs-pictures.e2e.ts`
-# takes the pictures from the packaged app.
+# A page about a window or a screen shows it. `desktop/electron/e2e/docs-pictures.e2e.ts` takes the pictures from
+# the packaged app, and those of the web page from the `ragon web` of the same build.
 PICTURES: Final[tuple[str, ...]] = (
+    "apps/admin.md",
+    "apps/ask.md",
     "apps/desktop/automations.md",
     "apps/desktop/browser.md",
     "apps/desktop/desk.md",
+    "apps/desktop/install.md",
     "apps/desktop/review.md",
+    "apps/desktop/use.md",
+    "apps/web.md",
     "get-started/first-task.md",
 )
 # The editors' pictures are taken by hand from VS Code and IntelliJ IDEA with Ragon in them.
@@ -103,6 +112,18 @@ def test_page_about_a_switched_feature_says_so(page: str, switch: str, source: s
     assert f"{switch} === true" in (REPO / source).read_text(encoding="utf-8")
 
 
+def test_every_page_on_disk_is_in_the_navigation(nav_pages: set[str]) -> None:
+    """A page cannot drop out of the navigation and stay unnoticed."""
+    docs = REPO / "docs"
+    pages = (path.relative_to(docs).as_posix() for path in docs.rglob("*.md"))
+    missing = sorted(
+        page for page in pages
+        if page not in nav_pages and not page.startswith(OUTSIDE_NAV) and not RELEASE_NOTES.match(page)
+    )
+
+    assert missing == []
+
+
 def assert_shows(page: str, link: str) -> None:
     """The page has the picture, described in words, at the size the file really has."""
     source = REPO / "docs" / page
@@ -126,7 +147,7 @@ def test_desktop_page_shows_the_app(page: str) -> None:
     name = Path(page).stem
     assert_shows(page, "../" * page.count("/") + f"assets/desktop/{name}.png")
     source = REPO / "desktop" / "electron" / "e2e" / "docs-pictures.e2e.ts"
-    assert f'"{name}"' in source.read_text(encoding="utf-8")
+    assert f'save(page, "{name}")' in source.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(("page", "name"), EDITOR_PICTURES)
