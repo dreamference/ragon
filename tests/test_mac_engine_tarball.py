@@ -186,6 +186,34 @@ def test_the_serve_must_be_there_and_nothing_beside_bin_and_lib():
     assert not met.bad_member("lib/lib..x.dylib")
 
 
+@pytest.fixture
+def pack_inputs(tmp_path, monkeypatch):
+    stage = _stage(tmp_path)
+    # The Linux runner has no Apple tooling. Keep the staging, packing and member checks real.
+    monkeypatch.setattr(met, "run", lambda *args, **kwargs: "")
+    monkeypatch.setattr(met, "verify", lambda *args: None)
+    return stage / met.SERVE, stage / "sidecars"
+
+
+def test_pack_serve_ships_the_checkout_wrapper_and_openssl_notice(tmp_path, pack_inputs):
+    serve, sidecars = pack_inputs
+    archive = met.pack_serve(serve, "0.9.12", tmp_path, sidecars=sidecars)
+    with tarfile.open(archive) as tar:
+        wrapper = tar.getmember("bin/ragon-admin")
+        assert wrapper.isfile() and wrapper.mode & 0o111
+        assert tar.extractfile(wrapper).read() == (REPO / "bin/ragon-admin").read_bytes()
+        notice = tar.extractfile("lib/notices/OpenSSL-LICENSE.txt").read()
+        assert notice == (REPO / "scripts/macos/notices/OpenSSL-LICENSE.txt").read_bytes()
+        assert b"END OF TERMS AND CONDITIONS" in notice
+
+
+def test_pack_serve_explains_a_missing_wrapper(tmp_path, pack_inputs, monkeypatch):
+    serve, sidecars = pack_inputs
+    monkeypatch.setattr(met, "__file__", str(tmp_path / "source/scripts/mac_engine_tarball.py"))
+    with pytest.raises(SystemExit, match=r"Cannot pack the Mac engine: bin/ragon-admin is missing"):
+        met.pack_serve(serve, "0.9.12", tmp_path, sidecars=sidecars)
+
+
 def test_appledouble_files_are_refused(tmp_path):
     stage = _stage(tmp_path)
     (stage / "lib" / "._libpcre2-8.0.dylib").write_bytes(b"x")
