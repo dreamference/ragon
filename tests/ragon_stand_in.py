@@ -1,7 +1,8 @@
 """A loopback model server that scripts what the built `ragon` is asked to do.
 
 The first user message names one shell command; the model calls the shell tool with it and then
-answers "done". Every request is kept, so a test reads exactly what the model was given.
+answers "done". A message with a script (`JS:`) goes to the code tool instead. Every request is
+kept, so a test reads exactly what the model was given.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from pathlib import Path
 
 MODEL = "stand-in-model"
 RUN = "RUN:"
+JS = "JS:"
 
 
 class StandInModel(ThreadingHTTPServer):
@@ -104,6 +106,14 @@ class _Handler(BaseHTTPRequestHandler):
                 "call_id": f"call_{len(self.server.requests)}",
                 "name": "exec_command",
                 "arguments": json.dumps({"cmd": text.split(RUN, 1)[1].strip()}),
+            }
+        if JS in text and "exec" in names:
+            return {
+                "type": "custom_tool_call",
+                "id": "ctc",
+                "call_id": f"call_{len(self.server.requests)}",
+                "name": "exec",
+                "input": text.split(JS, 1)[1].strip(),
             }
         return {
             "type": "message",

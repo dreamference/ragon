@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from ragon_stand_in import RUN, StandInModel, ragon_home
+from ragon_stand_in import JS, RUN, StandInModel, ragon_home
 
 pytestmark = pytest.mark.installed_binary
 
@@ -79,10 +80,42 @@ def test_with_the_digest_off_the_model_gets_the_output_itself(ragon, model, tmp_
     assert not (tmp_path / "home" / ".ragon" / "digest").exists()
 
 
+def test_a_start_through_a_link_uses_the_helper_beside_the_real_program(ragon, model, tmp_path):
+    installed, links = (tmp_path / "installed").resolve(), tmp_path / "links"
+    installed.mkdir()
+    links.mkdir()
+    shutil.copy2(ragon, installed / "ragon")
+    (links / "ragon").symlink_to(installed / "ragon")
+    # The helper notes the path it was started by, then does its work.
+    helper, started = installed / "codex-code-mode-host", tmp_path / "started"
+    real = Path(ragon).with_name(helper.name)
+    assert real.is_file(), f"no helper beside {ragon}"
+    helper.write_text(
+        f'#!/bin/sh\necho "$0" >> "{started}"\nexec "{real}" "$@"\n', encoding="utf-8"
+    )
+    helper.chmod(0o755)
+    project, _, env = ragon_home(tmp_path, CONFIG + "[features]\ncode_mode_host = true\n")
+    env.update(DREAMFERENCE_VLLM_HOST=model.url)
+    done = subprocess.run(
+        [str(links / "ragon"), "exec", "--skip-git-repo-check", f"{JS} text(6 * 7 + ' from it')"],
+        cwd=project,
+        env=env,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    [given] = model.tool_outputs()
+    assert "42 from it" in given, given[:2000]
+    assert set(started.read_text(encoding="utf-8").splitlines()) == {str(helper)}
+
+
 class Session:
     """The built terminal session on a pseudo terminal, typed into as its user does."""
 
-    def __init__(self, ragon: str, model: StandInModel, root: Path) -> None:
+    def __init__(self, ragon: str, model: StandInModel, root: Path, *args: str) -> None:
         pexpect = pytest.importorskip("pexpect")
         pyte = pytest.importorskip("pyte")
         project, _, env = ragon_home(root, CONFIG)
@@ -99,7 +132,9 @@ class Session:
         self._pexpect = pexpect
         self._screen = pyte.Screen(200, 60)
         self._stream = pyte.ByteStream(self._screen)
-        self.child = pexpect.spawn(ragon, [], cwd=str(project), env=env, dimensions=(60, 200))
+        self.child = pexpect.spawn(
+            ragon, list(args), cwd=str(project), env=env, dimensions=(60, 200)
+        )
 
     def text(self) -> str:
         return "\n".join(line.rstrip() for line in self._screen.display)
@@ -135,11 +170,11 @@ class Session:
         return self.model.tool_outputs()[-1]
 
 
-@pytest.fixture
-def session(ragon, model) -> Iterator[Session]:
+@contextlib.contextmanager
+def started_session(ragon: str, model: StandInModel, *args: str) -> Iterator[Session]:
     # Not under /tmp, which a sandboxed command can write.
     with tempfile.TemporaryDirectory(prefix="ragon-session-", dir="/var/tmp") as raw:
-        started = Session(ragon, model, Path(raw))
+        started = Session(ragon, model, Path(raw), *args)
         try:
             started.wait_for(
                 lambda: ">_ Ragon" in started.text() and "\u203a" in started.text(), "composer", 120
@@ -150,6 +185,34 @@ def session(ragon, model) -> Iterator[Session]:
             yield started
         finally:
             started.child.terminate(force=True)
+
+
+@pytest.fixture
+def session(ragon, model) -> Iterator[Session]:
+    with started_session(ragon, model) as started:
+        yield started
+
+
+def test_the_help_of_the_compat_mode_names_the_commands_it_answers(ragon, model):
+    names = [
+        "memory",
+        "config",
+        "doctor",
+        "help",
+        "rewind",
+        "checkpoint",
+        "undo",
+        "add-dir",
+        "effort",
+        "reload-skills",
+    ]
+    with started_session(ragon, model, "--compat", "claude") as started:
+        started.submit("/help")
+        started.shows("lists what the mode reads and what differs")
+        # Without its spaces: the terminal wraps the line within a name.
+        shown = "".join(started.text().split())
+        missing = [name for name in names if f"/{name}" not in shown]
+        assert not missing, f"{missing} not in:\n{started.text()}"
 
 
 FIXED_AT_START = pytest.mark.skipif(
