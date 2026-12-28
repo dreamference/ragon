@@ -6,6 +6,8 @@ from pathlib import Path
 
 from long_records import integer, number, require, string
 
+REQUEST_KIND = "request"
+
 
 def read(path):
     with path.open(encoding="utf-8") as source:
@@ -80,6 +82,8 @@ class Gate4:
         seen = set()
         dropped = 0
         for row in rows:
+            if row.get("kind") != REQUEST_KIND:
+                continue
             key = f"{string(row, 'id')}#{integer(row, 'rep')}"
             require(
                 key not in seen
@@ -191,16 +195,18 @@ def soak(trial):
             elapsed += sample["t"] - previous
         previous = sample["t"]
         label = string(sample, "step")
-        if label.startswith("L4#"):
+        if label.startswith("L4-idle#"):
             begin, last = intervals.get(label, (sample["t"], sample["t"]))
-            require(sample["t"] - last <= 30 and number(sample, "gap_s") <= 30, "gap in L4 samples")
+            require(
+                sample["t"] - last <= 30 and number(sample, "gap_s") <= 30, "gap in L4-idle samples"
+            )
             intervals[label] = begin, sample["t"]
     require(elapsed >= 8 * 3600, "missing eight hours of serving gate samples")
     restarts = 0
     ok = True
     for rep in range(1, 4):
         l4 = trial.step(rep, "L4")
-        begin, last = intervals[f"L4#{rep}"]
+        begin, last = intervals[f"L4-idle#{rep}"]
         require(number(l4, "idle_s") >= 3600 and last - begin >= 3599, "missing measured idle hour")
         restarts += l4["server"]["exit"] is not None
         expected = set(trial.step(rep, "L1")["outputs"])
