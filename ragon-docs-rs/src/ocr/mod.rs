@@ -233,8 +233,19 @@ impl Ocr {
         };
         let quads = self.detect(det, &img)?;
         let mut crops: Vec<Image> = quads.iter().map(|q| crop(&img, q)).collect();
-        self.classify(&mut crops)?;
-        let lines = self.recognise(rec, &crops)?;
+        let upright = (script == Script::Arabic).then(|| crops.clone());
+        let turned = self.classify(&mut crops)?;
+        let mut lines = self.recognise(rec, &crops)?;
+        // The classifier turns some short Arabic words upside down, which then read as nothing:
+        // a box it turned is read as it stood too, and the surer reading kept.
+        if let Some(upright) = upright.filter(|_| !turned.is_empty()) {
+            let stood: Vec<Image> = turned.iter().map(|&i| upright[i].clone()).collect();
+            for (&i, line) in turned.iter().zip(self.recognise(rec, &stood)?) {
+                if line.score > lines[i].score {
+                    lines[i] = line;
+                }
+            }
+        }
         let mut pieces: Vec<(det::Quad, Line)> = quads.iter().copied().zip(lines).collect();
         pieces.retain(|(_, l)| !l.text.trim().is_empty() && l.score >= TEXT_SCORE);
         let lines: Vec<Line> = if script == Script::Arabic {
@@ -295,7 +306,8 @@ impl Ocr {
         Ok(det::boxes(&pred[..ph * pw], pw, ph, img.width, img.height))
     }
 
-    fn classify(&mut self, crops: &mut [Image]) -> Result<()> {
+    fn classify(&mut self, crops: &mut [Image]) -> Result<Vec<usize>> {
+        let mut turned = Vec::new();
         let (ch, cw) = CLS_SHAPE;
         for batch in by_ratio(crops).chunks(BATCH) {
             let mut data = Vec::with_capacity(batch.len() * 3 * ch * cw);
@@ -309,10 +321,11 @@ impl Ocr {
                 let (p0, p180) = (probs[k * 2], probs[k * 2 + 1]);
                 if p180 > p0 && p180 > CLS_THRESH {
                     crops[i] = crops[i].rot180();
+                    turned.push(i);
                 }
             }
         }
-        Ok(())
+        Ok(turned)
     }
 
     fn recognise(&mut self, file: &'static str, crops: &[Image]) -> Result<Vec<Line>> {
@@ -451,7 +464,8 @@ fn arabic_lines(pieces: Vec<(det::Quad, Line)>) -> Vec<Line> {
             }));
             continue;
         }
-        let text: Vec<&str> = row.iter().map(|&i| pieces[i].1.text.as_str()).collect();
+        // The recogniser may give a piece a space of its own at an end.
+        let text: Vec<&str> = row.iter().map(|&i| pieces[i].1.text.trim()).collect();
         let weight = |i: usize| pieces[i].1.text.chars().count() as f32;
         let score = row
             .iter()
