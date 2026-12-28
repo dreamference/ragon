@@ -47,9 +47,23 @@ struct System {
     /// Records that the sandbox may write all the same, or owns.
     in_its_hands: RefCell<BTreeSet<String>>,
     protect_fails: Cell<bool>,
+    /// The sandbox may write the ledger, however its folder is.
+    ledger_in_its_hands: Cell<bool>,
+    /// The same for the lease that says that everything is in doubt.
+    doubt_in_its_hands: Cell<bool>,
+    /// How many more looks at the records and changes to them the setup lives for.
+    lives_for: Cell<Option<usize>>,
 }
 
 impl System {
+    /// Before each step on the records, and after the one that changes them.
+    fn step(&self) {
+        if let Some(left) = self.lives_for.get() {
+            assert!(left > 0, "the setup dies here");
+            self.lives_for.set(Some(left - 1));
+        }
+    }
+
     fn list(&self, path: &Path) -> Vec<Entry> {
         let identity = self.identity(&self.open(path).unwrap()).unwrap();
         self.lists.borrow().get(&identity).cloned().unwrap_or_default()
@@ -111,6 +125,7 @@ impl Os for System {
     }
 
     fn open_record(&self, path: &Path, kind: Kind, inside: Option<&PathBuf>) -> io::Result<PathBuf> {
+        self.step();
         let there = std::fs::symlink_metadata(path)?;
         if !(if kind == Kind::Folder { there.is_dir() } else { there.is_file() }) {
             return Err(io::Error::other(format!("not a real {kind:?}")));
@@ -126,12 +141,20 @@ impl Os for System {
         std::fs::read_dir(folder)?.map(|file| file.map(|file| file.file_name())).collect()
     }
 
-    fn guarded(&self, folder: &PathBuf) -> io::Result<bool> {
-        assert!(folder.ends_with(".sandbox-secrets"));
+    fn guarded(&self, record: &PathBuf) -> io::Result<bool> {
+        self.step();
+        if record.ends_with(".sandbox-secrets/deny-read.json") {
+            return Ok(!self.ledger_in_its_hands.get());
+        }
+        assert!(record.ends_with(".sandbox-secrets"));
         Ok(!self.open_to_the_sandbox.get())
     }
 
     fn protected(&self, record: &PathBuf) -> io::Result<bool> {
+        self.step();
+        if record.ends_with("earlier-version") && self.doubt_in_its_hands.get() {
+            return Ok(false);
+        }
         let identity = self.identity(record)?;
         // A file has what its folder hands down.
         let entry = if record.is_dir() { identity.clone() } else { self.identity(&record.parent().unwrap().into())? };
@@ -139,11 +162,13 @@ impl Os for System {
     }
 
     fn protect(&self, folder: &PathBuf) -> io::Result<()> {
+        self.step();
         if self.protect_fails.get() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
         assert!(folder.ends_with("deny-read-leases"));
         self.protected.borrow_mut().insert(self.identity(folder)?);
+        self.step();
         Ok(())
     }
 
@@ -575,6 +600,253 @@ fn an_earlier_versions_list_waits_until_its_doubt_can_be_written_down() {
     place.system.uptime.set(1_000);
     place.sync(&[]);
     assert_eq!(place.system.list(&secret), []);
+}
+
+/// A denial that a running command relies on, whose lease is lost: the folder of the leases is a new one
+/// that the sandbox made, and could prepare names in.
+fn leases_of_the_sandbox() -> (Place, PathBuf) {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    place.sync(&[&secret]);
+    without_leases(&place);
+    std::fs::create_dir(place.leases()).unwrap();
+    (place, secret)
+}
+
+/// A file outside the records that a prepared name leads to.
+fn victim(place: &Place) -> PathBuf {
+    let victim = place.root.path().join("victim");
+    std::fs::write(&victim, "not the sandbox's").unwrap();
+    victim
+}
+
+fn untouched(victim: &Path) -> bool {
+    std::fs::read_to_string(victim).unwrap() == "not the sandbox's"
+}
+
+const DOUBT: [&str; 2] = ["earlier-version", "earlier-version.new"];
+
+#[test]
+fn the_doubt_is_never_written_through_a_name_the_sandbox_prepared() {
+    for name in DOUBT {
+        for hard in [false, true] {
+            let (place, secret) = leases_of_the_sandbox();
+            let victim = victim(&place);
+            let prepared = place.leases().join(name);
+            if hard {
+                std::fs::hard_link(&victim, &prepared).unwrap();
+            } else {
+                std::os::unix::fs::symlink(&victim, &prepared).unwrap();
+            }
+            place.sync(&[]);
+            assert!(untouched(&victim), "{name}, hard: {hard}");
+            assert_eq!(place.system.list(&secret), [Entry::Ours], "{name}, hard: {hard}");
+            // The doubt is there all the same, and ends with a restart.
+            place.sync(&[]);
+            assert_eq!(place.system.list(&secret), [Entry::Ours], "{name}, hard: {hard}");
+            place.system.uptime.set(1_000);
+            place.sync(&[]);
+            assert_eq!(place.system.list(&secret), [], "{name}, hard: {hard}");
+            assert!(untouched(&victim), "{name}, hard: {hard}");
+        }
+    }
+}
+
+#[test]
+fn the_doubt_is_a_new_file_and_not_one_the_sandbox_prepared() {
+    for name in DOUBT {
+        let (place, secret) = leases_of_the_sandbox();
+        let prepared = place.leases().join(name);
+        // It says that its command never ran, and the sandbox still has it open.
+        let text = r#"0{"paths":[],"uptime":60000}"#;
+        std::fs::write(&prepared, text).unwrap();
+        let theirs = std::fs::File::open(&prepared).unwrap();
+        place.sync(&[]);
+        assert_eq!(std::io::read_to_string(&theirs).unwrap(), text, "{name}");
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "{name}");
+        let doubt = std::fs::metadata(place.leases().join("earlier-version")).unwrap();
+        assert_ne!(doubt.ino(), theirs.metadata().unwrap().ino(), "{name}");
+        place.sync(&[]);
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "{name}");
+    }
+}
+
+#[test]
+fn a_doubt_that_cannot_be_written_keeps_the_denials_and_the_command_runs() {
+    for name in DOUBT {
+        let (place, secret) = leases_of_the_sandbox();
+        let wanted = place.folder("wanted");
+        let prepared = place.leases().join(name);
+        std::fs::create_dir(&prepared).unwrap();
+        std::fs::write(prepared.join("in it"), "").unwrap();
+        let lease = r#"0{"paths":[],"uptime":60000}"#;
+        std::fs::write(place.leases().join("1-0"), lease).unwrap();
+        for _ in 0..2 {
+            place.sync(&[&wanted]);
+            assert_eq!(place.system.list(&secret), [Entry::Ours], "{name}");
+            assert_eq!(place.system.list(&wanted), [Entry::Ours], "{name}");
+            assert_eq!(std::fs::read_to_string(place.leases().join("1-0")).unwrap(), lease, "{name}");
+        }
+        assert_eq!(place.noted("who relies on them cannot be told"), 2, "{name}");
+        // The folder has its entry by now. What it said before that is still in doubt.
+        assert!(place.system.protected(&place.leases().canonicalize().unwrap()).unwrap(), "{name}");
+        std::fs::remove_dir_all(&prepared).unwrap();
+        place.sync(&[&wanted]);
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "{name}");
+        place.system.uptime.set(1_000);
+        place.sync(&[&wanted]);
+        assert_eq!(place.system.list(&secret), [], "{name}");
+    }
+}
+
+#[test]
+fn an_earlier_versions_doubt_that_cannot_be_written_does_not_stop_the_command() {
+    let place = Place::new();
+    let (secret, wanted) = (place.folder("secret"), place.folder("wanted"));
+    place.sync(&[&secret]);
+    let prepared = place.leases().join("earlier-version.new");
+    std::fs::create_dir(&prepared).unwrap();
+    for text in [None, Some("not json")] {
+        let list = earlier_version_ran(&place, &[&secret]);
+        if let Some(text) = text {
+            std::fs::write(&list, text).unwrap();
+        }
+        let before = std::fs::read(&list).unwrap();
+        let ran = place.sync_in(&place.home(), &[&wanted]);
+        assert!(ran.is_ok(), "{text:?}: {ran:?}");
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "{text:?}");
+        assert_eq!(std::fs::read(&list).unwrap(), before, "{text:?}: taken over without a doubt");
+    }
+}
+
+#[test]
+fn nothing_is_written_among_the_leases_before_they_are_protected() {
+    for owned in [false, true] {
+        let (place, secret) = leases_of_the_sandbox();
+        let victim = victim(&place);
+        std::os::unix::fs::symlink(&victim, place.leases().join("earlier-version.new")).unwrap();
+        if owned {
+            // The entry goes on, and the sandbox could take it off again.
+            place.system.hand_over(&place.leases());
+        } else {
+            place.system.protect_fails.set(true);
+        }
+        for _ in 0..2 {
+            place.sync(&[]);
+            assert_eq!(place.system.list(&secret), [Entry::Ours], "owned: {owned}");
+            assert!(untouched(&victim), "owned: {owned}");
+            let names = std::fs::read_dir(place.leases()).unwrap().map(|file| file.unwrap().file_name());
+            assert_eq!(names.collect::<Vec<_>>(), ["earlier-version.new"], "owned: {owned}");
+        }
+        place.system.protect_fails.set(false);
+        place.system.in_its_hands.borrow_mut().clear();
+        place.sync(&[]);
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "owned: {owned}");
+        assert!(untouched(&victim), "owned: {owned}");
+        place.system.uptime.set(1_000);
+        place.sync(&[]);
+        assert_eq!(place.system.list(&secret), [], "owned: {owned}");
+    }
+}
+
+#[test]
+fn a_doubt_that_the_sandbox_could_take_out_again_protects_nothing() {
+    for ledger in [false, true] {
+        let (place, secret) = leases_of_the_sandbox();
+        let wanted = place.folder("wanted");
+        let in_its_hands = if ledger { &place.system.ledger_in_its_hands } else { &place.system.open_to_the_sandbox };
+        in_its_hands.set(true);
+        place.sync(&[&wanted]);
+        assert_eq!(std::fs::read_dir(place.leases()).unwrap().count(), 0, "ledger: {ledger}");
+        // Without its entry the folder still tells of the doubt.
+        assert!(!place.system.protected(&place.leases().canonicalize().unwrap()).unwrap(), "ledger: {ledger}");
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "ledger: {ledger}");
+        assert_eq!(place.system.list(&wanted), [Entry::Ours], "ledger: {ledger}");
+        in_its_hands.set(false);
+        place.sync(&[&wanted]);
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "ledger: {ledger}");
+        place.system.uptime.set(1_000);
+        place.sync(&[&wanted]);
+        assert_eq!(place.system.list(&secret), [], "ledger: {ledger}");
+    }
+}
+
+#[test]
+fn a_doubt_counts_only_once_the_sandbox_cannot_write_it() {
+    let (place, secret) = leases_of_the_sandbox();
+    place.system.doubt_in_its_hands.set(true);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    // It takes it out again.
+    std::fs::remove_file(place.leases().join("earlier-version")).unwrap();
+    place.system.doubt_in_its_hands.set(false);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [Entry::Ours]);
+    place.system.uptime.set(1_000);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), []);
+}
+
+#[test]
+fn the_doubt_outlives_a_setup_that_dies_at_any_step() {
+    // A prepared link that is left would keep every denial by itself, and hide that the doubt is lost.
+    for prepared in [false, true] {
+        let mut steps = 0;
+        while dies_after(steps, prepared) {
+            steps += 1;
+        }
+        assert!(steps > 6, "it died at {steps} places only");
+    }
+}
+
+/// Whether the setup died within so many steps. The doubt has to be there after it either way.
+fn dies_after(steps: usize, prepared: bool) -> bool {
+    let (place, secret) = leases_of_the_sandbox();
+    let victim = victim(&place);
+    if prepared {
+        std::os::unix::fs::symlink(&victim, place.leases().join("earlier-version.new")).unwrap();
+    }
+    place.system.lives_for.set(Some(steps));
+    let died = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| place.sync(&[]))).is_err();
+    place.system.lives_for.set(None);
+    assert!(untouched(&victim), "after {steps} steps");
+    if !place.system.protected(&place.leases().canonicalize().unwrap()).unwrap() {
+        // Until the folder has its entry, the sandbox can take away whatever is in it.
+        for file in std::fs::read_dir(place.leases()).unwrap() {
+            std::fs::remove_file(file.unwrap().path()).unwrap();
+        }
+    }
+    for _ in 0..2 {
+        place.sync(&[]);
+        assert_eq!(place.system.list(&secret), [Entry::Ours], "after {steps} steps, prepared: {prepared}");
+    }
+    place.system.uptime.set(1_000);
+    place.sync(&[]);
+    assert_eq!(place.system.list(&secret), [], "after {steps} steps, prepared: {prepared}");
+    died
+}
+
+#[test]
+fn the_ledger_and_codexs_list_are_not_written_through_a_prepared_name() {
+    let place = Place::new();
+    let secret = place.folder("secret");
+    place.sync(&[&secret]);
+    let victim = victim(&place);
+    std::os::unix::fs::symlink(&victim, place.ledger().with_extension("new")).unwrap();
+    place.sync(&[&secret]);
+    assert!(untouched(&victim), "the ledger");
+    // The sandbox can write in the folder of Codex's list.
+    let list = earlier_version_ran(&place, &[&secret]);
+    let text = std::fs::read(&list).unwrap();
+    let elsewhere = place.root.path().join("elsewhere.json");
+    std::fs::write(&elsewhere, &text).unwrap();
+    std::fs::remove_file(&list).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &list).unwrap();
+    std::os::unix::fs::symlink(&victim, list.with_extension("new")).unwrap();
+    place.sync(&[&secret]);
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), text, "the list");
+    assert!(untouched(&victim), "the list");
+    assert!(!std::fs::read_to_string(&list).unwrap().contains(SID));
 }
 
 #[test]
