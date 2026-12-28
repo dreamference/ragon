@@ -658,12 +658,18 @@ def test_the_patches_stay_small():
     # attempt which changed nothing does not cost the turn its diff. Its allowance is its own size.
     assert sizes.pop("0065-failed-write-delta.patch") <= 3_827
     # Tracker #6360, #6362, #6364, #6367 and patch 0100: each has its own allowance, its own size.
+    # Tracker #2575: 0102 sends the launcher's note about a sandbox that cannot start to clients of the
+    # app server (ragon-rs/src/userns.rs). Its allowance is its own size.
+    # Tracker #1037: 0103 takes the last rule of `ragon sandbox` on macOS from
+    # ragon-rs/src/seatbelt_rule.rs. Its allowance too.
     for name, allowed in (
         ("0096-no-replay-of-written-patch.patch", 5_480),
         ("0097-patch-context-addition.patch", 834),
         ("0098-patch-keeps-context-text.patch", 3_680),
         ("0099-patch-move-keeps-mode.patch", 960),
         ("0100-exec-rejected-image.patch", 1_596),
+        ("0102-sandbox-notice-to-clients.patch", 645),
+        ("0103-sandbox-on-older-macos.patch", 440),
     ):
         assert sizes.pop(name) <= allowed
     # Tracker #1999: 0066 asks ragon-rs/same-file whether two names in a patch are one file, before
