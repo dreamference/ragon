@@ -347,8 +347,7 @@ jobs:
           if-no-files-found: error
       # The formula the release would publish (#3071), from scripts/publish_homebrew.sh, pointed at
       # a stand-in release of this build on the runner itself. Nothing is published. A self-hosted
-      # Mac is left as it was: the tap and the formula are removed again, and a ragon it already
-      # had from Homebrew fails the step before anything changes.
+      # Mac keeps existing taps and formulae. This step cleans up the tap and formula it creates.
       - name: Install this build with Homebrew from a stand-in release
         if: ${{ contains(matrix.target, 'apple-darwin') }}
         env:
@@ -359,11 +358,23 @@ jobs:
             echo "::error::this Mac already has ragon from Homebrew"; exit 1
           fi
           tap="$(brew --repository)/Library/Taps/dreamference/homebrew-release-check"
+          mkdir -p "$(dirname "$tap")"
+          if ! mkdir "$tap"; then
+            echo "::error::cannot reserve the Homebrew test tap at $tap"; exit 1
+          fi
+          server=
+          cleanup() {
+            if [[ -n "$server" ]]; then
+              brew uninstall --formula ragon > /dev/null 2>&1 || true
+              kill "$server" 2>/dev/null || true
+            fi
+            rm -rf "$tap"
+          }
+          trap cleanup EXIT
           python .github/scripts/stand_in_channel.py homebrew dist http://127.0.0.1:8788 "$RUNNER_TEMP/stand-in"
           python -m http.server 8788 --bind 127.0.0.1 --directory "$RUNNER_TEMP/stand-in" &
           server=$!
-          trap 'brew uninstall --formula ragon > /dev/null 2>&1 || true; rm -rf "$tap"; kill "$server"' EXIT
-          mkdir -p "$tap/Formula"
+          mkdir "$tap/Formula"
           cp "$RUNNER_TEMP/stand-in/ragon.rb" "$tap/Formula/ragon.rb"
           brew install --formula dreamference/release-check/ragon
           installed="$("$(brew --prefix)/bin/ragon" --version)"
