@@ -303,6 +303,11 @@ COUNTED: Final[dict[str, dict[str, str]]] = {
     "tr": {"görev": "task", "dilimde": "slice"},
     "ur": {"کام": "task", "حصوں": "slice"},
 }
+# A product or program that a sentence gives a measurement of: a word in Latin letters with a capital or a hyphen in it.
+# It stands in every translation as it is.
+NAMED: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z0-9_-])(?=[a-z]*[A-Z-])[A-Za-z][A-Za-z0-9]+(?:-[A-Za-z0-9]+)*(?![A-Za-z0-9])"
+)
 # The languages that write no space between words.
 UNSPACED: Final[frozenset[str]] = frozenset({"ja", "zh"})
 
@@ -341,6 +346,7 @@ class Figure(NamedTuple):
     after: str
     bound: str
     noun: str
+    span: tuple[int, int]
 
     def means(self, other: Figure) -> bool:
         """Return True when a translated figure can be read as this one, with all that stands on it."""
@@ -511,6 +517,34 @@ def counted(tail: str, code: str) -> str:
     return COUNTED.get(code, {}).get(word[1], "") if word else ""
 
 
+def owners(text: str, one: Figure, two: Figure) -> tuple[str, str] | None:
+    """Return the two different names that stand nearest to two figures, one each, or None without two names."""
+    names = [
+        (name[0], name.start(), name.end()) for name in NAMED.finditer(text) if name[0] not in UNITS
+    ]
+
+    def away(name: tuple[str, int, int], figure: Figure) -> int:
+        return max(name[1] - figure.span[1], figure.span[0] - name[2], 0)
+
+    pairs = [(a, b) for a in names for b in names if a[0] != b[0]]
+    if not pairs:
+        return None
+    first, second = min(pairs, key=lambda pair: away(pair[0], one) + away(pair[1], two))
+    return first[0], second[0]
+
+
+def exchanged(text: str, other: str, matched: list[tuple[Figure, Figure]]) -> bool:
+    """Return True when two measurements of one kind stand with each other's names in the translated text."""
+    for place, (one, its) in enumerate(matched):
+        for two, theirs in matched[place + 1 :]:
+            if not one.rivals(two) or one.values == two.values:
+                continue
+            names = owners(text, one, two)
+            if names and owners(other, its, theirs) == names[::-1]:
+                return True
+    return False
+
+
 def figures(
     text: str, style: Style, pattern: re.Pattern[str], *, nouns: bool = True
 ) -> list[Figure]:
@@ -540,6 +574,7 @@ def figures(
                 after=after(text[end:].removeprefix(PLUS)),
                 bound=limit,
                 noun=counted(text[end:], style.code) if nouns and not unit else "",
+                span=(start, end),
             )
         )
     return found
@@ -564,14 +599,16 @@ def same_figures(text: str, style: Style, other: str, other_style: Style) -> boo
     # A space between two groups of digits may stand between thousands, or between two figures.
     for pattern in READINGS:
         left = figures(other, other_style, pattern)
+        matched = []
         for figure in english:
             # Two of one kind stand in the same order in every language: in another one, they may be swapped.
             match = next((one for one in left if figure.rivals(one)), None)
             if match is None or not figure.means(match):
                 break
             left.remove(match)
+            matched.append((figure, match))
         else:
-            if not left:
+            if not left and not exchanged(text, other, matched):
                 return True
     return False
 
