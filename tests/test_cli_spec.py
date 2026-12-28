@@ -50,10 +50,10 @@ def test_the_global_options_come_before_the_subcommand():
 @pytest.mark.parametrize(
     "path, flag, default",
     [
-        (["server", "stop"], "--port", 8000),
-        (["server", "remove"], "--port", 8000),
-        (["server", "logs"], "--port", 8000),
-        (["logs"], "--port", 8000),
+        (["server", "stop"], "--port", None),
+        (["server", "remove"], "--port", None),
+        (["server", "logs"], "--port", None),
+        (["logs"], "--port", None),
         (["web"], "--port", 8501),
         (["codex", "test"], "--test-threads", 8),
         (["codex", "test"], "--jobs", 6),
@@ -303,9 +303,15 @@ def test_server_stop_and_remove_take_down_the_server_and_its_gate(monkeypatch, c
     DreamferenceCLIController.run_cli(["server", command, "--port", "8002"])
     assert [*docker, "dreamference-vllm-8002"] in commands
     assert [*docker, "dreamference-gate-8002"] in commands
+    commands.clear()
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", "http://localhost:9123")
+    DreamferenceCLIController.run_cli(["server", command])
+    assert [*docker, "dreamference-vllm-9123"] in commands
+    assert [*docker, "dreamference-gate-9123"] in commands
 
 
-def test_endpoints_prints_the_documented_tables(monkeypatch, capsys):
+@pytest.mark.parametrize("port", [8000, 9123])
+def test_endpoints_prints_the_documented_tables(monkeypatch, capsys, port):
     class FakeSocket:
         def __init__(self, *a, **k):
             pass
@@ -320,6 +326,7 @@ def test_endpoints_prints_the_documented_tables(monkeypatch, capsys):
             pass
 
     monkeypatch.setattr(socket, "socket", FakeSocket)
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", f"http://localhost:{port}")
     DreamferenceCLIController.run_cli(["endpoints"])
     out = capsys.readouterr().out
     for path, method in (
@@ -330,8 +337,8 @@ def test_endpoints_prints_the_documented_tables(monkeypatch, capsys):
         ("/health", "GET"),
     ):
         assert any(path in line and method in line for line in out.splitlines()), path
-    assert "http://localhost:8000/v1" in out
-    assert "http://192.0.2.7:8000/v1" in out
+    assert f"http://localhost:{port}/v1" in out
+    assert f"http://192.0.2.7:{port}/v1" in out
     assert "Authorization: Bearer <key>" in out
     assert ":8001" not in out  # diffusion is switched off
 
@@ -554,3 +561,22 @@ def test_docs_do_not_call_sglang_the_default_model_engine() -> None:
         if claim in doc:
             problems.append(f"{path}: {claim}")
     assert not problems, "The default model uses ragon-serve. Stale claims:\n" + "\n".join(problems)
+
+@pytest.mark.parametrize("explicit", [[], ["--port", "9124"]])
+def test_server_start_resolves_the_configured_port(monkeypatch, explicit):
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", "http://localhost:9123")
+    result = server_start_arguments(monkeypatch, ["server", "start", *explicit])
+    assert result["port"] == (9124 if explicit else 9123)
+
+
+@pytest.mark.parametrize("args", [["server", "logs"], ["logs", "server"]])
+def test_server_logs_use_the_configured_port(monkeypatch, args):
+    monkeypatch.setenv("DREAMFERENCE_VLLM_HOST", "http://localhost:9123")
+    calls = []
+    monkeypatch.setattr(
+        controller.VLLMServerManager,
+        "show_request_logs",
+        lambda self, port: calls.append((self.host, port)),
+    )
+    DreamferenceCLIController.run_cli(args)
+    assert calls == [("http://localhost:9123", 9123)]

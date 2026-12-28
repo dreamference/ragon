@@ -199,3 +199,17 @@ def test_init_exits_with_the_first_runs_failure(monkeypatch, tmp_path):
 @pytest.mark.parametrize("seconds, shown", [(4.2, "4 s"), (185, "3 min 5 s")])
 def test_a_step_duration_reads_in_minutes_and_seconds(seconds, shown):
     assert FirstRun.duration(seconds) == shown
+
+
+def test_init_starts_the_server_on_the_configured_port(tmp_path, machine):
+    host = "http://localhost:9123"
+    assert FirstRun.run(config(tmp_path, host), None, None) == 0
+    start = machine["calls"][2][0]
+    assert start[3:] == ["server", "start", "--port", "9123"]
+    assert machine["calls"][3][1]["env"]["DREAMFERENCE_VLLM_HOST"] == host
+
+
+def test_init_refuses_to_launch_for_a_local_url_without_a_port(tmp_path, machine, capsys):
+    assert FirstRun.run(config(tmp_path, "http://localhost"), None, None) == 1
+    assert "explicit port" in capsys.readouterr().out
+    assert "server start" not in names(machine)
