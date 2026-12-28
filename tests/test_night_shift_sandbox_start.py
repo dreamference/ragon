@@ -223,3 +223,21 @@ def test_a_key_that_cannot_be_handed_over_leaves_nothing_open(
     monkeypatch.undo()
     assert descriptors == []
     assert {entry.name for entry in Path("/proc/self/fd").iterdir()} == before
+
+
+def test_a_python_without_memory_files_refuses_the_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delattr(os, "memfd_create", raising=False)
+    descriptors: list[int] = []
+    with pytest.raises(ValueError, match=KEY_VARIABLE) as why:
+        NodeJob.sandbox_command(
+            tmp_path,
+            ["true"],
+            True,
+            "j",
+            environment={KEY_VARIABLE: MADE_UP},
+            descriptors=descriptors,
+        )
+    assert MADE_UP not in str(why.value)
+    assert descriptors == []

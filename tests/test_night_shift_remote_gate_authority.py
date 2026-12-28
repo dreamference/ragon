@@ -7,8 +7,10 @@ its `--args`, so dropping the credential setup from the sandbox makes the call f
 """
 
 import os
+import sys
 import time
 
+import pytest
 from test_model_gate_auth import call, enforce, live  # noqa: F401 - the live-gate fixture
 from test_night_shift import setup  # noqa: F401 - the repository fixture
 
@@ -42,6 +44,7 @@ def sandbox_environment(setup):  # noqa: F811
     return {words[i + 1]: words[i + 2] for i, word in enumerate(words) if word == "--setenv"}
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="bubblewrap is Linux only")
 def test_a_remote_task_sandbox_carries_a_key_the_enforcing_gate_accepts(
     live,  # noqa: F811
     setup,  # noqa: F811
