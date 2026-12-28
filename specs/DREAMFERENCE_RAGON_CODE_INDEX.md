@@ -73,7 +73,7 @@ On this GB10, with the default model (Qwen3.8-27B on SGLang) resident and idle, 
 | scip-dotnet 0.2.14 (`scip-dotnet.0.2.14.nupkg` from nuget.org; its SHA-512 equals the catalog's `packageHash`) | framework-dependent builds for net6.0–net10.0 with the `any` runtime identifier: nothing architecture-specific, so arm64 is not the obstacle. It needs a .NET SDK, which this machine does not have; the index runs used SDK 8.0.425 installed into scratch (§14.1) | measured |
 | scip-clang 0.4.0 | release assets `scip-clang-x86_64-linux`, `scip-clang-dev-x86_64-linux` and `scip-clang-arm64-darwin` only: **no linux-arm64 build** | verified |
 | Licences | codebase-memory-mcp MIT; scip CLI, scip-typescript, scip-clang, scip-java, scip-go, scip-dotnet Apache-2.0; scip-python MIT (Pyright's); all maintained (pushed within the last month) | verified |
-| Decode rate while indexing, frozen/unfrozen scopes, codebase-memory's search by meaning quality | — | **unmeasured** (§10, §13) |
+| Decode rate while indexing, frozen/unfrozen scopes | — | **unmeasured** (§10, §13) |
 
 Consequences for the design, each carried into the sections below:
 
@@ -547,8 +547,7 @@ On GB10, token generation is limited by memory bandwidth, and CPU, GPU and model
    - **recall after edits:** the same questions asked of a snapshot some commits old (as in §2's replay), and again after adding a reference in an edited file and in a new file without re-indexing;
    - wall time per question and output tokens per answer;
    - the unconstrained peak of the Codex exact index: one run with the model server stopped and a 40 GiB cap;
-   - the model's decode rate while an exact index runs, frozen and unfrozen, against §9.2's baseline;
-   - the quality of search by meaning, before it is ever enabled by default.
+   - the model's decode rate while an exact index runs, frozen and unfrozen, against §9.2's baseline.
 5. **Acceptance:**
    - the router's `refs`/`callers` recall is at least 98% of SCIP's on fresh files, and every miss is visible as `heuristic`, `unresolved`, `not indexed` or `not checked`;
    - **no silent miss after an edit:** every reference by name added since the snapshot, in an edited file or a new one, appears in the answer (under any tag), or the answer carries a `not checked` line;
@@ -639,7 +638,7 @@ If the router shows that the graph's edges are wrong in concentrated places, the
 - **scip-clang on linux-arm64** needs a build from source (a Bazel project) or an upstream release; neither is planned.
 - **A `package.json` at the root over sources everywhere** makes the root a TypeScript root as well as any subdirectory with a tsconfig: the overlapping files are indexed twice, in two stores, and de-duplicated by `(path, line)` at query time. Correct, but twice the work for those files.
 - **The `stat` fallback of §7.3 counts files the graph never covers as changed.** With the snapshot's commit lost, a tracked file codebase-memory does not index (it skips `tsconfig.json`, for one) has no stamp, so it is counted as new. That over-reports, the safe direction, and only in the fallback.
-- **Search by meaning** is off by default until measured (§4); upstream issues #1155 and #1462 suggest it is weak.
+- **There is no search by meaning** (§4); upstream issues #1155 and #1462 suggest codebase-memory's is weak.
 - **codebase-memory's call-edge gaps** are upstream issues (#1153 method calls through instances, #1271 polymorphic Python calls, #1277 cross-file receiver inference, #1354 TypeScript cross-file methods). A release that fixes them changes §2's recall figures, not this design: the exact layer stays the authority where it exists.
 - **Its application of the superproject's `.gitignore` inside submodules** is a bug to report upstream; the design works around it (§4.1).
 - **The ownership tests (§4.3) are evidence, not proof.** A majority-of-authors rule misjudges a repository whose authors use addresses the superproject never has (a new colleague on a personal address): it is then `third-party` until the user includes it, which is the cheap direction. It cannot be fooled into granting trust, which needs the namespace. The list of public mail domains is a judgement, not a standard.
