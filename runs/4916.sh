@@ -81,6 +81,9 @@ PY
         cargo test -j "${CARGO_BUILD_JOBS:-4}" -p ragon-advise --no-fail-fast) > "$log" 2>&1
     local rc=$?
     show "$log"
+    # This test holds git at a pipe in a way that only Linux has.
+    local slow_git=
+    [[ $(uname -s) != Linux ]] || slow_git=a_slow_git_holds_the_start_of_a_session_for_two_seconds_at_most
     [[ $rc == 0 ]] && ran "$log" \
         a_refused_patch_is_no_change_to_review \
         an_edit_from_before_the_session_is_no_change_to_review \
@@ -91,7 +94,7 @@ PY
         a_commit_of_the_inherited_changes_is_no_change_to_review \
         only_the_first_start_of_a_session_takes_the_changes_as_inherited \
         an_edit_in_a_submodule_that_was_changed_before_is_reviewed \
-        a_slow_git_holds_the_start_of_a_session_for_two_seconds_at_most \
+        $slow_git \
         hooks_are_registered_only_for_a_resolved_advisor_and_a_level_that_is_not_off \
         commands_that_differ_inside_quotes_are_not_one_failing_command \
         a_skip_ends_the_wait_of_the_session_that_asked_for_it_only \
