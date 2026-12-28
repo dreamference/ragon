@@ -20,7 +20,7 @@ Then run `ragon` on another computer on your network; it finds the Mac. To use a
 
 | Item | Requirement |
 | --- | --- |
-| Chip | **M5 Max** or **M5 Pro** for full speed. **M3** or **M4** with at least 48 GB also works, slower ([Older Macs](#slower-mode)). M1 and M2 Macs can only be clients |
+| Chip | **M5 Max** or **M5 Pro** for full speed. **M3** or **M4** with at least 48 GB can be installed as **untested chips** ([Older Macs](#slower-mode)). M1 and M2 Macs can only be clients |
 | Memory | **64 GB** (entry tier) or **128 GB** (full tier) |
 | 48 GB Macs (M3 or later) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
 | macOS | 27.2 or newer |
@@ -72,7 +72,7 @@ How fast it is: [Mac node speed](mac-speed.md).
 
 ## Older Macs {#slower-mode}
 
-A Mac node needs an Apple M3 or later chip: the engine does not start on M1 or M2. On M3 and M4 the engine runs its slower path, because those chips lack the matrix units its fast path uses (this has not been measured): the same model and the same weights, with answers coming more slowly than on an M5. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
+A Mac node needs an Apple M3 or later chip: the engine does not start on M1 or M2. M3 and M4 are untested chips. The fit check and installer label them as such. Before making changes, the installer asks once whether to continue. An unattended node install requires `--accept-untested-chip`. Node status and the admin dashboard also show the chip notice. These nodes use the older-chip mode described below.
 
 The node runs in one of four modes, set when it is installed:
 

@@ -2,7 +2,7 @@
 # Installs Ragon from a release, with no checkout of the repository and nothing compiled.
 #
 #   ./install.sh [--role client|node] [--version X.Y.Z] [--no-advertise]
-#                [--from <dir>] [--no-host-setup] [--no-model] [--no-app] [--dry-run]
+#                [--from <dir>] [--no-host-setup] [--no-model] [--no-app] [--dry-run] [--accept-untested-chip]
 #   ./install.sh --role node --undo-remote-login  # Mac only, from a local terminal
 #
 # What it installs depends on the machine:
@@ -36,7 +36,7 @@
 # A Mac as a node (specs/DREAMFERENCE_MAC_NODE.md §6; its gate G1 passed on 2026-12-13): `--role node`
 # installs it, and `--role node --dry-run` runs its checks and prints every step, changing nothing and asking for no password. The checks come first and every
 # refusal ends "Nothing was installed.": Apple silicon (M5: full speed; M3 and M4
-# with at least 48 GB: supported, slower, expected, not proven; less memory is refused; M1 and M2
+# with at least 48 GB: untested chip, confirmation required; less memory is refused; M1 and M2
 # are refused), macOS 27.2 or later (the engine's release floor), memory by the Metal
 # recipes (36 GB and more as they are, 48 GB with the fit check's little-room warning, less than
 # 36 GB with the recipes' warning; the install goes on), the
@@ -141,6 +141,7 @@ HOST_SETUP=1
 MODEL=1
 APP=1
 DRY_RUN=0
+ACCEPT_UNTESTED_CHIP=0
 UNDO_REMOTE_LOGIN=0
 APP_DIR="${RAGON_APP_DIR:-}"
 
@@ -180,6 +181,7 @@ while [ $# -gt 0 ]; do
         --no-host-setup) HOST_SETUP=0; shift ;;
         --no-model)  MODEL=0; shift ;;
         --no-app)    APP=0; shift ;;
+        --accept-untested-chip) ACCEPT_UNTESTED_CHIP=1; shift ;;
         --dry-run)   DRY_RUN=1; shift ;;
         --undo-remote-login) UNDO_REMOTE_LOGIN=1; shift ;;
         -h|--help)   usage; exit 0 ;;
@@ -349,7 +351,7 @@ MAC_FIREWALL="${RAGON_MAC_FIREWALL:-/usr/libexec/ApplicationFirewall/socketfilte
 MAC_FULL_SPEED_CHIP=5   # Apple M5 or later runs at full speed; older Apple silicon runs the engine's slower fallback
 MAC_MIN_CHIP=3          # the release's engine does not start on Apple M1 or M2
 MAC_SLOWER_MIN_GB=48    # older Apple silicon needs this much for the full context (the fit table's min_memory_gb)
-MAC_SUPPORT_NOTE="M3 or later is needed; M5: full speed; M3 and M4 with enough memory: supported, slower (expected, not proven)"
+MAC_SUPPORT_NOTE="M3 or later is needed; M5: full speed; M3 and M4 with enough memory: untested, confirmation required"
 # The node's mode on older Apple silicon (owner ruling S29; docs/nodes/mac.md "Slower mode"):
 # standard serves the memory's recipe; older caps the context at 64K tokens (RAGON_MAC_MODE=older: the
 # largest size whose whole timing-table row passes the bar on older chips; the M5 class keeps its
@@ -545,7 +547,7 @@ mac_node_checks() {
                     too_old=1
                     refuse_mac "$chip: a Mac node needs an Apple M3 or later chip; this Mac can use Ragon as a client of a node"
                 elif [ "$value" -ge "$MAC_FULL_SPEED_CHIP" ]; then full_speed=1; say "  ✅ $chip (full speed)"
-                else MAC_SLOWER=1; say "  ✅ $chip (supported, slower: $MAC_SUPPORT_NOTE)"; fi ;;
+                else MAC_SLOWER=1; say "  ⚠️  $chip: untested chip. Ragon has not tested node operation on this chip."; fi ;;
             *) refuse_mac "the chip is unknown ('$chip'); the Metal engine runs on Apple M-series chips ($MAC_SUPPORT_NOTE)" ;;
         esac
     fi
@@ -1108,6 +1110,22 @@ if [ "$MAC_NODE" = 1 ]; then
         fail "this Mac cannot be a Ragon node as it is: the lines with ❌ say why. Install the client here (--role client) and use a node on your network. Nothing was installed."
     fi
     if [ "$DRY_RUN" = 1 ]; then mac_plan; exit 0; fi
+    if [ "$MAC_SLOWER" = 1 ] && [ "$ACCEPT_UNTESTED_CHIP" = 0 ]; then
+        prompt="Install a node on this untested chip? [y/N] "
+        if [ -t 0 ]; then
+            printf '%s' "$prompt" >&2
+            IFS= read -r answer || answer=""
+        elif ( : <> /dev/tty ) 2>/dev/null; then
+            printf '%s' "$prompt" > /dev/tty
+            IFS= read -r answer < /dev/tty || answer=""
+        else
+            fail "Unattended installation on an untested chip requires --accept-untested-chip. Nothing was installed."
+        fi
+        case "$answer" in
+            [yY]|[yY][eE][sS]) ;;
+            *) fail "Node installation declined. Nothing was installed." ;;
+        esac
+    fi
 fi
 
 # -- the fit check, the first step ------------------------------------------------------------

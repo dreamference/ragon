@@ -404,3 +404,34 @@ def test_node_prepare_returns_structured_missing_steps(
         "Report", prep, AdminResultAdapters.Context(action="node.prepare")
     )
     assert adapted["items"][0]["id"] == "lingering"
+
+
+@pytest.mark.parametrize(
+    "chip,untested",
+    [
+        ("Apple M4 Pro", True),
+        ("Apple M3 Max", True),
+        ("Apple M5 Pro", False),
+        ("Apple M2 Ultra", False),
+    ],
+)
+def test_local_chip_notice_in_node_status_and_admin_report(monkeypatch, chip, untested):
+    import platform
+    import subprocess
+
+    original = subprocess.check_output
+
+    def sysctl(argv, *args, **kwargs):
+        if argv == ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"]:
+            return chip + "\n"
+        return original(argv, *args, **kwargs)
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(subprocess, "check_output", sysctl)
+    monkeypatch.setattr(NodeBrowser, "browse", classmethod(lambda cls: []))
+    assert ("untested chip" in NodeAdvertiser.status()) == untested
+    report = AdminRunner.run(
+        {"action": "node.status", "inputs": {}}, platform="darwin", airgapped=False
+    )
+    assert report["ok"], report
+    assert ("untested chip" in report["summary"]) == untested

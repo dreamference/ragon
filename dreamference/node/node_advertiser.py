@@ -17,6 +17,7 @@ import contextlib
 import getpass
 import os
 import pathlib
+import platform
 import shutil
 import socket
 import subprocess
@@ -39,6 +40,8 @@ from dreamference.node.node_settings import (
     NodeSettings,
 )
 from dreamference.node.unpaired_node import UnpairedNode
+
+_DARWIN = "Darwin"
 
 # `ragon web`'s port (ragon-rs/web/src/server.rs DEFAULT_PORT): what the advert's `web` record names.
 # `ragon web`'s user unit (ragon-rs/web/src/cli.rs UNIT_NAME), which `ragon web start` writes.
@@ -268,6 +271,24 @@ class NodeAdvertiser:
             _say(f"❌ {path} is still in place and still advertises this node.")
             return False
 
+    @staticmethod
+    def chip_notice() -> str:
+        """Show the testing status of the local Mac, including previously installed nodes."""
+        if platform.system() != _DARWIN:
+            return ""
+        try:
+            chip = subprocess.check_output(
+                ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            return "Chip testing status unavailable."
+        if chip.split()[:2] in (["Apple", "M3"], ["Apple", "M4"]):
+            return f"{chip}: untested chip."
+        return ""
+
     @classmethod
     def status(cls) -> str:
         """Describe this node's advertisement in plain text.
@@ -279,6 +300,8 @@ class NodeAdvertiser:
         settings = NodeSettings.load()
         node_id = NodeIdentity.read()
         lines = [f"Node id: {node_id or 'none (this machine has not been a node yet)'}"]
+        if notice := cls.chip_notice():
+            lines.append(notice)
         if not settings["advertise"]:
             lines.append(
                 "Advertised: no (`ragon-admin node enable` offers this node to the local network)"

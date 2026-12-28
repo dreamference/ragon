@@ -1041,7 +1041,8 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
             let id = read_node_id(home).unwrap_or_default();
             ok_answer(id.clone(), json!({ "id": id }))
         }
-        "node.status" | "node.list" => action_node_list(home),
+        "node.status" => action_node_status(home, mac_chip().as_deref()),
+        "node.list" => action_node_list(home),
         "fleet.tag.set" | "fleet.tag.remove" => action_fleet_tag(home, action, inputs),
         "model.list" => action_model_list(home),
         "main-model.set" => action_main_model_set(home, inputs),
@@ -1091,6 +1092,32 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
     }
 }
 
+/// Read the chip at display time so installations from earlier releases get the same notice.
+fn mac_chip() -> Option<String> {
+    if !cfg!(target_os = "macos") {
+        return None;
+    }
+    let out = ragon_safegit::programs::given("/usr/sbin/sysctl")
+        .ok()?
+        .args(["-n", "machdep.cpu.brand_string"])
+        .output()
+        .ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+fn untested_chip(chip: &str) -> bool {
+    let mut words = chip.split_whitespace();
+    words.next() == Some("Apple") && matches!(words.next(), Some("M3" | "M4"))
+}
+
+fn chip_label(chip: &str) -> String {
+    if untested_chip(chip) {
+        format!("{chip}: untested chip")
+    } else {
+        chip.to_owned()
+    }
+}
+
 fn action_dashboard_summary(home: &Path) -> Value {
     let node_id = read_node_id(home).unwrap_or_default();
     let port = model_port(home);
@@ -1119,7 +1146,7 @@ fn action_dashboard_summary(home: &Path) -> Value {
             "serverUp": server_up,
             "sessions": 0,
             "memory": { "usedGb": used_gb, "totalGb": total_gb },
-            "gpu": { "name": null, "inUse": server_up },
+            "gpu": { "name": mac_chip().as_deref().map(chip_label), "inUse": server_up },
             "temperatureC": null,
             "watts": null,
             "disk": { "freeGb": free_bytes / 1_000_000_000, "totalGb": total_bytes / 1_000_000_000 },
@@ -1543,6 +1570,17 @@ fn action_labs_set(home: &Path, inputs: &Value) -> Value {
         format!("Switch {name} set to {on}."),
         json!({ "changed": true, "switch": name, "on": on }),
     )
+}
+
+fn action_node_status(home: &Path, chip: Option<&str>) -> Value {
+    let mut report = action_node_list(home);
+    if let Some(chip) = chip.filter(|chip| untested_chip(chip)) {
+        let notice = chip_label(chip);
+        let summary = report["summary"].as_str().unwrap_or_default();
+        report["summary"] = json!(format!("{summary}. {notice}."));
+        report["fields"]["chipNotice"] = json!(notice);
+    }
+    report
 }
 
 fn action_node_list(home: &Path) -> Value {
@@ -3609,6 +3647,23 @@ mod tests {
             assert_eq!(reply, step["reply"], "vector step `{name}` mismatch");
         }
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn untested_chip_in_node_status_and_dashboard_label() {
+        let home = temp_home("chip-status");
+        for (chip, expected) in [
+            ("Apple M3 Max", true),
+            ("Apple M4 Pro", true),
+            ("Apple M5 Max", false),
+            ("Apple M2 Ultra", false),
+            ("Apple M30", false),
+        ] {
+            let report = action_node_status(&home, Some(chip));
+            assert_eq!(report["summary"].as_str().unwrap().contains("untested chip"), expected);
+            assert_eq!(chip_label(chip).contains("untested chip"), expected);
+        }
+        let _ = std::fs::remove_dir_all(home);
     }
 
     #[test]

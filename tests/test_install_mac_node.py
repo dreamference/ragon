@@ -357,8 +357,8 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
 def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, release_server):
     result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "✅ Apple M3 Ultra (supported, slower" in result.stdout
-    assert "M3 and M4 with enough memory: supported, slower (expected, not proven)" in result.stdout
+    assert "⚠️  Apple M3 Ultra: untested chip" in result.stdout
+    assert "Ragon has not tested node operation on this chip" in result.stdout
     assert "❌" not in result.stdout
 
 
@@ -443,6 +443,7 @@ def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mod
         tmp_path,
         release_server,
         "--no-model",
+        "--accept-untested-chip",
         FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE=mode,
@@ -1947,3 +1948,46 @@ def test_a_mac_is_asked_once_and_never_without_a_terminal(tmp_path, release_serv
     again = installed(tmp_path, release_server, "--no-model", terminal_input="2\n")
     assert again.returncode == 0, again.stdout + again.stderr
     assert WORDS["question"] not in again.stdout and saved(tmp_path, "install-kind") is None
+
+
+@pytest.mark.parametrize("chip,gb", [("Apple M3 Max", 64), ("Apple M4 Pro", 48)])
+def test_untested_chip_needs_consent_before_install(tmp_path, release_server, chip, gb):
+    result = installed(tmp_path, release_server, "--no-model", FAKE_CHIP=chip, FAKE_MEM_GB=str(gb))
+    assert result.returncode == 1, result.stdout
+    assert "untested chip" in (result.stdout + result.stderr).lower()
+    assert "--accept-untested-chip" in result.stdout + result.stderr
+    assert not (tmp_path / "mac/lib/engine").exists()
+
+
+@pytest.mark.parametrize("chip,gb", [("Apple M3 Max", 64), ("Apple M4 Pro", 48)])
+def test_untested_chip_notice_in_fit_and_plan(tmp_path, release_server, chip, gb):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=chip, FAKE_MEM_GB=str(gb))
+    assert result.returncode == 0
+    assert "untested chip" in result.stdout.lower()
+    fit = fit_check(tmp_path, chip, gb)
+    assert fit["tier"] != "client" and fit["untested_chip"]
+    assert "untested chip" in fit_check_text(tmp_path).lower()
+
+
+@pytest.mark.parametrize("answer,accepted", [("yes", True), ("n", False), ("", False)])
+def test_untested_chip_one_terminal_confirmation(tmp_path, release_server, answer, accepted):
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        FAKE_CHIP="Apple M4 Pro",
+        FAKE_MEM_GB="48",
+        kind="",
+        terminal_input=f"{answer}\n1\nn\n",
+    )
+    assert (result.stdout + result.stderr).count("Install a node on this untested chip?") == 1
+    assert (result.returncode == 0) == accepted, result.stdout
+    assert (tmp_path / "mac/lib/engine").exists() == accepted
+
+
+@pytest.mark.parametrize("chip", ["Apple M2 Ultra", "Apple M5 Max"])
+def test_tested_mac_has_no_untested_chip_notice(tmp_path, release_server, chip):
+    result = dry_run(tmp_path, release_server, FAKE_CHIP=chip, FAKE_MEM_GB="64")
+    assert "untested chip" not in result.stdout.lower()
+    assert not fit_check(tmp_path, chip, 64).get("untested_chip")
+    assert "untested chip" not in fit_check_text(tmp_path).lower()

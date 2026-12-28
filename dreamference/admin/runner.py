@@ -3566,6 +3566,8 @@ class AdminRunner:
             if advertised
             else "This node is not advertised on the local network."
         )
+        if notice := NodeAdvertiser.chip_notice():
+            summary += f" {notice}"
         return {
             "summary": summary,
             "fields": {

@@ -348,6 +348,9 @@ print_json() {
     printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
     if [ "$TIER" != client ] && [ -n "$SPEED" ]; then printf ' "speed": "%s",\n' "$SPEED"; fi
+    if [ "$TIER" != client ] && [ "$(jstr id "$FAM")" = apple-silicon ]; then
+        printf ' "untested_chip": true,\n'
+    fi
     if [ -n "$WARNING" ]; then printf ' "warning": "%s",\n' "$WARNING"; fi
     printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
 }
@@ -411,7 +414,7 @@ print_text() {
         printf '  This Mac can still be installed as a node by hand (install.sh --role node), for one short conversation at a time.\n\n'
     fi
     if [ "$TIER" != client ] && [ "$SPEED" = slower ]; then
-        printf '  Supported, slower: M5 runs at full speed; M3 and M4 with enough memory are supported, slower (expected, not proven).\n\n'
+        printf '  Supported, slower: M5 runs at full speed; M3 and M4 with enough memory are admitted as nodes with an untested chip. The installer asks for confirmation; unattended installation requires --accept-untested-chip.\n\n'
     fi
     if [ "$TIER" != client ]; then
         date=$(jstr date "$ROW")
