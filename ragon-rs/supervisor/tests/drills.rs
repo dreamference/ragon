@@ -1645,7 +1645,6 @@ fn an_engine_that_never_answers_is_given_up_after_the_start_timeout() {
 
 /// `program` for a drill's own set-up: none of the account's Git settings or `GIT_*` variables
 /// reach it or what it starts (tracker #4043).
-#[cfg(any(windows, target_os = "macos"))]
 fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut command = Command::new(program);
     for (name, _) in std::env::vars_os() {
@@ -1655,6 +1654,44 @@ fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
     }
     command.env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1");
     command
+}
+
+/// Tracker #4342: what Git reads without being told, `git/ignore` in the account's settings folder,
+/// reached the drills' own repositories, and `git add` then refused a file the drill needs.
+#[test]
+fn a_drills_git_reads_no_ignore_file_of_the_account() {
+    const REPOSITORY: &str = "RAGON_DRILL_TEST_REPOSITORY";
+    if let Some(repository) = std::env::var_os(REPOSITORY).map(PathBuf::from) {
+        for words in [&["init", "-q"][..], &["add", "README"]] {
+            let out = isolated("git").args(words).current_dir(&repository).output().unwrap();
+            assert!(out.status.success(), "git {words:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        println!("README was added");
+        return;
+    }
+    let mut wrong = Vec::new();
+    for case in ["XDG_CONFIG_HOME", "HOME"] {
+        let dir = state_dir(&format!("account-ignore-{case}"));
+        let (account, repository) = (dir.join("account"), dir.join("repository"));
+        let settings = if case == "HOME" { account.join(".config") } else { account.join("settings") };
+        std::fs::create_dir_all(settings.join("git")).unwrap();
+        std::fs::create_dir_all(&repository).unwrap();
+        std::fs::write(settings.join("git/ignore"), "README\n").unwrap();
+        std::fs::write(repository.join("README"), "demo\n").unwrap();
+        let mut child = Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "a_drills_git_reads_no_ignore_file_of_the_account", "--nocapture"]);
+        child.env(REPOSITORY, &repository).env("HOME", &account).env_remove("XDG_CONFIG_HOME");
+        if case == "XDG_CONFIG_HOME" {
+            child.env("XDG_CONFIG_HOME", &settings);
+        }
+        let out = child.output().unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        if !out.status.success() || !said.contains("README was added") {
+            wrong.push(format!("{case}: {said}{}", String::from_utf8_lossy(&out.stderr)));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// The Mac job drill again, from an account whose Git would sign every commit with a program that

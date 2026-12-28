@@ -26,6 +26,8 @@ mod own_main;
 const LOG: &str = "RAGON_FAKE_LOG";
 const JOBS: &str = "RAGON_FAKE_JOBS";
 const REFUSE: &str = "RAGON_FAKE_REFUSE";
+/// The fake ends with this status before it says anything, as a program the system stopped.
+const SILENT: &str = "RAGON_FAKE_SILENT";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -53,6 +55,9 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 
 fn fake_ragon(args: &[String]) -> i32 {
+    if let Ok(status) = std::env::var(SILENT) {
+        return status.parse().unwrap();
+    }
     if let Some(log) = std::env::var_os(LOG) {
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(log).unwrap();
         writeln!(file, "server {}", args.join(" ")).unwrap();
@@ -200,7 +205,7 @@ fn calls(install: &NodeInstall) -> Vec<String> {
 }
 
 fn clean() {
-    for key in [JOBS, REFUSE] {
+    for key in [JOBS, REFUSE, SILENT] {
         unsafe { std::env::remove_var(key) };
     }
 }
@@ -241,6 +246,11 @@ fn jobs_in_flight_errors() {
     unsafe { std::env::set_var(REFUSE, "job") };
     let error = format!("{:#}", host.jobs_in_flight().unwrap_err());
     assert!(error.contains("ragon server job list failed") && error.contains("refused"), "{error}");
+    clean();
+    // One that says nothing: how it ended is all there is to tell (tracker #2634).
+    unsafe { std::env::set_var(SILENT, "43") };
+    let error = format!("{:#}", host.jobs_in_flight().unwrap_err());
+    assert!(error.contains("ragon server job list failed") && error.contains("43"), "{error}");
     clean();
     unsafe { std::env::set_var(JOBS, "not json") };
     assert!(host.jobs_in_flight().is_err(), "an unreadable listing is an error, not zero jobs");

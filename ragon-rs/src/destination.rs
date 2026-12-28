@@ -690,11 +690,79 @@ mod tests {
         })
     }
 
-    #[cfg(unix)]
+    /// The stand-in client is found on the `PATH` of a further process and leaves a mark each time it
+    /// is started. It is asked first without the switch, or no mark would prove nothing.
     #[test]
     fn a_test_without_a_vpn_never_asks_the_hosts_netbird_client() {
-        super::without_vpn();
-        assert_eq!(super::netbird_status(), None);
+        const FOLDER: &str = "RAGON_TEST_STAND_IN_NETBIRD";
+        if let Some(folder) = std::env::var_os(FOLDER).map(PathBuf::from) {
+            let asked = folder.join("asked");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while !asked.exists() {
+                assert!(std::time::Instant::now() < deadline, "step: the stand-in netbird was never started");
+                super::netbird_status();
+            }
+            fs::remove_file(&asked).unwrap();
+            super::without_vpn();
+            assert_eq!(super::netbird_status(), None);
+            assert!(!asked.exists(), "the netbird of the PATH was asked");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        stand_in_netbird(dir.path());
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "destination::tests::a_test_without_a_vpn_never_asks_the_hosts_netbird_client",
+                "--nocapture",
+            ])
+            .env(FOLDER, dir.path())
+            .env("PATH", dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said} {}", String::from_utf8_lossy(&out.stderr));
+        assert!(said.contains("1 passed"), "the further process ran no test: {said}");
+    }
+
+    /// A `netbird` in `folder` that writes `asked` beside itself and answers as a client does.
+    #[cfg(unix)]
+    fn stand_in_netbird(folder: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let program = folder.join("netbird");
+        fs::write(&program, "#!/bin/sh\n: > \"${0%/*}/asked\"\necho '{}'\n").unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    /// The same for Windows, which starts only a real program from the `PATH`: made with the C#
+    /// compiler that is part of Windows, as a test's own home hides an installed Rust.
+    #[cfg(windows)]
+    fn stand_in_netbird(folder: &Path) {
+        let source = folder.join("netbird.cs");
+        fs::write(
+            &source,
+            r#"class Netbird {
+                static void Main() {
+                    var folder = System.AppDomain.CurrentDomain.BaseDirectory;
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "asked"), "");
+                    System.Console.WriteLine("{}");
+                }
+            }"#,
+        )
+        .unwrap();
+        let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let compiler = ["Framework64", "FrameworkArm64", "Framework"]
+            .map(|kind| system.join("Microsoft.NET").join(kind).join("v4.0.30319").join("csc.exe"))
+            .into_iter()
+            .find(|file| file.is_file())
+            .expect("the C# compiler of Windows");
+        let made = std::process::Command::new(compiler)
+            .arg("/nologo")
+            .arg(format!("/out:{}", folder.join("netbird.exe").display()))
+            .arg(&source)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{}", String::from_utf8_lossy(&made.stdout));
     }
 
     // Each entry point runs in a fresh process with a private home and a synthetic NetBird view.
