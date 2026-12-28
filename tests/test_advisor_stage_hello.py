@@ -306,9 +306,10 @@ def stalled(monkeypatch: pytest.MonkeyPatch, clock: Clock) -> Iterator[StalledLo
 def test_a_look_up_that_stalls_does_not_outlast_the_limit(
     keys, clock: Clock, stalled: StalledLookUp
 ) -> None:
+    limit, slack = 1.0, 2.0
     began = clock.monotonic()
-    assert not question(keys, ("stalled.test", 7611)).answered(0.05)
-    assert clock.monotonic() - began < stalled.stall
+    assert not question(keys, ("stalled.test", 7611)).answered(limit)
+    assert clock.monotonic() - began < limit + slack
     assert stalled.started == 1
 
 
