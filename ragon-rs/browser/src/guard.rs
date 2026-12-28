@@ -214,6 +214,8 @@ pub struct MemoryCap {
     pub systemd_run: PathBuf,
     /// `MemoryMax`, in MiB.
     pub memory_max_mib: u64,
+    /// How long `systemd-run` may take to make the trial scope.
+    pub probe_timeout: Duration,
 }
 
 impl MemoryCap {
@@ -231,6 +233,7 @@ impl MemoryCap {
         Some(Self {
             systemd_run,
             memory_max_mib: CLEAN_MEMORY_CAP_MIB,
+            probe_timeout: SCOPE_PROBE_TIMEOUT,
         })
     }
 
@@ -444,6 +447,7 @@ mod tests {
         let cap = MemoryCap {
             systemd_run: PathBuf::from("/nonexistent/systemd-run"),
             memory_max_mib: 100,
+            probe_timeout: Duration::from_secs(120),
         };
         let (command, status) = cap.command(Path::new("/snap/bin/chromium"));
         assert_eq!(command.get_program(), "/snap/bin/chromium");
@@ -491,6 +495,7 @@ mod tests {
         let cap = MemoryCap {
             systemd_run: systemd_run.clone(),
             memory_max_mib: 100,
+            probe_timeout: Duration::from_secs(120),
         };
         let inner = script(
             "inner",
@@ -538,6 +543,7 @@ mod tests {
         let cap = MemoryCap {
             systemd_run: PathBuf::from("/nonexistent/systemd-run"),
             memory_max_mib: 100,
+            probe_timeout: Duration::from_secs(120),
         };
         let (command, status) = cap.command(Path::new("/opt/browser/chromium"));
         assert_eq!(command.get_program(), "/opt/browser/chromium");
@@ -577,6 +583,7 @@ mod tests {
         let cap = MemoryCap {
             systemd_run: scope_probe_fixture(fixture.path(), 1),
             memory_max_mib: 100,
+            probe_timeout: Duration::from_secs(120),
         };
         let (command, status) = cap.command(Path::new("/opt/browser/chromium"));
         assert_eq!(command.get_program(), "/opt/browser/chromium");
@@ -589,6 +596,7 @@ mod tests {
         let cap = MemoryCap {
             systemd_run: scope_probe_fixture(fixture.path(), 0),
             memory_max_mib: CLEAN_MEMORY_CAP_MIB,
+            probe_timeout: Duration::from_secs(120),
         };
         let (command, status) = cap.command(Path::new("/opt/browser/chromium"));
         assert_eq!(status, CapStatus::Capped(CLEAN_MEMORY_CAP_MIB));

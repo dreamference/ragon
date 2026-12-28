@@ -1924,6 +1924,9 @@ IFS= read -r -d '' request <&3
 
     /// A stand-in for `systemd-run` that logs what it was given and, like the real one in scope
     /// mode, replaces itself with the command after `--`.
+    /// These tests wait for their stand-in's answer, not for a clock: only a hang ends the wait.
+    const STAND_IN_ANSWERS: Duration = Duration::from_secs(120);
+
     fn fake_systemd_run(scratch: &Scratch) -> PathBuf {
         let path = scratch.0.join("systemd-run");
         let log = scratch.0.join("systemd-run.log");
@@ -1947,6 +1950,7 @@ IFS= read -r -d '' request <&3
         let cap = MemoryCap {
             systemd_run: fake_systemd_run(&scratch),
             memory_max_mib: 2560,
+            probe_timeout: STAND_IN_ANSWERS,
         };
         let browser =
             CleanBrowser::launch_capped(
@@ -1981,9 +1985,19 @@ IFS= read -r -d '' request <&3
         let scratch = Scratch::new();
         prepare_browser_root(&scratch);
         let executable = scratch.executable(&format!("{BROWSER}{HANDSHAKE_BROWSER}"));
+        let systemd_run = fake_systemd_run(&scratch);
+        // The trial scope answers later than a person's browser start would wait, as it did once
+        // on a loaded machine.
+        let slow = fs::read_to_string(&systemd_run).unwrap().replacen(
+            "#!/bin/bash\n",
+            "#!/bin/bash\n[ \"${*: -1}\" = true ] && sleep 6\n",
+            1,
+        );
+        fs::write(&systemd_run, slow).unwrap();
         let cap = MemoryCap {
-            systemd_run: fake_systemd_run(&scratch),
+            systemd_run,
             memory_max_mib: 2560,
+            probe_timeout: STAND_IN_ANSWERS,
         };
         let kill = KillSwitch::default();
         let browser =
@@ -2007,6 +2021,7 @@ IFS= read -r -d '' request <&3
         let cap = MemoryCap {
             systemd_run: scratch.0.join("no-such-systemd-run"),
             memory_max_mib: 2560,
+            probe_timeout: STAND_IN_ANSWERS,
         };
         let browser =
             CleanBrowser::launch_capped(
