@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use serde::Serialize;
 
 use crate::collections::Collection;
@@ -99,7 +99,9 @@ pub fn parse_locator(text: &str) -> Result<Locator> {
     };
     match (a, b) {
         (Ok(a), Ok(b)) if a >= 1 && b >= a => Ok(Locator::Lines(a, b)),
-        _ => bail!("`{text}` is not a locator: use p.7, lines 120-180 (para, rows), msg 3, slide 4 or sheet Budget"),
+        _ => bail!(
+            "`{text}` is not a locator: use p.7, lines 120-180 (para, rows), msg 3, slide 4 or sheet Budget"
+        ),
     }
 }
 
@@ -200,6 +202,12 @@ pub fn read(
             let lower = part.to_lowercase();
             let inside = |loc: &str| {
                 let loc = loc.to_lowercase();
+                if lower.starts_with("sheet ") {
+                    return crate::chunk::prefixed(&loc)
+                        .filter(|(_, word, ..)| *word == "rows")
+                        .map_or(loc.as_str(), |(name, ..)| name)
+                        == lower;
+                }
                 loc == lower
                     || loc
                         .strip_prefix(lower.as_str())
@@ -308,7 +316,9 @@ fn render(
             Some(l) if l != first => format!("p.{first} .. p.{l}"),
             Some(_) => format!("p.{first}"),
             None => {
-                out.text = format!("p.{first} has no text: a scanned page that OCR has not read (it may not be installed, the page may be past docs_ocr_max_pages, or it may not have been readable)");
+                out.text = format!(
+                    "p.{first} has no text: a scanned page that OCR has not read (it may not be installed, the page may be past docs_ocr_max_pages, or it may not have been readable)"
+                );
                 format!("p.{first}")
             }
         };

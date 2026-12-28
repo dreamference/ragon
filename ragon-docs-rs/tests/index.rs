@@ -816,7 +816,6 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
 }
 
 #[test]
-#[ignore = "bug #4854"]
 fn whole_sheet_read_requires_exact_name() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
