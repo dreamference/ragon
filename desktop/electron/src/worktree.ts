@@ -336,40 +336,72 @@ async function entryKind(dir: string, entry: Dirent): Promise<"dir" | "link" | "
 }
 
 /**
+ * The objects named by the tags a clone brought from its remote; empty unless git's own files prove it (tracker #4773). The
+ * proof does not use the HEAD log, which expires and can be off. A clone writes its tags to packed-refs and their commits to
+ * a pack, then names its remote's HEAD; a tag made here is a file of its own and its commit a loose object, until git packs
+ * them. So any trace of packing here (objects/info/packs, a branch or a later change in packed-refs, a commit in no pack)
+ * leaves nothing proven: after `git gc`, for a tag fetched later, and for a clone that copied loose objects.
+ */
+async function broughtTags(dir: string, env: Record<string, string>): Promise<string[]> {
+  const common = path.resolve(dir, (await gitWith(dir, env, ["rev-parse", "--git-common-dir"])).replace(/\r?\n$/, ""));
+  if ((await userFs.present(path.join(common, "objects", "info", "packs"))) !== false) return [];
+  const file = path.join(common, "packed-refs");
+  const packed = await userFs.lstatOrNull(file);
+  if (!packed) return [];
+  const remotes = path.join(common, "refs", "remotes");
+  const heads = await Promise.all((await userFs.readdir(remotes).catch(() => [])).map((remote) => userFs.lstatOrNull(path.join(remotes, remote.name, "HEAD"))));
+  const cloned = Math.min(...heads.flatMap((head) => (head ? [head.mtimeMs] : [])));
+  if (!Number.isFinite(cloned) || packed.mtimeMs > cloned) return [];
+  const refs = (await userFs.readText(file)).split(/\r?\n/).map((line) => /^([0-9a-f]{40,64}) (refs\/.+)$/.exec(line)).filter((ref) => ref !== null);
+  if (refs.some((ref) => !/^refs\/(tags|remotes)\//.test(ref[2]))) return [];
+  const tags = refs.filter((ref) => ref[2].startsWith("refs/tags/")).map((ref) => ref[1]);
+  if (!tags.length) return [];
+  const loose = await git(dir, ["rev-list", "--max-count=1", "--unpacked", "--ignore-missing", "--stdin", "--not", "--remotes"], `${tags.join("\n")}\n`, 60_000, env);
+  return loose ? [] : tags;
+}
+
+/** Work `nestedWork` found: the repository's folder, and whether only a tag names it. */
+interface Nested {
+  folder: string;
+  tagged?: boolean;
+}
+
+/**
  * The first repository (or non-empty uninitialised submodule folder) in `checkout` whose work goes with the folder, null when
  * there is none (tracker #4773). `tree` is the snapshot, or HEAD: it holds a non-ignored repository only as a commit id, and
  * omits ignored folders altogether. A clean submodule HEAD already had, or a clean repository in an ignored folder, is allowed
- * when every commit and stash is on its remote (or at `made`, the commit the worktree was made at, for a shallow or tag-only
- * submodule pin). Symbolic links are not followed; an unreadable folder refuses; each repository is asked by itself so `git`
- * blanks the programs its own config names.
+ * when every commit and stash is on its remote (or in a tag the clone brought, or at `made`, the commit the worktree was made
+ * at, for a shallow or tag-only submodule pin). Symbolic links are not followed; an unreadable folder refuses; each repository
+ * is asked by itself so `git` blanks the programs its own config names.
  */
-async function nestedWork(checkout: string, tree: string | null, made: string | null): Promise<string | null> {
+async function nestedWork(checkout: string, tree: string | null, made: string | null): Promise<Nested | null> {
   const root = await userFs.realPath(checkout);
   const headLinks = tree ? await gitlinks(root, "HEAD") : [];
   const treeLinks = !tree ? [] : tree === "HEAD" ? headLinks : await gitlinks(root, tree);
   const links = new Set(treeLinks.map((link) => link.folder));
   const known = new Set(headLinks.map((link) => link.folder));
   const fetched = new Map((made ? await gitlinks(root, made) : []).map((link) => [link.folder, link.commit]));
-  const search = async (dir: string, rel: string): Promise<string | null> => {
+  const search = async (dir: string, rel: string): Promise<Nested | null> => {
     const entries = (await userFs.readdir(dir)).sort((a, b) => a.name.localeCompare(b.name));
     if (rel) {
       const dotGit = entries.find((entry) => isDotGit(entry.name));
       if (dotGit) {
-        if ((await entryKind(dir, dotGit)) === "link") return rel;
-        if (links.has(rel) && !known.has(rel)) return rel;
+        if ((await entryKind(dir, dotGit)) === "link") return { folder: rel };
+        if (links.has(rel) && !known.has(rel)) return { folder: rel };
         const ceiling = { GIT_CEILING_DIRECTORIES: path.dirname(dir) };
-        if (await gitWith(dir, ceiling, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return rel;
-        // Branches, the stash and a detached HEAD. Not tags: a clone brings tags no remote branch reaches.
+        if (await gitWith(dir, ceiling, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return { folder: rel };
         const pin = known.has(rel) ? fetched.get(rel) : undefined;
-        if (await gitWith(dir, ceiling, ["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--exclude=refs/tags/*", "--all", "--not", "--remotes", ...(pin ? [pin] : [])])) return rel;
-        // A commit only a tag names is work when this clone's own HEAD was once there; a tag the clone brought never was.
-        const tagged = new Set((await gitWith(dir, ceiling, ["rev-list", "--tags", "--not", "--remotes", ...(pin ? [pin] : [])])).split(/\r?\n/).filter(Boolean));
-        if (tagged.size && (await gitWith(dir, ceiling, ["rev-list", "--walk-reflogs", "HEAD"])).split(/\r?\n/).some((commit) => tagged.has(commit))) return rel;
+        // What is on a remote, came with the clone's own tags, or was checked out by the worktree is not work of this folder.
+        const elsewhere = [...(await broughtTags(dir, ceiling)), ...(pin ? [pin] : [])].map((commit) => `^${commit}\n`).join("");
+        const only = (...from: string[]) => git(dir, ["rev-list", "--max-count=1", "--ignore-missing", "--stdin", ...from, "--not", "--remotes"], elsewhere, 60_000, ceiling);
+        // Branches, the stash and a detached HEAD; then the tags, which get a notice of their own.
+        if (await only("HEAD", "--exclude=refs/tags/*", "--all")) return { folder: rel };
+        if (await only("--tags")) return { folder: rel, tagged: true };
         const hasHead = Boolean(await gitWith(dir, ceiling, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).catch(() => ""));
         const inner = await nestedWork(dir, hasHead ? "HEAD" : null, null);
-        return inner ? `${rel}/${inner}` : null;
+        return inner && { ...inner, folder: `${rel}/${inner.folder}` };
       }
-      if (links.has(rel) && entries.length > 0) return rel;
+      if (links.has(rel) && entries.length > 0) return { folder: rel };
     }
     for (const entry of entries) {
       if (!rel && isDotGit(entry.name)) continue;
@@ -379,7 +411,7 @@ async function nestedWork(checkout: string, tree: string | null, made: string | 
         const found = await search(path.join(dir, entry.name), child);
         if (found) return found;
       } else if (links.has(child)) {
-        return child;
+        return { folder: child };
       }
     }
     return null;
@@ -393,7 +425,11 @@ async function removeChecked(sourceRoot: string, checkout: string, name: string 
   if (name && (await userFs.exists(checkout))) {
     saved = await snapshot(checkout, name);
     const nested = await nestedWork(checkout, saved ?? "HEAD", await madeAt(checkout));
-    if (nested) throw new GitError(`${checkout} is not removed: ${nested} is a git repository of its own, with work a snapshot cannot keep. Move it out of the worktree, or commit and push a submodule's changes.`);
+    if (nested) {
+      throw new GitError(`${checkout} is not removed: ${nested.folder} is a git repository of its own, ` + (nested.tagged
+        ? "with commits only a tag names, and git cannot tell whether they came from its remote. Move it out of the worktree, push the commits on a branch, or delete the tag if you do not need them."
+        : "with work a snapshot cannot keep. Move it out of the worktree, or commit and push a submodule's changes."));
+    }
   }
   try {
     await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
