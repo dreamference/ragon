@@ -32,6 +32,8 @@ thread_local! {
     static CRASH: Cell<Option<u32>> = const { Cell::new(None) };
     /// The program is killed at the next policy that Docker changes: before it or after it.
     static KILLED: Cell<Option<Kill>> = const { Cell::new(None) };
+    /// The program is killed before Docker does the next command of this name.
+    static KILLED_AT: Cell<Option<&'static str>> = const { Cell::new(None) };
     /// The next container is not made: whoever asks for it is stopped before Docker does it.
     static MAKES_NONE: Cell<bool> = const { Cell::new(false) };
     /// The tags that keep an image.
@@ -491,6 +493,10 @@ fn docker(args: &[&str]) -> Result<String> {
     may_crash();
     if !DOCKER_RUNS.get() {
         return Err("Cannot connect to the Docker daemon".into());
+    }
+    if KILLED_AT.get() == Some(args[0]) {
+        KILLED_AT.set(None);
+        panic!("killed");
     }
     let folder = |id: &str| DOCKER.with_borrow(|docker| docker.join("containers").join(id));
     match args {
@@ -2944,6 +2950,141 @@ fn the_undo_gives_a_container_up_in_the_next_boot() {
     assert!(why.contains("This was the last try"), "{why}");
     assert!(linux.policy("d1").contains("always"));
     linux.leaves_nothing();
+}
+
+/// The run that puts `b1` back is killed at this command, and afterwards the image of `b1` is gone. In its place is
+/// `d1`, which ran.
+fn cut_off(linux: &Linux, command: &'static str, before: impl FnOnce()) -> PathBuf {
+    linux.machine().prepare_rescue(&linux.layout()).unwrap();
+    let other = replaced_server(linux, |_| {}).join("d1");
+    change(&other, "config.v2.json", |config| {
+        config["State"]["Running"] = true.into();
+    });
+    before();
+    KILLED_AT.set(Some(command));
+    let run = std::panic::AssertUnwindSafe(|| linux.started());
+    assert!(std::panic::catch_unwind(run).is_err());
+    assert_eq!(linux.names(), ["d1"]);
+    loses_its_image(linux);
+    other
+}
+
+fn loses_its_image(linux: &Linux) {
+    change(&linux.layout().state, "containers.wanted", |list| {
+        list["containers"]["dreamference-vllm-8000"]["create"]["Image"] = "gone".into();
+    });
+}
+
+fn runs(folder: &Path) -> bool {
+    json(folder, "config.v2.json")["State"]["Running"] == true
+}
+
+/// #4212: a run has stopped the container that is there and is killed before it is removed. The one that was to
+/// come cannot be made any more, so the last run lets that one stay, as it was: it runs.
+#[test]
+fn the_undo_starts_again_what_a_cut_off_run_stopped() {
+    let linux = Linux::new();
+    let other = cut_off(&linux, "rm", || {});
+    assert!(!runs(&other));
+    linux.leave().unwrap_err();
+    linux.boots();
+    let (started, said) = linux.started();
+    let why = said.unwrap_err();
+    assert!(why.contains("This was the last try"), "{why}");
+    assert_eq!(started, ["dreamference-vllm-8000"]);
+    assert!(runs(&other) && linux.policy("d1").contains("always"));
+    linux.leaves_nothing();
+}
+
+/// #4212: the same after one more change of the version, whose own list knows nothing of the stop.
+#[test]
+fn the_next_version_starts_again_what_a_cut_off_run_stopped() {
+    let linux = Linux::new();
+    let other = cut_off(&linux, "rm", || {});
+    let (layout, old, third) = (
+        linux.layout(),
+        linux.generation("old"),
+        linux.generation("third"),
+    );
+    let saved = |id: &str| layout.state.join("saved").join(id).join("containers.json");
+    fs::copy(saved("old"), saved("third")).unwrap();
+    // The image is there for this change, and gone again after it.
+    change(&layout.state, "containers.wanted", |list| {
+        list["containers"]["dreamference-vllm-8000"]["create"]["Image"] = "sha256:one".into();
+    });
+    linux.machine().keep_containers(&layout, &old).unwrap();
+    linux.goes_to(&third, "old");
+    loses_its_image(&linux);
+    linux.leave().unwrap_err();
+    linux.boots();
+    let (started, said) = linux.started();
+    said.unwrap_err();
+    assert_eq!(started, ["dreamference-vllm-8000"]);
+    assert!(runs(&other));
+    linux.leaves_nothing();
+}
+
+/// #4212: it does not start. So the entry stays, and with it the service that tries it again.
+#[test]
+fn the_undo_keeps_its_list_until_what_it_stopped_runs_again() {
+    let linux = Linux::new();
+    let other = cut_off(&linux, "rm", || {});
+    let image = |image: &str| {
+        change(&other, "config.v2.json", |config| {
+            config["Image"] = image.into();
+        });
+    };
+    image("gone");
+    linux.leave().unwrap_err();
+    for _ in 0..2 {
+        linux.boots();
+        let why = linux.started().1.unwrap_err();
+        assert!(
+            why.contains("dreamference-vllm-8000 was not started") && why.contains("tried again"),
+            "{why}"
+        );
+        assert!(linux.layout().state.join("containers.wanted").exists());
+    }
+    image("sha256:two");
+    let (started, said) = linux.started();
+    let why = said.unwrap_err();
+    assert!(why.contains("This was the last try"), "{why}");
+    assert_eq!(started, ["dreamference-vllm-8000"]);
+    assert!(runs(&other) && linux.policy("d1").contains("always"));
+    linux.leaves_nothing();
+}
+
+/// #4212: what a person has stopped stays down, whenever that was: before the run that was cut off, after a start
+/// of their own, or when that run had not stopped it yet.
+#[test]
+fn the_undo_starts_nothing_again_that_a_person_stopped() {
+    let person = |command: &str| docker(&[command, "d1"]).unwrap();
+    for case in ["before", "after", "not yet"] {
+        let linux = Linux::new();
+        let other = match case {
+            "before" => cut_off(&linux, "rm", || {
+                person("stop");
+            }),
+            "after" => {
+                let other = cut_off(&linux, "rm", || {});
+                person("start");
+                person("stop");
+                other
+            }
+            _ => cut_off(&linux, "stop", || {}),
+        };
+        linux.leave().unwrap_err();
+        if case == "not yet" {
+            assert!(runs(&other));
+            person("stop");
+        }
+        linux.boots();
+        let (started, said) = linux.started();
+        said.unwrap_err();
+        assert_eq!(started, Vec::<String>::new(), "{case}");
+        assert!(!runs(&other), "{case}");
+        linux.leaves_nothing();
+    }
 }
 
 /// #2025: what was removed and cannot be made in the next boot either is not forgotten: its entry is all that is
