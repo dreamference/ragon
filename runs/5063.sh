@@ -11,8 +11,11 @@ require_kit || exit 1
 program=ragon-glm53-pair
 target=aarch64-unknown-linux-gnu
 nobody=nobody-5063
-# The installer makes a Python environment; without these it would stop half way with a vaguer message.
-python3 -c 'import ensurepip, venv' || exit 1
+# Where this fails the installer would install a system package: such a box is not for this run.
+python3 -m venv "$fixture/venv-check" > "$RUN_EVIDENCE/venv.log" 2>&1 || {
+    echo 'python3 cannot create a virtual environment here (package python3-venv)' >&2
+    exit 1
+}
 # Everything goes into this run's own home, whatever the caller's settings name.
 unset RAGON_INSTALL_DIR RAGON_VENV XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME
 export HOME="$fixture/home"

@@ -1306,29 +1306,35 @@ mod through_the_record {
     /// gets it; `ragon-rescue --which` tells setup which kept version has it.
     #[test]
     fn the_advisors_program_is_the_one_of_the_version_in_use() {
-        let node = Node::set_up();
-        node.write_place();
-        let (bin, name) = (node.at("share/ragon/bin"), format!("share/ragon/bin/{ADVISOR_COMMAND}"));
-        let update = |release: &Served, running| {
-            let here = Some(node.here());
-            update_from(ReleaseSource { here, ..node_source(release, &bin, &node.key, running, true) })
-        };
-        assert!(node.which(&name).unwrap_err().contains("is missing"));
-
-        // Then another candidate of the same version number.
-        let tag = format!("v{CANDIDATE}");
-        for (running, build) in [(OLD, "candidate 1"), (CANDIDATE, "candidate 2")] {
-            update(&serve_advisor_build(&tag, build, &node.key, None), running).expect("the release installs");
-            let line = node.which(&name).expect("the version in use has it");
-            let program = Path::new(line.last().unwrap());
-            assert!(program.starts_with(node.at("generations")), "{line:?}");
-            assert!(says(program).contains(&format!("advisor {build}")), "{line:?}");
-            assert!(!node.at(&name).exists(), "the old path stays as it was");
+        // One candidate, or two of one version number; a rollback brings back what was there before the last.
+        for builds in [&["candidate 1"][..], &["candidate 1", "candidate 2"]] {
+            let node = Node::set_up();
+            node.write_place();
+            let (bin, name) = (node.at("share/ragon/bin"), format!("share/ragon/bin/{ADVISOR_COMMAND}"));
+            let in_use = |build: Option<&str>| {
+                assert!(!node.at(&name).exists(), "the old path stays as it was");
+                match (build, node.which(&name)) {
+                    (Some(build), Ok(line)) => {
+                        let program = Path::new(line.last().unwrap());
+                        assert!(program.starts_with(node.at("generations")), "{line:?}");
+                        assert!(says(program).contains(&format!("advisor {build}")), "{line:?}, not {build}");
+                    }
+                    (None, Err(why)) => assert!(why.contains(ADVISOR_COMMAND) && why.contains("is missing"), "{why}"),
+                    (_, found) => panic!("{build:?}: {found:?}"),
+                }
+            };
+            in_use(None);
+            let mut running = OLD;
+            for build in builds {
+                let release = serve_advisor_build(&format!("v{CANDIDATE}"), build, &node.key, None);
+                let here = Some(node.here());
+                update_from(ReleaseSource { here, ..node_source(&release, &bin, &node.key, running, true) }).expect("the release installs");
+                in_use(Some(build));
+                running = CANDIDATE;
+            }
+            assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]).0, 0);
+            in_use(builds.iter().rev().nth(1).copied());
         }
-
-        assert_eq!(node.roll_back(node.here(), &["--rollback", "--yes"]).0, 0);
-        let gone = node.which(&name).unwrap_err();
-        assert!(gone.contains(ADVISOR_COMMAND) && gone.contains("is missing"), "{gone}");
     }
 
     /// Acceptance of #1252: the path of the program that needs no `ragon` is said after every update.
