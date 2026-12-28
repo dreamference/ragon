@@ -8,7 +8,8 @@
 //! gets it when all of these hold, none of which costs a connection (the egress audit counts one
 //! to the sidecar's port as a finding):
 //! - this machine is a node and the model server is local, as for `/apps`: the sidecar and its
-//!   store live there;
+//!   store live there (on Windows an installed service, or the supervisor that started this program,
+//!   says so too where the installer's node id is missing);
 //! - the configured air gap is not `on` (a session switched to `on` later still has the server,
 //!   and each call refuses, as `/apps`' calls do);
 //! - `ragon-admin images start` has run: it writes the secret file the server reads (on Windows the
@@ -22,6 +23,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use ragon_supervisor::followed_primary::Installed;
+use ragon_supervisor::installed_node::Unsure;
 use ragon_supervisor::node_state_folder::{self, NODE_DIR_VAR};
 use ragon_supervisor::sidecar::STATE_DIR_VAR;
 
@@ -151,10 +153,13 @@ fn offered_on(air_gapped: bool, host_is_local: bool, switch: Option<&str>, windo
         return None;
     }
     if let Some(Native { ragon, usual_root, has_id, named, installed }) = windows {
-        if !has_id {
-            return None;
+        if has_id || named.is_some() {
+            return native_in(&ragon, &usual_root, named, installed);
         }
-        return native_in(&ragon, &usual_root, named, installed);
+        // A service that may not be read may be any program's: it does not make a client a node.
+        let found = installed();
+        let is_node = matches!(&found, Ok(Some(_)) | Err(Unsure::Several { nodes: Some(_), .. }));
+        return if is_node { native_in(&ragon, &usual_root, None, || found) } else { None };
     }
     if !ragon_apps::is_node() {
         return None;
@@ -367,7 +372,7 @@ mod tests {
         if std::env::var_os(CHILD).is_some() {
             let home = ragon_node_locator::home_dir().unwrap();
             let marker = ragon_node_locator::node_id_file().unwrap();
-            assert!(offered(false, true).is_none());
+            // Without the marker this machine's own services decide: see the test of `offered_on`.
             fs::create_dir_all(marker.parent().unwrap()).unwrap();
             fs::write(&marker, "test-node").unwrap();
             let server = offered(false, true).expect("the installed node offers image search");
@@ -411,7 +416,6 @@ mod tests {
     #[test]
     fn an_installed_service_offers_the_tool_without_the_node_id() {
         use ragon_supervisor::followed_primary::Places;
-        use ragon_supervisor::installed_node::Unsure;
         let root = scratch_home("no-node-id");
         let (bin, state) = (root.join("bin"), root.join("elsewhere/two"));
         std::fs::create_dir_all(&bin).unwrap();
