@@ -1,9 +1,12 @@
-// The pictures on docs/apps/desktop/{review,desk,browser,automations}.md (#927) and docs/get-started/first-task.md (#922),
-// taken from the PACKAGED app with its real `ragon app-server`: only the model server and the scratch projects are ours, and every name in them is made up.
+// The pictures on docs/apps/desktop/{install,use,review,desk,browser,automations}.md (#927), docs/apps/ask.md (#898)
+// and docs/get-started/first-task.md (#922), taken from the PACKAGED app with its real `ragon app-server`: only the
+// model server and the scratch projects are ours, and every name in them is made up.
+// docs/apps/{web,admin}.md (#898) come from the real `ragon web` of the same build, which
+// `scripts/docs_pictures_node.py` starts with a made-up account; RAGON_DOCS_WEB names its folder.
 // Not a check: it runs only when RAGON_DOCS_PICTURES names a folder for the PNGs, and a person looks at them before they
 // go to docs/assets/desktop/. It does refuse a picture that shows this computer's user or host name.
 //   RAGON_DOCS_PICTURES=/tmp/pictures xvfb-run -a npx playwright test -c e2e/playwright.config.ts docs-pictures
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { chromium, expect, test, type Locator, type Page } from "@playwright/test";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -12,7 +15,7 @@ import os from "node:os";
 import path from "node:path";
 import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
 import { appEnv, holdTurn, packagedExe, welcomed, workMode, type SeededChat } from "./real-app-session";
-import { hasCallOutput, patchItem, shellCallItem, startStub, type Stub, type StubResponder } from "./real-stub";
+import { hasCallOutput, patchItem, shellCallItem, startStub, userTexts, type Stub, type StubResponder } from "./real-stub";
 
 const out = process.env.RAGON_DOCS_PICTURES ?? "";
 const size = { width: 1280, height: 800 };
@@ -24,21 +27,24 @@ test.afterEach(async () => {
   await closeDriven(app);
   await stub?.close();
   app = stub = null;
+  delete process.env.RAGON_E2E_STUB_NODE;
 });
 
-/** The app in light colours at the pictures' size, two pixels to a point. */
-async function start(answer: string | StubResponder, prepare: (home: string) => void): Promise<Page> {
+/** The app in light colours at the pictures' size, two pixels to a point. `firstLaunch` leaves the home untouched. */
+async function start(answer: string | StubResponder, prepare: (home: string) => void, firstLaunch = false): Promise<Page> {
   stub = await startStub(answer, "ragon-engine", undefined, "qwen3.8-27b");
   // A hidden window draws no pictures: give the run a display of its own (xvfb-run), not a person's.
   app = await launchOverCdp(packagedExe(), { ...appEnv(stub.url), RAGON_HIDDEN: "" }, 90_000, (home) => {
-    welcomed(home);
-    fs.writeFileSync(path.join(home, ".local", "share", "dev.dreamference.ragon", "prefs.json"), JSON.stringify({ welcomed: true, firstStepsHidden: true }));
+    if (!firstLaunch) {
+      welcomed(home);
+      fs.writeFileSync(path.join(home, ".local", "share", "dev.dreamference.ragon", "prefs.json"), JSON.stringify({ welcomed: true, firstStepsHidden: true }));
+    }
     prepare(home);
   }, () => ["--force-device-scale-factor=2"]);
   const { page } = app;
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
   await page.setViewportSize(size);
-  await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 90_000 });
+  if (!firstLaunch) await expect(page.getByPlaceholder("Ask anything…")).toBeVisible({ timeout: 90_000 });
   return page;
 }
 
@@ -256,4 +262,91 @@ test("automations", async () => {
   await form.scrollIntoViewIfNeeded();
   await page.waitForTimeout(1_000);
   await save(page, "automations");
+});
+
+test("ask", async () => {
+  // The question is the one the page tells the reader to try.
+  const question = "What should I check before sending a spreadsheet to a client?";
+  const page = await start(
+    "Check four things:\n\n1. **Hidden content.** Unhide sheets, rows and columns, and read the comments.\n2. **Formulas.** Look for error values and links to files the client does not have.\n3. **Totals.** Add up one column by hand and compare.\n4. **The file name.** It should say what the file is and its date.",
+    () => {},
+  );
+  const composer = page.getByPlaceholder("Ask anything…");
+  await composer.fill(question);
+  await composer.press("Enter");
+  await expect(page.getByText("The file name.").first()).toBeVisible({ timeout: 90_000 });
+  await page.waitForTimeout(1_500);
+  await save(page, "ask");
+});
+
+test("install", async () => {
+  // The first launch names the machine the model runs on.
+  process.env.RAGON_E2E_STUB_NODE = "my-node";
+  const page = await start("Ready.", () => {}, true);
+  await expect(page.getByRole("heading", { name: "Welcome to Ragon" })).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByText("The model runs on my-node.")).toBeVisible();
+  await page.waitForTimeout(1_000);
+  await save(page, "install");
+});
+
+test("use", async () => {
+  let chat!: SeededChat;
+  const answer = (request: Record<string, unknown>) =>
+    userTexts(request).at(-1)?.includes("README")
+      ? "The README has a title, `Trail map`, and one line: three walks from the station."
+      : "The project has a short README for a set of walks from the station. There is no code in it yet.";
+  const page = await start(answer, (home) => {
+    const repo = project(home, "trail-map", { "README.md": "# Trail map\n\nThree walks from the station.\n" });
+    chat = { repo, title: "What does this project do?", home };
+  });
+  await openChat(page, chat);
+  const composer = page.locator(".composer textarea");
+  await composer.fill("What is in the README?");
+  await composer.press("Enter");
+  await expect(page.getByText("and one line").first()).toBeVisible({ timeout: 90_000 });
+  await page.waitForTimeout(5_000);
+  await save(page, "use");
+});
+
+const web = process.env.RAGON_DOCS_WEB ?? "";
+
+/** The web page, signed in with the made-up administrator account. */
+async function signedIn(run: (page: Page) => Promise<void>): Promise<void> {
+  const read = (name: string) => fs.readFileSync(path.join(web, name), "utf8").trim();
+  const browser = await chromium.launch();
+  try {
+    const context = await browser.newContext({ viewport: size, deviceScaleFactor: 1, colorScheme: "light", reducedMotion: "reduce" });
+    const page = await context.newPage();
+    await page.addLocatorHandler(page.getByRole("dialog", { name: /^welcome/i }), (dialog) => dialog.getByRole("button", { name: /^not now$/i }).click());
+    await page.goto(new URL("/login", read("url")).toString());
+    await page.getByLabel(/^(user ?name|name)$/i).fill(read("user"));
+    await page.getByLabel(/^password$/i).fill(read("password"));
+    await page.getByRole("button", { name: /^sign in$/i }).click();
+    await expect(page.getByRole("button", { name: "Mode", exact: true })).toBeVisible({ timeout: 90_000 });
+    await run(page);
+  } finally {
+    await browser.close();
+  }
+}
+
+test("web", async () => {
+  test.skip(!web, "needs RAGON_DOCS_WEB (scripts/docs_pictures_node.py)");
+  await signedIn(async (page) => {
+    // The two entry points the page names, shown open.
+    await page.getByRole("button", { name: "Mode", exact: true }).click();
+    await expect(page.getByRole("menuitemradio", { name: /^Work/ })).toBeVisible();
+    await save(page, "web");
+  });
+});
+
+test("admin", async () => {
+  test.skip(!web, "needs RAGON_DOCS_WEB (scripts/docs_pictures_node.py)");
+  await signedIn(async (page) => {
+    await page.getByRole("button", { name: "Admin", exact: true }).click();
+    // A new node offers its setup first; the page documents the view behind it.
+    await page.getByRole("button", { name: "Not now" }).click({ timeout: 60_000 });
+    await expect(page.getByText("No active problems across 1 node.")).toBeVisible({ timeout: 60_000 });
+    await page.waitForTimeout(3_000);
+    await save(page, "admin");
+  });
 });

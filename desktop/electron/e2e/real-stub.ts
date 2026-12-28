@@ -116,7 +116,7 @@ export async function startStub(answer: string | StubResponder, ownedBy = "ci", 
         res.end(body);
       } else if (req.method === "GET" && path === "/ragon/v1/info") {
         res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ node_id: "stub-node", accounts: false }));
+        res.end(JSON.stringify({ node_id: process.env.RAGON_E2E_STUB_NODE ?? "stub-node", accounts: false }));
       } else if (req.method === "GET" && path === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: model, object: "model", owned_by: ownedBy, max_model_len: 32768 }] }));
