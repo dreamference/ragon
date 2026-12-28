@@ -95,7 +95,10 @@ mod tests {
         append(state.path(), Request::Index).unwrap();
         // Drain after the second writer opens the queue, before it publishes its request.
         let mut first = None;
-        append_with(state.path(), Request::IndexExact, || first = drain(state.path())).unwrap();
+        append_with(state.path(), Request::IndexExact, || {
+            first = drain(state.path())
+        })
+        .unwrap();
         assert_eq!(first.max(drain(state.path())), Some(Request::IndexExact));
         assert_eq!(drain(state.path()), None);
     }

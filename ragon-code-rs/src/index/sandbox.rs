@@ -14,6 +14,9 @@ use serde::{Deserialize, Serialize};
 /// What one indexer may see and write.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Spec {
+    /// Start with an empty root plus the system runtime and explicit binds.
+    #[serde(default)]
+    pub restricted_root: bool,
     /// The user's home directory: replaced by an empty tmpfs.
     pub home: PathBuf,
     /// Further directories replaced by an empty tmpfs, for a tool that writes there whatever
@@ -56,17 +59,38 @@ pub fn bwrap_args(spec: &Spec) -> Vec<String> {
         "--unshare-pid",
         "--unshare-ipc",
         "--unshare-uts",
-        "--ro-bind",
-        "/",
-        "/",
-        "--dev",
-        "/dev",
-        "--proc",
-        "/proc",
     ]
     .iter()
     .map(|a| a.to_string())
     .collect();
+    if spec.restricted_root {
+        // Keep the shell, linker, compiler support and the scope's memory counter available.
+        // None of the host's data directories are mounted by default.
+        for path in [
+            "/bin",
+            "/sbin",
+            "/lib",
+            "/lib64",
+            "/usr/bin",
+            "/usr/lib",
+            "/usr/lib64",
+            "/usr/include",
+            "/usr/share",
+            "/etc/alternatives",
+            "/etc/ld.so.cache",
+            "/sys/fs/cgroup",
+        ] {
+            args.extend(["--ro-bind-try".into(), path.into(), path.into()]);
+        }
+    } else {
+        args.extend(["--ro-bind".into(), "/".into(), "/".into()]);
+    }
+    args.extend([
+        "--dev".into(),
+        "/dev".into(),
+        "--proc".into(),
+        "/proc".into(),
+    ]);
     // Every tmpfs first: a bind made before a tmpfs that covers it would be hidden again.
     for dir in ["/tmp", "/run", "/var/tmp", "/dev/shm"] {
         args.extend(["--tmpfs".to_string(), dir.to_string()]);
@@ -92,6 +116,9 @@ pub fn bwrap_args(spec: &Spec) -> Vec<String> {
     for (path, writable) in binds {
         let flag = if writable { "--bind" } else { "--ro-bind" };
         args.extend([flag.to_string(), s(&path), s(&path)]);
+    }
+    if spec.restricted_root {
+        args.extend(["--remount-ro".into(), "/".into()]);
     }
     args.push("--clearenv".to_string());
     for (key, value) in &spec.env {
@@ -175,6 +202,7 @@ mod tests {
 
     fn spec() -> Spec {
         Spec {
+            restricted_root: false,
             home: "/home/u".into(),
             hidden: vec![],
             scratch: "/tmp/ragon-index-x".into(),

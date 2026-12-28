@@ -121,9 +121,7 @@ pub fn install(
             }
         }
     }
-    manifest
-        .runs
-        .insert(key, entry.clone());
+    manifest.runs.insert(key, entry.clone());
     manifest.save(&dir)?;
     Ok(entry)
 }

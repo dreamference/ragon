@@ -679,6 +679,7 @@ fn a_hostile_script_in_the_sandbox_cannot_write_the_repository_or_reach_the_netw
         if ( exec 3<>/dev/tcp/127.0.0.1/$PORT ) 2>/dev/null; then echo network=yes; else echo network=no; fi
     "#;
     let spec = sandbox::Spec {
+        restricted_root: false,
         home: home.clone(),
         hidden: vec![],
         scratch: scratch.clone(),

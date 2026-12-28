@@ -652,6 +652,7 @@ pub fn universal_run(
         root: String::new(),
         path_prefix: String::new(),
         spec: Spec {
+            restricted_root: false,
             home: home.clone(),
             hidden: vec![],
             scratch: scratch.clone(),
@@ -763,7 +764,7 @@ pub fn exact_run(
             // rust-analyzer's paths are relative to the workspace it is given, so the run's
             // prefix maps them back.
             let (src, copy_step, sources) = if target.submodule.is_empty() {
-                (root_dir.clone(), String::new(), vec![root_dir.clone()])
+                (root_dir.clone(), String::new(), vec![repo.root.clone()])
             } else {
                 let submodule_dir = repo.root.join(&target.submodule);
                 let copy = scratch.join("src");
@@ -772,7 +773,10 @@ pub fn exact_run(
                     .unwrap_or(Path::new(""))
                     .to_path_buf();
                 let mut sources = vec![repo.root.clone()];
-                sources.extend(git_dirs(&submodule_dir));
+                sources.extend(git_dirs(&submodule_dir).into_iter().filter(|dir| {
+                    dir.canonicalize()
+                        .is_ok_and(|real| real.starts_with(&repo.root))
+                }));
                 (
                     copy.join(within),
                     format!("{} && ", copy_sources(repo, &submodule_dir, &copy)),
@@ -806,12 +810,16 @@ pub fn exact_run(
                 ),
                 ("CARGO_BUILD_JOBS".into(), "4".into()),
             ]);
-            let mut read_only = vec![
-                rustup_home,
-                cargo_home,
-                scip.parent().unwrap().to_path_buf(),
-                this.parent().unwrap().to_path_buf(),
-            ];
+            let repo_root = repo
+                .root
+                .canonicalize()
+                .unwrap_or_else(|_| repo.root.clone());
+            let mut read_only = vec![rustup_home, cargo_home, scip.clone(), this.clone()];
+            // Never bind a tool directory that would also reveal the checkout's parent.
+            read_only.retain(|path| {
+                let real = path.canonicalize().unwrap_or_else(|_| path.clone());
+                real == repo_root || !repo_root.starts_with(real)
+            });
             read_only.extend(sources);
             (
                 command,
@@ -1160,6 +1168,7 @@ pub fn exact_run(
             format!("{}/", target.root)
         },
         spec: Spec {
+            restricted_root: target.indexer == "rust-analyzer",
             hidden: match target.indexer {
                 "scip-dotnet" => account_home_beside(&home).into_iter().collect(),
                 _ => vec![],
@@ -2065,7 +2074,7 @@ mod tests {
             )),
             ..fake_tools(dir.path())
         };
-        // In the superproject: the crate itself, read-only, and nothing copied.
+        // In the superproject: the whole repository, read-only, and nothing copied.
         let own = run_for(
             &repo,
             &tools,
@@ -2084,10 +2093,8 @@ mod tests {
             "{}",
             own.spec.argv[2]
         );
-        assert!(
-            own.spec.read_only.contains(&repo.root.join("own"))
-                && !own.spec.read_only.contains(&repo.root)
-        );
+        assert!(own.spec.read_only.contains(&repo.root));
+        assert!(own.spec.restricted_root);
         assert_eq!(env_of(&own, "CARGO_NET_OFFLINE"), Some("true"));
         // In a submodule: the whole submodule copied into scratch, and the crate indexed there.
         let target = Target {
