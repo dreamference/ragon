@@ -1,11 +1,30 @@
-# est_minutes=5 needs=gpu platform=windows scope=platform-specific
-# covers: the first transcription of the kit's voice sidecar on an AMD driver older than 32.0.32015.7029, with a fresh data folder. A box with a newer driver cannot show the fault and fails this run.
+# est_minutes=70 needs=gpu platform=windows scope=platform-specific
+# covers: the MSVC build of the voice sidecar and its first transcription on an AMD driver older than 32.0.32015.7029, with a fresh data folder. A box with a newer driver cannot show the fault and fails this run at once.
+# The Windows kit has no sidecars, so this builds the voice sidecar from RUN_REPO and does not read RUN_KIT. It needs MSVC, CMake, Python and the Vulkan SDK.
+# RAGON_VOICE_MODEL_FILE and RAGON_VCPKG_ROOT name inputs that are already on the box; without them both are downloaded.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 
-function Find-KitFile([string]$Kit, [string]$Name) {
-    $found = @(Get-ChildItem -LiteralPath $Kit -Recurse -File -Filter $Name)
-    if ($found.Count -ne 1) { throw "Expected one $Name in the kit, found $($found.Count)" }
-    $found[0].FullName
+function Build-Voice([string]$Short) {
+    if (!$env:VULKAN_SDK) { throw 'VULKAN_SDK is not set: the voice build needs the Vulkan SDK' }
+    $model = $env:RAGON_VOICE_MODEL_FILE
+    if (!$model) {
+        $models = Join-Path $fixture 'models'
+        Invoke-Logged 'model.log' python.exe @((Join-Path $source 'scripts/windows_sidecars.py'), 'fetch', 'voice', '--out', $models)
+        $model = Join-Path $models 'ggml-small.bin'
+    }
+    $vcpkg = $env:RAGON_VCPKG_ROOT
+    if (!$vcpkg) {
+        $vcpkg = Join-Path $Short 'vcpkg'
+        $pins = Get-Content -LiteralPath (Join-Path $source 'sidecars/voice/vcpkg.json') -Raw | ConvertFrom-Json
+        Invoke-Logged 'vcpkg-clone.log' git.exe @('clone', '--quiet', '--filter=blob:none', '--no-checkout', 'https://github.com/microsoft/vcpkg', $vcpkg)
+        Invoke-Logged 'vcpkg-checkout.log' git.exe @('-C', $vcpkg, 'checkout', '--quiet', $pins.'builtin-baseline')
+        Invoke-Logged 'vcpkg-bootstrap.log' (Join-Path $vcpkg 'bootstrap-vcpkg.bat') @('-disableMetrics')
+    }
+    $stage = Join-Path $fixture 'stage'
+    Invoke-Logged 'voice-build.log' powershell.exe @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', (Join-Path $source 'sidecars/voice/build.ps1'), '-ModelFile', $model, '-Stage', $stage,
+        '-VcpkgRoot', $vcpkg, '-Build', (Join-Path $Short 'b'))
+    $stage
 }
 
 function Get-VoiceHealth([string]$Origin) {
@@ -13,13 +32,20 @@ function Get-VoiceHealth([string]$Origin) {
 }
 
 Invoke-IssueRun '64' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=gpu' {
-    $kit = Require-Kit
-    $voice = Find-KitFile $kit 'ragon-voice.exe'
-    $model = Find-KitFile $kit 'ggml-small.bin'
     $adapters = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -match 'AMD|Radeon' })
     $adapters | ForEach-Object { Write-Host "adapter=$($_.Name) driver=$($_.DriverVersion)" }
     $older = @($adapters | Where-Object { [version]$_.DriverVersion -lt [version]'32.0.32015.7029' })
     if (!$older) { throw 'This run needs an AMD driver older than 32.0.32015.7029' }
+
+    # MSBuild stops at 260 characters, so the build folder has a short path of its own.
+    $short = (New-Item -ItemType Directory -Path "C:\vb64-$PID").FullName
+    try {
+        $stage = Build-Voice $short
+    } finally {
+        Remove-Item -LiteralPath $short -Recurse -Force
+    }
+    $voice = Join-Path $stage 'bin/voice/ragon-voice.exe'
+    $model = Join-Path $stage 'models/ggml-small.bin'
 
     $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $listener.Start()
@@ -61,8 +87,9 @@ sc.check_case(status, body, case)
 
         # Windows recorded earlier crashes up to 17 seconds after the request.
         Start-Sleep -Seconds 25
+        $processId = '0x0*{0:x}\b' -f $process.Id
         $crashes = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Id = 1000; StartTime = $started } `
-                -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'ragon-voice\.exe' })
+                -ErrorAction SilentlyContinue | Where-Object { $_.Message -match 'ragon-voice\.exe' -and $_.Message -match $processId })
         $crashes | ForEach-Object { $_.Message } | Set-Content -Encoding utf8 -Path (Join-Path $evidence 'crashes.log')
         $text = Get-Content -LiteralPath $log -Raw
         Write-Host $text
