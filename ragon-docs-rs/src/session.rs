@@ -1,7 +1,7 @@
 //! `ragon-docs session`: the process that keeps the collections indexed while a session lives
 //! (spec §6, §9). The launcher starts it outside the agent's sandbox and continues.
 //!
-//! One per user: it takes `docs/session.lock` (a second one exits at once). It adds the default
+//! One keeper per user holds `docs/session.lock`. Other sessions wait to take over. The keeper adds the default
 //! collections when their folders exist (§14.1), starts a change scan of every collection, then
 //! every few seconds drains the request queue and, every `docs_scan_interval_min`, scans again.
 //! Between scans the change watch ([`crate::watch`], inotify within a budget of watches) asks for
@@ -11,7 +11,7 @@
 //! It runs only in the user's own agent home, `~/.ragon`, unless `DREAMFERENCE_RAGON_DOCS`
 //! is set on explicitly: a scratch `CODEX_HOME` beside the real `HOME` indexes nothing by itself.
 
-use std::fs::File;
+use std::fs::{File, OpenOptions, TryLockError};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,6 @@ use anyhow::Result;
 
 use crate::collections::DocsToml;
 use crate::config::{self, Settings};
-use crate::host::flock;
 use crate::requests::{self, Request};
 
 const TICK: Duration = Duration::from_secs(3);
@@ -68,9 +67,22 @@ pub fn run(parent: Option<i32>) -> Result<()> {
     }
     let dir = config::docs_dir();
     crate::store::create_private_dir(&dir)?;
-    let lock = File::create(dir.join("session.lock"))?;
-    if flock(&lock, false).is_err() {
-        return Ok(()); // another session keeps the index
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("session.lock"))?;
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) => {
+                if parent.is_some_and(|pid| !process_alive(pid)) {
+                    return Ok(());
+                }
+                std::thread::sleep(TICK);
+            }
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
     }
     DocsToml::update(|docs| Ok(docs.ensure_defaults(&config::user_home())))?;
     let exe = std::env::current_exe()?;

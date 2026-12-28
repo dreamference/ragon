@@ -3775,7 +3775,6 @@ fn a_session_indexes_a_new_file_as_it_appears() {
 
 #[test]
 #[cfg(target_os = "linux")]
-#[ignore = "bug #4855"]
 fn remaining_session_indexes_files_after_first_parent_exits() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
