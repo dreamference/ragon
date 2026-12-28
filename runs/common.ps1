@@ -90,7 +90,18 @@ function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) 
 
 function Invoke-Logged([string]$Log, [string]$Command, [string[]]$Arguments) {
     $logPath = Join-Path $evidence $Log
-    & $Command @Arguments 2>&1 | ForEach-Object { "$_" } | Set-Content -Encoding utf8 -Path $logPath
+    # A command that is not there fails here, not on the exit status of the call before it.
+    [void](Get-Command -Name $Command -ErrorAction Stop)
+    # Windows PowerShell 5.1 under 'Stop' ends a redirected native command at its first stderr line,
+    # a mere warning too. The exit status alone says whether the command failed.
+    $preference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Command @Arguments 2>&1 | ForEach-Object { "$_" } |
+            Set-Content -Encoding utf8 -Path $logPath -ErrorAction Stop
+    } finally {
+        $ErrorActionPreference = $preference
+    }
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $logPath -Tail 30 | Out-Host
         throw "$Command exited $LASTEXITCODE (see $Log)"
