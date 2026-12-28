@@ -470,7 +470,8 @@ class ModelGateClaudeRoute:
             if not ids:  # No list of the engine, so none that could be older than the name.
                 return self.names(self.names_for_nodes(record))
         asked = record.get("model")
-        named = bool(ids) and isinstance(asked, str) and asked != ""
+        # No engine serves a name with control characters, so that one needs no question.
+        named = bool(ids) and isinstance(asked, str) and asked != "" and asked.isprintable()
         if named and Claude.served_model(asked, self.names(ids)) is None:
             ids = await self.gate.ids_afresh()
         if not ids:
