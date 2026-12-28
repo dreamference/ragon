@@ -862,16 +862,11 @@ fn whole_sheet_read_requires_exact_name() {
     }
 }
 
-#[test]
-fn spreadsheets_and_presentations_are_indexed_and_read_in_their_own_parts() {
-    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
-    let (_dir, home) = scratch_home();
-    let root = home.join("Documents");
-    std::fs::create_dir_all(&root).unwrap();
+fn write_workbook(root: &Path, first: &str, second: &str) {
     let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     let workbook = format!(
-        r#"<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Notes" sheetId="1" r:id="rId1"/><sheet name="Fleet" sheetId="2" r:id="rId2"/></sheets></workbook>"#
+        r#"<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="{first}" sheetId="1" r:id="rId1"/><sheet name="{second}" sheetId="2" r:id="rId2"/></sheets></workbook>"#
     );
     let rels = format!(
         r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{rel}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#
@@ -905,6 +900,46 @@ fn spreadsheets_and_presentations_are_indexed_and_read_in_their_own_parts() {
         ]),
     )
     .unwrap();
+}
+
+#[test]
+fn whole_sheet_read_requires_exact_name_in_any_case() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    write_workbook(&root, "Budget", "Budget Forecast, revised");
+    index_fixed(&home, "", false);
+
+    let collections = ragon_docs::search::collections().unwrap();
+    let mut searcher = Searcher::default();
+    searcher.refresh(&collections).unwrap();
+    let hits = searcher
+        .search("Torslanda", 1, &Filters::default(), None, 0.25)
+        .unwrap()
+        .hits;
+    let id = &hits[0].doc_id;
+    for (locator, marker, other) in [
+        ("sheet BUDGET", "Nothing to see", "Torslanda"),
+        (
+            "sheet Budget Forecast, revised",
+            "Torslanda",
+            "Nothing to see",
+        ),
+    ] {
+        let read = ragon_docs::read::read(&collections, id, Some(locator), 6000).unwrap();
+        assert!(read.text.contains(marker), "{}", read.text);
+        assert!(!read.text.contains(other), "{}", read.text);
+    }
+}
+
+#[test]
+fn spreadsheets_and_presentations_are_indexed_and_read_in_their_own_parts() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let root = home.join("Documents");
+    std::fs::create_dir_all(&root).unwrap();
+    write_workbook(&root, "Notes", "Fleet");
     let ns = r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main""#;
     let slide = |title: &str, body: &str| {
         format!(
