@@ -3,8 +3,8 @@
 // through the hub, including routing to the desktop that advertises holding for the thread.
 // The Unix release gate requires a launcher from RAGON_REAL_BIN, RAGON_BIN, or PATH.
 
-import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -28,6 +28,7 @@ if (supportsSync && !ragon && process.env.RAGON_RELEASE_GATE === "1") {
 }
 // The one subcommand a test starts (a real `ragon web` on a scratch home); the app's own sources start none (tests/test_desktop_work.py).
 const SERVE = "serve";
+const NODE_ID = "11111111-1111-4111-8111-111111111111";
 const APPROVAL_FILE = "sync-approval.txt";
 const APPROVAL_COMMAND = `echo phone-approved-ok > ${APPROVAL_FILE}`;
 
@@ -139,6 +140,33 @@ async function startMockModel(): Promise<MockModel> {
   };
 }
 
+/** Give the real web server TLS while it listens only on loopback. */
+function makeHubAuthority(home: string): Buffer {
+  const dir = path.join(home, ".local", "share", "dreamference", "tls");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, "server.ext"), "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n");
+  const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
+  openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    "-subj", "/CN=Sync test authority", "-keyout", "ca.key", "-out", "ca.pem");
+  openssl("req", "-new", "-newkey", "rsa:2048", "-nodes",
+    "-subj", "/CN=Sync test hub", "-keyout", "server.key", "-out", "server.csr");
+  openssl("x509", "-req", "-days", "1", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+    "-CAcreateserial", "-extfile", "server.ext", "-out", "server.pem");
+  return fs.readFileSync(path.join(dir, "ca.pem"));
+}
+
+/** Recreate the primary binding and machine pin a confirmed sign-in leaves in this scratch home. */
+function bindPrimary(home: string, ca: Buffer): void {
+  const pin = path.join(home, "nodes", NODE_ID);
+  fs.mkdirSync(pin, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(pin, "ca.pem"), ca, { mode: 0o600 });
+  fs.writeFileSync(path.join(home, "primary.json"), JSON.stringify({
+    primary_id: NODE_ID,
+    primary_name: "Sync test hub",
+    authority_sha256: createHash("sha256").update(new X509Certificate(ca).raw).digest("hex"),
+  }), { mode: 0o600 });
+}
+
 describe.skipIf(!ragon)("the sync host against the real hub", () => {
   const cleanups: (() => void | Promise<void>)[] = [];
   const saved: Record<string, string | undefined> = {};
@@ -213,6 +241,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     fs.mkdirSync(projectDir);
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
+    const pairedHub = `https://127.0.0.1:${port}`;
     function deviceEnv(name: string): NodeJS.ProcessEnv {
       const home = path.join(root, name);
       const codexHome = path.join(home, ".ragon");
@@ -239,7 +268,8 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const nodeEnv = deviceEnv("node");
     const nodeConfig = path.join(nodeEnv.HOME!, ".config", "dreamference");
     fs.mkdirSync(nodeConfig, { recursive: true });
-    fs.writeFileSync(path.join(nodeConfig, "node-id"), "11111111-1111-4111-8111-111111111111\n");
+    fs.writeFileSync(path.join(nodeConfig, "node-id"), `${NODE_ID}\n`);
+    const hubCa = makeHubAuthority(nodeEnv.HOME!);
     const runCli = (env: NodeJS.ProcessEnv, args: string[]) => spawnSync(ragon as string, args, {
       env, cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
     });
@@ -287,10 +317,11 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
       expect(unsigned.status).toBe(1);
       expect(unsigned.stderr.includes("sign in to your primary")).toBe(true);
       expect(fs.existsSync(path.join(env.CODEX_HOME!, "sync", "device.toml"))).toBe(false);
+      bindPrimary(env.CODEX_HOME!, hubCa);
       run(env, ...args);
       run(env, "sync", "agent", "--once");
       const config = readConfig(env);
-      if (!config || config.hub !== base) throw new Error("SyncHost could not read the CLI's pairing and agent-status files");
+      if (!config || config.hub !== pairedHub) throw new Error("SyncHost could not read the CLI's pairing and agent-status files");
       return config;
     };
     const desktopEnv = deviceEnv("desktop");
