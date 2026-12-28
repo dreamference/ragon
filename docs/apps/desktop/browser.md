@@ -27,7 +27,10 @@ bridge_browser = true
 If the file already has a `[features]` section, add only the second line to it. From its next run on, every
 scheduled task may open public web pages and read them, in a separate browser that is not signed in as you. It
 cannot act on a page: clicking, typing, downloads and other actions are refused, and so are sites that would
-ask for your approval, such as an internal address. Opening a page can still change something on a badly built
+ask for your approval: names without a dot, names that end in `.internal` or `.local`, link-local addresses
+(`169.254.…`, `fe80:…`), addresses from `100.64.0.0/10`, and the metadata addresses of cloud machines. Pages on
+this computer, ordinary addresses of your local network such as `192.168.1.10`, and local files open without a
+question. Opening a page can still change something on a badly built
 site. While `/airgapped` is on, a scheduled task has no browser at all, and your workspace's policy can also keep
 it off.
 
