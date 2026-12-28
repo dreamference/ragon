@@ -364,16 +364,16 @@ fn answer(
     if page.json {
         writeln!(out, "{}", serde_json::to_string_pretty(&answer)?)?;
     } else {
-        writeln!(
-            out,
-            "{}",
-            output::render(&answer, &page_options, body.as_deref())
-        )?;
+        writeln!(out, "{}", output::render(&answer, &page_options, body.as_ref()))?;
     }
     Ok(ExitCode::SUCCESS)
 }
 
-type Computed = (ragon_code::router::Answer, Option<String>, PageArgs);
+type Computed = (
+    ragon_code::router::Answer,
+    Option<output::ShowBody>,
+    PageArgs,
+);
 
 fn compute(context: &Context, command: &Command) -> anyhow::Result<Computed> {
     Ok(match command {

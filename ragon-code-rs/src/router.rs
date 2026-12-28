@@ -741,9 +741,19 @@ impl Context {
                 files.len()
             ));
         } else if !scan.unreadable.is_empty() {
-            let paths = scan.unreadable.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+            let paths = scan
+                .unreadable
+                .iter()
+                .take(5)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ");
             let remaining = scan.unreadable.len().saturating_sub(5);
-            let more = if remaining > 0 { format!(" and {remaining} more") } else { String::new() };
+            let more = if remaining > 0 {
+                format!(" and {remaining} more")
+            } else {
+                String::new()
+            };
             answer.not_checked = Some(format!(
                 "could not read {paths}{more}; the answer may be missing references"
             ));
@@ -1419,27 +1429,19 @@ impl Context {
     }
 
     /// `show <symbol>`: one definition's source.
-    pub fn show(&self, query: &str) -> Result<(Answer, Option<String>)> {
+    pub fn show(&self, query: &str) -> Result<(Answer, Option<crate::output::ShowBody>)> {
         let mut answer = self.new_answer("show", query);
         answer.tagged = false;
         self.note_missing_layers(&mut answer);
         let Some(candidate) = self.resolve_one(query, &mut answer)? else {
             return Ok((answer, None));
         };
-        let text = self.repo.source_text(&candidate.path).unwrap_or_default();
         let (start, end) = candidate.span;
-        let end = end.min(start + 400);
-        let body: Vec<String> = text
-            .lines()
-            .enumerate()
-            .skip(start.saturating_sub(1) as usize)
-            .take((end + 1 - start) as usize)
-            .map(|(i, l)| format!("{:>5}  {l}", i + 1))
-            .collect();
-        let body = if candidate.path.ends_with(".py") {
-            crate::output::fold_docstring(body)
-        } else {
-            body
+        let body = crate::output::ShowBody {
+            source: self.repo.source_text(&candidate.path).unwrap_or_default(),
+            start: start.max(1) as usize,
+            end: end as usize,
+            python: candidate.path.ends_with(".py"),
         };
         answer.query = format!(
             "{}  ({}:{}-{})",
@@ -1451,7 +1453,7 @@ impl Context {
                 candidate.path
             ));
         }
-        Ok((answer, Some(body.join("\n"))))
+        Ok((answer, Some(body)))
     }
 
     /// `outline <file>`.

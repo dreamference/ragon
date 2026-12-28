@@ -181,7 +181,7 @@ fn call(repo: &Repo, settings: &Settings, params: &Value) -> Result<String> {
         ..Page::default()
     };
     output::narrow(&mut answer, &page)?;
-    Ok(output::render(&answer, &page, body.as_deref()))
+    Ok(output::render(&answer, &page, body.as_ref()))
 }
 
 #[cfg(test)]
