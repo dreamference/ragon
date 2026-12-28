@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=none platform=linux,spark scope=platform-specific:linux
+# est_minutes=15 needs=model platform=linux,spark scope=platform-specific:linux
 # Code index and document index: the named tests of each item of #4959. Needs cargo, bwrap and a systemd user
 # manager. The two tests that read pictures and PDFs need RAGON_DOCS_LIB_DIR (PDFium, ONNX Runtime) and
 # RAGON_DOCS_OCR_DIR (the OCR models); without them they are reported as a failure, not skipped.
@@ -13,7 +13,7 @@ receipt() {
     if [ -n "$work" ]; then rm -rf "$work" || rc=1; fi
     result=FAIL
     if [ "$rc" -eq 0 ]; then result=PASS; fi
-    printf 'RUN-RESULT issue=4959 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
+    printf 'RUN-RESULT issue=4959 result=%s platform=%s head=%s needs=model\n' "$result" "$platform" "$head"
     if [ "$rc" -ne 0 ]; then exit 1; fi
 }
 trap receipt EXIT
@@ -44,6 +44,7 @@ named $code "--lib" a_settings_file_cannot_turn_on_a_search_by_meaning_that_does
 named $code "--test router" a_held_repository_is_reported_and_never_queued                 # 4362
 named $code "--test submodules" a_choice_in_a_held_repository_promises_no_re_index         # 4362
 named $code "--test index" indexers_reached_through_a_symlinked_directory_still_run        # 4049
+named $code "--lib" a_link_to_a_home_that_is_itself_a_link_is_not_resolved                   # 4049
 named $code "--test index" dotnet_can_lock_under_the_account_home_when_home_is_elsewhere   # 3966
 named $code "--test fixture_git" fixture_git_ignores_the_callers_repository_and_configuration # 4096
 named $code "--test fixture_git" a_windows_path_is_handed_to_git_and_toml_as_a_person_spells_it # 3928
