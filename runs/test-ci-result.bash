@@ -203,6 +203,8 @@ fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" success success
 expect '689 standalone proof' 0
 fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" skipped skipped
 expect '689 standalone skipped engine' 75
+fresh; windows_run 1 "$pinned"; windows_job 1 "$pinned" success skipped
+expect '689 standalone proof without its answer' 75
 fresh; windows_run 1 "$wrong_pin"; windows_job 1 "$wrong_pin" success success
 expect '689 standalone wrong pin' 75
 fresh; windows_run 1 "$pinned" r12/other; windows_job 1 "$pinned" success success
