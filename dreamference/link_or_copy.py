@@ -7,6 +7,7 @@ new name and renamed, so the name never holds part of a file.
 """
 
 import os
+import secrets
 import shutil
 from pathlib import Path
 from typing import Final
@@ -59,18 +60,24 @@ def hard_link_or_copy(name: Path, source: Path) -> None:
         return
     except OSError:
         pass
-    unfinished = name.with_name(f".{name.name}.{os.getpid()}.part")
+    # A name of this call's own: another copy to the same name, in this process or not, has another.
+    unfinished = name.with_name(f".{secrets.token_hex(8)}.part")
+    made = False  # What was there already, or may be, is another copy's and stays.
     try:
+        unfinished.touch(exist_ok=False)
+        made = True
         shutil.copyfile(source, unfinished)
         if unfinished.stat().st_size != source.stat().st_size:
             raise OSError(0, "the copy is shorter than the file")
         unfinished.replace(name)
+        made = False
     except OSError as error:
         why = error.strerror or str(error)
         message = f"{source} can be neither linked nor copied to {name}: {why}"
         raise OSError(error.errno, message) from error
     finally:
-        unfinished.unlink(missing_ok=True)
+        if made:
+            unfinished.unlink(missing_ok=True)
 
 
 def is_link(path: Path) -> bool:
