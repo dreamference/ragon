@@ -48,12 +48,14 @@ pub const GPU_USER_CLIENTS: &[&str] = &[
 ];
 
 /// Sockets that control the host, refused at every `/airgapped` level (the twin of patch 0019's
-/// `host_sockets_at`): Docker's, the iOS device mux, the VPN control and the file system UI's.
+/// `host_sockets_at`): Docker's, the iOS device mux, the VPN control, the file system UI's and
+/// NetBird's.
 pub const HOST_CONTROL_SOCKETS: &[&str] = &[
     "/private/var/run/docker.sock",
     "/private/var/run/usbmuxd",
     "/private/var/run/vpncontrol.sock",
     "/private/var/run/filesystemui.socket",
+    "/private/var/run/netbird.sock",
 ];
 
 /// launchd's per-session listener folders (`com.apple.launchd.<random>`, under /private/tmp and
