@@ -117,7 +117,7 @@ def test_the_command_line_of_a_remote_task(
         raise NotStartedError
 
     monkeypatch.setattr(night_shift_task_run.subprocess, "Popen", popen)
-    for resume in (False, True):  # each start has a pipe of its own
+    for resume in (False, True):  # each start has a file of its own
         with pytest.raises(NotStartedError):
             remote_run._exec("Add hello.txt", resume=resume)
         argv, descriptors, given = started[-1]
