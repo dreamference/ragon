@@ -57,6 +57,7 @@ from dreamference.admin.local_reads import (
 from dreamference.admin.unread_list_error import UnreadListError
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.labs_registry import SWITCHES, LabsRegistry
+from dreamference.config.removed_runners import REMOVED_RUNNERS, RemovedRunners
 
 # English source of every sentence the page shows; the keys are what A3's table will take over.
 TEXT: Final[dict[str, str]] = {
@@ -2112,8 +2113,25 @@ class AdminRunner:
         return failed
 
     @classmethod
+    def _with_removed_runner(cls, call: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """Adds to the answer that the configuration `call` read names a removed runner.
+
+        The answer's summary is what every result view shows; stdout belongs to the answer.
+        """
+        with RemovedRunners.collecting() as names:
+            answer = call()
+        if answer.get("ok") is True:
+            said = map(RemovedRunners.saved_message, names)
+            answer["summary"] = " ".join([str(answer["summary"]), *said])
+        return answer
+
+    @classmethod
     def _run_queued_action(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
         """Runs a vetted queued action inside `AdminJobs.unit_output` without temporary files."""
+        return cls._with_removed_runner(lambda: cls._queued_answer(action, inputs))
+
+    @classmethod
+    def _queued_answer(cls, action: str, inputs: Mapping[str, Any]) -> dict[str, Any]:
         bag: dict[str, Any] = {}
         registered: list[object] = []
         token = cls._once.set((bag, registered))
@@ -2286,6 +2304,12 @@ class AdminRunner:
     def _execute(
         cls, action: str, inputs: Mapping[str, Any], spec: Mapping[str, Any]
     ) -> dict[str, Any]:
+        return cls._with_removed_runner(lambda: cls._execute_captured(action, inputs, spec))
+
+    @classmethod
+    def _execute_captured(
+        cls, action: str, inputs: Mapping[str, Any], spec: Mapping[str, Any]
+    ) -> dict[str, Any]:
         secrets = [
             str(value)
             for field, value in inputs.items()
@@ -2322,6 +2346,9 @@ class AdminRunner:
             ok = False
         hidden = [*secrets, *[t for v in registered for t in AdminJobs.secret_texts(v)]]
         log = cls._clean(text, hidden)
+        if ok:  # `_with_removed_runner` says it in the summary; a command said it here too.
+            notices = {RemovedRunners.saved_message(name) for name in REMOVED_RUNNERS}
+            log = [line for line in log if line not in notices]
         summary = summary or (
             log[-1][:200] if log and ok else cls._text("done") if ok else cls._text("failed")
         )
