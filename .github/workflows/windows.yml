@@ -510,6 +510,48 @@ jobs:
       - name: The build's checksums
         shell: bash
         run: (cd dist && sha256sum -c "ragon-${{ matrix.target }}.sha256sums")
+      # The manifest the release would publish (#3076), from scripts/scoop_manifest.py, pointed at
+      # a stand-in release of this build on the runner itself. Nothing is published. Scoop and the
+      # bucket its 7zip comes from are pinned by commit; last_update keeps Scoop from moving off them.
+      - name: Install this build with Scoop from a stand-in release
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-Pinned($url, $commit, $folder) {
+            git init --quiet $folder
+            git -C $folder fetch --quiet --depth 1 $url $commit
+            if ($LASTEXITCODE) { throw "could not fetch $url at $commit" }
+            git -C $folder checkout --quiet FETCH_HEAD
+          }
+          $env:SCOOP = Join-Path $env:RUNNER_TEMP 'stand-in-scoop'
+          $app = Join-Path $env:SCOOP 'apps\scoop\current'
+          $null = New-Item -ItemType Directory (Join-Path $env:SCOOP 'shims')
+          Get-Pinned https://github.com/ScoopInstaller/Scoop b588a06e41d920d2123ec70aee682bae14935939 $app
+          Get-Pinned https://github.com/ScoopInstaller/Main 984f1f490e003ad5cdf44561335d36548ae0fd46 (Join-Path $env:SCOOP 'buckets\main')
+          $scoop = Join-Path $app 'bin\scoop.ps1'
+          & $scoop config last_update (Get-Date).ToString('o')
+          $stand = Join-Path $env:RUNNER_TEMP 'stand-in'
+          python .github/scripts/stand_in_channel.py scoop dist http://127.0.0.1:8788 $stand
+          if ($LASTEXITCODE) { throw 'no manifest for this build' }
+          $bucket = New-Item -ItemType Directory (Join-Path $env:SCOOP 'buckets\release-check\bucket')
+          Copy-Item (Join-Path $stand 'ragon.json') (Join-Path $bucket 'ragon.json')
+          # The program as packaged, to compare the installed one with.
+          $built = Join-Path $env:RUNNER_TEMP 'stand-in-built.exe'
+          python -c "import gzip, sys; open(sys.argv[2], 'wb').write(gzip.open(sys.argv[1]).read())" "dist\ragon-${{ matrix.target }}.gz" $built
+          $wanted = [string](& $built --version)
+          $server = Start-Process -PassThru -NoNewWindow python -ArgumentList '-m', 'http.server', '8788', '--bind', '127.0.0.1', '--directory', $stand
+          try {
+            Start-Sleep -Seconds 3
+            & $scoop install release-check/ragon
+            $ragon = Join-Path $env:SCOOP 'shims\ragon.exe'
+            $installed = [string](& $ragon --version)
+            $installed
+            if (-not $wanted -or $installed -ne $wanted) { throw "expected '$wanted', got '$installed'" }
+            & $scoop uninstall ragon
+            if (Test-Path $ragon) { throw 'ragon is still there after the uninstall' }
+          } finally {
+            Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
+          }
       # install.ps1 end to end, under Windows PowerShell 5.1 (what a standard Windows 11 laptop
       # has), against a stand-in for GitHub's release API serving the assets just packaged.
       - name: install.ps1 under Windows PowerShell 5.1

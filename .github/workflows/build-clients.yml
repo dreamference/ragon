@@ -345,6 +345,32 @@ jobs:
           name: ragon-client-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
+      # The formula the release would publish (#3071), from scripts/publish_homebrew.sh, pointed at
+      # a stand-in release of this build on the runner itself. Nothing is published. A self-hosted
+      # Mac is left as it was: the tap and the formula are removed again, and a ragon it already
+      # had from Homebrew fails the step before anything changes.
+      - name: Install this build with Homebrew from a stand-in release
+        if: ${{ contains(matrix.target, 'apple-darwin') }}
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_CACHE: ${{ runner.temp }}/brew-cache
+        run: |
+          if brew list --formula ragon > /dev/null 2>&1; then
+            echo "::error::this Mac already has ragon from Homebrew"; exit 1
+          fi
+          tap="$(brew --repository)/Library/Taps/dreamference/homebrew-release-check"
+          python .github/scripts/stand_in_channel.py homebrew dist http://127.0.0.1:8788 "$RUNNER_TEMP/stand-in"
+          python -m http.server 8788 --bind 127.0.0.1 --directory "$RUNNER_TEMP/stand-in" &
+          server=$!
+          trap 'brew uninstall --formula ragon > /dev/null 2>&1 || true; rm -rf "$tap"; kill "$server"' EXIT
+          mkdir -p "$tap/Formula"
+          cp "$RUNNER_TEMP/stand-in/ragon.rb" "$tap/Formula/ragon.rb"
+          brew install --formula dreamference/release-check/ragon
+          installed="$("$(brew --prefix)/bin/ragon" --version)"
+          echo "$installed"
+          [[ "$installed" == "$("$RAGON_BIN/ragon" --version)" ]]
+          brew uninstall --formula ragon
+          [[ ! -e "$(brew --prefix)/bin/ragon" ]]
       # Node jobs on a Mac (specs/DREAMFERENCE_MAC_NODE.md §4.5), last so the package is uploaded
       # whatever they say. The supervisor's job runner (own process group, footprint cap, time
       # limit, cancel, fetched, the Command Line Tools refusal) and the per-job Seatbelt profile on
