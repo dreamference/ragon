@@ -106,4 +106,14 @@ checks both values and the draft on a hosted runner in the protected release env
 existing Ed25519 key signs the manifest in a separate file. Attestation covers each file, the
 manifest and its signature. Publication changes the draft tag to v0.9.12. The workflow compares
 the published downloads and assigns the version tag to the two pinned registry manifests.
-A draft with a signature already attached requires checking the prior run before recovery.
+If a run stops, rerun it on the approved commit. It verifies an attached signature before
+continuing and checks the published downloads again before retrying registry aliases. An
+attestation reservation in the draft notes prevents a second public log entry. If a reserved
+attestation cannot be verified, inspect the hosted run before recovery. Never clear a
+reservation unless the attestation step provably never started.
+
+The 0.9.12 promotion publishes GitHub release assets and the two registry aliases. Homebrew,
+Scoop, Open VSX, Visual Studio Marketplace and JetBrains publication are separate channel
+operations. WinGet can use the Release workflow's existing refresh input after publication.
+Use the approved downloads for channel updates. Marketplace operations that require a
+new signed package need a separately approved artifact.
