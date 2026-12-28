@@ -91,14 +91,25 @@ describe("AskFiles component", () => {
     expect(host.textContent).toBe("");
   });
 
-  it("shows the empty state when folders fail or hold no visible files", async () => {
+  it("shows the empty state after a successful listing with no visible files", async () => {
     const client = makeClient({
       "/workspace/ask/q-hidden": [{ fileName: ".hidden", isDirectory: false, isFile: true }, { fileName: "dir", isDirectory: true, isFile: false }],
-      "/workspace/ask/q-broken": "error",
     });
-    const questions = [makeThread("q-hidden", "/workspace/ask/q-hidden", 20), makeThread("q-broken", "/workspace/ask/q-broken", 10)];
+    const questions = [makeThread("q-hidden", "/workspace/ask/q-hidden", 20)];
     await act(async () => root.render(<AskFiles client={client} questions={questions} titleOf={(t) => t.id} onOpen={vi.fn()} onClose={vi.fn()} />));
     expect(host.querySelector(".empty")?.textContent).toBe("No question has a file yet.");
+  });
+
+  it.each([false, true])("identifies an unreadable question instead of treating it as empty (#4817, other files %s)", async (otherFiles) => {
+    const client = makeClient({
+      "/workspace/ask/q-good": otherFiles ? [{ fileName: "report.md", isDirectory: false, isFile: true }] : [],
+      "/workspace/ask/q-broken": "error",
+    });
+    const questions = [makeThread("q-good", "/workspace/ask/q-good", 20), makeThread("q-broken", "/workspace/ask/q-broken", 10, { name: "Unreadable question" })];
+    await act(async () => root.render(<AskFiles client={client} questions={questions} titleOf={(t) => t.name ?? t.id} onOpen={vi.fn()} onClose={vi.fn()} />));
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("Unreadable question");
+    expect(host.textContent).not.toContain("No question has a file yet.");
+    expect(Boolean(host.querySelector(".ask-file"))).toBe(otherFiles);
   });
 
   it("renders non-empty questions newest first with file kinds and wires open and close callbacks", async () => {
