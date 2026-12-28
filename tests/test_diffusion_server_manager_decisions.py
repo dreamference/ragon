@@ -43,7 +43,8 @@ def _docker(monkeypatch, run_rc=0, stderr=""):
     def run(cmd, **kwargs):
         runs.append(cmd)
         rc = run_rc if cmd[:2] == ["docker", "run"] else 0
-        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr=stderr)
+        says = {"inspect": "running 0\n", "logs": "[diffusion] serving m on :8001\n"}
+        return subprocess.CompletedProcess(cmd, rc, stdout=says.get(cmd[1], ""), stderr=stderr)
 
     monkeypatch.setattr(dsm.subprocess, "run", run)
     return runs
@@ -94,8 +95,8 @@ def test_server_start_runs_the_sidecar_in_an_image_that_is_here_and_talks_of_no_
     runs = _docker(monkeypatch)
     assert _start_as_server_start_does(monkeypatch) is not None
     image = ModelMatrixRegistry.get_launch_overrides(DEFAULT_MODEL_ALIAS, "sglang")["docker_image"]
-    assert runs[-1][:2] == ["docker", "run"] and image in runs[-1]
-    assert "--pull=never" in runs[-1]
+    (launch,) = [cmd for cmd in runs if cmd[:2] == ["docker", "run"]]
+    assert image in launch and "--pull=never" in launch
     out = capsys.readouterr().out
     assert "started" in out and "download" not in out.lower()
 

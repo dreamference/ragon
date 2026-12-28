@@ -515,7 +515,7 @@ function stubGit(f: Fixture, replies: GitReply[] = [], gh?: { file: string; args
   return { commands, stdin };
 }
 
-function gitWrite(f: Fixture, command: string[], input?: string): Outcome {
+function gitWrite(f: Fixture, command: string[], input?: Buffer): Outcome {
   const { commands, stdin } = stubGit(f, [[gitStatusArgs, gitStatus], [command, ""]]);
   return value(undefined, () => {
     expect(commands).toHaveBeenLastCalledWith(command, f.home);
@@ -880,7 +880,7 @@ const cases = {
   "git/stage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["add", "--", document])],
   "git/unstage": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--staged", "--", document])],
   "git/discard": (f) => [{ root: f.home, paths: [document] }, gitWrite(f, ["restore", "--worktree", "--", document])],
-  "git/apply": (f) => [{ root: f.home, patch, cached: true }, gitWrite(f, ["apply", "--whitespace=nowarn", "--recount", "--cached", "-"], patch)],
+  "git/apply": (f) => [{ root: f.home, patch, cached: true }, gitWrite(f, ["apply", "--whitespace=nowarn", "--recount", "--cached", "-"], Buffer.from(patch))],
   "git/commit": (f) => {
     const { stdin, commands } = stubGit(f, [
       [["add", "-A"], ""], [["commit", "--quiet", "--file=-"], ""], [["rev-parse", "HEAD"], sha],
@@ -974,7 +974,7 @@ const cases = {
       [["apply", "--binary", "--whitespace=nowarn", "-"], ""],
     );
     return [{ sourceCwd: f.home, root: null, snapshot: sha }, value(result, () => {
-      expect(stdin.end).toHaveBeenCalledExactlyOnceWith(patch);
+      expect(stdin.end).toHaveBeenCalledExactlyOnceWith(Buffer.from(patch));
     })];
   },
   "worktree/branch": (f) => {

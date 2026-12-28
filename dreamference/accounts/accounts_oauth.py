@@ -89,6 +89,7 @@ from dreamference.accounts.accounts_unlocks import AccountsUnlocks
 from dreamference.accounts.accounts_usage import AccountsUsage
 from dreamference.accounts.accounts_user_admin import NAMED_PATH, AccountsUserAdmin
 from dreamference.accounts.groups import GROUPS_FILE, AccountsGroups
+from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.accounts.refresh_rotation import RefreshRotation
 from dreamference.node.join_transport import (
     PAIRING_APPROVE_PATH,
@@ -1366,10 +1367,21 @@ class AccountsOauth:
     def delete_account(self, user: dict[str, Any]) -> Answer:
         """`DELETE /ragon/v1/users/me`; the last admin cannot leave."""
         try:
-            self.store.remove_user(user["username"])
+            result = AccountLifecycle(self.store).start_removal(
+                user["username"], "self", erase_id=user["user_id"]
+            )
         except AccountsError as error:
             return self.api_error(409, "last_admin", str(error))
-        return 200, {}, {"deleted": True}
+        pending = result["erasurePending"]
+        return (
+            (202 if pending else 200),
+            {},
+            {
+                "deleted": True,
+                "erasurePending": pending,
+                "message": result["message"],
+            },
+        )
 
     # ----- /ragon/v1/bindings, /nodes, /usage (§5.6, §9, §14.1) ------------------------------
 

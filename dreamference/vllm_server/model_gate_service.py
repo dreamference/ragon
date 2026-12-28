@@ -89,6 +89,7 @@ except ImportError:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     gate_door = importlib.import_module("model_gate_door")
 GateDoor = gate_door.ModelGateDoor
+port_claim = gate_door.port_claim
 # The credential check (§10 of the auth spec), copied the same way.
 try:
     gate_auth = importlib.import_module("dreamference.vllm_server.model_gate_auth")
@@ -4298,25 +4299,45 @@ class ModelGateService:
     async def start(self) -> int:
         """Starts serving: HTTPS beside plain HTTP with a TLS context, plain HTTP without one.
 
+        Every port is taken before anything else starts: this one, Docker's gateways and the report's.
+
         Returns:
             int: The port served on (useful when `listen` asked for port 0).
+
+        Raises:
+            PortTakenError: Another program holds one of them; none is kept.
         """
-        if self.tls_context is not None:
-            listener = await GateListener.open(
-                self.listen, self.handle, self.tls_context, HEAD_LIMIT
-            )
-            self.server = listener
-            port = int(listener.sockets[0].getsockname()[1])
-        else:
-            server = await asyncio.start_server(
-                self.handle, self.listen[0], self.listen[1], limit=HEAD_LIMIT, reuse_address=True
-            )
-            self.server = server
-            port = int(server.sockets[0].getsockname()[1])
+        with port_claim.PortClaim.named(self.listen[1]):
+            if self.tls_context is not None:
+                listener = await GateListener.open(
+                    self.listen, self.handle, self.tls_context, HEAD_LIMIT
+                )
+                self.server = listener
+                port = int(listener.sockets[0].getsockname()[1])
+            else:
+                server = await asyncio.start_server(
+                    self.handle,
+                    self.listen[0],
+                    self.listen[1],
+                    limit=HEAD_LIMIT,
+                    reuse_address=True,
+                )
+                self.server = server
+                port = int(server.sockets[0].getsockname()[1])
+        bridges: dict[str, asyncio.AbstractServer] = {}
+        try:
+            if self.local_only:
+                await GateDoor.follow(bridges, port, self.handle, self.open_bridge, self.log)
+            if self.report is not None:
+                await self.report.follow()
+        except port_claim.PortTakenError:
+            for held in (*bridges.values(), self.server):
+                held.close()
+            raise
         await self.start_door(port)
         if self.local_only:
             self.following = asyncio.create_task(
-                GateDoor.follow_docker(port, self.handle, self.open_bridge, self.log)
+                GateDoor.follow_docker(bridges, port, self.handle, self.open_bridge, self.log)
             )
         return port
 
@@ -4429,8 +4450,12 @@ def main(argv: list[str] | None = None) -> int:
             service, _address(args.link), Path(args.cluster_tls)
         )
         service.nodes = gate_nodes.ModelGateNodes(service, service.report, Path(args.cluster_tls))
-    with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(service.serve())
+    try:
+        with contextlib.suppress(KeyboardInterrupt):
+            asyncio.run(service.serve())
+    except port_claim.PortTakenError as error:
+        service.log(f"not started: {error}")
+        return 1
     return 0
 
 

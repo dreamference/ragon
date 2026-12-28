@@ -530,6 +530,20 @@ function Test-SshConsent {
             Check "undo still restores the service and the account with $($Edit.Name)" "$($State.Status) $($State.Startup) $($State.Account) $(Test-Path $Record)" "Stopped Manual False False"
         }
 
+        # Undo is refused away from the local console, before anything is read or changed.
+        [IO.File]::WriteAllText($Config, $Original)
+        $State.Status = "Running"
+        $State.Startup = "Automatic"
+        $Prior = Get-NodeSshConsent $Enabled $Config $Sshd $Control
+        Invoke-NodeSshConsent $Prior $Config $Sshd $Record $Control $false
+        $Live = [IO.File]::ReadAllText($Config)
+        $Away = $Control.Clone()
+        $Away.RequireConsole = { throw "run it from an elevated local console" }
+        $Events.Clear()
+        Throws "undo away from the console is refused" { Remove-NodeSshConsent $Record $Away } "local console"
+        Check "and touches neither service, account, block nor receipt" "$($Events -join ',') $([IO.File]::ReadAllText($Config) -ceq $Live) $(Test-Path $Record)" " True True"
+        Remove-NodeSshConsent $Record $Control
+
         # Edits around the block, and an editor's other line ends, do not make the block theirs.
         [IO.File]::WriteAllText($Config, $Original)
         $State.Status = "Running"

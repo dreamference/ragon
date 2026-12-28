@@ -3,6 +3,7 @@
 // read-only thread, as a commit message is, from the branch's changes and the instruction in
 // Settings › Git (empty: PR_PROMPT). Nothing leaves the machine until the user creates the request.
 
+import { wellFormed } from "./diff";
 import type { RpcClient } from "./rpc";
 import { askOnce, cleanMessage, type Listen } from "./turns";
 
@@ -12,5 +13,5 @@ export const PR_PROMPT = "Write the description of a pull request for the change
 export async function pullRequestDescription(client: RpcClient, listen: Listen, root: string, model: string | null, diff: string, title: string, prompt: string = PR_PROMPT): Promise<string> {
   const cut = diff.length > 40_000 ? `${diff.slice(0, 40_000)}\n… (the rest of the diff is left out)` : diff;
   const named = title.trim() ? `The pull request's title: ${title.trim()}\n\n` : "";
-  return cleanMessage(await askOnce(client, listen, { cwd: root, model, prompt: `${prompt}\n\n${named}${cut}` }));
+  return cleanMessage(await askOnce(client, listen, { cwd: root, model, prompt: wellFormed(`${prompt}\n\n${named}${cut}`) }));
 }

@@ -114,11 +114,20 @@ def test_run_compat_is_refused_for_the_other_runners(tmp_path, monkeypatch, caps
     assert "a mode of ragon" in capsys.readouterr().out
 
 
-def test_openhands_stays_on_this_machine_and_off_port_3000(monkeypatch):
+@pytest.fixture
+def local_openhands_gate(monkeypatch):
+    from dreamference.node.service_key import ServiceKey
+    from dreamference.vllm_server.model_gate_tls import ModelGateTls
+
+    monkeypatch.setattr(ModelGateTls, "names", lambda: ["gate.test"])
+    ModelGateTls.ensure()
+    ServiceKey.write("sk-ragon-fixture-local")
+
+
+def test_openhands_stays_on_this_machine_and_off_port_3000(monkeypatch, local_openhands_gate):
     # It mounts the Docker socket, so its UI must not be published on the network; it stays on
     # 3001; and from inside the container a loopback vLLM URL would point
     # at the container.
-    from dreamference.chat.docker_bridge import DockerBridge
     from dreamference.config import DreamferenceConfig
     from dreamference.runner.openhands_installer import OpenHandsInstaller
     from dreamference.runner.openhands_runner import OPENHANDS_HOST_PORT, OpenHandsRunner
@@ -127,7 +136,6 @@ def test_openhands_stays_on_this_machine_and_off_port_3000(monkeypatch):
     monkeypatch.setattr(runner.vllm_manager, "check_health", lambda: True)
     monkeypatch.setattr(OpenHandsInstaller, "is_docker_available", classmethod(lambda cls: True))
     monkeypatch.setattr(OpenHandsInstaller, "pull_image_if_missing", classmethod(lambda cls: True))
-    monkeypatch.setattr(DockerBridge, "gateway", classmethod(lambda cls: "172.17.0.1"))
     monkeypatch.setattr(
         runner.vllm_manager, "get_models", lambda timeout=2.0: ["served/other-model"]
     )
@@ -139,17 +147,17 @@ def test_openhands_stays_on_this_machine_and_off_port_3000(monkeypatch):
     cmd = calls[0]
     assert cmd[cmd.index("-p") + 1] == f"127.0.0.1:{OPENHANDS_HOST_PORT}:3000"
     assert OPENHANDS_HOST_PORT != 3000
-    assert "LLM_BASE_URL=http://172.17.0.1:8000/v1" in cmd
+    assert "gate.test:host-gateway" in cmd
+    assert "LLM_BASE_URL=https://gate.test:8000/v1" in cmd
     # The model the server runs, not the configured one (AGENTS.md: ask the server).
     assert "LLM_MODEL=openai/served/other-model" in cmd
 
 
 def test_openhands_runner_run_session_reports_a_failed_launch_and_exits_1(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, local_openhands_gate
 ):
     # `docker run` refused to start (a dead socket, a kernel without cgroups...): the session
     # reports it and exits 1 instead of leaving the traceback to the user.
-    from dreamference.chat.docker_bridge import DockerBridge
     from dreamference.runner.openhands_installer import OpenHandsInstaller
 
     monkeypatch.chdir(tmp_path)
@@ -157,7 +165,6 @@ def test_openhands_runner_run_session_reports_a_failed_launch_and_exits_1(
     monkeypatch.setattr(runner.vllm_manager, "check_health", lambda: True)
     monkeypatch.setattr(OpenHandsInstaller, "is_docker_available", classmethod(lambda cls: True))
     monkeypatch.setattr(OpenHandsInstaller, "pull_image_if_missing", classmethod(lambda cls: True))
-    monkeypatch.setattr(DockerBridge, "gateway", classmethod(lambda cls: "172.17.0.1"))
     monkeypatch.setattr(
         runner.vllm_manager, "get_models", lambda timeout=2.0: ["served/other-model"]
     )

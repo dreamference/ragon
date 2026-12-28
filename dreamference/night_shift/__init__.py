@@ -16,6 +16,7 @@ from dreamference.night_shift.night_shift_best_of_n import NightShiftBestOfN
 from dreamference.night_shift.night_shift_chooser import NightShiftChooser
 from dreamference.night_shift.night_shift_compaction_audit import NightShiftCompactionAudit
 from dreamference.night_shift.night_shift_host import NightShiftHost
+from dreamference.night_shift.night_shift_idle_window import NightShiftIdleWindow
 from dreamference.night_shift.night_shift_index import NightShiftIndex
 from dreamference.night_shift.night_shift_migrate import NightShiftMigrate
 from dreamference.night_shift.night_shift_queue import NightShiftQueue
@@ -41,6 +42,7 @@ __all__ = [
     "NightShiftChooser",
     "NightShiftCompactionAudit",
     "NightShiftHost",
+    "NightShiftIdleWindow",
     "NightShiftIndex",
     "NightShiftMigrate",
     "NightShiftQueue",

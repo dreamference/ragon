@@ -32,6 +32,7 @@ from dreamference.chat.sidecar_network import SIDECAR_NETWORK, SidecarNetwork
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
+from dreamference.config.port_claim import PortClaim
 from dreamference.node.service_key import ServiceKey
 
 IMAGE_SEARCH_CONTAINER_NAME: Final[str] = "dreamference-image-search"
@@ -413,6 +414,7 @@ class ImageSearchSidecar:
                 timeout=60,
                 check=False,
             )
+            made = PortClaim.published(made, SIGLIP_PORT)
         if made is None or made.returncode != 0:
             why = made.stderr.strip()[:200] if made else f"no Docker network {SIDECAR_NETWORK}"
             cls.problem = (
@@ -488,6 +490,9 @@ class ImageSearchSidecar:
             timeout=300,
             check=False,
         )
+        result = PortClaim.published(result, SIGLIP_PORT)
+        if result.returncode != 0:
+            cls.problem = f"Could not start the SigLIP pre-filter: {result.stderr.strip()[:200]}"
         return result.returncode == 0
 
     @classmethod
@@ -583,6 +588,7 @@ class ImageSearchSidecar:
                 "RAGON_VISION_KEY": ServiceKey.read() or "",
             },
         )
+        result = PortClaim.published(result, IMAGE_SEARCH_HOST_PORT)
         if result.returncode != 0:
             cls.problem = f"Could not start the image search service: {result.stderr.strip()[:200]}"
             return False

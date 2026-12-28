@@ -17,6 +17,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 pub use ragon_supervisor::firewall::{LINK_PORT_OFFSET, port_beside};
+use ragon_supervisor::firewall::port_taken;
 use ragon_supervisor::json::Value;
 use rustls::{ServerConnection, Stream};
 use socket2::{Domain, Protocol, Socket, Type};
@@ -148,7 +149,8 @@ impl NodeDoors {
     }
 
     /// Opens the link port while the node is paired, and the public model port while the
-    /// engine is `moved` off it; closes them otherwise.
+    /// engine is `moved` off it; closes them otherwise. Both are held before one of them serves:
+    /// when another program has one, this call opens neither, and what served before goes on.
     pub fn follow(&mut self, moved: bool) {
         self.link.engine.store(if moved { self.ports.engine } else { self.ports.model }, Ordering::SeqCst);
         self.tell();
@@ -163,9 +165,16 @@ impl NodeDoors {
         // Not by the certificate alone: the one of a primary whose pin is gone lets nobody in.
         if primary.is_none() {
             self.link_port.clear();
-        } else if self.link_port.is_empty() {
+        }
+        let link = (primary.is_some() && self.link_port.is_empty())
+            .then(|| self.link.port.config().map_err(Fault::Other).and_then(|_| self.hold(self.ports.link)));
+        let model = (moved && self.model_port.is_empty()).then(|| self.hold(self.ports.model));
+        let taken = [&link, &model].iter().any(|held| matches!(held, Some(Err(Fault::Taken(_)))));
+        let unless_taken = |held: Option<Held>| held.filter(|held| !taken || held.is_err());
+        let (link, model) = (unless_taken(link), unless_taken(model));
+        if let Some(held) = link {
             let link = self.link.clone();
-            let opened = self.link.port.config().and_then(|_| self.open(self.ports.link, move |stream, unknown| link.serve(&stream, unknown)));
+            let opened = Self::open(held, move |stream, unknown| link.serve(&stream, unknown));
             let open = format!("cluster: the port for the primary is open: {}", self.ports.link);
             self.link_port = self.note(0, &open, self.ports.link, opened);
         }
@@ -174,22 +183,28 @@ impl NodeDoors {
                 self.said[1].clear();
                 (self.say)(&OPEN_AGAIN.replace("{port}", &self.ports.model.to_string()));
             }
-        } else if self.model_port.is_empty() {
+        } else if let Some(held) = model {
             let front = Front { home: self.home.clone(), engine: self.ports.engine, own: self.ports.own };
-            let opened = self.open(self.ports.model, move |stream, unknown| front.serve(&stream, unknown));
+            let opened = Self::open(held, move |stream, unknown| front.serve(&stream, unknown));
             let primary = paired(&self.home).unwrap_or_default();
             let closed = CLOSED.replace("{primary}", &primary).replace("{port}", &self.ports.model.to_string());
             self.model_port = self.note(1, &closed, self.ports.model, opened);
         }
     }
 
-    fn open(&self, port: u16, serve: impl Fn(TcpStream, Unknown) + Send + Sync + 'static) -> Result<Vec<Listening>, String> {
-        listeners(self.ports.address, port)
-            .and_then(|found| {
-                let serve = Arc::new(serve);
-                found.into_iter().map(|listener| Listening::open(listener, serve.clone())).collect()
-            })
-            .map_err(|error| error.to_string())
+    /// The listeners of a port, which nobody serves yet.
+    fn hold(&self, port: u16) -> Held {
+        listeners(self.ports.address, port).map_err(|error| match error.kind() {
+            io::ErrorKind::AddrInUse => Fault::Taken(port_taken(port)),
+            _ => Fault::Other(error.to_string()),
+        })
+    }
+
+    fn open(held: Held, serve: impl Fn(TcpStream, Unknown) + Send + Sync + 'static) -> Result<Vec<Listening>, String> {
+        let found = held.map_err(|(Fault::Taken(why) | Fault::Other(why))| why)?;
+        let serve = Arc::new(serve);
+        let opened: io::Result<_> = found.into_iter().map(|listener| Listening::open(listener, serve.clone())).collect();
+        opened.map_err(|error| error.to_string())
     }
 
     fn note(&mut self, which: usize, open: &str, port: u16, opened: Result<Vec<Listening>, String>) -> Vec<Listening> {
@@ -204,6 +219,14 @@ impl NodeDoors {
         opened.unwrap_or_default()
     }
 }
+
+/// Why a port is not held: another program has it, or anything else.
+enum Fault {
+    Taken(String),
+    Other(String),
+}
+
+type Held = Result<Vec<TcpListener>, Fault>;
 
 /// One place among the callers that are not known yet; given back when it is dropped.
 struct Unknown(Arc<AtomicUsize>);

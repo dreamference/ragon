@@ -38,6 +38,7 @@ from advisor_answer_record import (
     Key,
     Row,
     Weights,
+    check_stop_tokens,
     hash_folders,
     read_answers,
     read_questions,
@@ -100,6 +101,7 @@ class AnswerGate:
         """Asks what is not answered yet; whether every answer is there."""
         engine, model = self.env.engine, self.env.root / "model"
         assert isinstance(engine, ProcessAdvisorEngine)
+        check_stop_tokens(model)
         first = engine.argv(model, 0)
         others = [take_list(self.out, stage) for stage in (1, 2)]
         record = AnswerRecord(self.out, self.prompts, hash_folders([model]) + others)

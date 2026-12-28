@@ -93,7 +93,7 @@ Before installing a node, you can check your hardware offline with `fit.sh` or `
     .\install.ps1 -Role node
     ```
 
-- **Linux on AMD Ryzen AI Max node**: an Ubuntu 24.04 x86-64 machine with an **AMD Ryzen AI Max+ 395** and **64 GB or more of memory** (with the firmware graphics memory carve-out set to **64 GB** on a 128 GB machine or **36 to 40 GB** on a 64 GB machine, never `Auto`) installs with `--role node`. Read its setup guide first: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
+- **Linux on AMD Ryzen AI Max node**: an Ubuntu 24.04 x86-64 machine with an **AMD Ryzen AI Max+ 395** and **128 GB of memory** (with the firmware graphics memory carve-out set to **64 GB**, never `Auto`; a 64 GB machine is a client only) installs with `--role node`. Read its setup guide first: [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md).
 
 ## Updating a release {#updating-a-release}
 
@@ -138,7 +138,7 @@ The steps below install from a checkout, which is what you want for changing Rag
   Pro Max with NVIDIA Grace Blackwell, Gigabyte AI TOP ATOM, HP ZGX Nano, Lenovo ThinkStation PGX or MSI EdgeXpert.
   All have the same chip and 128 GB of unified memory, and ship DGX OS 7 (Ubuntu 24.04 underneath);
   Ragon was developed on the ASUS. A 1 TB drive is enough. The RTX Spark laptops run Windows and
-  cannot be a Ragon node. Other node machines: Linux on AMD Ryzen AI Max (64 GB+, [setup guide](../nodes/amd-linux.md)), Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5) and Windows 11 on AMD Ryzen AI Max (64 GB+).
+  cannot be a Ragon node. Other node machines: Linux on AMD Ryzen AI Max (128 GB, [setup guide](../nodes/amd-linux.md)), Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5) and Windows 11 on AMD Ryzen AI Max (64 GB+).
 - **Docker with the NVIDIA Container Toolkit** (on DGX Spark; plain Docker Engine on Linux on AMD). On Linux nodes the model server runs in a container. DGX OS
   ships both; on a machine reinstalled with plain Ubuntu, `ragon-admin host check` lists them,
   with bubblewrap and Avahi, among what to install. macOS and Windows nodes run `ragon-serve` natively without Docker.

@@ -11,6 +11,7 @@ import type { QueuedSubmission } from "./protocol/v2/QueuedSubmission";
 import type { Thread } from "./protocol/v2/Thread";
 import type { UserInput } from "./protocol/v2/UserInput";
 import { lastUserTurn } from "./composer";
+import { wellFormed } from "./diff";
 import type { ThreadView, Update } from "./store";
 
 /** Stop the turn and its commands through the normal interrupt, discarding advisor previews already in transit. */
@@ -202,7 +203,7 @@ export const COMMIT_PROMPT = "Write a git commit message for the staged changes 
 /** A commit message from the diff, by the served model; the diff is cut to keep the question small. */
 export async function commitMessage(client: RpcClient, listen: Listen, root: string, model: string | null, diff: string, prompt: string = COMMIT_PROMPT): Promise<string> {
   const cut = diff.length > 40_000 ? `${diff.slice(0, 40_000)}\n… (the rest of the diff is left out)` : diff;
-  const answer = await askOnce(client, listen, { cwd: root, model, prompt: `${prompt}\n\n${cut}` });
+  const answer = await askOnce(client, listen, { cwd: root, model, prompt: wellFormed(`${prompt}\n\n${cut}`) });
   return cleanMessage(answer);
 }
 

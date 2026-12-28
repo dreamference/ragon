@@ -21,7 +21,13 @@ from dreamference.chat import image_search_sidecar as image_module
 from dreamference.chat import speech_sidecar as speech_module
 from dreamference.chat.image_search_sidecar import ImageSearchSidecar
 from dreamference.chat.sidecar_network import SIDECAR_NETWORK
-from dreamference.chat.speech_sidecar import STT_CONTAINER_NAME, STT_IMAGE, STT_MODEL, SpeechSidecar
+from dreamference.chat.speech_sidecar import (
+    STT_CONTAINER_NAME,
+    STT_HOST_PORT,
+    STT_IMAGE,
+    STT_MODEL,
+    SpeechSidecar,
+)
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController as Cli
 from tests.fake_docker import FakeDocker
 from tests.fake_model_hub import FakeModelHub
@@ -73,10 +79,10 @@ def test_voice_start_runs_the_container_on_the_sidecar_network_then_status_and_s
     assert "absent" in capsys.readouterr().out
 
 
-def test_voice_start_failure_prints_the_docker_error(docker, monkeypatch, capsys):
+def test_voice_start_failure_names_the_taken_port(docker, monkeypatch, capsys):
     monkeypatch.setenv("FAKE_DOCKER_RUN_FAILS", "port is already allocated")
     assert Cli._run_voice("start") == 1
-    assert "port is already allocated" in capsys.readouterr().out
+    assert f"port {STT_HOST_PORT} is already in use" in capsys.readouterr().out
 
 
 def test_voice_start_replaces_a_container_on_the_default_bridge(docker):

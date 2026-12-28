@@ -249,6 +249,10 @@ def test_release_assets_already_here_are_linked_behind_the_air_gap(level, releas
     assert (release_model.folder / "snapshots" / "r1" / "model.safetensors").exists()
 
 
+# What Docker says of a diffusion sidecar whose service has its port.
+SIDECAR_SAYS = {"inspect": "running 0\n", "logs": "[diffusion] serving m on :8001\n"}
+
+
 @pytest.mark.parametrize("missing", ["image", "weights"])
 def test_the_diffusion_sidecar_starts_nothing_that_would_fetch(level, missing, monkeypatch):
     runs = []
@@ -256,7 +260,9 @@ def test_the_diffusion_sidecar_starts_nothing_that_would_fetch(level, missing, m
     def run(argv, **_):
         runs.append(argv)
         absent = missing == "image" and argv[1:3] == ["image", "inspect"]
-        return SimpleNamespace(returncode=int(absent), stdout="", stderr="")
+        return SimpleNamespace(
+            returncode=int(absent), stdout=SIDECAR_SAYS.get(argv[1], ""), stderr=""
+        )
 
     monkeypatch.setattr(diffusion_module.subprocess, "run", run)
     monkeypatch.setattr(
@@ -273,7 +279,7 @@ def test_the_diffusion_sidecar_starts_nothing_that_would_fetch(level, missing, m
         # Only a missing image keeps it from starting here (it is fetched after the main model).
         assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is (missing != "image")
         ran = ["rm", "image"] if missing == "image" else ["rm", "image", "run"]
-        assert [argv[1] for argv in runs] == ran
+        assert [argv[1] for argv in runs if argv[1] not in SIDECAR_SAYS] == ran
 
 
 @pytest.mark.parametrize("missing", ["image", "weights"])
@@ -319,7 +325,7 @@ def test_a_diffusion_sidecar_with_everything_here_starts_and_never_pulls(level, 
 
     def run(argv, **_):
         runs.append(argv)
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout=SIDECAR_SAYS.get(argv[1], ""), stderr="")
 
     monkeypatch.setattr(diffusion_module.subprocess, "run", run)
     monkeypatch.setattr(
@@ -327,7 +333,8 @@ def test_a_diffusion_sidecar_with_everything_here_starts_and_never_pulls(level, 
     )
     manager = diffusion_module.DiffusionServerManager()
     assert manager.start_server(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
-    assert runs[-1][:2] == ["docker", "run"] and "--pull=never" in runs[-1]
+    (launch,) = [argv for argv in runs if argv[:2] == ["docker", "run"]]
+    assert "--pull=never" in launch
 
 
 # -- #2609: the command says what is missing ---------------------------------------------
@@ -639,7 +646,7 @@ def test_a_broken_diffusion_checkpoint_is_refused_only_behind_the_air_gap(
 
     def run(argv, **_):
         runs.append(argv[1])
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return SimpleNamespace(returncode=0, stdout=SIDECAR_SAYS.get(argv[1], ""), stderr="")
 
     monkeypatch.setattr(diffusion_module.subprocess, "run", run)
     _cached(hub, ModelMatrixRegistry.resolve_hf_repo(DEFAULT_DIFFUSION_MODEL_ALIAS), files)
@@ -651,7 +658,7 @@ def test_a_broken_diffusion_checkpoint_is_refused_only_behind_the_air_gap(
         assert "rm" not in runs
     else:
         assert start(DEFAULT_DIFFUSION_MODEL_ALIAS, DEFAULT_MODEL_ALIAS) is True
-        assert runs[-1] == "run"
+        assert runs.count("run") == 1
 
 
 @pytest.mark.parametrize("case", ["whole", "broken", "no drafter"])

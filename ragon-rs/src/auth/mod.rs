@@ -1490,6 +1490,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
             known = Some(info);
         }
     }
+    let mut primary_id = known.as_ref().map(|info| info.primary_id.clone()).unwrap_or_default();
     let mut accounts = if wants_pin(gate) {
         let accounts = known.as_ref().is_some_and(|info| info.accounts);
         if !accounts {
@@ -1504,6 +1505,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
                 // the form so an existing entry for another primary cannot be overwritten.
                 if let Some(info) = info {
                     switcher::set_active(codex_home, &info.primary_id)?;
+                    primary_id = info.primary_id;
                 }
                 true
             }
@@ -1536,6 +1538,7 @@ pub async fn start(gate: &str, codex_home: &Path, interactive: bool) -> anyhow::
         gate: gate.to_string(),
         node_name,
         primary_name,
+        primary_id,
         ca: ca.clone(),
         codex_home: codex_home.to_path_buf(),
         upgrade: screen::used_before(codex_home),

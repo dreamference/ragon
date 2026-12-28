@@ -1,5 +1,7 @@
 """Tests for the diffusion model sidecar: registry entry, manager, and serving script."""
 
+import subprocess
+
 import pytest
 
 from dreamference.hardware import (
@@ -68,10 +70,13 @@ def test_the_sidecar_hands_the_token_to_docker_run_in_its_environment(monkeypatc
 
     runs = []
 
-    class Done:
-        returncode, stderr = 0, ""
+    says = {"inspect": "running 0\n", "logs": "[diffusion] serving m on :8001\n"}
 
-    monkeypatch.setattr(dsm.subprocess, "run", lambda cmd, **kw: runs.append((cmd, kw)) or Done())
+    def docker(cmd, **kw):
+        runs.append((cmd, kw))
+        return subprocess.CompletedProcess(cmd, 0, says.get(cmd[1], ""), "")
+
+    monkeypatch.setattr(dsm.subprocess, "run", docker)
     monkeypatch.setattr(NodeJob, "node_airgap_level", classmethod(lambda cls: "off"))
     mgr = DiffusionServerManager()
     assert mgr.start_server(

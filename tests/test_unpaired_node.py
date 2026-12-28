@@ -37,6 +37,7 @@ from tests.test_node_report import (  # noqa: F401 - `started` is a fixture
     _raw,
     end_process,
     left_running,
+    release,
     started,
 )
 
@@ -109,6 +110,7 @@ class Gate:
         try:
             end_process(self.process)
         finally:
+            release(self.port)
             self.engine.stop()
 
 

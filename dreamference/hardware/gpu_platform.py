@@ -48,10 +48,15 @@ SYS_PLATFORM_LINUX: Final[str] = "linux"
 # the fast path, memory borrowed from system RAM is 4.5..7.3 % slower to decode, 29..32 % slower to
 # prefill and loads 3-5x slower. So the node needs the weights, the drafter and the KV page pool in
 # the carve-out, and Linux enough RAM beside it; it never silently borrows.
-STRIX_FULL_MIN_VRAM_GB: Final[float] = 48.0  # a 128 GB machine with 64 GiB reserved
-STRIX_FULL_MIN_RAM_GB: Final[float] = 24.0
-STRIX_ENTRY_MIN_VRAM_GB: Final[float] = 34.0  # a 64 GB machine with 36-40 GB reserved
+# One carve-out floor for every tier: the least `strix_paged_plan` gives one session (59.1 GB),
+# rounded up. A 64 GB machine cannot reserve that and keep RAM for Linux, so it is a client.
+STRIX_MIN_VRAM_GB: Final[float] = 60.0
+STRIX_FULL_MIN_RAM_GB: Final[float] = 24.0  # a 128 GB machine with 64 GiB reserved keeps 62 GiB
 STRIX_ENTRY_MIN_RAM_GB: Final[float] = 16.0
+STRIX_FIRMWARE_SETTING: Final[str] = (
+    "UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory: set 64 GB on a 128 GB "
+    "machine; a 64 GB machine is client only"
+)
 TIER_FULL: Final[str] = "full"
 TIER_ENTRY: Final[str] = "entry"
 
@@ -281,20 +286,16 @@ def strix_memory_verdict(memory: StrixHaloMemory) -> tuple[str | None, str]:
         f"RAM seen by Linux {memory.mem_total / 2**30:.1f} GiB "
         f"(machine {memory.nominal_total / 2**30:.0f} GiB)"
     )
-    if vram_gb >= STRIX_FULL_MIN_VRAM_GB and ram_gb >= STRIX_FULL_MIN_RAM_GB:
+    if vram_gb >= STRIX_MIN_VRAM_GB and ram_gb >= STRIX_FULL_MIN_RAM_GB:
         return TIER_FULL, facts
-    if vram_gb >= STRIX_ENTRY_MIN_VRAM_GB and ram_gb >= STRIX_ENTRY_MIN_RAM_GB:
+    if vram_gb >= STRIX_MIN_VRAM_GB and ram_gb >= STRIX_ENTRY_MIN_RAM_GB:
         return TIER_ENTRY, f"{facts}: an entry node, fewer simultaneous conversations"
-    setting = (
-        "UMA Frame Buffer Size / iGPU Memory / Variable Graphics Memory: set 64 GB on a 128 GB "
-        "machine, 36-40 GB on a 64 GB machine"
-    )
-    if vram_gb < STRIX_ENTRY_MIN_VRAM_GB:
+    if vram_gb < STRIX_MIN_VRAM_GB:
         why = (
-            f"the GPU carve-out is {vram_gb:.1f} GB, below the {STRIX_ENTRY_MIN_VRAM_GB:.0f} GB the "
-            "model, its drafter and the KV page pool need; Ragon never silently runs from "
-            "borrowed system RAM, which measured 29-32% slower to prefill, 4.5-7.3% slower to "
-            "decode and 3-5x slower to load"
+            f"the GPU carve-out is {vram_gb:.1f} GB, below the {STRIX_MIN_VRAM_GB:.0f} GB the "
+            "model, its drafter, the KV page pool and the engine's reserve need; Ragon never "
+            "silently runs from borrowed system RAM, which measured 29-32% slower to prefill, "
+            "4.5-7.3% slower to decode and 3-5x slower to load"
         )
     else:
         why = (
@@ -303,8 +304,8 @@ def strix_memory_verdict(memory: StrixHaloMemory) -> tuple[str | None, str]:
             "(the carve-out is too large)"
         )
     return None, (
-        f"{facts}: {why}. Set the firmware's {setting}. Ragon does not change firmware, "
-        "the boot loader or kernel arguments."
+        f"{facts}: {why}. Set the firmware's {STRIX_FIRMWARE_SETTING}. Ragon does not change "
+        "firmware, the boot loader or kernel arguments."
     )
 
 

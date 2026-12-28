@@ -11,9 +11,10 @@
 // hand-off itself. No Electron here.
 
 import crypto from "node:crypto";
+import type { Dirent } from "node:fs";
 import path from "node:path";
 
-import { GitError, git, printedPath } from "./git";
+import { GitError, git, gitPatch, printedPath } from "./git";
 import * as userFs from "./userfs";
 
 export interface ManagedWorktree {
@@ -129,8 +130,8 @@ const gitWith = (cwd: string, env: Record<string, string>, args: string[]) => gi
 
 /** Applies `snapshotSha`'s changes against its parent to `checkout`'s work tree (the index untouched). */
 async function applySnapshot(checkout: string, snapshotSha: string): Promise<void> {
-  const patch = await git(checkout, ["diff", "--binary", `${snapshotSha}^`, snapshotSha]);
-  if (patch.trim()) await git(checkout, ["apply", "--binary", "--whitespace=nowarn", "-"], patch);
+  const patch = await gitPatch(checkout, ["diff", "--binary", `${snapshotSha}^`, snapshotSha]);
+  if (patch.length) await git(checkout, ["apply", "--binary", "--whitespace=nowarn", "-"], patch);
 }
 
 export interface CreateOptions {
@@ -305,10 +306,96 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
   return removeChecked(sourceRoot, checkout, name);
 }
 
+/** The folders `tree` holds only as another repository's commit id (`-d`: the files, which may be very many, are not listed). */
+async function gitlinks(checkout: string, tree: string): Promise<{ folder: string; commit: string }[]> {
+  const listed = await git(checkout, ["ls-tree", "-r", "-d", "-z", "--full-tree", tree]);
+  return listed.split("\0").filter((line) => line.startsWith("160000 ")).map((line) => ({ folder: line.slice(line.indexOf("\t") + 1), commit: line.split(/[ \t]/)[2] }));
+}
+
+/** The commit a worktree was made at: the first line of its own HEAD log. Null when that line is gone (git drops old ones). */
+async function madeAt(checkout: string): Promise<string | null> {
+  const file = path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", "logs/HEAD"])).replace(/\r?\n$/, ""));
+  const first = await userFs.readText(file).catch(() => "");
+  return /^0+ ([0-9a-f]{40,64}) /.exec(first)?.[1] ?? null;
+}
+
+const isDotGit = (name: string) => name === ".git" || ((process.platform === "win32" || process.platform === "darwin") && name.toLowerCase() === ".git");
+
+/** What a directory entry is, without following symbolic links; refuses when the file system will not say. */
+async function entryKind(dir: string, entry: Dirent): Promise<"dir" | "link" | "other"> {
+  if (entry.isSymbolicLink()) return "link";
+  if (entry.isDirectory()) return "dir";
+  if (entry.isFile() || entry.isFIFO() || entry.isSocket() || entry.isCharacterDevice() || entry.isBlockDevice()) return "other";
+  const place = path.join(dir, entry.name);
+  const stat = await userFs.lstatOrNull(place);
+  if (!stat) {
+    if ((await userFs.present(place)) === false) return "other";
+    throw new GitError(`cannot read ${place}: the worktree is not removed`);
+  }
+  if (stat.isSymbolicLink()) return "link";
+  return stat.isDirectory() ? "dir" : "other";
+}
+
+/**
+ * The first repository (or non-empty uninitialised submodule folder) in `checkout` whose work goes with the folder, null when
+ * there is none (tracker #4773). `tree` is the snapshot, or HEAD: it holds a non-ignored repository only as a commit id, and
+ * omits ignored folders altogether. A clean submodule HEAD already had, or a clean repository in an ignored folder, is allowed
+ * when every commit and stash is on its remote (or at `made`, the commit the worktree was made at, for a shallow or tag-only
+ * submodule pin). Symbolic links are not followed; an unreadable folder refuses; each repository is asked by itself so `git`
+ * blanks the programs its own config names.
+ */
+async function nestedWork(checkout: string, tree: string | null, made: string | null): Promise<string | null> {
+  const root = await userFs.realPath(checkout);
+  const headLinks = tree ? await gitlinks(root, "HEAD") : [];
+  const treeLinks = !tree ? [] : tree === "HEAD" ? headLinks : await gitlinks(root, tree);
+  const links = new Set(treeLinks.map((link) => link.folder));
+  const known = new Set(headLinks.map((link) => link.folder));
+  const fetched = new Map((made ? await gitlinks(root, made) : []).map((link) => [link.folder, link.commit]));
+  const search = async (dir: string, rel: string): Promise<string | null> => {
+    const entries = (await userFs.readdir(dir)).sort((a, b) => a.name.localeCompare(b.name));
+    if (rel) {
+      const dotGit = entries.find((entry) => isDotGit(entry.name));
+      if (dotGit) {
+        if ((await entryKind(dir, dotGit)) === "link") return rel;
+        if (links.has(rel) && !known.has(rel)) return rel;
+        const ceiling = { GIT_CEILING_DIRECTORIES: path.dirname(dir) };
+        if (await gitWith(dir, ceiling, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return rel;
+        // Branches, the stash and a detached HEAD. Not tags: a clone brings tags no remote branch reaches.
+        const pin = known.has(rel) ? fetched.get(rel) : undefined;
+        if (await gitWith(dir, ceiling, ["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--exclude=refs/tags/*", "--all", "--not", "--remotes", ...(pin ? [pin] : [])])) return rel;
+        // A commit only a tag names is work when this clone's own HEAD was once there; a tag the clone brought never was.
+        const tagged = new Set((await gitWith(dir, ceiling, ["rev-list", "--tags", "--not", "--remotes", ...(pin ? [pin] : [])])).split(/\r?\n/).filter(Boolean));
+        if (tagged.size && (await gitWith(dir, ceiling, ["rev-list", "--walk-reflogs", "HEAD"])).split(/\r?\n/).some((commit) => tagged.has(commit))) return rel;
+        const hasHead = Boolean(await gitWith(dir, ceiling, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).catch(() => ""));
+        const inner = await nestedWork(dir, hasHead ? "HEAD" : null, null);
+        return inner ? `${rel}/${inner}` : null;
+      }
+      if (links.has(rel) && entries.length > 0) return rel;
+    }
+    for (const entry of entries) {
+      if (!rel && isDotGit(entry.name)) continue;
+      const child = rel ? `${rel}/${entry.name}` : entry.name;
+      const kind = await entryKind(dir, entry);
+      if (kind === "dir") {
+        const found = await search(path.join(dir, entry.name), child);
+        if (found) return found;
+      } else if (links.has(child)) {
+        return child;
+      }
+    }
+    return null;
+  };
+  return search(root, "");
+}
+
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
   let saved: string | null = null;
   // A snapshot that fails keeps the worktree: removing it then would lose the work it was to save.
-  if (name && (await userFs.exists(checkout))) saved = await snapshot(checkout, name);
+  if (name && (await userFs.exists(checkout))) {
+    saved = await snapshot(checkout, name);
+    const nested = await nestedWork(checkout, saved ?? "HEAD", await madeAt(checkout));
+    if (nested) throw new GitError(`${checkout} is not removed: ${nested} is a git repository of its own, with work a snapshot cannot keep. Move it out of the worktree, or commit and push a submodule's changes.`);
+  }
   try {
     await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
   } catch {

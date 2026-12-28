@@ -31,6 +31,7 @@ from dreamference.accounts.accounts_oauth import GET, POST, AccountsOauth
 from dreamference.accounts.accounts_parallel_server import AccountsParallelServer
 from dreamference.accounts.accounts_secondary import AccountsSecondary
 from dreamference.accounts.accounts_store import AccountsStore
+from dreamference.accounts.lifecycle import AccountLifecycle
 from dreamference.config.config_path_resolver import ConfigPathResolver
 from dreamference.config.dreamference_config import DreamferenceConfig
 from dreamference.config.ports import ACCOUNTS_PORT, DEFAULT_MODEL_PORT
@@ -457,6 +458,13 @@ class AccountsService:
         return HTTPServer((LISTEN_HOST, port), handler)
 
     @classmethod
+    def _sweep_removed(cls, life: AccountLifecycle) -> None:
+        try:
+            life.sweep()
+        except (AccountsError, OSError, ValueError, sqlite3.Error) as error:
+            cls.log(f"account erasure will retry: {type(error).__name__}")
+
+    @classmethod
     def main(cls, argv: list[str] | None = None) -> int:
         """Runs the service until interrupted.
 
@@ -528,6 +536,10 @@ class AccountsService:
         stop_feedback = Event()
         try:
             if isinstance(oauth, AccountsOauth):
+                life = AccountLifecycle(oauth.store)
+                cls._sweep_removed(life)
+                if isinstance(httpd, AccountsParallelServer):
+                    httpd.maintenance = lambda: cls._sweep_removed(life)
                 Thread(
                     target=oauth.remote_policy.feedback.sweep_until_stopped,
                     args=(stop_feedback, cls.log),

@@ -56,7 +56,8 @@ def test_every_record_has_a_row():
     [
         ("gb10", 0, 0, "gb10"),
         ("strix-halo-linux", 68 * GB, 60 * GB, "strix-halo-linux-full"),
-        ("strix-halo-linux", 38 * GB, 28 * GB, "strix-halo-linux-entry"),
+        ("strix-halo-linux", 68 * GB, 20 * GB, "strix-halo-linux-entry"),
+        ("strix-halo-linux", 38 * GB, 28 * GB, None),  # tracker #4747: starts no session
         ("strix-halo-linux", 8 * GB, 56 * GB, None),
         ("a typing error", 0, 0, None),
     ],

@@ -26,12 +26,11 @@ from node_gate_provenance import install_proving_writer
 from dreamference.hardware.gpu_platform import (
     KFD_SVM_CAPABILITY,
     STRIX_ENTRY_MIN_RAM_GB,
-    STRIX_ENTRY_MIN_VRAM_GB,
     STRIX_FULL_MIN_RAM_GB,
-    STRIX_FULL_MIN_VRAM_GB,
     STRIX_HALO_GFX_TARGET,
     STRIX_HALO_PCI_DEVICE,
     STRIX_HALO_PCI_VENDOR,
+    STRIX_MIN_VRAM_GB,
     STRIX_STUCK_GPU_MEMORY_BYTES,
 )
 
@@ -57,9 +56,8 @@ THRESHOLDS: Final[dict[str, str]] = {
     "KERNEL_FLOOR_MAINLINE": "6.18.4",
     "KERNEL_FLOOR_UBUNTU_HWE": "6.17.0-19",
     "KERNEL_FLOOR_UBUNTU_OEM": "6.14.0-1018",
-    "STRIX_FULL_MIN_VRAM_GB": f"{STRIX_FULL_MIN_VRAM_GB:.0f}",
+    "STRIX_MIN_VRAM_GB": f"{STRIX_MIN_VRAM_GB:.0f}",
     "STRIX_FULL_MIN_RAM_GB": f"{STRIX_FULL_MIN_RAM_GB:.0f}",
-    "STRIX_ENTRY_MIN_VRAM_GB": f"{STRIX_ENTRY_MIN_VRAM_GB:.0f}",
     "STRIX_ENTRY_MIN_RAM_GB": f"{STRIX_ENTRY_MIN_RAM_GB:.0f}",
     "STRIX_STUCK_GPU_BYTES": str(STRIX_STUCK_GPU_MEMORY_BYTES),
     "G1_HEALTH_LIMIT_S": "180",
@@ -517,14 +515,17 @@ def test_kernel_floor_check(
     assert code == (0 if expected_status == "pass" else 1)
 
 
+@pytest.mark.parametrize("vram_gib", [2, 40, 48])
 def test_hardware_kfd_carveout_stuck_vram_and_sparse_head_failures(
-    tmp_path: Path, stand_in: str
+    tmp_path: Path, stand_in: str, vram_gib: int
 ) -> None:
-    """G1 fails on factory 2 GB carve-out, stuck GPU memory when stopped, missing SVM, or dense head."""
+    """G1 fails on a carve-out that starts no session, stuck GPU memory, missing SVM, or dense head."""
     evidence = _write_full_evidence(tmp_path / "evidence")
 
-    # 1. Factory 2 GB Auto carve-out refused
-    fs_auto = _write_fake_strix_fs(tmp_path / "fs_auto", _FakeStrixSpec(vram_total=2 * 2**30))
+    # 1. A carve-out too small for one session is refused
+    fs_auto = _write_fake_strix_fs(
+        tmp_path / "fs_auto", _FakeStrixSpec(vram_total=vram_gib * 2**30)
+    )
     code, rows, _, _ = _run_gate(
         tmp_path,
         "--engine-url",

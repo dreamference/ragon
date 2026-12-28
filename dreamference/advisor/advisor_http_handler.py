@@ -2,9 +2,11 @@
 
 import json
 import subprocess
+from collections.abc import Iterable
 from contextlib import closing, suppress
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler
+from itertools import chain
 
 from dreamference.advisor.generation_error import GenerationError
 from dreamference.advisor.http_constants import (
@@ -58,19 +60,28 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
             return None
 
     def _stream(self, messages: list[dict], max_tokens: int) -> None:
-        self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", "text/event-stream")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.close_connection = True
+        """Sends the answer as it comes, its headers at once.
+
+        With drafts or 8-bit weights they wait until the stage generates: what fails before is raised,
+        with nothing sent.
+        """
         generator = self.server.generator  # type: ignore[attr-defined]
+        with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
+            first = [next(chunks, "")] if self.server.refusal else []  # type: ignore[attr-defined]
+            self._send_events(chain(first, chunks))
+
+    def _send_events(self, chunks: Iterable[str]) -> None:
+        self.close_connection = True
         try:
-            with closing(generator.stream(messages, max_tokens, self.connection)) as chunks:
-                for text in chunks:
-                    event = {"choices": [{"index": 0, "delta": {"content": text}}]}
-                    self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
-                    self.wfile.flush()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            for text in filter(None, chunks):
+                event = {"choices": [{"index": 0, "delta": {"content": text}}]}
+                self.wfile.write(f"data: {json.dumps(event)}\n\n".encode())
+                self.wfile.flush()
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
         except GenerationError as error:
@@ -81,6 +92,21 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
             # EOF without [DONE] signals failure; the HTTP headers were already sent.
             return
+
+    def _refusal(self) -> str:
+        """Why a pair with drafts or 8-bit weights takes no question now, or ""."""
+        refusal = self.server.refusal  # type: ignore[attr-defined]
+        return refusal() if refusal else ""
+
+    def _why(self, error: Exception) -> dict[str, str]:
+        """What to say of a question that got no answer.
+
+        Such a pair may have changed while the stage loaded; that says more than the stage's end.
+        """
+        if not isinstance(error, GenerationError):
+            return {"error": str(error)}
+        why = "" if error.reason else self._refusal()
+        return {"error": why} if why else error.body()
 
     def do_POST(self) -> None:
         """`/v1/chat/completions`: one completion through the stage program; one at a time."""
@@ -95,15 +121,21 @@ class AdvisorHttpHandler(BaseHTTPRequestHandler):
         if not busy.acquire(blocking=False):
             self._send(HTTPStatus.TOO_MANY_REQUESTS, {"error": "busy"})
             return
+        told: tuple = (GenerationError, OSError, subprocess.SubprocessError)
+        if self.server.refusal:  # type: ignore[attr-defined]
+            told += (ValueError, OverflowError)  # then also a record that is none
         try:
+            known = self.server.known  # type: ignore[attr-defined]
+            if why := known() if known else self._refusal():
+                raise GenerationError(why)  # before any stage starts and any header is sent
             messages, max_tokens, streaming = parsed
             if streaming:
                 self._stream(messages, max_tokens)
                 return
             text = self.server.generator.complete(messages, max_tokens)  # type: ignore[attr-defined]
-        except (GenerationError, OSError, subprocess.SubprocessError) as error:
-            body = error.body() if isinstance(error, GenerationError) else {"error": str(error)}
-            self._send(HTTPStatus.SERVICE_UNAVAILABLE, body)
+        except told as error:
+            with suppress(OSError):  # the client may have left, and so ended it
+                self._send(HTTPStatus.SERVICE_UNAVAILABLE, self._why(error))
             return
         finally:
             busy.release()

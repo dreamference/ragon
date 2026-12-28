@@ -12,8 +12,20 @@ class AdvisorEngine(Protocol):
     def unavailable(self) -> str:
         """Why this box has no engine to run, or "" when it has one."""
 
+    def cannot_draft(self, model_dir: Path | None, half: int) -> str:
+        """Why this box cannot draft, or ""; without `model_dir` only the program is asked."""
+
+    def cannot_hold_8bit(self) -> str:
+        """Why the program here cannot hold its weights at 8 bits, or ""."""
+
+    def port_refusal(self, half: int) -> str:
+        """Why another program keeps `half` from its ports, or ""; asked while nothing is changed yet."""
+
     def load(self, model_dir: Path, half: int) -> None:
         """Loads this box's half from `model_dir`; returns once it listens, else raises."""
+
+    def admit_drafts(self, model_dir: Path) -> None:
+        """Raises a RuntimeError when a question to half 0 finds no memory for its drafts; loads nothing."""
 
     def unload(self) -> None:
         """Stops the engine and any running answer; returns once their memory is free."""

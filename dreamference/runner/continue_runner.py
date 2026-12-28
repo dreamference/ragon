@@ -9,10 +9,12 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from dreamference.config import DreamferenceConfig
+from dreamference.node.service_key import ServiceKey, set_windows_acl
 from dreamference.runner.continue_installer import ContinueInstaller
 from dreamference.runner.vllm_readiness_waiter import VLLMReadinessWaiter
 from dreamference.vllm_server import VLLMServerManager
@@ -51,6 +53,8 @@ class ContinueRunner:
         # every autocomplete request named a model that did not exist.
         tab_model = hf_model
 
+        key = ServiceKey.read() if ServiceKey.local_endpoint(self.config.vllm_host) else None
+        auth = {"apiKey": key} if key else {}
         config_data: dict[str, Any] = {
             "models": [
                 {
@@ -58,7 +62,7 @@ class ContinueRunner:
                     "provider": "openai",
                     "model": hf_model,
                     "apiBase": f"{self.config.vllm_host.rstrip('/')}/v1/",
-                    "apiKey": "gb10-local-token",
+                    **auth,
                 }
             ],
             "tabAutocompleteModel": {
@@ -66,31 +70,46 @@ class ContinueRunner:
                 "provider": "openai",
                 "model": tab_model,
                 "apiBase": f"{self.config.vllm_host.rstrip('/')}/v1/",
-                "apiKey": "gb10-local-token",
+                **auth,
             },
         }
 
-        if config_path.exists():
-            merged = False
-            try:
-                with Path(config_path).open(encoding="utf-8") as f:
-                    existing = json.load(f)
-                if isinstance(existing, dict):
-                    existing["models"] = config_data["models"]
-                    existing["tabAutocompleteModel"] = config_data["tabAutocompleteModel"]
-                    config_data = existing
-                    merged = True
-            except (OSError, ValueError):
-                merged = False
-            if not merged:
-                # Continue reads JSON with comments, which json.load cannot: keep the user's file
-                # rather than lose it to ours.
-                shutil.copy2(config_path, config_path.with_name("config.json.bak"))
-
-        with Path(config_path).open("w", encoding="utf-8") as f:
-            json.dump(config_data, f, indent=2)
+        # Restrict the staging directory before putting any credentials in it. Replacing
+        # only completed files also keeps the last working config after a failed write.
+        with tempfile.TemporaryDirectory(dir=continue_dir) as directory:
+            staging = Path(directory)
+            set_windows_acl(staging)
+            config_data = self._merge_or_back_up(config_path, config_data, staging)
+            new_config = staging / "config.json"
+            new_config.touch(mode=0o600)
+            set_windows_acl(new_config)
+            with new_config.open("w", encoding="utf-8") as handle:
+                json.dump(config_data, handle, indent=2)
+            new_config.replace(config_path)
 
         return config_path
+
+    @staticmethod
+    def _merge_or_back_up(path: Path, settings: dict[str, Any], staging: Path) -> dict[str, Any]:
+        """Merge readable settings or preserve the original bytes in a private backup."""
+        if not path.exists():
+            return settings
+        try:
+            existing = json.loads(path.read_bytes())
+        except ValueError:
+            existing = None
+        if isinstance(existing, dict):
+            existing.update(settings)
+            return existing
+        backup = path.with_suffix(".json.bak")
+        if backup.exists():
+            backup = backup.with_name(f"{backup.name}.{staging.name}")
+        copy = staging / "backup"
+        copy.touch(mode=0o600)
+        set_windows_acl(copy)
+        shutil.copyfile(path, copy)
+        copy.replace(backup)
+        return settings
 
     def run_session(self, prompt: str | None = None, debug: bool = False) -> int:
         """Configures Continue, checks vLLM health, installs extension, and opens VS Code.

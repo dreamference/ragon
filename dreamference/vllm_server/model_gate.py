@@ -26,9 +26,10 @@ from dreamference import toml_reader
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
 from dreamference.config.host_mount_sources import HostMountSources
+from dreamference.config.port_claim import PortClaim
 from dreamference.config.ports import ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET
 from dreamference.vllm_server.adapter_serving import AdapterServing
-from dreamference.vllm_server.model_gate_door import FORGE_FILE, FORGE_GATEWAY
+from dreamference.vllm_server.model_gate_door import FORGE_FILE, FORGE_GATEWAY, ModelGateDoor
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
 from dreamference.vllm_server.model_gate_nodes import PACKAGE_DIR
 from dreamference.vllm_server.model_gate_pdf import LIBRARY_NAME
@@ -65,6 +66,11 @@ TLS_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_tls.py")
 LISTENER_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_listener.py")
 # The primary's door in front of the gate (FRONTDOOR R9), copied beside it too.
 DOOR_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_door.py")
+# What a gate says and does about a port that another program holds, copied too.
+PORT_SOURCES: Final[tuple[Path, ...]] = (
+    Path(__file__).parents[1] / "config" / "port_claim.py",
+    Path(__file__).parents[1] / "config" / "port_taken_error.py",
+)
 # The credential check (§10 of the auth spec), copied beside it too.
 AUTH_SOURCE: Final[Path] = Path(__file__).with_name("model_gate_auth.py")
 AUTH_FILE: Final[str] = "auth.json"
@@ -156,6 +162,8 @@ PUBLIC_BIND_ADDRESS: Final[str] = "0.0.0.0"
 LOCAL_ONLY_SETTING: Final[str] = "model_port_local"
 
 GATE_MEMORY: Final[str] = "256m"
+# What a container's own user sees of the files its processes hold open.
+OPEN_FILES: Final[str] = "ls -l /proc/[0-9]*/fd 2>/dev/null"
 GATE_CPUS: Final[str] = "2"
 DEFAULT_PAUSE_S: Final[int] = 3600
 # How long a started gate has to answer its probe before the engine serves the port itself.
@@ -236,6 +244,62 @@ class ModelGate:
             if port + NODE_LINK_PORT_OFFSET <= MAX_PORT
             else port - NODE_LINK_PORT_OFFSET
         )
+
+    @classmethod
+    def require_ports(cls, port: int, gate: bool = True) -> None:
+        """Ends a start one of whose ports another program holds, before it changes anything.
+
+        A port that the gate or the engine being replaced holds is free for the new one.
+
+        Args:
+            port: The public port of the launch.
+            gate: Whether the gate takes it, and the engine the one behind it.
+
+        Raises:
+            SystemExit: A port is taken; it is named on the terminal.
+        """
+        from dreamference.node.cluster_tls import ClusterTls
+
+        engine, own = f"dreamference-vllm-{port}", cls.container_name(port)
+        wanted: list[tuple[str, int, tuple[str, ...]]] = [
+            (cls.public_address(), port, (own, engine))
+        ]
+        if gate:
+            if cls.local_only() and sys.platform.startswith("linux"):
+                wanted += [(at, port, (own, engine)) for at in ModelGateDoor.docker_gateways()]
+            wanted.append((ENGINE_BIND_ADDRESS, cls.engine_port(port), (engine,)))
+            if ClusterTls.has_node_files():
+                wanted.append((PUBLIC_BIND_ADDRESS, cls.link_port(port), (own,)))
+        for address, number, holders in wanted:
+            if PortClaim.taken(address, number) and not cls.holds(holders, address, number):
+                print(  # noqa: T201 - console output of server start
+                    f"❌ The model server was not started: {PortClaim.advice(number)}"
+                )
+                raise SystemExit(1)
+
+    @classmethod
+    def holds(cls, containers: tuple[str, ...], address: str, port: int) -> bool:
+        """Whether these containers are proven to be all that listens there, on this machine's network."""
+        own: set[str] = set()
+        for container in containers:
+            found = subprocess.run(
+                ["docker", "inspect", "-f", "{{.State.Pid}}", container],
+                capture_output=True,
+                text=True,
+            )
+            pid = found.stdout.strip()
+            if found.returncode != 0 or not pid.isdecimal() or not int(pid):
+                continue
+            with contextlib.suppress(OSError):  # another account's process, as the engine's is
+                own |= PortClaim.sockets(int(pid))
+            # Asked inside as well: there the container's own user may see them.
+            seen = subprocess.run(
+                ["docker", "exec", container, "sh", "-c", OPEN_FILES],
+                capture_output=True,
+                text=True,
+            )
+            own |= PortClaim.inodes(seen.stdout or "")
+        return PortClaim.held_only_by(own, address, port)
 
     @classmethod
     def container_name(cls, port: int) -> str:
@@ -479,6 +543,7 @@ class ModelGate:
             TLS_SOURCE,
             LISTENER_SOURCE,
             DOOR_SOURCE,
+            *PORT_SOURCES,
             AUTH_SOURCE,
             *RAW_USAGE_SOURCES,
             Path(__file__).with_name("model_gate_usage_policy.py"),

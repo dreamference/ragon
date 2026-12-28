@@ -47,7 +47,8 @@ export function parseDiff(text: string): FileDiff[] {
   // Lines the current hunk still has to come, by its header: past them, a `---` line starts a file.
   let oldLeft = 0;
   let newLeft = 0;
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  // Git headers end in LF. In that format a CR on a hunk line belongs to the file.
+  const lines = text.split(/^[^\n]*\r\n/.test(text) ? /\r?\n/ : "\n");
   if (lines[lines.length - 1] === "") lines.pop();
   for (let index = 0; index < lines.length; index++) {
     const line = lines[index];
@@ -138,12 +139,19 @@ export function hunkPatch(file: FileDiff, index: number): string {
  */
 export function editable(file: FileDiff, index: number): boolean {
   const hunk = file.hunks[index];
-  return Boolean(hunk) && !file.binary && file.status !== "deleted" && !hunk.lines.some((line) => line.kind === "note");
+  if (!hunk || file.binary || file.status === "deleted" || hunk.lines.some((line) => line.kind === "note")) return false;
+  // The text box cannot show which lines ended in CRLF, so a hunk that mixes CRLF and LF is not edited.
+  const now = newSide(hunk);
+  return now.every((line) => line.endsWith("\r")) || !now.some((line) => line.endsWith("\r"));
+}
+
+function newSide(hunk: Hunk): string[] {
+  return hunk.lines.filter((line) => line.kind === "context" || line.kind === "add").map((line) => line.text);
 }
 
 /** The lines the hunk covers in the file as it is now: its context and its additions, in order. */
 export function hunkNewText(hunk: Hunk): string {
-  return hunk.lines.filter((line) => line.kind === "context" || line.kind === "add").map((line) => line.text).join("\n");
+  return newSide(hunk).map((line) => line.replace(/\r$/, "")).join("\n");
 }
 
 /**
@@ -158,8 +166,10 @@ export function editPatch(file: FileDiff, index: number, edited: string): string
   const before = hunkNewText(hunk);
   const after = edited.replace(/\r\n/g, "\n").replace(/\n$/, "");
   if (after === before) return null;
-  const oldLines = hunk.lines.filter((line) => line.kind === "context" || line.kind === "add").map((line) => line.text);
-  const newLines = after === "" ? [] : after.split("\n");
+  const oldLines = newSide(hunk);
+  // A CRLF file keeps its line endings: the text box gives the edited lines without them.
+  const eol = oldLines.length && oldLines.every((line) => line.endsWith("\r")) ? "\r" : "";
+  const newLines = after === "" ? [] : after.split("\n").map((line) => line + eol);
   // The lines the edit kept at either end are the patch's context, as git expects; what is left between
   // them is replaced. An edit of a hunk's first or last line leaves no context there, which git takes
   // only with --unidiff-zero (`zeroContext`); the removed lines are still checked against the file.
@@ -242,7 +252,15 @@ export interface ReviewComment {
 export function commentsMessage(comments: ReviewComment[]): string {
   if (comments.length === 0) return "";
   const items = comments.map((comment) => `- ${comment.path}:${comment.line}${comment.side === "old" ? " (removed line)" : ""} \`${comment.quote.trim().slice(0, 120)}\`: ${comment.text.trim()}`);
-  return `Please address these review comments:\n${items.join("\n")}`;
+  return wellFormed(`Please address these review comments:\n${items.join("\n")}`);
+}
+
+/**
+ * Diff text on its way to the model: a byte that is not UTF-8 travels in a patch as an unpaired
+ * surrogate (electron/src/git.ts), which the engine's JSON reader refuses.
+ */
+export function wellFormed(text: string): string {
+  return text.replace(/\p{Surrogate}/gu, "\uFFFD");
 }
 
 /**
