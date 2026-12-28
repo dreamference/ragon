@@ -124,15 +124,22 @@ def test_g6_compares_candidate_against_pinned_gb10_observations(
 ) -> None:
     def write_side(name: str, flip: bool) -> Path:
         path = tmp_path / name
-        meta = {"candidate": CANDIDATE, "held_out_nll": [8, 12], "held_out_tokens": [10, 10]}
+        meta = {
+            "candidate": CANDIDATE,
+            "held_out_sha256": "a" * 64,
+            "held_out_nll": [8, 12],
+            "held_out_tokens": [10, 10],
+        }
         meta["agentlong"] = [[50, 10], [60, 10]] if name == "gb10" else [[55, 10], [55, 10]]
         with path.open("w", encoding="utf-8") as output:
             print(json.dumps(meta), file=output)
             for i in range(2490):
                 # The real checker aligns each teacher-forced prompt and position before scoring.
                 logits = [2, 3, 1, 0, -1, -2] if flip and i == 0 else [3, 2, 1, 0, -1, -2]
-                row = [i % 54, (25000 if i < 1245 else 64000) + i // 54, logits]
-                print(json.dumps(row), file=output)
+                print(json.dumps([0, i % 54, i // 54, logits]), file=output)
+            for context in (25000, 64000):
+                for position in range(context, context + 4):
+                    print(json.dumps([context, 0, position, [3, 2, 1, 0, -1, -2]]), file=output)
         return path
 
     reference = write_side("gb10", False)
@@ -160,6 +167,7 @@ def test_g6_compares_candidate_against_pinned_gb10_observations(
     assert keys["top1_flips"] == str(int(broken))
     assert keys["max_flip_gap_nats"] == str(int(broken))
     assert keys["top5_agreement"] == "1"
+    assert "e" not in keys["mean_kl_nats"]
     assert (float(keys["mean_kl_nats"]) > 0) == broken
     assert keys["kl_grows_with_position"] == "0"
     assert keys["ppl_ratio"] == "1"
@@ -213,3 +221,35 @@ def test_g8_requires_vision_structured_and_batch_of_two(tmp_path: Path, failure:
     else:
         assert result.returncode == 0, result.stderr
         assert _keys(tmp_path, "G8") == {"server_tests_pass": "1"}
+
+
+def test_mac_prepare_selects_platform_probes_and_preserves_canonical_rows(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    probes = scripts / "node_gate_probes"
+    probes.mkdir(parents=True)
+    evidence_script = scripts / "node_gate_evidence.sh"
+    evidence_script.write_bytes((ROOT / "scripts/node_gate_evidence.sh").read_bytes())
+    for name in ("G4", "G4-mac", "G5", "G12"):
+        script = probes / f"{name}.sh"
+        script.write_text(f"#!/bin/bash\nprintf 'observed={name}\\n'\n", encoding="utf-8")
+        script.chmod(0o755)
+    result = subprocess.run(
+        [
+            "bash",
+            "-c",
+            'source "$1"; work="$2"; node_gate_prepare mac; node_gate_prov_ok "$work/evidence/G4.env"',
+            "fixture",
+            str(evidence_script),
+            str(tmp_path),
+        ],
+        env={**os.environ, **ENV},
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert _keys(tmp_path, "G4") == {"observed": "G4-mac"}
+    assert _keys(tmp_path, "G12") == {"observed": "G12"}
+    assert not (tmp_path / "evidence/G4-mac.env").exists()
+    assert not (tmp_path / "evidence/G5.env").exists()
