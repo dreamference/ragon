@@ -5,6 +5,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\remove-node-tree.tests.ps1
 #
 # It works in a new folder under TEMP and needs no elevation. Plain PowerShell 5.1, no Pester.
+# It turns the backup and restore privileges of its own process off, where the token holds them.
 param([string]$Script)
 $ErrorActionPreference = "Stop"
 if (-not $Script) { $Script = Join-Path $PSScriptRoot "..\..\install.ps1" }
@@ -22,6 +23,41 @@ $Pieces = @($Tree.EndBlock.Statements | Where-Object {
 Check "install.ps1 has the function under test" $Pieces.Count 1
 Invoke-Expression ($Pieces -join "`n")
 
+# Windows opens a file with backup intent to set its attributes, so an enabled restore privilege
+# passes over any access list, a deny entry included. An administrator's SSH logon has it enabled;
+# the console an administrator elevates to run the installer has it disabled, as this process has
+# from here on. Disabling takes no elevation and changes nothing outside this process.
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class RagonTestPrivilege {
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct State { public int Count; public long Luid; public int Attributes; }
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool OpenProcessToken(IntPtr process, int access, out IntPtr token);
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool LookupPrivilegeValue(string system, string name, out long luid);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    static extern bool AdjustTokenPrivileges(IntPtr token, bool all, ref State state, int size, IntPtr old, IntPtr length);
+    // A privilege the token does not hold is not an error: it is not enabled either.
+    public static void Disable(string name) {
+        IntPtr token;
+        if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) throw new Win32Exception();
+        try {
+            State state = new State();
+            state.Count = 1;
+            if (!LookupPrivilegeValue(null, name, out state.Luid)) throw new Win32Exception();
+            if (!AdjustTokenPrivileges(token, false, ref state, 0, IntPtr.Zero, IntPtr.Zero)) throw new Win32Exception();
+        } finally { CloseHandle(token); }
+    }
+}
+'@
+[RagonTestPrivilege]::Disable("SeBackupPrivilege")
+[RagonTestPrivilege]::Disable("SeRestorePrivilege")
+
 $Temp = Join-Path ([IO.Path]::GetTempPath()) ("ragon tree " + [Guid]::NewGuid().ToString("N"))
 $Node = Join-Path $Temp "node"
 $Outside = Join-Path $Temp "outside"
@@ -34,8 +70,9 @@ try {
     Set-Content -LiteralPath (Join-Path $Outside "kept") -Value "kept"
     & "$env:SystemRoot\System32\cmd.exe" /c mklink /J (Join-Path $Node "link") $Outside | Out-Null
     # As ragon-rs/supervisor/src/private_file.rs leaves it: one account named, nothing inherited.
-    # A service SID that nobody running this test is.
-    & "$env:SystemRoot\System32\icacls.exe" $Private /inheritance:r /grant:r "*S-1-5-80-1-2-3-4-5:F" | Out-Null
+    # LOCAL SERVICE stands for the service's account: nobody running this test is it, and icacls
+    # refuses a SID that names no account (status 1332).
+    & "$env:SystemRoot\System32\icacls.exe" $Private /inheritance:r /grant:r "*S-1-5-19:F" | Out-Null
     Check "the private file is closed" $LASTEXITCODE 0
     $Refused = $false
     try { [IO.File]::SetAttributes($Private, [IO.FileAttributes]::Normal) } catch [UnauthorizedAccessException] { $Refused = $true }
@@ -50,4 +87,5 @@ try {
     if (Test-Path -LiteralPath $Private) { & "$env:SystemRoot\System32\icacls.exe" $Private /reset | Out-Null }
     if (Test-Path -LiteralPath (Join-Path $Node "link")) { [IO.Directory]::Delete((Join-Path $Node "link")) }
     Remove-Item -Recurse -Force -LiteralPath $Temp -ErrorAction SilentlyContinue
+    Write-Host "fixture left behind: $(Test-Path -LiteralPath $Temp)"
 }
