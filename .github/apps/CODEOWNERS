@@ -171,7 +171,9 @@
 /tests/test_amd_linux_ci.py                    @dreamference/release
 /tests/test_amd_linux_release_check.py         @dreamference/release
 /scripts/macos/                                 @dreamference/release @dreamference/security
+/scripts/readme_badges.py                       @dreamference/docs
 /scripts/release_notes.py                       @dreamference/release
+/scripts/share_card.py                          @dreamference/docs
 /docs/releases/test-release/notes.json          @dreamference/release
 /scripts/release_asset_check.py                 @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
@@ -706,6 +708,7 @@
 /.github/workflows/desk-bundles.yml             @dreamference/release @dreamference/security
 /.github/workflows/ide-extension.yml            @dreamference/release @dreamference/security
 /tests/test_readme_perf_table.py                @dreamference/docs
+/tests/test_readme_top.py                      @dreamference/docs
 /tests/test_egress_audit_auth.py                @dreamference/quality
 /dreamference/audit/auth_trace.py              @dreamference/security
 /ragon-rs/tests/auth_old_gate.rs                 @dreamference/security

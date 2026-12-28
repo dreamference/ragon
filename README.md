@@ -7,14 +7,19 @@ An open-source Codex fork that runs entirely on your DGX Spark, Apple silicon Ma
   <img src="images/ragon-logo-light-outlined.svg" alt="Ragon" width="320">
 </picture>
 
-[![GitHub stars](https://img.shields.io/github/stars/dreamference/ragon?style=flat&label=GitHub&color=FFB400)](https://github.com/dreamference/ragon)
-[![Latest release](https://img.shields.io/github/v/release/dreamference/ragon?label=release&color=FF6B35)](https://github.com/dreamference/ragon/releases/latest)
+<a href="https://github.com/dreamference/ragon/releases/latest"><img src="images/readme/badge-release.svg" alt="Latest release"></a>
+<a href="LICENSE"><img src="images/readme/badge-licence.svg" alt="Licence: AGPL-3.0"></a>
+<a href="https://ragon.dreamference.ai/docs/get-started/system-requirements/"><img src="images/readme/badge-platforms.svg" alt="Platforms: DGX Spark, macOS, Windows, Linux"></a>
 
 # Match Anthropic and OpenAI on hardware you own. Fully compatible with Claude and Codex.
+
+<!-- demo-clip -->
 
 **Ragon runs AI on your own machine, with no cloud account.**
 
 Runs on DGX Spark, Linux and Windows 11 on AMD Ryzen AI Max, and Apple silicon Mac. Connect from Mac, Windows or Linux.
+
+**Star this repository** to keep it on your list for new releases and to help others find it.
 
 <a href="https://ragon.dreamference.ai/docs/get-started/installation/"><img src="images/readme/install.svg" alt="Install" height="40"></a>&nbsp;
 <a href="https://ragon.dreamference.ai/docs/get-started/system-requirements/"><img src="images/readme/check-machine.svg" alt="Check if your machine can run Ragon" height="40"></a>&nbsp;
@@ -37,19 +42,31 @@ Runs on DGX Spark, Linux and Windows 11 on AMD Ryzen AI Max, and Apple silicon M
 
 </div>
 
+## Install
+
 macOS and Linux
+
+```bash
+curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash
+```
+
+Windows 11 via PowerShell
+
+```powershell
+irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 | iex
+```
+
+On a DGX Spark, or a supported AMD Ryzen AI Max machine with Linux, the first command installs the node: the server and the model, about 22 GB (it may ask for your sudo password). On other computers both commands install the client, which needs a node on your network. A Mac or Windows PC becomes a node only when you ask for it. Windows builds are a preview and not code-signed yet, so Smart App Control must be off. [Every option](https://ragon.dreamference.ai/docs/get-started/installation/)
+
+To check a machine first (installs nothing):
 
 ```bash
 curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/fit.sh | sh
 ```
 
-Windows via PowerShell
-
 ```powershell
 irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 | iex
 ```
-
-These commands only check your machine; they install nothing. To install, use the command on the install page: [Install](https://ragon.dreamference.ai/docs/get-started/installation/)
 
 | Chip and memory | Tier | Fit check: reading | Fit check: writing | Conversations at once | Source date |
 |---|---|---|---|---|---|
