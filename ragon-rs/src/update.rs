@@ -1719,7 +1719,7 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
         match asset {
             None => println!("ℹ️  release {tag} carries no desktop app for this machine; keeping the installed one"),
             Some(_) if (source.app_running)() => println!(
-                "⚠️  The desktop app is running, so it was not updated: quit Ragon, then run `ragon update` again"
+                "⚠️  The desktop app is running or could not be looked for, so it was not updated: quit Ragon, then run `ragon update` again"
             ),
             Some(asset) => {
                 let expected = parse_sums(&String::from_utf8_lossy(&all_sums))
