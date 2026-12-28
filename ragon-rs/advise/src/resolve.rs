@@ -255,5 +255,10 @@ pub fn hook_registration(resolved: Option<&Resolved>, level: Level, binary: &str
         "command": format!("{} advise --hook SessionStart", shell_word(binary)),
         "timeout_sec": START_TIMEOUT_SECS,
     });
-    vec![entry("PostToolUse"), entry("Stop"), start]
+    let prompt = json!({
+        "event": "UserPromptSubmit",
+        "command": format!("{} advise --hook UserPromptSubmit", shell_word(binary)),
+        "timeout_sec": START_TIMEOUT_SECS,
+    });
+    vec![entry("PostToolUse"), entry("Stop"), start, prompt]
 }

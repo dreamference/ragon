@@ -1977,6 +1977,7 @@ fn an_inherited_deletion_is_no_change_to_review_when_its_folder_is_written() {
     inherited_changes(&b.dir);
     git(&b.dir, &["checkout", "--quiet", "--", "edited.txt", "data.bin"]);
     session_starts(&b, "startup");
+    std::fs::write(b.dir.join(".git/info/exclude"), "docs/untracked.tmp\n").unwrap();
     std::fs::write(b.dir.join("docs/untracked.tmp"), "").unwrap();
     read_only_turn_ends(&b, written(&b.dir.join("docs")));
     assert_eq!(asked(&stub), 0);
@@ -2093,7 +2094,7 @@ fn a_slow_git_holds_the_start_of_a_session_for_two_seconds_at_most() {
 fn shell_created_files_are_reviewed_and_private_inputs_stay_out_of_the_diff() {
     let stub = Stub::start(Mode::Normal, vec![]);
     let b = session_box(&stub);
-    let outside = tempfile::tempdir().unwrap();
+    let _outside = tempfile::tempdir().unwrap();
     git(&b.dir, &["init", "--quiet"]);
     std::fs::write(b.dir.join(".gitignore"), "ignored.env\nrollout.jsonl\nadvisor/\n").unwrap();
     git(&b.dir, &["add", "--", ".gitignore"]);
@@ -2105,7 +2106,7 @@ fn shell_created_files_are_reviewed_and_private_inputs_stay_out_of_the_diff() {
     std::fs::write(b.dir.join("ignored.env"), "ignore-marker-should-stay-private\n").unwrap();
     #[cfg(unix)]
     {
-        let target = outside.path().join("outside.txt");
+        let target = _outside.path().join("outside.txt");
         std::fs::write(&target, "outside-marker-should-stay-private\n").unwrap();
         std::os::unix::fs::symlink(&target, b.dir.join("escape.txt")).unwrap();
     }
@@ -2120,7 +2121,7 @@ fn shell_created_files_are_reviewed_and_private_inputs_stay_out_of_the_diff() {
         assert!(!packet.body.contains("fixture-should-stay-private"));
         assert!(!packet.body.contains("ignore-marker-should-stay-private"));
         assert!(!packet.body.contains("outside-marker-should-stay-private"));
-        assert!(!packet.body.contains(&*outside.path().to_string_lossy()));
+        assert!(!packet.body.contains(&*_outside.path().to_string_lossy()));
     }
 }
 

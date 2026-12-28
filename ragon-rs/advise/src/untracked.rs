@@ -14,7 +14,7 @@ pub(crate) fn read(
     private: &[PathBuf],
     deadline: Instant,
     names: impl Read,
-    mut include: impl FnMut(&str, &str, &str),
+    mut include: impl FnMut(&str, &str, &str) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut names = BufReader::new(names);
     let mut name = Vec::new();
@@ -24,12 +24,14 @@ pub(crate) fn read(
         }
         let bytes = name.strip_suffix(&[0]).unwrap_or(&name);
         if let Some(path) = relative_path(bytes)
-            && !private.iter().any(|entry| root.join(path).starts_with(entry))
+            && !private
+                .iter()
+                .any(|entry| root.join(path).starts_with(entry))
             && let Some(mut file) = open_file(root, path)
         {
             let label = format!("{:?}", String::from_utf8_lossy(bytes));
             let (hash, text) = content(&mut file, deadline)?;
-            include(&label, &hash, &text);
+            include(&label, &hash, &text)?;
         }
         name.clear();
     }
@@ -42,8 +44,10 @@ fn relative_path(bytes: &[u8]) -> Option<&Path> {
     #[cfg(not(unix))]
     let path = Path::new(std::str::from_utf8(bytes).ok()?);
     (!path.as_os_str().is_empty()
-        && path.components().all(|part| matches!(part, Component::Normal(name) if name != ".git")))
-        .then_some(path)
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(name) if name != ".git")))
+    .then_some(path)
 }
 
 fn content(file: &mut File, deadline: Instant) -> io::Result<(String, String)> {
@@ -91,7 +95,11 @@ fn open_file(root: &Path, path: &Path) -> Option<File> {
     while let Some(Component::Normal(name)) = parts.next() {
         let name = std::ffi::CString::new(name.as_bytes()).ok()?;
         let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC;
-        let flags = if parts.peek().is_some() { flags | libc::O_DIRECTORY } else { flags };
+        let flags = if parts.peek().is_some() {
+            flags | libc::O_DIRECTORY
+        } else {
+            flags
+        };
         // Each component is opened relative to its already opened parent without following links.
         let fd = unsafe { libc::openat(parent.as_raw_fd(), name.as_ptr(), flags) };
         if fd < 0 {
@@ -106,19 +114,34 @@ fn open_file(root: &Path, path: &Path) -> Option<File> {
 #[cfg(windows)]
 fn open_file(root: &Path, path: &Path) -> Option<File> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
-    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OPEN_REPARSE_POINT, GetFinalPathNameByHandleW};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_OPEN_REPARSE_POINT, GetFinalPathNameByHandleW,
+    };
 
     let expected = root.join(path);
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&expected).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&expected)
+        .ok()?;
     if !file.metadata().ok()?.is_file() {
         return None;
     }
     // Check the opened handle before reading. An ancestor may have been replaced by a junction.
     let mut buf = vec![0; 32768];
-    let length = unsafe { GetFinalPathNameByHandleW(file.as_raw_handle() as _, buf.as_mut_ptr(), buf.len() as u32, 0) } as usize;
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle() as _,
+            buf.as_mut_ptr(),
+            buf.len() as u32,
+            0,
+        )
+    } as usize;
     if length == 0 || length >= buf.len() {
         return None;
     }
     let final_path = String::from_utf16(&buf[..length]).ok()?;
-    final_path.eq_ignore_ascii_case(&expected.to_string_lossy()).then_some(file)
+    final_path
+        .eq_ignore_ascii_case(&expected.to_string_lossy())
+        .then_some(file)
 }

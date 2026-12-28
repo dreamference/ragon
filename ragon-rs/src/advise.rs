@@ -2,7 +2,7 @@
 //! section 3). The logic is the `ragon-advise` crate; this file reads stdin and the environment and adds
 //! the compaction ledger to the packet.
 //!
-//! `ragon advise --hook <PostToolUse|Stop|SessionStart>` is a hook command: JSON on stdin, JSON on stdout, exit 0
+//! `ragon advise --hook <PostToolUse|Stop|SessionStart|UserPromptSubmit>` is a hook command: JSON on stdin, JSON on stdout, exit 0
 //! always, so a failing advisor never shows up in a session. `ragon advise "<question>"` asks once.
 
 use std::cell::RefCell;
@@ -79,7 +79,7 @@ fn skip_key_to(key: char, shown: &str, remote: bool, file: &Path) -> bool {
     key.eq_ignore_ascii_case(&SKIP_KEY) && waits && !remote && ragon_advise::press_skip(file).is_ok()
 }
 
-const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop|SessionStart> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
+const USAGE: &str = "Usage: ragon advise --hook <PostToolUse|Stop|SessionStart|UserPromptSubmit> (a Codex hook: JSON on stdin) | ragon advise --status | ragon advise \"<question>\"";
 
 pub fn run_cli(args: &[String]) -> i32 {
     use ragon_advise::setup;
@@ -568,7 +568,7 @@ pub fn register(codex_home: &Path, interactive: bool) {
     }
 }
 
-/// `config.toml` text with the advisor's `PostToolUse`, `Stop` and `SessionStart` groups present as `hooks` says
+/// `config.toml` text with the advisor's `PostToolUse`, `Stop`, `SessionStart` and `UserPromptSubmit` groups present as `hooks` says
 /// (the entries of `hook_registration`), or absent when `hooks` is empty or `enabled` is false.
 pub fn with_advisor_hooks(
     existing: &str,
@@ -579,7 +579,7 @@ pub fn with_advisor_hooks(
     windows: bool,
 ) -> anyhow::Result<String> {
     let mut text = existing.to_string();
-    for (event, matcher) in [("PostToolUse", ""), ("Stop", ""), ("SessionStart", resolve::START_MATCHER)] {
+    for (event, matcher) in [("PostToolUse", ""), ("Stop", ""), ("SessionStart", resolve::START_MATCHER), ("UserPromptSubmit", "")] {
         let entry = hooks.iter().find(|h| h["event"] == event).filter(|_| enabled);
         let leak = |s: &str| -> &'static str { Box::leak(s.to_string().into_boxed_str()) };
         // The group is recognised by this launcher's program and `advise --hook <event>` under its matcher.
@@ -1153,7 +1153,7 @@ mod tests {
         let old = "[[hooks.Stop]]\n\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = '\"C:\\Ragon\\ragon.exe\" advise --hook Stop'\n";
         let on = with_advisor_hooks(old, config, exe, &entries(), true, true).unwrap();
         let parsed: toml::Table = on.parse().unwrap();
-        for event in ["PostToolUse", "Stop", "SessionStart"] {
+        for event in ["PostToolUse", "Stop", "SessionStart", "UserPromptSubmit"] {
             let groups = parsed["hooks"][event].as_array().unwrap();
             assert_eq!(groups.len(), 1, "{on}");
             let command = groups[0]["hooks"][0]["command"].as_str().unwrap();
