@@ -7,7 +7,7 @@
 //! and that counts for as long as this program lives.
 
 use crate::files::{self, at};
-use crate::record::{Record, State};
+use crate::record::{Entry, Record, State, entry};
 use crate::{Layout, Result, os};
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
@@ -89,6 +89,26 @@ pub(crate) fn admitted(layout: &Layout) -> Option<PathBuf> {
         .flatten()
         .find(|generation| generation.id == id)
         .map(|generation| layout.generation(&generation.id))
+}
+
+/// What the guarded entry of a service starts; `saved` is where its own command line is written down. `None`
+/// when the set-up was undone: the program is at its old path, which never changed.
+pub(crate) fn to_start(layout: &Layout, saved: &Path) -> Result<Option<Entry>> {
+    to_start_by(layout, saved, || {
+        // Without an entry this start can be part of the update or rollback that is unfinished.
+        entry(layout).or_else(|why| admitted(layout).map(Entry::Generation).ok_or(why))
+    })
+}
+
+fn to_start_by(
+    layout: &Layout,
+    saved: &Path,
+    entry: impl FnOnce() -> Result<Entry>,
+) -> Result<Option<Entry>> {
+    if !layout.record().exists() && !saved.exists() {
+        return Ok(None);
+    }
+    entry().map(Some)
 }
 
 /// The record is settled: every entry asks it again.
@@ -317,5 +337,51 @@ mod tests {
         nested[1] = program(2, 1, "/0.9.12/client/ragon");
         let why = no_session(&[4], part, &nested, 3).unwrap_err();
         assert!(why.contains("process 2)"), "{why}");
+    }
+
+    /// Tracker #1956: an undo takes away the guard of a service and then the record. A start that looked
+    /// just before that is not refused for a missing record.
+    #[test]
+    fn a_start_during_the_undo_starts_the_old_program() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
+        let layout = Layout {
+            generations: root.join("generations"),
+            state: root.join("state"),
+            install_lock: root.join("lock"),
+            reserve_bytes: 0,
+            old: Vec::new(),
+        };
+        let saved = layout.state.join("services").join("ragon-node.saved");
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        // Only whether it is there counts here; the last case reads it.
+        let record = || fs::write(layout.record(), "no record").unwrap();
+        let undone_meanwhile = || {
+            fs::remove_file(layout.record()).unwrap();
+            entry(&layout)
+        };
+
+        record();
+        assert_eq!(
+            to_start_by(&layout, &saved, undone_meanwhile),
+            Ok(None),
+            "undone after the first look"
+        );
+        assert_eq!(to_start(&layout, &saved), Ok(None), "undone before it");
+
+        record();
+        fs::write(&saved, "").unwrap();
+        let refused = to_start_by(&layout, &saved, undone_meanwhile);
+        assert!(
+            refused.is_err_and(|why| why.contains("missing")),
+            "the guard is still on, so no undo took the record"
+        );
+        fs::remove_file(&saved).unwrap();
+
+        record();
+        assert!(
+            to_start(&layout, &saved).is_err(),
+            "a record that cannot be read is there"
+        );
     }
 }

@@ -5,7 +5,7 @@
 
 use crate::files::{self, at};
 use crate::record::{Entry, check_id, entry};
-use crate::stopping::admitted;
+use crate::stopping::to_start;
 use crate::{Layout, Result, os};
 use std::fs;
 use std::io::{self, Read};
@@ -303,22 +303,17 @@ pub(crate) fn start(layout: &Layout, label: &str, args: &[&str]) -> String {
         Ok(lock) => lock,
         Err(why) => return why,
     };
-    // The set-up was undone: the program is at its old path, which never changed.
-    let undone = !layout.record().exists() && !saved_file(&layout.state, label).exists();
     if args.is_empty() {
         return format!("{label} was not started: no program was named");
     }
     let mut args: Vec<String> = args.iter().map(ToString::to_string).collect();
     let mut search = std::env::var("PATH").ok();
-    if !undone {
-        // Read once, so all of it is from one version.
-        let entry = match entry(layout).or_else(|why| {
-            // This start is part of the update or rollback that is unfinished.
-            admitted(layout).map(Entry::Generation).ok_or(why)
-        }) {
-            Ok(entry) => entry,
-            Err(why) => return format!("{label} was not started: {why}"),
-        };
+    // Read once, so all of it is from one version.
+    let entry = match to_start(layout, &saved_file(&layout.state, label)) {
+        Ok(entry) => entry,
+        Err(why) => return format!("{label} was not started: {why}"),
+    };
+    if let Some(entry) = entry {
         args = resolve(layout, &entry, &args);
         search = search.map(|search| {
             let folders = search

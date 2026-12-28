@@ -11,7 +11,7 @@ use crate::command_line::{below, names, words};
 use crate::files::{self, at};
 use crate::machine::{Service, Services};
 use crate::record::{Entry, check_id, entry};
-use crate::stopping::admitted;
+use crate::stopping::to_start;
 use crate::{Layout, Result, os};
 use std::fs;
 use std::io;
@@ -260,17 +260,8 @@ pub(crate) fn start(layout: &Layout, name: &str, args: &[&str]) -> Result<i32> {
 fn run(layout: &Layout, name: &str, args: &[&str]) -> Result<i32> {
     check_id(name)?;
     let lock = take(&lock_file(&layout.state, name))?;
-    // The set-up was undone: the program is at its old path, which never changed.
-    let undone = !layout.record().exists() && !saved_file(&layout.state, name).exists();
     // Read once, so all of it is from one version.
-    let entry = if undone {
-        Entry::Old
-    } else {
-        entry(layout).or_else(|why| {
-            // This start is part of the update or rollback that is unfinished.
-            admitted(layout).map(Entry::Generation).ok_or(why)
-        })?
-    };
+    let entry = to_start(layout, &saved_file(&layout.state, name))?.unwrap_or(Entry::Old);
     let args = args
         .iter()
         .map(|arg| moved(layout, &entry, arg))
