@@ -3217,3 +3217,4 @@
 /runs/4856.sh                                    @dreamference/local-index
 /runs/4857.sh                                    @dreamference/local-index
 /runs/4858.sh                                    @dreamference/local-index
+/tests/test_company_login_window.py @dreamference/desktop
