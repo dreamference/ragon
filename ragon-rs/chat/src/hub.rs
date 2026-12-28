@@ -1399,6 +1399,11 @@ impl Hub {
 
     /// The link of the chat that owns `thread`.
     fn agent_for_thread(&self, thread: &str) -> AgentHandle {
+        // A stranger's thread belongs to no chat's account and its own link may only run it: what the
+        // hub asks about it (its air-gap level) goes over the node's own link, which the group rides on.
+        if self.answers_threads.contains(thread) {
+            return self.agent.clone();
+        }
         let chat = self.threads.chats.iter().find(|(_, c)| c.current.as_deref() == Some(thread) || c.recent.iter().any(|t| t.id == thread)).map(|(key, _)| key.clone());
         match chat {
             Some(chat) => self.agent_for(&chat),

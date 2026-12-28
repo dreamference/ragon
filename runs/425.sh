@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=15 needs=none platform=linux,spark scope=shared kit=none tools=cargo
-# covers: both chat bridges answer an unnamed member of an allowed group on the answers-only link (GR-9), and no Bot API reply is read past its size limit.
+# covers: both chat bridges answer an unnamed member of an allowed group on the answers-only link (GR-9), with accounts on too, and no Bot API reply is read past its size limit.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1
 source "$RUN_REPO/runs/common.bash" || exit 1
@@ -16,6 +16,7 @@ links=(
     the_running_bridge_answers_an_unnamed_group_member_on_the_answers_only_link
     the_supervised_telegram_bridge_answers_an_unnamed_group_member_on_the_answers_only_link
     the_answers_link_reports_its_lost_connection_and_not_its_sign_in
+    a_pending_group_answer_outlives_the_first_connection_of_an_accounts_link
 )
 replies=(
     an_endless_bot_api_reply_is_refused_at_the_size_limit

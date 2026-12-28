@@ -1314,6 +1314,150 @@ async fn group_bot_api(ready: Arc<tokio::sync::Notify>) -> (String, mpsc::Unboun
     (root, sends)
 }
 
+/// GR-9 (tracker #425), accounts on, with real links and a real `ragon web`: an account's link
+/// connects at its owner's first message while a group answer is pending, and that answer still
+/// reaches the group. It is sent only when the thread's air-gap level can be asked. A child process
+/// for the same reason as the test above.
+#[test]
+fn a_pending_group_answer_outlives_the_first_connection_of_an_accounts_link() {
+    const CHILD: &str = "RAGON_LINK_TEST_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(a_pending_group_answer_body());
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["a_pending_group_answer_outlives_the_first_connection_of_an_accounts_link", "--exact", "--nocapture", "--test-threads=1"])
+        .env(CHILD, "1")
+        .env(ragon_airgapped::ENV_VAR, "off")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+}
+
+async fn a_pending_group_answer_body() {
+    use ragon_chat::groups::{Change, Groups};
+    let scratch = scratch("gr9-second-link");
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let codex_home = scratch.dir.join("home");
+    let state_dir = auth::state_dir(&codex_home);
+    std::fs::create_dir_all(&state_dir).unwrap();
+    std::fs::write(state_dir.join("served-account.json"), json!({ "user_id": "7", "username": "owner-user" }).to_string()).unwrap();
+    let (accounts, _) = accounts_stand_in().await;
+    let config = Config {
+        launch: Launch { ragon: fake_ragon(&scratch.dir), env: Vec::new(), log: state_dir.join("app-server.log") },
+        accounts_addr: accounts,
+        ..Config::for_test(&scratch.dir, codex_home.clone(), address.port())
+    };
+    let mut app_server = fake_app_server(&config.socket).await;
+    let server = Server::new(config).unwrap();
+    std::fs::write(state_dir.join("server.json"), json!({ "port": address.port() }).to_string()).unwrap();
+    let web = tokio::spawn(server::serve(server, vec![listener], std::future::pending()));
+
+    let chat_dir = scratch.dir.join("chat");
+    std::fs::create_dir_all(&chat_dir).unwrap();
+    let mut bindings = ragon_chat::bindings::Bindings::default();
+    bindings.bind("matrix", "@owner:example", ragon_chat::bindings::Binding { username: "owner-user".into(), key: OWNER_KEY.into(), chat: "matrix:!room:example".into() });
+    bindings.save(&chat_dir).unwrap();
+    assert!(Groups::apply(&chat_dir, &Change::Allow { chat: "telegram:-100500", name: "Team" }).unwrap());
+
+    // Every link reports here; the test hears of each connection after the hub has it.
+    let (link_tx, mut from_links) = mpsc::unbounded_channel::<Value>();
+    let (events_tx, events) = mpsc::unbounded_channel::<Value>();
+    let (connected_tx, mut connected) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        while let Some(event) = from_links.recv().await {
+            let is_connected = event["method"] == ragon_chat::agent::CONNECTED;
+            if events_tx.send(event).is_err() {
+                break;
+            }
+            if is_connected {
+                let _ = connected_tx.send(());
+            }
+        }
+    });
+
+    let (answers, commands) = AgentHandle::channel();
+    tokio::spawn(ragon_chat::agent::run_answers_link(WebTarget { state: state_dir.clone(), ragon: None, key: None }, commands, link_tx.clone()));
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialized");
+    let (owner_agent, commands) = AgentHandle::channel();
+    tokio::spawn(ragon_chat::agent::run_link(WebTarget { state: state_dir.clone(), ragon: None, key: None }, commands, link_tx.clone()));
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    let (frame, _) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialized");
+    connected_settled(&mut connected).await;
+    let mut hub_config = HubConfig::new(chat_dir);
+    hub_config.messenger_groups = true;
+    let user_state = state_dir.clone();
+    let mut hub = Hub::new(hub_config, owner_agent, Box::new(|| false))
+        .with_answers_link(answers)
+        .with_owner_account(Box::new(|| Some("owner-user".to_string())))
+        .with_user_links(Box::new(move |key| {
+            let (handle, commands) = AgentHandle::channel();
+            let target = WebTarget { state: user_state.clone(), ragon: None, key: Some(key.to_string()) };
+            tokio::spawn(ragon_chat::agent::run_link(target, commands, link_tx.clone()));
+            handle
+        }));
+    let (out_tx, mut out) = mpsc::unbounded_channel();
+    hub.add_adapter("telegram", out_tx.clone());
+    hub.add_adapter("matrix", out_tx);
+    let (inbound, inbound_rx) = mpsc::unbounded_channel();
+    tokio::spawn(hub.run(inbound_rx, events));
+
+    // A stranger asks in the group; the answer stays pending.
+    inbound.send(Inbound::Group { chat: "telegram:-100500".into(), sender: "999".into(), tagged: true, text: "what is two and two".into() }).unwrap();
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "thread/start");
+    reply.send(json!({ "id": frame["id"], "result": { "thread": { "id": "an-1" } } })).unwrap();
+    let (frame, pending) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "turn/start");
+    pending.send(json!({ "id": frame["id"], "result": { "turn": { "id": "tu-1" } } })).unwrap();
+
+    // The account's first message opens its link, which signs in and connects.
+    inbound.send(Inbound::Text { chat: "matrix:!room:example".into(), text: "Make the report".into() }).unwrap();
+    // Everything that link asks from here on is answered, the hub's resume of its own turn included.
+    let (started_tx, mut started) = mpsc::unbounded_channel::<()>();
+    tokio::spawn(async move {
+        while let Some((frame, reply)) = app_server.recv().await {
+            let result = match frame["method"].as_str() {
+                Some("initialized") => continue,
+                Some("thread/start" | "thread/resume") => json!({ "thread": { "id": "thr-1" } }),
+                Some("thread/turns/list") => json!({ "data": [{ "id": "turn-1", "status": "inProgress", "items": [] }] }),
+                Some("turn/start") => json!({ "turn": { "id": "turn-1" } }),
+                _ => json!({}),
+            };
+            let turn = frame["method"] == "turn/start";
+            reply.send(json!({ "id": frame["id"], "result": result })).unwrap();
+            if turn {
+                let _ = started_tx.send(());
+            }
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.recv()).await.expect("the account's turn never started").unwrap();
+    connected_settled(&mut connected).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    pending.send(json!({ "method": "item/agentMessage/delta", "params": { "threadId": "an-1", "turnId": "tu-1", "itemId": "m", "delta": "Four." } })).unwrap();
+    pending.send(json!({ "method": "turn/completed", "params": { "threadId": "an-1", "turn": { "id": "tu-1", "status": "completed" } } })).unwrap();
+    loop {
+        match next_out(&mut out).await {
+            Outbound::Message { chat, markdown } if chat == "telegram:-100500" => {
+                assert!(markdown.contains("Four."), "{markdown}");
+                break;
+            }
+            Outbound::Notice { chat, text } if chat == "telegram:-100500" => panic!("the pending answer was dropped: {text}"),
+            _ => {}
+        }
+    }
+    web.abort();
+}
+
 /// GR-9 (tracker #425): the running bridge, not a hub a test put together, answers someone who tags
 /// the bot in an allowed group without being a named member, on a link `ragon web` holds to the
 /// answers-only profile.
