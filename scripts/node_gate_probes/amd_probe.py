@@ -69,7 +69,7 @@ AVAHI_RESOLVED_MIN_FIELDS: Final = 9
 MAX_PORT: Final = 65535
 FORGE_DATABASE_DUMP: Final = "forgejo-db.sql"
 USER_AGENT: Final = "user-agent"
-HTTPS: Final = "https"
+WEB_SCHEMES: Final = {"http", "https"}
 MOBILE_AGENT: Final = "Mobile"
 DESKTOP_AGENT: Final = "Electron/"
 ASK_TURN_COMPLETED: Final = "turn/completed"
@@ -625,7 +625,7 @@ def har(path):
             ),
             "",
         )
-        if url.scheme == HTTPS and url.hostname:
+        if url.scheme in WEB_SCHEMES and url.hostname:
             result.append((url.netloc, agent, url.path, entry["response"]["status"]))
     return result
 
@@ -666,7 +666,7 @@ def update(directory, candidate):
         "the healthy and forced-failure update exit codes did not differ",
     )
     attempted, restored = match(
-        r"the node did not come up healthy on v?(\S+) \([^\n]*\); rolled back to v?([^\s,]+)",
+        rf"Ragon v?({VERSION}) was not installed, and version v?({VERSION}) is back: [^\n]+",
         read(directory / "failed-update.log"),
         "failed update rollback",
     )

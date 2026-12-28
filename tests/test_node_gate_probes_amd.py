@@ -258,8 +258,8 @@ def update(broken: bool) -> dict[str, str]:
         "before.version": "ragon 0.9.11\n",
         "updated.version": f"ragon {CANDIDATE}\n",
         "after-failure.version": "ragon 0.9.12-rc.2\n" if broken else f"ragon {CANDIDATE}\n",
-        "failed-update.log": "the node did not come up healthy on v0.9.12-rc.2 (startup); "
-        f"rolled back to v{CANDIDATE}\n",
+        "failed-update.log": "Error: Ragon 0.9.12-rc.2 was not installed, "
+        f"and version {CANDIDATE} is back: it failed its health check\n",
         "update.status": "0",
         "failed-update.status": "1",
         "updated.models.json": json.dumps(MODEL),
