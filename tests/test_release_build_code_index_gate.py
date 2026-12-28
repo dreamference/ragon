@@ -34,9 +34,9 @@ def test_a_missing_indexer_fails_the_router_tests_on_linux() -> None:
 
 
 def _run_install(
-    tmp_path: Path, machine: str, env: dict[str, str]
+    tmp_path: Path, machine: str, env: dict[str, str], script: str | None = None
 ) -> tuple[subprocess.CompletedProcess, Path]:
-    """The install step's own script, with every command that would change the machine replaced."""
+    """The install step's own script, or `script`, with every command that would change the machine replaced."""
     bin_dir, home, setup = tmp_path / "bin", tmp_path / "home", tmp_path / "setup.txt"
     (home / ".cargo/bin").mkdir(parents=True)
     bin_dir.mkdir()
@@ -52,7 +52,8 @@ def _run_install(
         s for s in _steps() if s.get("name") == "Install the code indexers and their sandbox"
     )["run"]
     done = subprocess.run(
-        ["bash", "-e", "-c", run],
+        ["bash", "-e", "-c", script or run],
+        stdin=subprocess.DEVNULL,
         env={
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "HOME": str(home),
@@ -85,3 +86,11 @@ def test_the_install_step_stops_without_a_jdk(tmp_path: Path) -> None:
     assert done.returncode != 0
     assert "JAVA_HOME_17_X64" in done.stderr
     assert not setup.exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the step runs on Linux only")
+def test_the_stand_in_for_sudo_reads_what_is_piped_to_it(tmp_path: Path) -> None:
+    """The step pipes into sudo under pipefail; a stand-in that is gone before the text comes ends it with 141."""
+    late = "set -euo pipefail\n{ sleep 0.3; echo text; } | sudo tee /etc/x >/dev/null"
+    done, _ = _run_install(tmp_path, "aarch64", {}, script=late)
+    assert done.returncode == 0, done.stderr
