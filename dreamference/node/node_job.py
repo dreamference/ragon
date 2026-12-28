@@ -603,8 +603,16 @@ class NodeJob:
             a bind made under a later tmpfs.
         """
         home = str(Path("~").expanduser())
+        # bubblewrap stays process 1 of the job with the environment it was started with, which
+        # `--clearenv` leaves alone. It gets none, and so its full path: from the PATH entries
+        # that are absolute, because an empty or relative one would let this process's working
+        # directory choose the program that sandboxes the job.
+        folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
+        search = os.pathsep.join(folder for folder in folders if Path(folder).is_absolute())
         argv = [
-            "bwrap",
+            "/usr/bin/env",
+            "-i",
+            shutil.which("bwrap", path=search) or "/usr/bin/bwrap",
             "--die-with-parent",
             "--new-session",
             "--unshare-pid",
