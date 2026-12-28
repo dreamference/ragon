@@ -191,6 +191,11 @@ impl HubClient {
         self.node.as_deref()
     }
 
+    /// The local receipt journal follows the pairing across changes of address.
+    pub(crate) fn pairing_key(&self) -> String {
+        ragon_web_server::auth::sha256_hex(&self.secret)
+    }
+
     fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
         self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.secret).header("Origin", &self.base)
     }

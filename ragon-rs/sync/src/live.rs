@@ -23,6 +23,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -35,6 +37,7 @@ use ragon_web_server::approvals::Asked;
 use ragon_web_server::app_server::AppServer;
 use ragon_web_server::app_server::Launch;
 use ragon_web_server::ask;
+use ragon_web_server::auth;
 use ragon_web_server::policy::Policy;
 use ragon_web_server::sync_live::ANSWER_THERE;
 use ragon_web_server::sync_live::ANSWERABLE;
@@ -50,6 +53,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::client::HubClient;
 use crate::config::Settings;
+use crate::config::sync_dir;
 
 /// How often the servers are asked which threads are loaded, and the sockets tried again.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
@@ -575,36 +579,68 @@ impl Host {
         json!({ "host": self.id, "kind": "agent", "holding": holding, "projects": projects, "models": [], "events": events, "acks": acks })
     }
 
-    /// Carries out the commands a post brought back, and tells the hub how each went.
+    async fn execute(&self, id: u64, command: &Value) -> Value {
+        let thread = command.get("thread").and_then(Value::as_str);
+        let cwd = command.get("cwd").and_then(Value::as_str);
+        let connections = self.connections();
+        // The server that holds the thread, or for a new one the server that offered its folder.
+        let connection = connections
+            .iter()
+            .find(|connection| thread.is_some_and(|thread| connection.holds(thread)) || cwd.is_some_and(|cwd| connection.projects().iter().any(|project| project == cwd)))
+            .or_else(|| connections.first())
+            .cloned();
+        let result = match connection {
+            Some(connection) => connection.carry_out(&self.policy, &self.codex_home, command).await,
+            None => Err("no app-server of this device is open".to_string()),
+        };
+        match result {
+            Ok(thread) => json!({ "id": id, "ok": true, "thread": thread }),
+            Err(error) => json!({ "id": id, "ok": false, "error": error }),
+        }
+    }
+
+    /// Keep a receipt before acknowledging it, independently of this process and its address.
     async fn handle(&self, hub: &HubClient, answer: Value) -> Result<(), String> {
-        let commands = answer.get("commands").and_then(Value::as_array).cloned().unwrap_or_default();
-        if commands.is_empty() {
-            return Ok(());
+        let path = sync_dir(&self.codex_home).join(format!("receipts-{}.json", hub.pairing_key()));
+        let _lock = lock_receipts(path.with_extension("lock")).await?;
+        let mut receipts: BTreeMap<u64, Value> = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|err| format!("could not read sync receipts: {err}"))?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(err) => return Err(format!("could not read sync receipts: {err}")),
+        };
+        let mut reply = answer;
+        let mut accepted = Vec::new();
+        loop {
+            if let Some(commands) = reply.get("commands").and_then(Value::as_array) {
+                for command in commands {
+                    let Some(id) = command.get("id").and_then(Value::as_u64) else { continue };
+                    if receipts.contains_key(&id) {
+                        continue;
+                    }
+                    hub.check_pairing()?;
+                    // If the process stops mid-command, the outcome is unknown. A second execution
+                    // would be unsafe even if the app-server did not get as far as answering.
+                    receipts.insert(id, json!({ "id": id, "ok": false, "error": "the host stopped before keeping the command outcome" }));
+                    save_receipts(&path, &receipts)?;
+                    receipts.insert(id, self.execute(id, command).await);
+                    save_receipts(&path, &receipts)?;
+                }
+            }
+            if !accepted.is_empty() {
+                for id in accepted.drain(..) {
+                    receipts.remove(&id);
+                }
+                save_receipts(&path, &receipts)?;
+            }
+            if receipts.is_empty() {
+                return Ok(());
+            }
+            let acks = receipts.values().cloned().collect();
+            // The hub accepts retries of the same receipt. A failed or truncated response leaves
+            // every receipt in the journal so the next post can send them again.
+            reply = hub.host(self.body(Vec::new(), acks), 0).await?;
+            accepted.extend(receipts.keys().copied());
         }
-        let mut acks = Vec::new();
-        for command in &commands {
-            hub.check_pairing()?;
-            let id = command.get("id").cloned().unwrap_or(Value::Null);
-            let thread = command.get("thread").and_then(Value::as_str);
-            let cwd = command.get("cwd").and_then(Value::as_str);
-            let connections = self.connections();
-            // The server that holds the thread, or for a new one the server that offered its folder.
-            let connection = connections
-                .iter()
-                .find(|connection| thread.is_some_and(|thread| connection.holds(thread)) || cwd.is_some_and(|cwd| connection.projects().iter().any(|project| project == cwd)))
-                .or_else(|| connections.first())
-                .cloned();
-            let result = match connection {
-                Some(connection) => connection.carry_out(&self.policy, &self.codex_home, command).await,
-                None => Err("no app-server of this device is open".to_string()),
-            };
-            acks.push(match result {
-                Ok(thread) => json!({ "id": id, "ok": true, "thread": thread }),
-                Err(error) => json!({ "id": id, "ok": false, "error": error }),
-            });
-        }
-        let answer = hub.host(self.body(Vec::new(), acks), 0).await?;
-        Box::pin(self.handle(hub, answer)).await
     }
 
     /// Posts what the servers said, as it comes, a batch every 100 ms at most.
@@ -620,14 +656,36 @@ impl Host {
             return Ok(());
         }
         let answer = hub.host(self.body(events, Vec::new()), 0).await?;
-        self.handle(hub, answer).await
+        // Event batches without commands need not wait for an in-flight command or receipt.
+        if answer.get("commands").and_then(Value::as_array).is_some_and(|commands| !commands.is_empty()) {
+            self.handle(hub, answer).await?;
+        }
+        Ok(())
     }
 
     /// Waits for commands (at most `wait` seconds), saying meanwhile that this device is online.
     pub async fn wait_for_commands(&self, hub: &HubClient, wait: u64) -> Result<(), String> {
+        self.handle(hub, Value::Null).await?;
         let answer = hub.host(self.body(Vec::new(), Vec::new()), wait).await?;
         self.handle(hub, answer).await
     }
+}
+
+fn save_receipts(path: &Path, receipts: &BTreeMap<u64, Value>) -> Result<(), String> {
+    let json = serde_json::to_string(receipts).map_err(|err| err.to_string())?;
+    auth::write_private(path, &json).map_err(|err| format!("could not keep sync receipts: {err}"))
+}
+
+async fn lock_receipts(path: PathBuf) -> Result<File, String> {
+    tokio::task::spawn_blocking(move || {
+        auth::private_dir(path.parent().expect("receipt lock lives in the sync directory"))?;
+        let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+        lock.lock()?;
+        Ok::<File, std::io::Error>(lock)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| format!("could not lock sync receipts: {err}"))
 }
 
 /// Runs the host until the process ends: looks for servers every few seconds and, while one is

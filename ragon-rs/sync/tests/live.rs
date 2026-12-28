@@ -385,7 +385,6 @@ async fn a_phone_follows_a_turn_on_the_laptop_answers_its_approval_steers_and_st
 
 /// What the stand-in server has heard since the last look, without waiting.
 #[tokio::test]
-#[ignore = "bug #4912"]
 async fn executed_send_ack_survives_disconnect() {
     let scratch = scratch("lost-ack");
     let relay = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
