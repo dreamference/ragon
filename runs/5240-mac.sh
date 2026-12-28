@@ -7,5 +7,5 @@ start_run 5240 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' ||
 prepare_run_python || exit 1
 copy_source . || exit 1
 cd "$fixture/source"
-run_pytest 11 tests/test_node_gate_probes_mac.py
+run_pytest 15 tests/test_node_gate_probes_mac.py
 finish_run

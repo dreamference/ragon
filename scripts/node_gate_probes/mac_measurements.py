@@ -21,7 +21,9 @@ Each starts with a candidate, held-out corpus SHA-256, paired NLL sums and
 token counts, and AgentLong [accepted tokens, steps] runs. Then each line is
 [context series, prompt number, teacher-forced position, full logits], in
 identical order. Series 0 is the agreement study, 25000 and 64000 are the
-separate long-context traces for KL growth.
+separate long-context traces for KL growth. Each long-context position must
+reach its series' token floor. The late-position mean is compared with the
+Metal L3 budget of 0.0008 nats in each series.
 
 G8: NODE_GATE_MAC_ENGINE_TESTS points at the candidate engine's tests/server
 directory. NODE_GATE_METAL_BATCH_RUN is its offline runner implementing
@@ -56,6 +58,7 @@ BATCH_SIZE: Final = 2
 MIN_OBSERVATIONS: Final = 2
 L3_KL_CONTEXTS: Final = (25000, 64000)
 L3_TOP_K: Final = 5
+L3_MEAN_KL_MAX: Final = 0.0008
 KL_ROUNDING: Final = 1e-12
 L3_POSITIONS: Final = 2490
 L3_PROMPTS: Final = 54
@@ -225,8 +228,8 @@ def scores(reference: list[float], capture: list[float]) -> tuple[bool, float, b
     cuda_total = math.fsum(weights)
     metal_total = math.fsum(math.exp(value - metal_shift) for value in capture)
     weighted_gap = math.fsum(
-        weight * ((base - cuda_shift) - (trial - metal_shift))
-        for weight, base, trial in zip(weights, reference, capture, strict=True)
+        weight * ((reference[i] - cuda_shift) - (capture[i] - metal_shift))
+        for i, weight in enumerate(weights)
     )
     kl = weighted_gap / cuda_total + math.log(metal_total) - math.log(cuda_total)
     require(math.isfinite(kl) and kl >= -KL_ROUNDING, "invalid L3 KL")
@@ -257,31 +260,31 @@ def loss(metadata: dict[str, Any]) -> float:
 
 
 def growing_kl(samples: dict[int, list[tuple[int, float]]]) -> bool:
-    """Compare earlier and later positions separately in the 25K and 64K series."""
+    """Apply the engine's longest-bucket KL budget to late positions in each series."""
     grows = False
     for series in samples.values():
         require(len(series) >= MIN_OBSERVATIONS, "missing a long-context L3 series")
         ordered = sorted(series)
         midpoint = len(ordered) // 2
         require(ordered[0][0] < ordered[-1][0], "no position span in L3 series")
-        earlier = statistics.mean(kl for _, kl in ordered[:midpoint])
         later = statistics.mean(kl for _, kl in ordered[midpoint:])
-        grows |= later > earlier + KL_ROUNDING
+        grows |= later > L3_MEAN_KL_MAX
     return grows
 
 
 def l3(candidate: str) -> dict[str, float | str]:
     """Score paired Metal and pinned CUDA observations for the candidate."""
     ref_path = Path(setting("NODE_GATE_MAC_L3_REFERENCE"))
+    cap_path = Path(setting("NODE_GATE_MAC_L3_CAPTURE"))
+    digest = hashlib.sha256()
     with ref_path.open("rb") as binary:
-        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+        for chunk in iter(lambda: binary.read(1 << 20), b""):
+            digest.update(chunk)
     require(
-        digest == setting("NODE_GATE_MAC_L3_REFERENCE_SHA256"), "GB10 L3 reference SHA-256 mismatch"
+        digest.hexdigest() == setting("NODE_GATE_MAC_L3_REFERENCE_SHA256"),
+        "GB10 L3 reference SHA-256 mismatch",
     )
-    with (
-        ref_path.open(encoding="utf-8") as reference,
-        Path(setting("NODE_GATE_MAC_L3_CAPTURE")).open(encoding="utf-8") as capture,
-    ):
+    with ref_path.open(encoding="utf-8") as reference, cap_path.open(encoding="utf-8") as capture:
         ref_meta, cap_meta = json.loads(next(reference)), json.loads(next(capture))
         require(
             ref_meta["candidate"] == cap_meta["candidate"] == candidate, "L3 candidate mismatch"
