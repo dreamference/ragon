@@ -306,7 +306,7 @@ mod bound_record {
         let file = ragon_airgapped::user_config_file().unwrap();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let config = codex.path().join("config.toml");
-        for (level, hooks, consults) in [("off", 0, 0), ("verdict", 2, 0), ("auto", 2, 1)] {
+        for (level, hooks, consults) in [("off", 0, 0), ("verdict", 3, 0), ("auto", 3, 1)] {
             std::fs::write(&file, format!("[advisor]\nlevel = \"{level}\"\n")).unwrap();
             export_setup_env_for(Some("exec"));
             register(codex.path(), false);

@@ -1933,7 +1933,8 @@ fn an_inherited_deletion_is_no_change_to_review_when_its_folder_is_written() {
 /// Package #4916, the other half: what the session itself changes is reviewed, whatever it found.
 #[test]
 fn an_edit_of_the_session_is_reviewed_beside_inherited_changes() {
-    let edits: [(&str, &dyn Fn(&Path)); 5] = [
+    type Edit = dyn Fn(&Path);
+    let edits: [(&str, &Edit); 5] = [
         ("another file", &|dir| std::fs::write(dir.join("same.txt"), "changed\n").unwrap()),
         ("the inherited edit again", &|dir| std::fs::write(dir.join("edited.txt"), "edited in the session\n").unwrap()),
         ("the inherited binary file again", &|dir| std::fs::write(dir.join("data.bin"), b"\0six").unwrap()),
