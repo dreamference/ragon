@@ -232,3 +232,97 @@ fn process(text: &str) -> Option<u32> {
         .find_map(|line| line.trim().strip_prefix("pid = "))
         .and_then(|id| id.parse().ok())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Old;
+    use std::cell::RefCell;
+
+    const WEB: &str = "gui/501/ai.dreamference.ragon-web";
+    const AUTOMATIONS: &str = "gui/501/ai.dreamference.ragon-automations";
+
+    thread_local! {
+        /// The agent that launchd runs, and its process.
+        static AGENT: RefCell<(String, u32)> = RefCell::default();
+    }
+
+    fn launchctl(args: &[&str]) -> Result<String> {
+        AGENT.with_borrow(|(agent, process)| match args {
+            ["print", target] if target == agent => {
+                Ok(format!("{agent} = {{\n\tpid = {process}\n}}"))
+            }
+            _ => Err("Bad request.\nCould not find service in domain for user gui: 501".into()),
+        })
+    }
+
+    /// Tracker #1937: `ragon web` and the automations run in agents of the user. Nobody can close them, and
+    /// launchd starts one that ends again, so the refusal names the command that stops the agent.
+    #[test]
+    fn a_running_agent_of_the_user_is_refused_with_the_command_that_stops_it() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        let client = root.join("client");
+        std::fs::create_dir(&client).unwrap();
+        // It keeps its name: where one program is all of coreutils, the name says which.
+        let program = client.join("sleep");
+        let copied = Command::new("cp").arg("/bin/sleep").arg(&program).status();
+        assert!(copied.unwrap().success());
+        let layout = Layout {
+            generations: root.join("generations"),
+            state: root.join("state"),
+            install_lock: root.join("lock"),
+            reserve_bytes: 0,
+            old: vec![Old {
+                name: "client".into(),
+                path: client,
+            }],
+        };
+        let rescue = root.join("ragon-rescue");
+        let services = Services {
+            layout: &layout,
+            entries: Entries {
+                layout: &layout,
+                rescue: &rescue,
+                folders: &[],
+            },
+            tool: launchctl,
+            session: Some(501),
+            patience: Duration::from_secs(1),
+        };
+        let mut child = Command::new(&program).arg("600").spawn().unwrap();
+        let refused = |agent: &str, process: u32| {
+            AGENT.set((agent.into(), process));
+            services.busy()
+        };
+        let (id, this) = (child.id(), std::process::id());
+        let answers = [
+            refused(WEB, id),
+            // What an agent started ends with it.
+            refused(WEB, this),
+            refused(AUTOMATIONS, id),
+            refused("", 0),
+        ];
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let [web, below, automations, person] = answers.map(Result::unwrap_err);
+        for why in [&web, &below, &automations, &person] {
+            assert!(why.contains(&format!("(process {id})")), "{why}");
+            assert!(why.ends_with("Nothing was changed."), "{why}");
+        }
+        for why in [&web, &below] {
+            assert!(why.contains("stop it with `ragon web stop`"), "{why}");
+            assert!(why.contains("`ragon web start`"), "{why}");
+            assert!(!why.contains("close it first"), "{why}");
+        }
+        let stop = format!("stop it with `launchctl bootout {AUTOMATIONS}`");
+        assert!(automations.contains(&stop), "{automations}");
+        assert!(
+            automations.contains("`ragon automations enable`"),
+            "{automations}"
+        );
+        assert!(person.contains("close it first"), "{person}");
+        refused(WEB, id).unwrap();
+    }
+}
