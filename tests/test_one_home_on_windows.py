@@ -20,20 +20,11 @@ MAY_READ_HOME = {
     "web/src/admin/runtime.rs": "the rule for a given system",
     "src/auth/pin.rs": "not compiled for Windows",
     "src/supervisor_macos.rs": "macOS",
-    "supervisor/src/cli.rs": "the service's own command",
-    "supervisor/src/job_cli.rs": "the service's own command",
     "supervisor/src/job_exec.rs": "Linux and macOS jobs",
     "remote-node/src/paths.rs": "Windows ignores HOME there",
-    "names/src/name_main.rs": "the node's name service",
-    "node-monitor/src/main.rs": "the node's monitor",
-    "node-monitor/src/host.rs": "the node's monitor",
     "log/src/writer.rs": "diagnostics, in LOCALAPPDATA on Windows",
     "log/src/telemetry/mod.rs": "diagnostics, in LOCALAPPDATA on Windows",
     "log/src/redact.rs": "what is taken out of a log line",
-    "browser/src/downloads.rs": "the browser's folder",
-    "skills/src/install.rs": "a `~` in a path that was typed",
-    "advise/src/hook.rs": "Codex's own folder",
-    "advise/src/setup.rs": "Codex's own folder",
 }
 
 
