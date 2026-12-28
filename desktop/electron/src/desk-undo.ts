@@ -27,6 +27,7 @@ export interface DeskSnapshotRecord {
 export interface DeskUndoResult {
   restored: number;
   savedPresent: number | null;
+  notes?: string[];
 }
 
 const TIMEOUT_MS = 60_000;
@@ -68,7 +69,7 @@ export function snapshotsForTask(records: DeskSnapshotRecord[], task: string): D
   return records.filter((record) => record.task_id === task);
 }
 
-async function run(ragon: string, folder: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+async function run(ragon: string, folder: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     const started = command(ragon, args);
     execTimed(started.file, started.args, { cwd: folder, env, timeout: TIMEOUT_MS, maxBuffer: MAX_BUFFER, shell: started.shell, windowsHide: true, look: args.includes("--list") ? ONLY_READS : "Look at the files in the folder: each may be as before the undo or after it." }, (error, stdout, stderr) => {
@@ -79,7 +80,7 @@ async function run(ragon: string, folder: string, args: string[], env: NodeJS.Pr
         const unsure = !args.includes("--list") && (error.ran === "maybe" || error.ran === "yes") ? "It is not certain that the undo worked. " : "";
         return reject(new Error(lost ? unsure + lost : said.split("\n")[0] || "Undo did not work"));
       }
-      resolve(String(stdout));
+      resolve({ stdout: String(stdout), stderr: String(stderr) });
     });
   });
 }
@@ -136,7 +137,7 @@ export async function listSnapshots(ragon: string, dir: unknown, home: string, e
   const folder = await resolveFolder(dir, home, env);
   const store = await userFs.resolvedPath(ragonHome(home, env));
   if (!(await userFs.statOrNull(snapshotsFile(store, folder)))?.isFile()) return [];
-  const text = await run(ragon, folder, undoArguments(folder), env);
+  const { stdout: text } = await run(ragon, folder, undoArguments(folder), env);
   if (!text.trim() || /^No snapshots/.test(text.trim())) return [];
   const parsed = JSON.parse(text) as unknown;
   if (!Array.isArray(parsed)) throw new Error("Undo gave no answer");
@@ -157,12 +158,14 @@ export async function undo(ragon: string, dir: string, task: string, target: "ch
   const args = target !== "change"
     ? [...undoArguments(folder, snapshot.id), "--for-task", task]
     : ["desk", "undo", "-C", folder, "--latest-for-task", task, "--json"];
-  const text = await run(ragon, folder, args, env);
+  const { stdout, stderr } = await run(ragon, folder, args, env);
   try {
-    const outcome = JSON.parse(text) as { restored?: { id?: unknown }; saved_present?: { id?: unknown } };
+    const outcome = JSON.parse(stdout) as { restored?: { id?: unknown }; saved_present?: { id?: unknown } };
     const restored = outcome.restored?.id;
     if (typeof restored !== "number") throw new Error("no restored snapshot");
-    return { restored, savedPresent: typeof outcome.saved_present?.id === "number" ? outcome.saved_present.id : null };
+    const savedPresent = typeof outcome.saved_present?.id === "number" ? outcome.saved_present.id : null;
+    const notes = stderr.split(/\r?\n/).filter((line) => line.startsWith("Note: "));
+    return notes.length ? { restored, savedPresent, notes } : { restored, savedPresent };
   } catch {
     throw new Error("Undo gave no answer");
   }

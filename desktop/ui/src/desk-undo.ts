@@ -2,14 +2,14 @@
 // apart from the page: what the buttons may do for a list of snapshots, and one undo run against any
 // `ragon desk undo` caller, so the buttons can be tested without a window. Pure: no DOM.
 
-import type { DeskUndoRecord } from "./bridge";
+import type { DeskUndoRecord, DeskUndoResult } from "./bridge";
 
 export interface DeskUndoApi {
   list: (dir: string) => Promise<DeskUndoRecord[]>;
-  change: (dir: string) => Promise<{ restored: number; savedPresent: number | null }>;
-  task: (dir: string) => Promise<{ restored: number; savedPresent: number | null }>;
+  change: (dir: string) => Promise<DeskUndoResult>;
+  task: (dir: string) => Promise<DeskUndoResult>;
   /** Brings back what the last `change` undid. */
-  back: (dir: string) => Promise<{ restored: number; savedPresent: number | null }>;
+  back: (dir: string) => Promise<DeskUndoResult>;
 }
 
 export interface DeskUndoState {
@@ -48,8 +48,9 @@ const SAID = {
 
 /** Runs one undo, then the page's refresh of the folder's files and preview; never throws. */
 export async function runDeskUndo(kind: "change" | "task" | "back", dir: string, api: DeskUndoApi, refresh: () => void | Promise<void>): Promise<DeskUndoOutcome> {
+  let result: DeskUndoResult;
   try {
-    await api[kind](dir);
+    result = await api[kind](dir);
   } catch (error) {
     const message = undoErrorWords(error);
     // The files may be other ones now, and they are what the message says to look at.
@@ -61,5 +62,5 @@ export async function runDeskUndo(kind: "change" | "task" | "back", dir: string,
   } catch {
     // The files list is read again by the folder's next change; the undo itself worked.
   }
-  return { ok: true, message: SAID[kind] };
+  return { ok: true, message: [SAID[kind], ...(result.notes ?? [])].join(" ") };
 }

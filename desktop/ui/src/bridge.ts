@@ -659,6 +659,13 @@ export interface DeskUndoRecord {
   stepped_to?: number;
 }
 
+/** What the launcher restored, and any notes about files it could not store or restore. */
+export interface DeskUndoResult {
+  restored: number;
+  savedPresent: number | null;
+  notes?: string[];
+}
+
 /**
  * "Undo this change" and "Undo the whole task" (DESK_WORK §6.2, §6.3): the app's window runs `ragon desk undo`
  * itself, as it runs git; there is no server route, so the web page and the editor have no Undo buttons.
@@ -666,9 +673,9 @@ export interface DeskUndoRecord {
 export const deskUndo = {
   available: () => host() === "electron",
   list: (dir: string) => send<DeskUndoRecord[]>({ type: "desk/undo-list", dir }),
-  change: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "change" }),
-  task: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "task" }),
-  back: (dir: string) => send<{ restored: number; savedPresent: number | null }>({ type: "desk/undo", dir, target: "back" }),
+  change: (dir: string) => send<DeskUndoResult>({ type: "desk/undo", dir, target: "change" }),
+  task: (dir: string) => send<DeskUndoResult>({ type: "desk/undo", dir, target: "task" }),
+  back: (dir: string) => send<DeskUndoResult>({ type: "desk/undo", dir, target: "back" }),
 };
 
 /**
