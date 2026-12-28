@@ -64,6 +64,11 @@ pub fn socket_path(channel: &str, turn_id: &str) -> Option<PathBuf> {
     Some(channel.parent()?.join(format!("{:016x}", hash.finish())))
 }
 
+/// [`socket_path`], with the folder that holds the short paths and the account that owns them.
+fn socket_path_below(channel: &str, turn_id: &str, _base: &Path, _uid: u32) -> Option<PathBuf> {
+    socket_path(channel, turn_id)
+}
+
 type EndHandler = Box<dyn FnOnce() + Send>;
 
 struct State {
@@ -341,6 +346,68 @@ mod tests {
 
     fn params(turn: &str) -> Value {
         json!({"_meta": {"x-codex-turn-metadata": {"turn_id": turn}}})
+    }
+
+    fn mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_turn_in_a_long_home_folder_gets_a_socket_that_can_be_opened() {
+        use std::os::unix::fs::MetadataExt;
+        // SAFETY: `geteuid` has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let base = tempfile::Builder::new().prefix("rb").tempdir_in("/tmp").unwrap();
+        mode(base.path(), 0o700);
+        let home = |name: &str| format!("{}/{}/browser/turns/{NONCE}", base.path().display(), name.repeat(120));
+        let short = socket_path_below(&home("a"), "turn-1", base.path(), uid).unwrap();
+        let listener = UnixListener::bind(&short).expect("the turn's socket cannot be made");
+        UnixStream::connect(&short).unwrap();
+        // The server and the hook find the same socket, in a folder only this account can enter.
+        assert_eq!(socket_path_below(&home("a"), "turn-1", base.path(), uid).unwrap(), short);
+        let folder = std::fs::symlink_metadata(short.parent().unwrap()).unwrap();
+        assert!(folder.is_dir());
+        assert_eq!((folder.mode() & 0o7777, folder.uid()), (0o700, uid));
+        drop(listener);
+        // Another turn has another socket, and a path that fits stays where it was.
+        assert_ne!(socket_path_below(&home("a"), "turn-2", base.path(), uid).unwrap(), short);
+        let fits = format!("/run/x/{NONCE}");
+        assert_eq!(socket_path_below(&fits, "turn-1", base.path(), uid), socket_path(&fits, "turn-1"));
+        assert_eq!(socket_path_below(&home("a"), "../x", base.path(), uid), None);
+    }
+
+    #[test]
+    fn a_short_socket_folder_that_is_not_only_this_accounts_is_refused() {
+        // SAFETY: `geteuid` has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        let base = tempfile::Builder::new().prefix("rb").tempdir_in("/tmp").unwrap();
+        mode(base.path(), 0o700);
+        let long = format!("/{}/{NONCE}", "a".repeat(120));
+        let path = |uid: u32| socket_path_below(&long, "turn-1", base.path(), uid);
+        let folder = |uid: u32| base.path().join(format!("ragon-turns-{uid}"));
+        // Made by somebody else: this account's folder stands where another account looks.
+        std::fs::create_dir(folder(uid + 1)).unwrap();
+        mode(&folder(uid + 1), 0o700);
+        assert_eq!(path(uid + 1), None, "a foreign folder");
+        // A link, even to a private folder of this account.
+        let private = base.path().join("private");
+        std::fs::create_dir(&private).unwrap();
+        mode(&private, 0o700);
+        std::os::unix::fs::symlink(&private, folder(uid)).unwrap();
+        assert_eq!(path(uid), None, "a link");
+        std::fs::remove_file(folder(uid)).unwrap();
+        // A folder others can enter, and a base where others could swap the folder.
+        std::fs::create_dir(folder(uid)).unwrap();
+        mode(&folder(uid), 0o755);
+        assert_eq!(path(uid), None, "an open folder");
+        mode(&folder(uid), 0o700);
+        assert!(path(uid).is_some());
+        mode(base.path(), 0o777);
+        assert_eq!(path(uid), None, "a base without the sticky bit");
+        mode(base.path(), 0o1777);
+        let expected = path(uid).expect("a sticky base is what /tmp is");
+        assert_eq!(expected.parent(), Some(folder(uid).as_path()));
     }
 
     #[test]
