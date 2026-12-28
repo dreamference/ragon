@@ -2154,18 +2154,21 @@ class DreamferenceCLIController:
         return ctx_table
 
     @classmethod
-    def handle_status(cls) -> None:
+    def handle_status(cls, config: DreamferenceConfig | None = None) -> None:
         """Execute `ragon-admin status`, showing hardware, server health, agent config and index telemetry.
 
         Codex config and context engine index telemetry are shown
         in formatted Rich panels.
+
+        Args:
+            config: The configuration selected by the command, or the default for direct callers.
         """
         from rich.panel import Panel
 
         console = rich_console()
         cls.display_header()
         hw = detect_gb10_hardware()
-        config = DreamferenceConfig()
+        config = config or DreamferenceConfig()
         vllm_mgr = VLLMServerManager(host=config.vllm_host)
         vllm_status = vllm_mgr.get_server_status()
         # Imported here, not at module scope: the context engine pulls in torch, which
@@ -6553,7 +6556,7 @@ class DreamferenceCLIController:
             sys.exit(runner.run_session(prompt=args.prompt, debug=args.debug))
 
         elif args.command == _ARG_STATUS:
-            cls.handle_status()
+            cls.handle_status(config)
 
         elif args.command == _ARG_CLEAR:
             if args.clear_command == _ARG_MODEL_CACHE:
