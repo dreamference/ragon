@@ -7,8 +7,11 @@ reach nothing but `watch`, and that nothing in the repository enables the plugin
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any, Final
+
+import pytest
 
 from dreamference import __version__
 
@@ -81,17 +84,49 @@ def test_the_skill_sends_single_symbol_questions_to_lookup_first() -> None:
         assert f"| `{op}` |" in text
 
 
+def _files() -> list[str]:
+    """The repository's files."""
+    return subprocess.run(
+        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
+    ).stdout.splitlines()
+
+
+def test_the_plugin_check_reads_a_tree_without_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An exported tree has no `.git` (tracker #4334): its files are walked, and none is a failure."""
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    # Git must not take the tree for a part of a repository that the temporary folder is in.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    with pytest.raises(AssertionError, match="no file was found"):
+        test_nothing_in_the_repository_enables_the_plugin()
+
+    installed = tmp_path / "web" / "node_modules" / "other" / ".claude"
+    settings = tmp_path / "web" / ".claude"
+    for folder in (installed, settings):
+        folder.mkdir(parents=True)
+    (installed / "settings.json").write_text('{"enabledPlugins": {}}', encoding="utf-8")
+    (settings / "settings.json").write_text("{}", encoding="utf-8")
+    test_nothing_in_the_repository_enables_the_plugin()
+
+    (settings / "settings.json").write_text('{"enabledPlugins": {}}', encoding="utf-8")
+    with pytest.raises(AssertionError, match=r"web/\.claude/settings\.json"):
+        test_nothing_in_the_repository_enables_the_plugin()
+
+    (settings / "settings.json").write_text("{}", encoding="utf-8")
+    (tmp_path / ".mcp.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(AssertionError):
+        test_nothing_in_the_repository_enables_the_plugin()
+
+
 def test_nothing_in_the_repository_enables_the_plugin() -> None:
     """No tracked settings file enables a plugin and no `.mcp.json` sits at the root.
 
     A root `.mcp.json` would start the server in every Claude Code session opened here, and
     `enabledPlugins` in a committed settings file would turn the plugin on for every clone.
     """
-    tracked = subprocess.run(
-        ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
-    ).stdout.splitlines()
-    if not tracked:
-        return
+    tracked = _files()
+    assert tracked, "no file was found to check"
     assert ".mcp.json" not in tracked
     for name in tracked:
         if name.endswith(".json") and (name.startswith(".claude/") or "/.claude/" in name):

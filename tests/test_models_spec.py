@@ -4,6 +4,7 @@ import inspect
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import jinja2
@@ -143,15 +144,44 @@ def test_the_vendor_s_dmi_name_never_qualifies(no_driver, monkeypatch, product):
     assert hw.is_gb10 is False
 
 
-def test_nothing_reads_the_gb10_override_variable():
-    # §4: "The DREAMFERENCE_GB10_OVERRIDE variable ... does not exist in the code."
-    found = subprocess.run(
-        ["git", "grep", "-l", "GB10_OVERRIDE", "--", "dreamference", "scripts"],
+def _code_files() -> list[str]:
+    """The files of the package and of the scripts."""
+    return subprocess.run(
+        ["git", "ls-files", "--", "dreamference", "scripts"],
         cwd=REPO,
         capture_output=True,
         text=True,
-    )
-    assert found.returncode == 1, found.stdout
+        check=True,
+    ).stdout.splitlines()
+
+
+def test_nothing_reads_the_gb10_override_variable():
+    # §4: "The DREAMFERENCE_GB10_OVERRIDE variable ... does not exist in the code."
+    files = [name for name in _code_files() if (REPO / name).is_file()]
+    assert files, "no file was found to check"
+    assert [name for name in files if b"GB10_OVERRIDE" in (REPO / name).read_bytes()] == []
+
+
+def test_the_override_check_reads_a_tree_without_git(tmp_path, monkeypatch):
+    # An exported tree has no `.git` (tracker #4334): its files are walked, and none is a failure.
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    # Git must not take the tree for a part of a repository that the temporary folder is in.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "a.py").write_text("DREAMFERENCE_GB10_OVERRIDE\n")
+    with pytest.raises(AssertionError, match="no file was found"):
+        test_nothing_reads_the_gb10_override_variable()
+
+    compiled = tmp_path / "dreamference" / "__pycache__"
+    compiled.mkdir(parents=True)
+    (compiled / "a.pyc").write_bytes(b"DREAMFERENCE_GB10_OVERRIDE")
+    (tmp_path / "dreamference" / "a.py").write_text("pass\n")
+    test_nothing_reads_the_gb10_override_variable()
+
+    (tmp_path / "scripts" / "qa").mkdir(parents=True)
+    (tmp_path / "scripts" / "qa" / "b.sh").write_text("echo $DREAMFERENCE_GB10_OVERRIDE\n")
+    with pytest.raises(AssertionError, match=r"scripts/qa/b\.sh"):
+        test_nothing_reads_the_gb10_override_variable()
 
 
 def _nvfp4_canary_source() -> str:
