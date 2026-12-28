@@ -41,9 +41,19 @@ python -m pytest -q -rA --basetemp "$work/named" \
     or an_engine_that_does_not_answer_is_no_proof_that_an_adapter_is_absent \
     or a_failed_question_makes_no_404_of_a_models_name \
     or a_failed_question_makes_no_404_of_a_messages_request \
-    or many_wrong_names_in_a_row_are_one_question \
-    or many_wrong_names_at_once_are_one_question \
-    or many_names_while_the_engine_does_not_answer_are_one_question \
+    or a_name_loaded_right_after_its_404_is_found_at_once \
+    or an_answer_to_an_earlier_question_is_no_404_for_a_request_that_waited_for_it \
+    or wrong_names_in_a_row_are_no_more_than_one_question_an_interval \
+    or many_wrong_names_at_once_share_their_questions \
+    or many_names_while_the_engine_does_not_answer_share_their_questions \
+    or a_start_interrupted_as_it_writes_its_list_leaves_none_without_an_engine \
+    or whoever_comes_after_a_killed_start_withdraws_the_list_no_engine_has \
+    or a_killed_start_of_the_base_alone_leaves_no_list_of_the_engine_it_removed \
+    or the_list_of_a_killed_start_is_known_after_an_adapter_was_taken_off_it \
+    or a_silent_docker_leaves_a_killed_starts_list_to_the_command_after \
+    or a_killed_start_whose_engine_runs_keeps_its_list \
+    or the_list_of_a_start_that_still_runs_is_left_to_it \
+    or a_start_that_ended_well_has_nothing_of_its_list_in_question \
     or a_name_served_later_than_the_last_question_is_found_by_the_next \
     or a_start_that_has_not_taken_the_port_changes_nothing_of_the_engine_on_it \
     or a_start_that_breaks_off_before_it_has_the_port_leaves_the_running_engine_its_adapters \
@@ -74,9 +84,19 @@ for name in \
     test_an_engine_that_does_not_answer_is_no_proof_that_an_adapter_is_absent \
     test_a_failed_question_makes_no_404_of_a_models_name \
     test_a_failed_question_makes_no_404_of_a_messages_request \
-    test_many_wrong_names_in_a_row_are_one_question \
-    test_many_wrong_names_at_once_are_one_question \
-    test_many_names_while_the_engine_does_not_answer_are_one_question \
+    test_a_name_loaded_right_after_its_404_is_found_at_once \
+    test_an_answer_to_an_earlier_question_is_no_404_for_a_request_that_waited_for_it \
+    test_wrong_names_in_a_row_are_no_more_than_one_question_an_interval \
+    test_many_wrong_names_at_once_share_their_questions \
+    test_many_names_while_the_engine_does_not_answer_share_their_questions \
+    test_a_start_interrupted_as_it_writes_its_list_leaves_none_without_an_engine \
+    test_whoever_comes_after_a_killed_start_withdraws_the_list_no_engine_has \
+    test_a_killed_start_of_the_base_alone_leaves_no_list_of_the_engine_it_removed \
+    test_the_list_of_a_killed_start_is_known_after_an_adapter_was_taken_off_it \
+    test_a_silent_docker_leaves_a_killed_starts_list_to_the_command_after \
+    test_a_killed_start_whose_engine_runs_keeps_its_list \
+    test_the_list_of_a_start_that_still_runs_is_left_to_it \
+    test_a_start_that_ended_well_has_nothing_of_its_list_in_question \
     test_a_name_served_later_than_the_last_question_is_found_by_the_next \
     test_a_start_that_has_not_taken_the_port_changes_nothing_of_the_engine_on_it \
     test_a_start_that_breaks_off_before_it_has_the_port_leaves_the_running_engine_its_adapters \
