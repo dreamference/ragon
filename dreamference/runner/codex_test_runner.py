@@ -97,6 +97,8 @@ NEXTEST_SHA256: Final[dict] = {
 # for a model server at all; this makes one that does fail here rather than reach the server
 # running on this machine.
 CLOSED_MODEL_HOST: Final[str] = "http://127.0.0.1:9"
+# What sshd sets for a login: how the run was started is nothing a test should see.
+SSH_LOGIN_ENVS: Final[tuple[str, ...]] = ("SSH_CLIENT", "SSH2_CLIENT", "SSH_CONNECTION", "SSH_TTY")
 
 # Memory the whole run may use. Test binaries link at up to ~4 GB each and eight tests run at once,
 # beside a resident model; the cap turns the worst case into an OOM kill of the run, not the host.
@@ -577,6 +579,10 @@ class CodexTestRunner:
         environment.pop("RUST_BACKTRACE", None)
         environment.pop("DREAMFERENCE_CONFIG_PATH", None)
         environment.pop("CODEX_HOME", None)
+        # Debian's bash reads .bashrc and not BASH_ENV when it takes itself for sshd's first shell
+        # (`SSH_CLIENT` with `SHLVL` below 2): a run started over ssh fails the shell snapshot tests.
+        for name in SSH_LOGIN_ENVS:
+            environment.pop(name, None)
         # No test starts the file index over the real home's folders (docs/dev/testing.md).
         environment["DREAMFERENCE_RAGON_DOCS"] = "0"
         if linker_dir:
