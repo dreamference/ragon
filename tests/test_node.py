@@ -4825,6 +4825,24 @@ def test_an_interrupt_after_the_command_keeps_the_job_files(job_node, monkeypatc
     assert not NodeJob.mark_fetched(job_id)
 
 
+def test_a_job_whose_unit_was_ended_keeps_its_files(job_node, monkeypatch):
+    from dreamference.node import NodeJob
+
+    job_id = NodeJob.submit(job_request(commit=job_node["commit"]), "/x")["id"]
+    record = NodeJob.read(job_id)
+    record["status"] = "running"
+    NodeJob.write(record)
+    tree = NodeJob.job_dir(job_id) / "tree"
+    tree.mkdir()
+    (tree / "result.txt").write_text("result")
+    monkeypatch.setattr(NodeJob, "USE_UNIT", True)
+    monkeypatch.setattr(NodeJob, "unit_active", staticmethod(lambda _job_id: False))
+    assert not NodeJob.mark_fetched(job_id)
+    record = NodeJob.read(job_id)
+    assert record["status"] == "failed" and record["result_unsaved"] and not record.get("fetched")
+    assert "without a result" in record["note"] and str(tree) in record["note"]
+
+
 @pytest.mark.parametrize("failure", ["branch", "short", "truncated", "none"])
 def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys, failure):
     import io
