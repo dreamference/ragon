@@ -1157,7 +1157,7 @@ class QuietMachine:
     blocker = None
 
     @classmethod
-    def admit(cls, vllm_host, ragon_bin, idle_minutes, end):
+    def admit(cls, vllm_host, ragon_bin, idle_minutes, end, replicas=()):
         return cls.refuse
 
     @classmethod
