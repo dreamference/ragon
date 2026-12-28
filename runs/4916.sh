@@ -84,6 +84,15 @@ PY
     [[ $rc == 0 ]] && ran "$log" \
         a_refused_patch_is_no_change_to_review \
         an_edit_from_before_the_session_is_no_change_to_review \
+        an_inherited_edit_of_the_same_second_is_no_change_to_review \
+        an_inherited_deletion_is_no_change_to_review_when_its_folder_is_written \
+        an_edit_of_the_session_is_reviewed_beside_inherited_changes \
+        an_edit_of_a_session_that_began_clean_is_reviewed \
+        a_commit_of_the_inherited_changes_is_no_change_to_review \
+        only_the_first_start_of_a_session_takes_the_changes_as_inherited \
+        an_edit_in_a_submodule_that_was_changed_before_is_reviewed \
+        a_slow_git_holds_the_start_of_a_session_for_two_seconds_at_most \
+        hooks_are_registered_only_for_a_resolved_advisor_and_a_level_that_is_not_off \
         commands_that_differ_inside_quotes_are_not_one_failing_command \
         a_skip_ends_the_wait_of_the_session_that_asked_for_it_only \
         the_status_of_a_node_nobody_asks_is_what_the_desktop_app_reads
