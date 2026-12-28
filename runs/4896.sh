@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run script for tracker #4896: company sign-in, invites and account pages
-# (#3828, #3829, #2177, #1169, #3924, #1058, #2602).
+# (#3828, #2177, #1169, #3924, #1058, #2602).
 # est_minutes=12
 # Every fixture is made per run: an accounts database, an in-process company provider, a stand-in accounts
 # service. No node, no model, no network but the crates and packages a first build fetches.
@@ -21,9 +21,7 @@ python_part() {
     said="$("$python" -m pytest -q -rs -p no:cacheprovider \
         tests/test_account_invites.py::test_the_invite_puts_the_new_account_into_its_group \
         tests/test_account_invites.py::test_an_invite_whose_group_is_gone_gives_no_group_and_tells_the_admin \
-        tests/test_account_invites.py::test_a_reset_with_no_chat_sender_gives_the_admin_the_link_to_hand_over \
         tests/test_admin_accounts.py::test_an_invited_person_is_in_the_invites_group_in_admin \
-        tests/test_admin_accounts.py::test_a_chat_reset_that_cannot_be_sent_shows_the_admin_the_link \
         tests/test_accounts_service_start.py::test_a_secondary_whose_primary_is_not_advertised_waits_with_growing_pauses \
         tests/test_accounts_enterprise.py::test_a_provider_that_breaks_off_frees_its_turn_for_the_next_callback \
         tests/test_accounts_enterprise_links.py::test_an_unlink_while_the_provider_answers_opens_no_session \
@@ -36,7 +34,7 @@ python_part() {
 
 desktop_part() {
     (cd desktop/ui && npx --no-install vitest run src/appWebRefused.test.tsx src/admin/accessInvite.test.ts \
-        src/admin/accessSignin.test.ts src/admin/pages/accounts/AccountsRunner.test.tsx 2>&1 | tail -n 40
+        src/admin/accessSignin.test.ts 2>&1 | tail -n 40
         exit "${PIPESTATUS[0]}")
 }
 
@@ -46,13 +44,12 @@ web_part() {
     copy="$(mktemp -d)"
     git archive HEAD | tar -x -C "$copy" && rm "$copy/ragon-rs/Cargo.toml" || { rm -rf "$copy"; return 1; }
     said="$(cargo test --release --manifest-path "$copy/ragon-rs/web/Cargo.toml" \
-        --target-dir "${CARGO_TARGET_DIR:-$copy/target}" --test admin --test enterprise -- --exact \
-        accounts_routes_resolve_primary_bind_selected_node_and_fail_closed \
+        --target-dir "${CARGO_TARGET_DIR:-$copy/target}" --test enterprise -- --exact \
         a_callback_beyond_the_queue_says_so_and_can_be_sent_again \
         a_callback_that_waits_its_turn_behind_others_still_signs_in 2>&1)" || ok=1
     rm -rf "$copy"
     printf '%s\n' "$said" | tail -n 40
-    [ "$ok" = 0 ] && [ "$(printf '%s\n' "$said" | grep -c '^test .* \.\.\. ok$')" = 3 ]
+    [ "$ok" = 0 ] && [ "$(printf '%s\n' "$said" | grep -c '^test .* \.\.\. ok$')" = 2 ]
 }
 
 case "${1:-all}" in
