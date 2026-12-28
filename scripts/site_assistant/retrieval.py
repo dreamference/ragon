@@ -72,8 +72,8 @@ FREE: Final[str] = (
     r"\b(?:is|are|be|stays?|remains?|really|completely|always|for|a) free\b"
     r"(?! (?:at|when|waits?|chat|memory|disk|space)\b)"
 )
-# Passages that belong together: whatever speaks of the subject on the left is shown with the passage on the right
-# (its address, and the parts its title and text must have), which has the other half or the conditions. The rule goes by
+# Passages that belong together: whatever speaks of the subject on the left is shown with the passage on the right (its
+# address, and the parts its title and text must have), which has the other half or the conditions. The rule goes by
 # the subject and not by the sentence, so it holds for a sentence that is written later.
 BELONGS: Final[tuple[tuple[re.Pattern[str], str, tuple[str, ...]], ...]] = (
     (
@@ -250,7 +250,7 @@ class Section:
         before: set[int] = set()
         noted = False
         for table in self.tables():
-            intro = tuple(n for n in (table[0] - 1,) if n >= 0 and n not in self.rows)
+            intro = self.intro(table[0])
             before.update(intro)
             notes = self.notes(table[-1])
             noted = noted or bool(notes)
@@ -282,8 +282,21 @@ class Section:
 
     def notes(self, last: int) -> list[int]:
         """Return the paragraphs under a table's last row, without the one that opens the next table."""
-        end = min((top for top in self.tops if top > last), default=len(self.blocks) + 1)
-        return list(range(last + 1, end - 1))
+        top = min((top for top in self.tops if top > last), default=None)
+        end = len(self.blocks) if top is None else top - len(self.intro(top))
+        return list(range(last + 1, end))
+
+    def intro(self, top: int) -> tuple[int, ...]:
+        """Return the paragraph that opens a table, if any.
+
+        A marked note under another table belongs to that one, unless it ends in a colon.
+        """
+        number = top - 1
+        if number < 0 or number in self.rows:
+            return ()
+        said = self.blocks[number]
+        note = said[0] in MARKS and not said.endswith(":") and min(self.rows) < number
+        return () if note else (number,)
 
     def noted(self, intro: tuple[int, ...], row: int, notes: list[int]) -> tuple[int, ...]:
         """Return the notes that go with one row: its marks, and the paragraphs next to the table that fit."""
