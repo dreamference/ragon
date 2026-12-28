@@ -263,6 +263,25 @@ def test_a_front_knows_of_a_difference_before_anybody_asks_for_the_state(boxes, 
     assert SWITCH in json.loads(body)["error"] and not started(boxes[0])
 
 
+@pytest.mark.parametrize(("drafts", "eight_bit"), [(True, False), (False, True)])
+def test_stream_refuses_newly_drafting_peer_without_status(
+    boxes,  # noqa: F811
+    drafts: bool,
+    eight_bit: bool,
+) -> None:
+    """Half 1 is set up anew under a running front, and the first to notice is a streamed question."""
+    both_set_up(boxes, False, False)
+    choose(boxes[1], drafts, eight_bit)
+    assert set_up(boxes[1])[0] == 0
+    before = started(boxes[0])
+    status, kind, body = post(boxes, True)
+    assert (status, kind) == (503, "application/json"), (status, kind, body)
+    error = json.loads(body)["error"]
+    assert (DRAFTS in error, SWITCH in error) == (drafts, eight_bit)
+    assert error in boxes[0].run("status").stdout.splitlines()
+    assert started(boxes[0]) == before
+
+
 def test_a_healthy_pair_with_neither_is_not_asked_before_a_question(boxes) -> None:  # noqa: F811
     both_set_up(boxes, False, False)
     asked = asks_for_records(boxes[0])
