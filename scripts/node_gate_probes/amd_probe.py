@@ -28,11 +28,13 @@ from urllib.parse import urlsplit
 DECIMAL: Final = r"(?:[0-9]+(?:\.[0-9]+)?)"
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 COMMIT = re.compile(r"[0-9a-f]{40}")
-VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][\w.+-]+)?"
+VERSION = r"[0-9]+(?:\.[0-9]+){2,}(?:[-+][\w.+-]+)?"
 AGENTLONG_TURNS: Final = 16
 MIN_KERNEL_TESTS: Final = 25
 LONG_TURN_TOKENS: Final = 32_000
 NEEDLE_TOKENS: Final = 120_000
+# The needle generator estimates the filler length before the server tokenizes it.
+NEEDLE_PROMPT_FLOOR: Final = 118_800
 MIN_REFERENCE_DEPTHS: Final = 3
 MIN_PPL_RATIO: Final = 0.99
 MAX_PPL_RATIO: Final = 1.01
@@ -47,6 +49,7 @@ FORGE_SERVICE: Final = "_ragon-forge._tcp"
 FORGE_REF: Final = "refs/heads/gate-probe"
 THREE_ATTEMPTS: Final = frozenset({1, 2, 3})
 JOB_DONE: Final = "done"
+JOB_FAILED: Final = "failed"
 JOB_RUNNING: Final = "running"
 JOB_CANCELLED: Final = "cancelled"
 SSH_AUTH_REFUSED: Final = "255"
@@ -328,7 +331,8 @@ def depths(path):
             and 0 < depth < 1
             and depth not in measured
             and case["tokens"] == NEEDLE_TOKENS
-            and case["prompt_tokens"] >= NEEDLE_TOKENS
+            and type(case["prompt_tokens"]) is int
+            and case["prompt_tokens"] >= NEEDLE_PROMPT_FLOOR
             and type(case["found"]) is bool
             and type(case["passed"]) is bool
             and case["passed"] == (case["found"] and not case["corrupted"]),
@@ -394,7 +398,16 @@ def session(directory, _candidate):
         ),
         "Work did not return the requested answer",
     )
-    require(work[-1]["usage"]["input_tokens"] >= LONG_TURN_TOKENS, "Work turn was shorter than 32K")
+    # The client's final usage is cumulative across model requests, including tool follow-ups.
+    first_prefill = re.search(
+        rf"^prefill: (\d+) tokens in {DECIMAL} s \({DECIMAL} tok/s\); (\d+) image tokens,",
+        read(directory / "work-server.log"),
+        re.MULTILINE,
+    )
+    require(
+        first_prefill and not int(first_prefill[2]) and int(first_prefill[1]) >= LONG_TURN_TOKENS,
+        "first Work request was shorter than 32K or lacked a text prefill",
+    )
     require(
         any(
             event.get("type") == ITEM_COMPLETED
@@ -430,8 +443,33 @@ def structured(directory, candidate):
     }
 
 
+def job_limit(directory, kind, expected_result):
+    """Require the failed node record and its matching systemd unit result."""
+    record = document(directory / f"over-{kind}.json")
+    job_id = record["id"]
+    # The node's settled record shares a note for both limits and for a restart.
+    note = (
+        f"the job was stopped without a result: it passed its time limit ({record['time']}), "
+        f"its memory cap ({record['memory']}), or the node was restarted"
+    )
+    require(
+        job_id
+        and record["status"] == JOB_FAILED
+        and record["finished"]
+        and record["exit_code"] is None
+        and record["note"] == note,
+        f"over-{kind} job record does not show a stop without a result",
+    )
+    result = f"ragon-job-{job_id}.service: Failed with result '{expected_result}'."
+    require(
+        result in read(directory / f"over-{kind}.log").splitlines(),
+        f"over-{kind} unit result did not show {expected_result}",
+    )
+    return job_id
+
+
 def job(directory, _candidate):
-    """Check the detached forced-command job, fetched result and cancellation."""
+    """Check forced-command jobs, including cancellation and both limit failures."""
     running, finished, cancelled = [
         document(directory / f"{state}.json") for state in ("running", "finished", "cancelled")
     ]
@@ -469,6 +507,13 @@ def job(directory, _candidate):
         and any(path.startswith("/dev/dri/render") for path in host)
         and not any(path == GPU_CONTROL or path.startswith("/dev/dri/") for path in visible),
         "GPU devices were absent in the host control or visible in the sandbox",
+    )
+    memory_job = job_limit(directory, "memory", "oom-kill")
+    time_job = job_limit(directory, "time", "timeout")
+    job_ids = (memory_job, time_job, finished["id"], cancelled["id"])
+    require(
+        len(set(job_ids)) == len(job_ids),
+        "normal, cancelled and limit jobs must be distinct",
     )
     return {
         "job_run_ok": 1,
