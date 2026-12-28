@@ -132,6 +132,8 @@ def _stage(tmp_path):
     stage = tmp_path / "stage"
     (stage / "bin").mkdir(parents=True)
     (stage / "lib").mkdir()
+    for name in ("ragon-admin", "ragon-mac-stage"):
+        (stage / "bin" / name).touch(mode=0o755)
     (stage / "bin" / "ragon-serve").write_bytes(b"serve")
     (stage / "bin" / "ragon-serve").chmod(0o755)
     (stage / "lib" / "libpcre2-8.0.dylib").write_bytes(b"lib")

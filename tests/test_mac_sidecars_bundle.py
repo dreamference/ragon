@@ -87,6 +87,7 @@ def test_the_assembled_bundle_has_the_layout_the_installer_and_packer_need(tmp_p
     wheel = tmp_path / "w-1-py3-none-any.whl"
     with zipfile.ZipFile(wheel, "w") as z:
         z.writestr("wmod/__init__.py", "")
+        z.writestr("cryptography/__init__.py", "")
     repo = tmp_path / "repo"
     (repo / "dreamference" / "chat").mkdir(parents=True)
     (repo / "dreamference" / "chat" / "mac_sidecars.py").write_text("")
@@ -102,7 +103,8 @@ def test_the_assembled_bundle_has_the_layout_the_installer_and_packer_need(tmp_p
     spec.loader.exec_module(met)
     stage = tmp_path / "stage"
     (stage / "bin").mkdir(parents=True)
-    (stage / "bin" / "ragon-serve").write_bytes(b"s")
+    for name in ("ragon-serve", "ragon-mac-stage", "ragon-admin"):
+        (stage / "bin" / name).touch(mode=0o755)
     met.shutil.copytree(out, stage / "sidecars", symlinks=True)
     met.check_members(met.pack(stage, tmp_path / "e.tar.gz"))
 

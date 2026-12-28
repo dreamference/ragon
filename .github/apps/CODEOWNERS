@@ -1930,6 +1930,7 @@
 /runs/1016.sh @dreamference/release
 /runs/945.sh @dreamference/release
 /runs/4700.sh @dreamference/release
+/runs/92-package.sh @dreamference/nodes
 /runs/920.sh @dreamference/nodes
 /runs/4253.sh @dreamference/nodes
 /runs/463.sh                                     @dreamference/web

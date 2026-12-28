@@ -2,7 +2,11 @@
 
 import os
 import subprocess
+import sys
 from pathlib import Path
+
+
+from dreamference.advisor.stage_layout import MAC_CHAIN
 
 
 class ReleasedProgram:
@@ -21,6 +25,12 @@ class ReleasedProgram:
         Returns:
             str: The path; "" when the version in use has none or no version may start now.
         """
+        if name == MAC_CHAIN.program:
+            if sys.platform != "darwin":
+                return name  # development builds outside macOS use the program on PATH
+            prefix = os.environ.get("RAGON_MAC_PREFIX") or "/usr/local/lib/ragon"
+            return str(Path(prefix) / "engine" / "bin" / name)
+
         # Imported here: the command line imports this package.
         from dreamference.cli.installed_version import InstalledVersion
 
