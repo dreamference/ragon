@@ -268,18 +268,26 @@ def test_this_box_runs_the_native_node_when_its_paired_keys_reach_that_program()
     ):
         auth.write_text(lines + "\n")
         assert (NativeNode.here("linux"), NativeNode.here("win32")) == (native, False), lines
+        assert not NativeNode.here("darwin"), lines  # the Mac's own node answers
 
 
 def test_a_setup_elsewhere_sends_nobody_to_a_windows_box() -> None:
     """Only the Windows half of a pair that is being set up can use the hint to run the setup there."""
     from dreamference.advisor.native_node import NativeNode
 
-    for platform in ("linux", "darwin"):
-        said = NativeNode.refusal("box-b", platform)
-        assert said.startswith("box-b cannot be half of an Advisor pair")
-        assert "The Advisor for Windows comes in Ragon 0.9.13." in said
-        assert "advisor_windows_pair" not in said
+    said = NativeNode.refusal("box-b", "linux")
+    assert said.startswith("box-b cannot be half of an Advisor pair")
+    assert "The Advisor for Windows comes in Ragon 0.9.13." in said
+    assert "advisor_windows_pair" not in said
     assert "run it there, and then here again" in NativeNode.refusal("box-b", "win32")
+
+
+def test_an_older_mac_is_named_and_told_to_update() -> None:
+    from dreamference.advisor.native_node import NativeNode
+
+    said = NativeNode.refusal("mini-b", "darwin")
+    assert said.startswith("mini-b cannot take part") and "Windows" not in said
+    assert "Nothing was fetched or started. Run `ragon update` on mini-b" in said
 
 
 def _stopped(shipped, root: Path) -> None:
