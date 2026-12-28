@@ -102,7 +102,12 @@ fn set_up(home: &Home, chain: &Value, case: &Value, stage: u64, started: &str) {
     home.write(&format!("{ROOT}/model/w.safetensors"), if broken == "model" { "w" } else { "www" });
     let other = if broken == "pid" { " earlier" } else { "" };
     home.write(&format!("{ROOT}/engine.pid"), &format!("{} {started}{other}", std::process::id()));
-    home.write(&format!("engine/bin/{PROGRAM}"), if broken == "program" { "another" } else { text(chain, "program") });
+    let program = format!("engine/bin/{PROGRAM}");
+    if broken != "missing" {
+        home.write(&program, if broken == "program" { "another" } else { text(chain, "program") });
+        #[cfg(unix)]
+        std::fs::set_permissions(home.0.join(program), std::os::unix::fs::PermissionsExt::from_mode(if broken == "mode" { 0o644 } else { 0o755 })).unwrap();
+    }
 }
 
 fn mac<'a>(home: &Path, port: u16, processes: &'a dyn Processes) -> Mac<'a> {
@@ -116,6 +121,9 @@ fn a_mac_answers_for_its_stage_as_the_python_node_does() {
     let keys = chain.get("keys").unwrap().as_array().unwrap();
     for (count, case) in chain.get("cases").unwrap().as_array().unwrap().iter().enumerate() {
         let name = text(case, "name");
+        if cfg!(windows) && text(case, "broken") == "mode" {
+            continue; // no such permission there
+        }
         let home = Home::new(&format!("case-{count}"));
         home.write(PAIRING_KEY, &format!("{} a comment\n", text(&vectors, "key")));
         let up = front(case.get("front").map_or("loading", |state| state.as_str().unwrap()));

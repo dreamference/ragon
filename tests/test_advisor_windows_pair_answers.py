@@ -87,8 +87,9 @@ def _set_up(home: Path, case: dict, pid: str) -> None:
     (root / "engine.pid").write_text(f"{pid} earlier" if broken == "pid" else pid)
     program = home / "installed/bin" / MAC_CHAIN.program
     program.parent.mkdir(parents=True)
-    program.write_text("another" if broken == "program" else CHAIN["program"])
-    program.chmod(0o755)
+    if broken != "missing":
+        program.write_text("another" if broken == "program" else CHAIN["program"])
+        program.chmod(0o644 if broken == "mode" else 0o755)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a Windows node is no stage of three")
