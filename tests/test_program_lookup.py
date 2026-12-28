@@ -41,6 +41,9 @@ WATCHDOG = (
     "name is looked for in the system's folders only"
 )
 RUNTIME = "`resolve_admin_executable`: absolute candidates only"
+ADMIN_FOLDER = (
+    "a folder that administrators alone write, on the drive that `GetSystemDirectoryW` names"
+)
 SYSTEM_FOLDER = "Windows' own PowerShell below the folder that `GetSystemDirectoryW` names, with its own modules"
 
 # (file, what is started): how often, and why the module is not needed there.
@@ -123,6 +126,7 @@ KNOWN: dict[tuple[str, str], tuple[int, str]] = {
         "a full path under ProgramFiles, or empty, which starts nothing",
     ),
     ("ragon-rs/supervisor/src/jobs.rs", "xcode_select"): (1, FIXED),
+    ("ragon-rs/supervisor/src/memory_setup_windows.rs", "program"): (1, ADMIN_FOLDER),
     ("ragon-rs/supervisor/src/process.rs", "&self.program"): (1, RECORDED),
     ("ragon-rs/supervisor/src/state_folder.rs", "program"): (1, FIXED),
     ("ragon-rs/supervisor/src/telemetry_export.rs", "program"): (1, OWN),

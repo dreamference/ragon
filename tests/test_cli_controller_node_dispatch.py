@@ -857,6 +857,7 @@ def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_pa
     Only ssh, systemctl, docker and the typed answer are stood in for.
     """
     from dreamference.remote.remote_box import REMOVED_MARK
+    from dreamference.remote.remote_hooks import LOCK_FILE
     from dreamference.remote.remote_settings import RemoteSettings
 
     ran, asked, answer, ssh_code = [], [], ["n"], [0]
@@ -902,7 +903,9 @@ def test_remote_remove_purge_and_yes_flags_reach_the_command(monkeypatch, tmp_pa
     code, out = remove("--purge", "--yes")
     assert (code, asked) == (0, [])
     assert "docker" in programs()
-    assert not folder.exists() and other.read_text() == "mine"
+    # The lock's file stays for a command that waits for it.
+    assert [path.name for path in folder.iterdir()] == [LOCK_FILE]
+    assert other.read_text() == "mine"
     assert "CA and enrolments included" in out
 
     ssh_code[0] = 255
