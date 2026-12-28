@@ -222,7 +222,7 @@ def forge(broken: bool) -> dict[str, str]:
         "local.commit": head,
         "remote.refs": f"{'c' * 40 if broken else head}\trefs/heads/gate-probe\n",
         "forge-health.json": '{"status":"pass"}',
-        "forge.browse": "=;eth0;IPv4;Gate Forge;_ragon-forge._tcp;local;gate.local;192.0.2.1;2222;\n",
+        "forge.browse": "=;eth0;IPv4;Gate Forge;_ragon-forge._tcp;local;forge.invalid;;2222;\n",
         "forge-backup/manifest.json": json.dumps(
             {"refs": {"fixture/gate": {"refs/heads/gate-probe": head}}}
         ),
