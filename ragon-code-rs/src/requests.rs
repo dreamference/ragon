@@ -28,6 +28,8 @@ impl Request {
     }
 }
 
+const LOCK_FILE: &str = "code_index.requests.lock";
+
 pub fn path(state_dir: &Path) -> PathBuf {
     state_dir.join("code_index.requests")
 }
@@ -38,7 +40,9 @@ pub fn append(state_dir: &Path, request: Request) -> Result<()> {
 }
 
 fn append_with(state_dir: &Path, request: Request, before_write: impl FnOnce()) -> Result<()> {
-    std::fs::create_dir_all(state_dir)?;
+    // A drain renames the queue. Lock a separate inode that survives that rename.
+    let lock = crate::paths::state_file_in(state_dir, LOCK_FILE)?;
+    lock.lock()?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     // Never through a planted symlink, and no blocking on a FIFO.
@@ -59,6 +63,10 @@ fn append_with(state_dir: &Path, request: Request, before_write: impl FnOnce()) 
 /// (a symlink planted to make the session read elsewhere), yields nothing.
 pub fn drain(state_dir: &Path) -> Option<Request> {
     let file = path(state_dir);
+    std::fs::symlink_metadata(&file).ok()?;
+    // A busy writer will be picked up by the next session tick.
+    let lock = crate::paths::state_file_in(state_dir, LOCK_FILE).ok()?;
+    lock.try_lock().ok()?;
     let meta = std::fs::symlink_metadata(&file).ok()?;
     if !meta.file_type().is_file() || meta.len() > 1 << 20 {
         let _ = std::fs::remove_file(&file);
