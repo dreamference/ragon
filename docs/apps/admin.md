@@ -2,6 +2,8 @@
 
 Check your node's health, manage accounts and run maintenance from the Admin view.
 
+![The Admin dashboard of one node, showing that it is up with no active problems](../assets/desktop/admin.png){ width="1280" height="800" loading="lazy" }
+
 ## Open Admin
 
 1. Open the [Web UI](web.md) on your primary node and sign in with an administrator account.

@@ -2,6 +2,8 @@
 
 Ask questions and work on projects in a dedicated Ragon window.
 
+![A Work chat in the desktop app, with the project in the sidebar and the composer below](../../assets/desktop/use.png){ width="1280" height="800" loading="lazy" }
+
 1. [Install the desktop app](install.md) and open **Ragon**.
 2. Sign in with your Ragon account when prompted.
 3. Choose **Ask › New question** to ask about anything, or **Work › New project** to choose a project folder. Send a message to start.
