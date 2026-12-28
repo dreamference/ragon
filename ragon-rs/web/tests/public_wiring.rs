@@ -10,7 +10,7 @@ use std::net::SocketAddr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use ragon_web_server::public_wiring::{self, Front, Running};
@@ -883,15 +883,30 @@ async fn turning_the_page_off_keeps_the_limits_that_were_set() {
     assert_eq!(kept["limits"], toml::Value::Table(set), "{off}");
 }
 
-/// The primary of [`OneAccount`], noting which refresh tokens it was asked to revoke.
-struct Revoked(Arc<std::sync::Mutex<Vec<String>>>);
+/// The primary of [`OneAccount`], noting which refresh tokens it revoked.
+#[derive(Default)]
+struct Revoked {
+    seen: Arc<std::sync::Mutex<Vec<String>>>,
+    /// While set, a revoke fails; how many did is counted.
+    down: Arc<AtomicBool>,
+    failed: Arc<AtomicUsize>,
+    /// While set, a sign-in waits for the primary; how many wait is counted.
+    slow: Arc<AtomicBool>,
+    waiting: Arc<AtomicUsize>,
+}
 
 impl ragon_web_server::public_signin::Accounts for Revoked {
     fn standing(&self, account: &str) -> Option<ragon_web_server::public_signin::Standing> {
         ragon_web_server::public_signin::Accounts::standing(&OneAccount, account)
     }
     fn grant<'a>(&'a self, addr: std::net::IpAddr, account: &'a str, password: &'a str) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Grant> {
-        Box::pin(async move { ragon_web_server::public_signin::Accounts::grant(&OneAccount, addr, account, password).await })
+        Box::pin(async move {
+            self.waiting.fetch_add(1, Ordering::SeqCst);
+            while self.slow.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            ragon_web_server::public_signin::Accounts::grant(&OneAccount, addr, account, password).await
+        })
     }
     fn dummy_grant<'a>(&'a self, _: &'a str) -> futures::future::BoxFuture<'a, ()> {
         Box::pin(async {})
@@ -900,8 +915,13 @@ impl ragon_web_server::public_signin::Accounts for Revoked {
         Box::pin(async { ragon_web_server::public_signin::PasswordChange { changed: false, leftover: None } })
     }
     fn revoke<'a>(&'a self, tokens: ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, bool> {
-        self.0.lock().unwrap().push(tokens.refresh);
-        Box::pin(async { true })
+        let up = !self.down.load(Ordering::SeqCst);
+        if up {
+            self.seen.lock().unwrap().push(tokens.refresh);
+        } else {
+            self.failed.fetch_add(1, Ordering::SeqCst);
+        }
+        Box::pin(async move { up })
     }
     fn check<'a>(&'a self, _: &'a ragon_web_server::public_session::Tokens) -> futures::future::BoxFuture<'a, ragon_web_server::public_signin::Upstream> {
         Box::pin(async { ragon_web_server::public_signin::Upstream::Alive })
@@ -925,7 +945,7 @@ async fn a_server_whose_page_is_off_revokes_what_the_server_before_it_left() {
     std::fs::create_dir_all(&store).unwrap();
     std::fs::write(store.join("revocations.json"), r#"{"refresh":["left-behind"]}"#).unwrap();
     let seen = Arc::default();
-    let service = ragon_web_server::public_front::service(Arc::new(Revoked(Arc::clone(&seen))), Default::default()).unwrap();
+    let service = ragon_web_server::public_front::service(Arc::new(Revoked { seen: Arc::clone(&seen), ..Default::default() }), Default::default()).unwrap();
     service.keep_in(&store).unwrap();
     let running = public_wiring::start_on(&home.0, Front::signin(service, axum::Router::new()), loopback(), loopback(), Arc::new(|| false), Duration::from_millis(50), Duration::from_millis(25))
         .await
@@ -940,7 +960,7 @@ async fn turning_the_air_gap_on_revokes_the_token_of_every_internet_session() {
     home.settings(&enabled(true));
     home.certificate(true);
     let seen = Arc::default();
-    let service = ragon_web_server::public_front::service(Arc::new(Revoked(Arc::clone(&seen))), Default::default()).unwrap();
+    let service = ragon_web_server::public_front::service(Arc::new(Revoked { seen: Arc::clone(&seen), ..Default::default() }), Default::default()).unwrap();
     service.keep_in(&home.0.join(".config/dreamference/web-public")).unwrap();
     let level = Arc::new(AtomicBool::new(false));
     let gate = level.clone();
@@ -954,4 +974,178 @@ async fn turning_the_air_gap_on_revokes_the_token_of_every_internet_session() {
     level.store(true, Ordering::SeqCst);
     until_revoked(&seen, "refresh-token-1").await;
     running.stop().await.unwrap();
+}
+
+/// A sign-in service over `accounts` whose clock the test moves, keeping its journal in `home`.
+fn service_at(home: &Home, accounts: Revoked, secs: &Arc<AtomicU64>) -> Arc<ragon_web_server::public_signin::Service> {
+    let clock = secs.clone();
+    let service = ragon_web_server::public_signin::Service::new(
+        Arc::new(accounts),
+        Default::default(),
+        Default::default(),
+        Default::default(),
+        Arc::new(move || clock.load(Ordering::SeqCst)),
+        Arc::new(ragon_web_server::public_signin::SystemTiming::new()),
+    )
+    .unwrap();
+    service.keep_in(&home.0.join(".config/dreamference/web-public")).unwrap();
+    service
+}
+
+async fn until(what: &str, done: impl Fn() -> bool) {
+    for _ in 0..400 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("not within ten seconds: {what}");
+}
+
+fn journal(home: &Home) -> String {
+    std::fs::read_to_string(home.0.join(".config/dreamference/web-public/revocations.json")).unwrap_or_default()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn airgap_retries_revocation_after_primary_recovers() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    let accounts = Revoked::default();
+    let (seen, down, failed) = (accounts.seen.clone(), accounts.down.clone(), accounts.failed.clone());
+    let secs = Arc::new(AtomicU64::new(1_000_000));
+    let service = service_at(&home, accounts, &secs);
+    let level = Arc::new(AtomicBool::new(false));
+    let gate = level.clone();
+    let running = public_wiring::start_on(&home.0, Front::signin(service, axum::Router::new()), loopback(), loopback(), Arc::new(move || gate.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap()
+        .expect("started");
+    let signed = tls_raw(running.tls_addr().unwrap(), post_with("/auth/login", None, "", &format!(r#"{{"username":"ann","password":"{GOOD}"}}"#))).await;
+    assert!(signed.starts_with("HTTP/1.1 200"), "{signed}");
+    down.store(true, Ordering::SeqCst);
+    level.store(true, Ordering::SeqCst);
+    until("the first revoke fails", || failed.load(Ordering::SeqCst) == 1).await;
+    assert!(journal(&home).contains("refresh-token-1"), "still owed");
+    // Still unreachable at the next try, then back: the same server revokes the token.
+    secs.fetch_add(31, Ordering::SeqCst);
+    until("the second revoke fails", || failed.load(Ordering::SeqCst) == 2).await;
+    down.store(false, Ordering::SeqCst);
+    secs.fetch_add(31, Ordering::SeqCst);
+    until_revoked(&seen, "refresh-token-1").await;
+    until("the journal lets the token go", || !journal(&home).contains("refresh-token-1")).await;
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sign_in_under_way_when_the_air_gap_turns_on_leaves_no_session() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    let accounts = Revoked::default();
+    let (seen, slow, waiting) = (accounts.seen.clone(), accounts.slow.clone(), accounts.waiting.clone());
+    let service = service_at(&home, accounts, &Arc::new(AtomicU64::new(1_000_000)));
+    let level = Arc::new(AtomicBool::new(false));
+    let gate = level.clone();
+    let running = public_wiring::start_on(&home.0, Front::signin(service.clone(), axum::Router::new()), loopback(), loopback(), Arc::new(move || gate.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap()
+        .expect("started");
+    slow.store(true, Ordering::SeqCst);
+    let signing = tokio::spawn(tls_raw(running.tls_addr().unwrap(), post_with("/auth/login", None, "", &format!(r#"{{"username":"ann","password":"{GOOD}"}}"#))));
+    until("the sign-in waits for the primary", || waiting.load(Ordering::SeqCst) == 1).await;
+    level.store(true, Ordering::SeqCst);
+    running.closed().await;
+    // The sessions there were have been ended by now; this one comes after.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    slow.store(false, Ordering::SeqCst);
+    until_revoked(&seen, "refresh-token-1").await;
+    until("no session is left", || service.sessions().is_empty()).await;
+    let _ = signing.await;
+    running.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_closed_by_its_own_failure_ends_its_sessions() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    let accounts = Revoked::default();
+    let seen = accounts.seen.clone();
+    let service = service_at(&home, accounts, &Arc::new(AtomicU64::new(1_000_000)));
+    // The TLS port is somebody else's: the page closes when its certificate comes.
+    let taken = std::net::TcpListener::bind(loopback()).unwrap();
+    let running = public_wiring::start_on(&home.0, Front::signin(service.clone(), axum::Router::new()), taken.local_addr().unwrap(), loopback(), Arc::new(|| false), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap()
+        .expect("started");
+    service.signin("203.0.113.7".parse().unwrap(), "ann", GOOD).await;
+    assert_eq!(service.sessions().len(), 1);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(seen.lock().unwrap().is_empty(), "the page is up: the session stands");
+    home.certificate(true);
+    tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed");
+    until_revoked(&seen, "refresh-token-1").await;
+    drop(running);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_does_not_wait_for_a_primary_that_is_away() {
+    let home = Home::new();
+    home.settings(&enabled(true));
+    home.certificate(true);
+    let accounts = Revoked::default();
+    let (down, failed) = (accounts.down.clone(), accounts.failed.clone());
+    let service = service_at(&home, accounts, &Arc::new(AtomicU64::new(1_000_000)));
+    let level = Arc::new(AtomicBool::new(false));
+    let gate = level.clone();
+    let running = public_wiring::start_on(&home.0, Front::signin(service.clone(), axum::Router::new()), loopback(), loopback(), Arc::new(move || gate.load(Ordering::SeqCst)), Duration::from_millis(50), Duration::from_millis(25))
+        .await
+        .unwrap()
+        .expect("started");
+    service.signin("203.0.113.7".parse().unwrap(), "ann", GOOD).await;
+    down.store(true, Ordering::SeqCst);
+    level.store(true, Ordering::SeqCst);
+    until("the revoke fails", || failed.load(Ordering::SeqCst) == 1).await;
+    tokio::time::timeout(Duration::from_secs(15), running.stop()).await.expect("stops").unwrap();
+    assert!(journal(&home).contains("refresh-token-1"), "left for the next server");
+}
+
+/// An access log file dated `days` ago, as the page writes it: named by the day's number since 1970.
+fn logged(home: &Home, days: u64) -> PathBuf {
+    let folder = home.0.join(ragon_web_server::public_log::FOLDER);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let today = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() / 86_400;
+    let path = folder.join(format!("access-{}.jsonl", today - days));
+    std::fs::write(&path, "{}\n").unwrap();
+    path
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_access_log_expires_without_a_request() {
+    let home = Home::new();
+    home.certificate(false);
+    // Off, on and idle, and closed by the air gap.
+    for (setting, airgap) in [(None, false), (Some(enabled(false)), false), (Some(enabled(false)), true)] {
+        if let Some(text) = &setting {
+            home.settings(text);
+        }
+        let case = format!("page {}, air gap {airgap}", setting.is_some());
+        let (aged, kept) = (logged(&home, 31), logged(&home, 28));
+        let level = Arc::new(AtomicBool::new(false));
+        let running = start(&home, level.clone()).await.unwrap();
+        assert_eq!(running.is_some(), setting.is_some());
+        until(&format!("the old file goes at the start: {case}"), || !aged.exists()).await;
+        if let (Some(running), true) = (&running, airgap) {
+            level.store(true, Ordering::SeqCst);
+            running.closed().await;
+        }
+        // One that comes of age while the server runs.
+        let aged = logged(&home, 31);
+        until(&format!("the old file goes later: {case}"), || !aged.exists()).await;
+        assert!(kept.exists(), "within its 30 days: {case}");
+        if let Some(running) = running {
+            running.stop().await.unwrap();
+        }
+    }
 }
