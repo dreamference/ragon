@@ -13,7 +13,9 @@
 import crypto from "node:crypto";
 import type { Dirent } from "node:fs";
 import fsp from "node:fs/promises";
+import { devNull } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { GitError, git, gitPatch } from "./git";
 import * as userFs from "./userfs";
@@ -107,7 +109,7 @@ export async function copyInto(sourceRoot: string, checkout: string, files: stri
  * files), on top of its HEAD, kept under refs/ragon/snapshots/<name>; HEAD, the index and the
  * work tree are left as they were. Null when there is nothing beyond HEAD.
  */
-export async function snapshot(checkout: string, name: string): Promise<string | null> {
+export async function snapshot(checkout: string, name: string, preserveExisting = false): Promise<string | null> {
   const head = (await git(checkout, ["rev-parse", "HEAD"])).trim();
   const gitDir = (await git(checkout, ["rev-parse", "--absolute-git-dir"])).trim();
   const index = path.join(gitDir, `ragon-snapshot-${process.pid}-${Date.now()}.index`);
@@ -119,7 +121,19 @@ export async function snapshot(checkout: string, name: string): Promise<string |
     const headTree = (await git(checkout, ["rev-parse", "HEAD^{tree}"])).trim();
     if (tree === headTree) return null;
     const commit = (await git(checkout, ["commit-tree", tree, "-p", head, "-m", `Ragon snapshot of ${checkout}`])).trim();
-    await git(checkout, ["update-ref", `${SNAPSHOTS}/${name.replace(/[^A-Za-z0-9._-]/g, "-")}`, commit]);
+    const ref = `${SNAPSHOTS}/${name.replace(/[^A-Za-z0-9._-]/g, "-")}`;
+    if (preserveExisting) {
+      // An empty old value makes creation atomic even across concurrent removals.
+      try {
+        await git(checkout, ["update-ref", "--no-deref", ref, commit, ""]);
+      } catch (error) {
+        // Only an occupied name permits a fresh snapshot under a different ref.
+        await git(checkout, ["show-ref", "--verify", ref]).catch(() => { throw error; });
+        await git(checkout, ["update-ref", "--no-deref", `${ref}-${crypto.randomUUID()}`, commit, ""]);
+      }
+    } else {
+      await git(checkout, ["update-ref", ref, commit]);
+    }
     return commit;
   } finally {
     await fsp.rm(index, { force: true });
@@ -306,16 +320,9 @@ export async function remove(sourceCwd: string, checkout: string, worktreeRoot: 
 }
 
 /** The folders `tree` holds only as another repository's commit id (`-d`: the files, which may be very many, are not listed). */
-async function gitlinks(checkout: string, tree: string): Promise<{ folder: string; commit: string }[]> {
+async function gitlinks(checkout: string, tree: string): Promise<Set<string>> {
   const listed = await git(checkout, ["ls-tree", "-r", "-d", "-z", "--full-tree", tree]);
-  return listed.split("\0").filter((line) => line.startsWith("160000 ")).map((line) => ({ folder: line.slice(line.indexOf("\t") + 1), commit: line.split(/[ \t]/)[2] }));
-}
-
-/** The commit a worktree was made at: the first line of its own HEAD log. Null when that line is gone (git drops old ones). */
-async function madeAt(checkout: string): Promise<string | null> {
-  const file = path.resolve(checkout, (await git(checkout, ["rev-parse", "--git-path", "logs/HEAD"])).replace(/\r?\n$/, ""));
-  const first = await userFs.readText(file).catch(() => "");
-  return /^0+ ([0-9a-f]{40,64}) /.exec(first)?.[1] ?? null;
+  return new Set(listed.split("\0").filter((line) => line.startsWith("160000 ")).map((line) => line.slice(line.indexOf("\t") + 1)));
 }
 
 const isDotGit = (name: string) => name === ".git" || ((process.platform === "win32" || process.platform === "darwin") && name.toLowerCase() === ".git");
@@ -328,59 +335,135 @@ async function entryKind(dir: string, entry: Dirent): Promise<"dir" | "link" | "
   const place = path.join(dir, entry.name);
   const stat = await userFs.lstatOrNull(place);
   if (!stat) {
-    if ((await userFs.present(place)) === false) return "other";
     throw new GitError(`cannot read ${place}: the worktree is not removed`);
   }
   if (stat.isSymbolicLink()) return "link";
   return stat.isDirectory() ? "dir" : "other";
 }
 
-/**
- * The first repository (or non-empty uninitialised submodule folder) in `checkout` whose work goes with the folder, null when
- * there is none (tracker #4773). `tree` is the snapshot, or HEAD: it holds a non-ignored repository only as a commit id, and
- * omits ignored folders altogether. A clean submodule HEAD already had, or a clean repository in an ignored folder, is allowed
- * when every commit and stash is on its remote (or at `made`, the commit the worktree was made at, for a shallow or tag-only
- * submodule pin). Symbolic links are not followed; an unreadable folder refuses; each repository is asked by itself so `git`
- * blanks the programs its own config names.
- */
-async function nestedWork(checkout: string, tree: string | null, made: string | null): Promise<string | null> {
-  const root = await userFs.realPath(checkout);
-  const headLinks = tree ? await gitlinks(root, "HEAD") : [];
-  const treeLinks = !tree ? [] : tree === "HEAD" ? headLinks : await gitlinks(root, tree);
-  const links = new Set(treeLinks.map((link) => link.folder));
-  const known = new Set(headLinks.map((link) => link.folder));
-  const fetched = new Map((made ? await gitlinks(root, made) : []).map((link) => [link.folder, link.commit]));
+/** The checkout and its per-worktree Git directory are removed together. */
+interface Removal {
+  paths: string[];
+  inspected: Set<string>;
+}
+
+const historyEnv = { GIT_NO_REPLACE_OBJECTS: "1", GIT_GRAFT_FILE: devNull, GIT_ALLOW_PROTOCOL: "", GIT_NO_LAZY_FETCH: "1" };
+
+function disappears(place: string, removal: Removal): boolean {
+  return removal.paths.some((root) => {
+    const rel = path.relative(root, place);
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  });
+}
+
+const commonDir = async (cwd: string, env: Record<string, string>) =>
+  userFs.realPath(path.resolve(cwd, (await gitWith(cwd, env, ["rev-parse", "--git-common-dir"])).replace(/\r?\n$/, "")));
+
+/** Older Git enumerates refs/ and HEAD but omits root refs. FETCH_HEAD and MERGE_HEAD can have several records. */
+async function rootRefs(dir: string, admin: string, env: Record<string, string>): Promise<string[]> {
+  const tips: string[] = [];
+  if (await userFs.present(path.join(await commonDir(dir, env), "reftable")) !== false) {
+    const refs = await gitWith(dir, env, ["for-each-ref", "--include-root-refs", "--format=%(objectname)"]);
+    tips.push(...refs.trim().split("\n").filter(Boolean));
+  }
+  for (const entry of await userFs.readdir(admin)) {
+    const name = entry.name;
+    if (name === "HEAD" || !/^[A-Z][A-Z_0-9]*$/.test(name)) continue;
+    if (!entry.isFile()) throw new GitError(`cannot verify Git state in ${name}`);
+    const value = (await userFs.readText(path.join(admin, name))).trimEnd();
+    if (value.startsWith("ref: ")) {
+      tips.push((await gitWith(dir, env, ["rev-parse", "--verify", name])).trim());
+    } else if (name === "FETCH_HEAD" || name === "MERGE_HEAD") {
+      for (const record of value.split("\n").filter(Boolean)) {
+        const oid = record.split(/\s/, 1)[0];
+        if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new GitError(`cannot verify ${name}`);
+        tips.push(oid);
+      }
+    } else if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)) {
+      tips.push(value);
+    } else if (name.endsWith("_HEAD") || name === "AUTO_MERGE" || name === "MERGE_AUTOSTASH") {
+      throw new GitError(`cannot verify ${name}`);
+    }
+  }
+  return tips;
+}
+
+/** Direct tips in self-contained storage. A linked ref or an alternate object store can point back into the deletion. */
+async function survivingTips(common: string, removal: Removal): Promise<string[]> {
+  const storage = new Set(["HEAD", "refs", "packed-refs", "reftable", "objects"]);
+  const check = async (dir: string) => {
+    for (const entry of await userFs.readdir(dir)) {
+      if (dir === common && !storage.has(entry.name)) continue;
+      const kind = await entryKind(dir, entry);
+      if (kind === "link") throw new GitError("cannot prove that linked Git storage will survive removal");
+      if (kind === "dir") await check(path.join(dir, entry.name));
+    }
+  };
+  if (disappears(common, removal) || await userFs.present(path.join(common, "objects", "info", "alternates")) !== false) {
+    throw new GitError("cannot prove that the Git object store will survive removal");
+  }
+  await check(common);
+  const env = { ...historyEnv, GIT_DIR: common, GIT_WORK_TREE: common };
+  const lines = await gitWith(common, env, ["for-each-ref", "--format=%(symref)%09%(objectname)"]);
+  const tips = lines.split("\n").filter((line) => line.startsWith("\t")).map((line) => line.slice(1));
+  if ((await gitWith(common, env, ["rev-parse", "--symbolic-full-name", "HEAD"])).trim() === "HEAD") {
+    tips.push((await gitWith(common, env, ["rev-parse", "--verify", "HEAD"])).trim());
+  }
+  return tips;
+}
+
+/** Compare independently read histories. Tracking refs and gitlinks in the checkout cannot witness survival. */
+async function hasSurvivingHistory(dir: string, gitDir: string, removal: Removal): Promise<boolean> {
+  const local = { ...historyEnv, GIT_DIR: gitDir, GIT_WORK_TREE: dir };
+  let survivor = await commonDir(dir, local);
+  if (disappears(survivor, removal)) {
+    const url = (await gitWith(dir, local, ["remote", "get-url", "origin"])).replace(/\r?\n$/, "");
+    const location = url.startsWith("file://") ? fileURLToPath(url) : url;
+    if (!path.isAbsolute(location)) return false;
+    const upstream = await userFs.realPath(location);
+    if (disappears(upstream, removal)) return false;
+    survivor = await commonDir(upstream, { ...historyEnv, GIT_CEILING_DIRECTORIES: path.dirname(upstream) });
+  }
+  const tips = await survivingTips(survivor, removal);
+  const external = { ...historyEnv, GIT_DIR: survivor, GIT_WORK_TREE: survivor };
+  // show-ref reports broken ref targets as errors; rev-list alone can skip them.
+  await gitWith(dir, local, ["show-ref", "--head", "--hash"]);
+  const roots = await rootRefs(dir, gitDir, local);
+  const needed = (await git(dir, ["rev-list", "--all", "HEAD", "--stdin"], roots.map((oid) => oid + "\n").join(""), 60_000, local)).trim().split("\n");
+  const kept = new Set((await git(survivor, ["rev-list", "--stdin"], tips.join("\n") + "\n", 60_000, external)).trim().split("\n"));
+  return needed.every((oid) => kept.has(oid));
+}
+
+/** The first repository with work that would disappear, or a populated uninitialised submodule. */
+async function nestedWork(root: string, tree: string | null, removal: Removal): Promise<string | null> {
+  const links = tree ? await gitlinks(root, tree) : new Set<string>();
+  const known = tree && tree !== "HEAD" ? await gitlinks(root, "HEAD") : links;
   const search = async (dir: string, rel: string): Promise<string | null> => {
-    const entries = (await userFs.readdir(dir)).sort((a, b) => a.name.localeCompare(b.name));
+    const entries = await userFs.readdir(dir);
+    const names = new Set(entries.map((entry) => entry.name));
     if (rel) {
       const dotGit = entries.find((entry) => isDotGit(entry.name));
-      if (dotGit) {
-        if ((await entryKind(dir, dotGit)) === "link") return rel;
+      const metadata = (names.has("objects") && (names.has("HEAD") || names.has("refs"))) || (names.has("HEAD") && names.has("commondir"));
+      if (dotGit || (metadata && !removal.inspected.has(dir))) {
+        if (dotGit && (await entryKind(dir, dotGit)) === "link") return rel;
         if (links.has(rel) && !known.has(rel)) return rel;
-        const ceiling = { GIT_CEILING_DIRECTORIES: path.dirname(dir) };
-        if (await gitWith(dir, ceiling, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return rel;
-        // Branches, the stash and a detached HEAD. Not tags: a clone brings tags no remote branch reaches.
-        const pin = known.has(rel) ? fetched.get(rel) : undefined;
-        if (await gitWith(dir, ceiling, ["rev-list", "--max-count=1", "--ignore-missing", "HEAD", "--exclude=refs/tags/*", "--all", "--not", "--remotes", ...(pin ? [pin] : [])])) return rel;
-        // A commit only a tag names is work when this clone's own HEAD was once there; a tag the clone brought never was.
-        const tagged = new Set((await gitWith(dir, ceiling, ["rev-list", "--tags", "--not", "--remotes", ...(pin ? [pin] : [])])).split(/\r?\n/).filter(Boolean));
-        if (tagged.size && (await gitWith(dir, ceiling, ["rev-list", "--walk-reflogs", "HEAD"])).split(/\r?\n/).some((commit) => tagged.has(commit))) return rel;
-        const hasHead = Boolean(await gitWith(dir, ceiling, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).catch(() => ""));
-        const inner = await nestedWork(dir, hasHead ? "HEAD" : null, null);
-        return inner ? `${rel}/${inner}` : null;
-      }
-      if (links.has(rel) && entries.length > 0) return rel;
+        const ceiling = { ...historyEnv, GIT_CEILING_DIRECTORIES: path.dirname(dir) };
+        const gitDir = dotGit ? await userFs.realPath((await gitWith(dir, ceiling, ["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, "")) : dir;
+        if (dotGit && await gitWith(dir, ceiling, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=dirty"])) return rel;
+        if (!(await hasSurvivingHistory(dir, gitDir, removal).catch(() => false))) return rel;
+        removal.inspected.add(gitDir);
+        if (dotGit) {
+          const inner = await nestedWork(dir, "HEAD", removal);
+          return inner ? `${rel}/${inner}` : null;
+        }
+      } else if (links.has(rel) && entries.length > 0) return rel;
     }
     for (const entry of entries) {
-      if (!rel && isDotGit(entry.name)) continue;
       const child = rel ? `${rel}/${entry.name}` : entry.name;
-      const kind = await entryKind(dir, entry);
-      if (kind === "dir") {
+      if (await entryKind(dir, entry) === "dir") {
         const found = await search(path.join(dir, entry.name), child);
         if (found) return found;
-      } else if (links.has(child)) {
-        return child;
-      }
+      } else if (links.has(child)) return child;
     }
     return null;
   };
@@ -388,18 +471,27 @@ async function nestedWork(checkout: string, tree: string | null, made: string | 
 }
 
 async function removeChecked(sourceRoot: string, checkout: string, name: string | null): Promise<string | null> {
-  let saved: string | null = null;
-  // A snapshot that fails keeps the worktree: removing it then would lose the work it was to save.
-  if (name && (await userFs.exists(checkout))) {
-    saved = await snapshot(checkout, name);
-    const nested = await nestedWork(checkout, saved ?? "HEAD", await madeAt(checkout));
-    if (nested) throw new GitError(`${checkout} is not removed: ${nested} is a git repository of its own, with work a snapshot cannot keep. Move it out of the worktree, or commit and push a submodule's changes.`);
+  const root = await userFs.realPath(checkout);
+  const admin = await userFs.realPath((await git(root, ["rev-parse", "--absolute-git-dir"])).replace(/\r?\n$/, ""));
+  const sourceCommon = await commonDir(sourceRoot, historyEnv);
+  const backlink = (await userFs.readText(path.join(admin, "gitdir"))).replace(/\r?\n$/, "");
+  if (await commonDir(root, historyEnv) !== sourceCommon || !(await userFs.samePath(path.resolve(admin, backlink), path.join(root, ".git")))) {
+    throw new GitError("cannot verify the managed worktree's Git directory");
   }
-  try {
-    await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
-  } catch {
-    await git(sourceRoot, ["worktree", "remove", "--force", "--force", checkout]);
+  const removal: Removal = { paths: [root, admin], inspected: new Set([admin]) };
+  const saved = name ? await snapshot(root, name, true) : null;
+  for (const [dir, tree] of [[root, saved ?? "HEAD"], [admin, null]] as const) {
+    const nested = await nestedWork(dir, tree, removal);
+    if (nested) throw new GitError(`${checkout} is not removed: ${nested} is a git repository of its own, with work a snapshot cannot keep. Move it out of the worktree or preserve its commits elsewhere.`);
   }
+  // Compare the linked checkout's private refs and HEAD against tips that survive in the common repository.
+  const refs = await survivingTips(sourceCommon, removal);
+  await gitWith(root, historyEnv, ["show-ref", "--head", "--hash"]);
+  const roots = await rootRefs(root, admin, historyEnv);
+  const only = await git(root, ["rev-list", "--max-count=1", "--single-worktree", "--all", "HEAD", "--stdin"],
+    [...roots, ...refs.map((oid) => `^${oid}`)].join("\n") + "\n", 60_000, historyEnv);
+  if (only) throw new GitError(`${checkout} is not removed: a worktree commit has no surviving ref. Create a branch or tag first.`);
+  await git(sourceRoot, ["worktree", "remove", "--force", checkout]);
   await removeEmptyBucket(checkout);
   return saved;
 }
