@@ -318,6 +318,33 @@ describe("App", () => {
     });
   });
 
+  it.each([false, true])("recalls only saved Ask prompts after leaving the question (#4812, incognito %s)", async (incognito) => {
+    const question = { ...THREAD, cwd: "/scratch/ask/q-4812", ephemeral: incognito };
+    const requests = fakeBridge({ answers: { "thread/start": { thread: question } } });
+    const main = window.electronBridge!;
+    const answer = main.sendMessageFromView;
+    const forgotten: unknown[] = [];
+    main.sendMessageFromView = async (sent) => {
+      const message = sent as { type: string; thread?: string };
+      if (message.type === "ask/forget") forgotten.push(message.thread);
+      return answer(sent);
+    };
+    await act(async () => root.render(<App />));
+    const box = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    await vi.waitFor(() => expect(box()).not.toBeNull());
+    if (incognito) await act(async () => host.querySelector<HTMLButtonElement>(".quick-ask")!.click());
+    await act(async () => type(box(), "a question to recall"));
+    await act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+    await vi.waitFor(() => expect(requests.find((r) => r.method === "turn/start")?.params.input).toEqual(words("a question to recall")));
+    expect(Boolean(requests.find((r) => r.method === "thread/start")?.params.ephemeral)).toBe(incognito);
+
+    await act(async () => host.querySelector<HTMLButtonElement>(".new-question")!.click());
+    if (incognito) await vi.waitFor(() => expect(forgotten).toEqual([THREAD.id]));
+    expect(box().value).toBe("");
+    await act(async () => box().dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true })));
+    expect(box().value).toBe(incognito ? "" : "a question to recall");
+  });
+
   it("hands the chat back to the local checkout when /local is typed and Enter is pressed (#3360)", async () => {
     const checkout = "/wt/project-thread-1";
     const source = "/scratch/project";
