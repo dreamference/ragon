@@ -34,6 +34,10 @@ pub fn path(state_dir: &Path) -> PathBuf {
 
 /// Appends a request line. Fails where the directory is read-only (the `read-only` sandbox).
 pub fn append(state_dir: &Path, request: Request) -> Result<()> {
+    append_with(state_dir, request, || {})
+}
+
+fn append_with(state_dir: &Path, request: Request, before_write: impl FnOnce()) -> Result<()> {
     std::fs::create_dir_all(state_dir)?;
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
@@ -44,6 +48,7 @@ pub fn append(state_dir: &Path, request: Request) -> Result<()> {
         libc::O_NOFOLLOW | libc::O_NONBLOCK,
     );
     let mut file = options.open(path(state_dir))?;
+    before_write();
     writeln!(file, "{}", request.word())?;
     Ok(())
 }
@@ -75,6 +80,17 @@ pub fn drain(state_dir: &Path) -> Option<Request> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn acknowledged_exact_survives_drain() {
+        let state = tempfile::tempdir().unwrap();
+        append(state.path(), Request::Index).unwrap();
+        // Drain after the second writer opens the queue, before it publishes its request.
+        let mut first = None;
+        append_with(state.path(), Request::IndexExact, || first = drain(state.path())).unwrap();
+        assert_eq!(first.max(drain(state.path())), Some(Request::IndexExact));
+        assert_eq!(drain(state.path()), None);
+    }
 
     #[test]
     fn only_fixed_words_count() {
