@@ -1092,6 +1092,10 @@ fn dispatch_native_action(home: &Path, action: &str, inputs: &Value) -> Value {
 }
 
 fn action_dashboard_summary(home: &Path) -> Value {
+    dashboard_summary(home, ragon_supervisor::mac_chip::brand().as_deref())
+}
+
+fn dashboard_summary(home: &Path, chip: Option<&str>) -> Value {
     let node_id = read_node_id(home).unwrap_or_default();
     let port = model_port(home);
     let server_up = model_port_online(port);
@@ -1119,7 +1123,7 @@ fn action_dashboard_summary(home: &Path) -> Value {
             "serverUp": server_up,
             "sessions": 0,
             "memory": { "usedGb": used_gb, "totalGb": total_gb },
-            "gpu": gpu_card(ragon_supervisor::mac_chip::brand().as_deref(), server_up),
+            "gpu": gpu_card(chip, server_up),
             "temperatureC": null,
             "watts": null,
             "disk": { "freeGb": free_bytes / 1_000_000_000, "totalGb": total_bytes / 1_000_000_000 },
@@ -3106,6 +3110,32 @@ mod tests {
             assert_eq!(card(Some(chip)), serde_json::json!({ "name": chip, "inUse": true, "untested": untested }));
         }
         assert_eq!(card(None), serde_json::json!({ "name": null, "inUse": true, "untested": false }));
+    }
+
+    /// The card that Admin asks for names the chip of this machine: a Mac's own, and none elsewhere.
+    #[test]
+    fn the_dashboard_answer_carries_the_chip_of_this_machine() {
+        let home = tempfile::tempdir().unwrap();
+        let answer = super::run_one(home.path(), &serde_json::json!({ "action": "dashboard.summary" }));
+        let gpu = &answer["fields"]["gpu"];
+        let name = gpu["name"].as_str();
+        if cfg!(target_os = "macos") {
+            let out = std::process::Command::new("/usr/sbin/sysctl").args(["-n", "machdep.cpu.brand_string"]).output().unwrap();
+            assert_eq!(name, Some(String::from_utf8(out.stdout).unwrap().trim()), "{answer}");
+        } else {
+            assert!(gpu.is_object() && name.is_none(), "{answer}");
+        }
+        assert_eq!(gpu["untested"], name.is_some_and(ragon_supervisor::mac_chip::untested));
+    }
+
+    /// On every system: the chip that is read reaches the answer, with its mark.
+    #[test]
+    fn the_dashboard_answer_marks_an_untested_chip() {
+        let home = tempfile::tempdir().unwrap();
+        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false)] {
+            let gpu = super::dashboard_summary(home.path(), Some(chip))["fields"]["gpu"].clone();
+            assert_eq!((gpu["name"].as_str(), gpu["untested"].as_bool()), (Some(chip), Some(untested)));
+        }
     }
 
     /// "Remove unused images" runs the runtime's prune, and a runtime that fails or is missing is
