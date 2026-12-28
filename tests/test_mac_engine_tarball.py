@@ -7,6 +7,7 @@ SHA256SUMS checks install.sh makes. The build, the rewrite and the dyld check ru
 
 import hashlib
 import importlib.util
+import os
 import subprocess
 import sys
 import tarfile
@@ -383,14 +384,27 @@ def test_build_and_pack_refuse_to_run_without_the_sidecars(command):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in serve is a shell script")
-def test_verify_runs_on_a_tarball_from_the_command_line(tmp_path):
-    # No Mach-O member, so otool and codesign are not needed; the serve prints what dyld would.
+def test_verify_runs_on_a_tarball_from_the_command_line(tmp_path, monkeypatch):
+    # Exercise the cross-platform CLI; stand-ins supply macOS load commands and dyld output.
     stage = _stage(tmp_path)
     (stage / "bin" / "ragon-serve").write_text(
         "#!/bin/sh\n"
         'root=$(cd "$(dirname "$0")/.." && pwd)\n'
         'echo "dyld[1]: <0> $root/lib/libpcre2-8.0.dylib" >&2\n'
     )
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    otool = tools / "otool"
+    otool.write_text("#!/bin/sh\necho '    minos 26.0'\n")
+    otool.chmod(0o755)
+    monkeypatch.setenv("PATH", str(tools) + os.pathsep + os.environ["PATH"])
+    (stage / met.STAGE).write_text(
+        (stage / met.SERVE).read_text()
+        + 'echo "ragon-mac-stage: stage 2 of the chain needs --ckpt" >&2\nexit 64\n'
+    )
+    python = stage / met.SIDECAR_PYTHON
+    python.write_text('#!/bin/sh\n[ "$1" = -I ] && [ "$2" = -c ]\n')
+    python.chmod(0o755)
     tarball = tmp_path / met.asset_name("0.9.12")
     met.pack(stage, tarball)
     sums = tarball.with_name(tarball.name + ".sha256")
