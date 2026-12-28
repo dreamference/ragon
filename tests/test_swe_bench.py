@@ -3280,7 +3280,7 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
     replica = {
         "name": "spark-2",
         "node": "2222-bbbb",
-        "host": "http://192.168.50.106:8000",
+        "host": "http://replica.example.invalid:8000",
         "parallel": 1,
         "budget": None,
     }
