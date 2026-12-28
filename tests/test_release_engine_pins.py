@@ -22,6 +22,7 @@ HASHES = {
     "amd-linux image": registry.QWEN38_RAGON_HIP_IMAGE.rpartition(":")[2],
     "macos tarball": MAC["tarball_sha256"],
     "macos ragon-serve": MAC["ragon_serve_sha256"],
+    "macos advisor stage": MAC["ragon_mac_stage_sha256"],
     "windows zip": WINDOWS["proven_zip_sha256"],
     **{f"windows {name}": digest for name, digest in WINDOWS["files"].items()},
 }
