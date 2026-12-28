@@ -1103,35 +1103,66 @@ def test_a_failed_question_makes_no_404_of_a_messages_request(kept, name):
     assert status in (503, 529) and asked == []
 
 
-def test_many_wrong_names_in_a_row_are_one_question(kept, monkeypatch):
-    asks_again_after(monkeypatch, 1000.0)
-    Engine.loaded.append(f"{BASE}+valid")
-    for number in range(10):
+@pytest.mark.parametrize("route", ["OpenAI", "Messages"])
+@pytest.mark.parametrize("name", LATE_NAMES)
+def test_a_name_loaded_right_after_its_404_is_found_at_once(kept, monkeypatch, name, route):
+    """The answer that made the 404 is older than the second request, so it proves nothing for it."""
+    asks_again_after(monkeypatch, 3.0)
+
+    def status():
+        return (said if route == "OpenAI" else said_by_messages)(kept, name)[0]
+
+    assert status() == 404
+    Engine.loaded.append(name)
+    assert status() != 404
+    assert [entry[3]["model"] for entry in Engine.seen if entry[0] == "POST"] == [name]
+
+
+def test_an_answer_to_an_earlier_question_is_no_404_for_a_request_that_waited_for_it(
+    kept, monkeypatch
+):
+    asks_again_after(monkeypatch, 2.0)
+    Engine.list_seconds = 1.5
+    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+        earlier = pool.submit(said, kept, f"{BASE}+wrong")
+        while not questions():
+            time.sleep(0.01)
+        time.sleep(0.2)  # the engine has made its answer and is about to give it
+        Engine.loaded.append(f"{BASE}+valid")
+        assert said(kept, f"{BASE}+valid") == (200, None)
+        assert earlier.result() == (404, "adapter_not_installed")
+
+
+def test_wrong_names_in_a_row_are_no_more_than_one_question_an_interval(kept, monkeypatch):
+    asks_again_after(monkeypatch, 0.5)
+    begun = time.monotonic()
+    for number in range(3):
         assert said(kept, f"{BASE}+wrong{number}") == (404, "adapter_not_installed")
         assert said(kept, f"wrong{number}") == (404, "model_not_found")
         assert said_by_messages(kept, f"wrong{number}") == (404, [])
-    assert questions() == 1
-    assert said(kept, f"{BASE}+valid") == (200, None)  # that question renewed the kept list
-    assert questions() == 1
+    assert questions() <= 1 + (time.monotonic() - begun) / 0.5
 
 
-def test_many_wrong_names_at_once_are_one_question(kept, monkeypatch):
-    asks_again_after(monkeypatch, 1000.0)
+def test_many_wrong_names_at_once_share_their_questions(kept, monkeypatch):
+    """One question is under way when most of them come, and the next one is for all of these."""
+    asks_again_after(monkeypatch, 2.0)
     Engine.list_seconds = 0.5
     Engine.loaded.append(f"{BASE}+valid")
-    names = [f"{BASE}+wrong{number}" for number in range(12)] + [f"{BASE}+valid"]
+    names = [f"{BASE}+wrong{number}" for number in range(24)] + [f"{BASE}+valid"]
     with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
         answers = list(pool.map(lambda name: said(kept, name), names))
-    assert answers == [(404, "adapter_not_installed")] * 12 + [(200, None)]
-    assert questions() == 1
+    assert answers == [(404, "adapter_not_installed")] * 24 + [(200, None)]
+    assert questions() <= 3
 
 
-def test_many_names_while_the_engine_does_not_answer_are_one_question(kept, monkeypatch):
-    asks_again_after(monkeypatch, 1000.0)
-    Engine.list_status = 500
-    for number in range(10):
-        assert said(kept, f"{BASE}+name{number}") == (503, "adapter_unavailable")
-    assert questions() == 1
+def test_many_names_while_the_engine_does_not_answer_share_their_questions(kept, monkeypatch):
+    asks_again_after(monkeypatch, 2.0)
+    Engine.list_status, Engine.list_seconds = 500, 0.5
+    names = [f"{BASE}+name{number}" for number in range(24)]
+    with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
+        answers = list(pool.map(lambda name: said(kept, name), names))
+    assert answers == [(503, "adapter_unavailable")] * 24
+    assert questions() <= 3
 
 
 def test_a_name_served_later_than_the_last_question_is_found_by_the_next(kept, monkeypatch):
