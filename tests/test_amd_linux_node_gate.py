@@ -909,7 +909,6 @@ def test_the_g12_probe_is_the_live_sidecar_suite_and_fails_unarmed(tmp_path: Pat
     assert done.returncode != 0 and "search_ok=1" not in done.stdout
 
 
-@pytest.mark.xfail(strict=False, reason="bug #5240")
 @pytest.mark.parametrize(
     "platform,gate",
     [

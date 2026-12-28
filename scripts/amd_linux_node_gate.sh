@@ -14,6 +14,7 @@
 #
 # Stages:
 #   --stage full    (default): all 20 checks G1-G20 are required; any skip or miss exits 1.
+#   --stage short   : 0.9.12 proof; G19 and G20 move to 0.9.13 (#5250).
 #   --stage preview : stand-in staging; engine/quality checks (G4-G6, G8, G15, G19, G20) skip
 #                     with a recorded reason while node plumbing checks run.
 #
@@ -85,7 +86,7 @@ auth_token_file=""
 
 usage() {
   cat >&2 <<'EOF'
-usage: amd_linux_node_gate.sh [--stage full|preview] [--dry-run] [--engine-url URL]
+usage: amd_linux_node_gate.sh [--stage full|short|preview] [--dry-run] [--engine-url URL]
                               [--evidence DIR] [--candidate SHA] [--auth-token-file FILE]
                               [--report FILE]
 EOF
@@ -107,8 +108,8 @@ while [ $# -gt 0 ]; do
 done
 
 case "$stage" in
-  full|preview) ;;
-  *) echo "amd_linux_node_gate: --stage must be full or preview" >&2; exit 2 ;;
+  full|short|preview) ;;
+  *) echo "amd_linux_node_gate: --stage must be full, short or preview" >&2; exit 2 ;;
 esac
 
 os="$("$UNAME" -s 2>/dev/null || echo unknown)"
@@ -750,6 +751,10 @@ check_G20() {
 
 # --- Execute all checks -----------------------------------------------------------------
 for check in $ALL_CHECKS; do
+  if node_gate_short_defers "$check"; then
+    record "$check" deferred "$NODE_GATE_SHORT_DEFERRED"
+    continue
+  fi
   if [ "$stage" = "preview" ] && in_list "$check" "$ENGINE_CHECKS"; then
     record "$check" skip "preview staging: requires the HIP engine and platform quality runs; --stage full enforces G1-G20"
     continue
@@ -796,6 +801,7 @@ while IFS='	' read -r g status reason; do
   if [ "$required" -eq 1 ]; then
     case "$status" in
       pass) ;;
+      deferred) node_gate_short_defers "$g" || failed=1 ;;
       dry) [ "$dry_run" -eq 1 ] || failed=1 ;;
       *) failed=1 ;;
     esac

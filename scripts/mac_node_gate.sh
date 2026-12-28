@@ -9,6 +9,7 @@
 # preview behind `--role node` with a stand-in engine once G1-G3, G9-G14, G16 and G18 pass; the
 # checks that need the Metal engine (G4-G8, G15, G19, G20) are skipped with a reason.
 # `--stage full` is the 1.0 cut: every check in scope is required and a skip is a failure.
+# `--stage short` is the 0.9.12 proof: G19/G20 and the G16 power cut move to 0.9.13 (#5250).
 # Scope (SCOPE_CHECKS): the checks the release does not ship are recorded as `scope` with the
 # release that brings them, at either stage; never run, never a failure, always in the report.
 #
@@ -103,7 +104,7 @@ client_results=""
 
 usage() {
   cat >&2 <<'EOF'
-usage: mac_node_gate.sh [--stage preview|full] [--dry-run] [--engine-url URL]
+usage: mac_node_gate.sh [--stage preview|full|short] [--dry-run] [--engine-url URL]
                         [--evidence DIR] [--candidate SHA] [--client-results FILE]...
                         [--report FILE]
 EOF
@@ -123,7 +124,7 @@ while [ $# -gt 0 ]; do
     *) echo "mac_node_gate: unknown argument: $1" >&2; usage ;;
   esac
 done
-case "$stage" in preview|full) ;; *) echo "mac_node_gate: --stage is preview or full" >&2; exit 2 ;; esac
+case "$stage" in preview|full|short) ;; *) echo "mac_node_gate: --stage is preview, full or short" >&2; exit 2 ;; esac
 
 os="$($UNAME -s 2>/dev/null || echo unknown)"
 if [ "$dry_run" -eq 0 ] && [ "$os" != "Darwin" ]; then
@@ -338,14 +339,15 @@ check_G15() {
 
 check_G16() {
   # Kill the engine at work (run here); the power cut is evidence. G16.env keys: power_cut_back (1/0), filevault.
-  local pid
+  local pid power_cut="power cut from ${evidence_dir:-<evidence dir>}/G16.env"
+  if [ "$stage" = short ]; then power_cut="power cut deferred to $NODE_GATE_SHORT_DEFERRED"; fi
   run G16 "kill -9 \$($ENGINE_PID_CMD)  # then wait for /v1/models"
   if [ "$dry_run" -eq 1 ]; then
-    record G16 dry "kill and restart listed, restart $(limit_note "$G16_RESTART_LIMIT_S"); power cut from ${evidence_dir:-<evidence dir>}/G16.env"
+    record G16 dry "kill and restart listed, restart $(limit_note "$G16_RESTART_LIMIT_S"); $power_cut"
     return
   fi
   limit_unset G16 "$G16_RESTART_LIMIT_S" && return
-  need_evidence G16 || return
+  if [ "$stage" != short ]; then need_evidence G16 || return; fi
   pid="$($ENGINE_PID_CMD | head -n 1)"
   if [ -z "$pid" ]; then record G16 fail "no engine pid from: $ENGINE_PID_CMD"; return; fi
   kill -9 "$pid"
@@ -365,8 +367,13 @@ check_G16() {
     sleep 2
   done
   local bad="" good=""
-  expect G16 power_cut_back eq 1
-  good="$good restart=$(( $(date +%s) - start ))s pid=$pid->$new filevault=$(ev G16 filevault)"
+  good=" restart=$(( $(date +%s) - start ))s pid=$pid->$new"
+  if [ "$stage" = short ]; then
+    good="$good $power_cut"
+  else
+    expect G16 power_cut_back eq 1
+    good="$good filevault=$(ev G16 filevault)"
+  fi
   conclude G16
 }
 
@@ -516,6 +523,10 @@ elif [ "$dry_run" -eq 1 ]; then
 fi
 
 for check in $ALL_CHECKS; do
+  if node_gate_short_defers "$check"; then
+    record "$check" deferred "$NODE_GATE_SHORT_DEFERRED"
+    continue
+  fi
   if in_list "$check" "$SCOPE_CHECKS"; then
     record "$check" scope "$(scope_reason "$check")"
     continue
@@ -561,6 +572,7 @@ while IFS='	' read -r g status reason; do
   if [ "$required" -eq 1 ]; then
     case "$status" in
       pass|scope) ;;
+      deferred) node_gate_short_defers "$g" || failed=1 ;;
       dry) [ "$dry_run" -eq 1 ] || failed=1 ;;
       *) failed=1 ;;
     esac

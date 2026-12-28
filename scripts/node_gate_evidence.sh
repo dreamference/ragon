@@ -46,6 +46,13 @@ node_gate_prov_ok() {
   [ "$(node_gate_keys "$out" | node_gate_sha256)" = "$(node_gate_body_digest "$f")" ]
 }
 
+NODE_GATE_SHORT_DEFERRED='0.9.13 (#5250)'
+
+node_gate_short_defers() {
+  [ "${stage:-full}" = short ] || return 1
+  case "$1" in G19|G20) return 0 ;; *) return 1 ;; esac
+}
+
 # node_gate_prepare: the gate (not its caller) runs the checked-in probe of every row that has one,
 # under its own run id, into a work copy of the evidence; supplied files for those rows are dropped.
 # Rows without a probe keep the supplied file, which must still carry this run's provenance.
@@ -69,6 +76,9 @@ node_gate_prepare() {
       amd:G[0-9]*) case "$name" in *-*) continue ;; esac; row="$name" ;;
       *) continue ;;
     esac
+    node_gate_short_defers "$row" && continue
+    # Mac short G16 uses the live engine restart check without the power-cut journal.
+    if [ "${stage:-full}" = short ] && [ "$platform:$row" = mac:G16 ]; then continue; fi
     if [ "$platform" = mac ] && [ "${stage:-full}" = preview ]; then
       case " ${ENGINE_CHECKS:-} " in *" $row "*) continue ;; esac
     fi

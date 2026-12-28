@@ -418,7 +418,7 @@ def test_real_run_g1_fails_a_node_not_healthy_within_the_limit(tmp_path: Path) -
     assert "memory=" not in detail
 
 
-@pytest.mark.parametrize("stage", ["full", "short"])
+@pytest.mark.parametrize("stage", ["preview", "full", "short"])
 def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
     tmp_path: Path, stand_in: str, stage: str
 ) -> None:
@@ -462,7 +462,7 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
             },
             {"event": "finish", "at": now, "count": 2, "exit": 0},
         ]
-        if stage == "full":
+        if stage != "short":
             (trial / "G16.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
         env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
         commands = tmp_path / "platform-bin"
