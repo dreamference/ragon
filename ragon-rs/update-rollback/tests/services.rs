@@ -353,9 +353,11 @@ fn a_service_holds_its_lock_while_it_runs() {
     let node = Node::new();
     node.record(State::Stable);
     node.machine().guard_starts(true).unwrap();
-    let (service, line) = running(node.command(NODE));
+    let (mut service, line) = running(node.command(NODE));
     assert!(line.starts_with("new server"), "{line}");
     let (code, why) = node.start(NODE);
+    // Tracker #2028: a second start that got the lock is a fault only if the first one still ran.
+    assert_eq!(service.0.try_wait().unwrap(), None, "the first one ended");
     assert!(code == Some(1) && why.contains("runs already"), "{why}");
     assert_eq!(
         node.start(WEB).0,
