@@ -144,8 +144,8 @@ pub const EXPORT_COMMAND: &str = "ragon-telemetry-export";
 pub const NAME_COMMAND: &str = "ragon-name";
 
 /// The DGX Spark advisor's engine program, for a DGX Spark node only ([`is_spark_node`]) and so not one of
-/// [`optional_commands`]. `ragon-admin advisor setup` finds it on PATH. It must be of the same release as
-/// `ragon`: a release without it takes the installed one away.
+/// [`optional_commands`]. `ragon-admin advisor setup` takes it from beside `ragon`, never from PATH. It must be
+/// of the same release as `ragon`: a release without it takes the installed one away.
 pub const ADVISOR_COMMAND: &str = "ragon-glm53-pair";
 
 /// The commands a release may carry beside `ragon`, each installed if its asset is present and
@@ -1562,12 +1562,11 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
     // A ragon updated to this release by an updater without the mirror step (0.9.10 and
     // earlier) is current but has no plugin mirror: the next `ragon update` adds it.
     let mirror_missing = plugin_mirror_missing_beside(install_dir);
-    // A DGX Spark updated by an updater that does not know the advisor's program (0.9.11 and earlier).
+    // The version number does not say whose advisor program a DGX Spark has: an updater that does not know it
+    // (0.9.11 and earlier) leaves none or an old one, and two candidates can have one number. The signed sums
+    // and the bytes say it, so such a node always goes on to them.
     let advisor = (source.spark_node)();
-    let advisor_missing = advisor
-        && !ragon_automations_sched::host::runner_is_executable(&install_dir.join(ADVISOR_COMMAND));
-    let sibling_missing =
-        any_binary_sibling_missing_beside(install_dir) || mirror_missing || advisor_missing;
+    let sibling_missing = any_binary_sibling_missing_beside(install_dir) || mirror_missing || advisor;
     let version_decision = decide(source.running, latest);
     // The release that `VERSION` names afterwards. With nothing due that is the running one: no signature
     // is checked yet, and the tag may be another spelling of the version.
@@ -1704,15 +1703,19 @@ async fn install_release(source: &ReleaseSource, stage: Option<&Path>) -> anyhow
             && release_carries_sibling(MONITOR_COMMAND, &sums, &signed_sums, &assets, &target)
         {
             Some(MONITOR_COMMAND)
-        } else if advisor_missing && sums.contains_key(&format!("{ADVISOR_COMMAND}-{target}.gz")) {
-            Some(ADVISOR_COMMAND)
         } else {
             None
         };
+        let other_advisor = missing_command.is_none()
+            && advisor
+            && advisor_differs(install_dir, &download, &sums, &sums_asset, &target).await?;
         if let Some(missing_command) = missing_command {
             println!(
                 "⬆️  Ragon {latest} is missing {missing_command}; installing release {tag}"
             );
+            binaries_due = true;
+        } else if other_advisor {
+            println!("⬆️  {ADVISOR_COMMAND} beside ragon is not that of Ragon {latest}; installing release {tag}");
             binaries_due = true;
         } else if app.is_none() && !has_node(&node) && !mirror_wanted && !copy_due {
             println!("✅ Ragon {latest} is the latest release.");
@@ -2089,18 +2092,55 @@ where
     }
     let mut binaries = Vec::new();
     for (asset, installed) in wanted {
-        let archive = download(asset.clone()).await?;
-        let expected = sums
-            .get(&asset)
-            .with_context(|| format!("{sums_asset} has no checksum for {asset}"))?;
-        if &hex_sha256(&archive) != expected {
-            bail!("{asset} does not match its checksum in {sums_asset}; nothing was installed");
-        }
-        let mut binary = Vec::new();
-        flate2::read::GzDecoder::new(archive.as_slice()).read_to_end(&mut binary)?;
-        binaries.push((installed, binary));
+        binaries.push((installed, fetch_binary(download, sums, sums_asset, asset).await?));
     }
     Ok(binaries)
+}
+
+/// Downloads one archive, checks it against the signed per-target sums and unpacks it.
+async fn fetch_binary<F, Fut>(
+    download: &F,
+    sums: &HashMap<String, String>,
+    sums_asset: &str,
+    asset: String,
+) -> anyhow::Result<Vec<u8>>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let archive = download(asset.clone()).await?;
+    let expected = sums
+        .get(&asset)
+        .with_context(|| format!("{sums_asset} has no checksum for {asset}"))?;
+    if &hex_sha256(&archive) != expected {
+        bail!("{asset} does not match its checksum in {sums_asset}; nothing was installed");
+    }
+    let mut binary = Vec::new();
+    flate2::read::GzDecoder::new(archive.as_slice()).read_to_end(&mut binary)?;
+    Ok(binary)
+}
+
+/// Whether the advisor's program beside `ragon` is another than the release's: other bytes, none, or one
+/// though the release has none.
+async fn advisor_differs<F, Fut>(
+    install_dir: &Path,
+    download: &F,
+    sums: &HashMap<String, String>,
+    sums_asset: &str,
+    target: &str,
+) -> anyhow::Result<bool>
+where
+    F: Fn(String) -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<Vec<u8>>>,
+{
+    let installed = install_dir.join(ADVISOR_COMMAND);
+    let asset = format!("{ADVISOR_COMMAND}-{target}.gz");
+    if !sums.contains_key(&asset) {
+        return Ok(std::fs::symlink_metadata(&installed).is_ok());
+    }
+    let released = fetch_binary(download, sums, sums_asset, asset).await?;
+    Ok(!ragon_automations_sched::host::runner_is_executable(&installed)
+        || std::fs::read(&installed).ok().as_ref() != Some(&released))
 }
 
 /// `record_version` for an update that has installed nothing. It takes the destination lock and looks again:
@@ -2169,7 +2209,7 @@ async fn install_binaries_async(
         let advisor_gone = advisor && !binaries.iter().any(|(name, _)| name == ADVISOR_COMMAND);
         install_binaries_locked(&dir, binaries, links)?;
         if advisor_gone {
-            remove_advisor(&dir, links)?;
+            remove_advisor(&dir)?;
         }
         // Still under the lock: the release named is the one whose programs are there.
         if let Some(version) = record {
@@ -2227,10 +2267,7 @@ fn install_binaries_locked(
     note_installed(install_dir, &binaries)?;
     for (installed, binary) in binaries {
         replace(install_dir, &installed, &binary)?;
-        if links && installed == ADVISOR_COMMAND {
-            set_advisor_aside();
-            link_onto_path(install_dir, &installed);
-        } else if links
+        if links
             && optional_commands().contains(&installed.as_str()) && linked_onto_path(&installed) {
             link_onto_path(install_dir, &installed);
         }
@@ -2238,36 +2275,15 @@ fn install_binaries_locked(
     Ok(())
 }
 
-/// Setup runs the first [`ADVISOR_COMMAND`] on PATH. A real file there was put there by hand and is of
-/// another release, so it gets another name.
-fn set_advisor_aside() {
-    let Some(home) = ragon_node_locator::home_dir() else { return };
-    let linked = home.join(".local/bin").join(ADVISOR_COMMAND);
-    if !std::fs::symlink_metadata(&linked).is_ok_and(|meta| meta.is_file()) {
-        return;
-    }
-    let aside = linked.with_extension("replaced");
-    match std::fs::rename(&linked, &aside) {
-        Ok(()) => println!("ℹ️  {} was not this release's; it is now {}", linked.display(), aside.display()),
-        Err(error) => println!("⚠️  could not rename {}: {error}", linked.display()),
-    }
-}
-
-/// Takes away the advisor's program of the release before this one, and with `links` its link on PATH.
-fn remove_advisor(install_dir: &Path, links: bool) -> anyhow::Result<()> {
-    let linked = ragon_node_locator::home_dir().filter(|_| links).map(|home| home.join(".local/bin").join(ADVISOR_COMMAND));
-    if links {
-        set_advisor_aside();
-    }
-    for file in std::iter::once(install_dir.join(ADVISOR_COMMAND)).chain(linked) {
-        match std::fs::remove_file(&file) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("could not remove {}", file.display()));
-            }
-            _ => {}
+/// Takes away the advisor's program of the release before this one.
+fn remove_advisor(install_dir: &Path) -> anyhow::Result<()> {
+    let file = install_dir.join(ADVISOR_COMMAND);
+    match std::fs::remove_file(&file) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("could not remove {}", file.display()))
         }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// Refuses a release without `SHA256SUMS` and its signature, whatever its tag. `ragon update`

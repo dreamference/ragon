@@ -1899,27 +1899,21 @@ else
     } > "$WORK/install-record"
     record_put "$CLIENT_RECORD" < "$WORK/install-record"
 fi
-if [ -n "$ADVISOR" ]; then
-    # Setup runs the first one on the PATH, so one put there by hand would be another release's.
-    if [ -e "$LINK_DIR/$ADVISOR" ] && [ ! -L "$LINK_DIR/$ADVISOR" ]; then
-        mv -f "$LINK_DIR/$ADVISOR" "$LINK_DIR/$ADVISOR.replaced"
-        say "ℹ️  $LINK_DIR/$ADVISOR was not this release's; it is now $LINK_DIR/$ADVISOR.replaced"
-    fi
-    case " $INSTALLED " in
-        *" $ADVISOR "*) ;;
-        *)
-            rm -f "$INSTALL_DIR/bin/$ADVISOR" "$LINK_DIR/$ADVISOR"
-            say "ℹ️  Release $TAG carries no $ADVISOR: the advisor is not available on this node."
-            ;;
-    esac
-fi
+case " $INSTALLED " in
+    *" ${ADVISOR:-ragon} "*) ;;
+    *)
+        rm -f "$INSTALL_DIR/bin/$ADVISOR"
+        say "ℹ️  Release $TAG carries no $ADVISOR: the advisor is not available on this node."
+        ;;
+esac
 for name in $INSTALLED; do
     install -m 0755 "$WORK/$name" "$INSTALL_DIR/bin/.$name.new"
     mv -f "$INSTALL_DIR/bin/.$name.new" "$INSTALL_DIR/bin/$name"
     # Codex looks for its Code Mode host beside its own executable, so that one needs no link,
     # and `ragon signal` and the automations scheduler find their sibling binaries there too.
+    # Setup takes the advisor's program from this folder, never from the PATH.
     # `ragon-delegate` is linked: the delegation plugin runs it, and must not depend on which `ragon` is installed.
-    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-name|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
+    case "$name" in ragon-rescue|ragon-primary-watchdog|ragon-telemetry-export|ragon-name|ragon-automation-run-one|ragon-automations|codex-code-mode-host|ragon-signal|ragon-glm53-pair) ;; *) link "$INSTALL_DIR/bin/$name" "$name" ;; esac
 done
 if [ -n "$PLUGIN_MIRROR" ]; then
     install -m 0644 "$WORK/$PLUGIN_MIRROR" "$INSTALL_DIR/.$PLUGIN_MIRROR.new"

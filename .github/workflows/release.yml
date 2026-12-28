@@ -208,7 +208,13 @@ jobs:
           BUILD_MAC_PREVIEW: ${{ inputs.build_mac_preview }}
           BUILD_DESK: ${{ inputs.build_desk }}
           BUILD_WINDOWS: ${{ inputs.build_windows }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          RAGON_RUNNER: ${{ inputs.ragon_runner }}
         run: |
+          if [[ "$PRERELEASE" != true && "$RAGON_RUNNER" != *-arm ]]; then
+            echo "::error::A full release needs the arm64 ragon_runner: the DGX Spark advisor's program goes with its client"
+            exit 1
+          fi
           if [[ "$RUN_TESTS" != true || "$BUILD_RAGON" != true || "$BUILD_DESKTOP" != true ]]; then
             echo "::error::Releases require the Python tests, Ragon build, desktop build and node suites"
             exit 1
@@ -462,6 +468,8 @@ jobs:
             scripts/release_notes.py
             specs/DREAMFERENCE_RELEASE_${{ inputs.version }}.md
             .github/release-engine-macos.json
+            .github/release-advisor-spark.json
+            scripts/advisor_spark_stage.py
             scripts/mac_engine_stage.py
           sparse-checkout-cone-mode: false
           path: source
@@ -555,13 +563,22 @@ jobs:
             rm -f -- "$fragment"
           done
       # The DGX Spark advisor's program joins the list too: install.sh and `ragon update` take a program
-      # only when its target's list names it.
-      - name: Add the DGX Spark advisor's program to its target's sums
+      # only when its target's list names it. Several jobs' files are merged here, so it is checked against
+      # its pin once more. No input lets a full release go out without it.
+      - name: Check the DGX Spark advisor's program and add it to its target's sums
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
         run: |
           program=ragon-glm53-pair-aarch64-unknown-linux-gnu.gz
-          if [[ -f "artifacts/$program" ]]; then
-            (cd artifacts && sha256sum "$program" >> ragon-aarch64-unknown-linux-gnu.sha256sums)
+          sums=artifacts/ragon-aarch64-unknown-linux-gnu.sha256sums
+          if [[ ! -f "artifacts/$program" ]]; then
+            [[ "$PRERELEASE" != "true" ]] || exit 0
+            echo "::error::$program is not among the built files: without it no DGX Spark can set the advisor up"
+            exit 1
           fi
+          python3 source/scripts/advisor_spark_stage.py check "artifacts/$program"
+          test -f "$sums"
+          (cd artifacts && sha256sum "$program") >> "$sums"
       - name: Write and sign SHA256SUMS
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -619,7 +636,6 @@ jobs:
           BUILD_RAGON: ${{ inputs.build_ragon }}
           BUILD_CLIENTS: ${{ inputs.build_clients }}
           DESKTOP_RUNNER: ${{ inputs.desktop_runner }}
-          RAGON_RUNNER: ${{ inputs.ragon_runner }}
         run: |
           prev="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // empty')"
           if [[ -z "$prev" ]]; then
@@ -633,14 +649,11 @@ jobs:
           fi
           flags=()
           [[ "${{ inputs.allow_fewer_assets }}" == "true" ]] && flags+=(--allow-fewer)
-          # The DGX Spark advisor's program, new in 0.9.12: without it no DGX Spark can set the advisor up.
-          # Only a pre-release may go out without it (job advisor-program).
+          # Only a pre-release may go out without the DGX Spark advisor's program (checked before the sums).
           advisor=ragon-glm53-pair-aarch64-unknown-linux-gnu.gz
           if [[ "$PRERELEASE" == "true" && ! -f "artifacts/$advisor" ]]; then
             awk -v name="$advisor" '$0 != name' previous-assets.txt > expected-assets.txt
             mv expected-assets.txt previous-assets.txt
-          elif [[ "$BUILD_RAGON" == "true" && "$RAGON_RUNNER" == *-arm ]]; then
-            flags+=(--require "ragon-glm53-pair-aarch64-unknown-linux-gnu.gz")
           fi
           # The node engines are new in 0.9.10, so the previous release does not name them.
           # A pre-release built without Windows (the weekly Linux and Mac one) expects none of the
@@ -772,10 +785,11 @@ jobs:
           fi
           # The DGX Spark advisor program's build record: it is always the staged one.
           if [[ -f artifacts/ragon-glm53-pair-aarch64-unknown-linux-gnu.gz ]]; then
+            engine="$(jq -er .engine_commit source/.github/release-advisor-spark.json)"
             {
               echo "### DGX Spark advisor program build record"
               echo
-              echo "\`ragon-glm53-pair\` was built on our own DGX Spark from ragon-engine $(jq -r .engine_commit source/.github/release-advisor-spark.json), not on a GitHub runner, and checked against .github/release-advisor-spark.json before it was listed in SHA256SUMS."
+              echo "\`ragon-glm53-pair\` was built on our own DGX Spark from ragon-engine $engine, not on a GitHub runner, and checked against .github/release-advisor-spark.json before it was listed in SHA256SUMS."
               echo
             } >> notes.md
           fi
