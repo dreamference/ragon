@@ -228,7 +228,8 @@ export async function closeDriven(app: DrivenApp | null): Promise<void> {
   // The process first: closing the connection to a running app can take 30 seconds.
   await stopApp(app.child);
   await app.browser.close().catch(() => undefined);
-  fs.rmSync(app.home, { recursive: true, force: true });
+  // The app's own server may write a last file into the profile just after the app is gone.
+  fs.rmSync(app.home, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
 }
 
 /** A folder holding `user` and `pass` (the password read from the file, never printed). */
