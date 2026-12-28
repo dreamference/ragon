@@ -14,9 +14,9 @@ fn scratch(tag: &str) -> PathBuf {
     dir
 }
 
-const VARS: [&str; 12] = [
+const VARS: [&str; 14] = [
     "RAGON_ADVISOR_HOME", "CODEX_HOME", "HOME", "USERPROFILE", "RAGON_ADVISOR_URL", "RAGON_ADVISOR_TOKEN", "RAGON_ADVISOR_CA", "RAGON_ADVISOR_PAIR",
-    "RAGON_ADVISOR_LEVEL", "RAGON_ADVISOR_BACKGROUND", "RAGON_ADVISOR_WAIT_MS", "RAGON_ADVISOR_QUEUE_WAIT_MS",
+    "RAGON_ADVISOR_LEVEL", "DREAMFERENCE_RAGON_CLASS", "RAGON_NIGHT_RUN", "RAGON_AUTOMATION_ID", "RAGON_ADVISOR_WAIT_MS", "RAGON_ADVISOR_QUEUE_WAIT_MS",
 ];
 
 fn clear() {
@@ -61,7 +61,8 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
         assert_eq!(Env::from_process().level, level, "level word {word:?}");
     }
     // A background task waits twenty minutes; the millisecond override beats it; junk is ignored.
-    set("RAGON_ADVISOR_BACKGROUND", "1");
+    set("DREAMFERENCE_RAGON_CLASS", "background");
+    set("RAGON_NIGHT_RUN", "1");
     assert_eq!(Env::from_process().wait, Duration::from_secs(1200));
     assert_eq!(Env::from_process().hook_timeout_secs(), 1230);
     set("RAGON_ADVISOR_WAIT_MS", "2500");
@@ -72,7 +73,7 @@ fn from_process_reads_each_variable_and_ignores_empty_or_unparsable_ones() {
     set("RAGON_ADVISOR_QUEUE_WAIT_MS", "-5");
     let env = Env::from_process();
     assert_eq!((env.wait, env.queue_wait), (Duration::from_secs(1200), Duration::from_secs(60)));
-    set("RAGON_ADVISOR_BACKGROUND", "0");
+    set("RAGON_NIGHT_RUN", "0");
     assert_eq!(Env::from_process().wait, Duration::from_secs(180));
     // The skip file can be moved.
     set("RAGON_ADVISOR_SKIP_FILE", "/tmp/skip-me");

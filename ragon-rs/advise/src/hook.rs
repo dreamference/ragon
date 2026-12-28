@@ -180,7 +180,11 @@ impl Env {
         });
         env.says_failures = cfg!(windows) && env.set_up;
         env.level = crate::resolve::parse_level(var("RAGON_ADVISOR_LEVEL").as_deref());
-        if var("RAGON_ADVISOR_BACKGROUND").as_deref() == Some("1") {
+        // The standalone automation and both Night Shift launch paths set the class on
+        // their children. A background model request alone does not make this a background task.
+        if var("DREAMFERENCE_RAGON_CLASS").as_deref() == Some("background")
+            && (var("RAGON_NIGHT_RUN").as_deref() == Some("1") || var("RAGON_AUTOMATION_ID").is_some())
+        {
             env.wait = Duration::from_secs(20 * 60);
         }
         let millis = |name: &str| var(name).and_then(|v| v.parse::<u64>().ok()).map(Duration::from_millis);
