@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from dreamference.hardware.adapter_catalog import COMMIT, REPO
+from dreamference.hardware.adapter_engine_rules import AdapterEngineRules
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_manifest import NAME
 from dreamference.hardware.adapter_store import TRUST_DREAMFERENCE, AdapterStore
@@ -231,7 +232,7 @@ class NodeAdapterSync:
     def _record(
         cls, name: str, repo: str, commit: str, snapshot: Path, *, keep: bool = False
     ) -> int:
-        """Records a received adapter and says whether it fits the base this node serves.
+        """Records a received adapter and says whether this node's base and engine can serve it.
 
         Args:
             name: Its name.
@@ -254,8 +255,11 @@ class NodeAdapterSync:
         if not AdapterStore.put(entry, replace=not keep):
             return cls._kept(name)
         config = DreamferenceConfig()
-        problem = AdapterVerifier.base_problem(
-            manifest, AdapterVerifier.served_base(config.vllm_host, config.model)
+        base = AdapterVerifier.served_base(config.vllm_host, config.model)
+        if base is not None and config.server_engine:
+            base["engine"] = config.server_engine
+        problem = AdapterVerifier.base_problem(manifest, base) or AdapterEngineRules.problem(
+            snapshot, base
         )
         # The sender reads this line; the SSH session's standard output is the protocol.
         sys.stdout.write(
