@@ -166,6 +166,8 @@ pub struct Inputs {
     pub screen: bool,
     /// Where the clean browser's executable is, when there is one.
     pub clean_executable: Option<PathBuf>,
+    /// Why a launch of the clean browser is refused, its folder being open to other accounts for one.
+    pub clean_refused: Option<String>,
     /// The result of `--test-attach`, when it was asked for.
     pub attach_test: Option<Result<AttachProbe, String>>,
 }
@@ -218,6 +220,8 @@ pub struct Report {
     /// The page that switches the consent on, for the browser found.
     pub inspect_page: Option<String>,
     pub clean_executable: Option<PathBuf>,
+    /// Why a launch of the clean browser is refused, its folder being open to other accounts for one.
+    pub clean_refused: Option<String>,
     pub attach_test: Option<Result<AttachProbe, String>>,
 }
 
@@ -444,6 +448,7 @@ pub fn build(inputs: &Inputs) -> Report {
         selection,
         inspect_page: hint.map(|browser| browser.inspect_page.clone()),
         clean_executable: inputs.clean_executable.clone(),
+        clean_refused: inputs.clean_refused.clone(),
         attach_test: inputs.attach_test.clone(),
     }
 }
@@ -535,8 +540,9 @@ impl Report {
             },
             "inspect_page": self.inspect_page,
             "clean_browser": {
-                "available": self.clean_executable.is_some(),
+                "available": self.clean_executable.is_some() && self.clean_refused.is_none(),
                 "path": self.clean_executable.as_ref().map(|path| path.display().to_string()),
+                "refused": self.clean_refused,
                 "install": "ragon-admin browser install",
             },
             "attach_test": attach_test,
@@ -622,6 +628,9 @@ impl Report {
             _ => out.push_str("next session: the clean browser\n"),
         }
         match &self.clean_executable {
+            Some(_) if let Some(reason) = &self.clean_refused => {
+                out.push_str(&format!("clean browser: cannot start: {reason}\n"));
+            }
             Some(path) => out.push_str(&format!("clean browser: available ({})\n", path.display())),
             None => out.push_str("clean browser: not installed; run `ragon-admin browser install`\n"),
         }
@@ -661,6 +670,7 @@ pub fn live_inputs(test_attach: bool) -> std::io::Result<Inputs> {
         node,
         screen,
         clean_executable: crate::read_tools::resolve_clean_browser_executable(&codex_home).ok(),
+        clean_refused: crate::clean::folder_refusal(&codex_home),
         attach_test: None,
     };
     if test_attach {
@@ -808,6 +818,7 @@ mod tests {
                 node: false,
                 screen: true,
                 clean_executable: Some(PathBuf::from("/usr/bin/chromium")),
+                clean_refused: None,
                 attach_test: None,
             }
         }

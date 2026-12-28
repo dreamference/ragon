@@ -577,6 +577,7 @@ fn status_and_the_session_agree_on_a_snap_browser() {
         node: false,
         screen: true,
         clean_executable: None,
+        clean_refused: None,
         attach_test: None,
     };
     let situation = Situation {

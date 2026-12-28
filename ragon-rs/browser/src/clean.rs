@@ -737,10 +737,7 @@ struct Profile {
 
 impl Profile {
     fn acquire(codex_home: &Path, create: bool) -> io::Result<Option<Self>> {
-        let Some(home) = open_browser_home(codex_home, create)? else {
-            return Ok(None);
-        };
-        let Some(root) = owned_dir(&home, "browser", create, 0o022)? else {
+        let Some(root) = open_browser_root(codex_home, create)? else {
             return Ok(None);
         };
         // Keep this file outside the deletable profile so clearing it cannot break the lock.
@@ -882,6 +879,19 @@ fn profile_in_use() -> io::Error {
         io::ErrorKind::WouldBlock,
         "The clean browser profile is in use by another session",
     )
+}
+
+/// The folder the clean browser keeps its data in, with every folder on the way to it checked.
+fn open_browser_root(codex_home: &Path, create: bool) -> io::Result<Option<File>> {
+    match open_browser_home(codex_home, create)? {
+        Some(home) => owned_dir(&home, "browser", create, 0o022),
+        None => Ok(None),
+    }
+}
+
+/// Why a launch would refuse the browser folder as it is now, for `ragon browser status`. Makes no folder.
+pub(crate) fn folder_refusal(codex_home: &Path) -> Option<String> {
+    open_browser_root(codex_home, false).err().map(|error| error.to_string())
 }
 
 pub(crate) fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<File>> {
