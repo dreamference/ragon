@@ -2101,7 +2101,7 @@ LATER = "The Advisor for Windows comes in Ragon 0.9.13."
 
 
 @pytest.fixture(params=[None, "", "advisor_windows_pair = false", 'advisor_windows_pair = "true"'])
-def windows_release(request, env, no_box_folder, monkeypatch, tmp_path, capsys):
+def windows_release(request, no_box_folder, log_in_file, monkeypatch, tmp_path, capsys):
     """`ragon-admin advisor` of a Windows box without the switch; gives its exit code and its output.
 
     The words go through the real parser and the settings file through the real reader.
@@ -2119,6 +2119,7 @@ def windows_release(request, env, no_box_folder, monkeypatch, tmp_path, capsys):
         capsys.readouterr()
         with pytest.raises(SystemExit) as info:
             start(["--config", str(settings), *before, "advisor", *words])
+        log_in_file.flush()  # A thread writes the log; the process's end waits for it too.
         return info.value.code, "".join(capsys.readouterr())
 
     return command
@@ -2205,6 +2206,61 @@ def test_without_the_switch_every_other_run_of_the_console_entry_is_logged(
     assert run(env, *windows_setup) == 0
     code, _ = windows_release(*words, start=dreamference_cli_controller.main)
     assert code == 0 and (tmp_path / "state/dreamference/logs/admin.log").is_file()
+
+
+LATE_WRITER = """
+import time
+from dreamference.config.log_writer import LogWriter
+
+process = LogWriter.process
+LogWriter.process = lambda self, record: (time.sleep(0.3), process(self, record))
+"""
+# A write that failed keeps the writer quiet for a second.
+FAILED_WRITE = """
+import time
+from dreamference.config.setup_logging import ragon_log
+
+ragon_log.retry_at = time.time() + 600
+"""
+
+
+@pytest.mark.parametrize(
+    ("inherited", "before"),
+    [
+        ({"JOURNAL_STREAM": "8:17978"}, ""),
+        ({"RAGON_LOG_SINK": "stderr"}, ""),
+        ({"RAGON_LOG": "off"}, ""),
+        ({}, LATE_WRITER),
+        ({}, FAILED_WRITE),
+    ],
+    ids=["journal", "stderr", "log off", "late writer", "failed write"],
+)
+def test_the_logged_run_does_not_depend_on_what_started_the_tests_or_ran_before(
+    tmp_path, inherited, before
+):
+    """One logged run in a pytest of its own, after what made it fail in the hosted job (#5179)."""
+    (tmp_path / "ran_before.py").write_text(before, encoding="utf-8")
+    test = test_without_the_switch_every_other_run_of_the_console_entry_is_logged.__name__
+    repo = Path(__file__).resolve().parent.parent
+    own = {
+        name: value
+        for name, value in os.environ.items()
+        if name not in ("JOURNAL_STREAM", "RAGON_LOG", "RAGON_LOG_SINK")
+        and not name.startswith("PYTEST_")
+    }
+    ran = subprocess.run(
+        [
+            *(sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-p", "ran_before"),
+            *(f"--basetemp={tmp_path / 'inner'}", f"{__file__}::{test}[None-status]"),
+        ],
+        env={**own, **inherited, "PYTHONPATH": os.pathsep.join((str(tmp_path), str(repo)))},
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert ran.returncode == 0 and "1 passed" in ran.stdout, ran.stdout + ran.stderr
 
 
 @pytest.mark.parametrize("words", CLEAN_UP, ids=" ".join)

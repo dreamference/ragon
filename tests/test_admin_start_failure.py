@@ -7,7 +7,6 @@ import os
 import subprocess
 import sys
 import time
-from pathlib import Path
 from unittest import mock
 from urllib.parse import urlparse
 
@@ -693,14 +692,10 @@ EFFECTS = [
 
 
 @pytest.fixture
-def state_dir(tmp_path, monkeypatch):
+def state_dir(log_in_file, tmp_path, monkeypatch):
     """A fresh state directory, with the log going to its file as on a terminal."""
     state = tmp_path / "fresh-state"
     monkeypatch.setenv("XDG_STATE_HOME", str(state))
-    monkeypatch.delenv("JOURNAL_STREAM", raising=False)
-    monkeypatch.delenv("RAGON_LOG_SINK", raising=False)
-    exists = Path.exists
-    monkeypatch.setattr(Path, "exists", lambda p: str(p) != "/.dockerenv" and exists(p))
     return state
 
 
