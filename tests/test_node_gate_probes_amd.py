@@ -16,6 +16,7 @@ import pytest
 
 PROBES: Final = Path(__file__).resolve().parents[1] / "scripts" / "node_gate_probes"
 CANDIDATE: Final = "0.9.12-rc.1"
+HOTFIX: Final = "0.9.12.1"
 KEYS: Final = {
     "G3": "pair_ok wrong_key_refused api_chat_ok fresh_0910_only",
     "G4": (
@@ -55,7 +56,7 @@ def pairing(broken: bool) -> dict[str, str]:
         "client.before.json": "[]",
         "gb10.before.json": "[]",
         "client.after.json": json.dumps([paired]),
-        "gb10.after.json": json.dumps([paired] if not broken else []),
+        "gb10.after.json": json.dumps([paired]),
         "node.version": f"ragon {CANDIDATE}\n",
         "chat.json": json.dumps(chat),
         "wrong-key.json": json.dumps(
@@ -113,7 +114,7 @@ def quality(broken: bool) -> dict[str, str]:
         {
             "depth": depth,
             "tokens": 120000,
-            "prompt_tokens": 120100,
+            "prompt_tokens": 119210,
             "passed": True,
             "found": True,
             "corrupted": None,
@@ -130,6 +131,13 @@ def quality(broken: bool) -> dict[str, str]:
         "needle-amd.json": json.dumps({"model": "test-model", "cases": amd_cases}),
         "needle-gb10.json": json.dumps({"model": "test-model", "cases": cases}),
     }
+
+
+def work_prefill(tokens: int) -> str:
+    return (
+        f"prefill: {tokens} tokens in 2.000 s (16384 tok/s); "
+        "0 image tokens, the tower 0.000 s on 0 images\n"
+    )
 
 
 def session(broken: bool) -> dict[str, str]:
@@ -156,9 +164,10 @@ def session(broken: bool) -> dict[str, str]:
             "aggregated_output": "gate-work-proof",
         },
     }
-    done = {"type": "turn.completed", "usage": {"input_tokens": 32000}}
+    done = {"type": "turn.completed", "usage": {"input_tokens": 66000}}
     return {
         "ask.jsonl": ask,
+        "work-server.log": work_prefill(32000) + work_prefill(34000),
         "work.jsonl": lines(answer, done) if broken else lines(tool, answer, done),
     }
 
@@ -173,6 +182,25 @@ def structured(broken: bool) -> dict[str, str]:
         ),
         "batch.log": "batch check passed\n",
     }
+
+
+def limit_record(kind: str) -> str:
+    return json.dumps(
+        {
+            "id": f"example-{kind}",
+            "status": "failed",
+            "finished": "2026-01-01T00:00:05Z",
+            "exit_code": None,
+            "time": "10s",
+            "memory": "128M",
+            "note": "the job was stopped without a result: it passed its time limit (10s), "
+            "its memory cap (128M), or the node was restarted",
+        }
+    )
+
+
+def limit_log(kind: str, result: str) -> str:
+    return f"ragon-job-example-{kind}.service: Failed with result '{result}'.\n"
 
 
 def job(broken: bool) -> dict[str, str]:
@@ -194,6 +222,10 @@ def job(broken: bool) -> dict[str, str]:
         "shell.status": "2",
         "shell.stderr": "this key may only ask for Ragon node operations\n",
         "cancelled.json": json.dumps({"id": "cancel-example", "status": "cancelled"}),
+        "over-memory.json": limit_record("memory"),
+        "over-memory.log": limit_log("memory", "oom-kill"),
+        "over-time.json": limit_record("time"),
+        "over-time.log": limit_log("time", "timeout"),
     }
 
 
@@ -321,21 +353,26 @@ def setup_git(tmp_path: Path, broken: bool) -> None:
     (inputs / "repo.path").write_text(str(repo))
 
 
-@pytest.mark.parametrize("row", KEYS)
-@pytest.mark.parametrize("broken", [False, True], ids=["passing", "broken-measurement"])
-def test_probe_measures_row(tmp_path: Path, row: str, broken: bool) -> None:
-    """The executable has to read the underlying measurements and refuse the regression."""
+def run_probe(
+    tmp_path: Path,
+    row: str,
+    artifacts: dict[str, str],
+    *,
+    candidate: str = CANDIDATE,
+    broken_night: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    """Stage a single evidence bundle and run its public probe."""
     probe = PROBES / f"{row}.sh"
     assert os.access(probe, os.X_OK), f"missing executable AMD probe for {row}"
     row_dir = tmp_path / "run-amd" / row
     row_dir.mkdir(parents=True)
-    (row_dir / "candidate").write_text(CANDIDATE + "\n")
-    for name, content in REPORTS[row](broken).items():
+    (row_dir / "candidate").write_text(candidate + "\n")
+    for name, content in artifacts.items():
         path = row_dir / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     if row == "G11":
-        setup_git(tmp_path, broken)
+        setup_git(tmp_path, broken_night)
     if row == "G13":
         with tarfile.open(row_dir / "forge-backup" / "dump.tar.gz", "w:gz") as archive:
             for name, body in (
@@ -349,15 +386,26 @@ def test_probe_measures_row(tmp_path: Path, row: str, broken: bool) -> None:
         **os.environ,
         "NODE_GATE_AMD_INPUTS": str(tmp_path),
         "NODE_GATE_RUN_ID": "run-amd",
-        "NODE_GATE_CANDIDATE": CANDIDATE,
+        "NODE_GATE_CANDIDATE": candidate,
     }
-    result = subprocess.run(
+    return subprocess.run(
         [str(probe)], env=env, text=True, capture_output=True, timeout=30, check=False
     )
+
+
+def assert_refused(result: subprocess.CompletedProcess[str], reason: str) -> None:
+    assert result.returncode != 0
+    assert reason in result.stderr
+    assert not result.stdout
+
+
+@pytest.mark.parametrize("row", KEYS)
+@pytest.mark.parametrize("broken", [False, True], ids=["passing", "broken-measurement"])
+def test_probe_measures_row(tmp_path: Path, row: str, broken: bool) -> None:
+    """The executable has to read the underlying measurements and refuse the regression."""
+    result = run_probe(tmp_path, row, REPORTS[row](broken), broken_night=broken)
     if broken:
-        assert result.returncode != 0
-        assert result.stderr.strip()
-        assert not result.stdout
+        assert_refused(result, f"{row}:")
         return
     assert result.returncode == 0, result.stderr
     evidence = dict(line.split("=", 1) for line in result.stdout.splitlines())
@@ -373,6 +421,224 @@ def test_probe_measures_row(tmp_path: Path, row: str, broken: bool) -> None:
     if row == "G6":
         assert evidence["c2_ppl_ratio"] == "1"
         assert evidence["c4_depths_matched"] == "3"
+
+
+@pytest.mark.parametrize("row", ["G3", "G18"])
+def test_probe_accepts_hotfix_versions(tmp_path: Path, row: str) -> None:
+    artifacts = {
+        name: content.replace(CANDIDATE, HOTFIX) for name, content in REPORTS[row](False).items()
+    }
+    if row == "G18":
+        artifacts["before.version"] = "ragon 0.9.10.1\n"
+    result = run_probe(tmp_path, row, artifacts, candidate=HOTFIX)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("field, value", [("tokens", 119_000), ("prompt_tokens", 117_000)])
+def test_needle_rejects_short_request_or_measurement(
+    tmp_path: Path, field: str, value: int
+) -> None:
+    artifacts = quality(False)
+    report = json.loads(artifacts["needle-amd.json"])
+    report["cases"][1][field] = value
+    artifacts["needle-amd.json"] = json.dumps(report)
+    assert_refused(run_probe(tmp_path, "G6", artifacts), "invalid or short needle case")
+
+
+def test_work_rejects_cumulative_short_requests(tmp_path: Path) -> None:
+    artifacts = session(False)
+    artifacts["work.jsonl"] = artifacts["work.jsonl"].replace("66000", "32000")
+    artifacts["work-server.log"] = work_prefill(16000) * 2
+    assert_refused(run_probe(tmp_path, "G7", artifacts), "first Work request was shorter than 32K")
+
+
+@pytest.mark.parametrize(
+    "kind, artifact, contents, reason",
+    [
+        ("memory", "json", limit_record("memory").replace('"failed"', '"done"'), "job record"),
+        ("time", "json", limit_record("time").replace('"failed"', '"done"'), "job record"),
+        (
+            "memory",
+            "json",
+            limit_record("memory").replace("its memory cap", "another cause"),
+            "job record",
+        ),
+        (
+            "time",
+            "json",
+            limit_record("time").replace("its time limit", "another cause"),
+            "job record",
+        ),
+        ("memory", "log", limit_log("memory", "timeout"), "unit result"),
+        ("time", "log", limit_log("time", "oom-kill"), "unit result"),
+        ("time", "log", limit_log("another", "timeout"), "unit result"),
+    ],
+    ids=[
+        "memory-status",
+        "time-status",
+        "memory-note",
+        "time-note",
+        "memory-result",
+        "time-result",
+        "wrong-unit",
+    ],
+)
+def test_job_requires_distinct_limit_failures(
+    tmp_path: Path, kind: str, artifact: str, contents: str, reason: str
+) -> None:
+    artifacts = job(False)
+    artifacts[f"over-{kind}.{artifact}"] = contents
+    assert_refused(run_probe(tmp_path, "G9", artifacts), reason)
+
+
+@pytest.mark.parametrize(
+    "row, artifact", [("G4", "graph.log"), ("G7", "work-server.log"), ("G9", "over-time.json")]
+)
+def test_probe_rejects_missing_artifact(tmp_path: Path, row: str, artifact: str) -> None:
+    artifacts = REPORTS[row](False)
+    del artifacts[artifact]
+    assert_refused(run_probe(tmp_path, row, artifacts), f"cannot read {artifact}")
+
+
+@pytest.mark.parametrize(
+    "row, artifact, old, new, reason",
+    [
+        ("G3", "gb10.after.json", "gate-node", "other-node", "clients paired different nodes"),
+        ("G3", "wrong-key.status", "401", "200", "wrong API key"),
+        ("G3", "wrong-ssh.status", "255", "0", "unpaired key"),
+        ("G3", "chat.json", '"OK"', '"wrong"', "paired API key did not complete chat"),
+        ("G3", "node.version", CANDIDATE, "0.9.11", "another kit"),
+        *[
+            ("G4", f"{check}.log", "passed", "failed", f"{check} did not complete")
+            for check in ("graph", "spec", "prefix", "chunk", "batch")
+        ],
+        ("G4", "ctest.xml", '<testcase name="kernel-24" status="run"/>', "", "fewer than 25"),
+        (
+            "G4",
+            "ctest.xml",
+            'status="run"/>',
+            'status="run"><failure/></testcase>',
+            "records a failure",
+        ),
+        (
+            "G4",
+            "c3-amd-1.log",
+            "drafter head: sparse",
+            "drafter head: full",
+            "did not load the sparse head",
+        ),
+        (
+            "G4",
+            "c3-amd-1.log",
+            "sparse head: 16 of 16 steps,",
+            "full head:",
+            "did not use the sparse head",
+        ),
+        (
+            "G4",
+            "c3-amd-1.log",
+            "drafter head: sparse",
+            "drafter off\ndrafter head: sparse",
+            "disabled the drafter",
+        ),
+        ("G4", "c3-amd-3.log", "1.200 s (53.33", "1.200 s (0", "empty decode sample"),
+        (
+            "G4",
+            "c3-amd-3.log",
+            "4.00 tokens/step",
+            "0.99 tokens/step",
+            "invalid drafter acceptance",
+        ),
+        ("G4", "c3-gb10.log", "4.00 tokens/step", "0.99 tokens/step", "invalid drafter acceptance"),
+        ("G5", "prefill.log", "(16384 tok/s)", "(0 tok/s)", "no completed 32K prefill"),
+        ("G6", "force-amd.jsonl", '"7": -1.0', '"7": -3.0', "perplexity ratio"),
+        ("G6", "needle-amd.json", "test-model", "other-model", "needle trials differ"),
+        ("G7", "ask.jsonl", "gate-answer", "wrong-answer", "Ask did not return"),
+        ("G8", "server.xml", "test_the_model_sees_the_colour", "test_other", "lacks the live"),
+        ("G8", "server.xml", "</testcase>", "<failure/></testcase>", "records a failure"),
+        ("G8", "batch.log", "passed", "failed", "batch did not complete"),
+        ("G9", "sender-disconnected.at", "00:00:03", "00:00:06", "sender did not disconnect"),
+        ("G9", "shell.status", "2", "0", "forced command did not explicitly refuse"),
+        ("G9", "finished.json", '"done"', '"failed"', "did not finish after"),
+        ("G9", "cancelled.json", '"cancelled"', '"done"', "no independent job was cancelled"),
+        ("G10", "installed/model/model.safetensors", "model", "altered", "model does not match"),
+        (
+            "G10",
+            "installed/drafter/model.safetensors",
+            "drafter",
+            "altered",
+            "drafter does not match",
+        ),
+        ("G10", "models.json", "test-model", "other-model", "did not serve the transferred"),
+        ("G18", "update.status", "0", "1", "update exit codes did not differ"),
+        ("G18", "updated.version", CANDIDATE, "0.9.11", "did not update to the candidate"),
+        (
+            "G18",
+            "failed-update.log",
+            f"version {CANDIDATE} is back",
+            "version 0.9.11 is back",
+            "did not restore",
+        ),
+        (
+            "G18",
+            "after-failure.models.json",
+            "test-model",
+            "other-model",
+            "different models served",
+        ),
+    ],
+    ids=[
+        "pair",
+        "api-refusal",
+        "ssh-refusal",
+        "chat",
+        "pair-version",
+        "graph",
+        "spec",
+        "prefix",
+        "chunk",
+        "batch",
+        "ctest-count",
+        "ctest-failure",
+        "sparse-loaded",
+        "sparse-used",
+        "drafter-off",
+        "decode-rate",
+        "amd-tau",
+        "gb10-tau",
+        "prefill-rate",
+        "perplexity",
+        "needle-model",
+        "ask",
+        "structured-cases",
+        "structured-failure",
+        "structured-batch",
+        "disconnect",
+        "shell",
+        "job-state",
+        "cancel",
+        "model-hash",
+        "drafter-hash",
+        "served-model",
+        "update-status",
+        "update-version",
+        "rollback-log",
+        "rollback-models",
+    ],
+)
+def test_probe_rejects_independent_bad_measurement(
+    tmp_path: Path, row: str, artifact: str, old: str, new: str, reason: str
+) -> None:
+    artifacts = REPORTS[row](False)
+    assert old in artifacts[artifact]
+    artifacts[artifact] = artifacts[artifact].replace(old, new, 1)
+    assert_refused(run_probe(tmp_path, row, artifacts), reason)
+
+
+def test_decode_rejects_incomplete_repetition(tmp_path: Path) -> None:
+    artifacts = decode(False)
+    artifacts["c3-amd-3.log"] = "\n".join(artifacts["c3-amd-3.log"].splitlines()[:-3])
+    assert_refused(run_probe(tmp_path, "G4", artifacts), "did not run the full agentlong set")
 
 
 def test_recorder_runs_the_amd_probe_for_the_same_candidate(tmp_path: Path) -> None:
