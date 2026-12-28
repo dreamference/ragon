@@ -313,6 +313,7 @@
 /codex-tests/prompt_history.py                    @dreamference/agent
 /codex-tests/patches/0028-tests-patch-approval-waiters.patch @dreamference/agent
 /codex-tests/patches/0029-tests-update-rollback-time-limits.patch @dreamference/release
+/codex-tests/patches/0030-tests-proxy-helper-behind-a-link.patch @dreamference/agent
 /claude-plugin/                                 @dreamference/agent
 /.claude-plugin/                                @dreamference/agent
 /dreamference/runner/                           @dreamference/agent
