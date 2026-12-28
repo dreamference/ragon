@@ -347,6 +347,8 @@ mod tests {
             let deny = index_of(&text, &format!("(deny network-outbound (literal \"{socket}\"))"));
             assert!(deny > allow, "{socket} must be denied after the network allow");
         }
+        // NetBird's daemon changes the host's network for whoever asks (tracker #3561).
+        assert!(text.contains("(deny network-outbound (literal \"/private/var/run/netbird.sock\"))"), "{text}");
         let listeners = index_of(
             &text,
             "(deny file-read* file-write* network-outbound (regex #\"^/private/(tmp|var/run)/com\\.apple\\.launchd\\.",
