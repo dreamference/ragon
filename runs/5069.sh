@@ -2,7 +2,9 @@
 # Tracker #5069: the Cline, Continue and OpenHands runners are gone. Drives the real `ragon-admin`
 # entry point with a throwaway HOME: each name is refused as --agent, and a saved config or
 # environment value naming one says so once, without a traceback, and leaves the other program's
-# settings alone. PYTHON names an interpreter with Ragon's dependencies (default: .venv, python3).
+# settings alone. Admin (`ragon-admin admin-exec`) says it in its one JSON answer, and its saves keep
+# the choice. PYTHON names an interpreter with Ragon's dependencies (default: .venv, python3).
+# RAGON may name a built launcher, whose `server` command is then asked too.
 # est_minutes=1
 set -u
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -37,6 +39,35 @@ for name in cline continue openhands; do
     [ $? = 0 ] && [ "$(notices)" = 1 ] || fail "a config naming $name did not say so once and go on"
     grep -q Traceback "$work/err" && fail "a config naming $name printed a traceback"
 done
+
+# Admin: each answer is one line of JSON that says it once, and stderr has nothing.
+config="$work/home/.config/dreamference/config.toml"
+mkdir -p "$(dirname "$config")"
+ask() { # ACTION INPUTS
+    echo "{\"action\": \"$1\", \"inputs\": $2}" >"$work/in"
+    admin -- admin-exec <"$work/in"
+    [ "$(wc -l <"$work/out")" -eq 1 ] || fail "$1 did not answer in one line"
+    grep -q '"ok": *true' "$work/out" || fail "$1 failed: $(cut -c1-300 "$work/out")"
+    [ "$(notices)" = 0 ] || fail "$1 said it on stderr"
+    said=$(grep -o 'runner was removed in Ragon 0.9.13' "$work/out" | wc -l)
+}
+saved() { grep -q '^agent_runner = "openhands"' "$config"; }
+printf 'agent_runner = "openhands"\n\n[labs]\ndiffusion_sidecar = true\n' >"$config"
+for request in 'adapter.list {"available": false}' \
+    'diffusion-model.set {"name": "tiny-a2d-coder-0.5b-diffusion"}'; do
+    ask "${request%% *}" "${request#* }"
+    [ "$said" -eq 1 ] || fail "${request%% *} said it $said times"
+    saved || fail "${request%% *} dropped the choice"
+done
+if [ -n "${RAGON:-}" ]; then
+    env -u DREAMFERENCE_AGENT -u DREAMFERENCE_RUNNER HOME="$work/home" \
+        "$RAGON" server status >"$work/out" 2>"$work/err"
+    [ "$(notices)" = 1 ] || fail "ragon server status did not say it once on stderr"
+    grep -q 'runner was removed' "$work/out" && fail "ragon server status said it on stdout"
+    saved || fail "ragon server status dropped the choice"
+fi
+rm "$config"
+
 admin -- model list
 [ $? = 0 ] && [ "$(notices)" = 0 ] || fail "the default choice says something or fails"
 [ "$(cat "$work/home/.continue/config.json" "$work/project/.clinerules")" = $'mine\nmine' ] ||
