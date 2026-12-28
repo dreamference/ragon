@@ -135,8 +135,8 @@ describe("managed worktrees", () => {
   }, 45_000);
 
   describe("with another git repository inside (#4773)", () => {
-    /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names. */
-    async function nested(submodule: "tip" | "older" | "tagged" | null, ...update: string[]): Promise<{ source: string; root: string; checkout: string; lib: string }> {
+    /** A worktree of `app`, with the submodule `lib` checked out by `git submodule update --init` when `submodule` says which of its commits `app` names; its remote has a release only a tag names for `tagged` and `tip with a release`. */
+    async function nested(submodule: "tip" | "tip with a release" | "older" | "tagged" | null, ...update: string[]): Promise<{ source: string; root: string; checkout: string; lib: string }> {
       const { source, root } = repo();
       const local = ["-c", "protocol.file.allow=always"];
       if (submodule) {
@@ -148,13 +148,14 @@ describe("managed worktrees", () => {
           run(upstream, "add", "-A");
           run(upstream, "commit", "-q", "-m", "lib");
         }
-        // A release: its commit is on no branch, only its tag names it.
-        run(upstream, "switch", "-q", "--detach");
-        run(upstream, "commit", "-q", "--allow-empty", "-m", "release");
-        run(upstream, "tag", "v1");
-        run(upstream, "switch", "-q", "main");
+        if (submodule === "tagged" || submodule === "tip with a release") {
+          run(upstream, "switch", "-q", "--detach");
+          run(upstream, "commit", "-q", "--allow-empty", "-m", "release");
+          run(upstream, "tag", "v1");
+          run(upstream, "switch", "-q", "main");
+        }
         run(source, ...local, "submodule", "--quiet", "add", pathToFileURL(upstream).href, "lib");
-        run(path.join(source, "lib"), "checkout", "-q", { tip: "HEAD", older: "HEAD~1", tagged: "v1" }[submodule]);
+        run(path.join(source, "lib"), "checkout", "-q", { tip: "HEAD", "tip with a release": "HEAD", older: "HEAD~1", tagged: "v1" }[submodule]);
         run(source, "add", "lib");
         run(source, "commit", "-q", "-m", "submodule");
       }
@@ -238,7 +239,8 @@ describe("managed worktrees", () => {
       expect(fs.readFileSync(path.join(filled, "lib", "notes.txt"), "utf8")).toBe("keep\n");
     }, 45_000);
 
-    async function ignoredClone(): Promise<{ source: string; root: string; checkout: string; ignored: string }> {
+    /** A worktree with a clean clone of `lib` in an ignored folder; with `release`, its remote has a commit only the tag v0 names. */
+    async function ignoredClone(release = false, ...options: string[]): Promise<{ source: string; root: string; checkout: string; ignored: string; upstream: string }> {
       const { source, root } = repo();
       const upstream = path.join(path.dirname(source), "lib");
       fs.mkdirSync(upstream);
@@ -246,15 +248,16 @@ describe("managed worktrees", () => {
       fs.writeFileSync(path.join(upstream, "lib.py"), "one\n");
       run(upstream, "add", "-A");
       run(upstream, "commit", "-q", "-m", "lib");
-      // A release that only a tag names: a clone brings it, and no remote branch reaches it.
-      run(upstream, "commit", "-q", "--allow-empty", "-m", "release");
-      run(upstream, "tag", "v0");
-      run(upstream, "reset", "-q", "--hard", "HEAD~1");
+      if (release) {
+        run(upstream, "commit", "-q", "--allow-empty", "-m", "release");
+        run(upstream, "tag", "v0");
+        run(upstream, "reset", "-q", "--hard", "HEAD~1");
+      }
       const checkout = (await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root })).root;
       const ignored = path.join(checkout, "build", "lib");
       fs.mkdirSync(path.dirname(ignored), { recursive: true });
-      run(checkout, "-c", "protocol.file.allow=always", "clone", "-q", pathToFileURL(upstream).href, ignored);
-      return { source, root, checkout, ignored };
+      run(checkout, "-c", "protocol.file.allow=always", "clone", "-q", ...options, pathToFileURL(upstream).href, ignored);
+      return { source, root, checkout, ignored, upstream };
     }
 
     it.each([
@@ -279,6 +282,20 @@ describe("managed worktrees", () => {
       run(ignored, "tag", ...options, "kept");
       run(ignored, "reset", "-q", "--hard", "HEAD~1");
       run(ignored, "reflog", "expire", "--expire=now", "--all");
+    };
+    /** Packs objects and tags and leaves `main` a file of its own, as `git pack-refs` does without `--all`. */
+    const packed = (ignored: string) => {
+      tagOnly(ignored);
+      run(ignored, "repack", "-a", "-d", "-n", "-q");
+      run(ignored, "pack-refs");
+      expect(fs.readFileSync(path.join(ignored, ".git", "packed-refs"), "utf8")).toContain("refs/tags/kept");
+      expect(fs.existsSync(path.join(ignored, ".git", "refs", "heads", "main"))).toBe(true);
+    };
+    /** Sets when the packed tags and the remote's HEAD were written, the second `later` seconds after the first. */
+    const written = (ignored: string, later: number) => {
+      const at = Date.parse("2025-01-01T00:00:00Z") / 1000;
+      fs.utimesSync(path.join(ignored, ".git", "packed-refs"), at, at);
+      fs.utimesSync(path.join(ignored, ".git", "refs", "remotes", "origin", "HEAD"), at + later, at + later);
     };
     const noBranch = (ignored: string) => { run(ignored, "switch", "-q", "--detach"); run(ignored, "branch", "-q", "-D", "main"); };
     it.each([
@@ -312,44 +329,116 @@ describe("managed worktrees", () => {
         run(ignored, "remote", "set-head", "origin", "--delete");
         run(ignored, "remote", "set-head", "origin", "main");
       }],
+      ["expired, and it was packed with main checked out", (ignored: string) => { packed(ignored); run(ignored, "remote", "set-head", "origin", "main"); }],
+      ["expired, and its packed tags are as old as its remote's HEAD", (ignored: string) => { packed(ignored); written(ignored, 0); }],
+      ["expired, and a restore gave its files other times", (ignored: string) => { packed(ignored); written(ignored, 3); }],
+      ["expired, and it was packed with a second remote", (ignored: string) => {
+        packed(ignored);
+        run(ignored, "remote", "add", "second", run(ignored, "remote", "get-url", "origin"));
+        run(ignored, "-c", "protocol.file.allow=always", "fetch", "-q", "second");
+        for (const remote of ["second", "origin"]) run(ignored, "remote", "set-head", remote, "main");
+      }],
     ])("are not removed while only a tag made in an ignored clone names a commit and its HEAD log is %s", async (_state, work) => {
-      const { source, root, checkout, ignored } = await ignoredClone();
+      const { source, root, checkout, ignored, upstream } = await ignoredClone();
       work(ignored);
+      expect(() => run(upstream, "cat-file", "-e", run(ignored, "rev-parse", "kept^{commit}"))).toThrow();
       await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/build\/lib is a git repository of its own.*tag/);
       expect(run(ignored, "log", "-1", "--format=%s", "kept")).toBe("work");
     }, 45_000);
 
+    // Git keeps no sure sign of where a tag came from, so the worktree stays and the notice says what to do.
     it.each([
-      ["was once at a release only a tag of its remote names", (ignored: string) => { run(ignored, "switch", "-q", "--detach", "v0"); run(ignored, "switch", "-q", "main"); }],
-      ["is at such a release", (ignored: string) => run(ignored, "switch", "-q", "--detach", "v0")],
-    ])("are removed when a clean clone in an ignored folder %s", async (_state, visit) => {
+      ["came with a clean clone", () => {}],
+      ["was once checked out", (ignored: string) => { run(ignored, "switch", "-q", "--detach", "v0"); run(ignored, "switch", "-q", "main"); }],
+      ["is checked out", (ignored: string) => run(ignored, "switch", "-q", "--detach", "v0")],
+      ["was packed by git gc", (ignored: string) => run(ignored, "gc", "-q")],
+      ["was fetched after the clone was made", (ignored: string, upstream: string) => {
+        run(ignored, "tag", "-d", "v0");
+        run(upstream, "switch", "-q", "--detach");
+        run(upstream, "commit", "-q", "--allow-empty", "-m", "later release");
+        run(upstream, "tag", "v2");
+        run(ignored, "-c", "protocol.file.allow=always", "fetch", "-q", "origin", "tag", "v2");
+      }],
+    ])("are not removed, and the notice says why, when a release of the remote that only a tag names %s", async (_state, change) => {
+      const { source, root, checkout, ignored, upstream } = await ignoredClone(true);
+      change(ignored, upstream);
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/build\/lib is a git repository of its own, with commits only a tag names.*cannot tell/);
+      expect(fs.existsSync(ignored)).toBe(true);
+    }, 45_000);
+
+    it("are not removed, and the notice says why, when a submodule's remote has a release only a tag names, other than the commit checked out", async () => {
+      const { source, root, checkout, lib } = await nested("tip with a release");
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/lib is a git repository of its own, with commits only a tag names/);
+      expect(run(lib, "log", "-1", "--format=%s", "v1")).toBe("release");
+    }, 45_000);
+
+    it("are not removed with the notice for tags when a branch names the tagged commit too", async () => {
       const { source, root, checkout, ignored } = await ignoredClone();
-      visit(ignored);
+      commitIn(ignored);
+      run(ignored, "tag", "kept");
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("build/lib is a git repository of its own, with work a snapshot cannot keep");
+      expect(run(ignored, "log", "-1", "--format=%s")).toBe("work");
+    }, 45_000);
+
+    /** A commit made in a repository without a work tree, under the ref `name`. */
+    const commitBare = (bare: string, name: string) => {
+      const tree = run(bare, "--git-dir=.", "hash-object", "-w", "-t", "tree", "--stdin");
+      run(bare, "--git-dir=.", "update-ref", name, run(bare, "--git-dir=.", "commit-tree", tree, "-m", "work"));
+    };
+    /** Every ref is under refs/remotes, as nothing but a fetch leaves it. */
+    const onlyRemotes = (bare: string) => {
+      const url = run(bare, "remote", "get-url", "origin");
+      fs.rmSync(bare, { recursive: true });
+      run(path.dirname(bare), "init", "-q", "--bare", bare);
+      run(bare, "remote", "add", "origin", url);
+      run(bare, "-c", "protocol.file.allow=always", "fetch", "-q", "origin");
+    };
+    it.each([
+      ["a mirror with a commit only a tag names", "--mirror", (bare: string) => commitBare(bare, "refs/tags/kept"), "refs/tags/kept"],
+      ["a mirror with a commit on a branch", "--mirror", (bare: string) => commitBare(bare, "refs/heads/kept"), "refs/heads/kept"],
+      ["a clean mirror, whose refs do not say what its remote has", "--mirror", () => {}, "HEAD"],
+      ["a bare clone with a commit on a branch", "--bare", (bare: string) => commitBare(bare, "refs/heads/kept"), "refs/heads/kept"],
+      ["a bare repository with remote branches and a commit only a tag names", "--bare", (bare: string) => { onlyRemotes(bare); commitBare(bare, "refs/tags/kept"); }, "refs/tags/kept"],
+      ["a bare repository with only remote branches, and a changed work tree in it", "--bare", (bare: string) => {
+        onlyRemotes(bare);
+        run(bare, "worktree", "add", "-q", "--detach", "work", "origin/main");
+        fs.writeFileSync(path.join(bare, "work", "lib.py"), "two\n");
+      }, "origin/main"],
+      ["a repository's folder of another name, its work tree elsewhere", "--bare", (bare: string) => { onlyRemotes(bare); run(bare, "config", "core.bare", "false"); }, "origin/main"],
+    ])("are not removed while an ignored folder is %s", async (_what, option, work, name) => {
+      const { source, root, checkout, ignored } = await ignoredClone(false, option);
+      work(ignored);
+      const commit = run(ignored, "--git-dir=.", "rev-parse", name);
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/build\/lib(\/work)? is a git repository of its own/);
+      expect(run(ignored, "--git-dir=.", "rev-parse", name)).toBe(commit);
+    }, 45_000);
+
+    it("are not removed, with the same notice, when the user's git asks for bare repositories by name only", async () => {
+      const { source, root, checkout, ignored } = await ignoredClone(false, "--mirror");
+      const config = process.env.GIT_CONFIG_GLOBAL!;
+      const before = fs.readFileSync(config, "utf8");
+      try {
+        fs.appendFileSync(config, "[safe]\n\tbareRepository = explicit\n");
+        await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("build/lib is a git repository of its own, with work a snapshot cannot keep");
+      } finally {
+        fs.writeFileSync(config, before);
+      }
+      expect(fs.existsSync(ignored)).toBe(true);
+    }, 45_000);
+
+    it.each([
+      ["has no commit", (bare: string) => { fs.rmSync(bare, { recursive: true }); run(path.dirname(bare), "init", "-q", "--bare", bare); }],
+      ["has only what its remote's branches have", onlyRemotes],
+    ])("are removed when a bare repository in an ignored folder %s", async (_state, make) => {
+      const { source, root, checkout, ignored } = await ignoredClone(false, "--bare");
+      make(ignored);
       expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
       expect(fs.existsSync(checkout)).toBe(false);
     }, 45_000);
 
-    // Git keeps no sure sign of where these tags came from, so the worktree stays and the notice says why.
-    it.each([
-      ["git gc packed the clone", (ignored: string) => run(ignored, "gc", "-q")],
-      ["the tag was fetched after the clone was made", (ignored: string) => {
-        const upstream = path.join(ignored, "..", "..", "..", "upstream");
-        run(path.dirname(ignored), "clone", "-q", run(ignored, "remote", "get-url", "origin"), upstream);
-        run(upstream, "commit", "-q", "--allow-empty", "-m", "later release");
-        run(upstream, "tag", "v2");
-        run(upstream, "push", "-q", "origin", "v2");
-        run(ignored, "fetch", "-q", "--tags");
-      }],
-    ])("are not removed, and the notice says why, when only a tag names a commit and %s", async (_state, change) => {
-      const { source, root, checkout, ignored } = await ignoredClone();
-      change(ignored);
-      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/build\/lib is a git repository of its own.*cannot tell/);
-      expect(fs.existsSync(ignored)).toBe(true);
-    }, 45_000);
-
     it("are removed when a clone in an ignored folder is clean and every commit is on its remote", async () => {
       const { source, root, checkout, ignored } = await ignoredClone();
-      expect(run(ignored, "tag", "--no-merged", "origin/main")).toBe("v0");
+      run(ignored, "tag", "mine");
       const marker = path.join(path.dirname(source), "ran-fsmonitor");
       const probe = path.join(path.dirname(source), "probe.mjs");
       fs.writeFileSync(probe, `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(marker)}, "ran");\n`);
