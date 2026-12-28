@@ -5277,6 +5277,8 @@ pub(crate) mod tests {
         assert_eq!(copy_lacks(&node).unwrap(), (false, true), "described, but its program is not there");
         std::fs::create_dir_all(node.join("bin/voice")).unwrap();
         std::fs::write(node.join("bin/voice/ragon-voice.exe"), "x").unwrap();
+        assert_eq!(copy_lacks(&node).unwrap(), (false, true), "no list says that these are all");
+        std::fs::write(node.join(ragon_node_package::manifest::MANIFEST), r#"{"schema":1,"version":"0.9.11","target":"windows-x86_64","sidecars":[],"files":[]}"#).unwrap();
         assert_eq!(copy_lacks(&node).unwrap(), (false, false));
         std::fs::write(node.join("bin/sidecars/voice.json"), "{").unwrap();
         assert!(copy_lacks(&node).is_err(), "what cannot be read is not missing");
@@ -5324,6 +5326,8 @@ pub(crate) mod tests {
         std::fs::write(root.join("current/bin/sidecars/voice.json"), r#"{"schema":1,"id":"voice","program":"voice/ragon-voice.exe"}"#).unwrap();
         std::fs::create_dir_all(root.join("current/bin/voice")).unwrap();
         std::fs::write(root.join("current/bin/voice/ragon-voice.exe"), "0.9.11").unwrap();
+        let list = r#"{"schema":1,"version":"0.9.11","target":"windows-x86_64","sidecars":[],"files":[]}"#;
+        std::fs::write(root.join("current").join(ragon_node_package::manifest::MANIFEST), list).unwrap();
         // #2640: but not without the telemetry exporter, which that updater did not know either, when the
         // release has one (`carries_exporter`).
         assert!(node_due(&node, "v0.9.11"));

@@ -2234,6 +2234,8 @@ mod tests {
         assert!(lacks_release_sidecars(&legacy, "v0.9.11", true), "the program of one is gone");
         std::fs::create_dir_all(legacy.current().join("bin/voice")).unwrap();
         std::fs::write(legacy.current().join("bin/voice/ragon-voice.exe"), "voice").unwrap();
+        assert!(lacks_release_sidecars(&legacy, "v0.9.11", true), "no list says that these are all");
+        std::fs::write(legacy.current().join(ragon_node_package::manifest::MANIFEST), r#"{"schema":1,"version":"0.9.11","target":"windows-x86_64","sidecars":[],"files":[]}"#).unwrap();
         assert!(!lacks_release_sidecars(&legacy, "v0.9.11", true), "it has them");
     }
 
