@@ -17,7 +17,7 @@ export const QUESTIONS_READ = 60;
 export interface QuestionFiles {
   thread: string;
   title: string;
-  files: string[];
+  files: string[] | null;
 }
 
 /** The files a question's folder listing shows: regular files only, no hidden ones, by name. */
@@ -37,25 +37,35 @@ export function AskFiles(props: { client: RpcClient; questions: Thread[]; titleO
     let current = true;
     void Promise.all(questionsToRead(questions).map(async (thread) => {
       const answer = await client.request("fs/readDirectory", { path: thread.cwd }).catch(() => null);
-      const files = answer ? shownFiles(answer.entries) : [];
-      return { thread: thread.id, title: props.titleOf(thread), files: files.map((name) => `${thread.cwd.replace(/[\\/]+$/, "")}/${name}`) };
-    })).then((list) => current && setFound(list.filter((entry) => entry.files.length > 0)));
+      const files = answer === null ? null : shownFiles(answer.entries);
+      return { thread: thread.id, title: props.titleOf(thread), files: files?.map((name) => `${thread.cwd.replace(/[\\/]+$/, "")}/${name}`) ?? null };
+    })).then((list) => current && setFound(list));
     return () => {
       current = false;
     };
     // The list is read once, when it opens.
   }, [client]);
+  const unreadable = found?.filter((question) => question.files === null) ?? [];
+  const withFiles = found?.filter((question) => question.files?.length) ?? [];
   return (
     <div className="dialog-backdrop" onClick={props.onClose}>
       <section className="dialog ask-files" role="dialog" aria-label="Files from answers" onClick={(event) => event.stopPropagation()}>
         <header><h2>Files from answers</h2><button className="icon" aria-label="Close" onClick={props.onClose}><Icon name="x" size={16} /></button></header>
         <p className="dialog-note">What Ask's answers made, and what you attached, in each question's folder; a click opens it beside its question.</p>
-        {found === null ? <p className="empty small">Reading…</p> : found.length === 0 ? <p className="empty small">No question has a file yet.</p> : (
+        {found === null ? <p className="empty small">Reading…</p> : null}
+        {unreadable.length > 0 ? (
+          <div className="dialog-note" role="alert">
+            <p>Files could not be listed for these questions.</p>
+            <ul>{unreadable.map((question) => <li key={question.thread}>{question.title}</li>)}</ul>
+          </div>
+        ) : null}
+        {found !== null && unreadable.length === 0 && withFiles.length === 0 ? <p className="empty small">No question has a file yet.</p> : null}
+        {withFiles.length > 0 ? (
           <div className="ask-files-list">
-            {found.map((question) => (
+            {withFiles.map((question) => (
               <section key={question.thread} aria-label={question.title}>
                 <h3>{question.title}</h3>
-                {question.files.map((file) => (
+                {question.files?.map((file) => (
                   <button key={file} className="ask-file" onClick={() => props.onOpen(question.thread, file)}>
                     <Icon name="file" size={14} /><span className="ask-file-name">{file.split("/").pop()}</span><span className="ask-file-kind">{fileKindLabel(artifactKind(file))}</span>
                   </button>
@@ -63,7 +73,7 @@ export function AskFiles(props: { client: RpcClient; questions: Thread[]; titleO
               </section>
             ))}
           </div>
-        )}
+        ) : null}
       </section>
     </div>
   );
