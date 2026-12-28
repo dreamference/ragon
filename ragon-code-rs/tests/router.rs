@@ -32,6 +32,24 @@ fn unchanged_tree_is_all_exact_and_says_so() {
 }
 
 #[test]
+fn disabled_index_has_no_prompt_block_or_tool_advertisement() {
+    let f = fixture();
+    let config = f.home.join(".config/dreamference/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+
+    let (code, enabled) = f.run(&["prompt-block", "--tools"]);
+    assert_eq!(code, 0, "{enabled}");
+    assert!(enabled.contains("# Code navigation") && enabled.contains("code_refs"));
+
+    std::fs::write(&config, "code_index_enabled = false\n").unwrap();
+    for args in [&["prompt-block"][..], &["prompt-block", "--tools"]] {
+        let (code, disabled) = f.run(args);
+        assert_eq!(code, 0, "{disabled}");
+        assert!(disabled.is_empty(), "{disabled}");
+    }
+}
+
+#[test]
 fn method_calls_through_an_instance_are_exact() {
     // The graph has no edge for `circle.area()` in report.py or `make_circle(3.0).area()` in
     // cli.py (the 52% case, §2); scip-python resolves both.
