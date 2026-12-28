@@ -49,6 +49,8 @@ export class ApprovalPolicies {
     for (const [thread, value] of Object.entries(saved ?? {})) {
       const earlier = record(value);
       if (earlier && "policy" in earlier) this.before.set(thread, { policy: earlier.policy, left: earlier.left === true });
+      // Older builds stored the policy directly and kept it while the thread was in the mode.
+      else if (typeof value === "string" || (earlier && "granular" in earlier)) this.before.set(thread, { policy: value, left: false });
     }
   }
 
