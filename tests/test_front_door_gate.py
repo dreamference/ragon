@@ -1683,6 +1683,21 @@ def test_a_restarted_gate_with_a_held_engine_leaves_messages_to_the_nodes(messag
     assert sum(len(node.engine.bodies) for node in others) == 4
 
 
+def test_a_name_no_header_can_carry_is_refused_while_the_known_engine_is_down(messages):
+    """No engine serves such a name, so the 404 needs no answer of the engine (#4932)."""
+    front, *others = messages
+    assert answered_by(front) in "mab"  # The gate has the names of its engine now.
+    front.engine.stop()
+    maintain(front, claude_api=True)
+    body, sent = ask(front)
+    before = sum(len(node.engine.bodies) for node in others)
+    refused = front.post({**body, "model": "m\r\nx: y"}, *sent, path=MESSAGES)
+    assert held_words(refused)[:2] == (404, "not_found_error") and b"\r\nx: y" not in refused
+    said = held_words(front.post({**body, "model": "other"}, *sent, path=MESSAGES))
+    assert said[:2] == (529, "overloaded_error"), "a name it may serve by now"
+    assert sum(len(node.engine.bodies) for node in others) == before
+
+
 def test_a_request_let_in_for_the_nodes_stays_off_a_held_engine_when_they_go(messages):
     front, *_ = messages
     assert answered_by(front) in "ab"
