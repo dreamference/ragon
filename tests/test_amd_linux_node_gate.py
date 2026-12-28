@@ -446,6 +446,54 @@ def test_dry_run_default_full_and_preview_staging(tmp_path: Path, stand_in: str)
             assert status == "dry", (check, detail)
 
 
+@pytest.mark.parametrize("required_passes", [True, False])
+def test_short_stage_runs_only_required_amd_rows(
+    tmp_path: Path, stand_in: str, required_passes: bool
+) -> None:
+    """Short runs every G1-G18 row and never starts the deferred probes."""
+    _StandIn.expected_token = "test-gate-token"
+    token_file = tmp_path / "token"
+    token_file.write_text("test-gate-token\n", encoding="utf-8")
+    fs_root = _write_fake_strix_fs(tmp_path / "fs")
+    evidence = _write_full_evidence(tmp_path / "evidence")
+    probes = GATE.parent / "node_gate_probes"
+    for row in ("G18", "G19", "G20"):
+        probe = probes / f"{row}.sh"
+        fixture = evidence / f"{row}.env"
+        if row == "G18" and not required_passes:
+            fixture.write_text("", encoding="utf-8")
+        probe.write_text(
+            f'#!/bin/sh\ntouch "{tmp_path / row}"\ngrep -v "^probe_" "{fixture}"\n',
+            encoding="utf-8",
+        )
+        probe.chmod(0o755)
+
+    code, rows, report, output = _run_gate(
+        tmp_path,
+        "--stage",
+        "short",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        "--candidate",
+        CANDIDATE,
+        "--auth-token-file",
+        str(token_file),
+        env_overrides={"AMD_LINUX_FS": str(fs_root)},
+    )
+
+    assert list(rows) == ALL_CHECKS, output
+    assert code == (0 if required_passes else 1), report
+    for row in ALL_CHECKS[:17]:
+        assert rows[row][0] == "pass", rows[row]
+    assert rows["G18"][0] == ("pass" if required_passes else "fail")
+    assert (tmp_path / "G18").exists()
+    for row in ("G19", "G20"):
+        assert rows[row] == ("deferred", "0.9.13 (#5250)")
+        assert not (tmp_path / row).exists()
+
+
 def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in: str) -> None:
     """All 20 checks pass and exit 0 when Strix Halo hardware, node services and C1-C5 pass."""
     _StandIn.expected_token = "test-gate-token"
