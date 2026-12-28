@@ -3106,7 +3106,7 @@ mod tests {
     #[test]
     fn the_card_marks_an_untested_chip() {
         let card = |chip| super::gpu_card(chip, true);
-        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false), ("Apple M2 Ultra", false)] {
+        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false), ("Apple M2 Ultra", true)] {
             assert_eq!(card(Some(chip)), serde_json::json!({ "name": chip, "inUse": true, "untested": untested }));
         }
         assert_eq!(card(None), serde_json::json!({ "name": null, "inUse": true, "untested": false }));
@@ -3132,7 +3132,7 @@ mod tests {
     #[test]
     fn the_dashboard_answer_marks_an_untested_chip() {
         let home = tempfile::tempdir().unwrap();
-        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false)] {
+        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false), ("Apple M2 Ultra", true)] {
             let gpu = super::dashboard_summary(home.path(), Some(chip))["fields"]["gpu"].clone();
             assert_eq!((gpu["name"].as_str(), gpu["untested"].as_bool()), (Some(chip), Some(untested)));
         }

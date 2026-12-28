@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "تعذّرت قراءة ذاكرة هذا الجهاز؛ في الوقت الحالي يمكنه استخدام Ragon عميلاً لعقدة.",
   "fc.client_os": "يحتاج محرّك Mac إلى macOS {min_os} أو أحدث؛ يعمل هذا Mac بنظام macOS {os_version}. بعد التحديث يشغّل Ragon بوصفه عقدة.",
   "fc.client_chip": "لا يعمل خادم النموذج في Ragon على هذه الشريحة بعد؛ يمكن لهذا الجهاز استخدام Ragon عميلاً لعقدة.",
-  "fc.client_chip_m3": "تحتاج عقدة Mac إلى شريحة Apple M3 أو أحدث؛ يمكن لجهاز Mac هذا استخدام Ragon عميلاً لعقدة.",
+  "fc.client_chip_m2": "تحتاج عقدة Mac إلى شريحة Apple M2 أو أحدث؛ يمكن لجهاز Mac هذا استخدام Ragon عميلاً لعقدة.",
   "fc.client_chip_generation": "لم يُختبر Ragon بعد على هذا الجيل من الشرائح ({chip})؛ في الوقت الحالي يمكنه استخدام Ragon عميلاً لعقدة.",
   "fc.next_node": "ثبّت العقدة باستخدام install.sh --role node (وعلى Windows، install.ps1 -Role node).",
   "fc.next_client": "ثبّت العميل باستخدام install.sh (أو install.ps1 على Windows) واتصل بعقدة على شبكتك.",

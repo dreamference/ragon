@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "এই মেশিনের মেমরি পড়া যায়নি; আপাতত এটি কোনো নোডের ক্লায়েন্ট হিসেবে Ragon ব্যবহার করতে পারে।",
   "fc.client_os": "Mac ইঞ্জিনের জন্য macOS {min_os} বা নতুন সংস্করণ দরকার; এই Mac-এ macOS {os_version} আছে। আপডেটের পরে এটি নোড হিসেবে Ragon চালাবে।",
   "fc.client_chip": "Ragon-এর মডেল সার্ভার এখনও এই চিপে চলে না; এই মেশিনটি কোনো নোডের ক্লায়েন্ট হিসেবে Ragon ব্যবহার করতে পারে।",
-  "fc.client_chip_m3": "Mac নোডের জন্য Apple M3 বা তার পরের চিপ লাগে; এই Mac কোনো নোডের ক্লায়েন্ট হিসেবে Ragon ব্যবহার করতে পারে।",
+  "fc.client_chip_m2": "Mac নোডের জন্য Apple M2 বা তার পরের চিপ লাগে; এই Mac কোনো নোডের ক্লায়েন্ট হিসেবে Ragon ব্যবহার করতে পারে।",
   "fc.client_chip_generation": "এই চিপ প্রজন্মে ({chip}) এখনও Ragon যাচাই করা হয়নি; আপাতত এটি কোনো নোডের ক্লায়েন্ট হিসেবে Ragon ব্যবহার করতে পারে।",
   "fc.next_node": "install.sh --role node দিয়ে নোড ইনস্টল করুন (Windows-এ, install.ps1 -Role node)।",
   "fc.next_client": "install.sh (অথবা Windows-এ install.ps1) দিয়ে ক্লায়েন্ট ইনস্টল করুন এবং আপনার নেটওয়ার্কের একটি নোডে যুক্ত হোন।",
