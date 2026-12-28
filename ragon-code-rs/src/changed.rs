@@ -319,12 +319,19 @@ pub fn layer_changes(
             continue;
         }
         match std::fs::metadata(repo.abs(&path)) {
-            Err(_) => {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 if stamps.contains_key(&path) {
                     deleted.insert(path);
                 }
             }
-            Ok(meta) if !meta.is_file() => {}
+            Err(_) => {
+                changed.insert(path);
+            }
+            Ok(meta) if !meta.is_file() => {
+                if stamps.contains_key(&path) {
+                    deleted.insert(path);
+                }
+            }
             Ok(meta) => {
                 if !is_same(&repo.abs(&path), &meta, stamps.get(&path)) {
                     changed.insert(path);

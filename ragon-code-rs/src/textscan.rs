@@ -17,6 +17,7 @@ pub struct Hit {
 pub struct Scan {
     pub hits: Vec<Hit>,
     pub files_searched: usize,
+    pub unreadable: Vec<String>,
     /// Set when the files exceeded the bounds, in which case nothing was searched.
     pub over_limit: Option<String>,
 }
@@ -40,11 +41,19 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
             ..Scan::default()
         };
     }
+    let mut result = Scan::default();
     let text_files: Vec<(&String, u64)> = files
         .iter()
         .filter_map(|file| {
             let path = root.join(file);
-            let size = std::fs::metadata(&path).ok().filter(|m| m.is_file())?.len();
+            let size = match std::fs::metadata(&path) {
+                Ok(meta) if meta.is_file() => meta.len(),
+                Ok(_) => return None,
+                Err(_) => {
+                    result.unreadable.push(file.clone());
+                    return None;
+                }
+            };
             (!is_binary(&path)).then_some((file, size))
         })
         .collect();
@@ -59,9 +68,9 @@ pub fn scan(root: &Path, files: &[String], name: &str, max_files: usize, max_byt
             ..Scan::default()
         };
     }
-    let mut result = Scan::default();
     for (file, _) in text_files {
         let Ok(bytes) = std::fs::read(root.join(file)) else {
+            result.unreadable.push(file.clone());
             continue;
         };
         result.files_searched += 1;

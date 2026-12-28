@@ -136,7 +136,8 @@ pub struct Answer {
     pub changed_files: usize,
     /// Whether the changed files were searched; None when this operation searches none.
     pub changed_searched: Option<bool>,
-    /// Set when the changed set was too large to search (§7.3): the mandatory `not checked` line.
+    pub changed_partial: bool,
+    /// Explains incomplete text coverage (§7.3) in the `not checked` line.
     pub not_checked: Option<String>,
     pub not_indexed: Vec<String>,
     /// The submodules left out of the index and why (§4.3): a definition that lives in one is
@@ -732,11 +733,19 @@ impl Context {
             self.settings.scan_max_files,
             self.settings.scan_max_bytes,
         );
-        answer.changed_searched = Some(scan.over_limit.is_none());
+        answer.changed_searched = Some(scan.over_limit.is_none() && scan.unreadable.is_empty());
+        answer.changed_partial = !scan.unreadable.is_empty() && scan.files_searched > 0;
         if let Some(why) = &scan.over_limit {
             answer.not_checked = Some(format!(
                 "{} changed files were not searched ({why}); the answer may be missing references from them",
                 files.len()
+            ));
+        } else if !scan.unreadable.is_empty() {
+            let paths = scan.unreadable.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
+            let remaining = scan.unreadable.len().saturating_sub(5);
+            let more = if remaining > 0 { format!(" and {remaining} more") } else { String::new() };
+            answer.not_checked = Some(format!(
+                "could not read {paths}{more}; the answer may be missing references"
             ));
         }
         let text_dirs: Vec<&String> = self
@@ -2158,6 +2167,7 @@ impl ImpactWalk {
         if answer.not_checked.is_none() {
             answer.not_checked = level.not_checked.clone();
         }
+        answer.changed_partial |= level.changed_partial;
         if answer.changed_searched != Some(false) {
             answer.changed_searched = level.changed_searched.or(answer.changed_searched);
         }

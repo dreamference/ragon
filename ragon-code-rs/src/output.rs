@@ -303,6 +303,7 @@ pub fn render(answer: &Answer, page: &Page, body: Option<&str>) -> String {
         let searched = match (answer.changed_files, answer.changed_searched) {
             (0, _) | (_, None) => String::new(),
             (_, Some(true)) => ", all searched".to_string(),
+            (_, Some(false)) if answer.changed_partial => ", partially searched".to_string(),
             (_, Some(false)) => ", not searched".to_string(),
         };
         out.push(format!(
