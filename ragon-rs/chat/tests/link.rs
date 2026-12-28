@@ -1365,8 +1365,13 @@ async fn a_pending_group_answer_body() {
     let (link_tx, mut from_links) = mpsc::unbounded_channel::<Value>();
     let (events_tx, events) = mpsc::unbounded_channel::<Value>();
     let (connected_tx, mut connected) = mpsc::unbounded_channel::<()>();
+    let named = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let names = named.clone();
     tokio::spawn(async move {
         while let Some(event) = from_links.recv().await {
+            if event["method"] == ragon_chat::agent::CONNECTED {
+                names.lock().unwrap().push(event["params"].clone());
+            }
             let is_connected = event["method"] == ragon_chat::agent::CONNECTED;
             if events_tx.send(event).is_err() {
                 break;
@@ -1455,6 +1460,8 @@ async fn a_pending_group_answer_body() {
             _ => {}
         }
     }
+    // Each link names itself, so the hub touches no other link's threads.
+    assert_eq!(*named.lock().unwrap(), [json!({ "link": "own" }), json!({ "key": OWNER_KEY })]);
     web.abort();
 }
 

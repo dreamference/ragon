@@ -34,7 +34,8 @@ use tokio_tungstenite::tungstenite::http::header;
 use ragon_web_server::ask_client::MadeFile;
 use ragon_web_server::ask_client::Saved;
 
-/// The event the link sends after every successful (re)connection.
+/// The event the link sends after every successful (re)connection. Its `params` name the link:
+/// `{"link": "own"}` or `{"key": <binding key>}`.
 pub const CONNECTED: &str = "ragon/connected";
 /// Sent to the hub when the answers-only link loses its connection: `{"method": ANSWERS_LOST}`. That
 /// link sends no [`CONNECTED`]; its sign-in loses nothing, and a question may be waiting for it.
@@ -485,7 +486,11 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
         };
         backoff = Duration::from_secs(1);
         if !answers {
-            let _ = events.send(json!({ "method": CONNECTED }));
+            let params = match &target.key {
+                Some(key) => json!({ "key": key }),
+                None => json!({ "link": "own" }),
+            };
+            let _ = events.send(json!({ "method": CONNECTED, "params": params }));
         }
         loop {
             tokio::select! {

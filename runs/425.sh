@@ -37,6 +37,7 @@ run() {
     tail -n 4 "$log"
 }
 run link "${links[@]}"
-run groups only_the_loss_of_the_answers_link_cuts_off_an_unnamed_members_answer
+run groups only_the_loss_of_the_answers_link_cuts_off_an_unnamed_members_answer \
+    a_connection_resumes_and_recovers_only_that_links_threads
 run telegram "${replies[@]}"
 finish_run
