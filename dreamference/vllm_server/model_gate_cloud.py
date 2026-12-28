@@ -70,6 +70,7 @@ DIFFS_DIR: Final[str] = "cloud-diffs"
 DIFF_SUFFIX: Final[str] = ".diff"
 KEEP_DAYS: Final[int] = 7  # how long the runner's pass leaves such a file (`cloud_job_consumer.py`)
 STATE_FILE: Final[str] = "cloud-state.json"
+NEW_STATE_RE: Final[re.Pattern[str]] = re.compile(re.escape(STATE_FILE) + r"\.[0-9a-f]{8}")
 # Windows locks this empty file in the store folder, for it cannot open a folder; it stays there.
 LOCK_FILE: Final[str] = ".cloud-store.lock"
 # A Windows host and a gate in a Linux container lock different things, and no lock of one system
@@ -78,6 +79,7 @@ LOCK_FILE: Final[str] = ".cloud-store.lock"
 CLAIM_FILE: Final[str] = ".cloud-store.claim"
 CLAIM_LIMIT: Final[int] = 256
 CLAIM_STALE_S: Final[float] = 120.0  # a claim of the other side this old was left by a dead process
+TAKEN_OVER: Final[str] = "the cloud store was taken over by its other user"
 NOTICES_FILE: Final[str] = "cloud-notices.json"
 NOTICES_MAX: Final[int] = 200
 NOTICES_LIMIT: Final[int] = 256 << 10
@@ -373,23 +375,41 @@ class CloudTasks:
             self._write(state)
 
     def _write(self, state: dict[str, Any]) -> None:
+        """Put a new state file in the place of the old one, unless another turn began meanwhile.
+
+        A claim can grow too old at any moment, also after the look at it here. So the order counts:
+        this side makes its new file, then looks at its claim, then renames the file. A later turn
+        makes its claim, then removes every such file (`_clear_new_states`), then reads the state.
+        A claim that is still ours was followed by no turn yet: the next one finds our file and
+        removes it, and the rename fails, or it reads the state that we have put in place.
+
+        Raises:
+            OSError: It cannot be written now, or another turn began meanwhile; nothing was changed.
+            ValueError: It is over the limit.
+        """
         path = self.store_dir() / STATE_FILE
         temp = path.with_name(f"{STATE_FILE}.{secrets.token_hex(4)}")
-        claim, mine = path.with_name(CLAIM_FILE), getattr(self._turn, "claim", None)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
         descriptor = os.open(temp, flags, 0o600)
         try:
             with os.fdopen(descriptor, "wb") as handle:
                 self.write_document(handle, state)
-            if mine is None:
+            if not self._still_ours(path.parent):
+                raise BlockingIOError(TAKEN_OVER)
+            try:
                 temp.replace(path)
-                return
-            with self._sole_right(claim, mine) as still_mine:
-                if not still_mine:  # the other side found the claim too old and went on without us
-                    raise BlockingIOError("the cloud store was taken over by its other user")
-                temp.replace(path)
+            except FileNotFoundError as error:
+                raise BlockingIOError(TAKEN_OVER) from error
         finally:
             temp.unlink(missing_ok=True)
+
+    def _still_ours(self, folder: Path) -> bool:
+        """Whether no other turn has begun at the store since this one did."""
+        mine = getattr(self._turn, "claim", None)
+        if mine is None:  # Nobody shared the store then: a Windows host makes its lock file first.
+            return fcntl is None or not os.path.lexists(folder / LOCK_FILE)
+        found = self._read_claim(folder / CLAIM_FILE)
+        return found is not None and found[0] == mine
 
     @staticmethod
     def write_document(handle: BinaryIO, state: dict[str, Any]) -> None:
@@ -1295,16 +1315,46 @@ class CloudTasks:
                 msvcrt.locking(lock, msvcrt.LK_UNLCK, 1)
 
     def _claim_shared(self, stack: contextlib.ExitStack, end: float) -> bool:
-        """Claim a store that a Windows host shares; True at once for any other store."""
+        """Claim a store that a Windows host shares, and clear what an earlier turn left in it.
+
+        False when the store cannot be had by `end`. A store that is not shared needs no claim: the
+        lock proves that every earlier writer is done, so what cannot be removed there does no harm.
+        """
         folder = self.store_dir()
         if not os.path.lexists(folder / LOCK_FILE):
+            self._clear_new_states(folder)
             return True
         mine = self._claim(folder / CLAIM_FILE, end)
         if mine is None:
             return False
         self._turn.claim = mine
         stack.callback(self._drop_claim, folder / CLAIM_FILE, mine)
+        while not self._clear_new_states(folder):
+            if time.monotonic() >= end:
+                return False  # a writer that stood still could still put it in place
+            time.sleep(STORE_RETRY_S)
+        self._clear_old_rights(folder)
         return True
+
+    @staticmethod
+    def _clear_new_states(folder: Path) -> bool:
+        """Remove the new state files of earlier writers, dead or slow; False when one may be left."""
+        try:
+            left = [path for path in folder.iterdir() if NEW_STATE_RE.fullmatch(path.name)]
+            for path in left:
+                path.unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
+
+    @staticmethod
+    def _clear_old_rights(folder: Path) -> None:
+        """Remove the rights (`_sole_right`) and clock probes that dead processes left."""
+        with contextlib.suppress(OSError):
+            now = (folder / CLAIM_FILE).stat().st_mtime  # just made, by the clock of the disk
+            left = [(path, path.stat().st_mtime) for path in folder.glob(f"{CLAIM_FILE}.*")]
+            for path in (path for path, made in left if now - made > CLAIM_STALE_S):
+                path.unlink(missing_ok=True)
 
     @staticmethod
     def _side() -> bytes:
@@ -1384,11 +1434,12 @@ class CloudTasks:
     @classmethod
     @contextlib.contextmanager
     def _sole_right(cls, claim: Path, said: bytes) -> Iterator[bool]:
-        """Whether `claim` says `said` still, and nobody else may remove it inside this block.
+        """Whether `claim` says `said` still, and nobody else is to remove it inside this block.
 
         The right is a file named after the claim's text, itself a claim: one that a dead process
         left is removed under the right to that one. A turn's text never comes again, so a process
-        that comes late finds another text and leaves the claim alone.
+        that comes late finds another text and leaves the claim alone. One that stands still in here
+        until its right is too old may remove a later claim; `_write` is safe from that too.
         """
         right = claim.with_name(f"{CLAIM_FILE}.{hashlib.sha256(said).hexdigest()[:16]}")
         mine = cls._new_claim(right)
