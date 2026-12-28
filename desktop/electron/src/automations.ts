@@ -1572,6 +1572,7 @@ export async function automationsRequest(
   renew?: RenewSignIn,
   platform: NodeJS.Platform = process.platform,
   askMachine: MachineRequirements = async () => undefined,
+  checkAccount: () => void = () => {},
 ): Promise<unknown> {
   const { method, routePath, webOnly } = allowedRoute(rawMethod, rawPath, scheduledViewEnabled(codexHome));
   const session = await localWebSession(codexHome, false, renew);
@@ -1580,10 +1581,14 @@ export async function automationsRequest(
     const serialized = body !== undefined ? JSON.stringify(body) : undefined;
     const timeout = /\/(apply|discard|diff)$/.test(routePath) ? GIT_TIMEOUT_MS : undefined;
     try {
+      checkAccount();
       let res = await session.request(method, routePath, serialized, timeout);
       if (res.status === 401) {
         const fresh = await localWebSession(codexHome, true, renew);
-        if (fresh) res = await fresh.request(method, routePath, serialized, timeout);
+        if (fresh) {
+          checkAccount();
+          res = await fresh.request(method, routePath, serialized, timeout);
+        }
       }
       if ((webOnly || res.status !== 503) && res.status !== 0) {
         const ok = res.status >= 200 && res.status < 300;
@@ -1628,7 +1633,10 @@ export async function automationsRequest(
   if (why) refuseUnrunnable(codexHome, method, routePath, body, why);
   const answer = method === "GET"
     ? localAutomationsRequest(codexHome, homeDir, method, routePath, body)
-    : await withStoreLockAsync(codexHome, () => localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true));
+    : await withStoreLockAsync(codexHome, () => {
+      checkAccount();
+      return localAutomationsRequest(codexHome, homeDir, method, routePath, body, Date.now(), true);
+    });
   if (method !== "GET" || routePath !== "/api/automations") return why ? { ...(answer as JsonObject), not_run_here: why } : answer;
   // The list says an unreadable requirements file before anything else, the user's first, as `ragon web` does (api.rs).
   const own = requirementsFileFault(path.join(codexHome, "requirements.toml"));

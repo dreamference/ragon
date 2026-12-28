@@ -1102,6 +1102,8 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           const formatted = formatViewResponse(listed, parsed.op.id);
           return formatted.ok ? reply(formatted.text, true) : reply(formatted.error, false);
         }
+        const refused = refusal.current();
+        if (refused) return reply(refused, false);
         const req = mutationRequest(parsed.op);
         if (!req) return reply("unsupported automation_update mode", false);
         const out = await bridge.automations.request(req.method, req.path, req.body);
@@ -1352,7 +1354,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
         const thread = stateRef.current.threads[threadId]?.thread ?? null;
         if (isAutomationThreadSource(thread?.source)) return false;
         const parsed = parseAutomationCall(args, threadId, thread?.cwd ?? null, null);
-        return parsed.ok && parsed.op.mode === "create";
+        return parsed.ok && parsed.op.mode === "create" && !refusal.current();
       })();
       // An MCP server's question and an automation_update create card show in their thread; only the vendor's identity check is declined unseen.
       if ((ASKED.has(request.method) && (request.method !== "mcpServer/elicitation/request" || shownElicitation(request.params))) || asksCreate) dispatch({ type: "serverRequest", request });

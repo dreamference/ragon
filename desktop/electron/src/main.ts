@@ -47,7 +47,8 @@ import * as git from "./git";
 import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
-import { runRagon } from "./account";
+import { ACCOUNT_UNREAD, SIGN_IN_FIRST, accountConfirmed, gateShut } from "../../shared/account-gate";
+import { accountState, runRagon } from "./account";
 import { automationsRequest, closeLocalWebSession, localWebSession, machineRequirements, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
 import { Prefs } from "./prefs";
@@ -966,6 +967,23 @@ export function createMessageHandler({
     ];
   };
 
+  let accountChange = 0;
+  let signingOut = 0;
+  /** Reads the account here, and gives deferred writes a check for a sign-out that overtakes them. */
+  const requireAccount = async (): Promise<() => void> => {
+    const started = accountChange;
+    const stillCurrent = () => {
+      if (started !== accountChange || signingOut) throw new Error(SIGN_IN_FIRST);
+    };
+    stillCurrent();
+    const ragon = accountIpc.ragon();
+    const state = ragon ? await accountState(ragon, accountIpc.locale()).catch(() => null) : null;
+    stillCurrent();
+    if (gateShut(state, false, false)) throw new Error(SIGN_IN_FIRST);
+    if (!accountConfirmed(state)) throw new Error(ACCOUNT_UNREAD);
+    return stillCurrent;
+  };
+
   /** Settles when the handoff in progress has ended; null while there is none. */
   let handoffInProgress: Promise<void> | null = null;
   const checkoutReservations = new Map<string, {
@@ -989,7 +1007,20 @@ export function createMessageHandler({
     if (typeof message.type === "string" && message.type.startsWith("admin/")) return adminForwarder.forward(message);
     // Every account/ message goes to the router in ipc-account.ts, which names the ones it answers.
     if (typeof message.type === "string" && message.type.startsWith("account/")) {
-      if (message.type === "account/signOut" || message.type === "account/signIn") remoteSessions.closeAll();
+      if (message.type === "account/signIn") {
+        accountChange += 1;
+        remoteSessions.closeAll();
+      }
+      if (message.type === "account/signOut") {
+        accountChange += 1;
+        signingOut += 1;
+        try {
+          remoteSessions.closeAll();
+          return await accountMessage(message as AccountMessage, accountIpc);
+        } finally {
+          signingOut -= 1;
+        }
+      }
       return accountMessage(message as AccountMessage, accountIpc);
     }
     switch (message.type) {
@@ -1210,7 +1241,9 @@ export function createMessageHandler({
       case "automations/request": {
         const home = codexHome();
         if (!home) throw new Error("there is no CODEX_HOME");
-        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body, renewSignIn, process.platform, machineRequirements(() => findRagon(resourcesPath())));
+        const checkAccount = message.method === "GET" ? undefined : await requireAccount();
+        return automationsRequest(home, app.getPath("home"), message.method, message.path, message.body,
+          renewSignIn, process.platform, machineRequirements(() => findRagon(resourcesPath())), checkAccount);
       }
       case "notify/test":
         notify([own], { title: "Ragon", body: "Notifications reach you like this.", always: true }, () => own.show());
