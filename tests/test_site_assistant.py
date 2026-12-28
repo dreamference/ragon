@@ -7,6 +7,7 @@ import functools
 import html
 import http.client
 import importlib.util
+import itertools
 import json
 import re
 import shutil
@@ -2392,6 +2393,189 @@ def test_a_benchmark_bar_under_another_product_falls_back_to_english(
     for one in changed:
         assert code not in one.local, one.local[code].text
         assert service.Assistant.quoted([one], code).endswith(one.text)
+
+
+@pytest.mark.parametrize(
+    ("code", "size", "old", "new"),
+    [
+        # Other words stand between the name and the figure: "M5 Max, 128 GB de mémoire 103,1 tok/s".
+        ("fr", "128", "M5 Max", "M5 Pro"),
+        ("fr", "64", "M5 Pro", "M5 Max"),
+        ("hi", "128", "M5 Max", "M5 Pro"),
+        ("hi", "64", "M5 Pro", "M5 Max"),
+        # The guard: a name directly before the figure, which was refused before.
+        ("fr", "", "SGLang", "ragon-serve"),
+    ],
+    ids=["fr-max-as-pro", "fr-pro-as-max", "hi-max-as-pro", "hi-pro-as-max", "fr-guard"],
+)
+def test_a_bar_that_names_another_machine_falls_back_to_english(
+    site: SiteIndex, monkeypatch: pytest.MonkeyPatch, code: str, size: str, old: str, new: str
+) -> None:
+    builder = retrieval.site_builder(ROOT).WebsiteBuilder
+    render = builder.render_next
+    bar = re.compile(rf'(<span class="bnm">[^<]*){re.escape(old)}(?=[^<]*{size}[^<]*</span>)')
+
+    def wrong(language: dict[str, Any], *others: Any) -> str:
+        page = str(render(language, *others))
+        if language["code"] != code:
+            return page
+        page, count = bar.subn(rf"\g<1>{new}", page)
+        assert count == 1
+        return page
+
+    row = ("44.1 tok/s",) if old == "SGLang" else ("103.1 tok/s", "63.9 tok/s")
+    right = [p for p in site.passages if p.url == "/#benchmarks" and all(x in p.text for x in row)]
+    assert right and all(code in one.local for one in right)
+    monkeypatch.setattr(builder, "render_next", wrong)
+    changed = [p for p in SiteIndex.site(ROOT) if p.text in [one.text for one in right]]
+    assert len(changed) == len(right)
+    for one in changed:
+        assert code not in one.local, one.local[code].text
+        assert service.Assistant.quoted([one], code).endswith(one.text)
+
+
+# What the site's tables measure, as every language writes it. The longer names stand first.
+PRODUCTS = (
+    "DGX Spark",
+    "Ryzen AI Max",
+    "Strix Halo",
+    "M5 Max",
+    "M5 Pro",
+    "M5",
+    "SGLang",
+    "ragon-serve",
+    "Linux",
+    "Windows",
+    "macOS",
+)
+PRODUCT = re.compile(rf"(?<![A-Za-z0-9])(?:{'|'.join(PRODUCTS)})(?![A-Za-z0-9])(?=[^<>]*<)")
+# The rows with a figure and a product: six machines of the size check, four of the benchmarks, with seven bars,
+# and four of the companies page.
+MEASURED = re.compile(r"\d (?:tok/s|GB|tokens)\b")
+MEASURED_ROWS = 14
+BARS = 7
+# Each product in these rows under every other name of the list, and two bars with their names exchanged.
+EXCHANGES = 365
+# "(measured 6 December 2026)": some languages write the month as a number, and such a row is always quoted in English.
+DATED = re.compile("[(\uff08][^()\uff08\uff09<>]*2026[^()\uff08\uff09<>]*[)\uff09]")
+# How many of the rows a language is quoted with, and how many more it would be without these dates. The others word
+# another figure as a number ("4 ストリーム", "1 fluxo") and are in English with any product.
+QUOTED_ROWS = {"ja": (4, 5), "pt": (12, 0), "vi": (7, 7), "zh": (7, 6)}
+
+
+def _measured_rows(code: str) -> list[tuple[str, str]]:
+    """Return the table rows with a product and a figure of the English pages, each with the one of a language."""
+    languages = BUILDER.languages()
+    found = []
+    for render in ("render_next", "render_companies"):
+        english, other = (
+            [
+                f"<table>{head}{row}</table>"
+                for table in re.findall(r"<table.*?</table>", page, re.S)
+                for head in re.findall(r"<thead.*?</thead>", table, re.S)
+                for row in re.findall(r"<tr.*?</tr>", table.replace(head, ""), re.S)
+            ]
+            for page in (
+                getattr(BUILDER, render)(language, languages)
+                for one in ("en", code)
+                for language in languages
+                if language["code"] == one
+            )
+        )
+        assert len(english) == len(other)
+        found += [
+            (row, its)
+            for row, its in zip(english, other, strict=True)
+            if PRODUCT.search(row) and MEASURED.search(row)
+        ]
+    return found
+
+
+def _row(page: str) -> Any:
+    """Return a table row as the assistant reads it."""
+    reader = retrieval.PageReader("/", "Page")
+    reader.feed(page)
+    reader.block()
+    return reader.sections[0][1]
+
+
+def _exchanged(page: str) -> Iterator[tuple[str, str]]:
+    """Yield a row with one product under another name, for each place and name, and with two of them exchanged."""
+    places = list(PRODUCT.finditer(page))
+    for place in places:
+        for name in PRODUCTS:
+            if name != place[0]:
+                yield (
+                    f"{place[0]} -> {name}",
+                    page[: place.start()] + name + page[place.end() :],
+                )
+    # Two bars whose names are exchanged, while every figure stays where it is.
+    for first, second in itertools.pairwise(places):
+        between = page[first.end() : second.start()]
+        if first[0] != second[0] and '<span class="bv">' in between:
+            changed = f"{second[0]}{between}{first[0]}"
+            yield (
+                f"{first[0]} <-> {second[0]}",
+                page[: first.start()] + changed + page[second.end() :],
+            )
+
+
+@pytest.fixture(scope="module")
+def compared() -> tuple[Any, ...]:
+    """What the index hands to the comparison of a translation, besides the two texts and their languages."""
+    seen: list[tuple[Any, ...]] = []
+    agrees = retrieval.Section.agrees
+
+    def record(section: Any, style: Any, other: Any, other_style: Any, *rest: Any) -> bool:
+        seen.append(rest)
+        return bool(agrees(section, style, other, other_style, *rest))
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(retrieval.Section, "agrees", record)
+        SiteIndex.site(ROOT)
+    assert seen and all(rest == seen[0] for rest in seen)
+    return seen[0]
+
+
+def test_every_measured_row_and_bar_of_the_site_is_in_the_list() -> None:
+    rows = [row for row, _ in _measured_rows("de")]
+    assert len(rows) == MEASURED_ROWS
+    page = "".join(BUILDER.render_next(BUILDER.languages()[0], BUILDER.languages()))
+    assert page.count('class="bnm"') == sum(row.count('class="bnm"') for row in rows) == BARS
+    # Each row names its machine, and each machine is one that the test exchanges.
+    for row in rows:
+        machine = re.search(r'<th scope="row">.*?</th>|<td.*?</td>', row, re.S)
+        assert machine and PRODUCT.search(machine[0]), row
+
+
+@pytest.mark.parametrize("code", OTHERS)
+def test_no_row_of_the_site_gives_its_figures_to_another_product(
+    compared: tuple[Any, ...], code: str
+) -> None:
+    styles = _styles()
+
+    def same(english: str, other: str) -> bool:
+        section = _row(english)
+        return bool(section.agrees(styles["en"], _row(other), styles[code], *compared))
+
+    quoted = undated = tried = 0
+    wrong = []
+    for english, other in _measured_rows(code):
+        if same(english, other):
+            quoted += 1
+        else:
+            # The date must not be what refuses the exchanged product.
+            english, other = DATED.sub("", english), DATED.sub("", other)
+            undated += same(english, other)
+        right = _row(other).whole()
+        for change, page in _exchanged(other):
+            assert _row(page).whole() != right, change
+            tried += 1
+            if same(english, page):
+                wrong.append(f"{change}: {_row(page).whole()[:200]}")
+    assert (quoted, undated) == QUOTED_ROWS.get(code, (MEASURED_ROWS, 0))
+    assert tried == EXCHANGES
+    assert not wrong, f"{len(wrong)} of {tried}: {wrong[:5]}"
 
 
 # "417 tasks in 6 slices", as the front page words it in the languages that turn the two around.
