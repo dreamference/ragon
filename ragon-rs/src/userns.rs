@@ -293,6 +293,15 @@ pub fn startup_lines_now(full_access: bool) -> Vec<String> {
     }
 }
 
+/// [`startup_lines_now`] as one notice for a client of the app server, which has no terminal to
+/// print them in (tracker #2575). The app server sends it once to each client that connects.
+pub fn client_notice(full_access: bool) -> Option<String> {
+    let lines = startup_lines_now(full_access);
+    (!lines.is_empty()).then(|| {
+        lines.iter().map(|line| line.trim_start_matches("⚠️").trim()).collect::<Vec<_>>().join("\n")
+    })
+}
+
 /// Why a launch at a configured `on` must not start: the sandbox that enforces it cannot.
 pub fn airgapped_conflict(sandbox: &Sandbox, host: &Host, level: Level) -> Option<String> {
     if level != Level::On {
@@ -450,6 +459,22 @@ pub(crate) mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_client_gets_the_startup_lines_as_one_notice() {
+        fake(Some(Sandbox::Missing));
+        let notice = client_notice(false);
+        let unsandboxed = client_notice(true);
+        fake(None);
+        assert_eq!(unsandboxed, None);
+        assert_eq!(client_notice(false), None);
+        // Inside a sandboxed command the launcher says nothing, and neither does the notice.
+        if !inside_sandbox() {
+            let notice = notice.expect("a notice");
+            assert!(notice.starts_with("ragon's sandbox cannot start on this machine: bubblewrap is not installed.\nEach command"), "{notice}");
+            assert!(notice.ends_with("sudo apt install bubblewrap"), "{notice}");
         }
     }
 

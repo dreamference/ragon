@@ -1,0 +1,10 @@
+diff --git a/codex-rs/app-server/src/lib.rs b/codex-rs/app-server/src/lib.rs
+--- a/codex-rs/app-server/src/lib.rs
++++ b/codex-rs/app-server/src/lib.rs
+@@ -684,3 +684,5 @@
+     if let Some(warning) =
+-        codex_core::config::system_bwrap_warning(config.permissions.permission_profile())
++        // Ragon: the launcher's own words, with the fix (ragon-rs/src/userns.rs).
++        ragon_launcher::userns::client_notice(codex_sandboxing::policy_transforms::runs_without_platform_sandbox(config.permissions.permission_profile()))
++            .or_else(|| codex_core::config::system_bwrap_warning(config.permissions.permission_profile()))
+     {
