@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import socket
 import subprocess
@@ -1372,6 +1373,23 @@ def mac_network(monkeypatch, tmp_path):
 def _bridge(mac_network, address, mask="0xffffff00"):
     with (mac_network.folder / "ifconfig.txt").open("a") as file:
         file.write(f"\tinet {address} netmask {mask} broadcast 0.0.0.0\n")
+
+
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_another_system_reads_no_pattern_of_the_mac_browse(monkeypatch, platform):
+    """Linux and Windows import the module as they did before a Mac could browse."""
+    from dreamference.node import node_browser
+
+    compiled, real = [], re.compile
+
+    def compile_(pattern, *flags):
+        compiled.append(pattern)
+        return real(pattern, *flags)
+
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(re, "compile", compile_)
+    runpy.run_path(node_browser.__file__)
+    assert compiled == ["^(spark|gx10|zgx)-"]
 
 
 def test_a_mac_finds_the_nodes_with_its_own_tool_and_ends_it(mac_network):
