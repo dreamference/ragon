@@ -22,6 +22,7 @@ import { fileURLToPath } from "node:url";
 
 import { GitError, INTERNAL_IDENTITY, git, gitPatch, printedPath, unfinished } from "./git";
 import * as userFs from "./userfs";
+import { turnRunningIn } from "./worktree-use";
 
 export interface ManagedWorktree {
   root: string;
@@ -368,13 +369,21 @@ export async function checkManaged(sourceCwd: string, checkout: unknown, worktre
 
 /**
  * Removes a managed worktree of `sourceCwd` after a snapshot of its work or clean HEAD (null when unnamed);
- * `name` names the snapshot. Anything that is not one of the source's managed worktrees is refused, and so is a permanent one.
+ * `name` names the snapshot. Anything that is not one of the source's managed worktrees is refused, and so is a permanent one,
+ * and one in which a session of the agent home `home` has a turn running, or in which that cannot be told (tracker #5155).
  */
-export async function remove(sourceCwd: string, checkout: string, worktreeRoot: string, name: string | null): Promise<string | null> {
+export async function remove(sourceCwd: string, checkout: string, worktreeRoot: string, name: string | null, home: string | null): Promise<string | null> {
   const sourceRoot = await checkManaged(sourceCwd, checkout, worktreeRoot);
   const permanent = await isPermanent(checkout);
   if (permanent === "unknown") throw new GitError(`cannot tell whether ${checkout} is a permanent worktree: it is not removed`);
   if (permanent) throw new GitError(`${checkout} is a permanent worktree: it is not removed`);
+  let busy: string | null;
+  try {
+    busy = await turnRunningIn(home, checkout);
+  } catch (error) {
+    throw new GitError(`cannot tell whether a session is working in ${checkout}: it is not removed (${(error as Error).message})`);
+  }
+  if (busy) throw new GitError(`${checkout} is not removed: thread ${busy} has a turn running there, in a window or a terminal (or ended without saying so)`);
   return removeChecked(sourceRoot, checkout, name);
 }
 

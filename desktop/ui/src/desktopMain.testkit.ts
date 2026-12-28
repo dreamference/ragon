@@ -97,7 +97,7 @@ export function installMain(worktreeHome: string | null, other: Other = () => un
           });
         case "worktree/list": return worktree.list(text("sourceCwd"), rootOf(message.root));
         case "worktree/restore": return worktree.restore(text("sourceCwd"), text("snapshot"), rootOf(message.root));
-        case "worktree/remove": return message.preview ? worktree.ignoredCount(text("checkout")) : worktree.remove(text("sourceCwd"), text("checkout"), rootOf(message.root), (message.snapshot as string | null) ?? null);
+        case "worktree/remove": return message.preview ? worktree.ignoredCount(text("checkout")) : worktree.remove(text("sourceCwd"), text("checkout"), rootOf(message.root), (message.snapshot as string | null) ?? null, path.join(rootOf(message.root), "no-agent-home"));
         default: return other(message);
       }
   };

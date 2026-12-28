@@ -1317,9 +1317,9 @@ export function createMessageHandler({
           return reply.error ? null : reply.result;
         }, worktreeRoot, (threadId) => server.request("thread/read", { threadId, includeTurns: false }), (threadId, checkout) =>
           server.isWorking(threadId) || hub.owner(threadId) !== null ||
-          [...checkoutReservations.values()].some((entry) => entry.thread === threadId || entry.roots.includes(rootKey(checkout))));
+          [...checkoutReservations.values()].some((entry) => entry.thread === threadId || entry.roots.includes(rootKey(checkout))), codexHome());
       case "worktree/remove":
-        return worktreeCleanup.remove(message, prefs, folder, worktreeRoot);
+        return worktreeCleanup.remove(message, prefs, folder, worktreeRoot, codexHome());
       case "worktree/restore":
         return worktree.restore(await folder(message.sourceCwd), message.snapshot, worktreeRoot(message.root));
       case "worktree/branch":

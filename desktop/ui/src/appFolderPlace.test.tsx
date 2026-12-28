@@ -130,7 +130,7 @@ async function open({ chats, target = null, desktop = {}, main = () => undefined
           return retention.write(values);
         },
       }, async () => answers("config/read", {}), (root) => root ?? path.join(dir, "checkouts"),
-        async () => ({ result: { thread: { status: { type: "idle" } } } }), () => false);
+        async () => ({ result: { thread: { status: { type: "idle" } } } }), () => false, path.join(dir, "no-agent-home"));
     }
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
     if (message.type === "work/target") return target ? { cwd: target.cwd, thread: target.id } : { cwd: null };

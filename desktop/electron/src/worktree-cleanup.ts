@@ -77,6 +77,8 @@ export class WorktreeCleanup {
     prefs: Pick<Prefs, "readWorktreeProtection">,
     resolveFolder: (source: string) => Promise<string>,
     resolveRoot: (root: string | null) => string,
+    /** The agent home whose sessions keep the checkout they work in. */
+    home: string | null,
   ) {
     return this.serialize(async () => {
       const source = await resolveFolder(message.sourceCwd);
@@ -100,7 +102,7 @@ export class WorktreeCleanup {
         if (message.preview) return count;
         if (count > 0 && count !== message.confirmedIgnored) throw Error("Ignored files changed. Check them before removing this worktree.");
       }
-      return worktree.remove(source, message.checkout, root, message.snapshot);
+      return worktree.remove(source, message.checkout, root, message.snapshot, home);
     });
   }
 
@@ -111,6 +113,8 @@ export class WorktreeCleanup {
     resolveRoot: (root: string | null) => string,
     readThread: (threadId: string) => Promise<unknown>,
     inUse: (threadId: string, checkout: string) => boolean,
+    /** The agent home whose sessions keep the checkout they work in. */
+    home: string | null,
   ): Promise<CleanupResult> {
     return this.serialize(async () => {
       const result: CleanupResult = { removed: [], errors: [] };
@@ -172,7 +176,7 @@ export class WorktreeCleanup {
           continue;
         }
         try {
-          const snapshot = await worktree.remove(sourceRoot, checkout, root, owner);
+          const snapshot = await worktree.remove(sourceRoot, checkout, root, owner, home);
           saved.worktreeThreads[owner] = { ...saved.worktreeThreads[owner], snapshot };
           result.removed.push({ thread: owner, checkout: saved.worktreeThreads[owner].checkout, snapshot });
         } catch (error) {

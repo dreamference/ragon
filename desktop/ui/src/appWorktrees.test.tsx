@@ -179,7 +179,7 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
         } catch (error) {
           return { error: { code: error instanceof Error && "code" in error ? error.code : -32000, message: error instanceof Error ? error.message : String(error) } };
         }
-      }, (threadId) => busy.isWorking(threadId));
+      }, (threadId) => busy.isWorking(threadId), path.join(dir, "no-agent-home"));
     }
     if (message.type === "test/wait-for-source-git") return sourceGit;
     if (message.type === "prefs/read") return { ...storedPrefs };
@@ -4910,7 +4910,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
     const main = new WorktreeCleanup();
     const remove = vi.fn((message: Record<string, unknown>) => main.remove(
       message as unknown as Parameters<WorktreeCleanup["remove"]>[0], prefs,
-      async (cwd) => fs.realpathSync(cwd), (root) => root ?? checkouts,
+      async (cwd) => fs.realpathSync(cwd), (root) => root ?? checkouts, path.join(dir, "no-agent-home"),
     ));
     mainAnswers["worktree/remove"] = remove;
 
