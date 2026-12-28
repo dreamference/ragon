@@ -25,7 +25,11 @@ for platform in gb10 strix-halo-linux; do
     skopeo inspect --authfile "$auth/auth.json" --raw "docker://$1" | skopeo manifest-digest /dev/stdin
   }
   [[ $(raw_digest "$repository:${engine:0:12}") == "$digest" ]]
-  if [[ $mode == publish ]]; then
+  if [[ $mode == verify ]]; then
+    # PUT the already proven bytes under the existing hash tag before signing.
+    skopeo copy --authfile "$auth/auth.json" --all --preserve-digests "docker://$ref" "docker://$repository:${engine:0:12}"
+    [[ $(raw_digest "$repository:${engine:0:12}") == "$digest" ]]
+  else
     skopeo copy --authfile "$auth/auth.json" --all --preserve-digests "docker://$ref" "docker://$repository:0.9.12"
     [[ $(raw_digest "$repository:0.9.12") == "$digest" ]]
   fi
