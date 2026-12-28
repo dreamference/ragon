@@ -645,3 +645,62 @@ fn a_session_start_shuts_the_vendor_s_channels() {
         }
     }
 }
+
+const REMOVED_RUNNER: &str = "runner was removed in Ragon 0.9.13";
+
+/// Tracker #5069: a saved setting or variable that still names a removed runner is said once, and
+/// the session starts.
+#[test]
+fn a_session_start_says_once_that_a_named_runner_is_gone() {
+    let project = machine();
+    let said = |words: &[&str]| {
+        let run = ragon(&project, words);
+        assert!(!run.args().contains(REMOVED_RUNNER) && !run.out.contains(REMOVED_RUNNER), "{}", run.out);
+        (run.err.matches(REMOVED_RUNNER).count(), run.err)
+    };
+    assert_eq!(said(&["exec", "hi"]).0, 0, "nothing names a runner");
+    for (name, label) in [("cline", "Cline"), ("continue", "Continue"), ("OpenHands", "OpenHands")] {
+        write(&user_config(), &format!("agent_runner = \"{name}\"\n"));
+        for words in [&["exec", "hi"][..], &["hello"]] {
+            let (count, err) = said(words);
+            assert_eq!(count, 1, "{name} {words:?}: {err}");
+            assert!(err.contains(&format!("The {label} {REMOVED_RUNNER}")), "{err}");
+        }
+    }
+    // A variable that is set wins over the file, blank or not, as `ragon-admin` reads it.
+    set_env("DREAMFERENCE_RUNNER", "openhands");
+    for (agent, count) in [("codex", 0), ("", 0), ("Cline", 1)] {
+        set_env("DREAMFERENCE_AGENT", agent);
+        assert_eq!(said(&["exec", "hi"]).0, count, "DREAMFERENCE_AGENT={agent}");
+    }
+    write(&user_config(), "");
+    // SAFETY: as in `set_env`.
+    unsafe { std::env::remove_var("DREAMFERENCE_AGENT") };
+    assert!(said(&["exec", "hi"]).1.contains("The OpenHands "), "DREAMFERENCE_RUNNER");
+}
+
+/// The commands a person types for the model server and the node say it; those that a program
+/// runs, or whose output one reads, stay as they were.
+#[test]
+fn the_server_and_node_commands_say_it_to_a_person_only() {
+    let project = machine();
+    write(&user_config(), "agent_runner = \"cline\"\n");
+    let said = |words: &[&str]| {
+        let run = ragon(&project, words);
+        assert!(!run.out.contains(REMOVED_RUNNER), "{words:?}: {}", run.out);
+        run.err.matches(REMOVED_RUNNER).count()
+    };
+    for typed in [&["server", "status"][..], &["node"], &["node", "list"]] {
+        assert_eq!(said(typed), 1, "{typed:?}");
+    }
+    for program in [
+        &["server", "job", "list"][..],
+        &["server", "run", "--service"],
+        &["server", "sidecar", "status"],
+        &["node", "list", "--json"],
+        &["node", "serve-job"],
+        &["node", "id"],
+    ] {
+        assert_eq!(said(program), 0, "{program:?}");
+    }
+}
