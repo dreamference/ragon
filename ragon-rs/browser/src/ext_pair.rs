@@ -1036,6 +1036,64 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_idle_close_closes_the_agents_window_in_the_paired_firefox_too() {
+        use std::sync::atomic::AtomicU64;
+        let home = tempfile::tempdir().unwrap();
+        let requirements = home.path().join("requirements.toml");
+        std::fs::write(
+            home.path().join("config.toml"),
+            "[features]\nbrowser_firefox = true\nbrowser_idle_close = true\n",
+        )
+        .unwrap();
+        let fake = Fake::default().with_page(page("https://shop.example/", "Shop", "Hello", &[]));
+        let log = fake.clone();
+        let broker = Broker::bind(home.path()).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let served = std::thread::spawn(move || {
+            let mut fake = fake;
+            broker.serve_with(&mut fake, &|| stopped.load(Ordering::SeqCst), &|_| true).unwrap();
+        });
+        let route = ExtensionRoute::new(home.path().to_path_buf(), requirements.clone())
+            .with_situation(true, true, BrowserSetting::User)
+            .with_airgap(|_| false)
+            .with_timing(Duration::from_millis(1), Duration::from_millis(1));
+        let mut native = crate::read_tools::BrowserDispatcher::new(home.path().to_path_buf(), requirements.clone());
+        let elapsed = Arc::new(AtomicU64::new(0));
+        let (start, seconds) = (Instant::now(), elapsed.clone());
+        native.set_idle(crate::guard::IDLE_CLOSE, move || {
+            start + Duration::from_secs(seconds.load(Ordering::SeqCst))
+        });
+        let native = Arc::new(native);
+        let serve = crate::mcp::dispatch_with_firefox(
+            home.path().to_path_buf(), requirements, Arc::clone(&native), Some(route),
+        );
+        let env = Env::new();
+        let allow = |_: &str| serde_json::from_str(crate::ext_tools::tests::ALLOW).unwrap();
+        let open = || run_call(&env, "thr-1", "browser_open", json!({"url": "https://shop.example/"}), allow, &serve).0;
+        let closed = || log.sent(|command| matches!(command, crate::ext_bridge::Command::CloseScope));
+
+        let first = open();
+        assert!(!is_error(&first) && text_of(&first).contains("Hello"), "{}", text_of(&first));
+        elapsed.fetch_add(599, Ordering::SeqCst);
+        native.close_if_idle();
+        assert_eq!(closed(), 0, "closed before the ten minutes were over");
+        elapsed.fetch_add(1, Ordering::SeqCst);
+        assert!(native.close_if_idle());
+        assert_eq!(closed(), 1);
+        assert!(!native.close_if_idle(), "nothing is left to close");
+        assert_eq!(closed(), 1);
+
+        let again = open();
+        assert!(!is_error(&again) && text_of(&again).contains("Hello"), "{}", text_of(&again));
+        assert!(text_of(&again).contains("closed after ten minutes without use"), "{}", text_of(&again));
+        let later = open();
+        assert!(!text_of(&later).contains("ten minutes"), "said once: {}", text_of(&later));
+        stop.store(true, Ordering::SeqCst);
+        served.join().unwrap();
+    }
+
     /// A broker is already paired; the thread must still be left to the normal chooser.
     fn paired_but_not_eligible(attended: bool, screen: bool, setting: BrowserSetting) {
         paired_but_not_eligible_with(attended, screen, setting, |route| route);

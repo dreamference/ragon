@@ -3025,7 +3025,7 @@ impl<G: NavigationGate> BrowserDispatcher<G> {
 
     /// Replaces the idle limit and the clock that measures it (tests).
     #[cfg(test)]
-    fn set_idle(
+    pub(crate) fn set_idle(
         &mut self,
         after: Duration,
         clock: impl Fn() -> Instant + Send + Sync + 'static,
