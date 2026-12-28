@@ -138,7 +138,7 @@ Launch the local model server optimized for DGX Spark unified memory.
 | `--max-context` | Context length in tokens for this start, below the recipe's (the retry after a memory-short start) |
 | `--no-draft` | Start without the speculative drafter (the retry after a memory-short start) |
 | `--quantization` | Quantization method (int8, fp8, awq) |
-| `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: the other engines start with the drafter of the model's recipe and say so |
+| `--draft-model` | Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: the other engines start with the drafter of the model's recipe and say so. |
 | `--num-speculative-tokens` | Number of speculative tokens to propose. |
 | `--hf-token` | HuggingFace API access token. |
 | `--num-scheduler-steps` | Refused: no engine Ragon starts takes a scheduler-step count. |
@@ -274,7 +274,10 @@ Apply the settings; each command is printed first and sudo asks for your passwor
 
 | Option | Description |
 |---|---|
-| `--yes` | Never wait for input: run through `sudo -n` (root, NOPASSWD or a fresh sudo timestamp), with no terminal needed; change nothing if sudo would ask. |
+| `--yes` | Approve the reversible preview without a prompt. In standard setup, run through `sudo -n` with no terminal needed; change nothing if sudo would ask. |
+| `--reversible` | Preview and confirm reversible Linux sysctl settings (requires administrator) |
+| `--dry-run` | Display the reversible setup plan only. |
+| `--restore` | Restore the settings recorded by reversible setup. |
 
 #### `ragon-admin host root-helper`
 
