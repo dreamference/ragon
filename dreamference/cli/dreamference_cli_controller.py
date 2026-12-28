@@ -2545,7 +2545,8 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--draft-model",
             default=None,
-            help="Speculative decoding draft model (e.g. qwen2.5-coder-1.5b)",
+            help="Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: the other "
+            "engines start with the drafter of the model's recipe and say so",
         )
         start_server_parser.add_argument(
             "--num-speculative-tokens",
