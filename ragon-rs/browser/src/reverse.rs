@@ -216,6 +216,17 @@ pub fn attach_route_browser(home: std::path::PathBuf, requirements: std::path::P
         })
 }
 
+/// The dispatcher of one attachment of the person's own browser.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn client_dispatcher(
+    home: &std::path::Path,
+    _requirements: &std::path::Path,
+    session: crate::read_tools::BrowserSession,
+    gate: crate::read_tools::ConfigNavigationGate,
+) -> Arc<crate::read_tools::BrowserDispatcher> {
+    Arc::new(crate::read_tools::BrowserDispatcher::with_session_and_gate(home.to_path_buf(), session, gate))
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn client_browser(
     home: std::path::PathBuf, requirements: std::path::PathBuf,
@@ -223,7 +234,7 @@ fn client_browser(
     airgap: impl Fn(Option<&str>) -> ragon_airgapped::Level + Send + Sync + 'static,
     launch: impl Fn() -> std::io::Result<crate::read_tools::BrowserRuntime> + Send + Sync + 'static,
 ) -> impl LocalBrowser {
-    use crate::read_tools::{BrowserDispatcher, BrowserSession, ConfigNavigationGate};
+    use crate::read_tools::{BrowserSession, ConfigNavigationGate};
     let reader = Arc::new(airgap);
     let launch = Arc::new(launch);
     let nav_reader = Arc::clone(&reader);
@@ -238,8 +249,8 @@ fn client_browser(
             let launch = Arc::clone(&launch);
             let session = BrowserSession::with_launcher(move |_| launch())
                 .with_user_rules_from_config(&home, &requirements);
-            let dispatcher = BrowserDispatcher::with_session_and_gate(home.clone(), session, gate);
-            Arc::new(crate::mcp::dispatch_session(home.clone(), requirements.clone(), Arc::new(dispatcher)))
+            let dispatcher = client_dispatcher(&home, &requirements, session, gate);
+            Arc::new(crate::mcp::dispatch_session(home.clone(), requirements.clone(), dispatcher))
         },
         session: Mutex::new(None),
     }
@@ -1082,5 +1093,19 @@ mod tests {
         assert_eq!(runs.load(Ordering::SeqCst), MAX_SEEN_CALLS);
         let again = h.attach("s1").unwrap();
         assert_eq!(h.handle(&req(again, "fresh", "browser_read"))["is_error"], false);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_persons_browser_behind_the_channel_closes_when_idle_only_with_the_switch_on() {
+        use crate::read_tools::{BrowserSession, ConfigNavigationGate};
+        let dir = crate::downloads::canonical_tempdir();
+        let (home, requirements) = (dir.path(), dir.path().join("requirements.toml"));
+        for (config, on) in [("", false), ("[features]\nbrowser_idle_close = true\n", true)] {
+            std::fs::write(home.join("config.toml"), config).unwrap();
+            let gate = ConfigNavigationGate::with_airgap_reader(home.to_path_buf(), requirements.clone(), |_| ragon_airgapped::Level::Off);
+            let session = BrowserSession::with_launcher(|_| Err(std::io::Error::other("not started")));
+            assert_eq!(client_dispatcher(home, &requirements, session, gate).idle_close_enabled(), on, "{config}");
+        }
     }
 }

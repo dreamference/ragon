@@ -391,6 +391,12 @@ impl CleanBrowser {
         }
     }
 
+    /// The browser's own process, which leads its process group (tests).
+    #[cfg(test)]
+    pub(crate) fn pid(&self) -> libc::pid_t {
+        self.child.as_ref().expect("a started browser").id() as libc::pid_t
+    }
+
     /// Ends the clean browser while keeping its profile for the next session.
     pub fn close(mut self) -> io::Result<()> {
         self.shutdown(CLOSE_TIMEOUT)
@@ -561,7 +567,7 @@ fn wait_for_group_exit(group: libc::pid_t, deadline: Instant) -> io::Result<()> 
 }
 
 #[cfg(target_os = "linux")]
-fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
+pub(crate) fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
     for entry in fs::read_dir("/proc")? {
         let entry = entry?;
         if !entry
@@ -608,7 +614,7 @@ fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "macos")]
-fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
+pub(crate) fn group_has_live_processes(group: libc::pid_t) -> io::Result<bool> {
     const PROC_PGRP_ONLY: u32 = 2;
     let mut pids = vec![0 as libc::pid_t; 32];
     loop {

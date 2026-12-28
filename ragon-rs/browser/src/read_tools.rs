@@ -2896,6 +2896,14 @@ pub(crate) fn watch_airgap<G: NavigationGate + 'static>(
     });
 }
 
+/// Closes the browser of an idle session, looking every `every`, for as long as its dispatcher
+/// lives.
+pub(crate) fn watch_idle<G: NavigationGate + 'static>(
+    _dispatcher: std::sync::Weak<BrowserDispatcher<G>>,
+    _every: Duration,
+) {
+}
+
 /// Thread-safe dispatcher wiring the ten `BU8` tools into `mcp::serve` and leaving a clean
 /// seam for `BU9` (`act_tools.rs`) and `BU16` ([`NavigationGate`]).
 pub struct BrowserDispatcher<G: NavigationGate = ConfigNavigationGate> {
@@ -9648,6 +9656,23 @@ mod tests {
     }
 
     #[test]
+    fn the_idle_watcher_closes_the_browser_and_the_next_answer_says_why() {
+        let rig = Bu29::new(true);
+        rig.open(false);
+        rig.dispatcher.session().lock().unwrap().take_notes();
+        rig.advance(601);
+        watch_idle(Arc::downgrade(&rig.dispatcher), Duration::from_millis(10));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while rig.dispatcher.session().lock().unwrap().has_runtime() {
+            assert!(Instant::now() < deadline, "the idle browser is still open");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let notes = rig.dispatcher.session().lock().unwrap().take_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("closed after ten minutes without use"), "{notes:?}");
+    }
+
+    #[test]
     fn host_safety_refuses_the_launch_then_each_new_tab_and_each_popup() {
         let rig = Bu29::new(false);
         // Not enough memory for a browser: nothing starts.
@@ -10321,5 +10346,72 @@ mod airgap_layers_tests {
             assert!(open("file://nas.example/a.html").contains("remote host"));
         });
         assert_eq!(bench.launches(), 0);
+    }
+
+    #[test]
+    fn a_browser_that_died_is_noticed_cleared_away_and_replaced_once() {
+        let bench = Bench::new();
+        // A helper that outlives the main process and holds none of its pipes.
+        let script = crate::clean::ANSWERING_BROWSER.replacen(
+            "#!/bin/bash\n",
+            "#!/bin/bash\nsleep 300 3<&- 4>&- </dev/null >/dev/null 2>&1 &\n",
+            1,
+        );
+        std::fs::write(bench.dir.path().join("chromium"), script).unwrap();
+        let Bench { dispatcher, dir, .. } = bench;
+        let dispatcher = Arc::new(dispatcher);
+        let home = dir.path().to_path_buf();
+        let launches = || std::fs::read_to_string(home.join("chromium-launches")).unwrap_or_default().lines().count();
+        let served = |tool: &str, arguments: Value| {
+            let input = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                "name": tool, "arguments": {}, "_meta": {"threadId": "thr-1"}}});
+            let serve = crate::mcp::dispatch_with_firefox(
+                home.clone(), home.join("requirements.toml"), Arc::clone(&dispatcher), None,
+            );
+            let mut out = Vec::new();
+            crate::mcp::run_unattended(format!("{input}\n").as_bytes(), &mut out, |_, _, call| {
+                serve(tool, &arguments, call)
+            })
+            .unwrap();
+            let reply: Value = serde_json::from_slice(&out).unwrap();
+            reply["result"]["content"].as_array().unwrap().iter()
+                .filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")
+        };
+        let open = || served("browser_open", json!({"url": "http://127.0.0.1:8080/"}));
+        // Kills the main process only, by the pid this test's own browser has.
+        let kill_browser = || {
+            let session = dispatcher.session().lock().unwrap();
+            let Some(BrowserRuntime::Clean(browser)) = &session.runtime else { panic!("no browser runs") };
+            let pid = browser.pid();
+            // SAFETY: the child is not reaped before its owner closes it, so the pid is its own.
+            assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+            // Its end is awaited without reaping it: the signal alone does not say it is over.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            assert_eq!(
+                unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) },
+                0
+            );
+            pid
+        };
+        let first = open();
+        assert_eq!(launches(), 1, "{first}");
+        assert!(!first.contains("ended on its own"), "{first}");
+
+        for started in [2, 3] {
+            let group = kill_browser();
+            let said = open();
+            assert_eq!(launches(), started, "one new browser for one call: {said}");
+            assert!(said.contains("ended on its own (signal 9)"), "{said}");
+            assert!(!crate::clean::group_has_live_processes(group).unwrap(), "a helper was left behind");
+            let next = open();
+            assert_eq!(launches(), started, "{next}");
+            assert!(!next.contains("ended on its own"), "{next}");
+        }
+
+        // A call that needs a page starts none by itself: the page is gone, and it says so.
+        kill_browser();
+        let read = served("browser_read", json!({}));
+        assert!(read.contains("ended on its own"), "{read}");
+        assert_eq!(launches(), 3, "{read}");
     }
 }

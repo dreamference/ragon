@@ -186,6 +186,8 @@ impl Need {
 pub enum CapStatus {
     /// Inside a scope with this `MemoryMax`, in MiB.
     Capped(u64),
+    /// The pages are inside a scope with this `MemoryMax`, in MiB; the main process left it.
+    PagesOnly(u64),
     /// No cap was asked for on this platform (macOS has none in 0.9.11, §11).
     NotApplicable,
     /// A cap was asked for and could not be made; the browser runs uncapped. The reason is
@@ -194,6 +196,11 @@ pub enum CapStatus {
 }
 
 impl CapStatus {
+    /// What holds once the browser `pid` runs, from the text of its `/proc/<pid>/cgroup`.
+    pub fn once_running(self, _pid: u32, _cgroup: &str) -> Self {
+        self
+    }
+
     /// The line for the first tool output, when the cap failed.
     pub fn notice(&self) -> Option<String> {
         match self {
@@ -626,5 +633,21 @@ mod tests {
         const { assert!(CLEAN_MEMORY_CAP_MIB >= BROWSER_BASE_MIB + TAB_MIB * 3) };
         assert!(CapStatus::Capped(1).notice().is_none());
         assert!(CapStatus::NotApplicable.notice().is_none());
+    }
+
+    #[test]
+    fn a_browser_whose_main_process_left_the_scope_is_not_called_capped() {
+        let slice = "0::/user.slice/user-1000.slice/user@1000.service/app.slice";
+        let moved = format!("{slice}/app-org.chromium.Chromium-4242.scope\n");
+        let status = CapStatus::Capped(2560).once_running(4242, &moved);
+        assert_eq!(status, CapStatus::PagesOnly(2560));
+        let notice = status.notice().expect("nothing was said");
+        assert!(notice.contains("2560 MiB") && notice.contains("main process"), "{notice}");
+        // Still where it was started, or in a scope named after another process.
+        for stayed in [format!("{slice}/run-r0a1b2c.scope\n"), moved.replace("4242", "424"), String::new()] {
+            assert_eq!(CapStatus::Capped(2560).once_running(4242, &stayed), CapStatus::Capped(2560), "{stayed}");
+        }
+        let failed = CapStatus::Failed("no systemd".into());
+        assert_eq!(failed.clone().once_running(4242, &moved), failed);
     }
 }
