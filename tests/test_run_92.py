@@ -136,8 +136,16 @@ elif words[:2] == ["advisor", "remove"]:
 else:
     sys.exit(f"the stand-in does not know {words}")
 """
+# The real installer's own lines that say which programs it takes, here as on a Mac.
+NAMES = "".join(
+    line
+    for line in (REPO / "install.sh").read_text().splitlines(keepends=True)
+    if re.search(r'(^|&& )(REQUIRED|OPTIONAL)="', line)
+)
 INSTALL = """#!/bin/bash
 set -eu
+uname() { echo Darwin; }
+@NAMES@
 [ "$1 $2 $3" = "--role node --from" ]
 echo "$HOME" >> "$REHEARSAL/installs"
 lib="$HOME/mac/lib" client="$HOME/.local/share/dreamference/ragon"
@@ -145,13 +153,15 @@ mkdir -p "$lib/engine-9" "$lib/bin" "$client/bin" "$HOME/mac/state" "$HOME/.loca
 ln -s engine-9 "$lib/engine"
 tar -xzf "$4"/ragon-engine-macos-arm64-*.tar.gz -C "$lib/engine"
 echo "the installer's own notes" > "$lib/engine/.install-record"
-gzip -dc "$4/ragon-aarch64-apple-darwin.gz" > "$client/bin/ragon"
-cp "$client/bin/ragon" "$lib/bin/ragon"
+for name in $REQUIRED $OPTIONAL; do
+    [ ! -f "$4/$name-aarch64-apple-darwin.gz" ] || gzip -dc "$4/$name-aarch64-apple-darwin.gz" > "$client/bin/$name"
+done
+cp "$client/bin/ragon" "$client/bin/ragon-telemetry-export" "$lib/bin/"
 cp "$4/VERSION" "$client/VERSION"
 chmod 755 "$client/bin/ragon" "$lib/engine/bin/ragon-admin"
 ln -s "$client/bin/ragon" "$HOME/.local/bin/ragon"
 ln -s "$lib/engine/bin/ragon-admin" "$HOME/.local/bin/ragon-admin"
-"""
+""".replace("@NAMES@", NAMES)
 # Its own `ssh` leads to another folder, and `curl` asks the "Mac" of the folder it runs in.
 TOOLS = {
     "ssh": """[ "$1 $2" = "-o BatchMode=yes" ] || exit 64
@@ -213,6 +223,8 @@ class Rehearsal:
         (self.kit / "manifest.json").write_text(json.dumps({"head": HEAD, "platform": "mac"}))
         (self.kit / "install.sh").write_text(INSTALL)
         (self.kit / "ragon-aarch64-apple-darwin.gz").write_bytes(gzip.compress(RAGON.encode()))
+        for name in ("ragon-telemetry-export", "ragon-docs"):  # it installs the first of them only
+            (self.kit / f"{name}-aarch64-apple-darwin.gz").write_bytes(gzip.compress(name.encode()))
         (self.kit / "VERSION").write_text("this-aaaaaaaaaaaa\n")
         self.sums = self.kit / "SHA256SUMS"
         self.sums.write_text(
@@ -402,6 +414,7 @@ CLIENT = ".local/share/dreamference/ragon"
         "mac/lib/engine/a-file-that-the-kit-has-not",
         "mac/lib/bin/ragon",
         f"{CLIENT}/bin/ragon",
+        f"{CLIENT}/bin/ragon-telemetry-export",
         f"{CLIENT}/VERSION",
     ],
 )

@@ -258,15 +258,17 @@ kit_files() { # What installed_files prints on a Mac that has this kit
     echo "version $(cat "$RUN_KIT/VERSION")"
     tree_sums "$fixture/kit-engine" | sed 's|  \./|  engine/|'
     rm -rf "$fixture/kit-engine"
-    for name in ragon ragon-telemetry-export; do # what the node's own service runs
+    for name in $(names_for_a_mac); do
         file=$RUN_KIT/$name-aarch64-apple-darwin.gz
-        [[ ! -f $file ]] || printf '%s  node/%s\n' "$(gzip -dc "$file" | shasum -a 256 | cut -d' ' -f1)" "$name"
-    done
-    for file in "$RUN_KIT"/*-aarch64-apple-darwin.gz; do
-        name=${file##*/}
+        [[ -f $file ]] || continue # the installer refuses a kit without a required one
         sum=$(gzip -dc "$file" | shasum -a 256 | cut -d' ' -f1)
-        printf '%s  client/%s\n' "$sum" "${name%-aarch64-apple-darwin.gz}"
+        printf '%s  client/%s\n' "$sum" "$name"
+        case $name in ragon | ragon-telemetry-export) printf '%s  node/%s\n' "$sum" "$name" ;; esac # its own service's
     done
+}
+
+names_for_a_mac() { # The programs that the kit's installer takes on a Mac; a kit brings others too.
+    sed -nE '/ = Linux \]/d; s/^(\[.*\] && )?(REQUIRED|OPTIONAL)="(\$OPTIONAL )?([a-z0-9 -]+)"$/\4/p' "$RUN_KIT/install.sh"
 }
 
 kit_is_whole() { # Every file is the one that SHA256SUMS lists.
