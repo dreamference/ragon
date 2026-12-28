@@ -985,9 +985,10 @@ pub(crate) fn recorded_app(install_dir: &Path) -> anyhow::Result<Option<PathBuf>
     Ok(Some(app))
 }
 
-/// The installers' record of the desktop app, when this is a Mac or Windows and the app is still
-/// where it says. A record whose app is gone (removed by the user) is deleted, so the app is not
-/// brought back.
+/// The installers' record of the desktop app, when the app is where it says, or (Mac and Linux) can
+/// be put back there from the copy an interrupted swap left beside it. A record whose app is gone
+/// (removed by the user) is deleted, so the app is not brought back. A record that is kept although
+/// nothing could be restored gets one line that says what to do.
 ///
 /// With root's rights the record counts only if root alone can have written it: the update would remove
 /// and replace what it names. In a user's folder it is a hint, so it stays, and so does the app.
@@ -1020,6 +1021,12 @@ fn roots_record(file: &Path, _root: u32, _write: bool) -> anyhow::Result<std::fs
     bail!("{} is not opened with root's rights on this system", file.display())
 }
 
+/// Says why the recorded app was not restored and what to do; the record stays.
+fn app_left<T>(why: String) -> Option<T> {
+    println!("ℹ️  The desktop app was not restored: {why}.");
+    None
+}
+
 /// [`installed_app`] with root's user id when the update has root's rights.
 fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf, AppRecord)> {
     if !(cfg!(target_os = "macos") || cfg!(windows) || cfg!(target_os = "linux")) {
@@ -1027,7 +1034,13 @@ fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf,
     }
     let file = install_dir.parent()?.join(APP_RECORD);
     let text = match root {
-        None => std::fs::read_to_string(&file).ok()?,
+        None => match std::fs::read_to_string(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                return app_left(format!("{} cannot be read ({error}). Make it readable and run `ragon update` again", file.display()));
+            }
+        },
         // No record, no app: nothing to say. One that cannot be looked at is judged below.
         Some(_) if std::fs::symlink_metadata(&file).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => {
             return None;
@@ -1044,31 +1057,46 @@ fn installed_app_with(install_dir: &Path, root: Option<u32>) -> Option<(PathBuf,
             }
         },
     };
-    let record = parse_app_record(&text)?;
-    if record.path.try_exists().ok()? {
-        return Some((file, record));
+    let Some(record) = parse_app_record(&text) else {
+        return app_left(format!("{} is not a record of it. Install the app again, then run `ragon update`", file.display()));
+    };
+    let app = record.path.display();
+    let unreadable = |place: std::path::Display<'_>, error: std::io::Error| {
+        app_left(format!("{place} cannot be looked up ({error}). Make it reachable and run `ragon update` again"))
+    };
+    match record.path.try_exists() {
+        Ok(true) => return Some((file, record)),
+        Ok(false) => {}
+        Err(error) => return unreadable(app, error),
     }
     if cfg!(any(target_os = "linux", target_os = "macos")) {
         // A dangling link is still the user's directory entry. Never replace it with a backup.
         match record.path.symlink_metadata() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return None,
+            Ok(_) => return app_left(format!("{app} is a link to something that is gone. Remove the link, then run `ragon update`")),
+            Err(error) => return unreadable(app, error),
         }
-        let name = record.path.file_name()?.to_string_lossy();
-        let aside = record.path.with_file_name(format!(".{name}.old"));
+        let Some(name) = record.path.file_name() else {
+            return app_left(format!("{} names no app. Install the app again, then run `ragon update`", file.display()));
+        };
+        let aside = record.path.with_file_name(format!(".{}.old", name.to_string_lossy()));
+        let back = aside.display();
         match aside.symlink_metadata() {
-            Ok(meta) if root.is_none() && meta.is_dir() => {
-                match std::fs::rename(&aside, &record.path) {
-                    Ok(()) => return Some((file, record)),
-                    Err(error) => {
-                        eprintln!("⚠️  Could not restore the desktop app from {}: {error}", aside.display());
-                        return None;
-                    }
-                }
+            Ok(meta) if !meta.is_dir() => {
+                return app_left(format!("{back} is not the app's folder. Move it away, install the app again, then run `ragon update`"));
             }
+            // With root's rights nothing is moved: what is beside the app is not the record's to vouch for.
+            Ok(_) if root.is_some() => {
+                return app_left(format!("an interrupted update left it at {back}. Move that folder to {app}, then run `ragon update`"));
+            }
+            Ok(_) => match std::fs::rename(&aside, &record.path) {
+                Ok(()) => return Some((file, record)),
+                Err(error) => {
+                    return app_left(format!("{back} could not be moved back ({error}). Move it to {app}, then run `ragon update`"));
+                }
+            },
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            // Leave the record for a later unprivileged update if recovery is unsafe or uncertain.
-            _ => return None,
+            Err(error) => return unreadable(back, error),
         }
     }
     println!(
