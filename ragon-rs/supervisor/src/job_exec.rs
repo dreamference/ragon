@@ -916,12 +916,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    #[test]
-    fn unsaved_result_survives_runner_cleanup() {
-        use crate::job_runner::{InProcessSpawner, Runner};
-
-        let root = std::env::temp_dir().join(format!("rsj-unsaved-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+    /// A jobs folder in `root` with the job `id` queued: its command writes `result.txt`.
+    fn queued_job(root: &Path, id: &str, step: &str) -> Store {
+        let _ = std::fs::remove_dir_all(root);
         let work = root.join("work");
         let store = Store::new(root.join("jobs"));
         let repo = store.repo_path("demo").unwrap();
@@ -937,10 +934,32 @@ mod tests {
             "commit", "-q", "--allow-empty", "-m", "fixture"]);
         let commit = checked(&["-C", &work, "rev-parse", "HEAD"]);
         checked(&["clone", "-q", "--bare", &work, &path_str(&repo)]);
-        let id = "20261227-0000-001";
         let request = crate::json::parse(&format!(r#"{{"id":"{id}","repo":"demo","commit":"{commit}",
-            "setup":"git init -q sub","command":["git","config","--file","result.txt","result.value","saved"],"memory":"1G","airgapped":"off"}}"#)).unwrap();
+            {step},"command":["git","config","--file","result.txt","result.value","saved"],"memory":"1G","airgapped":"off"}}"#)).unwrap();
         store.submit(&request, &Default::default(), &now()).unwrap();
+        store
+    }
+
+    /// The job ended failed, says where its files are, and keeps them until the ordinary expiry.
+    fn assert_result_kept(store: &Store, id: &str, why: &str) {
+        let record = store.read(id).unwrap();
+        assert_eq!(record.get("exit_code").and_then(Value::as_u64), Some(0), "{record:?}");
+        assert_eq!(jobs::status_of(&record), "failed", "{record:?}");
+        let note = record.get("note").and_then(Value::as_str).unwrap();
+        assert!(note.contains(why), "{note}");
+        let tree = store.job_dir(id).unwrap().join(TREE_DIR);
+        assert!(std::fs::read_to_string(tree.join("result.txt")).is_ok_and(|text| text.contains("saved")), "{record:?}");
+        assert_eq!(note.matches(&path_str(&tree)).count(), 1, "{note}");
+        assert!(!store.mark_fetched(id, &now()).unwrap());
+    }
+
+    #[test]
+    fn unsaved_result_survives_runner_cleanup() {
+        use crate::job_runner::{InProcessSpawner, Runner};
+
+        let root = std::env::temp_dir().join(format!("rsj-unsaved-{}", std::process::id()));
+        let id = "20261227-0000-001";
+        let store = queued_job(&root, id, r#""setup":"git init -q sub""#);
         let spawner = InProcessSpawner {
             store: store.clone(),
             sandbox: Sandbox::None,
@@ -965,6 +984,54 @@ mod tests {
         assert_ne!(result_code(&record), 0);
         assert!(!store.mark_fetched(id, &now()).unwrap());
         assert_eq!(crate::job_cli::list_entry(&record).get("result_unsaved"), Some(&Value::Bool(true)));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The command has written its result when the script of the test cannot be made. A process of its
+    /// own runs the job, because on Unix that takes a `PATH` without bash.
+    #[test]
+    fn a_test_script_that_cannot_be_written_keeps_the_result() {
+        const ROOT: &str = "RSJ_TEST_SCRIPT_ROOT";
+        let id = "20261228-0000-001";
+        if let Some(root) = std::env::var_os(ROOT) {
+            let store = Store::new(Path::new(&root).join("jobs"));
+            execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(|| Ok(false)))));
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("rsj-test-script-{}", std::process::id()));
+        let store = queued_job(&root, id, r#""test":"exit 0""#);
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["job_exec::tests::a_test_script_that_cannot_be_written_keeps_the_result", "--exact"]).env(ROOT, &root);
+        #[cfg(windows)]
+        std::fs::create_dir_all(store.job_dir(id).unwrap().join("test.cmd")).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin = root.join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            let git = ragon_safegit::programs::find("git").unwrap();
+            std::fs::write(bin.join("git"), format!("#!/bin/sh\nexec '{}' \"$@\"\n", git.display())).unwrap();
+            std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+            child.env("PATH", &bin);
+        }
+        let out = child.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_result_kept(&store, id, "cannot write the test.cmd script");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// The command has written its result when the node is set airgapped beside the test.
+    #[test]
+    fn a_stopped_test_keeps_the_result() {
+        let root = std::env::temp_dir().join(format!("rsj-stopped-test-{}", std::process::id()));
+        let id = "20261228-0000-002";
+        let wait = if cfg!(windows) { "ping -n 600 127.0.0.1" } else { "sleep 600" };
+        let store = queued_job(&root, id, &format!(r#""test":"{wait}""#));
+        let log = store.job_dir(id).unwrap().join(OUTPUT_LOG);
+        let level = move || Ok(std::fs::read_to_string(&log).is_ok_and(|text| text.contains("--- test:")));
+        let code = execute(&store, id, &Sandbox::None, &mut Permit::new(Some(Box::new(level))));
+        assert_ne!(code, 0);
+        assert_result_kept(&store, id, &job_service::stopped_airgapped());
         std::fs::remove_dir_all(root).unwrap();
     }
 

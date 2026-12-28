@@ -895,6 +895,35 @@ mod tests {
     }
 
     #[test]
+    fn a_killed_job_keeps_an_unsaved_tree_unless_it_was_cancelled() {
+        for cancelled in [false, true] {
+            let store = temp_store(&format!("unsaved-{cancelled}"));
+            let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+            let spawner = FakeSpawner::default();
+            let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+            r.tick();
+            let tree = store.job_dir(&id).unwrap().join(TREE_DIR);
+            std::fs::create_dir_all(&tree).unwrap();
+            store.update(&id, |r| r.set("result_unsaved", Value::Bool(true))).unwrap();
+            if cancelled {
+                store.cancel(&id, "2026-11-25T10:01:00Z").unwrap();
+            } else {
+                fake_of(&spawner, 0).lock().unwrap().tripped = true;
+            }
+            r.tick();
+            r.tick();
+            assert!(r.active_ids().is_empty());
+            let rec = store.read(&id).unwrap();
+            let note = rec.get("note").and_then(Value::as_str).unwrap();
+            assert_eq!(tree.exists(), !cancelled, "{rec:?}");
+            assert_eq!(note.contains(&tree.display().to_string()), !cancelled, "{note}");
+            assert_eq!(note.contains("memory cap"), !cancelled, "{note}");
+            assert_eq!(store.mark_fetched(&id, "2026-11-25T10:02:00Z").unwrap(), cancelled);
+            let _ = std::fs::remove_dir_all(&store.root);
+        }
+    }
+
+    #[test]
     fn shutdown_kills_what_runs_and_says_the_service_stopped() {
         let store = temp_store("shutdown");
         let a = submit(&store, "a", "2026-11-25T10:00:00Z", "1h");
