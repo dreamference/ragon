@@ -2,7 +2,9 @@
 //! dropped when it last reported.
 
 use crate::fault;
-use ragon_log::telemetry::{CONNECTIONS_MAX, COUNTERS_FILE, Drops, reason};
+use ragon_log::telemetry::{
+    CONNECTIONS_MAX, COUNTERS_FILE, Drops, is_producer_id, load_counters, reason,
+};
 use serde_json::{Map, Value, json};
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -27,29 +29,32 @@ impl Counters {
     /// Reads the file once. Without one, and after saying so with a damaged one, every count is zero.
     pub(crate) fn open(dir: &Path) -> io::Result<Counters> {
         let path = dir.join(COUNTERS_FILE);
-        let saved = match fs::read(&path) {
-            Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
+        let saved = match load_counters(&path) {
+            Ok(saved) => saved,
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
                 fault(format_args!(
                     "{}: {e}; counting starts at zero",
                     path.display()
                 ));
                 Map::new()
-            }),
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Map::new(),
             Err(e) => return Err(e),
         };
         let reported = saved.get("reported").and_then(Value::as_array);
+        let mut reported: Vec<_> = reported
+            .into_iter()
+            .flatten()
+            .filter_map(|one| {
+                let id = one.get(0)?.as_str().filter(|id| is_producer_id(id))?;
+                Some((id.to_owned(), read_drops(one.get(1), &reason::PRODUCER)))
+            })
+            .collect();
+        reported.drain(..reported.len().saturating_sub(REPORTS_MAX));
         Ok(Counters {
             written: saved.get("written").and_then(Value::as_u64).unwrap_or(0),
             dropped: read_drops(saved.get("dropped"), &reason::ALL),
-            reported: reported
-                .into_iter()
-                .flatten()
-                .filter_map(|one| {
-                    let drops = read_drops(one.get(1), &reason::PRODUCER);
-                    Some((one.get(0)?.as_str()?.to_owned(), drops))
-                })
-                .collect(),
+            reported,
             path,
             changed: false,
         })
