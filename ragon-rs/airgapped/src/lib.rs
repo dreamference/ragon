@@ -2231,6 +2231,9 @@ mod tests {
         let Some(home) = std::env::var_os("RAGON_AIRGAPPED_USER_PROBE").map(PathBuf::from) else {
             return;
         };
+        // The login's own folder is never looked at; a case that needs one makes it.
+        #[cfg(target_os = "linux")]
+        LOGIN_RUNTIME.set(Some(None));
         let file = user_config_file().unwrap();
         assert!(file.starts_with(&home), "never the caller's own settings");
         let folder = file.parent().unwrap();
@@ -2326,6 +2329,37 @@ mod tests {
                 assert!(!ordinary.still());
                 LOGIN_RUNTIME.set(Some(None));
                 assert!(look().is_none(), "unknown login directory");
+            }
+            #[cfg(target_os = "linux")]
+            "both-runtimes" => {
+                // A command's environment names a folder of its own; the login's one still counts (#3561).
+                let configured = runtime_dir().unwrap();
+                assert!(configured.starts_with(&home), "never the caller's own");
+                let login = home.join("login");
+                create_dir_all(login.join(SEAL_DIR)).unwrap();
+                LOGIN_RUNTIME.set(Some(Some(login.clone())));
+                write(configured.join("bus"), "").unwrap();
+                let bus = std::os::unix::net::UnixListener::bind(login.join("bus")).unwrap();
+                let masked = host_sockets_at(true);
+                assert!(masked.contains(&std::fs::canonicalize(configured.join("bus")).unwrap()));
+                assert!(
+                    masked.contains(&std::fs::canonicalize(login.join("bus")).unwrap()),
+                    "the login's bus stays in reach: {masked:?}"
+                );
+                drop(bus);
+
+                assert!(!sealed(&[id]) && !sealed_by(4_194_305));
+                let open = now();
+                let seal = login.join(SEAL_DIR).join(id);
+                write(&seal, "4194305\n").unwrap();
+                assert!(sealed(&[id]), "the seal of the login's folder");
+                assert!(sealed_by(4_194_305), "the seal of the login's folder, by its writer");
+                assert!(!open.still(), "sealed since");
+                remove_file(&seal).unwrap();
+                assert!(!open.still(), "it was sealed in between");
+                assert!(!sealed(&[id]));
+                write(configured.join(SEAL_DIR).join(id), "1").unwrap();
+                assert!(sealed(&[id]), "the seal of the named folder");
             }
             #[cfg(not(windows))]
             "runtime" => {
@@ -2562,6 +2596,14 @@ mod tests {
     #[test]
     fn login_runtime_must_be_observable() {
         in_a_home_of_its_own("hidden_change_probe", "login-runtime");
+    }
+
+    /// #3561: with `XDG_RUNTIME_DIR` set to another folder, the login's sockets stayed in reach and
+    /// its seals were not read.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_logins_runtime_folder_counts_beside_the_one_the_environment_names() {
+        in_a_home_of_its_own("hidden_change_probe", "both-runtimes");
     }
 
     #[test]

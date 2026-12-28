@@ -136,6 +136,36 @@ fn the_process_environment_is_read_as_the_command_would_see_it() {
     let door = home.join(".local/state/dreamference/door");
     write(&door.join("web.sock"), "");
     assert!(host_sockets_at(true).contains(&door), "#2409");
+    // #3563: the browser pairing's folder, the job supervisor's socket and the app-servers' sockets in
+    // the Ragon home. The jobs' own files and the rest of the browser's folder stay readable.
+    for path in [
+        "browser/ext/link.sock",
+        "browser/settings.json",
+        "jobs/supervisor.sock",
+        "jobs/one/log.txt",
+        "app-server-control/app-server-control.sock",
+        "web/run/app-server.sock",
+    ] {
+        write(&codex.join(path), "");
+    }
+    let masked = host_sockets_at(true);
+    for path in [
+        "browser/ext",
+        "jobs/supervisor.sock",
+        "app-server-control/app-server-control.sock",
+        "web/run/app-server.sock",
+    ] {
+        assert!(masked.contains(&codex.join(path)), "{path} is not masked: {masked:?}");
+    }
+    for path in ["browser", "jobs", "web", "app-server-control"] {
+        assert!(!masked.contains(&codex.join(path)), "{path} holds more than a socket");
+    }
+    // A jobs folder of its own is the supervisor's too.
+    let jobs = base.join("own-jobs");
+    write(&jobs.join("supervisor.sock"), "");
+    set("RAGON_JOBS_DIR", Some(&jobs));
+    assert!(host_sockets_at(true).contains(&jobs.join("supervisor.sock")));
+    set("RAGON_JOBS_DIR", None);
     assert!(host_sockets().contains(&run.join("bus")));
     assert!(host_sockets_at(true).contains(&run.join("bus")));
     assert_eq!(host_sockets_at(false), Vec::<PathBuf>::new());

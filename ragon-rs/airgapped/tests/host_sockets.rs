@@ -31,6 +31,9 @@ fn every_listed_socket_is_found_by_its_own_path() {
         "var/run/dbus/system_bus_socket",
         "run/snapd.socket",
         "run/snapd-snap.socket",
+        // #3563: the overlay network's daemon.
+        "run/netbird.sock",
+        "var/run/netbird.sock",
     ];
     for path in files {
         file(&root.join(path));
