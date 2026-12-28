@@ -1,5 +1,5 @@
 {
-"total": {"lines": {"total": 19285, "covered": 13317, "skipped": 0, "pct": 69.05}, "branches": {"total": 23691, "covered": 14598, "skipped": 0, "pct": 61.61}},
+"total": {"lines": {"total": 19246, "covered": 13289, "skipped": 0, "pct": 69.04}, "branches": {"total": 23656, "covered": 14568, "skipped": 0, "pct": 61.58}},
 "desktop/ui/src/AccountGate.tsx": {"lines": {"total": 116, "covered": 60, "skipped": 0, "pct": 51.72}, "branches": {"total": 156, "covered": 90, "skipped": 0, "pct": 57.69}},
 "desktop/ui/src/ActivityView.tsx": {"lines": {"total": 54, "covered": 4, "skipped": 0, "pct": 7.4}, "branches": {"total": 57, "covered": 0, "skipped": 0, "pct": 0}},
 "desktop/ui/src/App.tsx": {"lines": {"total": 2480, "covered": 752, "skipped": 0, "pct": 30.32}, "branches": {"total": 3115, "covered": 545, "skipped": 0, "pct": 17.49}},
