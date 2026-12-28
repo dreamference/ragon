@@ -1000,8 +1000,7 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
       await anew();
       const builder = holder.builders[builders];
       expect([builder.exitCode, builder.signalCode]).toEqual([null, null]);
-      for (const one of holder.keepers.slice(keepers)) one.kill();
-      for (const one of holder.started) if (!one.told) one.child.kill();
+      // Nothing is ended here: the product ends the builder as soon as a keeper is gone, and it would not outlast the wait.
       await removeOnceEnded(shared, users(), 1_000);
       expect(await ended(builder, 0)).toBe(true);
       expect(fs.existsSync(shared)).toBe(false);
