@@ -961,11 +961,28 @@ const cases = {
     return [base, value([expect.objectContaining({ root: checkout, sourceRoot: f.home, headSha: sha, owner: thread })])];
   },
   "worktree/remove": (f) => {
-    const { base, checkout, commands } = worktreeFixture(f, [["worktree", "remove", "--force", "*"], (_cwd, args) => {
-      expect(args.at(-1)).toBe(checkout);
-      fs.rmSync(checkout, { recursive: true });
-      return "";
-    }]);
+    // What a clean managed worktree of the fixture repository has: its own Git directory with the link back, and a ref that keeps HEAD.
+    const common = path.join(f.home, ".git");
+    const admin = path.join(common, "worktrees", "fixture");
+    const { base, checkout, commands } = worktreeFixture(f,
+      [["rev-parse", "--absolute-git-dir"], admin],
+      [["rev-parse", "--git-common-dir"], common],
+      [["ls-tree", "-r", "-d", "-z", "--full-tree", "HEAD"], ""],
+      [["for-each-ref", "--format=%(symref)%09%(objectname)"], `\t${sha}\n`],
+      [["rev-parse", "--symbolic-full-name", "HEAD"], "refs/heads/main\n"],
+      [["show-ref", "--head", "--hash"], `${sha}\n`],
+      [["rev-list", "--max-count=1", "--single-worktree", "--all", "HEAD", "--stdin"], ""],
+      [["worktree", "remove", "--force", "*"], (_cwd, args) => {
+        expect(args.at(-1)).toBe(checkout);
+        fs.rmSync(checkout, { recursive: true });
+        return "";
+      }],
+    );
+    for (const dir of [admin, path.join(common, "objects"), path.join(common, "refs")]) fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(common, "HEAD"), "ref: refs/heads/main\n");
+    fs.writeFileSync(path.join(admin, "HEAD"), `${sha}\n`);
+    fs.writeFileSync(path.join(admin, "gitdir"), `${path.join(checkout, ".git")}\n`);
+    fs.writeFileSync(path.join(checkout, ".git"), `gitdir: ${admin}\n`);
     return [{ ...base, checkout, snapshot: null }, value(null, () => {
       expect(commands).toHaveBeenLastCalledWith(["worktree", "remove", "--force", "*"], f.home);
       expect(fs.existsSync(path.dirname(checkout))).toBe(false);
