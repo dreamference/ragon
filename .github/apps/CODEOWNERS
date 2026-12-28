@@ -1851,6 +1851,7 @@
 /tests/test_advisor_real.py                     @dreamference/nodes
 /tests/test_advisor_shipped.py                  @dreamference/nodes
 /tests/advisor_stage_peer.py                    @dreamference/nodes
+/tests/test_advisor_stage_hello.py                @dreamference/nodes
 /scripts/advisor_quality/                       @dreamference/nodes
 /scripts/advisor_quality/lease.py               @dreamference/nodes
 /tests/test_advisor_quality_run.py              @dreamference/nodes
