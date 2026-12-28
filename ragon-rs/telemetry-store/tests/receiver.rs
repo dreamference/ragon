@@ -711,7 +711,6 @@ fn child_holds_only_unix_sockets_while_listening_and_receiving() {
     child.stop();
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn kernel_uid_policy_on_all_eleven_endpoints() {
     use ragon_telemetry_store::peer_allowed;
@@ -723,8 +722,8 @@ fn kernel_uid_policy_on_all_eleven_endpoints() {
         );
         assert_eq!(
             peer_allowed(1000, Some(0), component, true),
-            component == "engine",
-            "{component}: root exception"
+            component == "engine" && cfg!(target_os = "linux"),
+            "{component}: root exception, on Linux only"
         );
         assert!(
             !peer_allowed(1000, Some(0), component, false),

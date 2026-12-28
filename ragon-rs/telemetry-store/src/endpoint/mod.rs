@@ -6,7 +6,7 @@ mod unix;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub use unix::peer_allowed;
 #[cfg(unix)]
 pub(crate) use unix::{Conn, Endpoint};

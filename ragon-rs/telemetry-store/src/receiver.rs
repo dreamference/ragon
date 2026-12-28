@@ -465,3 +465,52 @@ fn decode_v1(payload: &[u8]) -> Option<Message> {
         .as_bytes(),
     )
 }
+
+// A socket of Linux holds all that is sent here, so nothing comes later.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use ragon_log::telemetry::Limits;
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+
+    #[tokio::test]
+    async fn a_frame_that_ends_after_the_last_64_kib_is_not_taken() {
+        let home = tempfile::tempdir().unwrap();
+        let config = Config {
+            dir: home.path().to_owned(),
+            limits: Limits::default(),
+            engine_peer_root: false,
+        };
+        let mut endpoint = Endpoint::bind(&config, "app").unwrap();
+        let mut peer = UnixStream::connect(home.path().join("app.sock")).unwrap();
+        let operation = Operation::registered("app", "desktop.send").unwrap();
+        let record = Record::event(operation, Severity::Info, 1_700_000_000_000_000_000);
+        let payload = encode(&Message::Record(record));
+        // The last one ends 1,000 bytes after the 64 KiB.
+        for size in [1000].into_iter().chain([RECORD_MAX_BYTES; 16]) {
+            let length = size - 4;
+            let frame = [
+                &(length as u32).to_be_bytes(),
+                format!("{payload:length$}").as_bytes(),
+            ]
+            .concat();
+            peer.write_all(&frame).unwrap();
+        }
+        let conn = endpoint.accept().await.unwrap().unwrap();
+        let (_stop, stopping) = watch::channel(true);
+        let intake = Arc::new(Intake {
+            queue: Queue::new(WAITING_MAX_BYTES, WAITING_MAX_RECORDS),
+            lost: Mutex::default(),
+            stopping,
+        });
+        intake.clone().read("app", conn).await;
+        intake.queue.close();
+        let mut taken = 0;
+        while let Some(batch) = intake.queue.next_batch().await {
+            taken += batch.records.len();
+        }
+        assert_eq!(taken, 16);
+        assert!(intake.lost().here.is_empty());
+    }
+}

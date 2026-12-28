@@ -21,7 +21,7 @@ mod queue;
 mod receiver;
 
 pub use child::{Child, State};
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[doc(hidden)]
 pub use endpoint::peer_allowed;
 pub use files::FileWriter;

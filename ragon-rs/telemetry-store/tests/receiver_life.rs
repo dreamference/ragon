@@ -4,11 +4,12 @@
 //! nothing or is gone, the old loss reports, and whose sockets are removed.
 
 use ragon_log::telemetry::otlp::{Message, decode_line, encode};
-use ragon_log::telemetry::{Operation, Record, Severity, components};
+use ragon_log::telemetry::{Operation, Outcome, Record, Severity, TraceContext, components};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -41,12 +42,17 @@ impl Drop for Store {
 impl Store {
     /// Nobody reads its standard output or its standard error.
     fn start(dir: &Path) -> Store {
-        let child = Command::new(std::env::current_exe().unwrap())
+        let program = Command::new(std::env::current_exe().unwrap());
+        Store::of(program, dir, Stdio::piped())
+    }
+
+    fn of(mut program: Command, dir: &Path, stderr: Stdio) -> Store {
+        let child = program
             .args(["--ignored", "--exact", "store_child", "--nocapture"])
             .env("RAGON_TEST_STORE_DIR", dir)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+            .stderr(stderr)
             .spawn()
             .unwrap();
         Store(child)
@@ -146,6 +152,48 @@ fn a_peer_that_came_just_before_the_stop_is_heard() {
     }
 }
 
+/// Every 5 ms an open connection says one more record and one more peer comes, so a store that waits for
+/// more always gets it.
+#[test]
+fn who_goes_on_after_the_sign_is_not_waited_for() {
+    for sign in ["the leash", "SIGTERM"] {
+        let (_home, dir, mut store) = running();
+        let (pending, late) = (event("app", "desktop.send"), event("app", "desktop.ipc"));
+        let mut open = UnixStream::connect(socket(&dir, "app")).unwrap();
+        open.write_all(&frames(&pending, 1)).unwrap();
+        until("stored record", || (stored(&dir).len() == 1).then_some(()));
+        store.signal("-STOP");
+        open.write_all(&frames(&pending, 1)).unwrap();
+        if sign == "SIGTERM" {
+            store.signal("-TERM");
+        } else {
+            drop(store.0.stdin.take());
+        }
+        store.signal("-CONT");
+        let late_frame = frames(&late, 1);
+        let mut came = 0;
+        loop {
+            let said = open.write_all(&late_frame).is_ok();
+            let peer = UnixStream::connect(socket(&dir, "app"));
+            if !said && peer.is_err() {
+                break;
+            }
+            if let Ok(mut peer) = peer {
+                came += 1;
+                let _ = peer.write_all(&late_frame);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(store.end(), Some(0), "{sign}");
+        let records = stored(&dir);
+        let of = |wanted: &Record| records.iter().filter(|r| *r == wanted).count();
+        assert_eq!(of(&pending), 2, "{sign}");
+        // A quarter of a second for a busy machine to see the sign.
+        assert!(came < 50, "{sign}: {came} peers came");
+        assert!(of(&late) < 50, "{sign}: {} late records", of(&late));
+    }
+}
+
 #[test]
 fn a_peer_that_never_stops_sending_does_not_hold_the_stop() {
     let (_home, dir, mut store) = running();
@@ -232,6 +280,98 @@ fn an_owner_that_reads_nothing_holds_nothing() {
     drop(peer);
     store.stop();
     assert_eq!(counters(&dir)["dropped"], json!({}));
+}
+
+#[test]
+fn what_waits_for_an_owner_that_reads_nothing_is_one_batch_at_most() {
+    let (_home, dir, mut store) = running();
+    let context =
+        TraceContext::parse("00-1234567890abcdef1234567890abcdef-1234567890abcdef-01").unwrap();
+    let operation = Operation::registered("app", "desktop.send").unwrap();
+    let start = 1_700_000_000_000_000_000;
+    let sent = Record::span(operation, &context, None, start, 11, Outcome::Ok);
+    let mut peer = UnixStream::connect(socket(&dir, "app")).unwrap();
+    for round in 1..=20 {
+        peer.write_all(&frames(&sent, 64)).unwrap();
+        until("stored round", || {
+            (stored(&dir).len() == round * 64).then_some(())
+        });
+    }
+    // The last line is handed over after it was stored.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut out = store.0.stdout.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        out.read_to_string(&mut text).unwrap();
+        text
+    });
+    store.stop();
+    let text = reader.join().unwrap();
+    let told = text.lines().filter(|line| line.starts_with('{'));
+    let told: usize = told.map(|line| line.len() + 1).sum();
+    // The pipe holds 64 KiB at most, and the store the rest.
+    assert!(told > 0);
+    assert!(told <= (64 + 60) * 1024, "{told} bytes");
+}
+
+/// A stream that takes nothing more, and the end that reads it.
+fn full() -> (UnixStream, OwnedFd) {
+    let (reads, mut writes) = UnixStream::pair().unwrap();
+    writes.set_nonblocking(true).unwrap();
+    while writes.write(b".").is_ok() {}
+    writes.set_nonblocking(false).unwrap();
+    (reads, writes.into())
+}
+
+/// The store has few files, so an endpoint cannot take a peer, and it says so once a second.
+#[test]
+fn an_owner_that_does_not_read_the_faults_holds_nothing() {
+    for read_at_last in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path().join("telemetry");
+        let mut program = Command::new("sh");
+        program
+            .args(["-c", "ulimit -n 40; exec \"$0\" \"$@\""])
+            .arg(std::env::current_exe().unwrap());
+        let (mut faults, stderr) = full();
+        let mut store = Store::of(program, &dir, stderr.into());
+        let last = components().pop().unwrap();
+        until("endpoint", || UnixStream::connect(socket(&dir, last)).ok());
+        let mut peer = UnixStream::connect(socket(&dir, "gate")).unwrap();
+        let mut crowd = Vec::new();
+        for round in 1..=4 {
+            peer.write_all(&frames(&event("gate", "gate.route"), 1))
+                .unwrap();
+            until("stored record", || {
+                (stored(&dir).len() == round).then_some(())
+            });
+            if round == 1 {
+                for component in ["app", "web", "chat", "signal"].repeat(11) {
+                    crowd.push(UnixStream::connect(socket(&dir, component)).unwrap());
+                }
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        if read_at_last {
+            faults.set_read_timeout(Some(WAIT)).unwrap();
+            let (mut said, mut some) = (Vec::new(), [0; 4096]);
+            while !String::from_utf8_lossy(&said).contains("telemetry-store: endpoint ") {
+                let n = faults.read(&mut some).unwrap();
+                assert!(n > 0, "the store ended without a word");
+                said.extend_from_slice(&some[..n]);
+            }
+        }
+        drop(crowd);
+        // The endpoints try again, so the stop below has to wait for the faults only.
+        std::thread::sleep(Duration::from_millis(1200));
+        let asked = Instant::now();
+        store.stop();
+        assert!(
+            asked.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            asked.elapsed()
+        );
+    }
 }
 
 #[test]
