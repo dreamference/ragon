@@ -437,7 +437,8 @@ require("readline").createInterface({ input: process.stdin }).on("line", (line) 
       expect(reviewed.sent).toMatchObject({ permissions: ":workspace", approvalsReviewer: "auto_review", approvalPolicy: "on-request" });
       // The probe the reviewer takes loads no shell profile, also when the model does not say so.
       expect(reviewed.args.join(" ")).toContain("-c allow_login_shell=false");
-      expect((await ask("thread/fork", { threadId: "chat" })).policy).toBe("on-request");
+      // A fork is out of the mode: it takes the earlier policy along, and its first turn carries it.
+      expect((await ask("thread/fork", { threadId: "chat" })).policy).toBe("never");
       const left = await ask("turn/start", turn(":workspace"));
       expect([left.sent.approvalsReviewer, left.policy]).toEqual(["user", "never"]);
       expect((await ask("turn/start", turn(":workspace", "fork"))).policy).toBe("never");

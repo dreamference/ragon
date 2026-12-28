@@ -31,8 +31,11 @@ export class ApprovalPolicies {
   private readonly before = new Map<string, Earlier>();
   /** `thread/fork` requests waiting for their answer, by request id: the policy their thread goes back to. */
   private readonly forks = new Map<string, Earlier>();
-  /** Requests that carry the earlier policy back and wait for their answer, by request id. */
-  private readonly restores = new Map<string, { thread: string; policy: unknown; turn: boolean }>();
+  /**
+   * Requests that carry a policy out of the mode and wait for their answer, by request id. `restores`: it is the
+   * earlier one in a request that writes nothing down, so it is still to be sent with a turn.
+   */
+  private readonly sent = new Map<string, { thread: string; policy: unknown; restores: boolean }>();
   private readonly file: string;
 
   constructor(home: string) {
@@ -55,11 +58,15 @@ export class ApprovalPolicies {
     if (typeof thread !== "string") return;
     const earlier = this.before.get(thread);
     if (method === "thread/fork") {
-      // Read now: a restore of the source may be confirmed, and forgotten, before the fork is answered.
-      if (earlier) this.forks.set(JSON.stringify(id), earlier);
+      // A fork is out of the mode from the start (server.ts), so it takes the earlier policy along. Read now: a restore
+      // of the source may be confirmed, and forgotten, before the fork is answered.
+      if (earlier && (params.approvalPolicy === undefined || params.approvalPolicy === null)) {
+        params.approvalPolicy = earlier.policy;
+        this.forks.set(JSON.stringify(id), { policy: earlier.policy, left: true });
+      }
     } else if ((method === "turn/start" || method === "thread/settings/update") && mode) {
       // The mode again before a restore was answered: the thread still needs the way back.
-      this.dropRestores(thread);
+      this.forgetSent(thread);
       const policy = this.current.get(thread);
       if (earlier) this.keep(thread, { ...earlier, left: false });
       else if (policy !== undefined && policy !== MODE_POLICY) this.keep(thread, { policy, left: false });
@@ -67,10 +74,13 @@ export class ApprovalPolicies {
     } else if (method === "turn/start" || method === "thread/settings/update") {
       // A policy chosen here is the thread's own from now on. Otherwise the earlier one is sent until the server
       // has answered a turn that carried it (`incoming`), so a turn that failed to start leaves nothing behind.
-      if (params.approvalPolicy !== undefined && params.approvalPolicy !== null) this.keep(thread, undefined);
-      else if (earlier && (method === "turn/start" || typeof params.permissions === "string")) {
+      if (params.approvalPolicy !== undefined && params.approvalPolicy !== null) {
+        this.keep(thread, undefined);
+        // Known from the answer on: the notification that names it may come after the mode was entered.
+        this.sent.set(JSON.stringify(id), { thread, policy: params.approvalPolicy, restores: false });
+      } else if (earlier && (method === "turn/start" || typeof params.permissions === "string")) {
         params.approvalPolicy = earlier.policy;
-        this.restores.set(JSON.stringify(id), { thread, policy: earlier.policy, turn: method === "turn/start" });
+        this.sent.set(JSON.stringify(id), { thread, policy: earlier.policy, restores: method !== "turn/start" });
       }
     }
   }
@@ -84,21 +94,20 @@ export class ApprovalPolicies {
     const result = record(value?.result);
     const key = JSON.stringify(value?.id);
     const forked = this.forks.get(key);
-    const restore = this.restores.get(key);
+    const sent = this.sent.get(key);
     if (value && !("method" in value)) {
       this.forks.delete(key);
-      this.restores.delete(key);
+      this.sent.delete(key);
     }
-    if (restore && result) {
-      this.current.set(restore.thread, restore.policy);
+    if (sent && result) {
+      this.current.set(sent.thread, sent.policy);
       // Written down with the turn: sent once more, it would undo a later change made elsewhere.
-      this.keep(restore.thread, restore.turn ? undefined : { policy: restore.policy, left: true });
+      this.keep(sent.thread, sent.restores ? { policy: sent.policy, left: true } : undefined);
     }
     const thread = record(result?.thread)?.id;
     if (typeof thread === "string" && result) {
-      // A fork of a thread in the mode starts with the mode's policy: it goes back to the same one.
-      if (forked) this.keep(thread, forked);
       this.named(thread, result);
+      if (forked) this.keep(thread, forked);
     } else if (value?.method === "thread/settings/updated") {
       const params = record(value.params);
       const settings = record(params?.threadSettings);
@@ -117,13 +126,13 @@ export class ApprovalPolicies {
     if (policy === MODE_POLICY && (reviewed || settings.approvalsReviewer === undefined)) {
       if (reviewed && earlier.left) settings.approvalsReviewer = "user";
     } else if (reviewed || !same(policy, earlier.policy)) {
-      this.dropRestores(thread);
+      this.forgetSent(thread);
       this.keep(thread, undefined);
     }
   }
 
-  private dropRestores(thread: string): void {
-    for (const [key, restore] of this.restores) if (restore.thread === thread) this.restores.delete(key);
+  private forgetSent(thread: string): void {
+    for (const [key, sent] of this.sent) if (sent.thread === thread) this.sent.delete(key);
   }
 
   private keep(thread: string, earlier: Earlier | undefined): void {
