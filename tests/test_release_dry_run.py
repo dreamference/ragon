@@ -416,7 +416,8 @@ def test_dry_run_attestation_is_opt_in_and_carries_the_signed_bundle() -> None:
     job = dry["jobs"]["attest"]
     assert job["needs"] == ["gate", "build"]
     assert job["if"] == (
-        "${{ inputs.attest_build && github.ref_name != 'next/0.9.12' && github.ref_name != 'release/0.9.12' && needs.gate.outputs.run == 'true' "
+        "${{ inputs.attest_build && github.ref_name != 'next/0.9.12' "
+        "&& github.ref_name != 'release/0.9.12' && needs.gate.outputs.run == 'true' "
         "&& needs.build.result == 'success' }}"
     )
     assert job["permissions"] == {
