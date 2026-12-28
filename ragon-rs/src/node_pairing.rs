@@ -702,7 +702,7 @@ pub enum Served {
     ModelTransfer { key: String, probe: bool },
     /// `advisor-probe <bytes>`, `advisor-key`, `advisor-status`, `advisor-record`: about this box's half
     /// of an Advisor pair (ragon_supervisor::advisor_answers). Refused as any unknown request while no
-    /// setup offers one here, and always on a node other than a Windows one.
+    /// setup offers one on a Windows node; a Mac answers for its stage (`advisor_chain`).
     Advisor(Vec<String>),
 }
 
@@ -883,10 +883,26 @@ fn serve_advisor(words: &[String], tag: &str) -> i32 {
     use ragon_supervisor::advisor_answers;
 
     let (mut out, mut err) = (std::io::stdout(), std::io::stderr());
+    if cfg!(target_os = "macos")
+        && let Some(home) = home()
+    {
+        let own = std::env::current_exe().and_then(std::fs::canonicalize).ok();
+        let mac = ragon_supervisor::advisor_chain::Mac::of(&home, &engine_of(own.as_deref()));
+        if let Some(code) = mac.serve(words, tag, &mut out, &mut err) {
+            return code;
+        }
+    }
     advisor_answers::folder().and_then(|folder| advisor_answers::serve(&folder, words, tag, &advisor_answers::since_boot, &mut out, &mut err)).unwrap_or_else(|| {
         eprintln!("{REFUSAL}");
         2
     })
+}
+
+/// The engine folder of the Mac node that the program `own` belongs to: beside its `bin`, which holds
+/// for an install with another prefix too, else where the installer puts it (`own` is the client's).
+fn engine_of(own: Option<&Path>) -> PathBuf {
+    let beside = own.and_then(Path::parent).and_then(Path::parent).map(|prefix| prefix.join("engine"));
+    beside.filter(|engine| engine.is_dir()).unwrap_or_else(|| crate::mac_engine::INSTALLED_ENGINE_DIR.into())
 }
 
 /// `ragon node advisor-stage ...`: this box's half of the Advisor pair, for the service manager alone.
@@ -925,12 +941,13 @@ fn find_half(stage: &ragon_supervisor::advisor_stage::Stage) -> Option<String> {
     })
 }
 
-/// The two requests a pairing itself needs, which a Mac node's forced command (node_job_macos.rs)
-/// answers here too; None for any other request.
+/// The two requests a pairing itself needs and the four of the Advisor's setup, which a Mac node's
+/// forced command (node_job_macos.rs) answers here too; None for any other request.
 pub fn serve_pairing(args: &[String], request: &str) -> Option<i32> {
     match split_request(request).and_then(|words| route(&words))? {
         Served::Info => Some(serve_info()),
         Served::Certificate(operation) => Some(serve_certificate(&operation, serve_key(args).unwrap_or_default())),
+        Served::Advisor(words) => serve_key(args).map(|tag| serve_advisor(&words, tag)),
         _ => None,
     }
 }
@@ -1527,6 +1544,16 @@ mod tests {
         assert_eq!(parse_node_answer(""), None);
     }
 
+    #[test]
+    fn the_engine_of_a_mac_node_is_the_one_beside_its_own_program() {
+        let prefix = tempfile::tempdir().unwrap();
+        let own = prefix.path().join("bin/ragon");
+        let installed = Path::new(crate::mac_engine::INSTALLED_ENGINE_DIR);
+        assert_eq!((engine_of(Some(&own)).as_path(), engine_of(None).as_path()), (installed, installed));
+        std::fs::create_dir(prefix.path().join("engine")).unwrap();
+        assert_eq!(engine_of(Some(&own)), prefix.path().join("engine"));
+    }
+
     /// Both systems at the same PATH of ssh, with a program at the Mac's fixed place and none of `ragon-admin`.
     #[cfg(unix)]
     #[test]
@@ -2010,6 +2037,9 @@ mod tests {
         }
         for refused in [&["advisor-probe"][..], &["advisor-probe", "-1"], &["advisor-key", "private"], &["advisor-stage"]] {
             assert_eq!(route(&words(refused)), None, "{refused:?}");
+        }
+        for request in ["advisor-key", "advisor-status", "advisor-record", "advisor-probe 1"] {
+            assert_eq!(serve_pairing(&[], request), None, "without the tag of a key nobody is a member");
         }
         assert_eq!(route(&words(&["unpair"])), Some(Served::Unpair));
         for operation in ["certificate-read", "certificate-install"] {

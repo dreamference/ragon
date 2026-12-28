@@ -29,7 +29,7 @@ pub const STATE_KEPT: Duration = Duration::from_secs(10);
 
 const MAX_PROBE_BYTES: usize = 64 * 1024 * 1024;
 const BLOCK: usize = 1 << 20;
-const NOT_READY: &str = "not ready";
+pub(crate) const NOT_READY: &str = "not ready";
 const REFUSED: i32 = 2;
 
 /// Whether `words` have the shape of one of the four requests.
@@ -57,7 +57,7 @@ pub fn folder() -> Option<PathBuf> {
     (length > 0 && length < name.len()).then(|| PathBuf::from(std::ffi::OsString::from_wide(&name[..length])).join(FOLDER))
 }
 
-/// Only Windows keeps the pair's files for the whole box.
+/// Only Windows keeps the pair's files for the whole box; a Mac answers from its account (`advisor_chain`).
 #[cfg(not(windows))]
 pub fn folder() -> Option<PathBuf> {
     None
@@ -87,7 +87,7 @@ pub fn serve(folder: &Path, words: &[String], tag: &str, now: &dyn Fn() -> Durat
     let offer = read(&folder.join(PAIR).join(OFFER))?;
     let answer = match words[0].as_str() {
         "advisor-probe" => return Some(probe(&words[1], out, err)),
-        "advisor-key" => return Some(public_key(&offer, out, err)),
+        "advisor-key" => return Some(public_key(text(&offer, "key"), out, err)),
         operation => {
             let state = (text(&offer, "peer") == tag && !tag.is_empty()).then(|| fresh(folder, now)).flatten();
             match operation {
@@ -99,19 +99,19 @@ pub fn serve(folder: &Path, words: &[String], tag: &str, now: &dyn Fn() -> Durat
     Some(written(writeln!(out, "{}", answer.as_deref().unwrap_or(NOT_READY))))
 }
 
-fn written(done: std::io::Result<()>) -> i32 {
+pub(crate) fn written(done: std::io::Result<()>) -> i32 {
     i32::from(done.is_err())
 }
 
-fn read(path: &Path) -> Option<Value> {
+pub(crate) fn read(path: &Path) -> Option<Value> {
     json::parse(&std::fs::read_to_string(path).ok()?).ok().filter(|value| matches!(value, Value::Object(_)))
 }
 
-fn text<'a>(value: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(value: &'a Value, key: &str) -> &'a str {
     value.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-fn probe(size: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+pub(crate) fn probe(size: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let size = size.parse().unwrap_or(usize::MAX);
     if size == 0 || size > MAX_PROBE_BYTES {
         let _ = writeln!(err, "the probe size is out of range");
@@ -129,8 +129,8 @@ fn probe(size: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     written(out.flush())
 }
 
-fn public_key(offer: &Value, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let mut fields = text(offer, "key").split_whitespace();
+pub(crate) fn public_key(line: &str, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let mut fields = line.split_whitespace();
     match (fields.next(), fields.next()) {
         (Some(KEY_TYPE), Some(key)) => written(writeln!(out, "{KEY_TYPE} {key}")),
         _ => {
@@ -178,6 +178,13 @@ fn record(state: &Value) -> Option<String> {
     if !serves || parts.iter().any(|part| part.is_empty()) {
         return None;
     }
-    let [build, manifest, split] = parts.map(|part| Value::str(part).to_json());
-    Some(format!("{{\"half\": {half}, \"build\": {build}, \"manifest\": {manifest}, \"split\": {split}}}"))
+    let [build, manifest, split] = parts;
+    Some(record_line(half, build, manifest, split))
+}
+
+/// The line of a record, byte for byte as `StageRecord.to_json` writes one without drafts and with
+/// 16-bit weights, which is all that these two nodes run.
+pub(crate) fn record_line(half: u64, build: &str, manifest: &str, split: &str) -> String {
+    let [build, manifest, split] = [build, manifest, split].map(|part| Value::str(part).to_json());
+    format!("{{\"half\": {half}, \"build\": {build}, \"manifest\": {manifest}, \"split\": {split}}}")
 }

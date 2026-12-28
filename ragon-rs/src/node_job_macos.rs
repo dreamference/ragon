@@ -8,7 +8,8 @@
 //!
 //! Serves job submission, logs, listing, fetch confirmation and cancellation; job Git push and
 //! fetch under `<jobs>/repos/<name>.git`; and `unpair` for the connecting key. `info`,
-//! `certificate-read` and `certificate-install` are answered by node_pairing.rs, as on Windows.
+//! `certificate-read`, `certificate-install` and the Advisor's four requests are answered by
+//! node_pairing.rs, as on Windows.
 //! Other requests, including `job-out`, are refused with exit 2.
 //!
 //! The launcher uses this module on macOS and also builds its tests on Linux.
