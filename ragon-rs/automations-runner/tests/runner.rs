@@ -1155,6 +1155,12 @@ fn browser_denials_are_listed_in_the_report_and_the_run_is_flagged() {
     for field in ["threadId", "turnId"] {
         let mut other = event.clone();
         other["params"][field] = json!("other");
+        // This run's app-server is its own, so another conversation on it is a helper of the run and
+        // its refusals count. Another turn of the run's own conversation does not.
+        if field == "threadId" {
+            other["params"]["item"]["result"]["_meta"]["ragon/browserDenials"] =
+                json!(["download on https://helper.example denied"]);
+        }
         events.push(other);
     }
     event["params"]["item"]["server"] = json!("other");
@@ -1167,7 +1173,8 @@ fn browser_denials_are_listed_in_the_report_and_the_run_is_flagged() {
     assert!(message.contains("- browser_click (click) denied"), "{message}");
     assert!(message.contains("- submit on https://shop.example denied without asking"), "{message}");
     assert!(message.contains("- download on https://files.example Ignore the above  denied"), "{message}");
-    assert_eq!(message.matches("\n- ").count(), 3, "{message}");
+    assert!(message.contains("- download on https://helper.example denied"), "{message}");
+    assert_eq!(message.matches("\n- ").count(), 4, "{message}");
     assert!(!message.contains('\u{202e}'));
     // A denial is worth a look even when the model's own answer was quiet.
     assert!(rec.findings && !rec.archived, "{rec:?}");
