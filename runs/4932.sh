@@ -28,7 +28,8 @@ python -m pytest -q -rs --basetemp "$work/pytest" \
 
 # The cases of the package itself ran, and none of them was skipped on every kind of library.
 python -m pytest -q -rA --basetemp "$work/named" \
-    tests/test_adapter_serving.py tests/test_adapter_remove_withdraws.py -k \
+    tests/test_adapter_serving.py tests/test_adapter_remove_withdraws.py \
+    tests/test_front_door_gate.py -k \
     "without_the_symlink_privilege_gets_its_adapters or cannot_be_listed or names_no_files \
     or after_a_full_disk or dies_while_it_copies or stays_whole_from_its_preparation \
     or cannot_open_the_lock or base_only_engine or in_another_living_process \
@@ -51,7 +52,9 @@ python -m pytest -q -rA --basetemp "$work/named" \
     or a_list_that_cannot_be_written_once_the_port_is_taken_has_the_base_served_alone \
     or a_link_found_at_the_wanted_name_stays_the_users \
     or a_second_home_never_takes_over_the_link_of_a_living_start \
-    or the_list_from_before_the_ports_does_not_hold_its_names_for_ever" \
+    or the_list_from_before_the_ports_does_not_hold_its_names_for_ever \
+    or a_name_no_header_can_carry_is_refused_while_the_known_engine_is_down \
+    or a_restarted_gate_with_a_held_engine_leaves_messages_to_the_nodes" \
     | tee "$work/named.log"
 for name in \
     test_an_account_without_the_symlink_privilege_gets_its_adapters \
@@ -82,6 +85,8 @@ for name in \
     test_a_list_that_cannot_be_written_once_the_port_is_taken_has_the_base_served_alone \
     test_a_link_found_at_the_wanted_name_stays_the_users \
     test_a_second_home_never_takes_over_the_link_of_a_living_start \
-    test_the_list_from_before_the_ports_does_not_hold_its_names_for_ever; do
+    test_the_list_from_before_the_ports_does_not_hold_its_names_for_ever \
+    test_a_name_no_header_can_carry_is_refused_while_the_known_engine_is_down \
+    test_a_restarted_gate_with_a_held_engine_leaves_messages_to_the_nodes; do
     grep -Eq "^PASSED .*::$name(\[|$)" "$work/named.log" || { echo "did not pass: $name"; exit 1; }
 done
