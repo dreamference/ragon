@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "Kumbukumbu ya mashine hii haikusomeka; kwa sasa inaweza kutumia Ragon kama mteja wa nodi.",
   "fc.client_os": "Injini ya Mac inahitaji macOS {min_os} au mpya zaidi; Mac hii ina macOS {os_version}. Baada ya kusasisha itaendesha Ragon kama nodi.",
   "fc.client_chip": "Seva ya modeli ya Ragon bado haiendeshi kwenye chipu hii; mashine hii inaweza kutumia Ragon kama mteja wa nodi.",
-  "fc.client_chip_m3": "Nodi ya Mac inahitaji chipu ya Apple M3 au mpya zaidi; Mac hii inaweza kutumia Ragon kama mteja wa nodi.",
+  "fc.client_chip_m2": "Nodi ya Mac inahitaji chipu ya Apple M2 au mpya zaidi; Mac hii inaweza kutumia Ragon kama mteja wa nodi.",
   "fc.client_chip_generation": "Ragon bado haijakaguliwa kwenye kizazi hiki cha chipu ({chip}); kwa sasa inaweza kutumia Ragon kama mteja wa nodi.",
   "fc.next_node": "Sakinisha nodi kupitia install.sh --role node (kwenye Windows, install.ps1 -Role node).",
   "fc.next_client": "Sakinisha mteja kupitia install.sh (au install.ps1 kwenye Windows) kisha uunganishe na nodi kwenye mtandao wako.",

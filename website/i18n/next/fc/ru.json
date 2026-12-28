@@ -36,7 +36,7 @@
   "fc.client_memory_unknown": "Не удалось прочитать объём памяти этой машины; пока она может использовать Ragon как клиент узла.",
   "fc.client_os": "Движку для Mac требуется macOS {min_os} или новее; на этом Mac установлена macOS {os_version}. После обновления он запустит Ragon как узел.",
   "fc.client_chip": "Сервер моделей Ragon пока не работает на этом чипе; эта машина может использовать Ragon как клиент узла.",
-  "fc.client_chip_m3": "Узлу на Mac нужен чип Apple M3 или новее; этот Mac может использовать Ragon как клиент узла.",
+  "fc.client_chip_m2": "Узлу на Mac нужен чип Apple M2 или новее; этот Mac может использовать Ragon как клиент узла.",
   "fc.client_chip_generation": "Ragon ещё не проверен на этом поколении чипов ({chip}); пока устройство может использовать Ragon как клиент узла.",
   "fc.next_node": "Установите узел командой install.sh --role node (для Windows — install.ps1 -Role node).",
   "fc.next_client": "Установите клиент командой install.sh (или install.ps1 в Windows) и подключитесь к узлу в вашей сети.",
