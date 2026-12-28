@@ -108,7 +108,8 @@ def drive(
     *,
     desktop_skips: bool = True,
     alias: bool = True,
-    held: bool = False,
+    booking: str | None = None,
+    details: dict[str, str] | None = None,
 ) -> tuple[int, dict[str, str], list[str]]:
     """Run the driver against a stand-in ssh; exit code, check statuses, hosts contacted."""
     tools = tmp_path / "tools"
@@ -123,9 +124,9 @@ def drive(
         f'if [ "$host" = desk ]; then {desktop}; exit 0; fi\n{guest}\n',
     )
     home = tmp_path / "home"
-    if held:
+    if booking is not None:
         (home / ".local/bin").mkdir(parents=True)
-        stand_in(home / ".local/bin", "coord-fill", "echo 'refused: in a counted run'; exit 77\n")
+        stand_in(home / ".local/bin", "coord-fill", f"{booking}\n")
     command = [sys.executable, str(DRIVER), "--host", "desk", "--no-notify"]
     command += ["--report-dir", str(tmp_path / "report")]
     if alias:
@@ -136,6 +137,8 @@ def drive(
     assert latest.is_file(), done.stderr
     report = json.loads(latest.read_text(encoding="utf-8"))
     checks = {check["name"]: check["status"] for check in report["checks"]}
+    if details is not None:
+        details.update({check["name"]: check["detail"] for check in report["checks"]})
     return done.returncode, checks, calls.read_text(encoding="utf-8").split()
 
 
@@ -166,9 +169,28 @@ def test_skipped_cases_with_no_guest_named_fail_the_run(tmp_path):
     assert (code, checks[GUEST_NAME], hosts) == (1, "fail", ["desk"])
 
 
-def test_a_guest_held_by_a_counted_run_is_not_contacted(tmp_path):
-    code, checks, hosts = drive(tmp_path, mark(GUEST_NAME, "pass"), held=True)
+@pytest.mark.parametrize(
+    "booking, reason",
+    [
+        ("echo 'refused: in a counted run'; exit 77", "refused: in a counted run"),
+        ("exit 77", "exited 77"),
+        ("echo 'cannot read the bookings' >&2; exit 1", "cannot read the bookings"),
+        ("exit 2", "exited 2"),
+    ],
+    ids=["held", "held-silently", "cannot-read", "dies-silently"],
+)
+def test_a_guest_is_not_contacted_unless_the_booking_check_says_free(tmp_path, booking, reason):
+    details: dict[str, str] = {}
+    code, checks, hosts = drive(
+        tmp_path, mark(GUEST_NAME, "pass"), booking=booking, details=details
+    )
     assert (code, checks[GUEST_NAME], hosts) == (1, "fail", ["desk"])
+    assert reason in details[GUEST_NAME]
+
+
+def test_a_guest_the_booking_check_calls_free_is_contacted(tmp_path):
+    code, checks, hosts = drive(tmp_path, mark(GUEST_NAME, "pass"), booking="exit 0")
+    assert (code, checks[GUEST_NAME], hosts) == (0, "pass", ["desk", "guest"])
 
 
 def test_a_desktop_that_ran_the_cases_itself_needs_no_guest(tmp_path):
@@ -208,8 +230,11 @@ def test_the_guest_script_passes_only_when_all_three_cases_passed(tmp_path, summ
         'if [ "$2" = pytest ]; then\n'
         '  [ "$RAGON_RELEASE_GATE" = 1 ] || exit 9\n'
         # pytest's shared /tmp folder may belong to another account on a guest.
-        '  [[ "$*" == *"--basetemp $HOME/.cache/ragon-qa/office/"* ]] || exit 9\n'
-        f"  echo '{summary}'; exit {code}\nfi\n",
+        '  [[ "$*" == *"--basetemp $HOME/.cache/ragon-qa/office."*/tmp* ]] || exit 9\n'
+        f"  echo '{summary}'; exit {code}\nfi\n"
+        # pip fills its cache; it has to be inside the run's own folder.
+        '[[ "$PIP_CACHE_DIR" == "$HOME/.cache/ragon-qa/office."*/pip ]] || exit 9\n'
+        'mkdir -p "$PIP_CACHE_DIR" && touch "$PIP_CACHE_DIR/wheel"\n',
     )
     stand_in(tools, "python3-venv", f'mkdir -p "$1/bin" && cp {venv_python} "$1/bin/python"\n')
     stand_in(
@@ -217,7 +242,11 @@ def test_the_guest_script_passes_only_when_all_three_cases_passed(tmp_path, summ
         "python3",
         f'if [ "$2" = venv ]; then exec python3-venv "$3"; fi\nexec {sys.executable} "$@"\n',
     )
-    env = {"HOME": str(tmp_path / "home"), "PATH": f"{tools}:/usr/bin:/bin"}
+    home = tmp_path / "home"
+    keep = home / ".cache/ragon-qa/office/keep"
+    keep.parent.mkdir(parents=True)
+    keep.touch()
+    env = {"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"}
     done = subprocess.run(
         ["/bin/bash", "-s"],
         input=GUEST.read_text(encoding="utf-8"),
@@ -230,4 +259,5 @@ def test_the_guest_script_passes_only_when_all_three_cases_passed(tmp_path, summ
     assert len(marks) == 1, done.stdout + done.stderr
     check = json.loads(marks[0].removeprefix("QA-RESULT "))
     assert (check["name"], check["status"]) == (GUEST_NAME, status)
-    assert not (tmp_path / "home/.cache/ragon-qa/office").exists()
+    # The run leaves nothing behind and removes nothing that was there before it.
+    assert sorted((home / ".cache").rglob("*")) == [keep.parents[1], keep.parent, keep]

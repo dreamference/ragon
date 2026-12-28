@@ -11,8 +11,8 @@ host name or address.
 
 Where the desktop's `soffice --version` fails, its script leaves desk check's three office cases out
 and says why; they then run on `--office-guest`, a Linux guest with a working LibreOffice
-(scripts/qa/desk_office_guest.sh). The run fails when that guest fails them, cannot be reached, is
-held by a counted run, or none was named.
+(scripts/qa/desk_office_guest.sh). The run fails when that guest fails them, cannot be reached, is not
+reported free by the booking check, or none was named.
 
 The desktop runs scripts/qa/desktop_linux_qa.sh, fed on standard input, inside a transient user
 scope capped in memory and CPU, at the lowest CPU and I/O priority: it is someone's desktop. The
@@ -50,9 +50,9 @@ TITLES = {"linux": "Desktop QA", MACOS: "macOS QA"}
 REPORTS = Path.home() / ".local/state/dreamference/qa"
 INBOX = Path.home() / ".local/bin/coord-inbox"
 NOTIFY = Path.home() / ".local/bin/owner-notify"
-# The fleet's booking tool, where the node has one: `locked <box>` exits 77 for a counted run.
+# The fleet's booking tool, where the node has one: `locked <box>` exits 0 when the box may be
+# reached, 77 for a counted run.
 FILL = Path.home() / ".local/bin/coord-fill"
-HELD = 77
 MARK = "QA-RESULT "
 PASS = "pass"
 FAIL = "fail"
@@ -149,13 +149,22 @@ def results(output: str) -> list[dict[str, Any]]:
 
 
 def held(host: str) -> str:
-    """Why nothing may run on ``host`` now ("" if it is free or the node books no machines)."""
+    """Why nothing may run on ``host`` now ("" if it is free or the node books no machines).
+
+    Only the booking check's exit 0 counts as free: a check that cannot answer refuses.
+    """
     if not FILL.exists():
         return ""
-    done = subprocess.run(
-        [str(FILL), "locked", host], capture_output=True, text=True, timeout=60, check=False
-    )
-    return done.stdout.strip() if done.returncode == HELD else ""
+    try:
+        done = subprocess.run(
+            [str(FILL), "locked", host], capture_output=True, text=True, timeout=60, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"the booking check could not run: {error}"
+    if done.returncode == 0:
+        return ""
+    said = done.stdout.strip() or done.stderr.strip()
+    return said or f"the booking check exited {done.returncode} with no output"
 
 
 def run_office_guest(host: str | None, memory: str, cpu: str) -> tuple[list[dict[str, Any]], str]:
@@ -164,7 +173,7 @@ def run_office_guest(host: str | None, memory: str, cpu: str) -> tuple[list[dict
     if not host:
         why = "no guest was named (--office-guest)"
     elif why := held(host):
-        why = f"the guest is held: {why}"
+        why = f"the guest may not be reached: {why}"
     else:
         code, output = run_remote(host, "linux", memory, cpu, {}, OFFICE_GUEST_SCRIPT.read_bytes())
         checks = [check for check in results(output) if check.get("name") == OFFICE_ON_GUEST]
