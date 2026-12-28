@@ -18,6 +18,7 @@ import datetime
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import socket
@@ -57,6 +58,8 @@ NAME = "ragon-test.dreamference.ai"
 ROUTE_SECRET = b"0123456789abcdef" * 4
 # The node's loopback port that the relay box's tunnel reaches (public_wiring.rs, TLS_PORT).
 FRONT_PORT = 3443
+# Longer than the driver's own limit for a step (90 s) and for the page's text after it (5 s).
+ANSWER_SECONDS = 150
 
 
 class Model(StandIn):
@@ -202,13 +205,28 @@ class Browser:
         self.process = subprocess.Popen(
             [NODE, str(DRIVER)], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
+        self.answers: queue.Queue[str] = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self) -> None:
+        """The driver's answers, and an empty one at its end."""
+        assert self.process.stdout is not None
+        for line in self.process.stdout:
+            self.answers.put(line)
+        self.answers.put("")
 
     def __call__(self, do: str, tab: str = "phone", **step: Any) -> Any:
-        assert self.process.stdin is not None and self.process.stdout is not None
+        assert self.process.stdin is not None
         self.process.stdin.write(json.dumps({"do": do, "tab": tab, **step}) + "\n")
         self.process.stdin.flush()
-        line = self.process.stdout.readline()
-        assert line, "the browser ended"
+        try:
+            line = self.answers.get(timeout=ANSWER_SECONDS)
+        except queue.Empty:
+            self.process.kill()
+            raise AssertionError(
+                f"no answer within {ANSWER_SECONDS} s to the step {do} in the tab {tab}"
+            ) from None
+        assert line, f"the browser ended at the step {do} in the tab {tab}"
         answer = json.loads(line)
         assert "error" not in answer, f"{answer['error']}\nthe page showed: {answer['page']}"
         return answer["ok"]
@@ -317,6 +335,9 @@ def test_a_stale_answer_does_not_settle_a_newer_request(
     assert phone("count", "stale", at=f"{stale}:has-text('Approve')") == 0
     phone("click", "stale", at=stale, text="Decline")
     phone("gone", "stale", at="#approvals .card .note", text="Sending")
+    # The node has read the stale answer, and this tab has all that the node sent because of it.
+    phone("refreshed", "stale")
+    phone("refreshed")
     phone("see", at="#approvals .card", text="echo second")
     assert "second" not in model.told  # type: ignore[attr-defined]
     phone("click", at="#approvals button", text="Decline")

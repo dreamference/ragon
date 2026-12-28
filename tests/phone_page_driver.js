@@ -7,6 +7,22 @@ const path = require("path");
 const { chromium } = require("playwright");
 const env = process.env;
 
+// Longer than every limit of Playwright's own (30 s): it ends what those do not cover (tracker #2903).
+const STEP_MS = Number(env.PHONE_STEP_MS || 90000);
+
+// `work`, or an error when it is not done in time.
+async function within(ms, what, work) {
+  let timer;
+  const late = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`not done within ${ms} ms in ${what}`)), ms);
+  });
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const tabs = new Map();
 let context;
 
@@ -61,6 +77,14 @@ const steps = {
   async ask({ page, method, to }) {
     return page.evaluate(async ([method, to]) => (await fetch(to, { method })).status, [method, to]);
   },
+  // Asks for the sessions again and waits for the new list: what the tab sent the node before has been
+  // read by then, and what the node sent the tab before has arrived.
+  async refreshed({ page }) {
+    const old = await page.waitForSelector("#sessions button");
+    await page.click("#refresh");
+    await page.waitForFunction((button) => !button.isConnected, old);
+    await page.waitForSelector("#sessions button");
+  },
   // What the page's own answer to `click` was.
   async post({ page, at, to }) {
     const [answer] = await Promise.all([page.waitForResponse((r) => r.url().endsWith(to)), page.click(at)]);
@@ -84,9 +108,10 @@ const steps = {
     const page = tabs.get(step.tab);
     let answer;
     try {
-      answer = { ok: (await steps[step.do]({ ...step, page })) ?? null };
+      answer = { ok: (await within(STEP_MS, `the tab ${step.tab}`, steps[step.do]({ ...step, page }))) ?? null };
     } catch (error) {
-      const shown = page && !page.isClosed() ? await page.evaluate(() => document.body.innerText).catch(() => "") : "";
+      const text = page && !page.isClosed() ? page.evaluate(() => document.body.innerText) : "";
+      const shown = await within(Math.min(STEP_MS, 5000), "the page's text", text).catch(() => "");
       answer = { error: `${step.do}: ${String(error.message).slice(0, 500)}`, page: shown.slice(0, 900) };
     }
     console.log(JSON.stringify(answer));

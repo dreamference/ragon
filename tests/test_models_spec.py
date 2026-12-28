@@ -19,6 +19,7 @@ from dreamference.hardware.model_matrix_registry import (
     ModelMatrixRegistry,
 )
 from dreamference.vllm_server import VLLMServerManager
+from tests.test_claude_plugin import walked
 
 REPO = Path(__file__).resolve().parent.parent
 
@@ -145,7 +146,9 @@ def test_the_vendor_s_dmi_name_never_qualifies(no_driver, monkeypatch, product):
 
 
 def _code_files() -> list[str]:
-    """The files of the package and of the scripts."""
+    """The files of the package and of the scripts; from the disk in a tree without `.git`."""
+    if not (REPO / ".git").exists():
+        return walked(REPO, "dreamference", "scripts")
     return subprocess.run(
         ["git", "ls-files", "--", "dreamference", "scripts"],
         cwd=REPO,

@@ -6,6 +6,7 @@ reach nothing but `watch`, and that nothing in the repository enables the plugin
 """
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -84,8 +85,27 @@ def test_the_skill_sends_single_symbol_questions_to_lookup_first() -> None:
         assert f"| `{op}` |" in text
 
 
+def walked(root: Path, *parts: str) -> list[str]:
+    """The files under `root`, or under its `parts` alone, without what is installed or built there."""
+    skipped = {".git", ".venv", "node_modules", "target", "__pycache__"}
+
+    def unreadable(error: OSError) -> None:
+        raise error
+
+    found: list[str] = []
+    for top in [root / part for part in parts] if parts else [root]:
+        if not top.is_dir():
+            continue
+        for folder, folders, names in os.walk(top, onerror=unreadable):
+            folders[:] = [name for name in folders if name not in skipped]
+            found += [(Path(folder) / name).relative_to(root).as_posix() for name in names]
+    return found
+
+
 def _files() -> list[str]:
-    """The repository's files."""
+    """The repository's files: Git's list, or in an exported tree without `.git` those on the disk."""
+    if not (REPO / ".git").exists():
+        return walked(REPO)
     return subprocess.run(
         ["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True
     ).stdout.splitlines()
