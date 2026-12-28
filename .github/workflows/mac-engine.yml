@@ -107,7 +107,7 @@ jobs:
       - name: Build tools
         run: |
           brew install --quiet ninja
-          for formula in cmake pkg-config nlohmann-json pcre2 icu4c; do
+          for formula in cmake pkg-config nlohmann-json pcre2 icu4c openssl@3; do
             brew list --formula "$formula" > /dev/null 2>&1 || brew install --quiet "$formula"
           done
       # The Metal build links XGrammar (structured output, the engine's cmake/grammar.cmake): the
@@ -138,7 +138,7 @@ jobs:
         run: |
           python3 scripts/mac_sidecars_bundle.py build --out sidecars-bundle
           test -x sidecars-bundle/python/bin/python3
-      # Builds the Metal ragon-serve, bundles the libraries it loads, signs them (ad hoc, or with the
+      # Builds the Metal ragon-serve and ragon-mac-stage, bundles the libraries it loads, signs them (ad hoc, or with the
       # identity import_identity.sh put in MAC_SIGN_IDENTITY), packs and verifies the tarball, and
       # writes its SHA256SUMS line beside it.
       - name: Build and pack the engine
