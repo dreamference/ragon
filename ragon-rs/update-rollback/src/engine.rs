@@ -554,6 +554,11 @@ impl<H: Host + ?Sized> Engine<'_, H> {
             }
         }
         if let Err(why) = self.host.hold() {
+            // The run before this one may have stopped the services and replaced files outside the
+            // versions. Not opened first: that forgets which services were stopped.
+            if record.retries > 0 {
+                return self.go_back(record, &why);
+            }
             self.host.open();
             return Err(self.abandon(record, &why));
         }
