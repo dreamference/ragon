@@ -14,7 +14,8 @@ Where the hub cannot be ragon-serve's library, every start fills a folder of its
   that wrote it last. A start writes or withdraws it only once the engine of the port is gone, so a
   start that breaks off before that leaves the engine with its list. It may withdraw only that list,
   and only as it found it when it came or wrote it itself; that check and the removal are one step
-  under the list's lock.
+  under the list's lock. What a start cut off in between leaves is on record beside the list
+  (`adapter_intents.py`), and the next command on the port withdraws it if no engine runs there.
 - **What cannot be read is not absent.** While one list, or which lists there are, is not known,
   nothing is removed. Nor is anything written, mounted or removed through a library folder that
   leads out of the gate's own.
@@ -27,7 +28,8 @@ Three locks, taken in this order and never the other way round:
    leads to an existing snapshot only while no gate's list names it, that of the start's own port
    included, and no other start holds a lease. A start that needs a taken name for something else
    takes a generation of its own; the next start after it finds the name free.
-3. `adapters-<port>.json.lock` (one gate): its list. Held for one read and one write, never for a copy.
+3. `adapters-<port>.json.lock` (one gate): its list, and the intent of the start on its port. Held
+   for one read and one write, never for a copy or a question to Docker.
 
 `engine.key.lock` (all gates of this folder) covers the first start's making of the engine's key and
 nothing else; no other lock is taken under it.

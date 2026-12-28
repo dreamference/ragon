@@ -3005,6 +3005,7 @@ class VLLMServerManager:
         # runs keeps its names and its gate's list until `_launch()` has removed it.
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
+        AdapterServing.settle(port, lambda: self._runs(f"dreamference-vllm-{port}"))
         serve_adapters = AdapterServing.prepare(
             model, docker_image, gate and not api_key, engine, port=port
         )
@@ -3046,19 +3047,26 @@ class VLLMServerManager:
         # From here to `docker run` this command and an advisor setup keep each other out: the setup
         # sees the container and stops it, or this start sees the setup's half and refuses.
         from dreamference.advisor.serve_only import AdvisorServeOnly
+        from dreamference.vllm_server.adapter_serving import AdapterServing
 
-        if not background:
-            with AdvisorServeOnly.admission():
+        port = launch["port"]
+
+        def launched() -> "subprocess.Popen[str] | None":
+            try:
                 return self._launch(
                     cmd, launch, overrides.get("revision"), gate, background, serve_adapters
                 )
+            finally:
+                AdapterServing.suspend(self.adapter_start)
+
+        if not background:
+            with AdvisorServeOnly.admission():
+                return launched()
         with PortTransition.locked(port) as transition, AdvisorServeOnly.admission():
             self._require_fallback_origin(port, transition.generation())
             self._require_current_start(transition.generation())
             self.launch_generation = transition.advance()
-            return self._launch(
-                cmd, launch, overrides.get("revision"), gate, background, serve_adapters
-            )
+            return launched()
 
     def _require_current_start(self, generation: str) -> None:
         """Refuse a start that a stop, removal or newer launch overtook; the port lock is held."""
@@ -3143,6 +3151,7 @@ class VLLMServerManager:
         self.old_engine_gone, self.adapter_start = False, prepared
         try:
             if in_docker:
+                self._announce_adapters(port)
                 recorded = self._replace_old_engine(container_name, port)
                 replaced = self.old_engine_gone = True
                 cmd = self._hand_over_adapters(cmd, launch, gate)
@@ -3176,6 +3185,7 @@ class VLLMServerManager:
                 self._disarm(container_name)
             self._withdraw_lost_adapters(container_name, port)
             raise
+        self._conclude_adapters(port)
         if not background:
             self._disarm(container_name)
             return None
@@ -3204,10 +3214,32 @@ class VLLMServerManager:
         if not AdapterServing.served_by(cmd):
             AdapterServing.unserve(self.adapter_start, port)
 
+    def _announce_adapters(self, port: int) -> None:
+        """Puts on record that the gate's list is in question, before the old engine is removed.
+
+        Args:
+            port: The public port.
+        """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        self.adapter_start = AdapterServing.announce(self.adapter_start, port)
+
+    def _conclude_adapters(self, port: int) -> None:
+        """Ends that: the gate's list has its engine, or it is gone.
+
+        Args:
+            port: The public port.
+        """
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        AdapterServing.conclude(self.adapter_start, port)
+
     def _withdraw_lost_adapters(self, container_name: str, port: int) -> None:
         """Withdraws the gate's list once no engine is left of a start that broke off.
 
-        The list names what the removed engine had, or what this one was to have.
+        The list names what the removed engine had, or what this one was to have. While docker does
+        not say whether an engine runs, or the old one may only have been stopped, the list stays in
+        question for the next command on this port (`AdapterServing.settle`).
 
         Args:
             container_name: The engine's container.
@@ -3215,8 +3247,15 @@ class VLLMServerManager:
         """
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
-        if self.old_engine_gone and self._proven_stopped(container_name):
-            AdapterServing.unserve(self.adapter_start, port)
+        if not self.old_engine_gone and getattr(self.adapter_start, "intent", None) is None:
+            return
+        runs = self._runs(container_name)
+        if runs is False and self.old_engine_gone:
+            settled = AdapterServing.unserve(self.adapter_start, port)
+        else:
+            settled = bool(runs)
+        if settled:
+            self._conclude_adapters(port)
 
     def _hand_over_adapters(self, cmd: list[str], launch: dict[str, Any], gate: bool) -> list[str]:
         """Puts this start's adapters in place of the removed engine's: the gate's list, the names.
@@ -3366,8 +3405,8 @@ class VLLMServerManager:
         self.psi_guard_running = False
 
     @staticmethod
-    def _proven_stopped(container_name: str) -> bool:
-        """Whether docker says that no container of this name runs; False when it does not answer."""
+    def _runs(container_name: str) -> bool | None:
+        """Whether docker says that a container of this name runs; None when it does not answer."""
         try:
             running = subprocess.run(
                 ["docker", "ps", "-q", "--filter", f"name=^/{container_name}$"],
@@ -3377,8 +3416,8 @@ class VLLMServerManager:
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            return False
-        return running.returncode == 0 and not running.stdout.strip()
+            return None
+        return bool(running.stdout.strip()) if running.returncode == 0 else None
 
     @staticmethod
     def _remove_container(container_name: str) -> str:
@@ -3616,6 +3655,10 @@ class VLLMServerManager:
         """
         container_name = f"dreamference-vllm-{port}"
         _say(f"🛑 Stopping vLLM container: {container_name}")
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        # First: once this has ended the engine, nobody can tell whether it ever ran.
+        AdapterServing.settle(port, lambda: self._runs(container_name))
         # Disarmed only once docker says that it is gone: a stop can be refused or cut off, and the
         # server then runs on. Pressure that lasts through a stop still ends the container.
         result = subprocess.run(
@@ -3651,6 +3694,10 @@ class VLLMServerManager:
         """
         container_name = f"dreamference-vllm-{port}"
         _say(f"🗑️ Removing vLLM container: {container_name}")
+        from dreamference.vllm_server.adapter_serving import AdapterServing
+
+        # First: once this has ended the engine, nobody can tell whether it ever ran.
+        AdapterServing.settle(port, lambda: self._runs(container_name))
         if problem := self._remove_container(container_name):
             raise SystemExit(
                 f"❌ The container {container_name} was not removed. Docker said: {problem}. "

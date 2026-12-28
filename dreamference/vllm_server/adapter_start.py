@@ -25,6 +25,9 @@ class AdapterStart:
             `AdapterServing.release()`.
         found: The stamp of the one list this start may withdraw: the one it found when it came,
             then the one it wrote. None when there is none, or it was not to be read.
+        intent: What it has on record about its gate's list (`adapter_intents.py`), open from
+            `AdapterServing.announce()` until `conclude()` or `suspend()`. None when no list is in
+            question.
     """
 
     adapters: tuple[dict[str, object], ...] = ()
@@ -34,6 +37,7 @@ class AdapterStart:
     refused: bool = False
     lease: IO[str] | None = field(default=None, repr=False, compare=False)
     found: Stamp | None = field(default=None, repr=False, compare=False)
+    intent: IO[str] | None = field(default=None, repr=False, compare=False)
 
 
 __all__ = ["AdapterStart"]

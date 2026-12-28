@@ -16,9 +16,10 @@ import os
 import re
 import secrets
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from contextlib import AbstractContextManager, suppress
 from dataclasses import replace
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Final
 
@@ -38,6 +39,7 @@ from dreamference.vllm_server.adapter_generations import (
     LIBRARY_LOCK,
     AdapterGenerations,
 )
+from dreamference.vllm_server.adapter_intents import AdapterIntents
 from dreamference.vllm_server.adapter_lists import (
     LIBRARY_FIELD,
     AdapterLists,
@@ -1018,6 +1020,111 @@ class AdapterServing:
         }
 
     @classmethod
+    def announce(cls, prepared: bool | AdapterStart, port: int) -> bool | AdapterStart:
+        """Puts on record that this start takes the port, before it removes the engine there.
+
+        From here until `conclude()` the gate's list is in question: whoever comes after a start that
+        broke off looks for its engine (`settle()`). Without a list, and none to write, there is
+        nothing to record.
+
+        Args:
+            prepared: `prepare()`'s answer.
+            port: The gate's public port.
+
+        Returns:
+            bool | AdapterStart: The answer to go on with: `prepared` with the intent, or a refused
+            one without adapters when a list could not be told from one nobody serves.
+        """
+        if not isinstance(prepared, AdapterStart) or (
+            prepared.record is None and prepared.found is None
+        ):
+            return prepared
+        path = cls.list_path(port)
+        try:
+            with cls._list_locked(path):
+                return replace(prepared, intent=AdapterIntents.begin(path, prepared.found))
+        except OSError as error:
+            if prepared.record is None:
+                return prepared  # It writes no list, and it withdraws the one it found.
+            say(f"⚠️  Adapters are not served at this start: {error}.")
+        AdapterGenerations.release(prepared.lease)
+        return AdapterStart(refused=True, found=prepared.found)
+
+    @classmethod
+    def conclude(cls, answer: object, port: int) -> None:
+        """Ends what `announce()` began: the list has its engine, or it is withdrawn.
+
+        Args:
+            answer: The start's latest answer.
+            port: The gate's public port.
+        """
+        if not isinstance(answer, AdapterStart) or answer.intent is None:
+            return
+        try:
+            with cls._list_locked(cls.list_path(port)):
+                AdapterIntents.end(answer.intent)
+        except OSError:
+            cls.suspend(answer)  # The next command on this port asks for the engine and ends it.
+
+    @classmethod
+    def suspend(cls, answer: object) -> None:
+        """Lets go of an intent this start could not conclude; it stays for whoever comes next.
+
+        Args:
+            answer: The start's latest answer. An intent that was concluded is left alone.
+        """
+        if isinstance(answer, AdapterStart) and answer.intent is not None:
+            answer.intent.close()
+
+    @classmethod
+    def settle(cls, port: int, runs: Callable[[], bool | None]) -> None:
+        """Withdraws the list of a start that broke off, if its engine does not run.
+
+        Every start, stop and removal asks this first, while the engine is as the start left it. A
+        list is withdrawn only when it is one of those in question and Docker says that no engine of
+        the port runs. Nothing is asked when no start broke off, nor while it still runs.
+
+        Args:
+            port: The gate's public port.
+            runs: Whether the port's engine runs; None when that cannot be told, and then all stays
+                as it is until the next command.
+        """
+        path = cls.list_path(port)
+        if AdapterGenerations.missing(AdapterIntents.path_for(path)):
+            return
+        try:
+            with cls._list_locked(path):
+                left = cls._left_text(path)
+            if left is None or (running := runs()) is None:
+                return
+            with cls._list_locked(path):
+                # Another start may have come while docker was asked.
+                if cls._left_text(path) == left:
+                    cls._settle_left(path, running)
+        except OSError as error:
+            say(f"⚠️  The adapter list of a start that broke off stays: {error}.")
+
+    @classmethod
+    def _settle_left(cls, path: Path, running: bool) -> None:
+        """Ends what a start that broke off left on record, and its list if no engine has it."""
+        intent = AdapterIntents.left(path)
+        if intent is None:
+            return
+        with intent:
+            if not running:
+                cls._remove_list(path, AdapterIntents.stamps(intent))
+            AdapterIntents.end(intent)
+
+    @staticmethod
+    def _left_text(path: Path) -> str | None:
+        """What a start that broke off left on record about a list; None when there is nothing."""
+        intent = AdapterIntents.left(path)
+        if intent is None:
+            return None
+        with intent:
+            return AdapterIntents.text(intent)
+
+    @classmethod
     def confirm(cls, prepared: bool | AdapterStart, port: int) -> bool | AdapterStart:
         """Has the gate's list say what this start's engine is given, now that the port is its own.
 
@@ -1027,7 +1134,7 @@ class AdapterServing:
         gate without one or with another engine's, so the base is then served alone.
 
         Args:
-            prepared: `prepare()`'s answer.
+            prepared: `announce()`'s answer.
             port: The gate's public port.
 
         Returns:
@@ -1038,7 +1145,7 @@ class AdapterServing:
             return prepared
         path = cls.list_path(port)
         if prepared.record is None:
-            cls._withdraw_list(path, prepared.found)
+            cls._withdraw_list(path, prepared)
             return prepared
         try:
             with cls._list_locked(path):
@@ -1049,28 +1156,38 @@ class AdapterServing:
                     for name, item in prepared.record["adapters"].items()
                     if name in installed
                 }
-                cls._write(path, {**prepared.record, "adapters": kept})
+                intent = prepared.intent
+                cls._write(
+                    path,
+                    {**prepared.record, "adapters": kept},
+                    # On record first: a start cut off right after has a list that is known as its.
+                    None if intent is None else lambda own: AdapterIntents.note(intent, own),
+                )
                 return replace(prepared, found=AdapterLists.stamp(path))
         except (OSError, ValueError) as error:
             say(f"⚠️  Adapters are not served at this start: {error}.")
             if not isinstance(error, UnknownListError):
-                cls._withdraw_list(path, prepared.found)
+                cls._withdraw_list(path, prepared)
         # The library made for them is nobody's now.
         AdapterGenerations.release(prepared.lease)
         cls.sweep_libraries()
-        return AdapterStart(refused=True)
+        return AdapterStart(refused=True, intent=prepared.intent)
 
     @classmethod
-    def unserve(cls, answer: object, port: int) -> None:
+    def unserve(cls, answer: object, port: int) -> bool:
         """Removes the list of a start whose engine did not come, or came without adapters.
 
         Args:
             answer: `confirm()`'s answer, or `prepare()`'s when the start did not get that far: the
                 list is then the one of the engine it removed. A list written since then stays.
             port: The gate's public port.
+
+        Returns:
+            bool: False when it could not be told or removed.
         """
-        if isinstance(answer, AdapterStart):
-            cls._withdraw_list(cls.list_path(port), answer.found)
+        if not isinstance(answer, AdapterStart):
+            return True
+        return cls._withdraw_list(cls.list_path(port), answer)
 
     @classmethod
     def withdraw(cls, name: str) -> None:
@@ -1084,27 +1201,38 @@ class AdapterServing:
         """
         for path in AdapterLists.every(cls.gate_dir()):
             with cls._list_locked(path):
+                before = AdapterLists.stamp(path)
                 record = AdapterLists.read(path)
                 if record is not None and record["adapters"].pop(name, None) is not None:
-                    cls._write(path, record)
+                    cls._write(path, record, partial(AdapterIntents.rewritten, path, before))
 
     @classmethod
-    def _write(cls, path: Path, record: dict[str, Any]) -> None:
+    def _write(
+        cls,
+        path: Path,
+        record: dict[str, Any],
+        placing: Callable[[Stamp | None], None] | None = None,
+    ) -> None:
         """Replaces a gate's list whole.
 
         Args:
             path: The list's file.
             record: The list.
+            placing: As in `_write_whole()`.
         """
-        cls._write_whole(path, json.dumps(record, indent=2, sort_keys=True))
+        cls._write_whole(path, json.dumps(record, indent=2, sort_keys=True), placing)
 
     @classmethod
-    def _write_whole(cls, path: Path, text: str) -> None:
+    def _write_whole(
+        cls, path: Path, text: str, placing: Callable[[Stamp | None], None] | None = None
+    ) -> None:
         """Puts a file of the gate in place in one step, 0600 from its first byte.
 
         Args:
             path: The file.
             text: What it holds.
+            placing: Given the stamp the file will have, just before it is put in place; the step
+                changes only its name. What this raises keeps the file away.
         """
         path.parent.mkdir(parents=True, exist_ok=True)
         staging = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
@@ -1113,6 +1241,8 @@ class AdapterServing:
         try:
             with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
                 handle.write(text)
+            if placing is not None:
+                placing(AdapterLists.stamp(staging))
             staging.replace(path)
         except BaseException:
             with suppress(OSError):
@@ -1120,7 +1250,7 @@ class AdapterServing:
             raise
 
     @classmethod
-    def _withdraw_list(cls, path: Path, before: Stamp | None) -> None:
+    def _withdraw_list(cls, path: Path, start: AdapterStart) -> bool:
         """Removes the list this start found or wrote: its port has no engine with adapters.
 
         Only once the port is this start's. A list written since then is another start's and stays.
@@ -1129,16 +1259,36 @@ class AdapterServing:
 
         Args:
             path: The list of this start's gate.
-            before: Its stamp when the start came, or when it had written its own.
+            start: Whose list it has to be: the one with the stamp in `found`, or one on record in
+                its intent, which also has the list that was put in place as the start was cut off.
+
+        Returns:
+            bool: False when it could not be told or removed.
         """
-        if before is None:
-            return
+        if start.found is None and start.intent is None:
+            return True
         try:
             with cls._list_locked(path):
-                if AdapterLists.stamp(path) == before and AdapterLists.read(path) is not None:
-                    path.unlink()
+                stamps = AdapterIntents.stamps(start.intent)
+                cls._remove_list(path, stamps if start.found is None else stamps | {start.found})
         except OSError as error:
             say(f"⚠️  The adapter list of an earlier start stays, unread by the gate: {error}.")
+            return False
+        return True
+
+    @staticmethod
+    def _remove_list(path: Path, stamps: Collection[Stamp]) -> None:
+        """Removes a list that has one of these stamps. Under its lock only.
+
+        Args:
+            path: The list.
+            stamps: Those of the lists that have no engine.
+
+        Raises:
+            OSError: It cannot be read or removed, and stays.
+        """
+        if AdapterLists.stamp(path) in stamps and AdapterLists.read(path) is not None:
+            path.unlink()
 
     @classmethod
     def gate_mounts(cls, served: bool | None = None) -> list[str]:
