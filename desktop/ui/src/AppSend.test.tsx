@@ -345,6 +345,43 @@ describe("App", () => {
     expect(box().value).toBe(incognito ? "" : "a question to recall");
   });
 
+  it("reuses a saved Ask attachment when a rejected sibling is removed and the message is retried (#4819)", async () => {
+    const question = { ...THREAD, cwd: "/scratch/ask/q-4819", ephemeral: false };
+    const requests = fakeBridge({ answers: { "thread/start": { thread: question } } });
+    const main = window.electronBridge!;
+    const answer = main.sendMessageFromView;
+    const saved: string[] = [];
+    main.sendMessageFromView = async (sent) => {
+      const message = sent as { type: string; thread: string; name: string };
+      if (message.type !== "ask/upload") return answer(sent);
+      expect(message.thread).toBe(THREAD.id);
+      if (message.name === "large.png") throw new Error("The limit is 20 MB.");
+      const path = `${question.cwd}/${saved.length ? "report-1.txt" : "report.txt"}`;
+      saved.push(path);
+      return { path };
+    };
+    await act(async () => root.render(<App />));
+    const box = () => host.querySelector<HTMLTextAreaElement>(".composer textarea")!;
+    const send = () => act(async () => host.querySelector<HTMLButtonElement>('.composer button[aria-label="Send"]')!.click());
+    await vi.waitFor(() => expect(box()).not.toBeNull());
+    const input = host.querySelector<HTMLInputElement>('input[type="file"][multiple]')!;
+    Object.defineProperty(input, "files", { configurable: true, value: [
+      new File(["report"], "report.txt", { type: "text/plain" }),
+      new File(["fixture"], "large.png", { type: "image/png" }),
+    ] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await act(async () => type(box(), "summarize the report"));
+    await send();
+    await vi.waitFor(() => expect(host.textContent).toContain("The limit is 20 MB."));
+    expect(requests.some((r) => r.method === "turn/start")).toBe(false);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Remove large.png"]')!.click());
+    await send();
+    await vi.waitFor(() => expect(requests.some((r) => r.method === "turn/start")).toBe(true));
+    expect(saved).toEqual([`${question.cwd}/report.txt`]);
+    expect(JSON.stringify(requests.find((r) => r.method === "turn/start")!.params.input)).toContain("report.txt");
+  });
+
   it("hands the chat back to the local checkout when /local is typed and Enter is pressed (#3360)", async () => {
     const checkout = "/wt/project-thread-1";
     const source = "/scratch/project";
