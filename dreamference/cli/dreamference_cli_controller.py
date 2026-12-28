@@ -2545,8 +2545,8 @@ class DreamferenceCLIController:
         start_server_parser.add_argument(
             "--draft-model",
             default=None,
-            help="Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: the other "
-            "engines start with the drafter of the model's recipe and say so",
+            help="Speculative decoding draft model (e.g. qwen2.5-coder-1.5b), vLLM only: SGLang "
+            "and ragon-serve ignore it and use the drafter of the model's recipe when drafting is on",
         )
         start_server_parser.add_argument(
             "--num-speculative-tokens",
