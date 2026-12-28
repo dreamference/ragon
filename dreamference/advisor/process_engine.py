@@ -268,12 +268,17 @@ class ProcessAdvisorEngine:
         argv += ["--link-key", str(key), "--link-peers", str(peers)]
         return [*argv, "--next-link-peers", str(behind)] if 0 < half < last else argv
 
+    @staticmethod
+    def _interpreter() -> list[str]:
+        """The front imports from where this program does: a packed Python runs both with -I and -B."""
+        return ["-I", "-B"] if sys.flags.isolated else []
+
     def command(self, stage_argv: list[str], model_dir: Path, half: int) -> list[str]:
         """What is spawned: stage 0 runs the HTTP front over the stage command, any other itself."""
         if half != 0:
             return stage_argv
         return [
-            sys.executable, "-m", "dreamference.advisor.http_server",
+            sys.executable, *self._interpreter(), "-m", "dreamference.advisor.http_server",
             "--stage-argv", json.dumps(stage_argv),
             "--ckpt", str(model_dir),
             "--root", str(self.root),

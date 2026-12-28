@@ -360,6 +360,8 @@ class AdvisorServeOnly:
         optional = {sidecar.container for sidecar in SIDECARS}
         names = [name for name in [*self._services(), FORGE] if name not in optional]
         if sys.platform == MACOS:
+            if NativeModelServer.installed_mac():
+                names = []  # its search and speech are the node's own daemons, and they go on
             with contextlib.suppress(*ERRORS):
                 if not NativeModelServer.running():
                     names.insert(0, NATIVE_SERVER)

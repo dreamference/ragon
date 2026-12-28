@@ -24,6 +24,7 @@ from dreamference.advisor import (
 )
 from dreamference.advisor.link_authorization import STATE_REL
 from dreamference.advisor.model_source import ModelSource
+from dreamference.advisor.native_model_server import MAC_PROGRAM, NativeModelServer
 from dreamference.advisor.service import WINDOWS_DISABLED
 from dreamference.advisor.stage_answers import StageAnswers
 from dreamference.advisor.stage_layout import MAC_CHAIN, PAIR, StageLayout
@@ -174,11 +175,23 @@ class AdvisorCommand:
 
     @staticmethod
     def _own_names() -> set[str]:
-        """This machine's node id and its host name, with and without the domain."""
+        """This machine's node id and its host name, with and without the domain.
+
+        An installed Mac node keeps its id in the daemon's home, and its own `ragon` says the id and the
+        name under which the other machines know it.
+        """
         from dreamference.node.node_identity import NodeIdentity
 
-        host = socket.gethostname()
-        return {NodeIdentity.read() or "", host, host.partition(".")[0]} - {""}
+        names = [NodeIdentity.read() or "", socket.gethostname()]
+        if NativeModelServer.installed_mac():
+            names += subprocess.run(
+                [str(MAC_PROGRAM), "node", "id"],
+                capture_output=True,
+                text=True,
+                timeout=RECORD_S,
+                check=False,
+            ).stdout.split()
+        return {part for name in names for part in (name, name.partition(".")[0])} - {""}
 
     @staticmethod
     def _parser(windows: bool, chain: bool) -> argparse.ArgumentParser:

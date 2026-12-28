@@ -1,10 +1,13 @@
 """Observe and control the model supervisor that native nodes install."""
 
 import contextlib
+import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Final
 
@@ -19,6 +22,7 @@ FIELD_SEPARATOR: Final = ": "
 RUNNING: Final = "running"
 ANSWERING: Final = "answering"
 SERVICE_ACTIVE: Final = "service active"
+COMMAND_TIMEOUT_S: Final = 90.0
 STOP_WAIT_S: Final = 5.0
 STOP_POLL_S: Final = 0.25
 STOPPED: Final = "stopped"
@@ -37,6 +41,14 @@ NO_ANSWER: Final = "no answer"
 NATIVE_SERVER: Final = "native-model-server"
 MAC_NODE: Final = Path("/Library/Application Support/Ragon/node")
 MAC_HOLD: Final = MAC_NODE.parent / "advisor-half"
+MAC_PROGRAM: Final = Path("/usr/local/lib/ragon/bin/ragon")  # root's own, so root may run it
+SUDO: Final = "/usr/bin/sudo"
+SUDO_TIMEOUT_S: Final = 30.0
+SUDO_KEEP_S: Final = 60.0  # sudo forgets a password after 5 minutes, and a stage loads longer
+NO_ADMINISTRATOR: Final = (
+    "This Mac's model server gives way to the Advisor and comes back after it, which needs an "
+    "administrator. Run this in a terminal on this Mac, where sudo can ask for the password."
+)
 
 
 class NativeModelServer:
@@ -53,25 +65,105 @@ class NativeModelServer:
         return sys.platform == WINDOWS
 
     @staticmethod
-    def _command(operation: str) -> subprocess.CompletedProcess[str]:
+    def installed_mac() -> bool:
+        """Whether install.sh made this Mac a node, whose model server is root's to stop and start."""
+        return sys.platform == MACOS and MAC_NODE.is_dir()
+
+    @classmethod
+    def _needs_sudo(cls) -> bool:
+        return cls.installed_mac() and os.geteuid() != 0
+
+    @staticmethod
+    def _sudo(words: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
+        """Runs one step as root. It never asks: the password was given before (`ask_administrator`)."""
+        return subprocess.run(
+            [SUDO, "-n", *words], capture_output=True, text=True, timeout=timeout, check=False
+        )
+
+    @classmethod
+    def _change(cls, words: list[str]) -> None:
+        """Changes the hold as root.
+
+        Raises:
+            OSError: It was refused.
+        """
+        done = cls._sudo(words, SUDO_TIMEOUT_S)
+        if done.returncode:
+            raise OSError(done.stderr.strip() or f"{words[0]} failed for {MAC_HOLD}")
+
+    @classmethod
+    def _is_administrator(cls) -> bool:
+        return cls._sudo(["/usr/bin/true"], SUDO_TIMEOUT_S).returncode == 0
+
+    @classmethod
+    def ask_administrator(cls) -> None:
+        """Lets sudo ask for the password now, where a later step needs it and none is remembered.
+
+        Raises:
+            OSError: Nobody can be asked, or the password was not given.
+        """
+        if not cls._needs_sudo() or cls._is_administrator():
+            return
+        if sys.stdin.isatty():
+            subprocess.run([SUDO, "-v"], check=False)
+            if cls._is_administrator():
+                return
+        raise OSError(NO_ADMINISTRATOR)
+
+    @classmethod
+    @contextlib.contextmanager
+    def administrator_kept(cls) -> Iterator[None]:
+        """Keeps sudo from forgetting the password while a stage loads: a failed load needs it after that."""
+        if not cls._needs_sudo():
+            yield
+            return
+        done = threading.Event()
+
+        def refresh() -> None:
+            while not done.wait(SUDO_KEEP_S):
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    cls._is_administrator()
+
+        keeper = threading.Thread(target=refresh, daemon=True)
+        keeper.start()
+        try:
+            yield
+        finally:
+            done.set()
+            keeper.join()
+
+    @classmethod
+    def _command(cls, operation: str, *, as_root: bool = False) -> subprocess.CompletedProcess[str]:
+        """Runs `ragon server <operation>`; on an installed Mac root stops and starts it."""
+        sudo = (as_root or operation != STATUS) and cls._needs_sudo()
         if sys.platform == WINDOWS:
             program = WindowsServiceManager.node_folder() / "bin" / "ragon.exe"
         else:
-            program = Path("/usr/local/lib/ragon/bin/ragon")
+            program = MAC_PROGRAM
             if not program.is_file():
+                if sudo:
+                    raise OSError(
+                        f"{program} is missing, and root runs no other; install the node again"
+                    )
                 program = Path(shutil.which("ragon") or "ragon")
         args = [str(program), "server", operation]
         if operation == START:
             args += ["--wait", "1"]
-        result = subprocess.run(args, capture_output=True, text=True, timeout=90, check=False)
+        result = (
+            cls._sudo(args, COMMAND_TIMEOUT_S)
+            if sudo
+            else subprocess.run(
+                args, capture_output=True, text=True, timeout=COMMAND_TIMEOUT_S, check=False
+            )
+        )
         if result.returncode and not (operation == STATUS and result.returncode == UNHEALTHY):
             raise OSError(result.stderr.strip() or f"ragon server {operation} failed")
         return result
 
     @classmethod
-    def _state(cls) -> str:
+    def _state(cls, *, as_root: bool = False) -> str:
         """Read both the service manager and the supervisor, including a cold start."""
-        status = cls._command(STATUS)
+        status = cls._command(STATUS, as_root=as_root)
         fields = dict(
             line.split(FIELD_SEPARATOR, 1)
             for line in status.stdout.splitlines()
@@ -141,24 +233,26 @@ class NativeModelServer:
                 raise OSError("The native model server is still stopping; retry Advisor removal.")
         if state == STOPPED:
             cls._command(START)
-            if sys.platform == MACOS:
-                state = cls._state()
+        if sys.platform == MACOS and state in (STOPPED, SERVICE_ACTIVE):
+            # On an installed Mac the supervisor's own record is in a folder that a user cannot read.
+            state = cls._state(as_root=True)
         if sys.platform != MACOS or state == ANSWERING:
             return True
         if state == RUNNING:
             return False
         raise OSError("ragon server status did not confirm that the native supervisor started.")
 
-    @staticmethod
-    def hold(root: Path) -> None:
+    @classmethod
+    def hold(cls, root: Path) -> None:
         """Make the half visible to an installed Mac daemon, which uses another home."""
-        if sys.platform != MACOS or not MAC_NODE.is_dir():
+        if not cls.installed_mac() or cls.has_hold(root):
             return
-        try:
+        if MAC_HOLD.is_symlink() or MAC_HOLD.exists():
+            raise OSError("Another profile holds the Advisor half on this Mac.")
+        if cls._needs_sudo():  # -n: a link that appears meanwhile is not followed, and this fails
+            cls._change(["/bin/ln", "-sn", str(root.resolve()), str(MAC_HOLD)])
+        else:
             MAC_HOLD.symlink_to(root.resolve())
-        except FileExistsError:
-            if MAC_HOLD.readlink() != root.resolve():
-                raise OSError("Another profile holds the Advisor half on this Mac.") from None
 
     @staticmethod
     def has_hold(root: Path) -> bool:
@@ -172,5 +266,9 @@ class NativeModelServer:
     @classmethod
     def release(cls, root: Path) -> None:
         """Only the setup that took the Mac daemon out of use can release it."""
-        if cls.has_hold(root):
+        if not cls.has_hold(root):
+            return
+        if cls._needs_sudo():
+            cls._change(["/bin/rm", str(MAC_HOLD)])
+        else:
             MAC_HOLD.unlink()

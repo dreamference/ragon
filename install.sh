@@ -2568,6 +2568,8 @@ if [ "$MAC_NODE" = 1 ]; then
         && mac_note link "engine-$engine_version" "$MAC_PREFIX/engine" \
         && mac_root ln -sfn "engine-$engine_version" "$MAC_PREFIX/engine"; then
         step done "engine $engine_version in $MAC_PREFIX/engine, checked against SHA256SUMS, root-owned"
+        # The advisor's commands, run by the user who paired the Macs. Through `engine`, so an update keeps the link.
+        if [ -x "$MAC_PREFIX/engine/bin/ragon-admin" ]; then link "$MAC_PREFIX/engine/bin/ragon-admin" ragon-admin; fi
     else
         MAC_BROKEN="$MAC_BROKEN engine"
         step failed "engine: could not unpack $ENGINE into $MAC_PREFIX, see $LOG"
@@ -2623,7 +2625,7 @@ if [ "$MAC_NODE" = 1 ]; then
     # An unsigned engine is refused incoming connections while the application firewall is on (MN7:
     # signed at 1.0), so the installer adds no firewall rule before then and says what to allow.
     if [ -x "$MAC_FIREWALL" ] && "$MAC_FIREWALL" --getglobalstate 2>/dev/null | grep -q 'State = [12]'; then
-        step off "firewall: macOS's firewall is on; allow incoming connections for ragon-serve when macOS asks, or in System Settings > Network > Firewall > Options, so clients reach the model on port 8000"
+        step off "firewall: macOS's firewall is on; allow incoming connections for ragon-serve when macOS asks, or in System Settings > Network > Firewall > Options, so clients reach the model on port 8000 (the advisor on three Macs needs the same for ragon-mac-stage)"
     fi
 
     # The daemon: the release's own ragon writes and loads its LaunchDaemon, as the role account.
