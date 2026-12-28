@@ -1998,6 +1998,40 @@ async fn with_nothing_listening_the_server_starts_the_app_server_and_reports_why
     serving.await.unwrap().unwrap();
 }
 
+#[tokio::test]
+async fn ask_deadline_includes_sign_in_and_websocket_upgrade() {
+    use tokio::io::AsyncWriteExt;
+
+    for finish_login in [false, true] {
+        let scratch = scratch("ask-deadline");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (upgrade_seen, mut upgrade) = tokio::sync::oneshot::channel();
+        let fixture = tokio::spawn(async move {
+            let (mut login, _) = listener.accept().await.unwrap();
+            if finish_login {
+                login.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: fixture=session\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+                login.shutdown().await.unwrap();
+                let (_socket, _) = listener.accept().await.unwrap();
+                upgrade_seen.send(()).unwrap();
+                std::future::pending::<()>().await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        });
+        let result = tokio::time::timeout(
+            Duration::from_secs(3),
+            ragon_web_server::ask_client::ask(&scratch.dir, port, "hello", Duration::from_millis(250)),
+        )
+        .await;
+        fixture.abort();
+        assert_eq!(result.expect("the Ask deadline must fire before the fixture timeout").unwrap_err(), "no answer in time");
+        if finish_login {
+            upgrade.try_recv().expect("the client reached the WebSocket connection");
+        }
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn ragon_web_ask_signs_in_like_a_browser_and_runs_one_ask_thread() {
     let (answer, seen) = run_web_ask_with_completion(&["o", "k"], json!({ "status": "completed" })).await;
