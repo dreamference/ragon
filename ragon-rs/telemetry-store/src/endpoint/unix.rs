@@ -15,7 +15,7 @@ const ROOT: u32 = 0;
 const RUNS_AS_ROOT: &str = "engine";
 
 /// Whether a peer of this account may write to the component's endpoint. One that the kernel does not
-/// name may not.
+/// name may not, and root only on Linux, whatever the store was told.
 pub fn peer_allowed(
     store_uid: u32,
     peer_uid: Option<u32>,
@@ -23,7 +23,8 @@ pub fn peer_allowed(
     engine_peer_root: bool,
 ) -> bool {
     peer_uid.is_some_and(|uid| {
-        uid == store_uid || (engine_peer_root && component == RUNS_AS_ROOT && uid == ROOT)
+        let root_writes = cfg!(target_os = "linux") && engine_peer_root;
+        uid == store_uid || (root_writes && component == RUNS_AS_ROOT && uid == ROOT)
     })
 }
 

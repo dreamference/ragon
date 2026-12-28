@@ -8,6 +8,7 @@
 use crate::counters::REPORTS_MAX;
 use crate::endpoint::{Conn, Endpoint};
 use crate::files::now_ms;
+use crate::tell::Teller;
 use crate::{Batch, Config, FileWriter, Queue, READY, exit, fault};
 use ragon_log::telemetry::otlp::{Message, decode, encode};
 use ragon_log::telemetry::{
@@ -17,15 +18,14 @@ use ragon_log::telemetry::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io;
 use std::path::Path;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::runtime::Handle;
 use tokio::sync::{oneshot, watch};
-use tokio::task::{JoinError, JoinSet};
-use tokio::time::{interval, sleep, timeout};
+use tokio::task::{JoinError, JoinSet, yield_now};
+use tokio::time::{interval, sleep};
 
 /// The name that the writer before this one locks too, so the two never run in one folder.
 const LOCK_FILE: &str = "writer.lock";
@@ -36,14 +36,12 @@ const SAVE_EVERY: Duration = Duration::from_secs(1);
 const EXPIRE_EVERY: Duration = Duration::from_secs(3600);
 /// The pause after an endpoint could not take a peer.
 const RETRY: Duration = Duration::from_secs(1);
-/// At a stop: how long an endpoint or a connection that has nothing more is waited for, and how much one
-/// connection may still say. What a peer sent beyond that is neither stored nor counted.
-const LAST_WAIT: Duration = Duration::from_millis(20);
+/// How much one connection may still say at a stop. What a peer sent beyond that is neither stored nor
+/// counted.
 const LAST_BYTES: usize = 64 * 1024;
-/// Lines that wait for whoever reads the standard output, each at most one batch, and how long the last
-/// ones may take.
-const TOLD_MAX: usize = 4;
-const LAST_TOLD: Duration = Duration::from_millis(250);
+/// What waits for whoever reads the standard output: as much as one batch, so that with the batch that is
+/// being stored it is two.
+const TOLD_MAX_BYTES: usize = 60 * 1024;
 
 /// Runs until it is told to stop, or says why it cannot. Returns one of [`exit`].
 pub(crate) fn serve(config: Config) -> i32 {
@@ -133,10 +131,16 @@ async fn store(
     for endpoint in endpoints {
         open.spawn(intake.clone().serve(endpoint));
     }
-    let (tell, told) = teller();
-    let _ = tell.try_send(READY.to_owned());
+    let owner = Arc::new(Teller::new(io::stdout(), TOLD_MAX_BYTES));
+    owner.tell(READY.to_owned());
     let (end, ended) = oneshot::channel();
-    let (runtime, disk) = (Handle::current(), Disk { files, tell });
+    let (runtime, disk) = (
+        Handle::current(),
+        Disk {
+            files,
+            owner: owner.clone(),
+        },
+    );
     let from = intake.clone();
     std::thread::spawn(move || end.send(runtime.block_on(disk.write(&from))));
     let take = async {
@@ -151,7 +155,7 @@ async fn store(
             .expect("the thread of the files ended by a panic")
     };
     let ((), saved) = tokio::join!(take, written);
-    let _ = told.recv_timeout(LAST_TOLD);
+    owner.finish();
     saved
 }
 
@@ -161,26 +165,10 @@ fn pass_panic(ended: Result<(), JoinError>) {
     }
 }
 
-/// Writes lines to the standard output from a thread of its own, so nobody who reads slowly holds the
-/// store. It ends with the last line or when nobody reads any more, and then its receiver does too.
-fn teller() -> (SyncSender<String>, Receiver<()>) {
-    let (tell, lines) = sync_channel::<String>(TOLD_MAX);
-    let (ended, told) = sync_channel(0);
-    std::thread::spawn(move || {
-        let _ended: SyncSender<()> = ended;
-        for line in lines {
-            if writeln!(io::stdout(), "{line}").is_err() {
-                return;
-            }
-        }
-    });
-    (tell, told)
-}
-
 /// Whoever writes: it alone waits for the disk, on a thread of its own.
 struct Disk {
     files: FileWriter,
-    tell: SyncSender<String>,
+    owner: Arc<Teller>,
 }
 
 impl Disk {
@@ -211,7 +199,7 @@ impl Disk {
 
     fn store(&mut self, batch: &Batch) {
         for line in self.files.write(batch, now_ms()) {
-            let _ = self.tell.try_send(line);
+            self.owner.tell(line);
         }
     }
 
@@ -325,7 +313,7 @@ impl Intake {
         }
         // Who came before the stop and was not looked at yet has sent its records in good faith.
         for _ in 0..CONNECTIONS_MAX {
-            let Ok(peer) = timeout(LAST_WAIT, endpoint.accept()).await else {
+            let Some(peer) = at_once(endpoint.accept()).await else {
                 break;
             };
             let _ = self.admit(peer, endpoint.component, &mut connections);
@@ -360,9 +348,15 @@ impl Intake {
         let (mut held, mut last) = (0, 0);
         while last < LAST_BYTES {
             let stopping = *self.stopping.borrow();
-            let more = conn.read(&mut buffer[held..]);
+            let room = if stopping {
+                LAST_BYTES - last
+            } else {
+                RECORD_MAX_BYTES
+            };
+            let end = RECORD_MAX_BYTES.min(held + room);
+            let more = conn.read(&mut buffer[held..end]);
             let read = if stopping {
-                let Ok(read) = timeout(LAST_WAIT, more).await else {
+                let Some(read) = at_once(more).await else {
                     return;
                 };
                 read
@@ -430,6 +424,16 @@ impl Intake {
             }) => self.report(producer, totals),
             None => self.count(reason::INVALID),
         }
+    }
+}
+
+/// What is there already, or `None`: nothing is waited for. The runtime looks for what has arrived first.
+async fn at_once<T>(what: impl Future<Output = T>) -> Option<T> {
+    yield_now().await;
+    tokio::select! {
+        biased;
+        what = what => Some(what),
+        () = std::future::ready(()) => None,
     }
 }
 

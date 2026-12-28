@@ -19,6 +19,7 @@ mod endpoint;
 mod files;
 mod queue;
 mod receiver;
+mod tell;
 
 pub use child::{Child, State};
 #[cfg(unix)]
@@ -30,8 +31,10 @@ pub use ragon_log::telemetry::Limits;
 
 use std::ffi::OsString;
 use std::fmt::Display;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
+use std::sync::LazyLock;
+use tell::Teller;
 
 /// The name of the hidden subcommand of the two host programs.
 pub const COMMAND: &str = "telemetry-store";
@@ -59,6 +62,7 @@ pub struct Config {
     pub dir: PathBuf,
     pub limits: Limits,
     /// Whether root may write to the `engine` endpoint: the engine of a Linux node is root in its container.
+    /// Elsewhere it never may.
     pub engine_peer_root: bool,
 }
 
@@ -68,6 +72,7 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> i32 {
         (Some(flag), Some(dir), None) if flag == "--dir" => PathBuf::from(dir),
         _ => {
             fault("the arguments are --dir DIR");
+            FAULTS.finish();
             return exit::USAGE;
         }
     };
@@ -80,10 +85,15 @@ pub fn main(mut args: impl Iterator<Item = OsString>) -> i32 {
 
 /// The child's whole life. Returns one of [`exit`]; the caller ends the process with it.
 pub fn run(config: Config) -> i32 {
-    receiver::serve(config)
+    let code = receiver::serve(config);
+    FAULTS.finish();
+    code
 }
 
-/// One line for the owner. It may be gone, and then nobody reads this and the store still ends as it should.
+/// The lines for the standard error: room for some that name two paths of 4 KiB.
+static FAULTS: LazyLock<Teller> = LazyLock::new(|| Teller::new(io::stderr(), 32 * 1024));
+
+/// One line for the owner. It may be gone or read nothing, and the store still runs and ends as it should.
 fn fault(what: impl Display) {
-    let _ = writeln!(io::stderr(), "{COMMAND}: {what}");
+    FAULTS.tell(format!("{COMMAND}: {what}"));
 }
