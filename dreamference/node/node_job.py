@@ -608,7 +608,7 @@ class NodeJob:
         # that are absolute, because an empty or relative one would let this process's working
         # directory choose the program that sandboxes the job.
         folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
-        search = os.pathsep.join(folder for folder in folders if os.path.isabs(folder))
+        search = os.pathsep.join(folder for folder in folders if Path(folder).is_absolute())
         argv = [
             "/usr/bin/env",
             "-i",
