@@ -195,3 +195,27 @@ fn a_manual_consult_that_gets_no_answer_returns_the_reason_and_logs_it() {
     assert!(ask(&env, "q", &dir).unwrap_err().contains("air-gap is on"));
     assert_eq!(counting.completions(), 0);
 }
+
+#[test]
+fn the_background_wait_requires_the_night_or_automation_environment() {
+    // The local and remote Night Shift children and the standalone automation
+    // app-server carry the request class together with their runner marker.
+    for (class, night, automation, legacy, seconds) in [
+        (None, None, None, None, 180),
+        (None, None, None, Some("1"), 180),
+        (Some("background"), None, None, None, 180),
+        (Some("interactive"), Some("1"), Some("scheduled"), None, 180),
+        (Some("background"), Some("1"), None, None, 1200),
+        (Some("background"), None, Some("scheduled"), None, 1200),
+    ] {
+        let env = Env::from_vars(None, &|key| match key {
+            "DREAMFERENCE_RAGON_CLASS" => class,
+            "RAGON_NIGHT_RUN" => night,
+            "RAGON_AUTOMATION_ID" => automation,
+            "RAGON_ADVISOR_BACKGROUND" => legacy,
+            _ => None,
+        }.map(str::to_owned));
+        assert_eq!(env.wait, Duration::from_secs(seconds), "{class:?} {night:?} {automation:?}");
+        assert_eq!(env.hook_timeout_secs(), seconds + 30);
+    }
+}
