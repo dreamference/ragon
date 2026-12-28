@@ -1012,6 +1012,7 @@
 /scripts/mac_update_tests.sh                    @dreamference/nodes
 /scripts/node_gate_evidence.sh                  @dreamference/nodes
 /tests/test_mac_node_gate.py                    @dreamference/nodes
+/tests/test_node_gate_probes_mac.py             @dreamference/nodes
 /tests/node_gate_provenance.py                 @dreamference/nodes
 /scripts/amd_linux_node_gate.sh                 @dreamference/nodes @dreamference/quality
 /scripts/ci_egress_audit.sh                    @dreamference/nodes @dreamference/quality
@@ -1589,6 +1590,11 @@
 /.github/scripts/release_check_primary.py     @dreamference/release
 /tests/test_release_check_suites.py          @dreamference/release
 /scripts/node_gate_probes/G12.sh             @dreamference/nodes
+/scripts/node_gate_probes/G4-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/G5-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/G6-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/G8-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/mac_measurements.py  @dreamference/nodes
 /tests/test_sync_cli_lifecycle.py               @dreamference/quality
 /desktop/electron/e2e/admin-entry.e2e.ts         @dreamference/desktop
 /desktop/electron/e2e/mcp-real.e2e.ts            @dreamference/desktop
@@ -1918,6 +1924,7 @@
 /runs/4907.sh @dreamference/agent
 /runs/5050.sh                                   @dreamference/release
 /runs/5073.sh                                   @dreamference/nodes
+/runs/5240-mac.sh                              @dreamference/nodes
 /tests/test_approval_run_scope.py                @dreamference/release
 /runs/4838.sh                                   @dreamference/night-shift
 /scripts/studies/advisor_packing/                @dreamference/engine
