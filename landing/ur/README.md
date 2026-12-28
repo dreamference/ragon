@@ -21,8 +21,8 @@ Ragon ایک کوڈنگ ایجنٹ اور چیٹ معاون ہے، جو ٹرمی
 
 - **کوئی کلاؤڈ اکاؤنٹ نہیں۔** آپ اپنے ہی نوڈ پر سائن اِن کرتے ہیں۔ نہ کوئی فی ٹوکن فیس اور نہ استعمال کی ٹیلی میٹری۔ [رازداری کی تفصیلات](https://ragon.dreamference.ai/docs/reference/privacy/)۔
 - **ویب سرچ اختیاری ہے۔** جب آپ یا ایجنٹ سرچ مانگتے ہیں تو استفسار ایک سرچ انجن کو جاتا ہے اور اس میں آپ کے پروجیکٹ کا متن شامل ہو سکتا ہے۔
-- **ایجنٹ کی کمانڈز کے لیے نیٹ ورک بند کریں۔** Linux پر `/airgapped on` ٹائپ کریں۔ macOS پر ٹرمینل میں `ragon airgapped default on` چلائیں، پھر Ragon دوبارہ شروع کریں۔
-- **کنکشنز جانچیں۔** جس Linux نوڈ پر `strace` انسٹال ہو، وہاں `ragon-admin audit egress` دکھاتا ہے کہ ایک ٹیسٹ سیشن نے نیٹ ورک کی کن منزلوں سے رابطہ کیا۔
+- **ایجنٹ کی کمانڈز کے لیے نیٹ ورک بند کریں۔** Linux پر ‎`/airgapped on`‎ ٹائپ کریں۔ macOS پر ٹرمینل میں ‎`ragon airgapped default on`‎ چلائیں، پھر Ragon دوبارہ شروع کریں۔
+- **کنکشنز جانچیں۔** جس Linux نوڈ پر ‎`strace`‎ انسٹال ہو، وہاں ‎`ragon-admin audit egress`‎ دکھاتا ہے کہ ایک ٹیسٹ سیشن نے نیٹ ورک کی کن منزلوں سے رابطہ کیا۔
 - **اوپن سورس، مفت ویٹس۔** Ragon کو AGPL v3 کے تحت لائسنس دیا گیا ہے۔ اس کا ڈیفالٹ ماڈل Qwen3.8-27B ہے، اور ویٹس مفت ڈاؤن لوڈ کیے جا سکتے ہیں۔
 
 </div>
@@ -52,7 +52,7 @@ curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/instal
 
 <div dir="rtl">
 
-جب انسٹالر اطلاع دے کہ سرور شروع ہو گیا ہے تو اپنے پروجیکٹ میں ٹرمینل کھول کر `ragon` چلائیں:
+جب انسٹالر اطلاع دے کہ سرور شروع ہو گیا ہے تو اپنے پروجیکٹ میں ٹرمینل کھول کر ‎`ragon`‎ چلائیں:
 
 </div>
 
@@ -70,7 +70,7 @@ cd your-project && ragon
 
 ### نوڈ: M5 یا اس کے بعد کا Apple silicon کمپیوٹر
 
-macOS 27.2 یا اس سے نیا ورژن اور Apple Command Line Tools (`xcode-select --install`) درکار ہیں۔ `--role node` کے بعد `--dry-run` شامل کریں تاکہ مراحل پہلے دیکھ لیں۔
+macOS 27.2 یا اس سے نیا ورژن اور Apple Command Line Tools (‎`xcode-select --install`‎) درکار ہیں۔ ‎`--role node`‎ کے بعد ‎`--dry-run`‎ شامل کریں تاکہ مراحل پہلے دیکھ لیں۔
 
 </div>
 
@@ -126,11 +126,11 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 
 | مشین | لکھنے کی رفتار | پڑھنے کی رفتار (32K-ٹوکن پرامپٹ) | ناپا گیا | طریقہ |
 |---|---|---|---|---|
-| NVIDIA DGX Spark, 128 GB | 68.2 tok/s | تقریباً 2190 tok/s | 2026-11-21 | [طریقہ](../../release/fit-measurements/2026-11-21-nvidia-gb10.md) |
-| Apple silicon M5 Max, 128 GB | 80.6 tok/s | 934 tok/s | 2026-11-30 | [طریقہ](../../release/fit-measurements/2026-11-30-apple-m5-max-128.md) |
-| Apple silicon M5 Pro, 64 GB | 45.6 tok/s | 434 tok/s | 2026-11-23 | [طریقہ](../../release/fit-measurements/2026-11-23-apple-m5-pro-64.md) |
-| AMD Ryzen AI Max+ 395 پر Windows 11, 128 GB | 38 tok/s | 508 tok/s | 2026-11-30 | [طریقہ](../../release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md) |
-| AMD Ryzen AI Max+ 395 پر Linux, 128 GB | 38.1 tok/s | 450 tok/s | 2026-12-04 | [طریقہ](../../release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md) |
+| NVIDIA DGX Spark, 128 GB | ‎68.2 tok/s‎ | تقریباً ‎2190 tok/s‎ | ‎2026-11-21‎ | [طریقہ](../../release/fit-measurements/2026-11-21-nvidia-gb10.md) |
+| Apple silicon M5 Max, 128 GB | ‎80.6 tok/s‎ | ‎934 tok/s‎ | ‎2026-11-30‎ | [طریقہ](../../release/fit-measurements/2026-11-30-apple-m5-max-128.md) |
+| Apple silicon M5 Pro, 64 GB | ‎45.6 tok/s‎ | ‎434 tok/s‎ | ‎2026-11-23‎ | [طریقہ](../../release/fit-measurements/2026-11-23-apple-m5-pro-64.md) |
+| AMD Ryzen AI Max+ 395 پر Windows 11, 128 GB | ‎38 tok/s‎ | ‎508 tok/s‎ | ‎2026-11-30‎ | [طریقہ](../../release/fit-measurements/2026-11-30-amd-ryzen-ai-max-395-windows.md) |
+| AMD Ryzen AI Max+ 395 پر Linux, 128 GB | ‎38.1 tok/s‎ | ‎450 tok/s‎ | ‎2026-12-04‎ | [طریقہ](../../release/fit-measurements/2026-12-04-amd-ryzen-ai-max-395-linux.md) |
 
 لکھنے کی رفتار فی سیکنڈ پیدا ہونے والے ٹوکنوں کی تعداد ہے۔ پڑھنے کی رفتار ناپتی ہے کہ ماڈل پرامپٹ کو کتنی جلدی پروسیس کرتا ہے۔ ہر طریقہ لنک اس مشین کے ورک لوڈ کی وضاحت کرتا ہے۔
 
@@ -141,9 +141,9 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 ## آپ اس کے ساتھ کیا کر سکتے ہیں
 
 - **ٹرمینل ایجنٹ۔** یہ آپ کی سینڈ باکس اور منظوریوں کی ترتیبات کے تحت فائلوں میں ترمیم کرتا ہے اور کمانڈز اور ٹیسٹ چلاتا ہے۔ ماڈل 262,144 ٹوکن تک کا سیاق و سباق سپورٹ کرتا ہے؛ ایک سیشن کو کیا ملتا ہے، یہ آپ کے نوڈ کی کنفیگریشن پر منحصر ہے۔
-- **Night Shift۔** اسے اپنے Linux نوڈ پر فعال کریں، پھر `/night add` سے ایک ٹاسک قطار میں لگائیں۔ ہر مقامی ٹاسک آپ کے جائزہ لینے اور مرج کرنے کے لیے ایک برانچ چھوڑ جاتا ہے۔
-- **چیٹس اور تصاویر۔** ایک 128 GB DGX Spark نے [2026-11-30 کے ٹیسٹ](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md) میں ایک ہی وقت میں دس گفتگو سنبھالیں۔ ماڈل کو دیا جانے والا تصویری ان پٹ DGX Spark پر کام کرتا ہے؛ AMD اور Apple silicon نوڈ متن اور کوڈ قبول کرتے ہیں۔
-- **آپ کی اسکلز۔** Ragon، Claude Code، Gemini CLI، OpenClaw اور Hermes کی اہل `SKILL.md` ہدایات پڑھتا ہے۔ `ragon skill list` دکھاتا ہے کہ کون سی دستیاب ہیں۔
+- **Night Shift۔** اسے اپنے Linux نوڈ پر فعال کریں، پھر ‎`/night add`‎ سے ایک ٹاسک قطار میں لگائیں۔ ہر مقامی ٹاسک آپ کے جائزہ لینے اور مرج کرنے کے لیے ایک برانچ چھوڑ جاتا ہے۔
+- **چیٹس اور تصاویر۔** ایک 128 GB DGX Spark نے [‎2026-11-30‎ کے ٹیسٹ](../../release/fit-measurements/2026-11-30-nvidia-gb10-conversations.md) میں ایک ہی وقت میں دس گفتگو سنبھالیں۔ ماڈل کو دیا جانے والا تصویری ان پٹ DGX Spark پر کام کرتا ہے؛ AMD اور Apple silicon نوڈ متن اور کوڈ قبول کرتے ہیں۔
+- **آپ کی اسکلز۔** Ragon، Claude Code، Gemini CLI، OpenClaw اور Hermes کی اہل ‎`SKILL.md`‎ ہدایات پڑھتا ہے۔ ‎`ragon skill list`‎ دکھاتا ہے کہ کون سی دستیاب ہیں۔
 
 </div>
 
