@@ -21,7 +21,7 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use sha2::{Digest, Sha256};
 
-use crate::collections::{secret_dirs_in, Collection};
+use crate::collections::{Collection, secret_dirs_in};
 
 /// What a file is read as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -169,6 +169,8 @@ pub struct Candidate {
 #[derive(Debug, Default)]
 pub struct Discovery {
     pub candidates: Vec<Candidate>,
+    /// Paths or subtrees for which discovery could not establish what is on disk.
+    pub unavailable: Vec<PathBuf>,
     /// Files left out, by reason; nothing in this count was opened.
     pub skipped: BTreeMap<&'static str, u64>,
 }
@@ -271,7 +273,10 @@ pub fn walk_in(
     let mut out = Discovery::default();
     let root = match collection.root.canonicalize() {
         Ok(root) => root,
-        Err(_) => return out,
+        Err(_) => {
+            out.unavailable.push(PathBuf::new());
+            return out;
+        }
     };
     let home = user_home
         .canonicalize()
@@ -296,16 +301,32 @@ pub fn walk_in(
                 ignores.push(gi);
             }
         }
+        let relative = |path: &Path| path.strip_prefix(&root).unwrap_or(path).to_path_buf();
         let Ok(entries) = std::fs::read_dir(&dir) else {
+            out.unavailable.push(relative(&dir));
             continue;
         };
-        let mut entries: Vec<_> = entries.flatten().collect();
+        let mut entries: Vec<_> = entries
+            .filter_map(|entry| match entry {
+                Ok(entry) => Some(entry),
+                Err(_) => {
+                    out.unavailable.push(relative(&dir));
+                    None
+                }
+            })
+            .collect();
         entries.sort_by_key(|e| e.file_name());
         for entry in entries {
             let name = entry.file_name().to_string_lossy().into_owned();
             let walked = entry.path();
-            let Ok(meta) = std::fs::symlink_metadata(&walked) else {
-                continue;
+            let meta = match std::fs::symlink_metadata(&walked) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        out.unavailable.push(relative(&walked));
+                    }
+                    continue;
+                }
             };
             if name.starts_with('.') {
                 *out.skipped.entry("hidden").or_default() += 1;
@@ -317,8 +338,14 @@ pub fn walk_in(
                     *out.skipped.entry("symlink").or_default() += 1;
                     continue;
                 }
-                let Ok(target) = walked.canonicalize() else {
-                    continue;
+                let target = match walked.canonicalize() {
+                    Ok(target) => target,
+                    Err(error) => {
+                        if error.kind() != std::io::ErrorKind::NotFound {
+                            out.unavailable.push(relative(&walked));
+                        }
+                        continue;
+                    }
                 };
                 if !target.starts_with(&root) {
                     *out.skipped
@@ -347,6 +374,7 @@ pub fn walk_in(
                     continue;
                 }
                 let Ok(meta) = std::fs::metadata(&target) else {
+                    out.unavailable.push(relative(&walked));
                     continue;
                 };
                 (target, meta)

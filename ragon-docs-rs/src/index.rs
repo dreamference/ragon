@@ -1,9 +1,9 @@
 //! Indexing a collection (spec §6, §7, §9): outside the agent's sandbox only.
 //!
 //! 1. **Discovery and the change scan**, here: the walk reads metadata only (§15.8); a file whose
-//!    size and modification time are unchanged is not opened; a new or changed file is sniffed
-//!    and hashed, and a copy of a file already indexed is recorded as its duplicate. Files gone
-//!    from disk lose their chunks in the same pass.
+//!    size and modification time are unchanged only has its read access checked. A new or changed
+//!    file is sniffed and hashed, and a copy of a file already indexed is recorded as its duplicate.
+//!    Deleted files lose their chunks in the same pass; inaccessible files keep a row for retry.
 //! 2. **Extraction**, in a scope of `ragon-index.slice` admitted against the host-wide budget,
 //!    capped at 1 GiB, under `choom -n 1000`, `nice` and `ionice`, inside bwrap with no network,
 //!    the home folder hidden and the collection read-only. The worker reports each file before
@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection};
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::collections::Collection;
@@ -310,7 +310,11 @@ pub struct Scan {
 }
 
 /// Brings the `documents` table in line with the disk (step 1).
-pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan> {
+pub fn scan(
+    conn: &mut Connection,
+    found: &[discover::Candidate],
+    unavailable: &[PathBuf],
+) -> Result<Scan> {
     let known = store::documents(conn)?;
     let mut out = Scan::default();
     let tx = conn.transaction()?;
@@ -323,8 +327,15 @@ pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan
     }
     for (path, row) in &known {
         if !on_disk.contains_key(path.as_str()) {
-            store::delete_document(&tx, row.id)?;
-            out.removed += 1;
+            if unavailable
+                .iter()
+                .any(|prefix| Path::new(path).starts_with(prefix))
+            {
+                clear_with_status(&tx, row.id, "unreadable")?;
+            } else {
+                store::delete_document(&tx, row.id)?;
+                out.removed += 1;
+            }
         }
     }
     // Hashes already present, for duplicates: originals only.
@@ -381,14 +392,36 @@ pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan
             upsert(&tx, candidate, None, status, None)?;
             continue;
         }
-        if let Some((id, size, mtime, _, status)) = &current {
-            if *size == candidate.size as i64 && *mtime == candidate.mtime_ns && status != "pending"
-            {
-                out.unchanged += 1;
-                continue;
+        let own_id = current.as_ref().map(|c| c.0);
+        let same_version = current.as_ref().is_some_and(|(_, size, mtime, _, _)| {
+            *size == candidate.size as i64 && *mtime == candidate.mtime_ns
+        });
+        let sniff = match current.as_ref().filter(|_| same_version) {
+            Some((_, _, _, _, status)) if status == "unreadable" => {
+                discover::sniff(&candidate.abs, candidate.kind)
             }
-            if *size == candidate.size as i64 && *mtime == candidate.mtime_ns && status == "pending"
-            {
+            Some((_, _, _, _, status)) if status == "ok" || status == "pending" => {
+                std::fs::File::open(&candidate.abs)
+                    .map(|_| ())
+                    .map_err(|_| "unreadable")
+            }
+            Some(_) => Ok(()),
+            None => discover::sniff(&candidate.abs, candidate.kind),
+        };
+        if let Err(why) = sniff {
+            let status = if why == "unreadable" {
+                why.into()
+            } else {
+                format!("skipped: {why}")
+            };
+            let id = upsert(&tx, candidate, None, &status, None)?;
+            store::clear_document(&tx, id)?;
+            by_hash.retain(|_, original| *original != id);
+            out.skipped += 1;
+            continue;
+        }
+        if let Some((id, _, _, _, status)) = current.as_ref().filter(|_| same_version) {
+            if status == "pending" {
                 out.jobs.push(Job {
                     id: *id,
                     path: candidate.abs.clone(),
@@ -397,13 +430,22 @@ pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan
                 });
                 continue;
             }
+            if status != "unreadable" {
+                out.unchanged += 1;
+                continue;
+            }
         }
-        if let Err(why) = discover::sniff(&candidate.abs, candidate.kind) {
-            upsert(&tx, candidate, None, &format!("skipped: {why}"), None)?;
-            out.skipped += 1;
-            continue;
-        }
-        let sha = discover::hash(&candidate.abs)?;
+        let sha = match discover::hash(&candidate.abs) {
+            Ok(sha) => sha,
+            Err(error) if error.downcast_ref::<std::io::Error>().is_some() => {
+                let id = upsert(&tx, candidate, None, "unreadable", None)?;
+                store::clear_document(&tx, id)?;
+                by_hash.retain(|_, original| *original != id);
+                out.skipped += 1;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         if let Some((id, _, _, Some(old_sha), status)) = &current {
             if *old_sha == sha && status == "ok" {
                 tx.execute(
@@ -414,7 +456,6 @@ pub fn scan(conn: &mut Connection, found: &[discover::Candidate]) -> Result<Scan
                 continue;
             }
         }
-        let own_id = current.as_ref().map(|c| c.0);
         if let Some(original) = by_hash.get(&sha).copied().filter(|o| Some(*o) != own_id) {
             if let Some(id) = own_id {
                 store::clear_document(&tx, id)?;
@@ -476,6 +517,12 @@ fn upsert(
     )
 }
 
+/// Updates status and purges the old text within the caller's transaction.
+fn clear_with_status(conn: &Connection, id: i64, status: &str) -> Result<()> {
+    store::clear_document(conn, id)?;
+    store::set_status(conn, id, status)
+}
+
 /// Indexes one collection.
 fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
     if night_shift_active(&config::night_dir()) {
@@ -502,8 +549,11 @@ fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
         return Ok(Outcome::Deferred(why));
     }
     if !collection.root.is_dir() {
+        if db.is_file() {
+            scan(&mut store::open_rw(&db)?, &[], &[PathBuf::new()])?;
+        }
         return Ok(Outcome::Failed(format!(
-            "{} is not there",
+            "{} is not accessible",
             collection.root.display()
         )));
     }
@@ -511,7 +561,7 @@ fn index_collection(env: &Env, collection: &Collection) -> Result<Outcome> {
     // A kind whose extractor changed is read again; nothing else is (§7.5).
     store::mark_stale_extractors(&conn, &crate::extract::extractor_versions())?;
     let found = discover::walk(collection, &env.user_home, env.settings.ocr);
-    let scan = scan(&mut conn, &found.candidates)?;
+    let scan = scan(&mut conn, &found.candidates, &found.unavailable)?;
     store::set_meta(
         &conn,
         "skipped_unopened",
@@ -854,7 +904,11 @@ fn extract_all(
         what: "the extractor",
         timeout: Duration::from_secs(env.settings.extract_timeout_s),
         read_only: Vec::new(),
-        failed: |id, error| Event::Failed { id, error },
+        failed: |id, error| Event::Failed {
+            id,
+            error,
+            retry: false,
+        },
     };
     let ids: Vec<(i64, String)> = jobs
         .iter()
@@ -919,7 +973,7 @@ fn run_phase(
                 return Ok(Err(Outcome::Deferred(format!(
                     "memory: the host-wide budget cannot cover {} now",
                     phase.what
-                ))))
+                ))));
             }
         };
         cap_used = admitted.cap;
@@ -1267,7 +1321,7 @@ fn start_embed(
         Err(_) => {
             return Ok(Err(Outcome::Deferred(
                 "memory: the host-wide budget cannot cover the embedder now".into(),
-            )))
+            )));
         }
     };
     let peak_file = scratch.join("peak-e");
@@ -1519,8 +1573,10 @@ pub fn index_file(
         let mut offset = 0;
         for event in read_marks(&events, &mut offset)? {
             if let ("failed", Some(error)) = (event.event.as_str(), event.error) {
-                let conn = store::open_rw(&db)?;
-                store::set_status(&conn, id, &format!("failed: {error}"))?;
+                let mut conn = store::open_rw(&db)?;
+                let tx = conn.transaction()?;
+                clear_with_status(&tx, id, &format!("failed: {error}"))?;
+                tx.commit()?;
                 let _ = std::fs::remove_dir_all(&scratch);
                 return Ok(FileIndexed::Stopped(Outcome::Failed(error)));
             }
@@ -1665,8 +1721,15 @@ pub fn index_worker_with(
         };
         match event {
             Event::Start { .. } | Event::Progress { .. } | Event::OcrUnavailable { .. } => {}
-            Event::Failed { id, error } => {
-                store::set_status(&conn, id, &format!("failed: {error}"))?
+            Event::Failed { id, error, retry } => {
+                let status = if retry {
+                    "unreadable".into()
+                } else {
+                    format!("failed: {error}")
+                };
+                let tx = conn.transaction()?;
+                clear_with_status(&tx, id, &status)?;
+                tx.commit()?;
             }
             Event::OcrFailed { id, error } => {
                 // The text layer stays; the pages stay unread until the file changes.
@@ -1976,7 +2039,7 @@ mod tests {
             }
             let versions = crate::extract::extractor_versions();
             store::mark_stale_extractors(&conn, &versions).unwrap();
-            let s = scan(&mut conn, &files).unwrap();
+            let s = scan(&mut conn, &files, &[]).unwrap();
             let mut read: Vec<_> = s.jobs.iter().map(|job| job.path.clone()).collect();
             read.sort();
             assert_eq!(read, [export.abs, table.abs], "{recorded:?}");
@@ -1985,7 +2048,7 @@ mod tests {
                 store::set_status(&conn, job.id, "ok").unwrap();
             }
             store::mark_stale_extractors(&conn, &versions).unwrap();
-            let s = scan(&mut conn, &files).unwrap();
+            let s = scan(&mut conn, &files, &[]).unwrap();
             assert_eq!((s.unchanged, s.jobs.len()), (3, 0), "{recorded:?}: only once");
         }
     }
@@ -1997,22 +2060,22 @@ mod tests {
         let a = candidate(dir.path(), "a.md", b"# A\nalpha\n");
         let copy = candidate(dir.path(), "a (1).md", b"# A\nalpha\n");
         let fake = candidate(dir.path(), "movie.pdf", b"\x00\x00\x00ftyp");
-        let s = scan(&mut conn, &[a.clone(), copy.clone(), fake.clone()]).unwrap();
+        let s = scan(&mut conn, &[a.clone(), copy.clone(), fake.clone()], &[]).unwrap();
         assert_eq!((s.new, s.duplicates, s.skipped, s.jobs.len()), (1, 1, 1, 1));
         // A pending document is retried by the next scan; one marked ok is left alone.
         let id = s.jobs[0].id;
         assert_eq!(
-            scan(&mut conn, &[a.clone(), copy.clone(), fake.clone()])
+            scan(&mut conn, &[a.clone(), copy.clone(), fake.clone()], &[])
                 .unwrap()
                 .jobs
                 .len(),
             1
         );
         store::set_status(&conn, id, "ok").unwrap();
-        let s = scan(&mut conn, &[a.clone(), copy.clone(), fake.clone()]).unwrap();
+        let s = scan(&mut conn, &[a.clone(), copy.clone(), fake.clone()], &[]).unwrap();
         assert_eq!((s.unchanged, s.jobs.len()), (3, 0));
         // The original goes: its copy becomes the document and is read.
-        let s = scan(&mut conn, &[copy.clone(), fake.clone()]).unwrap();
+        let s = scan(&mut conn, &[copy.clone(), fake.clone()], &[]).unwrap();
         assert_eq!(s.removed, 1);
         assert_eq!(s.jobs.len(), 1);
         assert_eq!(s.jobs[0].path, copy.abs);
@@ -2020,7 +2083,7 @@ mod tests {
         store::set_status(&conn, s.jobs[0].id, "ok").unwrap();
         std::thread::sleep(Duration::from_millis(20));
         let changed = candidate(dir.path(), "a (1).md", b"# A\nalpha beta\n");
-        let s = scan(&mut conn, &[changed, fake]).unwrap();
+        let s = scan(&mut conn, &[changed, fake], &[]).unwrap();
         assert_eq!((s.changed, s.jobs.len()), (1, 1));
     }
 
@@ -2137,7 +2200,11 @@ mod tests {
                     what: "the worker",
                     timeout: Duration::from_secs(5),
                     read_only: Vec::new(),
-                    failed: |id, error| Event::Failed { id, error },
+                    failed: |id, error| Event::Failed {
+                        id,
+                        error,
+                        retry: false,
+                    },
                 };
                 run_phase(
                     &env,
@@ -2236,7 +2303,11 @@ mod tests {
             what: "the extractor",
             timeout: Duration::from_secs(5),
             read_only: vec![dir.path().join("ocr")],
-            failed: |id, error| Event::Failed { id, error },
+            failed: |id, error| Event::Failed {
+                id,
+                error,
+                retry: false,
+            },
         };
         // The stand-in exits without reading anything, so the run fails; its scope is what counts.
         let _ = run_phase(
@@ -2310,7 +2381,11 @@ mod tests {
             what: "the extractor",
             timeout: Duration::from_secs(5),
             read_only: Vec::new(),
-            failed: |id, error| Event::Failed { id, error },
+            failed: |id, error| Event::Failed {
+                id,
+                error,
+                retry: false,
+            },
         };
         let outcome = run_phase(
             &env,
@@ -2457,6 +2532,7 @@ mod tests {
             &path,
             &Event::Failed {
                 id: 8,
+                retry: false,
                 error: "bad".into(),
             },
         )
@@ -2501,6 +2577,7 @@ mod tests {
             &path,
             &Event::Failed {
                 id: 3,
+                retry: false,
                 error: "bad".into(),
             },
         )
@@ -2578,6 +2655,7 @@ mod tests {
             &events,
             &Event::Failed {
                 id: 5,
+                retry: false,
                 error: "killed".into(),
             },
         )

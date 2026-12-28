@@ -20,7 +20,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::collections::Collection;
-use crate::embed::{from_blob, Embed, QUERY_PREFIX};
+use crate::embed::{Embed, QUERY_PREFIX, from_blob};
 use crate::store::{self, is_cjk};
 
 /// RRF's k.
@@ -367,7 +367,7 @@ impl Searcher {
             }
             let opened = &self.opened[*i];
             let row = opened.conn.query_row(
-                "SELECT c.doc_id, c.ord, c.loc, c.page_first, c.line_first, c.line_last, c.text, d.path, c.heading FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.id = ?",
+                "SELECT c.doc_id, c.ord, c.loc, c.page_first, c.line_first, c.line_last, c.text, d.path, c.heading FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.id = ? AND d.status = 'ok'",
                 [id],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?, r.get::<_, Option<u32>>(3)?, r.get::<_, Option<u32>>(4)?, r.get::<_, Option<u32>>(5)?, r.get::<_, String>(6)?, r.get::<_, String>(7)?, r.get::<_, String>(8)?)),
             );
@@ -449,7 +449,9 @@ pub fn join_overlapping(first: &str, second: &str) -> String {
 }
 
 fn bm25(conn: &Connection, table: &str, query: &str, depth: usize) -> Result<Vec<(i64, i64, f64)>> {
-    let sql = format!("SELECT f.rowid, c.doc_id, bm25({table}, 2.0, 1.0, 1.0) AS s FROM {table} f JOIN chunks c ON c.id = f.rowid WHERE {table} MATCH ? ORDER BY s LIMIT ?");
+    let sql = format!(
+        "SELECT f.rowid, c.doc_id, bm25({table}, 2.0, 1.0, 1.0) AS s FROM {table} f JOIN chunks c ON c.id = f.rowid JOIN documents d ON d.id = c.doc_id WHERE d.status = 'ok' AND {table} MATCH ? ORDER BY s LIMIT ?"
+    );
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt.query_map(rusqlite::params![query, depth as i64], |r| {
         Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -458,7 +460,7 @@ fn bm25(conn: &Connection, table: &str, query: &str, depth: usize) -> Result<Vec
 }
 
 fn load_vectors(conn: &Connection, dim: usize) -> Result<Vec<(i64, Vec<f32>)>> {
-    let mut stmt = conn.prepare("SELECT id, vector FROM chunks WHERE vector IS NOT NULL")?;
+    let mut stmt = conn.prepare("SELECT c.id, c.vector FROM chunks c JOIN documents d ON d.id = c.doc_id WHERE c.vector IS NOT NULL AND d.status = 'ok'")?;
     let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?)))?;
     Ok(rows
         .filter_map(|r| r.ok())
@@ -755,10 +757,12 @@ mod tests {
         let query = "Replacing punctured tires";
         let filters = Filters::default();
         let weight = crate::config::Settings::default().bm25_weight;
-        assert!(searcher
-            .search(query, 1, &filters, None, weight)?
-            .hits
-            .is_empty());
+        assert!(
+            searcher
+                .search(query, 1, &filters, None, weight)?
+                .hits
+                .is_empty()
+        );
         let answer = searcher.search(query, 1, &filters, Some(&embedder), weight)?;
         let hit = answer.hits.first().expect("expected a semantic match");
         assert_eq!((hit.rel.as_str(), hit.page), ("manual-b.pdf", Some(2)));

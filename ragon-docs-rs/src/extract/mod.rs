@@ -263,7 +263,7 @@ pub fn extract_bytes(
         Kind::Pdf => {
             return Ok(pdf_extracted(
                 readers.pdf()?.extract_bytes(bytes, max_pages)?,
-            ))
+            ));
         }
         Kind::Docx => office::docx(bytes)?,
         Kind::Odt => office::odt(bytes)?,
@@ -348,6 +348,8 @@ pub enum Event {
     Failed {
         id: i64,
         error: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        retry: bool,
     },
     Progress {
         id: i64,
@@ -405,6 +407,10 @@ pub fn worker(jobs: &Path, out: &Path, lib_dir: &Path) -> Result<()> {
             Err(error) => emit(&Event::Failed {
                 id: job.id,
                 error: format!("{error:#}"),
+                retry: error.downcast_ref::<std::io::Error>().is_some_and(|error| {
+                    use std::io::ErrorKind::{InvalidData, InvalidInput, UnexpectedEof};
+                    !matches!(error.kind(), InvalidData | InvalidInput | UnexpectedEof)
+                }),
             })?,
         }
     }
