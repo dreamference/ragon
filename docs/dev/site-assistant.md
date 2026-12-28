@@ -51,6 +51,11 @@ It needs a model server on port 8000 and, for the microphone, the speech sidecar
    the language's words for "or later" (`OR_MORE`). Two figures of one kind must stand in the same order, with the same
    names beside them; where a language turns two counts around, the words for what they count are in `COUNTED`. Words
    that are in neither table send the visitor to the English text.
+   The products are compared line by line: a cell of a table and each bar in it are lines of their own, so a figure keeps
+   the product of its row and of its bar. A line must name the same products as the English one, on the same side of
+   each measurement. The names come from the English pages (`products`): what labels a bar, and what stands in the
+   first cell of a row with a measurement and is left as it is by the translations. A new machine or engine in a table
+   needs no line there.
 6. `NONE` becomes the panel's "don't know, ask here" line with links to the likely pages. A reply the model did
    not finish (`finish_reason` other than `stop`) is dropped. One time limit (60 seconds) covers all calls; a
    `wait` event before each call, which the panel ignores, keeps it from giving up.
