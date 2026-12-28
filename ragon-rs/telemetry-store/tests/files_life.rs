@@ -260,7 +260,9 @@ fn restored_producers_have_a_registered_name_and_a_limit() {
 fn a_counters_file_over_its_size_limit_is_a_damaged_one() {
     for (bytes, written) in [(1 << 20, 6), ((1 << 20) + 1, 1)] {
         let (_logs, dir) = store_dir();
-        let saved = format!("{:bytes$}", r#"{"schema_version":1,"written":5}"#);
+        // Padded by hand: a format width may be at most 65535.
+        let text = r#"{"schema_version":1,"written":5}"#;
+        let saved = format!("{text}{}", " ".repeat(bytes - text.len()));
         fs::write(dir.join(COUNTERS_FILE), saved).unwrap();
         let mut writer = FileWriter::open(&dir, Limits::default(), T0).unwrap();
         writer.write(&spans(1), T0);

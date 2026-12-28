@@ -567,7 +567,9 @@ fn the_view_holds_a_limited_number_of_segments_the_newest_ones() {
 fn the_view_does_not_read_a_counters_file_over_its_size_limit() {
     let dir = tempfile::tempdir().unwrap();
     for (bytes, written) in [(1 << 20, 5), ((1 << 20) + 1, 0)] {
-        let saved = format!("{:bytes$}", r#"{"schema_version":1,"written":5}"#);
+        // Padded by hand: a format width may be at most 65535.
+        let text = r#"{"schema_version":1,"written":5}"#;
+        let saved = format!("{text}{}", " ".repeat(bytes - text.len()));
         fs::write(dir.path().join(COUNTERS_FILE), saved).unwrap();
         let overview = view::overview(dir.path(), 1_800_000_000_000, 1);
         assert_eq!(overview["written"], written, "{bytes} bytes");
