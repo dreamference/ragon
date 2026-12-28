@@ -12,6 +12,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -81,15 +82,57 @@ def test_completion_writes_a_script_for_ragon(binary, tmp_path, shell, registrat
         assert checked.returncode == 0, checked.stderr
 
 
+# Words of the launcher that Ragon runs on itself, and `claude`, a prompt until it is switched on.
+NEVER_OFFERED = {"content-debug", "ide-bridge", "relay-forward", "admin-exec", "claude"}
+
+
+def launcher_commands() -> set[str]:
+    """Every command of the launcher: the list its own dispatch is held to (ragon-rs/src/lib.rs)."""
+    source = (Path(__file__).parents[1] / "ragon-rs/src/lib.rs").read_text(encoding="utf-8")
+    listed = source.split("pub const LAUNCHER_SUBCOMMANDS: &[&str] = &[", 1)[1].split("];", 1)[0]
+    return set(re.findall(r'"([a-z-]+)"', listed))
+
+
+def helped_commands(text: str) -> set[str]:
+    """The names under "Commands:" of `ragon --help`."""
+    listed = text.split("Commands:\n", 1)[1].split("\n\n", 1)[0]
+    return set(re.findall(r"^  ([a-z][a-z-]*)(?:  |$)", listed, re.MULTILINE)) - {"help"}
+
+
+def offered_commands(shell: str, script: str, folder: Path) -> set[str]:
+    """The words the script completes after `ragon `; bash is asked, zsh and fish are read."""
+    if shell == "bash":
+        path = folder / "ragon.bash"
+        path.write_text(script, encoding="utf-8")
+        ask = (
+            f'source "{path}"; COMP_WORDS=(ragon ""); COMP_CWORD=1; _ragon ragon "" ragon; '
+            'printf "%s\\n" "${COMPREPLY[@]}"'
+        )
+        ran = subprocess.run(
+            ["bash", "--norc", "-c", ask], capture_output=True, text=True, timeout=60
+        )
+        assert ran.returncode == 0, ran.stderr
+        return {word for word in ran.stdout.split() if not word.startswith("-")}
+    if shell == "zsh":
+        body = script.split("\n_ragon_commands() {", 1)[1].split("\n}", 1)[0]
+        return set(re.findall(r"^\s*'([a-z][a-z-]*):", body, re.MULTILINE))
+    return set(re.findall(r'-n "__fish_ragon_needs_command".* -a "([a-z][a-z-]*)"', script))
+
+
 @pytest.mark.xfail(
     strict=True, raises=AssertionError, reason="bug #3813: only Codex's commands are completed"
 )
-def test_completion_offers_ragons_own_commands(tmp_path, binary):
-    script = ragon(binary, tmp_path, "completion", "bash")
-    offered = {
-        line.strip(" )") for line in script.splitlines() if line.strip().startswith("ragon,")
-    }
-    assert {"ragon,night", "ragon,web", "ragon,refine"} <= offered
+@pytest.mark.parametrize("shell", ["bash", "zsh", "fish"])
+def test_completion_offers_ragons_own_commands(tmp_path, binary, shell):
+    helped = helped_commands(ragon(binary, tmp_path, "--help"))
+    if not {"exec", "resume"} <= helped:
+        pytest.fail(f"the help names no commands: {helped}")
+    offered = offered_commands(shell, ragon(binary, tmp_path, "completion", shell), tmp_path)
+    if not helped <= offered:
+        pytest.fail(f"{shell} misses commands of the help: {sorted(helped - offered)}")
+    missing = (launcher_commands() - NEVER_OFFERED) - offered
+    assert not missing, f"{shell} never completes {sorted(missing)}"
+    assert not NEVER_OFFERED & offered
 
 
 def test_refine_status_says_the_setting_and_where_it_comes_from(tmp_path, binary):
