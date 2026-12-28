@@ -36,7 +36,7 @@ claude plugin marketplace add /path/to/checkout     # or, inside Claude Code: /p
 claude plugin install ragon@ragon           # or: /plugin install ragon@ragon
 ```
 
-Claude Code asks for the plugin's settings (`max_parallel`, `allow_classes`) at enable time; the defaults are fine (`allow_classes` is `W1,L1,task`; drop `task` to switch the model-backed tool off, or name single classes such as `T1,T2`). Restart Claude Code or run `/reload-plugins`, then check `/plugin` and `/mcp` (server `ragon`, tools `lookup`, `run_test`, `git_log`, `diff_stat`, `watch`, `task` and `task_verdict`). To update after a pull: `claude plugin marketplace update ragon`, then `claude plugin update ragon@ragon`. To remove: `claude plugin uninstall ragon@ragon` and `claude plugin marketplace remove ragon`.
+Claude Code asks for the plugin's settings (`node`, `max_parallel`, `allow_classes`) at enable time; the defaults are fine (`allow_classes` is `W1,L1,task`; drop `task` to switch the model-backed tool off, or name single classes such as `T1,T2`). Restart Claude Code or run `/reload-plugins`, then check `/plugin` and `/mcp` (server `ragon`, tools `lookup`, `run_test`, `git_log`, `diff_stat`, `watch`, `task` and `task_verdict`). To update after a pull: `claude plugin marketplace update ragon`, then `claude plugin update ragon@ragon`. To remove: `claude plugin uninstall ragon@ragon` and `claude plugin marketplace remove ragon`.
 
 One session only, nothing persisted: `claude --plugin-dir /path/to/checkout/claude-plugin`.
 

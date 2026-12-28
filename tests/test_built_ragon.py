@@ -82,7 +82,7 @@ def test_the_executor_tests_start_the_installed_ragon_they_are_given(tmp_path: P
     output = outcome(tmp_path, *EXECUTOR, stop=False, **env)
     assert "a test tried to run the installed" not in output
     started = (tmp_path / "started").read_text(encoding="utf-8").splitlines()
-    assert len(started) == 22, output  # 18 cases, one of which starts it twice and one four times
+    assert len(started) == 18, output  # 17 cases, one of which starts it twice
     # The mark also lifts the ban on the model server's ports: the tests without it start nothing.
     output = outcome(tmp_path, "-m", "not installed_binary", *EXECUTOR, **env)
     assert re.search(r"^\d+ passed", output.splitlines()[-1]), output

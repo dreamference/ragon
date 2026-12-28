@@ -28,7 +28,6 @@ iana-time-zone = "0.1.64"
 ragon-airgapped = { path = "../airgapped", features = ["automation-reader"] }
 ragon-automations = { path = "../automations" }
 ragon-node-locator = { path = "../node-locator" }
-ragon-primary-store = { path = "../primary-store" }
 ragon-safegit = { path = "../safegit" }
 # Whom the installed node's service follows (its followed_primary), and the Windows service.
 ragon-supervisor = { path = "../supervisor" }

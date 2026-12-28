@@ -1140,9 +1140,9 @@ fn store_owner_account(codex_home: &Path) -> Option<String> {
     {
         return Some(uid.to_owned());
     }
-    let primary = ragon_primary_store::primary(codex_home).ok()??;
-    ragon_primary_store::read_bound(codex_home, &primary).ok()??
-        .pointer("/tokens/account_id")
+    let auth = read_json(codex_home.join("auth.json"))?;
+    let active = auth.get("active").and_then(Value::as_str)?;
+    auth.pointer(&format!("/entries/{active}/tokens/account_id"))
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)

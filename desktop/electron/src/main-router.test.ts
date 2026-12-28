@@ -1,6 +1,7 @@
-import { createHash, generateKeyPairSync, sign, X509Certificate } from "node:crypto";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
+import http from "node:http";
 import https from "node:https";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -297,7 +298,7 @@ function stubRagon(home: string, ...replies: Reply[]): string {
 const ofChat = (cwd: string) => ({ cwd, env: expect.objectContaining({ CODEX_THREAD_ID: thread }) });
 
 const cloudTask = { environmentId: "env-fixture", environmentLabel: "Fixture", branch: "topic", prompt: "Fix it" };
-let cloudNode: https.Server | null = null;
+let cloudNode: http.Server | null = null;
 let localWeb: https.Server | null = null;
 let renewalClock = 0;
 
@@ -317,7 +318,7 @@ const localWebTls = (() => {
   const host = Buffer.from("ragon-desktop.localhost", "ascii");
   const name = der(0x30, der(0x31, der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x04, 0x03]), der(0x0c, host))));
   const validity = der(0x30, der(0x17, Buffer.from("250101000000Z")), der(0x17, Buffer.from("491231235959Z")));
-  const san = der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), der(0x04, der(0x30, Buffer.concat([der(0x82, host), der(0x87, Buffer.from([127, 0, 0, 1]))]))));
+  const san = der(0x30, Buffer.from([0x06, 0x03, 0x55, 0x1d, 0x11]), der(0x04, der(0x30, der(0x82, host))));
   const tbs = der(0x30,
     der(0xa0, Buffer.from([0x02, 0x01, 0x02])),
     Buffer.from([0x02, 0x01, 0x01]),
@@ -400,7 +401,7 @@ async function stubLocalWeb(f: Fixture, routePath: string, answer: unknown) {
 async function stubCloud(agent: string, answer: unknown) {
   switchOn(agent, "remote_sessions");
   const asked: { call: string; key: string | undefined; body: unknown }[] = [];
-  const node = https.createServer(localWebTls, (request, response) => {
+  const node = http.createServer((request, response) => {
     let text = "";
     request.on("data", (chunk) => { text += chunk; });
     request.on("end", () => {
@@ -412,11 +413,7 @@ async function stubCloud(agent: string, answer: unknown) {
   cloudNode = node;
   await new Promise<void>((resolve) => { node.listen(0, "127.0.0.1", resolve); });
   vi.stubEnv("CODEX_CLOUD_TASKS_BASE_URL", `http://127.0.0.1:${(node.address() as AddressInfo).port}/backend-api`);
-  vi.stubEnv("RAGON_API_KEY", "sk-ragon-fixture");
-  const certificate = path.join(agent, "cloud-node.pem");
-  fs.writeFileSync(certificate, localWebTls.cert);
-  vi.stubEnv("CODEX_CA_CERTIFICATE", certificate);
-  vi.stubEnv("RAGON_CLUSTER_FINGERPRINT", new X509Certificate(localWebTls.cert).fingerprint256);
+  vi.stubEnv("RAGON_API_KEY", "fixture");
   return asked;
 }
 
@@ -1263,19 +1260,19 @@ const cases = {
   "cloud/environments": async ({ agent }) => {
     const asked = await stubCloud(agent, [{ id: "env-fixture", label: "Fixture", is_pinned: true, task_count: 2 }]);
     return [{}, value({ enabled: true, environments: [{ id: "env-fixture", label: "Fixture", isPinned: true, taskCount: 2 }], error: null }, () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/environments", key: "Bearer sk-ragon-fixture", body: null }]);
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/environments", key: "Bearer fixture", body: null }]);
     })];
   },
   "cloud/tasks": async ({ agent }) => {
     const asked = await stubCloud(agent, { items: [{ id: "task-fixture", title: "Fix it", task_status_display: { environment_label: "Fixture", latest_turn_status_display: { turn_status: "completed" } } }], cursor: "60" });
     return [{ cursor: "40" }, value({ enabled: true, tasks: [{ id: "task-fixture", title: "Fix it", environmentLabel: "Fixture", status: "completed" }], cursor: "60", error: null }, () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20&cursor=40", key: "Bearer sk-ragon-fixture", body: null }]);
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/list?limit=20&cursor=40", key: "Bearer fixture", body: null }]);
     })];
   },
   "cloud/create": async ({ agent }) => {
     const asked = await stubCloud(agent, { id: "task-fixture" });
     return [cloudTask, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "pending" }), () => {
-      expect(asked).toEqual([{ call: "POST /backend-api/wham/tasks", key: "Bearer sk-ragon-fixture", body: {
+      expect(asked).toEqual([{ call: "POST /backend-api/wham/tasks", key: "Bearer fixture", body: {
         new_task: { environment_id: "env-fixture", branch: "topic" },
         input_items: [{ type: "message", role: "user", content: [{ content_type: "text", text: "Fix it" }] }],
       } }]);
@@ -1284,7 +1281,7 @@ const cases = {
   "cloud/task": async ({ agent }) => {
     const asked = await stubCloud(agent, { current_assistant_turn: { turn_status: "completed" } });
     return [{ ...cloudTask, id: "task-fixture" }, value(expect.objectContaining({ ...cloudTask, id: "task-fixture", status: "completed" }), () => {
-      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/task-fixture", key: "Bearer sk-ragon-fixture", body: null }]);
+      expect(asked).toEqual([{ call: "GET /backend-api/wham/tasks/task-fixture", key: "Bearer fixture", body: null }]);
     })];
   },
 } satisfies Cases;

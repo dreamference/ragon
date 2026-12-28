@@ -699,27 +699,6 @@ def test_the_client_is_installed_from_the_release_checked_and_linked(tmp_path, r
     assert not (tmp_path / ".local/share/dreamference/venv").exists()
 
 
-@pytest.mark.parametrize(
-    ("held", "asked"), [((), False), (("auth.json",), False), (("primary.json",), True)]
-)
-def test_the_primarys_ca_is_trusted_only_for_a_home_whose_record_names_a_primary(
-    tmp_path, release_server, held, asked
-):
-    """A sign-in file without its record belongs to no primary: it reads as signed out."""
-    folder = tmp_path / ".ragon"
-    folder.mkdir()
-    for name in held:
-        (folder / name).write_text("{}", encoding="utf-8")
-    launcher = b'#!/bin/sh\necho "$*" >> "$HOME/ragon.log"\n'
-    server = release_server(binaries(launcher=launcher))
-    result = run_install(tmp_path, server, "--role", "client")
-    assert result.returncode == 0, result.stdout + result.stderr
-    log = tmp_path / "ragon.log"
-    called = log.read_text(encoding="utf-8") if log.exists() else ""
-    assert ("node remote trust-ca" in called) is asked
-    assert ("After ragon login, run: ragon node remote trust-ca" in result.stdout) is not asked
-
-
 def test_the_link_folder_is_named_when_it_is_not_on_the_path(tmp_path, release_server):
     result = run_install(tmp_path, release_server(binaries()), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr

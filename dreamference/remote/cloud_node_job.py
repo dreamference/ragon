@@ -183,9 +183,11 @@ class NodeJob:
     def execute(self, space: Space, job: dict[str, Any]) -> Outcome:
         """Sign in, clone, set up, run the prompt, take the diff."""
         try:
-            self.sandbox.prepare(job.get(MODEL_TOKEN))
-        except ValueError:
-            return Outcome(FAILED, error="The task's way to the model was not started.")
+            self.sandbox.prepare(space, job.get(MODEL_TOKEN))
+        except (OSError, ValueError) as refused:
+            full = Storage.full_error(refused)
+            unwritten = "The task's sign-in could not be written."
+            return Outcome(FAILED, error=DISK_FULL if full else unwritten)
         clone = [
             *GIT_SAFE,
             "clone",

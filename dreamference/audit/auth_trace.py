@@ -20,7 +20,6 @@ from urllib.request import urlopen
 
 from dreamference.audit.egress_trace import EgressTrace
 from dreamference.audit.strace_parser import StraceParser
-from dreamference.node.primary_sign_in import PrimarySignIn
 
 INFO_PATH: Final[str] = "/ragon/v1/info"
 CA_PATH: Final[str] = "/ragon/v1/ca.pem"
@@ -33,7 +32,6 @@ TRACED_SYSCALLS: Final[str] = "connect,sendto,sendmsg,sendmmsg,execve,write,writ
 # it makes the next call refresh (specs/DREAMFERENCE_AUTH.md §5.3).
 EXPIRED_AT: Final[int] = 1
 REFRESH: Final[str] = "refresh"
-API_KEY: Final[str] = "RAGON_API_KEY"
 
 
 class AuthTrace:
@@ -158,24 +156,29 @@ class AuthTrace:
 
     @classmethod
     def expire_access_token(cls, codex_home: str) -> bool:
-        """Make the access token of the bound sign-in stale, so the next call refreshes it.
+        """Make the stored access token stale, so the next call refreshes it.
 
         Args:
             codex_home: The throwaway `CODEX_HOME`.
 
         Returns:
-            bool: True when it was changed; False when the home is signed in nowhere.
+            bool: True when an entry was changed.
         """
         path = Path(codex_home, "auth.json")
-        with PrimarySignIn.lock(path):
-            document = PrimarySignIn.read(path)
-            binding = PrimarySignIn.read(path.with_name("primary.json"))
-            tokens = PrimarySignIn.tokens(document, binding, str(binding.get("primary_id")))
-            if not tokens.get("access_token"):
-                return False
-            tokens["access_token"] = _expired_jwt()
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        changed = False
+        entries = document.get("accounts") if isinstance(document.get("accounts"), dict) else {}
+        for entry in [document, *entries.values()]:
+            tokens = entry.get("tokens") if isinstance(entry, dict) else None
+            if isinstance(tokens, dict) and tokens.get("access_token"):
+                tokens["access_token"] = _expired_jwt()
+                changed = True
+        if changed:
             path.write_text(json.dumps(document), encoding="utf-8")
-        return True
+        return changed
 
     @classmethod
     def trace(
@@ -185,8 +188,7 @@ class AuthTrace:
 
         Args:
             ragon_bin: The `ragon` under test.
-            env: Its environment (throwaway `CODEX_HOME`, the model server). A `RAGON_API_KEY` in it
-                is left out: a run with a key of its own never opens the stored sign-in.
+            env: Its environment (throwaway `CODEX_HOME`, the model server, `RAGON_API_KEY`).
             work_dir: A scratch directory.
 
         Returns:
@@ -194,7 +196,6 @@ class AuthTrace:
         """
         username = f"audit-{uuid.uuid4().hex[:8]}"
         text = ""
-        env = {name: value for name, value in env.items() if name != API_KEY}
         codes: dict[str, int] = {}
         for label, args, stdin in cls.steps(username):
             if label == REFRESH:

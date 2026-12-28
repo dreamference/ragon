@@ -790,13 +790,12 @@ fn is_node_id(id: &str) -> bool {
         && groups.iter().all(|group| group.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)))
 }
 
-/// The primary this client signed in to (`primary.json`) and the CA it confirmed
-/// (`<ragon home>/authorities/<sha256>.pem`); None before either exists.
+/// The primary this client signed in to (the `active` entry of `auth.json`) and its CA pinned at
+/// first contact (`<ragon home>/nodes/<id>/ca.pem`); None before either exists.
 pub fn pinned_primary(ragon_home: &Path) -> Option<(String, PathBuf)> {
-    let bound = crate::auth::store::primary(ragon_home).ok()??;
-    let pem = ragon_home.join("authorities").join(format!("{}.pem", bound.authority_sha256));
-    let bytes = crate::auth::pin::read_file(&pem).ok()??;
-    (crate::auth::pin::fingerprint(std::str::from_utf8(&bytes).ok()?) == bound.authority_sha256).then_some((bound.primary_id, pem))
+    let id = crate::auth::switcher::read_state(ragon_home).ok()?.active?;
+    let pem = crate::auth::pin::path(ragon_home, &id);
+    pem.is_file().then_some((id, pem))
 }
 
 /// `ragon uninstall`'s step on Linux: every primary's CA out of the system store (A11). Nothing to
@@ -904,11 +903,12 @@ fn trust_user_store_for(
 /// `ragon node remote attach-check <address>`: every check of an attach, then one dial that sends
 /// the sign-in only after the node proved itself under the pinned CA.
 async fn attach_check(address: &str) -> Result<String, crate::remote_attach::Refusal> {
-    use crate::remote_attach::{Refusal, signed_plan, probe};
+    use crate::remote_attach::{Refusal, prepare, probe};
     let home = crate::auth::local::ragon_home().ok_or(Refusal::NoBearer)?;
     let (id, _) = pinned_primary(&home).ok_or(Refusal::NotPinned("the primary".to_string()))?;
-    let (plan, bearer) = signed_plan(&home, &id, address).await?;
-    probe(&plan, &bearer).await?;
+    let bearer = crate::auth::current_bearer();
+    let plan = prepare(std::env::consts::OS, &home, &id, address, bearer.as_deref(), None)?;
+    probe(&plan, bearer.as_deref().unwrap_or_default()).await?;
     Ok(format!("✅ {} accepted a session connection for the primary {id}.", plan.target.host))
 }
 
@@ -3841,18 +3841,17 @@ mod tests {
     }
 
     #[test]
-    fn the_pinned_primary_is_the_one_signed_in_to_and_its_confirmed_ca() {
+    fn the_pinned_primary_is_the_active_account_and_its_pinned_ca() {
         let home = std::env::temp_dir().join(format!("ragon-trust-home-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         std::fs::create_dir_all(&home).unwrap();
         assert_eq!(pinned_primary(&home), None);
-        crate::auth::test_sign_in::sign_in(&home, PRIMARY, &pem("A"), None);
-        let pem_path = home.join("authorities").join(format!("{}.pem", crate::auth::pin::fingerprint(&pem("A"))));
-        assert_eq!(pinned_primary(&home), Some((PRIMARY.to_string(), pem_path.clone())));
-        std::fs::write(&pem_path, pem("B")).unwrap();
-        assert_eq!(pinned_primary(&home), None, "another certificate than the confirmed one");
-        std::fs::remove_file(&pem_path).unwrap();
-        assert_eq!(pinned_primary(&home), None, "signed in but no CA kept");
+        crate::auth::switcher::set_active(&home, PRIMARY).unwrap();
+        assert_eq!(pinned_primary(&home), None, "signed in but no CA pinned yet");
+        let pem_path = crate::auth::pin::path(&home, PRIMARY);
+        std::fs::create_dir_all(pem_path.parent().unwrap()).unwrap();
+        std::fs::write(&pem_path, pem("A")).unwrap();
+        assert_eq!(pinned_primary(&home), Some((PRIMARY.to_string(), pem_path)));
         let _ = std::fs::remove_dir_all(&home);
     }
 

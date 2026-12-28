@@ -9,17 +9,14 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use base64::Engine;
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::{Value, json};
 
 use super::strings::{self, Key, Lang};
-#[path = "login.rs"]
-mod login;
-pub(crate) use login::{Login, reached};
-
-use super::{Info, pin, prove::{Candidate, Proven}, store};
+use super::{Info, pin, switcher};
 
 /// The OAuth client id the launcher sends; the primary records and counts it.
-pub(super) const CLIENT_ID: &str = "ragon-cli";
+const CLIENT_ID: &str = "ragon-cli";
 
 pub(super) enum TokenRefusal {
     PasswordChangeRequired,
@@ -41,12 +38,6 @@ impl TokenRefusal {
 /// What a command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Cmd {
-    Device,
-    Key,
-    Bind,
-    Form,
-    Look,
-    Logout,
     /// The two-choice prompt.
     Screen,
     /// A password grant (or account creation) with the username given; no password on the line.
@@ -61,9 +52,18 @@ pub enum Cmd {
     /// `--create` alone: the create form.
     CreateScreen,
     /// `ragon login status [--all]`.
-    Status,
+    Status {
+        /// List every primary's entry.
+        all: bool,
+    },
     /// `ragon login status --json`: what the desktop app's account window shows, as one JSON line.
     StatusJson,
+    /// `ragon login --reset-pin [--certificate <sha256>]`: trust the primary's changed certificate;
+    /// with the fingerprint, only that one (what the desktop app and the editor extension send).
+    ResetPin {
+        /// The fingerprint the user was asked about.
+        certificate: Option<String>,
+    },
     /// `ragon sessions [--revoke <id>]`.
     Sessions {
         /// The session to revoke, if one was named.
@@ -79,9 +79,9 @@ const LOGIN_USAGE: &str = "\
 usage: ragon login [--create] [--username <name> [--password-stdin]]
        ragon login --device-auth
        ragon login --with-api-key
-       ragon login status [--json]
+       ragon login status [--all | --json]
        ragon login sessions [--revoke <id>]
-       ragon login --primary <name or address> [--fingerprint <fp>] [--replace [--replaces <id>]]
+       ragon login --reset-pin [--certificate <sha256>]
 
 Signs in to your node. Without arguments it asks how.
 
@@ -91,15 +91,11 @@ Options:
   --password-stdin        Read the password from standard input (needs --username)
   --device-auth           Show a one-time code to approve on another device
   --with-api-key          Read an sk-ragon- key from standard input
-  --primary <choice>      Sign in at this primary: its name, or its address where discovery is blocked
-  --fingerprint <fp>      Confirm this primary's authority
-  --replace               Agree to replace the current sign-in
-  --replaces <id>         Only while that is the sign-in at the primary with this id
-  --look --json           Inspect the presented primary
-  --form-stdin --json     Read a sign-in or account creation form
+  --reset-pin             Trust the node's certificate after it changed
+  --certificate <sha256>  Trust it only if it has this fingerprint
 
 Commands:
-  status    Who is signed in here; --json is for programs
+  status    Who is signed in here; --all lists every node this machine knows, --json is for programs
   sessions  The machines signed in as you; --revoke signs one of them out";
 
 const LOGOUT_USAGE: &str = "\
@@ -135,18 +131,22 @@ pub fn help(which: &str, args: &[String]) -> Option<&'static str> {
 pub fn parse_login(args: &[String]) -> Result<Cmd, String> {
     let has = |flag: &str| args.iter().any(|arg| arg == flag);
     match args.first().map(String::as_str) {
-        Some("status") if args.len() == 2 && has("--json") => return Ok(Cmd::StatusJson),
-        Some("status") if args.len() == 1 => return Ok(Cmd::Status),
-        Some("status") => return Err("usage: ragon login status [--json]".into()),
+        Some("status") if has("--json") => return Ok(Cmd::StatusJson),
+        Some("status") => return Ok(Cmd::Status { all: has("--all") }),
         Some("sessions") => return parse_sessions(&args[1..]),
         _ => {}
     }
-    if args.len() == 1 {
-        match args[0].as_str() {
-            "--device-auth" => return Ok(Cmd::Device),
-            "--with-api-key" => return Ok(Cmd::Key),
-            _ => {}
-        }
+    if has("--device-auth") || has("--with-api-key") {
+        let mut forward = vec!["login".to_string()];
+        forward.extend(args.iter().cloned());
+        return Ok(Cmd::Forward(forward));
+    }
+    if has("--reset-pin") {
+        return match args {
+            [_] => Ok(Cmd::ResetPin { certificate: None }),
+            [reset, flag, value] if reset == "--reset-pin" && flag == "--certificate" => Ok(Cmd::ResetPin { certificate: Some(value.clone()) }),
+            _ => Err("usage: ragon login --reset-pin [--certificate <sha256>]".to_string()),
+        };
     }
     let mut username = None;
     let mut iter = args.iter();
@@ -206,13 +206,11 @@ pub struct Outcome {
     pub code: i32,
     /// Arguments to hand to Codex, issuer included, when the launcher's part is done.
     pub forward: Option<Vec<String>>,
-    /// Whether this computer is signed in or bound to the primary that was just asked.
-    pub(crate) bound: bool,
 }
 
 impl Outcome {
-    pub(crate) fn done(code: i32) -> Self {
-        Self { code, forward: None, bound: false }
+    fn done(code: i32) -> Self {
+        Self { code, forward: None }
     }
 }
 
@@ -262,15 +260,12 @@ pub struct Primary {
     /// What `/ragon/v1/info` said, when the gate has one.
     pub info: Option<Info>,
     /// An endpoint without a known Ragon identity explicitly answered 404 for its info route.
-    pub(super) info_not_found: bool,
+    info_not_found: bool,
     /// The node id tied to this client's pin, or this machine's id for loopback.
     pub(super) verified_node_id: Option<String>,
     home: PathBuf,
     client: reqwest::Client,
-    pub(super) candidate: Option<Candidate>,
-    pub(super) proof: Option<Proven>,
-    pub(super) previous: Option<store::Primary>,
-    agreed: bool,
+    ca_pem: Option<Vec<u8>>,
 }
 
 /// This machine's node id, when it is a node.
@@ -332,58 +327,90 @@ fn http_error(error: reqwest::Error) -> anyhow::Error {
 /// # Errors
 /// The client cannot be built or the node's certificate changed since it was pinned.
 pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
-    let asked = gate.trim_end_matches('/');
-    let mut gate = asked.to_owned();
+    let gate = gate.trim_end_matches('/').to_string();
     let route = crate::destination::require_direct(&gate, codex_home)?;
-    let bound = crate::proxy::overlay_binding().filter(|bound| bound.covers(&gate));
-    if crate::proxy::is_overlay_host(&gate) && bound.is_none() { bail!("{}", super::NO_PIN_OVERLAY); }
-    let builder = route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(super::start_timeout(&gate));
-    let client = match bound { Some(binding) => binding.apply(builder), None => builder }.build()?;
-    let previous = store::primary(codex_home)?;
+    let base = || route.apply(reqwest::Client::builder()).no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(10));
     let mut info = None;
-    let mut info_not_found = false;
-    let mut answered_plain = false;
-    let mut requires_tls = gate.starts_with("https://");
-    // A known primary over TLS is asked once, by its proof.
-    let response = if requires_tls && previous.is_some() { None } else { client.get(format!("{gate}/ragon/v1/info")).send().await.ok() };
-    if let Some(response) = response {
-        let status = response.status();
-        let body = super::document_text(response).await.unwrap_or_default();
-        info_not_found = status.as_u16() == 404 && previous.is_none() && pin::trusted_at(codex_home, &super::node_label(&gate))?.is_none();
-        if status.is_success() { info = super::parse_info(&body); }
-        if !requires_tls && (info.as_ref().is_some_and(|i| i.accounts) || super::https_required(status.as_u16(), &body)) {
-            requires_tls = true;
-            answered_plain = true;
-            gate = gate.replacen("http://", "https://", 1);
+    let mut ca_pem: Option<Vec<u8>> = None;
+    let mut verified_node_id = None;
+    // It answered without showing the authority this computer remembers.
+    let mut unproven = false;
+    let bound = crate::proxy::overlay_binding().filter(|bound| bound.covers(&gate));
+    let mut expects_info = bound.is_some();
+    if crate::proxy::is_overlay_host(&gate) && bound.is_none() {
+        // No first-use pin is ever taken over the overlay (REMOTE_ACCESS §16.4.2): nothing is asked.
+        bail!("{}", super::NO_PIN_OVERLAY);
+    }
+    if let Some(bound) = &bound {
+        ca_pem = Some(bound.ca_pem.clone());
+        if super::wants_pin(&gate) {
+            verified_node_id = Some(bound.node_id.clone());
+        }
+    } else if super::wants_pin(&gate) {
+        let lenient = base().danger_accept_invalid_certs(true).build().context("could not build the HTTP client")?;
+        if let Some(found) = get_text(&lenient, &format!("{gate}/ragon/v1/info")).await.as_deref().and_then(super::parse_info) {
+            if let Some(pem) = get_text(&lenient, &format!("{gate}/ragon/v1/ca.pem")).await.filter(|pem| pem.contains("BEGIN CERTIFICATE")) {
+                super::meet_at(codex_home, &gate, &found, &pem).await?;
+                ca_pem = Some(pem.into_bytes());
+            }
+            info = Some(found);
+        }
+        // A primary this computer remembers that does not show its authority now is asked with the
+        // remembered one: the system's store never stands in for it, or a password could go to
+        // whatever answers under the primary's name.
+        if ca_pem.is_none() {
+            let remembered = pin::trusted_at(codex_home, &super::node_label(&gate))?.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+            if let Some(id) = remembered {
+                expects_info = true;
+                let path = pin::path_at(codex_home, &id, &gate);
+                match std::fs::read(&path) {
+                    Ok(pem) => {
+                        ca_pem = Some(pem);
+                        unproven = info.take().is_some();
+                        verified_node_id = Some(id);
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error).with_context(|| format!("could not read the remembered certificate {}", path.display())),
+                }
+            }
         }
     }
-    // With a record, "no accounts" too counts only from the primary that proved itself.
-    if !requires_tls && previous.is_some() {
-        requires_tls = true;
-        gate = gate.replacen("http://", "https://", 1);
+    let mut builder = base();
+    if let Some(bound) = &bound {
+        builder = bound.apply(builder);
+    } else if let Some(pem) = &ca_pem {
+        verified_node_id = verified_node_id.or_else(|| info.as_ref().map(|found| found.node_id.clone()));
+        let trust = Trust { pem: pem.clone(), node: verified_node_id.clone(), at_door: pin::shows_door(&gate), system: false, any_name: false };
+        builder = crate::proxy::trusting(builder, &trust);
     }
-    let mut proof = None;
-    let mut candidate = None;
-    let mut verified_node_id = None;
-    let mut public_client = client;
-    if requires_tls && !info_not_found {
-        let found = Candidate::discover(codex_home, &gate).await.map_err(|error| {
-            // It answered over plain http just now and has no TLS: no sign-in goes there, and waiting changes nothing.
-            if !answered_plain || !error.is::<super::prove::Away>() { return error; }
-            let name = info.as_ref().map_or_else(|| super::node_label(asked), |info| info.node_name.clone());
-            anyhow::anyhow!(https_only_line(&name, asked))
-        })?;
-        public_client = found.public_client();
-        info = Some(found.info().clone());
-        verified_node_id = Some(found.info().node_id.clone());
-        proof = match &previous {
-            Some(binding) if found.matches(binding) => Some(found.clone().prove(binding.clone())?),
-            None => found.clone().confirm(std::env::var("RAGON_CLUSTER_FINGERPRINT").ok().as_deref()).ok(),
-            _ => None,
-        };
-        candidate = Some(found);
+    if verified_node_id.is_none()
+        && reqwest::Url::parse(&gate).is_ok_and(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+    {
+        verified_node_id = own_node_id();
     }
-    Ok(Primary { gate, info, info_not_found, verified_node_id, home: codex_home.into(), client: public_client, candidate, proof, previous, agreed: false })
+    let client = builder.build().context("could not build the HTTP client")?;
+    let mut info_not_found = false;
+    if info.is_none()
+        && let Ok(response) = client.get(format!("{gate}/ragon/v1/info")).send().await
+    {
+        let status = response.status();
+        info_not_found = !expects_info && status == reqwest::StatusCode::NOT_FOUND;
+        if status.is_success() {
+            info = response.text().await.ok().as_deref().and_then(super::parse_info);
+        }
+    }
+    if unproven
+        && info.is_none()
+        && let Err(error) = client.get(format!("{gate}/ragon/v1/info")).send().await
+        && error.is_connect()
+    {
+        bail!(
+            "{} answers, but not with the certificate this computer remembers. No password or key was sent to it. \
+             It may be another machine; ask the person who runs the primary. ({error})",
+            super::node_label(&gate)
+        );
+    }
+    Ok(Primary { gate, info, info_not_found, verified_node_id, home: codex_home.to_path_buf(), client, ca_pem })
 }
 
 /// `ragon login status --json`: one JSON line the desktop app's account window is drawn from
@@ -399,7 +426,7 @@ pub async fn connect(gate: &str, codex_home: &Path) -> anyhow::Result<Primary> {
 pub async fn status_json(gate: &str, codex_home: &Path, lang: Lang) -> Value {
     match connect(gate, codex_home).await {
         Ok(primary) => status_doc(&primary, lang).await,
-        Err(error) => offline_status(codex_home, super::node_label(gate), &error, lang),
+        Err(error) => status_error(super::node_label(gate.trim_end_matches('/')), &error, lang),
     }
 }
 
@@ -410,30 +437,62 @@ fn status_error(node: String, error: &anyhow::Error, lang: Lang) -> Value {
     doc["node"] = Value::String(node);
     doc["error"] = Value::String(format!("{error:#}"));
     if let Some(replaced) = error.downcast_ref::<pin::Replaced>() {
-        doc["replaced"] = json!({ "name": replaced.host, "certificate": replaced.fingerprint(), "fingerprint": super::prove::short_fingerprint(&replaced.fingerprint()) });
+        doc["replaced"] = json!({ "name": replaced.host, "certificate": replaced.fingerprint() });
     }
     doc
 }
 
-pub(crate) fn offline_status(home: &Path, node: String, error: &anyhow::Error, lang: Lang) -> Value {
-    let mut doc = status_error(node, error, lang);
-    fill_binding_status(&mut doc, home);
-    doc
+/// What is left to do after a command met a changed certificate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Met {
+    /// The new certificate is trusted: run the command again, once.
+    Trusted,
+    /// The command is done with this exit status.
+    Done(i32),
 }
 
-fn fill_binding_status(doc: &mut Value, home: &Path) {
-    let Ok(Some(record)) = store::primary(home) else { return };
-    doc["primary"] = json!(record.primary_name);
-    doc["primaryId"] = json!(record.primary_id);
-    doc["fingerprint"] = json!(super::prove::short_fingerprint(&record.authority_sha256));
-    if super::prove::environment_key().ok() != Some(None) { return }
-    if let Ok(Some(status)) = store::status(home) {
-        doc["signedIn"] = json!(status.primary.kind == Some(store::Kind::Account));
-        doc["apiKey"] = json!(status.primary.kind == Some(store::Kind::Key));
-        doc["apiKeyId"] = json!(status.primary.key_mark);
-        doc["user"] = json!(status.user);
-        doc["role"] = json!(status.role);
+/// A `login`, `logout` or `sessions` that ended with `error`. A changed certificate is what
+/// `login --reset-pin` came to trust and what `login status --json` reports; any other form asks
+/// about it at a terminal ([`ask_replaced`]).
+///
+/// # Errors
+/// `error` itself when it is another one, or when the user did not say yes; a certificate that is
+/// not the one `--certificate` names.
+pub fn met_replaced(which: &str, args: &[String], error: anyhow::Error, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Met> {
+    let Some(replaced) = error.downcast_ref::<pin::Replaced>() else { return Err(error) };
+    match if which == "login" { parse_login(args) } else { Ok(Cmd::LogoutAll) } {
+        Ok(Cmd::StatusJson) => {
+            writeln!(io.out, "{}", status_error(replaced.host.clone(), &error, Lang::detect()))?;
+            Ok(Met::Done(0))
+        }
+        Ok(Cmd::ResetPin { certificate }) => {
+            if certificate.is_some_and(|asked| !asked.eq_ignore_ascii_case(&replaced.fingerprint())) {
+                bail!("{} now presents another certificate than the one you were asked about. Nothing was changed.", replaced.host);
+            }
+            super::trust_replaced(codex_home, replaced)?;
+            writeln!(io.out, "The new certificate of {} is remembered.", replaced.host)?;
+            Ok(Met::Done(0))
+        }
+        _ if io.tty && ask_replaced(replaced, codex_home, io.input, io.out)? => Ok(Met::Trusted),
+        _ => Err(error),
     }
+}
+
+/// The one question about a changed certificate (FRONTDOOR OP24). Anything but a yes changes
+/// nothing. Returns whether the new certificate is trusted now.
+///
+/// # Errors
+/// The terminal or the store failed.
+pub fn ask_replaced(replaced: &pin::Replaced, codex_home: &Path, input: &mut dyn BufRead, out: &mut dyn Write) -> anyhow::Result<bool> {
+    write!(out, "{} [y/N] ", strings::fmt(Key::ReplacedAsk, &[&replaced.host]))?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+        return Ok(false);
+    }
+    super::trust_replaced(codex_home, replaced)?;
+    Ok(true)
 }
 
 fn status_base(lang: Lang) -> Value {
@@ -441,7 +500,7 @@ fn status_base(lang: Lang) -> Value {
         Key::ALL.iter().map(|key| (format!("{key:?}"), Value::String(strings::text(lang, *key).to_string()))).collect();
     json!({
         "lang": lang.code(), "text": text, "reachable": false, "accounts": false, "setup": false, "local": false,
-        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "primaryId": null, "apiKeyId": null, "error": null, "replaced": null, "firstTrust": null, "fingerprint": null,
+        "node": null, "primary": null, "company": false, "passwordLogin": false, "signedIn": false, "user": null, "role": null, "apiKey": false, "primaryId": null, "apiKeyId": null, "error": null, "replaced": null,
     })
 }
 
@@ -477,22 +536,6 @@ pub async fn status_doc(primary: &Primary, lang: Lang) -> Value {
         // names this machine's own id and follows no other, whichever account asks.
         doc["local"] = Value::Bool(info.follows.is_none() && is_this_machine(&info.node_id));
     }
-    fill_binding_status(&mut doc, &primary.home);
-    if let Some(candidate) = &primary.candidate {
-        let identity = candidate.description();
-        match &primary.previous {
-            None => doc["firstTrust"] = identity,
-            Some(bound) if !candidate.matches(bound) => {
-                if let Err(error) = candidate.clone().prove(bound.clone()) {
-                    doc["error"] = json!(error.to_string());
-                    if !candidate.door_unavailable(bound) { doc["replaced"] = identity; }
-                }
-                return doc;
-            }
-            _ => {}
-        }
-    }
-    if !doc["reachable"].as_bool().unwrap_or(false) { return doc }
     let entry = primary.entry();
     let session = entry.as_ref().and_then(|e| e.pointer("/tokens/access_token")).and_then(Value::as_str).is_some_and(|t| !t.is_empty());
     if session && let Some((user, role)) = entry.as_ref().and_then(claims_of) {
@@ -530,52 +573,18 @@ impl Primary {
         self.info.as_ref().map_or_else(|| super::node_label(&self.gate), |info| info.node_name.clone())
     }
 
-    pub(super) fn confirm_start(&mut self, home: &Path, interactive: bool, unattended: bool) -> anyhow::Result<&Proven> {
-        let candidate = self.candidate.clone().context("The primary did not present its identity.")?;
-        let proof = if let Some(previous) = &self.previous {
-            let proof = candidate.prove(previous.clone())?;
-            if !unattended { proof.remember_authority(home)?; }
-            proof
-        } else {
-            let fingerprint = std::env::var("RAGON_CLUSTER_FINGERPRINT").ok();
-            let confirmed = candidate.clone().confirm(fingerprint.as_deref());
-            let proof = match confirmed {
-                Ok(proof) => proof,
-                Err(_) if interactive && !unattended && fingerprint.is_none() => {
-                    let mut line = String::new();
-                    eprint!("{} [y/N] ", strings::fmt(Key::TrustAsk, &[&candidate.info().primary_name, &candidate.fingerprint()]));
-                    std::io::stderr().flush()?;
-                    std::io::stdin().read_line(&mut line)?;
-                    anyhow::ensure!(matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes"), strings::t(Key::NothingChanged));
-                    let fp = candidate.fingerprint();
-                    candidate.confirm(Some(&fp))?
-                }
-                Err(error) => return Err(error.context("Confirm the primary with ragon login --fingerprint or set RAGON_CLUSTER_FINGERPRINT.")),
-            };
-            if !unattended { proof.bind(home, None, false)?; }
-            proof
-        };
-        Ok(self.proof.insert(proof))
-    }
-
-    pub(super) fn proven(&self) -> anyhow::Result<&Proven> {
-        self.proof.as_ref().context("Sign in at this primary to confirm its authority.")
-    }
-
-    /// Why the stored sign-in is not used here: this computer knows a primary, and the one asked did
-    /// not prove itself as that.
-    fn unproven(&self) -> Option<anyhow::Error> {
-        let (bound, candidate) = (self.previous.as_ref()?, self.candidate.as_ref()?);
-        if self.proof.is_some() { return None; }
-        candidate.clone().prove(bound.clone()).err()
-    }
-
     fn entry(&self) -> Option<Value> {
-        self.proof.as_ref()?.entry(&self.home)
+        switcher::read_state(&self.home).ok()?.entries.get(&self.primary_id()).cloned()
     }
 
+    /// The bearer this machine presents: the entry's access token or stored key, else the
+    /// environment's key.
     fn bearer(&self) -> Option<String> {
-        self.proof.as_ref()?.bearer(&self.home)
+        let entry = self.entry();
+        let from = |pointer: &str| entry.as_ref()?.pointer(pointer)?.as_str().filter(|v| !v.is_empty()).map(str::to_string);
+        from("/tokens/access_token")
+            .or_else(|| from("/OPENAI_API_KEY"))
+            .or_else(|| super::api_key(std::env::var("RAGON_API_KEY").ok().as_deref(), std::env::var("OPENAI_API_KEY").ok().as_deref()))
     }
 
     /// The key stored for this primary by `ragon login --with-api-key`, when there is no session.
@@ -618,13 +627,13 @@ impl Primary {
     /// The gate cannot be reached.
     pub async fn claude_model(&self, key: &str) -> anyhow::Result<Probe> {
         let ask = |request: reqwest::RequestBuilder| request.bearer_auth(key).header("anthropic-version", "2023-06-01").send();
-        let response = ask(self.proven()?.request(reqwest::Method::GET, "/v1/models")?).await.map_err(http_error)?;
+        let response = ask(self.client.get(format!("{}/v1/models", self.gate))).await.map_err(http_error)?;
         let status = response.status().as_u16();
         let found = probe_answer(status, &response.text().await.unwrap_or_default());
         if !matches!(found, Probe::Model(_)) {
             return Ok(found);
         }
-        let empty = self.proven()?.request(reqwest::Method::POST, "/v1/messages")?.json(&json!({}));
+        let empty = self.client.post(format!("{}/v1/messages", self.gate)).json(&json!({}));
         let refused = ask(empty).await.map_err(http_error)?.status() == reqwest::StatusCode::UNAUTHORIZED;
         Ok(if refused { Probe::Refused } else { found })
     }
@@ -645,17 +654,19 @@ impl Primary {
 
     /// The file with the CA this connection trusts, for a client that needs it too.
     pub fn ca_file(&self) -> Option<PathBuf> {
-        self.proof.as_ref()?.ca_file(&self.home).ok()
+        if let Some(bound) = crate::proxy::overlay_binding().filter(|bound| bound.covers(&self.gate)) {
+            return Some(bound.ca_path);
+        }
+        self.ca_pem.as_ref()?;
+        let path = pin::path_at(&self.home, self.verified_node_id.as_deref()?, &self.gate);
+        path.is_file().then_some(path)
     }
 
     async fn refresh(&self) -> bool {
-        let Some(proof) = self.proof.as_ref() else { return false };
-        let expected = proof.binding();
         let Some(mut entry) = self.entry() else { return false };
         let Some(refresh) = entry.pointer("/tokens/refresh_token").and_then(Value::as_str).map(str::to_string) else { return false };
         let body = json!({ "grant_type": "refresh_token", "refresh_token": refresh, "client_id": CLIENT_ID });
-        let Some(request) = self.proof.as_ref().and_then(|peer| peer.request(reqwest::Method::POST, "/oauth/token").ok()) else { return false };
-        let Ok(response) = request.json(&body).send().await else { return false };
+        let Ok(response) = self.client.post(format!("{}/oauth/token", self.gate)).json(&body).send().await else { return false };
         if !response.status().is_success() {
             return false;
         }
@@ -668,7 +679,7 @@ impl Primary {
         }
         super::fill_account_id(&mut entry);
         entry["last_refresh"] = Value::String(chrono::Utc::now().to_rfc3339());
-        store::renew_bound(&self.home, &expected, &entry).is_ok()
+        switcher::save_entry(&self.home, &self.primary_id(), entry).is_ok()
     }
 
     /// A request with this machine's bearer; one refresh and retry when the gate says it expired.
@@ -679,15 +690,19 @@ impl Primary {
     /// [`Primary::authed`] with a JSON body.
     async fn authed_json(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> anyhow::Result<reqwest::Response> {
         let Some(bearer) = self.bearer() else { bail!("not signed in") };
-        let send = |bearer: String| -> anyhow::Result<_> {
-            let request = self.proven()?.request(method.clone(), path)?.bearer_auth(bearer);
-            Ok(match &body { Some(body) => request.json(body), None => request }.send())
+        let send = |bearer: String| {
+            let request = self.client.request(method.clone(), format!("{}{path}", self.gate)).bearer_auth(bearer);
+            match &body {
+                Some(body) => request.json(body),
+                None => request,
+            }
+            .send()
         };
-        let response = send(bearer)?.await.map_err(http_error)?;
+        let response = send(bearer).await.map_err(http_error)?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED && self.refresh().await
             && let Some(bearer) = self.bearer()
         {
-            return send(bearer)?.await.map_err(http_error);
+            return send(bearer).await.map_err(http_error);
         }
         Ok(response)
     }
@@ -697,7 +712,7 @@ impl Primary {
         if super::plain_to_another_machine(&self.gate) {
             return Ok(Err(TokenRefusal::Other(https_only_line(&self.primary_name(), &self.gate))));
         }
-        let response = self.proven()?.request(reqwest::Method::POST, path)?.json(&body).send().await.map_err(http_error)?;
+        let response = self.client.post(format!("{}{path}", self.gate)).json(&body).send().await.map_err(http_error)?;
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
         let json: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -749,7 +764,7 @@ impl Primary {
         if let Some(new_password) = new_password {
             body["new_password"] = json!(new_password);
         }
-        self.store(self.token_request("/oauth/token", body).await?).await
+        self.store(self.token_request("/oauth/token", body).await?)
     }
 
     /// Creates the account and stores the entry.
@@ -763,26 +778,18 @@ impl Primary {
     pub(super) async fn create_account_for(&self, username: &str, password: &str, desktop: bool) -> anyhow::Result<Result<(), String>> {
         let mut body = json!({ "username": username, "password": password, "client_id": CLIENT_ID, "machine": machine_name() });
         if desktop { body["surface"] = json!("desktop"); }
-        // An account that would then not be stored is not created either.
-        if !self.agreed && self.entry().is_some() && self.identity().is_none_or(|(user, _)| user != username) {
-            return Ok(Err(strings::fmt(Key::OtherAccount, &[&self.primary_name()])));
-        }
-        Ok(self.store(self.token_request("/ragon/v1/users", body).await?).await?.map_err(TokenRefusal::message))
+        Ok(self.store(self.token_request("/ragon/v1/users", body).await?)?.map_err(TokenRefusal::message))
     }
 
-    async fn store(&self, tokens: Result<Value, TokenRefusal>) -> anyhow::Result<Result<(), TokenRefusal>> {
+    fn store(&self, tokens: Result<Value, TokenRefusal>) -> anyhow::Result<Result<(), TokenRefusal>> {
         let tokens = match tokens {
             Ok(tokens) => tokens,
             Err(text) => return Ok(Err(text)),
         };
         let text = |key: &str| tokens.get(key).and_then(Value::as_str).unwrap_or_default();
         let entry = super::token_entry(text("id_token"), text("access_token"), text("refresh_token"));
-        let peer = self.proven()?;
-        Ok(if peer.save(&self.home, self.previous.as_ref(), &entry, self.agreed).await? {
-            Ok(())
-        } else {
-            Err(TokenRefusal::RefusedInWords(strings::fmt(Key::OtherAccount, &[&self.primary_name()])))
-        })
+        switcher::save_entry(&self.home, &self.primary_id(), entry)?;
+        Ok(Ok(()))
     }
 
     /// What the gate's `GET /ragon/v1/setup` says: whether the node still needs its first account
@@ -846,24 +853,8 @@ pub fn claims_of(entry: &Value) -> Option<(String, String)> {
     Some((name.to_string(), role.to_string()))
 }
 
-/// The sign-in this computer keeps, told without asking the primary; `None` when it knows no primary.
-pub(super) fn stored_line(home: &Path) -> Option<String> {
-    let bound = store::primary(home).ok()??;
-    if super::prove::environment_key().ok() != Some(None) { return Some("Using API key".to_string()); }
-    let stored = store::status(home).ok().flatten();
-    Some(match (bound.kind, stored.and_then(|status| Some((status.user?, status.role?)))) {
-        (None, _) => "Not signed in. Run ragon login.".to_string(),
-        (Some(store::Kind::Key), _) => format!("Using API key at {}", bound.primary_name),
-        (Some(store::Kind::Account), Some((user, role))) => format!("Signed in as {user} ({role}) at {}", bound.primary_name),
-        (Some(store::Kind::Account), None) => format!("Signed in at {}", bound.primary_name),
-    })
-}
-
 /// `ragon login status`: the line and the exit status.
 pub async fn status_line(primary: &Primary) -> (String, i32) {
-    if let Some(error) = primary.unproven() {
-        return (format!("{}\n{error:#}", stored_line(&primary.home).unwrap_or_default()), 1);
-    }
     let entry = primary.entry();
     let key_only = entry.as_ref().map_or(true, |e| e.pointer("/tokens/access_token").and_then(Value::as_str).is_none_or(str::is_empty))
         && primary.bearer().is_some();
@@ -897,14 +888,34 @@ pub async fn status_line(primary: &Primary) -> (String, i32) {
     (line, 0)
 }
 
+/// `ragon login status --all`: one line per entry, the active one marked.
+pub fn status_all_lines(codex_home: &Path) -> Vec<String> {
+    let state = switcher::read_state(codex_home).unwrap_or_default();
+    if state.entries.is_empty() {
+        return vec!["Not signed in. Run ragon login.".to_string()];
+    }
+    state
+        .entries
+        .iter()
+        .map(|(id, entry)| {
+            let mark = if state.active.as_deref() == Some(id.as_str()) { "*" } else { " " };
+            let who = claims_of(entry).map_or_else(
+                || if entry.get("OPENAI_API_KEY").and_then(Value::as_str).is_some() { "API key".to_string() } else { "signed in".to_string() },
+                |(user, role)| format!("{user} ({role})"),
+            );
+            format!("{mark} {id}: {who}")
+        })
+        .collect()
+}
+
 /// The auth line of `ragon doctor`, read from the entry alone.
 pub fn doctor_line(codex_home: &Path, primary_name: Option<&str>) -> String {
-    let saved = store::status(codex_home).ok().flatten();
-    let who = saved.as_ref().and_then(|s| Some((s.user.as_ref()?, s.role.as_ref()?)));
-    match (who, primary_name) {
+    let state = switcher::read_state(codex_home).unwrap_or_default();
+    let entry = state.active.as_ref().and_then(|id| state.entries.get(id));
+    match (entry.and_then(claims_of), primary_name) {
         (Some((user, role)), Some(name)) => format!("signed in as {user} ({role}) at {name}"),
         (Some((user, role)), None) => format!("signed in as {user} ({role})"),
-        (None, _) if saved.is_some() => "signed in with an API key".to_string(),
+        (None, _) if entry.is_some() => "signed in with an API key".to_string(),
         _ => "not signed in (run ragon login)".to_string(),
     }
 }
@@ -1065,8 +1076,8 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
             match choice.trim() {
                 "1" => account_form(primary, io, false).await?,
                 "2" => account_form(primary, io, true).await?,
-                "3" => return login::device(primary, io).await.map(Outcome::done),
-                "4" => return login::key(primary, io).await.map(Outcome::done),
+                "3" => return Ok(Outcome { code: 0, forward: Some(with_issuer(vec!["login".into(), "--device-auth".into()], &primary.gate)) }),
+                "4" => return Ok(Outcome { code: 0, forward: Some(vec!["login".into(), "--with-api-key".into()]) }),
                 _ => {
                     writeln!(io.out, "Choose 1, 2, 3 or 4.")?;
                     1
@@ -1079,32 +1090,36 @@ pub async fn run_login(primary: &Primary, cmd: Cmd, io: &mut Io<'_>) -> anyhow::
             let result = if create { primary.create_account(&username, &password).await } else { primary.sign_in(&username, &password).await };
             finish_sign_in(primary, result, io, create).await?
         }
-        Cmd::Status => {
-            let (line, code) = status_line(primary).await;
-            writeln!(io.out, "{line}")?;
-            // The line of an unproven primary names its certificate already.
-            if primary.unproven().is_none() && let Some(candidate) = &primary.candidate {
-                writeln!(io.out, "{}", candidate.fingerprint())?;
+        Cmd::Status { all } => {
+            if all {
+                for line in status_all_lines(&primary.home) {
+                    writeln!(io.out, "{line}")?;
+                }
+                0
+            } else {
+                let (line, code) = status_line(primary).await;
+                writeln!(io.out, "{line}")?;
+                code
             }
-            code
         }
         Cmd::StatusJson => {
             writeln!(io.out, "{}", status_doc(primary, Lang::detect()).await)?;
             0
         }
-        Cmd::Device => login::device(primary, io).await?,
-        Cmd::Key => login::key(primary, io).await?,
-        Cmd::Look | Cmd::Form | Cmd::Bind | Cmd::Logout => bail!("Unexpected sign-in operation."),
+        // A changed certificate never gets here (`met_replaced`): this one is the remembered one.
+        Cmd::ResetPin { .. } => {
+            writeln!(io.out, "The certificate of {} is the one this computer remembers.", super::node_label(&primary.gate))?;
+            0
+        }
         Cmd::Sessions { revoke } => sessions(primary, revoke.as_deref(), io).await?,
         Cmd::LogoutAll => logout_all(primary, io).await?,
-        Cmd::Forward(args) => return Ok(Outcome { code: 0, forward: Some(with_issuer(args, &primary.gate)), bound: false }),
+        Cmd::Forward(args) => return Ok(Outcome { code: 0, forward: Some(with_issuer(args, &primary.gate)) }),
     };
     Ok(Outcome::done(code))
 }
 
 /// Lists the user's sessions, or revokes one by the numeric id the list prints.
 async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> anyhow::Result<i32> {
-    if let Some(error) = primary.unproven() { return Err(error); }
     if primary.bearer().is_none() {
         writeln!(io.out, "Not signed in. Run ragon login.")?;
         return Ok(1);
@@ -1157,7 +1172,6 @@ async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> a
 
 /// `ragon logout --all`: revokes every session of the user, then the normal logout is Codex's.
 async fn logout_all(primary: &Primary, io: &mut Io<'_>) -> anyhow::Result<i32> {
-    if let Some(error) = primary.unproven() { return Err(error); }
     if primary.bearer().is_some() {
         let response = primary.authed(reqwest::Method::DELETE, "/ragon/v1/users/me/sessions").await?;
         if response.status().is_success() {
@@ -1177,34 +1191,6 @@ async fn logout_all(primary: &Primary, io: &mut Io<'_>) -> anyhow::Result<i32> {
 /// # Errors
 /// A usage message is printed and answered as status 2; connection and file errors come back.
 pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io: &mut Io<'_>) -> anyhow::Result<Outcome> {
-    if which == "login" {
-        return match Login::parse(args) {
-            Ok(login) => login.run(gate, codex_home, io).await,
-            Err(usage) => {
-                writeln!(io.out, "{usage}")?;
-                Ok(Outcome::done(2))
-            }
-        };
-    }
-    if which == "logout" && args.is_empty() {
-        if let Some(record) = store::primary(codex_home)? {
-            // The primary ends the session too when it answers; signing out here never waits on it.
-            let session = login::session_to_end(gate, codex_home, &record).await;
-            store::sign_out(codex_home, &record)?;
-            let ended = match session {
-                Some(request) => request.send().await.is_ok_and(|answer| answer.status().is_success()),
-                None => record.kind != Some(store::Kind::Account),
-            };
-            writeln!(io.out, "Signed out.")?;
-            if !ended {
-                writeln!(io.out, "{}", strings::fmt(Key::FormerSessionStays, &[&record.primary_name]))?;
-            }
-        } else {
-            store::sign_out_unbound(codex_home)?;
-            writeln!(io.out, "Signed out.")?;
-        }
-        return Ok(Outcome::done(0));
-    }
     let cmd = match which {
         "login" => parse_login(args),
         "logout" => Ok(parse_logout(args)),
@@ -1217,15 +1203,23 @@ pub async fn run(which: &str, args: &[String], gate: &str, codex_home: &Path, io
             return Ok(Outcome::done(2));
         }
     };
+    if let Cmd::Status { all: true } = cmd {
+        for line in status_all_lines(codex_home) {
+            writeln!(io.out, "{line}")?;
+        }
+        return Ok(Outcome::done(0));
+    }
     if let Cmd::StatusJson = cmd {
         writeln!(io.out, "{}", status_json(gate, codex_home, Lang::detect()).await)?;
         return Ok(Outcome::done(0));
     }
+    // A sign-in of 0.9.9-rc.1 to rc.3 is repaired before it is shown or used (G3).
+    let _ = switcher::fill_account_ids(codex_home);
     let primary = connect(gate, codex_home).await?;
     if let Cmd::LogoutAll = cmd {
         let code = logout_all(&primary, io).await?;
-        if code == 0 && let Some(bound) = &primary.previous { store::sign_out(codex_home, bound)?; }
-        return Ok(Outcome::done(code));
+        let forward = (code == 0).then(|| vec!["logout".to_string()]);
+        return Ok(Outcome { code, forward });
     }
     run_login(&primary, cmd, io).await
 }
@@ -1303,7 +1297,7 @@ async fn pair_signal(args: &[String], gate: &str, codex_home: &Path, profile: Op
     };
     // The private file first: a file that cannot be made private never costs a redeemed key.
     let mut file = create_secret_file(Path::new(&out)).with_context(|| format!("could not create {out}"))?;
-    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: Some(primary.proven()?.pem().to_vec()), node_id: primary.verified_node_id.clone() };
+    let redeemer = ragon_chat::bindings::Primary { gate: primary.gate.clone(), node: primary.node_name(), service_key, ca_pem: primary.ca_pem.clone(), node_id: primary.verified_node_id.clone() };
     let bound = match redeemer.redeem(code, SIGNAL_KIND, &identity).await {
         Ok(bound) => bound,
         Err(refused) => {
@@ -1562,7 +1556,7 @@ pub async fn run_pair_for_platform(
         return Ok(Outcome::done(1));
     };
     let minutes = doc.get("expires_in").and_then(Value::as_u64).map_or(60, |secs| secs.div_ceil(60));
-    let authority = primary.proof.as_ref().map(|peer| peer.pem()).map(|pem| ragon_chat::bindings::Authority { pem, node_id: primary.verified_node_id.as_deref() });
+    let authority = primary.ca_pem.as_deref().map(|pem| ragon_chat::bindings::Authority { pem, node_id: primary.verified_node_id.as_deref() });
     ragon_chat::bindings::write_primary(&codex_home.join("chat"), &primary.gate, &primary.node_name(), authority)?;
     let mut node_service_root = None;
     if kind == "telegram" {

@@ -46,7 +46,7 @@ fn event(payload: Value) -> Message {
 
 /// A stand-in for `ragon web`'s `/ws`: answers every call, and plays one turn for `turn/start`.
 /// Records what the bridge asked for on `seen`. `airgap` is the level asked of the user and of each
-/// thread, `elsewhere`: every `/ws` is refused with 403, or `sealed`: the user's level is `off` and every thread's `on`. `strangers` and
+/// thread, or `sealed`: the user's level is `off` and every thread's `on`. `strangers` and
 /// `strangers sealed` are `off` and `sealed` with `[features] messenger_groups` on. What came on
 /// `/ws/answers` is recorded as `{"answers": <message>}`.
 async fn fake_ragon_web(seen: tokio::sync::mpsc::UnboundedSender<Value>, airgap: &'static str) -> u16 {
@@ -206,7 +206,6 @@ async fn fake_ragon_web_keeping(
                     let read = tokio::io::AsyncReadExt::read(&mut stream, &mut request).await.unwrap_or(0);
                     let line = String::from_utf8_lossy(&request[..read]).lines().next().unwrap_or_default().to_string();
                     let thread = line.split_whitespace().nth(1).and_then(|path| path.split_once("?thread=")).map(|(_, id)| id.to_string());
-                    let airgap = if airgap == "elsewhere" { "off" } else { airgap };
                     let body = match (thread, airgap) {
                         (Some(thread), "seal-on-send") => {
                             let level = if checked_thread.swap(true, std::sync::atomic::Ordering::SeqCst) { "on" } else { "off" };
@@ -227,11 +226,6 @@ async fn fake_ragon_web_keeping(
                     let credential = header("authorization").or_else(|| header("cookie")).unwrap_or_default();
                     if let Some(tx) = &credentials {
                         let _ = tx.send(credential.clone());
-                    }
-                    if airgap == "elsewhere" {
-                        let mut refused = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
-                        *refused.status_mut() = tokio_tungstenite::tungstenite::http::StatusCode::FORBIDDEN;
-                        return Err(refused);
                     }
                     if refuse_bearer && credential.starts_with("Bearer ") {
                         let mut refused = tokio_tungstenite::tungstenite::handshake::server::ErrorResponse::new(None);
@@ -763,64 +757,6 @@ async fn a_bound_bridge_answers_with_its_key_and_falls_back_to_the_cookie_when_i
         assert_eq!(std::fs::read_to_string(state.join("signal-cli/keys")).unwrap(), "kept");
         daemon.abort();
     }
-}
-
-/// Once `ragon web` serves the bridge no more, the owner reads that it stopped; neither the device cookie
-/// nor another try answers in the key's place.
-#[tokio::test]
-async fn a_bridge_that_is_served_no_more_tells_its_owner_and_answers_nothing() {
-    let dir = Scratch(std::env::temp_dir().join(format!("ragon-signal-stopped-{}", std::process::id())));
-    let _ = std::fs::remove_dir_all(&dir.0);
-    let (state, log) = (dir.0.join("state"), dir.0.join("signal-cli.log"));
-    std::fs::create_dir_all(&state).unwrap();
-    let (seen_tx, mut seen) = tokio::sync::mpsc::unbounded_channel();
-    let (cred_tx, mut creds) = tokio::sync::mpsc::unbounded_channel();
-    let port = fake_ragon_web_with(seen_tx, "elsewhere", false, Some(cred_tx)).await;
-    Config {
-        mode: Mode::Dedicated,
-        account: "+15550000".to_string(),
-        own_uuid: Some("bridge".to_string()),
-        owner: Some(Owner { aci: "owner".to_string(), fingerprint: "fp-owner".to_string() }),
-        binding: None,
-        port,
-        node: "test-node".to_string(),
-        signal_cli: support::python(),
-        signal_cli_args: support::fixture(Some(&log), &dedicated_messages(), true),
-        signal_cli_env: vec![],
-        signal_cli_version: "0.14.9".to_string(),
-        vision: false,
-        instance: None,
-        user: None,
-        delivery: Delivery::Edit,
-    }
-    .save(&state)
-    .unwrap();
-    ragon_signal::state::save_cookie(&state, "ragon_device=test").unwrap();
-    let binding = ragon_signal::state::AccountBinding { username: "ada".into(), key: "sk-ragon-bound".into(), identity: "+15550000".into() };
-    ragon_signal::state::save_binding(&state, &binding).unwrap();
-    let runtime = dir.0.join("run");
-    let daemon = tokio::spawn({
-        let (state, runtime) = (state.clone(), runtime.clone());
-        async move { ragon_signal::serve::serve(&state, Some(&runtime)).await }
-    });
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        let text = std::fs::read_to_string(&log).unwrap_or_default();
-        if text.contains("This bridge has stopped") {
-            assert!(!text.contains("The answer is"), "{text}");
-            break;
-        }
-        assert!(tokio::time::Instant::now() < deadline, "no notice; signal-cli saw:\n{text}");
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    while let Ok(credential) = creds.try_recv() {
-        assert_eq!(credential, "Bearer sk-ragon-bound");
-    }
-    // The look for new reports runs on its own clock and carries nothing of the owner's.
-    while let Ok(asked) = seen.try_recv() {
-        assert!(asked["http"].as_str().is_some_and(|line| line.starts_with("GET /api/automations/reports?")), "asked: {asked}");
-    }
-    daemon.abort();
 }
 
 /// AUTH §14.1 / the 0.9.9.2 storage rule: a bound bridge keeps its conversation in the account's

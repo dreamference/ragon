@@ -102,10 +102,3 @@ it("keeps a pairing code typed while the one before it is claimed", async () => 
   await act(async () => claimed(null));
   expect(code.value).toBe("EFGH-6789");
 });
-
-it("says to pair again when the sign-in it was opened with was replaced", async () => {
-  await act(async () => bridge.listener!({ closed: true, replaced: true }));
-  expect(host.querySelector("[role=status]")!.textContent).toMatch(/Pair the device again/);
-  await act(async () => bridge.listener!({ closed: true }));
-  expect(host.querySelector("[role=status]")!.textContent).toBe("The remote connection closed.");
-});

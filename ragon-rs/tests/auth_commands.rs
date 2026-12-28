@@ -7,11 +7,6 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
-#[path = "../src/auth/test_sign_in.rs"]
-#[allow(dead_code)]
-mod test_sign_in;
-#[path = "support/tls_gate.rs"]
-mod tls_gate;
 
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
@@ -25,7 +20,7 @@ use ragon_launcher::auth::commands::{self, Cmd, Io};
 use ragon_launcher::auth::screen;
 use ratatui::{buffer::Buffer, layout::Rect};
 use ragon_launcher::auth::strings::{self, Key, Lang};
-use ragon_launcher::auth::{pin, store, token_entry};
+use ragon_launcher::auth::switcher;
 use serde_json::{Value, json};
 
 fn tempdir(name: &str) -> PathBuf {
@@ -35,36 +30,22 @@ fn tempdir(name: &str) -> PathBuf {
     dir
 }
 
-fn jwt(primary: &str, user: &str, role: &str) -> String {
+fn jwt(user: &str, role: &str) -> String {
     let enc = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
-    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"sub": format!("uid-{user}"), "preferred_username": user, "https://ragon.dev/auth": {"org": primary}, "https://api.openai.com/auth": {"chatgpt_plan_type": role, "chatgpt_account_id": format!("uid-{user}")}})))
+    format!("{}.{}.sig", enc(json!({"alg": "none"})), enc(json!({"preferred_username": user, "https://api.openai.com/auth": {"chatgpt_plan_type": role, "chatgpt_account_id": format!("uid-{user}")}})))
 }
 
 /// A stub primary: answers the routes the commands use and records `METHOD path body`.
 struct Stub {
     gate: String,
-    /// Its authority; empty for a server without TLS.
-    ca_pem: String,
     seen: Arc<Mutex<Vec<String>>>,
-}
-
-impl Stub {
-    /// A server without TLS, which has no accounts or is none of Ragon's.
-    fn plain(gate: String) -> Self {
-        Self { gate, ca_pem: String::new(), seen: Arc::default() }
-    }
 }
 
 fn stub(taken: &'static [&'static str]) -> Stub {
     stub_with_setup(taken, true, true)
 }
 
-fn stub_with_setup(taken: &'static [&'static str], first_open: bool, local: bool) -> Stub {
-    stub_of("p1", taken, first_open, local)
-}
-
-/// The primary `id`, whose fingerprint this process confirms at a first contact.
-fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: bool, local: bool) -> Stub {
+fn stub_with_setup(taken: &'static [&'static str], mut first_open: bool, local: bool) -> Stub {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let gate = format!("http://{}", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -102,27 +83,26 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
             let parsed: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
             let user = parsed.get("username").and_then(Value::as_str).unwrap_or("");
             let (status, answer) = match (method.as_str(), path.as_str()) {
-                ("GET", "/ragon/v1/info") => (200, json!({"node_id": id, "node_name": "box", "primary_id": id, "primary_name": "main-box", "accounts": true, "follows": null})),
+                ("GET", "/ragon/v1/info") => (200, json!({"node_id": "n1", "node_name": "box", "primary_id": "p1", "primary_name": "main-box", "accounts": true})),
                 ("POST", "/oauth/token") if parsed["refresh_token"] == "down" => (503, json!({"error": {"message": "authentication server unreachable", "type": "invalid_request_error", "param": null, "code": "accounts_unavailable"}})),
                 ("POST", "/oauth/token") if parsed["grant_type"] == "refresh_token" && parsed["refresh_token"] == "rt-old" => {
-                    (200, json!({"id_token": jwt(id, "ann", "user"), "access_token": "at", "refresh_token": "rt-new"}))
+                    (200, json!({"id_token": jwt("ann", "user"), "access_token": "at", "refresh_token": "rt-new"}))
                 }
                 ("POST", "/oauth/token") if parsed["grant_type"] == "refresh_token" && parsed["refresh_token"] == "rt" => {
-                    (200, json!({"id_token": jwt(id, "ann", "user"), "access_token": "at", "refresh_token": "rt"}))
+                    (200, json!({"id_token": jwt("ann", "user"), "access_token": "at", "refresh_token": "rt"}))
                 }
                 ("POST", "/oauth/token") if parsed["password"] == "right" => {
-                    (200, json!({"id_token": jwt(id, user, "user"), "access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "Bearer"}))
+                    (200, json!({"id_token": jwt(user, "user"), "access_token": "at", "refresh_token": "rt", "expires_in": 3600, "token_type": "Bearer"}))
                 }
                 ("POST", "/oauth/token") => (401, json!({"error": "invalid_grant"})),
                 ("POST", "/ragon/v1/users") if taken.contains(&user) => (409, json!({"error": "taken"})),
                 ("POST", "/ragon/v1/users") => {
                     first_open = false;
-                    (200, json!({"id_token": jwt(id, user, "admin"), "access_token": "at", "refresh_token": "rt"}))
+                    (200, json!({"id_token": jwt(user, "admin"), "access_token": "at", "refresh_token": "rt"}))
                 }
                 ("GET", "/ragon/v1/setup") => (200, json!({"setup": first_open, "local": local, "node": "main-box"})),
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("down") => (401, json!({"error": {"message": "authentication server unreachable", "type": "invalid_request_error", "param": null, "code": "accounts_unavailable"}})),
                 ("GET", me) if me.starts_with("/ragon/v1/users/me") && auth.ends_with("dead") => (401, json!({"error": "invalid_token"})),
-                ("GET", "/ragon/v1/users/me") if auth.contains("sk-ragon-answers-") => (auth.rsplit('-').next().unwrap().parse().unwrap(), json!({})),
                 ("GET", "/ragon/v1/users/me") if auth.ends_with("at") => (200, json!({"username": "ann", "role": "user"})),
                 ("GET", "/ragon/v1/users/me") => (200, json!({"username": "bot", "role": "user"})),
                 ("GET", "/ragon/v1/users/me/sign-in-methods") if taken.contains(&"signal-password") => {
@@ -145,17 +125,14 @@ fn stub_of(id: &'static str, taken: &'static [&'static str], mut first_open: boo
                     (403, json!({"error": {"code": "invalid_password", "message": "The password is wrong."}}))
                 }
                 ("POST", "/ragon/v1/bindings") => (200, json!({"code": "ABC234", "chat_kind": parsed["chat_kind"], "expires_in": 3600})),
-                ("DELETE", _) | ("POST", "/oauth/revoke") => (200, json!({})),
+                ("DELETE", _) => (200, json!({})),
                 _ => (404, json!({})),
             };
             let text = answer.to_string();
             let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
         }
     });
-    let front = tls_gate::TlsGate::before(&gate);
-    // SAFETY: each test runs in a process of its own.
-    unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&front.ca_pem)) };
-    Stub { gate: front.gate, ca_pem: front.ca_pem, seen }
+    Stub { gate, seen }
 }
 
 async fn run(which: &str, args: &[&str], stub: &Stub, home: &PathBuf, stdin: &str) -> (commands::Outcome, String) {
@@ -176,12 +153,12 @@ async fn a_refresh_keeps_the_successor_the_primary_sends() {
     edit_tokens(&home, json!({"account_id": "uid-ann", "access_token": "dead", "refresh_token": "rt-old"}));
     let (status, line) = run("sessions", &[], &stub, &home, "").await;
     assert_eq!(status.code, 0, "{line}");
-    let tokens = entry(&home)["tokens"].clone();
+    let tokens = switcher::read_state(&home).unwrap().entries["p1"]["tokens"].clone();
     assert_eq!(tokens["refresh_token"], "rt-new");
 }
 
 #[test]
-fn the_forms_are_parsed_and_every_sign_in_is_the_launchers_own() {
+fn the_forms_are_parsed_and_the_codex_ones_forwarded() {
     let args = |list: &[&str]| list.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     assert_eq!(commands::parse_login(&[]), Ok(Cmd::Screen));
     assert_eq!(commands::parse_login(&args(&["--create"])), Ok(Cmd::CreateScreen));
@@ -190,14 +167,19 @@ fn the_forms_are_parsed_and_every_sign_in_is_the_launchers_own() {
         Ok(Cmd::Password { username: "ann".into(), create: false, stdin: true })
     );
     assert!(commands::parse_login(&args(&["--password-stdin"])).is_err());
-    assert_eq!(commands::parse_login(&args(&["status"])), Ok(Cmd::Status));
-    assert!(commands::parse_login(&args(&["status", "--all"])).is_err(), "there is one sign-in");
+    assert_eq!(commands::parse_login(&args(&["status", "--all"])), Ok(Cmd::Status { all: true }));
     assert_eq!(commands::parse_login(&args(&["status", "--json"])), Ok(Cmd::StatusJson));
-    assert!(commands::parse_login(&args(&["--reset-pin"])).is_err());
+    assert_eq!(commands::parse_login(&args(&["--reset-pin"])), Ok(Cmd::ResetPin { certificate: None }));
+    assert_eq!(commands::parse_login(&args(&["--reset-pin", "--certificate", "0f"])), Ok(Cmd::ResetPin { certificate: Some("0f".into()) }));
+    assert!(commands::parse_login(&args(&["--reset-pin", "--certificate"])).is_err());
     assert_eq!(commands::parse_sessions(&args(&["--revoke", "s1"])), Ok(Cmd::Sessions { revoke: Some("s1".into()) }));
     assert_eq!(commands::parse_logout(&args(&["--all"])), Cmd::LogoutAll);
-    assert_eq!(commands::parse_login(&args(&["--device-auth"])), Ok(Cmd::Device));
-    assert_eq!(commands::parse_login(&args(&["--with-api-key"])), Ok(Cmd::Key));
+    let Ok(Cmd::Forward(device)) = commands::parse_login(&args(&["--device-auth"])) else { panic!("device auth is forwarded") };
+    assert_eq!(
+        commands::with_issuer(device, "https://box.local:8000/"),
+        args(&["login", "--device-auth", "--experimental_issuer", "https://box.local:8000"])
+    );
+    assert_eq!(commands::parse_login(&args(&["--with-api-key"])), Ok(Cmd::Forward(args(&["login", "--with-api-key"]))));
     assert_eq!(commands::parse_logout(&[]), Cmd::Forward(args(&["logout"])));
 }
 
@@ -209,10 +191,10 @@ fn help_names_every_form_and_only_answers_when_asked() {
         assert!(usage.starts_with(&format!("usage: ragon {which}")), "{usage}");
     }
     let login = commands::help("login", &args(&["--help"])).expect("a usage text");
-    for form in ["--create", "--username", "--password-stdin", "--device-auth", "--with-api-key", "status [--json]", "sessions [--revoke <id>]", "--primary", "--fingerprint", "--replace"] {
+    for form in ["--create", "--username", "--password-stdin", "--device-auth", "--with-api-key", "status [--all | --json]", "sessions [--revoke <id>]", "--reset-pin [--certificate <sha256>]"] {
         assert!(login.contains(form), "{form} is missing: {login}");
     }
-    assert_eq!(commands::help("login", &args(&["status"])), None);
+    assert_eq!(commands::help("login", &args(&["status", "--all"])), None);
     assert_eq!(commands::help("logout", &[]), None);
 }
 
@@ -222,261 +204,167 @@ async fn password_stdin_signs_in_and_status_names_the_user() {
     let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     assert_eq!(outcome.code, 0, "{out}");
     assert!(out.contains("Signed in as ann (user) at box (accounts kept by main-box)"), "{out}");
-    let record = store::primary(&home).unwrap().unwrap();
-    assert_eq!((record.primary_id.as_str(), record.kind), ("p1", Some(store::Kind::Account)));
-    assert_eq!(record.authority_sha256, pin::fingerprint(&stub.ca_pem));
-    assert_eq!(entry(&home)["tokens"]["refresh_token"], "rt");
-    assert_eq!(entry(&home)["tokens"]["account_id"], "uid-ann", "Codex refreshes only an entry with its account id");
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt");
+    assert_eq!(state.entries["p1"]["tokens"]["account_id"], "uid-ann", "Codex refreshes only an entry with its account id");
     let seen = stub.seen.lock().unwrap().join("\n");
     assert!(seen.contains("\"password\":\"right\""), "the password reaches the gate in the body only");
     let (status, line) = run("login", &["status"], &stub, &home, "").await;
     assert_eq!((status.code, line.contains("Signed in as ann (user) at box")), (0, true), "{line}");
+    let (_, all) = run("login", &["status", "--all"], &stub, &home, "").await;
+    assert_eq!(all.trim(), "* p1: ann (user)");
     assert_eq!(doctor(&home), "signed in as ann (user)");
 }
 
-/// The credential file as it is.
-fn entry(home: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(home.join("auth.json")).unwrap()).unwrap()
+/// An id token of the primary `org`.
+fn issued_by(org: &str) -> String {
+    let payload = json!({"preferred_username": "bob", "https://ragon.dev/auth": {"org": org}});
+    format!("e30.{}.sig", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(payload.to_string()))
 }
 
-/// The first line of an answer: `login status` says the primary's fingerprint below it.
-fn first_line(out: &str) -> &str {
-    out.lines().next().unwrap_or_default()
+/// Writes `auth.json` in the old layout, one entry and no `version`, and answers that entry.
+fn old_layout(home: &PathBuf, entry: Value) -> Value {
+    std::fs::write(home.join("auth.json"), entry.to_string()).unwrap();
+    entry
 }
 
+/// Bug #4769: the old layout's one entry was dropped by a sign-in at another primary.
 #[test]
-async fn a_file_of_an_older_release_is_signed_out_and_stays_until_a_sign_in() {
-    for old in [
-        json!({"version": 2, "active": "p1", "entries": {"p1": token_entry(&jwt("p1", "ann", "user"), "at", "rt")}}),
-        token_entry(&jwt("p1", "ann", "user"), "at", "rt"),
-        json!({"OPENAI_API_KEY": "key-of-nobody"}),
-    ] {
-        let (stub, home) = (stub(&[]), tempdir("older"));
-        std::fs::write(home.join("auth.json"), old.to_string()).unwrap();
-        assert!(matches!(auth::start(&stub.gate, &home, false).await, Ok(true)), "the start goes on");
-        let (status, line) = run("login", &["status"], &stub, &home, "").await;
-        assert_eq!((status.code, first_line(&line)), (1, "Not signed in. Run ragon login."));
-        assert_eq!(entry(&home), old, "nothing changed the file");
-        let confirmed = store::primary(&home).unwrap().unwrap();
-        assert_eq!((confirmed.primary_id.as_str(), confirmed.kind), ("p1", None));
-        let full = pin::fingerprint(&stub.ca_pem);
-        let (outcome, out) = run("login", &["--fingerprint", &full, "--json"], &stub, &home, "").await;
-        assert!(outcome.code == 0 && out.contains(r#""ok":true"#), "{out}");
-        assert_eq!(entry(&home), old, "a confirmation is no sign-in");
-        assert!(!stub.seen.lock().unwrap().iter().any(|request| request.contains("Bearer")), "nothing of it was sent");
-        let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-        assert_eq!(outcome.code, 0, "{out}");
-        assert_eq!(entry(&home)["tokens"]["refresh_token"], "rt");
-        assert!(entry(&home).get("entries").is_none());
-    }
-}
-
-#[test]
-async fn a_sign_in_at_another_primary_takes_the_place_of_the_first_only_when_agreed() {
-    let (first, home) = (stub(&[]), tempdir("another"));
-    let sign_in = ["--username", "ann", "--password-stdin"];
-    run("login", &sign_in, &first, &home, "right\n").await;
-    let before = (entry(&home), store::primary(&home).unwrap());
-    let second = stub_of("p2", &[], true, true);
-    let (outcome, out) = run("login", &sign_in, &second, &home, "right\n").await;
-    assert_eq!(outcome.code, 1, "{out}");
-    assert!(out.contains("--replace"), "{out}");
-    assert_eq!((entry(&home), store::primary(&home).unwrap()), before);
-    assert!(!second.seen.lock().unwrap().iter().any(|request| request.contains("right")), "no password was sent");
-
-    let agreed = ["--replace", "--username", "ann", "--password-stdin"];
-    let (outcome, out) = run("login", &agreed, &second, &home, "right\n").await;
+async fn a_sign_in_at_a_second_primary_keeps_the_old_layouts_entry() {
+    let (stub, home) = (stub(&[]), tempdir("old-layout"));
+    let first = old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p0"), "at-0", "rt-0"));
+    let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     assert_eq!(outcome.code, 0, "{out}");
-    assert_eq!(store::primary(&home).unwrap().unwrap().primary_id, "p2");
-    assert_eq!(first.seen.lock().unwrap().iter().filter(|request| request.contains("right")).count(), 1);
-}
-
-fn asked(stub: &Stub, what: &str) -> usize {
-    stub.seen.lock().unwrap().iter().filter(|request| request.starts_with(what)).count()
-}
-
-fn reach_at(gate: &str) {
-    // SAFETY: each test runs in a process of its own.
-    unsafe { std::env::set_var("DREAMFERENCE_VLLM_HOST", gate) };
-}
-
-#[test]
-async fn a_replaced_sign_in_is_ended_at_its_own_primary() {
-    let (first, home) = (stub(&[]), tempdir("ended"));
-    run("login", &["--username", "ann", "--password-stdin"], &first, &home, "right\n").await;
-    let second = stub_of("p2", &[], true, true);
-    reach_at(&first.gate);
-    let agreed = ["--replace", "--username", "ann", "--password-stdin"];
-    let (outcome, out) = run("login", &agreed, &second, &home, "right\n").await;
-    assert_eq!(outcome.code, 0, "{out}");
-    let revoked: Vec<String> = first.seen.lock().unwrap().iter().filter(|r| r.starts_with("POST /oauth/revoke")).cloned().collect();
-    assert_eq!(revoked.len(), 1, "{revoked:?}");
-    assert!(revoked[0].contains("\"token\":\"rt\""), "{revoked:?}");
-    assert_eq!(asked(&second, "POST /oauth/revoke"), 0);
-}
-
-#[test]
-async fn the_same_person_signs_in_again_without_a_question_and_another_one_only_when_agreed() {
-    let (stub, home) = (stub(&[]), tempdir("again"));
-    let sign_in = |name: &'static str| ["--username", name, "--password-stdin"];
-    for _ in 0..2 {
-        let (outcome, out) = run("login", &sign_in("ann"), &stub, &home, "right\n").await;
-        assert_eq!(outcome.code, 0, "{out}");
-    }
-    assert_eq!(asked(&stub, "POST /oauth/revoke"), 0);
-    let before = entry(&home);
-    let grants = asked(&stub, "POST /oauth/token");
-    let (outcome, out) = run("login", &sign_in("bob"), &stub, &home, "right\n").await;
-    assert_eq!(outcome.code, 1, "{out}");
-    assert!(out.contains("--replace"), "{out}");
-    assert_eq!((entry(&home), asked(&stub, "POST /oauth/token")), (before.clone(), grants), "nothing was asked for");
-
-    // Who signs in is known only after the grant here: that grant does not stay open.
-    let primary = commands::connect(&stub.gate, &home).await.unwrap();
-    let refused = primary.sign_in("bob", "right").await.unwrap().unwrap_err();
-    assert!(refused.contains("--replace"), "{refused}");
-    assert_eq!((entry(&home), asked(&stub, "POST /oauth/revoke")), (before, 1));
-
-    let (outcome, out) = run("login", &["--replace", "--username", "bob", "--password-stdin"], &stub, &home, "right\n").await;
-    assert_eq!(outcome.code, 0, "{out}");
-    assert_eq!(asked(&stub, "POST /oauth/revoke"), 2, "the session of the first account is ended");
-    assert_eq!(store::status(&home).unwrap().unwrap().user.as_deref(), Some("bob"));
-}
-
-#[test]
-async fn a_key_that_the_primary_does_not_know_changes_nothing() {
-    let (stub, home) = (stub(&[]), tempdir("mistyped"));
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt");
+    assert_eq!(state.entries.get("p0"), Some(&first), "the first primary's sign-in stays as it was");
+    assert_eq!(state.entries.len(), 2);
+    // At its own primary the old entry is the one that is replaced.
+    old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p1"), "at-0", "rt-0"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let before = (entry(&home), store::primary(&home).unwrap());
-    for key in ["dead", "answers-302", "answers-403", "answers-404", "answers-429", "answers-503"] {
-        let (outcome, out) = run("login", &["--replace", "--with-api-key"], &stub, &home, &format!("sk-ragon-{key}\n")).await;
-        assert_eq!(outcome.code, 1, "{key}: {out}");
-        assert_eq!((entry(&home), store::primary(&home).unwrap()), before, "{key}");
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!((state.entries.len(), state.entries["p1"]["tokens"]["refresh_token"].as_str()), (1, Some("rt")));
+}
+
+/// Bug #4769, the first-run form: the start selects the primary, then the form's tokens are saved.
+#[test]
+async fn the_sign_in_form_at_a_second_primary_keeps_the_old_layouts_entry() {
+    use ragon_launcher::auth::screen::{Tokens, save};
+    let home = tempdir("old-layout-form");
+    let tokens = Tokens { id_token: issued_by("p1"), access_token: "at-1".into(), refresh_token: "rt-1".into() };
+    let first = old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p0"), "at-0", "rt-0"));
+    switcher::set_active(&home, "p1").unwrap();
+    let selected = switcher::read_state(&home).unwrap();
+    assert_eq!((selected.active.as_deref(), selected.entries.get("p0")), (Some("p1"), Some(&first)));
+    save(&home, "p1", &tokens).unwrap();
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert_eq!(state.entries.get("p0"), Some(&first));
+    assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt-1");
+    // An entry that names no primary, such as an API key, is kept too.
+    let key = old_layout(&home, json!({"auth_mode": "apikey", "OPENAI_API_KEY": "key-of-nobody"}));
+    switcher::set_active(&home, "p1").unwrap();
+    assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), key.to_string(), "it still serves any node");
+    save(&home, "p1", &tokens).unwrap();
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!((state.active.as_deref(), state.unowned.as_ref()), (Some("p1"), Some(&key)));
+    assert_eq!(state.entries["p1"]["tokens"]["refresh_token"], "rt-1");
+}
+
+/// The form files a sign-in under the primary it was sent to, whatever the answered token says.
+#[test]
+fn the_sign_in_form_files_a_sign_in_under_the_primary_it_was_sent_to() {
+    use ragon_launcher::auth::screen::{Grant, Node, Outcome, Tokens, save, sign_in};
+    let (stub, home) = (stub(&[]), tempdir("form-primary"));
+    let first = ragon_launcher::auth::token_entry(&issued_by("p1"), "at-0", "rt-0");
+    switcher::save_entry(&home, "p1", first.clone()).unwrap();
+    switcher::set_active(&home, "p2").unwrap();
+    let node = Node { gate: stub.gate.clone(), primary_id: "p2".into(), codex_home: home.clone(), ..Node::default() };
+    let grant = Grant { username: "ann".into(), password: "right".into(), ..Grant::default() };
+    let outcome = sign_in(&node, &grant);
+    assert!(matches!(outcome, Outcome::Signed { .. }), "{outcome:?}");
+    let check = |refresh: &str| {
+        let state = switcher::read_state(&home).unwrap();
+        assert_eq!(state.active.as_deref(), Some("p2"));
+        assert_eq!(state.entries.get("p1"), Some(&first), "the other primary's sign-in stays as it was");
+        assert_eq!(state.entries["p2"]["tokens"]["refresh_token"], refresh);
+        assert_eq!(state.entries.len(), 2);
+    };
+    check("rt");
+    for (id_token, refresh) in [(issued_by("p1"), "rt-1"), (issued_by(""), "rt-2")] {
+        save(&home, "p2", &Tokens { id_token, access_token: "at".into(), refresh_token: refresh.into() }).unwrap();
+        check(refresh);
     }
-    assert_eq!(asked(&stub, "POST /oauth/revoke"), 0);
 }
 
+/// Bug #4769: a saved API key that names no primary is kept at a sign-in, and no primary gets it,
+/// whatever it calls itself.
 #[test]
-async fn a_confirmed_primary_is_named_and_another_fingerprint_binds_nothing() {
-    let (stub, home) = (stub(&[]), tempdir("confirmed"));
-    let full = pin::fingerprint(&stub.ca_pem);
-    let (outcome, out) = run("login", &["--fingerprint", &"0".repeat(64)], &stub, &home, "").await;
-    assert_eq!(outcome.code, 1, "{out}");
-    assert!(store::primary(&home).unwrap().is_none());
-    let (outcome, out) = run("login", &["--fingerprint", &full], &stub, &home, "").await;
+async fn a_kept_api_key_is_never_the_entry_of_a_primary() {
+    let (stub, home) = (stub(&[]), tempdir("old-layout-key"));
+    let key = old_layout(&home, json!({"OPENAI_API_KEY": "key-of-nobody"}));
+    assert!(matches!(ragon_launcher::auth::start(&stub.gate, &home, false).await, Ok(true)), "the start goes on");
+    let (outcome, out) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     assert_eq!(outcome.code, 0, "{out}");
-    assert!(out.contains("main-box"), "{out}");
-    assert_eq!(store::primary(&home).unwrap().unwrap().authority_sha256, full);
-}
-
-#[test]
-async fn sign_out_removes_a_file_that_no_record_binds() {
-    for (name, record) in [("old", None), ("damaged", Some("{"))] {
-        let home = tempdir(&format!("unbound-{name}"));
-        std::fs::write(home.join("auth.json"), r#"{"version":2,"entries":{"p1":{"tokens":{"access_token":"at"}}}}"#).unwrap();
-        if let Some(text) = record {
-            std::fs::write(home.join("primary.json"), text).unwrap();
-        }
-        let nobody = Stub::plain(String::new());
-        let (outcome, out) = run("logout", &[], &nobody, &home, "").await;
-        assert_eq!(outcome.code, 0, "{out}");
-        assert!(!home.join("auth.json").exists() && !home.join("primary.json").exists(), "{name}");
+    let text = || std::fs::read_to_string(home.join("auth.json")).unwrap();
+    for id in ["unnamed", "unowned", "", "p2"] {
+        switcher::set_active(&home, id).unwrap();
+        assert_eq!(switcher::read_state(&home).unwrap().entries.get(id), None, "nothing was signed in at {id:?}");
+        switcher::remove_entry(&home, id).unwrap();
+        switcher::save_entry(&home, "p1", json!({"OPENAI_API_KEY": null})).unwrap();
+        assert!(text().contains(key["OPENAI_API_KEY"].as_str().unwrap()), "the key is kept after {id:?}");
     }
 }
 
 #[test]
-async fn a_start_with_the_file_of_an_older_release_goes_on_signed_out_and_leaves_it_alone() {
-    let (stub, home) = (stub(&[]), tempdir("old-start"));
-    let old = r#"{"version":2,"entries":{"p1":{"tokens":{"access_token":"at","refresh_token":"rt"}}}}"#;
-    std::fs::write(home.join("auth.json"), old).unwrap();
-    assert!(auth::start(&stub.gate, &home, false).await.unwrap());
-    assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), old);
-    assert_eq!(std::env::var(store::SESSION_ENV).unwrap(), store::SIGNED_OUT);
-    let seen = stub.seen.lock().unwrap();
-    assert!(!seen.iter().any(|request| request.contains("Bearer") || request.contains("rt")), "{seen:?}");
-}
-
-/// A server without TLS that says it is `p1` without accounts, and the requests it was sent.
-fn plain_without_accounts() -> (String, Arc<Mutex<Vec<String>>>) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let gate = format!("http://{}", listener.local_addr().unwrap());
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let log = seen.clone();
-    std::thread::spawn(move || {
-        for mut stream in listener.incoming().flatten() {
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut request = String::new();
-            // A TLS greeting is no text: only a request in the clear is counted.
-            if reader.read_line(&mut request).is_err() || !request.contains(" HTTP/1.1") {
-                continue;
-            }
-            let mut head = request;
-            while reader.read_line(&mut head).is_ok_and(|read| read > 2) {}
-            log.lock().unwrap().push(head);
-            let text = json!({"node_id": "p1", "node_name": "box", "primary_id": "p1", "primary_name": "main-box", "accounts": false, "follows": null}).to_string();
-            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
-        }
-    });
-    (gate, seen)
-}
-
-#[test]
-async fn with_a_record_no_accounts_counts_only_from_the_proven_primary() {
-    let (stub, home) = (stub(&[]), tempdir("plain-bound"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let before = entry(&home);
-    let (gate, seen) = plain_without_accounts();
-    assert!(auth::start(&gate, &home, false).await.is_err());
-    assert_eq!(entry(&home), before);
-    let seen = seen.lock().unwrap();
-    assert!(seen.iter().all(|r| r.starts_with("GET /ragon/v1/info ") && !r.to_ascii_lowercase().contains("authorization")), "{seen:?}");
-}
-
-#[test]
-async fn without_a_record_a_plain_server_without_accounts_starts() {
-    let home = tempdir("plain-unbound");
-    let (gate, _) = plain_without_accounts();
-    assert!(!auth::start(&gate, &home, false).await.unwrap());
-    assert!(store::primary(&home).unwrap().is_none());
-}
-
-#[test]
-async fn a_sign_in_on_the_screen_is_the_running_sessions_own_after_another_program_changed_it() {
-    let (stub, home) = (stub(&[]), tempdir("own-session"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    reach_at(&stub.gate);
-    assert!(auth::start(&stub.gate, &home, false).await.unwrap());
-    assert_eq!(auth::bearer(&home, None).as_deref(), Some("at"));
-    // Another program replaces the sign-in: this session has none any more.
-    let bound = store::primary(&home).unwrap();
-    let mut next = bound.clone().unwrap();
-    (next.kind, next.generation) = (None, None);
-    store::replace(&home, bound.as_ref(), next, &token_entry(&jwt("p1", "bob", "user"), "of-bob", "rt-bob"), true).unwrap();
-    assert_eq!(auth::bearer(&home, None), None);
-    let (outcome, out) = run("login", &["--replace", "--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    assert_eq!(outcome.code, 0, "{out}");
-    assert_eq!(auth::bearer(&home, None).as_deref(), Some("at"));
+async fn a_write_never_takes_an_unknown_file_for_an_empty_one() {
+    let home = tempdir("unknown-layout");
+    for text in [r#"{"version":3,"accounts":{"p0":{}}}"#, r#"{"version":2,"active":"p0","entries":[{}]}"#, "[]"] {
+        std::fs::write(home.join("auth.json"), text).unwrap();
+        assert!(switcher::save_entry(&home, "p1", json!({})).is_err(), "{text}");
+        assert!(switcher::remove_entry(&home, "p1").is_err(), "{text}");
+        assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), text);
+    }
+    let first = old_layout(&home, ragon_launcher::auth::token_entry(&issued_by("p0"), "at-0", "rt-0"));
+    switcher::remove_entry(&home, "p1").unwrap();
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!((state.active.as_deref(), state.entries.get("p0")), (Some("p0"), Some(&first)));
 }
 
 /// Sets fields of the stored entry's tokens, as an older launcher or a revoked session left them.
-fn edit_tokens(home: &Path, fields: Value) {
-    let mut entry = entry(home);
+fn edit_tokens(home: &PathBuf, fields: Value) {
+    let mut entry = switcher::read_state(home).unwrap().entries["p1"].clone();
     for (key, value) in fields.as_object().unwrap() {
         entry["tokens"][key] = value.clone();
     }
-    std::fs::write(home.join("auth.json"), entry.to_string()).unwrap();
+    switcher::save_entry(home, "p1", entry).unwrap();
 }
 
 #[test]
-async fn a_refresh_fills_in_a_missing_account_id() {
+async fn an_rc_entry_without_account_id_is_repaired_and_a_refresh_keeps_it() {
     let (stub, home) = (stub(&[]), tempdir("repair"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    edit_tokens(&home, json!({"account_id": null, "access_token": "dead"}));
+    // 0.9.9-rc.1 to rc.3 stored `null`.
+    edit_tokens(&home, json!({"account_id": null}));
+    let (status, line) = run("login", &["status"], &stub, &home, "").await;
+    assert_eq!((status.code, line.trim()), (0, "Signed in as ann (user) at box (accounts kept by main-box)"));
+    assert_eq!(switcher::read_state(&home).unwrap().entries["p1"]["tokens"]["account_id"], "uid-ann");
+    assert!(!switcher::fill_account_ids(&home).unwrap(), "nothing left to repair");
+    // The launcher's own refresh after a 401 keeps it.
+    edit_tokens(&home, json!({"account_id": "", "access_token": "dead"}));
     let (status, line) = run("sessions", &[], &stub, &home, "").await;
     assert_eq!(status.code, 0, "{line}");
-    let tokens = entry(&home)["tokens"].clone();
+    let tokens = switcher::read_state(&home).unwrap().entries["p1"]["tokens"].clone();
     assert_eq!((tokens["access_token"].as_str(), tokens["account_id"].as_str()), (Some("at"), Some("uid-ann")));
+    // An entry whose id token has no account id stays as it is; the old layout is Codex's.
+    edit_tokens(&home, json!({"account_id": null, "id_token": "x.e30.y"}));
+    assert!(!switcher::fill_account_ids(&home).unwrap());
+    let old = r#"{"auth_mode":"chatgpt","tokens":{"id_token":"x","account_id":null}}"#;
+    std::fs::write(home.join("auth.json"), old).unwrap();
+    assert!(!switcher::fill_account_ids(&home).unwrap());
+    assert_eq!(std::fs::read_to_string(home.join("auth.json")).unwrap(), old);
 }
 
 #[test]
@@ -485,11 +373,11 @@ async fn status_of_a_session_that_cannot_be_refreshed_says_it_expired() {
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     edit_tokens(&home, json!({"access_token": "dead", "refresh_token": "revoked"}));
     let (status, line) = run("login", &["status"], &stub, &home, "").await;
-    assert_eq!((status.code, first_line(&line)), (1, "Session expired at box (accounts kept by main-box). Run ragon login."));
+    assert_eq!((status.code, line.trim()), (1, "Session expired at box (accounts kept by main-box). Run ragon login."));
     // A refusal the refresh cures is a good session.
     edit_tokens(&home, json!({"refresh_token": "rt"}));
     let (status, line) = run("login", &["status"], &stub, &home, "").await;
-    assert_eq!((status.code, first_line(&line)), (0, "Signed in as ann (user) at box (accounts kept by main-box)"));
+    assert_eq!((status.code, line.trim()), (0, "Signed in as ann (user) at box (accounts kept by main-box)"));
 }
 
 #[test]
@@ -515,7 +403,7 @@ async fn a_wrong_password_writes_nothing_and_status_exits_one() {
     assert!(!home.join("auth.json").exists());
     let (status, line) = run("login", &["status"], &stub, &home, "").await;
     assert_eq!(status.code, 1);
-    assert_eq!(first_line(&line), "Not signed in. Run ragon login.");
+    assert_eq!(line.trim(), "Not signed in. Run ragon login.");
     assert_eq!(doctor(&home), "not signed in (run ragon login)");
 }
 
@@ -525,7 +413,7 @@ async fn create_names_the_first_admin_and_a_taken_name_is_refused() {
     let (outcome, out) = run("login", &["--create", "--username", "ann", "--password-stdin"], &stub, &home, "pw\n").await;
     assert_eq!(outcome.code, 0, "{out}");
     assert!(out.contains("You are the first user of main-box and its admin."), "{out}");
-    assert_eq!(entry(&home)["tokens"]["account_id"], "uid-ann");
+    assert_eq!(switcher::read_state(&home).unwrap().entries["p1"]["tokens"]["account_id"], "uid-ann");
     let (outcome, out) = run("login", &["--create", "--username", "bob", "--password-stdin"], &stub, &tempdir("taken"), "pw\n").await;
     assert_eq!(outcome.code, 1);
     assert!(out.contains("That username is taken."), "{out}");
@@ -537,8 +425,11 @@ async fn the_screen_reads_the_choice_then_the_form() {
     let (outcome, out) = run("login", &[], &stub, &home, "1\nann\nright\n").await;
     assert_eq!(outcome.code, 0, "{out}");
     assert!(out.contains("Sign in to box") && out.contains("2. Create an account on main-box"), "{out}");
-    let (outcome, out) = run("login", &[], &stub, &tempdir("screen3"), "9\n").await;
-    assert_eq!((outcome.code, outcome.forward), (1, None), "{out}");
+    let (outcome, _) = run("login", &[], &stub, &tempdir("screen3"), "3\n").await;
+    assert_eq!(
+        outcome.forward,
+        Some(["login", "--device-auth", "--experimental_issuer", stub.gate.as_str()].map(String::from).to_vec())
+    );
 }
 
 fn write_pairing_switch(enabled: bool) {
@@ -568,12 +459,12 @@ async fn login_prompts_for_credentials_on_a_client_with_pairing_v2_enabled() {
     assert_eq!(outcome.code, 0, "{out}");
     assert!(out.contains("Choose 1-4: "), "{out}");
 
-    let before = (entry(&home), store::primary(&home).unwrap());
+    let state_before = switcher::read_state(&home).unwrap();
     write_pairing_switch(true);
     let (status, line) = run("login", &["status"], &stub, &home, "").await;
     assert_eq!(status.code, 0, "{line}");
     assert!(line.contains("Signed in as ann (user) at box"), "{line}");
-    assert_eq!((entry(&home), store::primary(&home).unwrap()), before);
+    assert_eq!(switcher::read_state(&home).unwrap(), state_before);
 
     let clean = tempdir("client-clean");
     let (outcome, out) = run("login", &[], &stub, &clean, "ann\nfixture-wrong\n").await;
@@ -587,11 +478,16 @@ async fn login_prompts_for_credentials_on_a_client_with_pairing_v2_enabled() {
     assert_eq!(outcome.code, 0, "{out}");
     assert!(out.contains("Signed in as ann (user) at box"), "{out}");
     assert!(!out.contains("Choose 1-4: "));
-    assert_eq!(entry(&clean)["tokens"]["access_token"], "at");
+    let entry = switcher::read_state(&clean).unwrap().entries["p1"].clone();
+    assert_eq!(entry["tokens"]["access_token"], "at");
 
+    switcher::save_entry(&home, "other-primary", entry.clone()).unwrap();
     let (outcome, line) = run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     assert_eq!(outcome.code, 0, "{line}");
     assert!(!line.contains("Username: ") && !line.contains("Password: "));
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.entries["other-primary"], entry);
+    assert_eq!(state.active.as_deref(), Some("p1"));
     assert!(stub.seen.lock().unwrap().iter().any(|request| {
         request.starts_with("GET /ragon/v1/users/me ") && request.ends_with("Bearer at")
     }), "the signed-in client must authorize a request with its bearer");
@@ -645,15 +541,26 @@ async fn a_client_waits_for_the_first_account_on_the_node() {
     write_pairing_switch(true);
     assert!(!auth::start(&stub.gate, &home, true).await.unwrap());
     assert!(!screen::typing());
-    assert!(!home.join("auth.json").exists());
+    assert!(switcher::read_state(&home).unwrap().entries.is_empty());
     assert_no_client_enrolment(&stub);
 }
 
 #[test]
-async fn the_upgraded_client_onboards_with_credentials() {
+async fn the_upgraded_client_onboards_with_credentials_without_replacing_its_other_session() {
     let (stub, home) = (stub_with_setup(&[], false, false), tempdir("client-upgrade-on"));
     write_pairing_switch(true);
     std::fs::write(home.join("history.jsonl"), "").unwrap();
+    let other = json!({
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "id_token": jwt("other", "user"),
+            "access_token": "fixture-other-access",
+            "refresh_token": "fixture-other-refresh",
+            "account_id": "uid-other",
+        },
+    });
+    switcher::save_entry(&home, "other-primary", other.clone()).unwrap();
+
     assert!(auth::start(&stub.gate, &home, true).await.unwrap());
     assert!(screen::typing());
     assert!(onboarding_text().contains("Username:"));
@@ -675,11 +582,16 @@ async fn the_upgraded_client_onboards_with_credentials() {
         );
         frame.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         assert!(onboarding_text().contains(expected));
-        assert_eq!(home.join("auth.json").exists(), password == "right");
+        let state = switcher::read_state(&home).unwrap();
+        assert_eq!(state.entries["other-primary"], other);
+        if password == "fixture-wrong" {
+            assert!(!state.entries.contains_key("p1"));
+        }
     }
 
-    assert_eq!(store::primary(&home).unwrap().unwrap().primary_id, "p1");
-    assert_eq!(entry(&home)["tokens"]["access_token"], "at");
+    let state = switcher::read_state(&home).unwrap();
+    assert_eq!(state.active.as_deref(), Some("p1"));
+    assert_eq!(state.entries["p1"]["tokens"]["access_token"], "at");
     let (status, line) = run("login", &["status"], &stub, &home, "").await;
     assert_eq!(status.code, 0, "{line}");
     assert!(line.contains("Signed in as ann (user) at box"), "{line}");
@@ -690,18 +602,14 @@ async fn the_upgraded_client_onboards_with_credentials() {
 }
 
 #[test]
-async fn a_key_is_kept_for_its_primary_until_the_sign_out() {
-    let (stub, home) = (stub(&[]), tempdir("key"));
-    let (outcome, _) = run("login", &["--with-api-key"], &stub, &home, "key-of-another-service\n").await;
-    assert_ne!(outcome.code, 0);
-    assert!(!home.join("auth.json").exists());
-    let (outcome, out) = run("login", &["--with-api-key"], &stub, &home, "sk-ragon-fixture\n").await;
-    assert_eq!((outcome.code, outcome.forward), (0, None), "{out}");
-    assert_eq!(entry(&home)["OPENAI_API_KEY"], "sk-ragon-fixture");
-    assert_eq!(store::primary(&home).unwrap().unwrap().kind, Some(store::Kind::Key));
-    let (outcome, out) = run("logout", &[], &stub, &home, "").await;
-    assert_eq!((outcome.code, outcome.forward), (0, None), "{out}");
-    assert!(!home.join("auth.json").exists() && store::primary(&home).unwrap().is_none());
+async fn forwarded_forms_carry_the_issuer_and_stay_unhandled() {
+    let (stub, home) = (stub(&[]), tempdir("forward"));
+    let (outcome, _) = run("login", &["--device-auth"], &stub, &home, "").await;
+    assert_eq!(outcome.forward.unwrap().last().map(String::as_str), Some(stub.gate.as_str()));
+    let (outcome, _) = run("login", &["--with-api-key"], &stub, &home, "").await;
+    assert_eq!(outcome.forward, Some(vec!["login".to_string(), "--with-api-key".to_string()]));
+    let (outcome, _) = run("logout", &[], &stub, &home, "").await;
+    assert_eq!(outcome.forward, Some(vec!["logout".to_string()]));
 }
 
 /// `sessions/..` is folded into the account itself, whose DELETE removes it (tracker #3634).
@@ -733,12 +641,11 @@ async fn sessions_list_and_revoke_use_the_bearer() {
 }
 
 #[test]
-async fn logout_all_deletes_the_sessions_then_the_stored_sign_in() {
+async fn logout_all_deletes_the_sessions_then_hands_the_logout_to_codex() {
     let (stub, home) = (stub(&[]), tempdir("logoutall"));
     run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
     let (outcome, out) = run("logout", &["--all"], &stub, &home, "").await;
-    assert_eq!((outcome.code, outcome.forward), (0, None), "{out}");
-    assert!(!home.join("auth.json").exists() && store::primary(&home).unwrap().is_none());
+    assert_eq!(outcome.forward, Some(vec!["logout".to_string()]), "{out}");
     assert!(stub.seen.lock().unwrap().iter().any(|r| r.starts_with("DELETE /ragon/v1/users/me/sessions ")), "all sessions, no key route");
     assert!(!stub.seen.lock().unwrap().iter().any(|r| r.contains("/keys")), "API keys are kept");
 }
@@ -1086,7 +993,7 @@ fn no_accounts_gate() -> String {
 #[test]
 async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     let home = tempdir("pair-off");
-    let stub = Stub::plain(no_accounts_gate());
+    let stub = Stub { gate: no_accounts_gate(), seen: Arc::new(Mutex::new(Vec::new())) };
     let (code, out) = pair(&["telegram"], &stub, &home).await;
     assert_eq!((code, out.trim()), (1, commands::no_accounts_pair_line("telegram").as_str()));
     assert!(out.contains("ragon chat telegram pair"), "{out}");
@@ -1111,7 +1018,7 @@ async fn pair_against_a_node_without_accounts_names_the_bridge_pairing() {
     let closed = tokio::net::TcpSocket::new_v4().unwrap();
     closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let gate = format!("http://{}", closed.local_addr().unwrap());
-    let (code, out) = pair(&["telegram"], &Stub::plain(gate), &home).await;
+    let (code, out) = pair(&["telegram"], &Stub { gate, seen: Arc::new(Mutex::new(Vec::new())) }, &home).await;
     assert_eq!((code, out.trim()), (1, "Not signed in. Run ragon login, then ragon pair telegram."));
 }
 
@@ -1150,7 +1057,8 @@ async fn status_json_marks_the_api_key_without_telling_it() {
     let id = first["primaryId"].as_str().expect("the primary's id").to_string();
     let mut marks = Vec::new();
     for key in ["sk-ragon-one", "sk-ragon-two", "sk-ragon-one"] {
-        test_sign_in::sign_in(&home, &id, &stub.ca_pem, Some(&json!({"OPENAI_API_KEY": key})));
+        let auth = json!({ "version": 2, "active": id, "entries": { id.as_str(): { "OPENAI_API_KEY": key } } });
+        std::fs::write(home.join("auth.json"), auth.to_string()).unwrap();
         let doc = commands::status_json(&stub.gate, &home, Lang::En).await;
         assert_eq!(doc["apiKey"], json!(true));
         assert!(!doc.to_string().contains(key), "the key is in the document");
@@ -1167,7 +1075,7 @@ async fn status_json_of_an_unreachable_gate_is_still_a_document() {
     // Bound but never listening: connections are refused, and no test that runs beside this one can get the port.
     let socket = tokio::net::TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let stub = Stub::plain(format!("http://{}", socket.local_addr().unwrap()));
+    let stub = Stub { gate: format!("http://{}", socket.local_addr().unwrap()), seen: Arc::new(Mutex::new(Vec::new())) };
     let home = tempdir("status-json-down");
     let (outcome, out) = run("login", &["status", "--json"], &stub, &home, "").await;
     assert_eq!(outcome.code, 0, "{out}");
@@ -1189,7 +1097,7 @@ async fn status_json_of_a_node_without_accounts_says_so() {
     Mock::given(method("POST")).and(path("/v1/responses"))
         .respond_with(ResponseTemplate::new(200))
         .mount(&server).await;
-    let stub = Stub::plain(server.uri());
+    let stub = Stub { gate: server.uri(), seen: Arc::new(Mutex::new(Vec::new())) };
     let home = tempdir("status-json-off");
     let (outcome, out) = run("login", &["status", "--json"], &stub, &home, "").await;
     assert_eq!(outcome.code, 0, "{out}");
@@ -1263,9 +1171,9 @@ async fn status_json_of_a_remembered_https_primary_answering_404_is_unreachable(
 
     gone.store(true, Ordering::SeqCst);
     let doc = commands::status_json(&gate, &home, Lang::En).await;
-    assert!(not_found.load(Ordering::SeqCst) > 0, "the 404 was received");
-    assert_eq!((&doc["reachable"], &doc["primaryId"]), (&json!(false), &Value::Null), "{doc}");
-    assert!(doc["error"].is_string(), "{doc}");
+    // Two answers: the first contact's question and the one over the remembered certificate.
+    assert_eq!(not_found.load(Ordering::SeqCst), 2, "the 404 was received over the remembered certificate");
+    assert_eq!((&doc["reachable"], &doc["primaryId"], &doc["error"]), (&json!(false), &Value::Null, &Value::Null), "{doc}");
 }
 
 /// The desktop app's tests draw the window from `tests/fixtures/account-text.json`: the string
@@ -1288,143 +1196,4 @@ fn the_desktop_text_fixture_is_the_string_table() {
     // Line endings are the checkout's business (`core.autocrlf` on Windows); the table has no raw CR.
     let have = std::fs::read_to_string(&path).unwrap_or_default().replace("\r\n", "\n");
     assert!(have == want, "{} is stale: run this test with RAGON_WRITE_FIXTURES=1", path.display());
-}
-
-#[test]
-async fn the_sign_in_screen_asks_nobody_else_for_a_grant_while_an_account_is_signed_in() {
-    use ragon_launcher::auth::screen;
-    let (stub, home) = (stub(&[]), tempdir("screen-other"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    assert!(auth::start(&stub.gate, &home, false).await.unwrap());
-    let (before, granted) = (entry(&home), asked(&stub, "POST /oauth/token"));
-    let node = screen::Node { gate: stub.gate.clone(), codex_home: home.clone(), ..screen::Node::default() };
-    let signs_in = |username: &str| {
-        let (node, grant) = (node.clone(), screen::Grant { username: username.into(), password: "right".into(), ..screen::Grant::default() });
-        tokio::task::spawn_blocking(move || screen::sign_in(&node, &grant))
-    };
-    let other = signs_in("bob").await.unwrap();
-    assert!(matches!(&other, screen::Outcome::Failed(text) if text.contains("--replace")), "{other:?}");
-    assert_eq!((entry(&home), asked(&stub, "POST /oauth/token")), (before, granted));
-    assert!(matches!(signs_in("ann").await.unwrap(), screen::Outcome::Signed { .. }));
-    assert_eq!(asked(&stub, "POST /oauth/token"), granted + 1);
-}
-
-#[test]
-async fn a_sign_out_ends_the_session_at_its_primary_or_says_that_it_stays() {
-    let (stub, home) = (stub(&[]), tempdir("ends-session"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let (outcome, out) = run("logout", &[], &stub, &home, "").await;
-    assert_eq!((outcome.code, out.as_str(), asked(&stub, "POST /oauth/revoke")), (0, "Signed out.\n", 1));
-
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let away = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let mut said = Vec::new();
-    let mut io = Io { input: &mut std::io::empty(), out: &mut said, tty: false };
-    let outcome = commands::run("logout", &[], &format!("https://localhost:{}", away.port()), &home, &mut io).await.unwrap();
-    let said = String::from_utf8(said).unwrap();
-    assert!(outcome.code == 0 && said.starts_with("Signed out.\n") && said.contains("main-box"), "{said}");
-    assert!(!home.join("auth.json").exists() && store::primary(&home).unwrap().is_none());
-    assert_eq!(asked(&stub, "POST /oauth/revoke"), 1);
-}
-
-fn sign_in_files(home: &Path) -> [Option<Vec<u8>>; 2] {
-    ["auth.json", "primary.json"].map(|name| std::fs::read(home.join(name)).ok())
-}
-
-/// `run` at an address of its own, also where the command ends in an error: its status and all it said.
-async fn says(which: &str, args: &[&str], gate: &str, home: &Path) -> (i32, String) {
-    let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
-    let mut out = Vec::new();
-    let mut io = Io { input: &mut Cursor::new(Vec::new()), out: &mut out, tty: false };
-    let ended = commands::run(which, &args, gate, home, &mut io).await;
-    let said = String::from_utf8(out).unwrap();
-    match ended {
-        Ok(outcome) => (outcome.code, said),
-        Err(error) => (1, format!("{said}{error:#}")),
-    }
-}
-
-/// The three commands that ask the primary about the stored sign-in.
-const ASKING: [(&str, &[&str]); 3] = [("login", &["status"]), ("sessions", &[]), ("logout", &["--all"])];
-
-#[test]
-async fn a_changed_primary_is_named_by_every_command_and_the_sign_in_stays() {
-    let (first, home) = (stub(&[]), tempdir("changed"));
-    run("login", &["--username", "wilma", "--password-stdin"], &first, &home, "right\n").await;
-    let before = sign_in_files(&home);
-    // The same id under another authority.
-    let second = stub_of("p1", &[], true, true);
-    let status = commands::status_json(&second.gate, &home, Lang::En).await;
-    let shown = status["replaced"]["fingerprint"].as_str().unwrap_or_else(|| panic!("{status}")).to_string();
-    for (which, args) in ASKING {
-        let (code, said) = says(which, args, &second.gate, &home).await;
-        assert_ne!(code, 0, "{which} {args:?}: {said}");
-        assert_eq!(said.matches(&shown).count(), 1, "{which} {args:?} names the new certificate {shown} once: {said}");
-        assert!(!said.contains("Not signed in"), "{which} {args:?}: {said}");
-        assert_eq!(said.contains("wilma"), which == "login", "{which} {args:?}: {said}");
-        assert_eq!(sign_in_files(&home), before, "{which} {args:?}");
-    }
-    let seen = second.seen.lock().unwrap().clone();
-    assert!(seen.iter().all(|request| request.starts_with("GET /ragon/v1/") && !request.to_ascii_lowercase().contains("authorization")), "{seen:?}");
-    // The primary itself still answers all three.
-    for (which, args) in ASKING {
-        let (code, said) = says(which, args, &first.gate, &home).await;
-        assert_eq!(code, 0, "{which} {args:?}: {said}");
-    }
-    assert_eq!(sign_in_files(&home)[0], None, "signed out everywhere");
-}
-
-#[test]
-async fn a_primary_that_is_away_keeps_the_sign_in_and_status_names_it() {
-    let (first, home) = (stub(&[]), tempdir("away"));
-    run("login", &["--username", "wilma", "--password-stdin"], &first, &home, "right\n").await;
-    let before = sign_in_files(&home);
-    for (which, args) in ASKING {
-        let (code, said) = says(which, args, "https://127.0.0.1:1", &home).await;
-        assert_ne!(code, 0, "{which} {args:?}: {said}");
-        assert!(!said.is_empty() && !said.contains("Not signed in"), "{which} {args:?}: {said}");
-        assert_eq!(said.contains("wilma"), which == "login", "{which} {args:?}: {said}");
-        assert_eq!(sign_in_files(&home), before, "{which} {args:?}");
-    }
-    // The plain sign-out is this computer's own and needs no answer.
-    says("logout", &[], "https://127.0.0.1:1", &home).await;
-    assert_eq!(sign_in_files(&home), [None, None]);
-}
-
-#[test]
-async fn a_run_with_a_key_of_its_own_signs_nobody_in() {
-    let (stub, home) = (stub(&[]), tempdir("own-key"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let (before, grants) = (sign_in_files(&home), asked(&stub, "POST"));
-    // SAFETY: each test runs in a process of its own.
-    unsafe {
-        std::env::set_var("RAGON_ISSUER", &stub.gate);
-        std::env::set_var("RAGON_API_KEY", "sk-ragon-fixture-env");
-    }
-    for (create, name) in [(false, "ann"), (true, "cleo")] {
-        let refused = auth::signin_rpc::sign_in(&home, create, name, "right").await.map(|_| ()).unwrap_err();
-        assert_eq!(refused.message, strings::t(Key::EnvironmentKeySet));
-        assert_eq!((sign_in_files(&home), asked(&stub, "POST")), (before.clone(), grants), "{name}");
-    }
-    // SAFETY: as above.
-    unsafe { std::env::remove_var("RAGON_API_KEY") }
-    auth::signin_rpc::sign_in(&home, false, "ann", "right").await.unwrap();
-    assert!(asked(&stub, "POST") > grants);
-}
-
-#[test]
-async fn an_account_is_created_only_after_the_replacement_is_agreed() {
-    let (stub, home) = (stub(&[]), tempdir("create-agreed"));
-    run("login", &["--username", "ann", "--password-stdin"], &stub, &home, "right\n").await;
-    let before = sign_in_files(&home);
-    let form = "{\"mode\":\"create\",\"username\":\"bob\",\"password\":\"a-long-password\"}\n";
-    let (_, said) = run("login", &["--form-stdin", "--json"], &stub, &home, form).await;
-    let answer: Value = serde_json::from_str(said.trim()).unwrap();
-    assert_eq!(answer["ok"], false, "{said}");
-    assert!(answer["message"].as_str().is_some_and(|text| !text.is_empty()), "{said}");
-    assert_eq!(asked(&stub, "POST /ragon/v1/users"), 0, "the account was created before the answer");
-    assert_eq!(sign_in_files(&home), before);
-    let (_, said) = run("login", &["--form-stdin", "--json", "--replace"], &stub, &home, form).await;
-    let answer: Value = serde_json::from_str(said.trim()).unwrap();
-    assert_eq!((&answer["ok"], asked(&stub, "POST /ragon/v1/users")), (&json!(true), 1), "{said}");
 }

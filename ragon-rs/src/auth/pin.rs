@@ -107,23 +107,6 @@ pub fn check_or_pin(codex_home: &Path, node_id: &str, presented: &str) -> anyhow
     }
 }
 
-/// What [`meet`] would find of a primary reached at `gate` under the name `host`, with nothing written:
-/// `Known` with the file that holds `presented`, `Changed`, or `None` for one never confirmed here.
-///
-/// # Errors
-/// The store cannot be read, or the certificate or the id could not be kept in it.
-pub(crate) fn look(codex_home: &Path, gate: &str, host: &str, node_id: &str, presented: &str) -> anyhow::Result<Option<Outcome>> {
-    storable(node_id, presented)?;
-    if replaces(codex_home, trusted_at(codex_home, host)?.as_deref(), node_id, presented)? {
-        return Ok(Some(Outcome::Changed));
-    }
-    if let Some(kept) = known_beside(codex_home, gate, node_id, presented)? {
-        return Ok(Some(Outcome::Known(kept)));
-    }
-    let target = path(codex_home, node_id);
-    Ok(held_matches(&target, presented)?.map(|same| if same { Outcome::Known(target) } else { Outcome::Changed }))
-}
-
 fn lock_pins(target: &Path) -> anyhow::Result<std::fs::File> {
     let dir = target.parent().context("a pin has no folder")?;
     std::fs::create_dir_all(dir)?;
@@ -171,7 +154,7 @@ impl std::fmt::Display for Replaced {
         write!(
             f,
             "{} was replaced or set up again: its certificate is not the one this computer remembers. \
-             To use the new one, sign in again: ragon login.",
+             To trust the new one, run ragon login --reset-pin.",
             self.host
         )
     }

@@ -926,10 +926,8 @@ def cmd_local_read(run: Run) -> None:
     home = run.dir / "local-read-home"
     home.mkdir(mode=0o700, exist_ok=True)
     check((run.dir / "home" / "auth.json").exists(), "the run's session exists to copy")
-    # The sign-in counts only with the record beside it that says which primary it is for.
-    for name in ("auth.json", "primary.json"):
-        (home / name).write_bytes((run.dir / "home" / name).read_bytes())
-        (home / name).chmod(0o600)
+    (home / "auth.json").write_bytes((run.dir / "home" / "auth.json").read_bytes())
+    (home / "auth.json").chmod(0o600)
     (home / "config.toml").write_text(f'chatgpt_base_url = "{PLAIN_GATE}/backend-api/"\n')
     requests = [
         {"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "auth-e2e", "version": "1"}}},

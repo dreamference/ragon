@@ -9,7 +9,7 @@ mod launcher_test_home;
 
 use std::path::Path;
 
-use ragon_launcher::auth::{self, pin};
+use ragon_launcher::auth::{self, pin, switcher};
 
 #[test]
 fn info_parses_and_an_older_answer_is_not_info() {
@@ -83,6 +83,35 @@ fn the_trust_store_commands_stay_in_the_users_own_store() {
 fn the_windows_acl_drops_inheritance() {
     let args = pin::windows_acl_args(Path::new("C:/u/auth.json"), "ann");
     assert_eq!(args, ["C:/u/auth.json", "/inheritance:r", "/grant:r", "ann:(F)"]);
+}
+
+#[test]
+fn the_switcher_moves_only_the_marker() {
+    let fresh = switcher::with_active(None, "p1").unwrap().unwrap();
+    assert!(fresh.contains("\"active\": \"p1\"") && fresh.contains("\"version\": 2"));
+    let two = r#"{"version":2,"active":"p1","entries":{"p1":{"t":1},"p2":{"t":2}}}"#;
+    let moved = switcher::with_active(Some(two), "p2").unwrap().unwrap();
+    let json: serde_json::Value = serde_json::from_str(&moved).unwrap();
+    assert_eq!(json["active"], "p2");
+    assert_eq!(json["entries"], serde_json::from_str::<serde_json::Value>(two).unwrap()["entries"]);
+    assert!(switcher::with_active(Some(two), "p1").unwrap().is_none());
+    assert!(switcher::with_active(Some(r#"{"tokens":{}}"#), "p1").unwrap().is_none(), "the old layout is Codex's");
+    assert!(switcher::with_active(Some("nope"), "p1").is_err());
+}
+
+#[test]
+fn set_active_writes_the_file_under_a_lock_and_leaves_no_lock() {
+    let dir = tempdir("sw");
+    switcher::set_active(&dir, "p1").unwrap();
+    switcher::set_active(&dir, "p2").unwrap();
+    let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("auth.json")).unwrap()).unwrap();
+    assert_eq!(json["active"], "p2");
+    assert!(!dir.join("auth.json.lock").exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.join("auth.json")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
 }
 
 #[test]

@@ -9,16 +9,15 @@ a failure, so the release check cannot go green without running it.
 """
 
 import asyncio
+import base64
 import json
 import os
 import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
 
 import pytest
-from bound_home import sign_in
 from test_cloud_gate_routes import (
     CREATE,
     environment,
@@ -75,6 +74,24 @@ async def two_finished_attempts(c):
         result = {**report_doc(job, report), "created_at": time.time()}
         assert default_report_sender(state, result) == 200
         await c.nodes["P"]["gate"].sync_cloud_away()
+
+
+def sign_in(home):
+    """A signed-in home: the gate reads the access token, the client only the account's id."""
+    claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "fixture"}}
+    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    tokens = {
+        "id_token": f"e30.{payload}.fixture",
+        "access_token": ALICE,
+        "refresh_token": "fixture-only",
+        "account_id": "fixture",
+    }
+    folder = home / ".ragon"
+    folder.mkdir(parents=True)
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    (folder / "auth.json").write_text(
+        json.dumps({"auth_mode": "chatgpt", "tokens": tokens, "last_refresh": stamp})
+    )
 
 
 class Screen:
@@ -142,13 +159,13 @@ def test_the_picker_shows_every_attempt_in_order_only_with_the_switch(tmp_path, 
             await two_finished_attempts(c)
             set_remote_sessions(c.nodes["P"]["state"], enabled)
             home = tmp_path / "client"
-            sign_in(home / ".ragon", ALICE, "P", Path(c.cas["P"]))
+            sign_in(home)
             env = {
                 "HOME": str(home),
                 "PATH": os.defpath,
                 "TERM": "xterm-256color",
                 "LANG": "C.UTF-8",
-                "DREAMFERENCE_VLLM_HOST": f"https://localhost:{c.nodes['P']['port']}",
+                "DREAMFERENCE_VLLM_HOST": f"127.0.0.1:{c.nodes['P']['port']}",
                 "SSL_CERT_FILE": c.cas["P"],
             }
             screen = Screen(tmp_path, env)

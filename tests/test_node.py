@@ -4149,7 +4149,7 @@ def test_enable_without_avahi_installs_it_or_publishes_nothing(machine, monkeypa
     )
     assert NodeAdvertiser.enable() is False
     assert asked == [["apt-get", "install", "-y", "avahi-daemon"]]
-    assert "ragon login --primary https://" in capsys.readouterr().out
+    assert "RAGON_NODE" in capsys.readouterr().out
     assert not NodeServiceFile.service_path.exists()
 
 

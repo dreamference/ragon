@@ -4,12 +4,16 @@ import json
 import os
 import re
 import sys
+import time
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from http import HTTPStatus
-from http.client import HTTPException
+from http.client import HTTPConnection, HTTPException
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Final
 
+from dreamference.config.ports import ACCOUNTS_PORT
 from dreamference.node.join_transport import (
     ALPHABET,
     CODE_GROUPS,
@@ -19,14 +23,17 @@ from dreamference.node.join_transport import (
 )
 from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_pairing import NODE_ID
-from dreamference.node.node_settings import NODE_PAIRING_V2, ROLE_PRIMARY, NodeSettings
+from dreamference.node.node_settings import LOOPBACK, NODE_PAIRING_V2, ROLE_PRIMARY, NodeSettings
 from dreamference.node.pairing_requests import REQUEST_ID
-from dreamference.node.primary_sign_in import PrimarySignIn
-from dreamference.node.proven_local_primary import ProvenLocalPrimary
 from dreamference.node.service_key import set_windows_acl
 
 TIMEOUT_S: Final[int] = 10
+# The launcher's rule for auth.json.lock (ragon-rs/src/auth/switcher.rs).
+LOCK_WAIT_S: Final[float] = 10.0
+LOCK_POLL_S: Final[float] = 0.05
+LOCK_STALE_S: Final[float] = 30.0
 MAX_RESPONSE: Final[int] = 8192
+AUTH_ENTRIES: Final[str] = "entries"
 AUTH_REFUSED: Final[tuple[HTTPStatus, ...]] = (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN)
 APPROVED: Final[str] = "approved"
 TOKEN_FIELDS: Final[tuple[str, ...]] = ("access_token", "id_token", "refresh_token")
@@ -49,48 +56,32 @@ class NodePairingAdmin:
         Returns:
             The CLI exit status.
         """
-        refusal = cls._refusal(request_id)
-        if refusal is not None:
-            return cls._refuse(refusal)
+        if not NodeSettings.features()[NODE_PAIRING_V2] or NodeSettings.role() != ROLE_PRIMARY:
+            return cls._refuse("Node pairing approval requires an opted-in primary.")
+        if request_id is not None and not REQUEST_ID.fullmatch(request_id):
+            return cls._refuse("Use a request ID from `ragon-admin node approve`.")
         primary_id = NodeIdentity.read()
-        home = Path(os.environ.get("CODEX_HOME") or "~/.ragon").expanduser()
-        if primary_id is None or not home.is_dir():
+        if primary_id is None:
             return cls._refuse("Sign in to this primary with `ragon login` as an admin.")
+        home = Path(os.environ.get("CODEX_HOME") or "~/.ragon").expanduser()
         auth_file = home / "auth.json"
+        tokens = cls._auth_tokens(cls._read_auth(auth_file), primary_id)
+        token = cls._valid_token(tokens.get("access_token"))
+        if token is None:
+            return cls._refuse("Sign in to this primary with `ragon login` as an admin.")
+
         try:
-            with PrimarySignIn.lock(auth_file):
-                binding = PrimarySignIn.read(home / "primary.json")
-                tokens = PrimarySignIn.tokens(PrimarySignIn.read(auth_file), binding, primary_id)
-            token = cls._valid_token(tokens.get("access_token"))
-            authority = binding.get("authority_sha256")
-            if token is None or not isinstance(authority, str):
-                return cls._refuse("Sign in to this primary with `ragon login` as an admin.")
-            peer = ProvenLocalPrimary(primary_id, authority, timeout=TIMEOUT_S)
-            status, answer = cls._request(peer, token, request_id)
+            status, answer = cls._request(token, request_id)
             if status in AUTH_REFUSED and cls._valid_token(tokens.get("refresh_token")) is not None:
-                renewed = cls._refresh_access_token(auth_file, primary_id, binding, token, peer)
+                renewed = cls._refresh_access_token(auth_file, primary_id, token)
                 if renewed is not None:
-                    status, answer = cls._request(peer, renewed, request_id)
+                    status, answer = cls._request(renewed, request_id)
         except (OSError, HTTPException, ValueError) as error:
             locked = isinstance(error, BlockingIOError)
             return cls._refuse(
                 str(error) if locked else "Could not read the local accounts service response."
             )
         return cls._handle_response(status, answer, request_id)
-
-    @staticmethod
-    def _refusal(request_id: str | None) -> str | None:
-        """Why this run cannot approve a node at all; None when it can be tried."""
-        if os.environ.get("RAGON_API_KEY", "").strip():
-            return (
-                "RAGON_API_KEY signs this run in, and a node is approved by an admin's own "
-                "sign-in. Unset it and run the command again."
-            )
-        if not NodeSettings.features()[NODE_PAIRING_V2] or NodeSettings.role() != ROLE_PRIMARY:
-            return "Node pairing approval requires an opted-in primary."
-        if request_id is not None and not REQUEST_ID.fullmatch(request_id):
-            return "Use a request ID from `ragon-admin node approve`."
-        return None
 
     @classmethod
     def _handle_response(
@@ -110,45 +101,82 @@ class NodePairingAdmin:
         return 0
 
     @staticmethod
+    def _read_auth(auth_file: Path) -> dict[str, object]:
+        try:
+            document = json.loads(auth_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return document if isinstance(document, dict) else {}
+
+    @staticmethod
+    def _auth_tokens(document: dict[str, object], primary_id: str) -> dict[str, object]:
+        entry: object = document
+        if AUTH_ENTRIES in document:
+            entries = document[AUTH_ENTRIES]
+            entry = entries.get(primary_id) if isinstance(entries, dict) else None
+        tokens = entry.get("tokens") if isinstance(entry, dict) else None
+        return tokens if isinstance(tokens, dict) else {}
+
+    @staticmethod
     def _valid_token(token: object) -> str | None:
         return token if isinstance(token, str) and TOKEN_PATTERN.fullmatch(token) else None
 
+    @staticmethod
+    @contextmanager
+    def _auth_lock(auth_file: Path) -> Iterator[None]:
+        """Holds the exclusive-create lock that the launcher takes for auth.json writes.
+
+        Raises:
+            BlockingIOError: Another process kept the lock for longer than the wait.
+        """
+        lock = auth_file.with_suffix(".json.lock")
+        give_up = time.monotonic() + LOCK_WAIT_S
+        while True:
+            try:
+                with lock.open("xb"):
+                    break
+            except FileExistsError:
+                pass
+            try:
+                stale = time.time() - lock.stat().st_mtime > LOCK_STALE_S
+            except FileNotFoundError:
+                continue
+            if stale:
+                lock.unlink(missing_ok=True)
+            elif time.monotonic() > give_up:
+                raise BlockingIOError(
+                    f"Your sign-in could not be renewed: another ragon holds {lock}. "
+                    "Run this command again in a moment."
+                )
+            else:
+                time.sleep(LOCK_POLL_S)
+        try:
+            yield
+        finally:
+            lock.unlink(missing_ok=True)
+
     @classmethod
-    def _refresh_access_token(
-        cls,
-        auth_file: Path,
-        primary_id: str,
-        binding: dict[str, object],
-        rejected: str,
-        peer: ProvenLocalPrimary,
-    ) -> str | None:
-        with PrimarySignIn.lock(auth_file):
-            if PrimarySignIn.read(auth_file.with_name("primary.json")) != binding:
-                return None
-            document = PrimarySignIn.read(auth_file)
-            tokens = PrimarySignIn.tokens(document, binding, primary_id)
+    def _refresh_access_token(cls, auth_file: Path, primary_id: str, rejected: str) -> str | None:
+        with cls._auth_lock(auth_file):
+            document = cls._read_auth(auth_file)
+            tokens = cls._auth_tokens(document, primary_id)
             if tokens.get("access_token") != rejected:
                 # Another process renewed it since this one read the file.
                 return cls._valid_token(tokens.get("access_token"))
             refresh = cls._valid_token(tokens.get("refresh_token"))
             if refresh is None:
                 return None
-            status, answer = peer.exchange(
-                "/oauth/token",
-                {"grant_type": "refresh_token", "refresh_token": refresh},
-                {},
-                MAX_RESPONSE,
+            status, answer = cls._exchange(
+                "/oauth/token", fields={"grant_type": "refresh_token", "refresh_token": refresh}
             )
-            updated = {key: cls._valid_token(answer.get(key)) for key in TOKEN_FIELDS}
-            if (
-                status != HTTPStatus.OK
-                or None in updated.values()
-                or PrimarySignIn.subject(answer, primary_id)
-                != PrimarySignIn.subject(tokens, primary_id)
-            ):
+            if status != HTTPStatus.OK:
                 return None
-            tokens.update(updated)
-            cls._write_auth(auth_file, document)
+            updated = {key: cls._valid_token(answer.get(key)) for key in TOKEN_FIELDS}
+            if None in updated.values():
+                return None
+            if updated["refresh_token"] != refresh:
+                tokens.update(updated)
+                cls._write_auth(auth_file, document)
             return updated["access_token"]
 
     @staticmethod
@@ -170,14 +198,38 @@ class NodePairingAdmin:
             if temp_path is not None:
                 temp_path.unlink(missing_ok=True)
 
-    @staticmethod
-    def _request(
-        peer: ProvenLocalPrimary, token: str, request_id: str | None
-    ) -> tuple[int, dict[str, object]]:
+    @classmethod
+    def _request(cls, token: str, request_id: str | None) -> tuple[int, dict[str, object]]:
         headers = {"Authorization": f"Bearer {token}"}
         if request_id is None:
-            return peer.exchange(PAIRING_REQUESTS_PATH, None, headers, MAX_RESPONSE)
-        return peer.exchange(PAIRING_APPROVE_PATH, {"id": request_id}, headers, MAX_RESPONSE)
+            return cls._exchange(PAIRING_REQUESTS_PATH, headers=headers)
+        return cls._exchange(PAIRING_APPROVE_PATH, fields={"id": request_id}, headers=headers)
+
+    @staticmethod
+    def _exchange(
+        path: str,
+        *,
+        fields: dict[str, str] | None = None,
+        headers: dict[str, str] | None = None,
+    ) -> tuple[int, dict[str, object]]:
+        request_headers = dict(headers or {})
+        body = None
+        if fields is not None:
+            request_headers["Content-Type"] = "application/json"
+            body = json.dumps(fields)
+        # A direct loopback connection cannot follow redirects or use a shell proxy.
+        with closing(HTTPConnection(LOOPBACK, ACCOUNTS_PORT, timeout=TIMEOUT_S)) as connection:
+            connection.request("GET" if body is None else "POST", path, body, request_headers)
+            response = connection.getresponse()
+            if response.status != HTTPStatus.OK:
+                return response.status, {}
+            response_body = response.read(MAX_RESPONSE + 1)
+            if len(response_body) > MAX_RESPONSE:
+                raise ValueError("Accounts response is too large")
+            answer = json.loads(response_body)
+            if not isinstance(answer, dict):
+                raise ValueError("Invalid accounts response")
+            return response.status, answer
 
     @classmethod
     def _show_requests(cls, answer: dict[str, object]) -> int:

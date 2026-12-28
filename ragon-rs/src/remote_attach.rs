@@ -87,8 +87,8 @@ impl std::fmt::Display for Refusal {
             Refusal::NoBearer => write!(f, "You are not signed in: run ragon login first."),
             Refusal::NotPinned(node) => write!(f, "No certificate is pinned for {node} yet: run ragon login against it first. Attach never trusts a node on first sight."),
             Refusal::PinUnreadable(why) => write!(f, "The pinned certificate cannot be read: {why}."),
-            Refusal::PinNotOneCertificate => write!(f, "The pinned certificate file is not exactly one certificate; run ragon login."),
-            Refusal::Changed(node) => write!(f, "The certificate of {node} has changed. If the node was set up again, run ragon login."),
+            Refusal::PinNotOneCertificate => write!(f, "The pinned certificate file is not exactly one certificate; run ragon login --reset-pin."),
+            Refusal::Changed(node) => write!(f, "The certificate of {node} has changed. If the node was set up again, run ragon login --reset-pin."),
             Refusal::PinPath(why) => write!(f, "The pinned certificate's path cannot be used: {why}."),
             Refusal::StoreCommandFailed(why) => write!(f, "Adding the certificate to your trust store failed: {why}."),
             Refusal::NotInUserStore => write!(f, "The certificate is not in your trust store after the import; an unmodified Codex would not trust the node."),
@@ -236,22 +236,6 @@ fn read_pin(host: Host, ca_path: PathBuf, node_id: &str) -> Result<Pin, Refusal>
     let pem = crate::remote_join::one_certificate(&text).map_err(|_| Refusal::PinNotOneCertificate)?;
     let fingerprint = fingerprint(&pem)?;
     Ok(Pin { node_id: node_id.to_string(), ca_path, fingerprint, pem })
-}
-
-/// Prepare an authenticated session against the exact TLS origin the primary proved.
-pub(crate) async fn signed_plan(home: &Path, id: &str, address: &str) -> Result<(Plan, String), Refusal> {
-    let target = parse_target(address)?;
-    if !target.secure { return Err(Refusal::BearerOverPlain) }
-    let peer = crate::auth::prove::prove(home, &target.http_url()).await
-        .map_err(|error| Refusal::Unreachable(error.to_string()))?;
-    if peer.info().primary_id != id { return Err(Refusal::Changed(id.to_owned())); }
-    let bearer = peer.bearer(home).ok_or(Refusal::NoBearer)?;
-    let path = peer.ca_file(home).map_err(|error| Refusal::PinUnreadable(error.to_string()))?;
-    let pin = read_pin(Host::current()?, path, id)?;
-    if pin.fingerprint != fingerprint(std::str::from_utf8(peer.pem()).map_err(|_| Refusal::PinNotOneCertificate)?)? {
-        return Err(Refusal::Changed(id.to_owned()));
-    }
-    Ok((Plan { target, pin }, bearer))
 }
 
 /// What Ragon's own attach needs, after every check.

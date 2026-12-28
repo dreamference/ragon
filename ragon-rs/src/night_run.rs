@@ -1028,34 +1028,7 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
         let url = format!("{host}/v1/chat/completions");
         // A node with accounts refuses a model request without its bearer, and serves HTTPS signed
         // by its own CA: the client trusts that CA and carries the service key (AUTH §6, §13).
-        let answer = on_runtime(async move {
-            let at = reqwest::Url::parse(&url).ok()?.origin().ascii_serialization();
-            let home = crate::auth::ragon_home()?;
-            let bound = crate::auth::store::primary(&home).ok()?.is_some() || crate::auth::prove::environment_key().ok()?.is_some();
-            // With a sign-in or a key only the proven primary is asked. A plain server binds nothing.
-            let peer = if bound {
-                crate::auth::prove::prove(&home, &at).await.ok()
-            } else {
-                None
-            };
-            let response = match peer {
-                Some(peer) => {
-                    let mut request = peer.request(reqwest::Method::POST, "/v1/chat/completions").ok()?
-                        .timeout(JUDGE_TIMEOUT)
-                        .header(crate::request_class::HEADER, crate::request_class::BACKGROUND);
-                    if peer.info().accounts {
-                        request = request.bearer_auth(peer.bearer(&home)?);
-                    }
-                    request.json(&body).send().await.ok()?
-                }
-                None if bound => return None,
-                None => {
-                    let (client, request) = judge_request(&url, None, &body).ok()?;
-                    client.execute(request).await.ok()?
-                }
-            };
-            judge_reply(response).await?["choices"][0]["message"]["content"].as_str().map(str::to_owned)
-        });
+        let answer = ask_judge(url, crate::auth::local::current_bearer(), body);
         let rated = answer.as_deref().and_then(ratings);
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log) {
             let entry = json!({"answer": answer, "ratings": rated.map(|(a, b)| [a, b])});
@@ -1067,7 +1040,6 @@ pub(crate) fn server_judge(host: &str, logs: &Path) -> Option<Box<Judge>> {
 
 /// One judge request: `body` to `url` with `bearer` when there is one; the reply's text, None on
 /// any fault (a refusal included: the comparison then counts as a tie).
-#[cfg(test)]
 pub(crate) fn ask_judge(url: String, bearer: Option<String>, body: Value) -> Option<String> {
     on_runtime(async move {
         let (client, request) = judge_request(&url, bearer, &body).ok()?;

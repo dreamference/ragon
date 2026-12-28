@@ -22,7 +22,6 @@ import { expect, test } from "@playwright/test";
 import fs from "node:fs";
 import path from "node:path";
 import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, welcomed, type DrivenApp } from "./debug-port";
-import { storedSignIn } from "../src/stored-sign-in";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
 test.skip(!dir, "the release gate's E7 only (scripts/auth_e2e.sh sets RAGON_GATE_E7_DIR)");
@@ -106,15 +105,11 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
         }
       }
     };
-    /** Whether the home holds a login: the sign-in and the record of the primary it belongs to. */
-    const loginStored = (): boolean => storedSignIn(path.dirname(authFile)) !== null;
-    /** Both files of the sign-in as they are now; what `putBack` writes again. */
-    const signInFiles = () => [authFile, path.join(path.dirname(authFile), "primary.json")].map((file) => ({ file, bytes: fs.existsSync(file) ? fs.readFileSync(file) : null }));
-    const putBack = (files: ReturnType<typeof signInFiles>) => {
-      for (const { file, bytes } of files) {
-        if (bytes) fs.writeFileSync(file, bytes, { mode: 0o600 });
-        else fs.rmSync(file, { force: true });
-      }
+    /** Whether auth.json holds a login for its active node; a sign-out empties that entry and keeps the file (patch 0041). */
+    const loginStored = (): boolean => {
+      if (!fs.existsSync(authFile)) return false;
+      const doc = JSON.parse(fs.readFileSync(authFile, "utf8")) as { version?: number; active?: string; entries?: Record<string, unknown> };
+      return doc.version === 2 ? Boolean(doc.entries?.[doc.active ?? ""]) : true;
     };
     /** The sign-in is sent to the main process and the page navigates in the SAME script task: it is in flight when the page goes. */
     const signInThenReload = (name: string, pass: string) =>
@@ -139,7 +134,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     const latency = Date.now() - began;
     expect(await serverAccount(), "the running app-server holds the account").toBe(user);
     expect(loginStored(), "the sign-in stores its login in CODEX_HOME/auth.json").toBe(true);
-    const stored = signInFiles();
+    const stored = fs.readFileSync(authFile);
     // A reload keeps the signed-in state.
     await page.reload();
     await expectSignedIn();
@@ -147,13 +142,13 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     await logOut.click();
     await expectSignedOut();
     expect(loginStored(), "sign-out removes the stored login").toBe(false);
-    const signedOut = signInFiles();
+    const signedOut = fs.existsSync(authFile) ? fs.readFileSync(authFile) : null;
     expect(await serverAccount(), "the app-server is signed out after sign-out").toBeNull();
     // The discriminator for the guard. The login is back on disk but the app-server has not loaded it.
     // The page is NOT reloaded here (the gate would read the file and go away); only the app-server's
     // own account counts. A refused sign-in with the reload in flight must not make the server reload its
     // auth from disk: with the guard reverted it does, and the account turns into the stored user.
-    putBack(stored);
+    fs.writeFileSync(authFile, stored, { mode: 0o600 });
     expect(await serverAccount(), "restoring the file alone does not sign the running server in").toBeNull();
     await signInThenReload(user, `${password}x-wrong`);
     await page.waitForLoadState("load");
@@ -165,7 +160,8 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
       await page.waitForTimeout(1_000);
     }
     // Back to a clean disk: the gate reads it again.
-    putBack(signedOut);
+    if (signedOut) fs.writeFileSync(authFile, signedOut, { mode: 0o600 });
+    else fs.rmSync(authFile, { force: true });
     await page.reload();
     await expectSignedOut();
     // A correct sign-in with the reload in flight loses nothing: nothing is resubmitted, and the node

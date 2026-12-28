@@ -5,8 +5,8 @@
 //!
 //! The service's Python package comes from `RAGON_SOURCE_CHECKOUT` (the directory holding
 //! `dreamference/`) when set, else from the Python's own site-packages (`pip install -e .`).
-//! The Python is `RAGON_TEST_PYTHON` or `python3`; it needs the package's dependencies.
-//! The Python service speaks plain HTTP only, so TLS stands in front of it, as the gate does on a node.
+//! The Python is `RAGON_TEST_PYTHON` or `python3`; it needs the package's dependencies. The pinned-TLS path is not covered here: the
+//! Python service speaks plain HTTP only.
 
 #[cfg(test)]
 #[macro_use]
@@ -14,11 +14,6 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
-
-#[cfg(test)]
-#[path = "support/tls_gate.rs"]
-#[allow(dead_code)]
-mod tls_gate;
 
 use std::io::BufRead;
 use std::io::BufReader;
@@ -42,7 +37,6 @@ use serde_json::Value;
 struct Host {
     child: Child,
     gate: String,
-    ca_pem: String,
     service_key: String,
 }
 
@@ -110,12 +104,9 @@ fn start(state: &Path) -> Host {
         );
     }
     let hello: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| panic!("accounts host said {line:?}"));
-    let info = serde_json::json!({"node_id": "node-1", "primary_id": "node-1", "name": "box", "accounts": true, "follows": null});
-    let front = tls_gate::TlsGate::with_info(&format!("http://{}:{}", Ipv4Addr::LOCALHOST, hello["port"]), Some(info.to_string()));
     Host {
         child,
-        gate: front.gate,
-        ca_pem: front.ca_pem,
+        gate: format!("http://{}:{}", Ipv4Addr::LOCALHOST, hello["port"]),
         service_key: hello["service_key"].as_str().unwrap().into(),
     }
 }
@@ -173,8 +164,6 @@ async fn login_pair_every_kind_and_sessions_work_against_the_real_accounts_servi
     let _ = std::fs::remove_dir_all(&tmp);
     let _cleanup = TempDir(tmp.clone());
     let host = start(&tmp.join("state"));
-    // SAFETY: as above.
-    unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", ragon_launcher::auth::pin::fingerprint(&host.ca_pem)) };
     let (home, other, profile) = (tmp.join("apps/codex"), tmp.join("apps/other"), tmp.join("profile"));
     for dir in [&home, &other, &profile.join(".config/dreamference")] {
         std::fs::create_dir_all(dir).unwrap();
@@ -218,10 +207,7 @@ async fn login_pair_every_kind_and_sessions_work_against_the_real_accounts_servi
         assert_eq!(redeemed.username, "alice", "{kind}");
         assert!(line.starts_with("Paired to alice on "), "{kind}: {line}");
         let bound = Bindings::load(&chat_dir).for_chat(&chat).unwrap().key.clone();
-        let me: Value = reqwest::Client::builder()
-            .add_root_certificate(reqwest::Certificate::from_pem(host.ca_pem.as_bytes()).unwrap())
-            .build()
-            .unwrap()
+        let me: Value = reqwest::Client::new()
             .get(format!("{}/ragon/v1/users/me", host.gate))
             .bearer_auth(&bound)
             .send()

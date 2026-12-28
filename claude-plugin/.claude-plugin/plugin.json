@@ -7,6 +7,12 @@
   },
   "license": "AGPL-3.0-or-later",
   "userConfig": {
+    "node": {
+      "type": "string",
+      "title": "Ragon node",
+      "description": "Optional Ragon node name or id (passed to task's ragon exec as RAGON_NODE; empty lets ragon find the model server itself).",
+      "default": ""
+    },
     "max_parallel": {
       "type": "number",
       "title": "Maximum parallel tasks",

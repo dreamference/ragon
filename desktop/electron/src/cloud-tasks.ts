@@ -2,11 +2,11 @@
 // (specs/DREAMFERENCE_RAGON_REMOTE_SESSIONS.md §7.5; tracker #896).
 //
 // Gated behind `[features] remote_sessions = true` in `$CODEX_HOME/config.toml` (off by default).
-// All network traffic stays in the main process and goes over HTTPS, to a server that proves itself by the
-// bound primary's authority (`pinnedHttps`). The gate answers HTTPS on the port of a loopback http
-// address as well, so such an address is asked over HTTPS too. Vendor cloud hosts are refused.
+// All network traffic stays in the main process: HTTPS requires the node's pinned CA certificate
+// (`pinnedHttps`), plain HTTP is allowed on loopback only, and vendor cloud hosts are refused.
 
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 
 import type {
@@ -19,25 +19,22 @@ import type {
   CloudTaskSnapshot,
   CloudTaskStatus,
 } from "../../shared/cloud-tasks";
+import { gateCaFrom } from "./admin-connection";
 import { remoteSessionsEnabled } from "./bridge";
-import { pinnedHttps, type AdminTransport } from "./admin-forward";
-import { authorityAt, boundPrimary, confirmedAuthority, ownAuthority, recordDamaged, storedSignIn, type BoundPrimary } from "./stored-sign-in";
+import { pinnedHttps, type AdminReply, type AdminRequest, type AdminTransport } from "./admin-forward";
 import { parseToml } from "./toml";
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8000/backend-api";
 const CLOUD_URL_ENV = "CODEX_CLOUD_TASKS_BASE_URL";
 const API_KEY_ENV = "RAGON_API_KEY";
-const API_KEY_START = "sk-ragon-";
-const CONTROL = /[\r\n\0]/;
 const CA_ENV = "CODEX_CA_CERTIFICATE";
-const FINGERPRINT_ENV = "RAGON_CLUSTER_FINGERPRINT";
-const BAD_KEY_MESSAGE = "RAGON_API_KEY requires an sk-ragon- key.";
 const SWITCH_OFF_MESSAGE = "Remote sessions are switched off.";
 const BAD_URL_MESSAGE = "The cloud tasks address must be an HTTPS primary node or loopback HTTP.";
 const NOT_SIGNED_IN_MESSAGE = "Not signed in. Sign in to your Ragon node first.";
 const MISSING_PIN_MESSAGE = "The primary node's certificate is not pinned.";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const NODE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$/;
 const PROMPT_MAX_BYTES = 64 * 1024;
 const LABEL_MAX_CHARS = 100;
@@ -46,6 +43,7 @@ const TITLE_MAX_CHARS = 200;
 const TASK_ROWS = 20;
 const CURSOR_MAX_CHARS = 256;
 const CLOUD_REPLY_MAX = 16 * 1024 * 1024;
+const LOOPBACK_TIMEOUT_MS = 20_000;
 
 const VENDOR_HOSTS = [
   "chatgpt.com",
@@ -58,7 +56,8 @@ const VENDOR_HOSTS = [
 
 export interface CloudClientOptions {
   env?: NodeJS.ProcessEnv;
-  transport?: AdminTransport;
+  httpsTransport?: AdminTransport;
+  httpTransport?: AdminTransport;
 }
 
 function readText(file: string): string | null {
@@ -129,45 +128,127 @@ export function validateCloudBaseUrl(input: string): string {
   return `${url.origin}${basePath}`;
 }
 
-interface CloudAuth {
+interface ResolvedAuth {
   token: string;
-  /** Whom it may be sent to; null for a key of this run on a computer that belongs to no primary. */
-  primary: BoundPrimary | null;
+  activeNodeId: string | null;
 }
 
-/**
- * The key given for this run in `RAGON_API_KEY`, else the stored sign-in with the primary it belongs to.
- * A key of another shape is refused: the stored sign-in never takes its place.
- */
-export function readCloudAuth(codexHome: string | null, env: NodeJS.ProcessEnv = process.env): CloudAuth | null {
-  const given = env[API_KEY_ENV]?.trim();
-  // Such a run never opens the stored sign-in; the record says only which primary the computer has.
-  if (given) {
-    if (!given.startsWith(API_KEY_START) || CONTROL.test(given)) throw new Error(BAD_KEY_MESSAGE);
-    return { token: given, primary: boundPrimary(codexHome) };
+/** Reads the bearer token from `RAGON_API_KEY` or `$CODEX_HOME/auth.json` (`local::bearer`). */
+export function readCloudAuth(codexHome: string | null, env: NodeJS.ProcessEnv = process.env): ResolvedAuth | null {
+  const fromEnv = env[API_KEY_ENV]?.trim();
+  let activeNodeId: string | null = null;
+  let fileToken: string | null = null;
+
+  if (codexHome) {
+    const raw = readText(path.join(codexHome, "auth.json"));
+    if (raw !== null) {
+      try {
+        const doc = JSON.parse(raw) as Record<string, unknown>;
+        let entry: Record<string, unknown> | null = doc;
+        if (doc.entries !== undefined) {
+          const entries = doc.entries;
+          const active = typeof doc.active === "string" && NODE_ID_RE.test(doc.active) ? doc.active : null;
+          activeNodeId = active;
+          entry =
+            active && typeof entries === "object" && entries !== null && Object.hasOwn(entries, active)
+              ? ((entries as Record<string, unknown>)[active] as Record<string, unknown>)
+              : null;
+        }
+        if (entry && typeof entry === "object") {
+          const apiKey = typeof entry.OPENAI_API_KEY === "string" && entry.OPENAI_API_KEY.length > 0 ? entry.OPENAI_API_KEY : null;
+          const tokens = entry.tokens as Record<string, unknown> | undefined;
+          const access = typeof tokens?.access_token === "string" && tokens.access_token.length > 0 ? tokens.access_token : null;
+          fileToken = apiKey ?? access;
+        }
+      } catch {
+        // Unreadable auth.json fails closed below unless RAGON_API_KEY is set.
+      }
+    }
   }
-  const stored = storedSignIn(codexHome);
-  return stored && !CONTROL.test(stored.bearer) ? { token: stored.bearer, primary: stored.primary } : null;
+
+  const token = fromEnv || fileToken;
+  if (!token || /[\r\n\0]/.test(token)) return null;
+  return { token, activeNodeId };
 }
 
-/**
- * The authority the server at `url` has to prove itself by: the recorded primary's, whatever file the person
- * names. Only a computer without a record takes the one whose fingerprint they confirm for this run, or on
- * loopback its own where it is a node.
- */
-function authorityFor(auth: CloudAuth, codexHome: string | null, localHome: string, url: URL, env: NodeJS.ProcessEnv): string | null {
-  if (auth.primary) return codexHome && authorityAt(codexHome, localHome, auth.primary, url);
-  if (recordDamaged(codexHome)) return null;
-  const fingerprint = env[FINGERPRINT_ENV]?.trim();
-  if (fingerprint) return confirmedAuthority(codexHome, localHome, url, fingerprint, env[CA_ENV]?.trim());
-  const node = readText(path.join(localHome, ".config", "dreamference", "node-id"))?.trim();
-  return node && isLoopbackHost(url.hostname) ? pemIn(ownAuthority(localHome)) : null;
-}
-
-function pemIn(file: string): string | null {
+function readPemFile(file: string): string | null {
   const pem = readText(file);
-  return pem?.includes("BEGIN CERTIFICATE") ? pem : null;
+  return pem && pem.includes("BEGIN CERTIFICATE") ? pem : null;
 }
+
+function resolvePinnedCa(
+  codexHome: string | null,
+  localHome: string,
+  baseUrl: URL,
+  activeNodeId: string | null,
+  env: NodeJS.ProcessEnv,
+): string | null {
+  const explicit = env[CA_ENV]?.trim();
+  if (explicit) return readPemFile(explicit);
+  if (codexHome && activeNodeId) {
+    const pinned = gateCaFrom(codexHome, activeNodeId, baseUrl);
+    if (pinned) return pinned;
+  }
+  if (isLoopbackHost(baseUrl.hostname) && localHome) {
+    return readPemFile(path.join(localHome, ".local", "share", "dreamference", "tls", "ca.pem"));
+  }
+  return null;
+}
+
+export const loopbackHttp: AdminTransport = (request: AdminRequest): Promise<AdminReply> =>
+  new Promise((resolve, reject) => {
+    const url = new URL(request.url);
+    if (url.protocol !== "http:" || !isLoopbackHost(url.hostname)) {
+      return reject(new Error(BAD_URL_MESSAGE));
+    }
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    const replyCap = request.maxBytes ?? CLOUD_REPLY_MAX;
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      fn();
+    };
+    const req = http.request(
+      {
+        method: request.method,
+        host,
+        port: Number(url.port || 80),
+        path: `${url.pathname}${url.search}`,
+        headers: { ...request.headers, Host: url.host },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer) => {
+          total += chunk.length;
+          if (total > replyCap) {
+            req.destroy();
+            finish(() => reject(new Error("The cloud task response exceeded the size limit.")));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("end", () =>
+          finish(() =>
+            resolve({
+              status: res.statusCode ?? 0,
+              body: Buffer.concat(chunks).toString("utf8"),
+            }),
+          ),
+        );
+        res.on("aborted", () => finish(() => reject(new Error("The primary node closed the connection."))));
+        res.on("error", () => finish(() => reject(new Error("The primary node could not be reached."))));
+      },
+    );
+    const timer = setTimeout(() => {
+      req.destroy();
+      finish(() => reject(new Error("The primary node did not answer in time.")));
+    }, LOOPBACK_TIMEOUT_MS);
+    req.once("error", () => finish(() => reject(new Error("The primary node could not be reached."))));
+    req.end(request.body ?? undefined);
+  });
 
 async function requestCloudJson(
   codexHome: string | null,
@@ -182,6 +263,7 @@ async function requestCloudJson(
   const configured = typeof config?.chatgpt_base_url === "string" ? config.chatgpt_base_url.trim() : "";
   const rawBase = env[CLOUD_URL_ENV]?.trim() || configured || DEFAULT_BASE_URL;
   const base = validateCloudBaseUrl(rawBase);
+  const baseUrl = new URL(base);
 
   const auth = readCloudAuth(codexHome, env);
   if (!auth) throw new Error(NOT_SIGNED_IN_MESSAGE);
@@ -198,12 +280,18 @@ async function requestCloudJson(
       : {}),
   };
 
-  const fullUrl = `${base}${tailPath}`.replace(/^http:/, "https:");
-  const ca = authorityFor(auth, codexHome, localHome, new URL(fullUrl), env);
-  if (!ca) throw new Error(MISSING_PIN_MESSAGE);
-  const reply = await (options.transport ?? pinnedHttps)({
-    method, url: fullUrl, ca, node: auth.primary?.id ?? null, operatorCa: false, headers, body, maxBytes: CLOUD_REPLY_MAX,
-  });
+  const fullUrl = `${base}${tailPath}`;
+  let reply: AdminReply;
+  if (baseUrl.protocol === "https:") {
+    const ca = resolvePinnedCa(codexHome, localHome, baseUrl, auth.activeNodeId, env);
+    if (!ca) throw new Error(MISSING_PIN_MESSAGE);
+    const transport = options.httpsTransport ?? pinnedHttps;
+    const node = auth.activeNodeId, operatorCa = !!env[CA_ENV]?.trim();
+    reply = await transport({ method, url: fullUrl, ca, node, operatorCa, headers, body, maxBytes: CLOUD_REPLY_MAX });
+  } else {
+    const transport = options.httpTransport ?? loopbackHttp;
+    reply = await transport({ method, url: fullUrl, ca: "", node: null, headers, body, maxBytes: CLOUD_REPLY_MAX });
+  }
 
   let data: unknown = null;
   if (reply.body.trim()) {

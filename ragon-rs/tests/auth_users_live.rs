@@ -10,15 +10,12 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
-#[path = "support/tls_gate.rs"]
-#[allow(dead_code)]
-mod tls_gate;
 
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
 
 use base64::Engine;
-use ragon_launcher::auth::{self, pin, slash, store};
+use ragon_launcher::auth::slash;
 use serde_json::{Value, json};
 
 fn said(args: &str) -> String {
@@ -51,25 +48,16 @@ fn users_actions_work_against_the_real_service() {
         .unwrap();
     let up: Value = serde_json::from_str(&line).expect("the service did not start");
     let claims = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .encode(json!({"sub": "alice", "email": "alice", "https://ragon.dev/auth": {"org": "p1"}}).to_string());
+        .encode(json!({"email": "alice"}).to_string());
     let auth =
         json!({"tokens": {"id_token": format!("h.{claims}.s"), "access_token": up["token"]}});
-    let info = json!({"node_id": "p1", "primary_id": "p1", "accounts": true, "follows": null});
-    let front = tls_gate::TlsGate::with_info(up["url"].as_str().unwrap(), Some(info.to_string()));
-    let primary = store::Primary {
-        primary_id: "p1".into(),
-        primary_name: "p1".into(),
-        authority_sha256: pin::fingerprint(&front.ca_pem),
-        machine_sha256: None,
-        kind: None,
-        generation: None,
-        key_mark: None,
-    };
-    store::replace(&dir, None, primary, &auth, true).unwrap();
+    std::fs::write(dir.join("auth.json"), auth.to_string()).unwrap();
     // SAFETY: this file holds one test, so nothing else reads the environment meanwhile.
-    unsafe { std::env::set_var("CODEX_HOME", &dir) };
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    assert!(runtime.block_on(auth::start(&front.gate, &dir, false)).unwrap());
+    unsafe {
+        std::env::set_var("CODEX_HOME", &dir);
+        std::env::set_var("CODEX_APP_SERVER_LOGIN_ISSUER", up["url"].as_str().unwrap());
+        std::env::remove_var("CODEX_API_KEY");
+    }
     let password = up["password"].as_str().unwrap();
 
     assert_eq!(said("promote bob not-it"), "/users: The password is wrong.");

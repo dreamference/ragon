@@ -180,7 +180,7 @@ pub fn session_notice(view: &Value) -> String {
 
 /// `ragon node remote place ...` for the primary this account signed in to.
 pub async fn run(place: &Place) -> Result<Vec<String>, String> {
-    use crate::remote_attach::{Refusal, pinned_client, signed_plan};
+    use crate::remote_attach::{Refusal, pinned_client, prepare};
     let home = crate::auth::local::ragon_home();
     let pinned = home.as_deref().and_then(crate::remote_join::pinned_primary);
     if let Some(refusal) = node_refusal(place.node.as_deref(), pinned.as_ref().map(|(id, _)| id.as_str())) {
@@ -188,15 +188,16 @@ pub async fn run(place: &Place) -> Result<Vec<String>, String> {
     }
     let home = home.ok_or_else(|| Refusal::NoBearer.to_string())?;
     let (id, _) = pinned.ok_or_else(|| Refusal::NotPinned("the primary".to_string()).to_string())?;
+    let bearer = crate::auth::current_bearer();
     let address = match &place.address {
         Some(address) => address.clone(),
         None => remembered_address(&home, &id, ragon_node_locator::remembered().as_ref()).await?.ok_or_else(|| {
             format!("This client does not remember the address of the primary {id}: run ragon once to find it, or pass --address wss://<primary>:8000/.")
         })?,
     };
-    let (plan, bearer) = signed_plan(&home, &id, &address).await.map_err(|refusal| refusal.to_string())?;
+    let plan = prepare(std::env::consts::OS, &home, &id, &address, bearer.as_deref(), None).map_err(|refusal| refusal.to_string())?;
     let client = pinned_client(&plan).map_err(|refusal| refusal.to_string())?;
-    match ask(&client, &plan.target.http_url(), &bearer).await.map_err(|error| format!("{error:#}"))? {
+    match ask(&client, &plan.target.http_url(), bearer.as_deref().unwrap_or_default()).await.map_err(|error| format!("{error:#}"))? {
         (200, view) => Ok(render_view(&view)),
         (404, _) => Ok(render_view(&single_box_view(&id))),
         (status, document) => Err(error_line(status, &document)),

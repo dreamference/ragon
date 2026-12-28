@@ -292,7 +292,6 @@ ragon-rs/src/*.rs                              # the launcher compiled into rago
                                               # (cave.rs removed)
 ragon-rs/airgapped/                            # crate ragon-airgapped: the levels and their resolution (std only)
 ragon-rs/node-locator/                         # crate ragon-node-locator: where the node is (std only)
-ragon-rs/primary-store/                        # crate ragon-primary-store: the one sign-in and the record of its primary
 ragon-rs/masking/                              # crate ragon-masking: observation masking (patch 0021)
 ragon-rs/loop-guard/                           # crate ragon-loop-guard: repetition loop detector
 ragon-rs/safegit/                              # crate ragon-safegit: host-side git with repository hooks/config disabled

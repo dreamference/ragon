@@ -1039,7 +1039,7 @@ async fn a_bound_telegram_chat_pushes_and_merges_its_checkout() {
 
 /// Accounts on: another account's binding key at the socket is refused with 403 (the link reports it
 /// once, fails its requests and its chat is told), which is not the 401 of an unknown key (the link then
-/// only retries). The bridge's HTTP routes tell the two apart in the same way.
+/// only retries). The same key opens none of the bridge's HTTP routes either.
 #[tokio::test(flavor = "multi_thread")]
 async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_told_once() {
     let scratch = scratch("wrong");
@@ -1134,13 +1134,13 @@ async fn another_accounts_binding_key_gets_403_at_the_socket_and_the_chat_is_tol
     assert_eq!(hits(UNSEEN_KEY), 1, "one lookup for an unknown key");
     assert_eq!(refusal(tokio_tungstenite::connect_async(upgrade(OTHER_KEY)).await), 403);
 
-    // No other credential opens an HTTP route of the bridge either: a missing and an unknown key get
-    // 401, another account's key the 403 of the socket.
+    // No other credential opens an HTTP route of the bridge either: missing, unknown and another
+    // account's key all get 401.
     for path in ["/api/ask/files?thread=thr-1", "/api/night/status", "/api/automations"] {
         let url = format!("http://{address}{path}");
         assert_eq!(http.get(&url).send().await.unwrap().status().as_u16(), 401, "{path} without a key");
         assert_eq!(http.get(&url).bearer_auth("sk-ragon-nobody").send().await.unwrap().status().as_u16(), 401, "{path} with an unknown key");
-        assert_eq!(http.get(&url).bearer_auth(OTHER_KEY).send().await.unwrap().status().as_u16(), 403, "{path} with another account's key");
+        assert_eq!(http.get(&url).bearer_auth(OTHER_KEY).send().await.unwrap().status().as_u16(), 401, "{path} with another account's key");
     }
 
     let _ = stop.send(());

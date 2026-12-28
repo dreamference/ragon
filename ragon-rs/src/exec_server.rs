@@ -15,9 +15,7 @@ use anyhow::{Context as _, bail};
 use rustls::pki_types::{CertificateDer, pem::PemObject as _};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
-use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
 /// The addresses `host` has now, as the connection would look them up.
 pub fn addresses(host: &str, port: u16) -> io::Result<Vec<IpAddr>> {
@@ -91,14 +89,13 @@ fn may_go(allowed: &Allowed, server: &str, id_token: Option<&str>) -> Result<(),
         Some(id) if id_token.and_then(auth::primary_of).as_ref() != Some(id) => {
             Err(format!("the saved sign-in is not one of the primary at {origin}; sign in there first (ragon login), or give CODEX_API_KEY or --aws-sigv4"))
         }
-        None if !origin.starts_with("https://") => Err(refused(parsed(server).as_ref())),
         _ => Ok(()),
     }
 }
 
 fn refused(url: Option<&reqwest::Url>) -> String {
     let at = url.map_or_else(|| "the --remote address".to_string(), |url| url.origin().ascii_serialization());
-    format!("the saved sign-in is sent only to the primary it belongs to, over HTTPS, and {at} is not that; sign in there first (ragon login), or give CODEX_API_KEY or --aws-sigv4")
+    format!("the saved sign-in is sent only to a primary this computer is paired with over HTTPS, or to this machine, and {at} is neither; pair with it first, or give CODEX_API_KEY or --aws-sigv4")
 }
 
 fn parsed(url: &str) -> Option<reqwest::Url> {
@@ -106,12 +103,12 @@ fn parsed(url: &str) -> Option<reqwest::Url> {
 }
 
 /// The launcher's part of `ragon exec-server --remote <remote>`. Codex sends the saved sign-in as a
-/// bearer credential, so it goes only to the primary it belongs to, over HTTPS and after that primary
-/// proved itself ([`saved`]); there it goes past every proxy, and is renewed at that same server.
+/// bearer credential, so it goes only to the primary it belongs to, or to this machine over plain
+/// HTTP; there it goes past every proxy, and is renewed at that same server.
 ///
-/// - The caller's own credential goes where the caller says ([`callers_own`]). A destination on the VPN
-///   is used only after the proof ([`node::overlay_host_session`]), whatever the credential. When the
-///   VPN's network cannot be read, nothing starts.
+/// - A primary this computer is paired with is known by its pin alone ([`auth::paired_primary`]), and a
+///   destination on the VPN is used only after the proof ([`node::overlay_host_session`]), whatever the
+///   credential. When the VPN's network cannot be read, nothing starts.
 /// - Codex picks the credential, after its configuration is read; what the launcher cannot know it
 ///   takes for the saved one, and [`may_go`] has the last word.
 ///
@@ -126,122 +123,86 @@ pub(crate) async fn prepare_exec_server_remote(remote: &str, rest: &[String], re
     }
     // `--aws-sigv4` and `--use-agent-identity-auth` never use the saved sign-in. Codex passes over a
     // blank key; one that is there it may still pass over, when the login method forbids it.
-    let own = rest.iter().any(|arg| matches!(arg.as_str(), "--aws-sigv4" | "--use-agent-identity-auth"))
-        || std::env::var(auth::API_KEY_ENV).is_ok_and(|key| !key.trim().is_empty())
-        || codex_login::is_workload_identity_selected();
+    let own = rest.iter().any(|arg| matches!(arg.as_str(), "--aws-sigv4" | "--use-agent-identity-auth"));
+    let key = std::env::var(auth::API_KEY_ENV).is_ok_and(|key| !key.trim().is_empty()) || codex_login::is_workload_identity_selected();
+    let saved = !own && !key;
     let Some(url) = parsed(remote) else {
-        anyhow::ensure!(own, "{}", refused(None));
+        if saved {
+            bail!("{}", refused(None));
+        }
         return Ok(());
     };
-    anyhow::ensure!(url.username().is_empty() && url.password().is_none(), "--remote takes no user name or password: every request has a credential of its own");
+    if !url.username().is_empty() || url.password().is_some() {
+        bail!("--remote takes no user name or password: every request has a credential of its own");
+    }
     let gate = url.origin().ascii_serialization();
-    let home = codex_utils_home_dir::find_codex_home().context("could not resolve CODEX_HOME")?;
-    if own { callers_own(&url, &gate, home.as_path(), resolver).await } else { saved(&url, &gate, home.as_path(), resolver).await }
-}
-
-/// The stored sign-in, or the Ragon key of this run, goes only to the primary that proved itself at
-/// `gate`. While a known primary is away this waits and says why.
-async fn saved(url: &reqwest::Url, gate: &str, home: &Path, resolver: auth::Resolver<'_>) -> anyhow::Result<()> {
-    anyhow::ensure!(url.scheme() == "https", "{}", refused(Some(url)));
-    let known = auth::store::primary(home)?;
-    let mut said = false;
-    let peer = loop {
-        let error = match proven(gate, home, resolver).await {
-            Ok(peer) => break peer,
-            Err(error) => error,
-        };
-        let away = error.is::<destination::Unresolved>() || error.is::<auth::prove::Away>();
-        let Some(primary) = known.as_ref().filter(|_| away) else { return Err(error) };
-        if !std::mem::replace(&mut said, true) {
-            eprintln!("⏳ Waiting for the primary ({}), {gate} does not answer; Ragon goes on by itself when it is back.", primary.primary_name);
-        }
-        tokio::time::sleep(AWAY_EVERY).await;
-    };
-    peer.configure_tls()?;
-    let binding = peer.binding();
-    past_proxies(peer.gate());
-    renew_at(peer.gate());
-    trust_file(&peer.ca_file(home)?);
-    // SAFETY: as in `set_env`.
-    unsafe { std::env::remove_var("CODEX_ACCESS_TOKEN") }
-    // A primary without accounts is proven all the same, and gets neither the key nor the sign-in.
-    let accounts = peer.info().accounts;
-    match auth::prove::environment_key()?.filter(|_| accounts) {
-        Some(key) => set_env(auth::API_KEY_ENV, key),
-        None if accounts => set_env(auth::store::SESSION_ENV, binding.session_context(home)?),
-        None => set_env(auth::store::SESSION_ENV, auth::store::SIGNED_OUT),
-    }
-    allow(Allowed::At(peer.gate().into(), (accounts && binding.kind == Some(auth::store::Kind::Account)).then_some(binding.primary_id)));
-    Ok(())
-}
-
-/// How often a primary that is away is asked again.
-const AWAY_EVERY: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
-
-/// One try. Each looks again whether the address is on the VPN.
-async fn proven(gate: &str, home: &Path, resolver: auth::Resolver<'_>) -> anyhow::Result<auth::prove::Proven> {
-    if on_vpn(gate, home)? {
-        let known = ragon_node_locator::remembered_at(&home.join(ragon_node_locator::NODE_FILE));
-        node::overlay_host_session(resolver, Some(home), gate, known.as_ref()).await?;
-    }
-    auth::prove::prove(home, gate).await
-}
-
-fn on_vpn(gate: &str, home: &Path) -> anyhow::Result<bool> {
-    match destination::inspect(gate, home) {
-        Ok(found) => Ok(matches!(found, destination::Destination::Overlay(_))),
-        Err(error) if error.is::<destination::Unresolved>() => Err(error),
-        Err(error) => Err(error.context(format!("could not tell whether {gate} is on the VPN, so nothing was started"))),
-    }
-}
-
-/// The caller's own credential goes where the caller says; the saved one goes nowhere. A primary
-/// this computer knows is still reached under its pin alone.
-async fn callers_own(url: &reqwest::Url, gate: &str, home: &Path, resolver: auth::Resolver<'_>) -> anyhow::Result<()> {
     let host = url.host_str().unwrap_or_default();
+    let home = || codex_utils_home_dir::find_codex_home().map(|home| home.as_path().to_path_buf()).context("could not resolve CODEX_HOME");
     if url.scheme() == "http" && is_this_machine(host) {
         if host.eq_ignore_ascii_case("localhost") {
             destination::hold(host, vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), SocketAddr::from((Ipv6Addr::LOCALHOST, 0))]);
         }
         codex_http_client::ragon_set_primary(host, None);
-        past_proxies(gate);
+        past_proxies(&gate);
+        if !own {
+            renew_at(&gate);
+            allow(Allowed::At(gate, None));
+        }
         return Ok(());
     }
-    let vpn = match on_vpn(gate, home) {
-        Ok(vpn) => vpn,
+    let home = home()?;
+    let on_vpn = match destination::inspect(&gate, &home) {
+        Ok(found) => matches!(found, destination::Destination::Overlay(_)),
         Err(error) if error.is::<destination::Unresolved>() => {
             // The address it gets later was not checked: Codex must not look it up.
             destination::hold(host, Vec::new());
             eprintln!("⚠️  {host} has no address now; start this again once it has.");
             false
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(error.context(format!("could not tell whether {gate} is on the VPN, so nothing was started"))),
     };
     let secure = url.scheme() == "https";
-    let (trust, ca) = if vpn {
-        anyhow::ensure!(secure, "{}", auth::NO_PIN_OVERLAY);
+    let paired = if on_vpn {
+        if !secure {
+            bail!("{}", auth::NO_PIN_OVERLAY);
+        }
+        // The name on the VPN of the node this computer is paired with, proven under its pin before
+        // anything is sent; any other is refused with the line that says what to do.
         let known = ragon_node_locator::remembered_at(&home.join(ragon_node_locator::NODE_FILE));
-        node::overlay_host_session(resolver, Some(home), gate, known.as_ref()).await?;
-        let bound = proxy::overlay_binding().filter(|bound| bound.covers(gate)).context(auth::NO_PIN_OVERLAY)?;
-        (bound.trust(), bound.ca_path)
-    } else if secure && let Some((id, path)) = auth::paired_primary(gate, home)? {
-        let pem = auth::pin::read_file(&path).map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))?.context("the pin is gone")?;
-        (auth::pin::trust(&pem, &id, gate), path)
+        node::overlay_host_session(resolver, Some(&home), &gate, known.as_ref()).await?;
+        let bound = proxy::overlay_binding().filter(|bound| bound.covers(&gate)).context(auth::NO_PIN_OVERLAY)?;
+        Some((bound.trust(), bound.node_id, bound.ca_path))
+    } else if secure {
+        auth::paired_primary(&gate, &home)?.map(|(id, path)| {
+            let pem = auth::pin::read_file(&path).map_err(|why| anyhow::anyhow!("{}: {why}", path.display()))?.context("the pin is gone")?;
+            anyhow::Ok((auth::pin::trust(&pem, &id, &gate), id, path))
+        }).transpose()?
     } else {
+        None
+    };
+    let Some((trust, id, ca)) = paired else {
+        if saved {
+            bail!("{}", refused(Some(&url)));
+        }
         return Ok(());
     };
-    let tls = trust.config_at(host, callers_authorities(), !vpn).map_err(|why| anyhow::anyhow!("{}: {why}", ca.display()))?;
+    let tls = trust.config_at(host, callers_authorities(), !on_vpn).map_err(|why| anyhow::anyhow!("{}: {why}", ca.display()))?;
     codex_http_client::ragon_set_primary(host, Some(Arc::new(tls)));
-    past_proxies(gate);
-    trust_file(&ca);
-    Ok(())
-}
-
-/// Codex is handed `ca`, unless the caller named a file.
-fn trust_file(ca: &Path) {
-    if std::env::var_os(auth::CA_ENV).is_none() {
-        set_env(auth::CA_ENV, ca);
+    past_proxies(&gate);
+    if !own {
+        match auth::switcher::set_active(&home, &id) {
+            Ok(()) => {
+                renew_at(&gate);
+                allow(Allowed::At(gate, Some(id)));
+            }
+            Err(error) if saved => return Err(error),
+            Err(_) => {} // The caller's key goes on; the saved sign-in stays here.
+        }
     }
+    if std::env::var_os(auth::CA_ENV).is_none() {
+        set_env(auth::CA_ENV, &ca);
+    }
+    Ok(())
 }
 
 /// Whether `host`, as in a URL, is this machine by itself: `localhost` or a loopback address.
@@ -253,7 +214,7 @@ fn is_this_machine(host: &str) -> bool {
 /// The authorities in the file the caller names, as Codex picks it. They count at every server but the
 /// primary, which an executor calls for its clients; so do the system's, except on the VPN
 /// (REMOTE_ACCESS §16.4.1).
-pub(crate) fn callers_authorities() -> Vec<CertificateDer<'static>> {
+fn callers_authorities() -> Vec<CertificateDer<'static>> {
     let file = [auth::CA_ENV, "SSL_CERT_FILE"].iter().find_map(|name| std::env::var_os(name).filter(|path| !path.is_empty()));
     let pem = file.and_then(|path| std::fs::read(path).ok()).unwrap_or_default();
     CertificateDer::pem_slice_iter(&pem).flatten().collect()
@@ -359,7 +320,7 @@ mod tests {
         }
         assert!(may_go(&Allowed::Nowhere, "https://box.local:8000", Some(&one)).is_err());
         let here = Allowed::At("http://127.0.0.1:8000".into(), None);
-        assert!(may_go(&here, "http://127.0.0.1:8000", None).is_err());
+        assert_eq!(may_go(&here, "http://127.0.0.1:8000", None), Ok(()));
         assert!(may_go(&here, "http://127.0.0.2:8000", None).is_err());
         assert_eq!(may_go(&Allowed::Unchecked, "https://any.example", None), Ok(()));
     }

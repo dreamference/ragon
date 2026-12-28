@@ -56,6 +56,7 @@ fn a_search_learns_the_primary_from_the_nodes_service() {
         std::fs::create_dir_all(folder).unwrap();
     }
     for name in [
+        "RAGON_NODE",
         "RAGON_SESSION_NODE",
         "DREAMFERENCE_SEARXNG_URL",
         SERVICE_FOLDER,

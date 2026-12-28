@@ -15,11 +15,6 @@
 //! when its certificate verifies against a join pin; a file in `web/https-primaries` then remembers it, so it
 //! is never spoken to in plaintext again. A LAN primary this computer holds no matching CA for
 //! keeps the plain HTTP it was set up with, and a warning says so.
-//!
-//! A computer that is signed in to a primary (`<codex_home>/primary.json`) asks that one alone, by the authority
-//! of that record, and nothing over plain HTTP on the network; a damaged record trusts nobody. A person's own
-//! `primary-ca.pem` counts beside it only when it is the authority that the record names. The device cookie goes
-//! to that primary over TLS alone: over plain HTTP on loopback a one-time login code signs in instead.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -98,12 +93,9 @@ impl ApiClient {
         let endpoint = parse_http_url(raw)?;
         let is_loopback_target = is_loopback_host(&endpoint.host);
         let addr = resolve_allowed_addr(&endpoint.host, endpoint.port)?;
-        let mut credential = load_credential(env)?;
+        let credential = load_credential(env)?;
         verify_target_addr(is_loopback_target, credential.as_ref(), addr)?;
         let tls = primary_tls(&env.codex_home, &endpoint, addr)?;
-        if tls.is_none() {
-            credential = over_plain_http(&env.codex_home, credential);
-        }
         Ok(Some(Self {
             tls,
             authority: endpoint.authority,
@@ -119,7 +111,7 @@ impl ApiClient {
     pub fn local_web(env: &Environment) -> Result<Self, String> {
         let port = env.local_web_port;
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let credential = over_plain_http(&env.codex_home, load_credential(env)?);
+        let credential = load_credential(env)?;
         verify_target_addr(true, credential.as_ref(), addr)?;
         Ok(Self {
             tls: None,
@@ -366,24 +358,19 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
         return Ok(None);
     }
     let name = ServerName::try_from(endpoint.host.clone()).map_err(|_| "invalid HTTPS primary host")?;
-    let bound = bound_primary(codex_home);
-    if let Some(pem) = read_ca(&codex_home.join("web/primary-ca.pem"))? {
-        // With a record a person's own file counts for the primary it names, and as that primary alone.
-        let given = match &bound {
-            Bound::Nobody => Some(None),
-            Bound::To { id, own, named } if own.contains(&authorities(&pem)) || is_named(&authorities(&pem), named) => Some(Some(id.clone())),
-            Bound::To { .. } | Bound::Unreadable => None,
-        };
-        if let Some(node) = given {
-            return Ok(Some((tls_config(&[Given { pem, node }])?, name)));
+    let provisioned = match read_ca(&codex_home.join("web/primary-ca.pem"))? {
+        Some(pem) => {
+            let node = active_primary(codex_home).filter(|(_, own)| own.contains(&authorities(&pem))).map(|(id, _)| id);
+            Some(tls_config(&[Given { pem, node }])?)
         }
+        None => None,
+    };
+    if let Some(config) = provisioned {
+        return Ok(Some((config, name)));
     }
-    let joined = joined_node_cas(codex_home, &endpoint.host, endpoint.port, &bound);
+    let joined = joined_node_cas(codex_home, &endpoint.host, endpoint.port);
     if endpoint.https {
         if joined.is_empty() {
-            if !matches!(bound, Bound::Nobody) {
-                return Err(NOT_BOUND.into());
-            }
             return Err("HTTPS primary requires web/primary-ca.pem or the CA of a joined node".into());
         }
         return Ok(Some((tls_config(&joined)?, name)));
@@ -398,9 +385,6 @@ fn primary_tls(codex_home: &Path, endpoint: &Endpoint, addr: SocketAddr) -> Resu
     }
     if upgraded {
         return Err("this primary was reached over HTTPS before, or the record of that in web/https-primaries cannot be read, and it does not verify now; refusing plain HTTP".into());
-    }
-    if !matches!(bound, Bound::Nobody) {
-        return Err(NOT_BOUND.into());
     }
     eprintln!(
         "warning: the connection to the primary is not encrypted; put its CA in web/primary-ca.pem to use HTTPS"
@@ -472,16 +456,14 @@ fn answers_tls(config: &Arc<rustls::ClientConfig>, name: &ServerName<'static>, a
     Ok(true)
 }
 
-/// What an address gets that did not prove to be the one primary this home is signed in to.
-const NOT_BOUND: &str = "this address did not prove to be the primary this computer is signed in to; nothing was sent. Run `ragon login --primary` for that primary, or put its CA in web/primary-ca.pem";
-
 /// The CA pins written when this computer joined a node, of each the one that `port` of `host` shows
-/// (`authority_file`), and the node it is trusted for. A damaged one is left out. A home bound to a primary
-/// trusts that one alone, whatever else it once joined; of a cluster the others were joined under ids of their own.
-fn joined_node_cas(codex_home: &Path, host: &str, port: u16, bound: &Bound) -> Vec<Given> {
+/// (`authority_file`), and the node it is trusted for. A damaged one is left out. Of a cluster only the
+/// primary signed in to counts, though a former one was joined under its own id too.
+fn joined_node_cas(codex_home: &Path, host: &str, port: u16) -> Vec<Given> {
     let Ok(nodes) = std::fs::read_dir(codex_home.join("nodes")) else {
         return Vec::new();
     };
+    let active = active_primary(codex_home);
     nodes
         .flatten()
         .flat_map(|node| {
@@ -489,56 +471,23 @@ fn joined_node_cas(codex_home: &Path, host: &str, port: u16, bound: &Bound) -> V
             let id = node.file_name().to_string_lossy().into_owned();
             [(pin, id.clone()), (node.path().join("web-ca.pem"), id)]
         })
-        .filter_map(|(path, node)| Some((read_ca(&path).ok().flatten()?, node)))
-        .filter_map(|(pem, node)| match bound {
-            Bound::To { id, own, .. } => (own.contains(&authorities(&pem)) || (*id == node && !own.is_empty())).then(|| Given { node: Some(id.clone()), pem }),
-            Bound::Unreadable => None,
-            Bound::Nobody => Some(Given { node: Some(node), pem }),
+        .filter_map(|(path, id)| Some((read_ca(&path).ok().flatten()?, id)))
+        .map(|(pem, id)| {
+            let of_active = active.as_ref().filter(|(_, own)| own.contains(&authorities(&pem)));
+            Given { node: Some(of_active.map_or(id, |(active, _)| active.clone())), pem }
         })
         .filter(|given| tls_config(std::slice::from_ref(given)).is_ok())
         .collect()
 }
 
-/// Whom this home is signed in to.
-enum Bound {
-    Nobody,
-    /// A record is there and names no primary: nobody is trusted.
-    Unreadable,
-    /// The one primary, the authorities kept for it (none when the record's own is not among them), and the
-    /// SHA-256 of those that the record names.
-    To { id: String, own: Vec<Vec<CertificateDer<'static>>>, named: Vec<String> },
-}
-
-/// What is sent over plain HTTP: the device cookie belongs to the primary of the record, and no port of
-/// loopback shows that it is that one. Without a record it goes as it was set up.
-fn over_plain_http(codex_home: &Path, credential: Option<Credential>) -> Option<Credential> {
-    credential.filter(|kept| matches!(kept, Credential::Session(_)) || matches!(bound_primary(codex_home), Bound::Nobody))
-}
-
-fn sha256_hex(der: &CertificateDer<'_>) -> String {
-    Sha256::digest(der).iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Whether every authority of a file is one that the record names.
-fn is_named(authorities: &[CertificateDer<'_>], named: &[String]) -> bool {
-    !authorities.is_empty() && authorities.iter().all(|der| named.iter().any(|hash| sha256_hex(der).eq_ignore_ascii_case(hash)))
-}
-
-fn bound_primary(codex_home: &Path) -> Bound {
-    let absent = |err: std::io::Error| err.kind() == std::io::ErrorKind::NotFound;
-    let primary = match ragon_primary_store::primary(codex_home) {
-        Ok(Some(primary)) if !primary.primary_id.contains(['/', '\\']) => primary,
-        _ if codex_home.join("primary.json").symlink_metadata().is_err_and(absent) => return Bound::Nobody,
-        _ => return Bound::Unreadable,
-    };
-    let folder = codex_home.join("nodes").join(&primary.primary_id);
+/// The id of the primary signed in to (`active` in auth.json) and the authorities kept for it.
+fn active_primary(codex_home: &Path) -> Option<(String, Vec<Vec<CertificateDer<'static>>>)> {
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(codex_home.join("auth.json")).ok()?).ok()?;
+    let id = state.get("active")?.as_str().filter(|id| !id.is_empty() && !id.contains(['/', '\\']))?.to_string();
+    let folder = codex_home.join("nodes").join(&id);
     let own = ["ca.pem", "door-ca.pem", "machine-ca.pem"].iter().filter_map(|name| read_ca(&folder.join(name)).ok().flatten());
-    let mut own: Vec<_> = own.map(|pem| authorities(&pem)).filter(|own| !own.is_empty()).collect();
-    if !own.iter().any(|kept| sha256_hex(&kept[0]).eq_ignore_ascii_case(&primary.authority_sha256)) {
-        own.clear();
-    }
-    let named = std::iter::once(primary.authority_sha256).chain(primary.machine_sha256).collect();
-    Bound::To { id: primary.primary_id, own, named }
+    let own = own.map(|pem| authorities(&pem)).filter(|own| !own.is_empty()).collect();
+    Some((id, own))
 }
 
 /// The certificates in `pem`, to compare two files whatever their spacing.

@@ -6,7 +6,6 @@
 use std::path::Path;
 
 use super::commands::{HTTPS_ONLY_MARK, PASSWORD_CHANGE_LINE, TokenRefusal, connect};
-use super::strings::{self, Key};
 
 /// JSON-RPC code: the username or password was wrong.
 pub const WRONG_CREDENTIALS: i64 = -32001;
@@ -72,18 +71,8 @@ pub async fn sign_in(codex_home: &Path, create: bool, username: &str, password: 
 pub async fn sign_in_with_replacement(
     codex_home: &Path, create: bool, username: &str, password: &str, new_password: Option<&str>,
 ) -> Result<SignedIn, Refusal> {
-    // A run with a key of its own signs nobody in and leaves the stored sign-in alone.
-    match super::prove::environment_key() {
-        Ok(None) => {}
-        Ok(Some(_)) => return Err(refusal(REFUSED_IN_WORDS, strings::t(Key::EnvironmentKeySet))),
-        Err(error) => return Err(refusal(REFUSED_IN_WORDS, format!("{error:#}"))),
-    }
     let Some(gate) = issuer() else { return Err(refusal(UNREACHABLE, "No accounts server is set.")) };
     let primary = connect(&gate, codex_home).await.map_err(|error| refusal(UNREACHABLE, format!("{error:#}")))?;
-    submit(&primary, create, username, password, new_password).await
-}
-
-pub(super) async fn submit(primary: &super::commands::Primary, create: bool, username: &str, password: &str, new_password: Option<&str>) -> Result<SignedIn, Refusal> {
     if !primary.setup().await.is_some_and(|setup| setup.password_login) {
         return Err(refusal(UNREACHABLE, "Password sign-in is unavailable on this connection."));
     }
@@ -96,7 +85,6 @@ pub(super) async fn submit(primary: &super::commands::Primary, create: bool, use
         Err(error) => Err(refusal(UNREACHABLE, format!("{error:#}"))),
         Ok(Err(TokenRefusal::RefusedInWords(text))) => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) if text.contains(" answered ") => Err(refusal(UNREACHABLE, text)),
-        Ok(Err(TokenRefusal::Other(text))) if create && text == strings::fmt(Key::OtherAccount, &[&primary.primary_name()]) => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) if text == PASSWORD_CHANGE_LINE || text.contains(HTTPS_ONLY_MARK) => Err(refusal(REFUSED_IN_WORDS, text)),
         Ok(Err(TokenRefusal::Other(text))) if create && (text.starts_with("That username") || text.starts_with("Usernames are")) => Err(refusal(NAME_TAKEN, text)),
         Ok(Err(TokenRefusal::Other(text))) if !create && new_password.is_some() => Err(refusal(REFUSED_IN_WORDS, text)),
@@ -107,7 +95,7 @@ pub(super) async fn submit(primary: &super::commands::Primary, create: bool, use
         }
         Ok(Ok(())) => {
             let (username, role) = primary.identity().unwrap_or_else(|| (username.to_string(), "user".to_string()));
-            Ok(SignedIn { username, role, must_change_password: false, issuer: primary.gate.clone(), node_id: primary.verified_node_id.clone() })
+            Ok(SignedIn { username, role, must_change_password: false, issuer: primary.gate, node_id: primary.verified_node_id })
         }
     }
 }

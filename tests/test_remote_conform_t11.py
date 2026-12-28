@@ -23,12 +23,10 @@ import base64
 import collections
 import contextlib
 import dataclasses
-import hashlib
 import http.server
 import json
 import os
 import socket
-import ssl
 import subprocess
 import sys
 import threading
@@ -36,8 +34,6 @@ import time
 
 import pytest
 from remote_conform import binary, environment, optional_binary
-
-from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY, ModelGateTls
 
 pytestmark = pytest.mark.installed_binary
 
@@ -56,44 +52,16 @@ SKIP_HEADERS = {
 QUEUE = 128
 
 
-#: The primary the client is signed in to.
-PRIMARY = "fixture-primary"
-
-
 class StandInServer(http.server.ThreadingHTTPServer):
     request_queue_size = QUEUE
-    daemon_threads = True
-    tls = None
-
-    def finish_request(self, request, client_address):
-        if self.tls:
-            request.settimeout(15)
-            try:
-                request = self.tls.wrap_socket(request, server_side=True)
-            except OSError:
-                return  # a client that only looks at the certificate leaves here
-        super().finish_request(request, client_address)
 
 
 class FakePrimary:
-    """Records every request and answers what the launcher looks up itself, else the vendor-shaped 404.
+    """Records every request and answers `/v1/models` (the launcher's model lookup), else the vendor-shaped 404."""
 
-    With a `folder` it proves itself over TLS by an authority made there, as `ragon` asks of the one
-    primary it is signed in to; without one it is the plain server an unmodified `codex` is pointed at.
-    """
-
-    def __init__(self, folder=None):
+    def __init__(self):
         self.seen = []
-        self.ca = None
         outer = self
-        info = {
-            "node_id": PRIMARY,
-            "node_name": PRIMARY,
-            "primary_id": PRIMARY,
-            "primary_name": PRIMARY,
-            "accounts": True,
-            "follows": None,
-        }
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def handle_any(self):
@@ -110,13 +78,9 @@ class FakePrimary:
                         },
                         200,
                     )
-                elif outer.ca and self.path == "/ragon/v1/info":
-                    answer, code = info, 200
                 else:
                     answer, code = {}, 404
                 payload = json.dumps(answer).encode()
-                if outer.ca and self.path == "/ragon/v1/ca.pem":
-                    payload, code = outer.ca.read_bytes(), 200
                 self.send_response(code)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(payload)))
@@ -129,14 +93,8 @@ class FakePrimary:
         for verb in ("GET", "POST", "PUT", "DELETE", "PATCH"):
             setattr(Handler, f"do_{verb}", Handler.handle_any)
         self.server = StandInServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
-        if folder:
-            files = ModelGateTls.ensure(folder, ["localhost"])
-            self.ca = files / CA_CERT
-            self.server.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-            self.server.tls.load_cert_chain(files / SERVER_CERT, files / SERVER_KEY)
-            self.url = f"https://localhost:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def requests(self):
         """What a client sent, minus the launcher's own model and node lookups."""
@@ -193,20 +151,15 @@ class VendorProxy:
         self.sock.close()
 
 
-def sign_in(home, primary):
-    """An `auth.json` of a signed-in account; the tokens are made up and only parsed.
-
-    A primary that proves itself gets the record beside it, which says whose sign-in it is.
-    """
+def sign_in(home):
+    """An `auth.json` of a signed-in account; the tokens are made up and only parsed."""
 
     def part(data):
         return base64.urlsafe_b64encode(json.dumps(data).encode()).rstrip(b"=").decode()
 
     claims = {
-        "sub": "acct1",
         "exp": int(time.time()) + 86400,
         "email": "t@example.test",
-        "https://ragon.dev/auth": {"org": PRIMARY},
         "https://api.openai.com/auth": {
             "chatgpt_plan_type": "plus",
             "chatgpt_account_id": "acct1",
@@ -227,15 +180,6 @@ def sign_in(home, primary):
         "last_refresh": stamp,
     }
     (home / "codex" / "auth.json").write_text(json.dumps(body))
-    if primary.ca:
-        authority = ssl.PEM_cert_to_DER_cert(primary.ca.read_text())
-        record = {
-            "primary_id": PRIMARY,
-            "primary_name": PRIMARY,
-            "authority_sha256": hashlib.sha256(authority).hexdigest(),
-            "kind": "account",
-        }
-        (home / "codex" / "primary.json").write_text(json.dumps(record))
 
 
 def env_for(home, primary, proxy, launcher):
@@ -244,7 +188,7 @@ def env_for(home, primary, proxy, launcher):
         {
             "HTTPS_PROXY": f"http://127.0.0.1:{proxy.port}",
             "HTTP_PROXY": f"http://127.0.0.1:{proxy.port}",
-            "NO_PROXY": "127.0.0.1,localhost",
+            "NO_PROXY": "127.0.0.1",
         }
     )
     if launcher:
@@ -403,12 +347,10 @@ def distinct(requests):
 def run_row(row, kind, tmp_path):
     """The requests `kind` (`codex` or `ragon`) sends for `row` to the fake primary, and what the fake vendor saw."""
     path = binary(kind)
-    primary = FakePrimary(tmp_path / "primary-tls" if kind == "ragon" else None)
-    proxy = VendorProxy()
+    primary, proxy = FakePrimary(), VendorProxy()
     home = tmp_path / kind
     (home / "codex").mkdir(parents=True)
     try:
-        sign_in(home, primary)
         if kind == "ragon":
             # The launcher writes the node's addresses into config.toml on a command that needs the model.
             drive_cli(path, ["debug", "models"], env_for(home, primary, proxy, True), primary)
@@ -416,6 +358,7 @@ def run_row(row, kind, tmp_path):
             (home / "codex" / "config.toml").write_text(
                 f'chatgpt_base_url = "{primary.url}/backend-api/"\n'
             )
+        sign_in(home)
         primary.seen.clear()
         row.drive(path, list(row.args), env_for(home, primary, proxy, kind == "ragon"), primary)
         time.sleep(0.3)

@@ -103,9 +103,8 @@ pub fn run_cli(args: &[String]) -> i32 {
     env.stream = stream_enabled_in(&settings);
     if recorded_advisor(&env, &recorded).is_none()
         && let Some(door) = Door::handed()
-        && let Some(home) = ragon_airgapped::codex_home()
     {
-        door.bind_handed(&mut env, &home);
+        door.bind(&mut env, ragon_airgapped::codex_home().as_deref(), crate::auth::local::current_bearer());
     }
     match first {
         Some("--hook") => {

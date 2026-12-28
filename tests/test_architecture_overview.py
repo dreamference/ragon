@@ -230,7 +230,6 @@ def test_the_launchers_member_crates_are_the_ones_the_overview_lists():
         "chat",
         "model-transfer",
         "node-package",
-        "primary-store",
         "update-rollback",
         "telemetry-export",
         "supervisor",

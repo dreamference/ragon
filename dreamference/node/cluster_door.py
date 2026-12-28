@@ -38,7 +38,6 @@ from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server.model_gate import GATE_DIR
 from dreamference.vllm_server.model_gate_door import ModelGateDoor
 from dreamference.vllm_server.model_gate_service import (
-    AUTHORITY_HEADER,
     CA_PATH,
     CONTENT_LENGTH_HEADER,
     FRAMING_HEADERS,
@@ -186,13 +185,7 @@ class ClusterDoor:
                 (200, "OK", PEM_TYPE),
                 pem.encode(),
                 # The name this certificate covers, for the lines Admin shows (OP21).
-                extra=[
-                    ("X-Ragon-Lan-Web", f"https://{ClusterName.host()}"),
-                    (
-                        AUTHORITY_HEADER,
-                        ModelGateTls.fingerprint(pem.encode()).replace(":", "").lower(),
-                    ),
-                ],
+                extra=[("X-Ragon-Lan-Web", f"https://{ClusterName.host()}")],
                 head_only=method != METHOD_GET,
             )
             return

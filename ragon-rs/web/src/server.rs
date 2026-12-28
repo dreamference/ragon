@@ -515,7 +515,7 @@ impl Server {
 
     /// The account this `ragon web` serves (AUTH §14.1, §16 "own user only"): `served-account.json`
     /// in its state folder (`{"user_id", "username"}`, written for a second account's own root), else
-    /// the account its home is signed in to (bound_sign_in.rs). None when neither says.
+    /// the account its home is signed in to (`auth.json`'s active entry). None when neither says.
     pub fn served_account(&self) -> Option<String> {
         served_account_in(&self.config.state_dir, &self.config.codex_home)
     }
@@ -531,14 +531,14 @@ impl Server {
 
     /// The `Authorization` value this node sends to its own primary for the account it serves
     /// (the gate refuses a cloud create with none): the sign-in handed to the app-server, else the
-    /// home's recorded one at this machine's own primary, each only while the accounts service confirms it as a person's session
+    /// home's recorded one, each only while the accounts service confirms it as a person's session
     /// of that account. Never anything a request carries. When the service refuses what is held (an
     /// access token lives one hour), the sign-in is renewed first, by whoever holds its refresh token:
     /// a spent one presented again ends the whole session. One caller at a time, so a second one
     /// finds the renewed sign-in instead of renewing it again.
     pub(crate) async fn primary_credential(&self) -> Result<HeaderValue, NoCredential> {
         let _one = self.credential_lock.lock().await;
-        let recorded = || crate::app_session::recorded_here(self).map(|(_, token)| token);
+        let recorded = || crate::app_session::recorded_sign_in(&self.config.codex_home).map(|(_, token)| token);
         let (handed, home) = (self.login.access_token(), recorded());
         let handed_refused = match self.credential_of(handed.as_deref()).await? {
             Credential::Good(value) => return Ok(value),
@@ -786,10 +786,6 @@ impl Server {
             if !auth::load_devices(&self.config.state_dir).iter().any(|known| auth::same_secret(&known.token_sha256, &hash)) {
                 return true;
             }
-        }
-        let bridge = matches!(&credential.by, Admitted::Device | Admitted::Bearer { binding: true, .. });
-        if bridge && crate::bound_sign_in::elsewhere(self) {
-            return true;
         }
         match &credential.by {
             Admitted::Answers { session } => !self.answers_sessions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(session),
@@ -1250,30 +1246,19 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
     // The bridge's other calls (the air-gap level, its chat settings, Night Shift from the phone,
     // the sync notices) open to a binding key only, never to a person's JWT.
     let bridge_call = bridge_only_path(path) || bridge_automations_route(request.method(), path);
-    // The air-gap level stays readable: without it a bridge may not even say that it stopped.
-    let stopped = || path != "/api/airgapped" && crate::bound_sign_in::elsewhere(&server);
-    if server.bridge_device(headers).is_some() && !server.owner_session(headers) && stopped() {
-        return secured(bridge_stopped());
-    }
     // One Accounts lookup per request decides both: the served account's own credential opens the
-    // route, and a phone bridge's binding key of an account that is not served, whoever is served now
-    // and also when nobody is (AUTH §14.6), is told so: 403, not the sign-in page's 401, so the bridge
-    // stops retrying and tells its chat once. A failed lookup, an unknown or revoked key, a server that
-    // cannot tell whom it serves and a person's JWT of another account keep the 401.
+    // route, and a phone bridge's binding key of another account (AUTH §14.6) is told so at the
+    // socket: 403, not the sign-in page's 401, so the bridge stops retrying and tells its chat
+    // once. A failed lookup, an unknown or revoked key and a person's JWT of another account keep
+    // the 401.
     if (matches!(path, "/ws" | "/ws/answers" | "/api/transcribe" | "/api/upload" | "/api/ask/files" | "/api/ask/file") || bridge_call)
         && !server.authenticated(path, headers)
         && let Some(token) = crate::web_login::bearer(header_str(headers, header::AUTHORIZATION))
         && !same_owner_token(&server, token)
         && let Some(identity) = server.login.verify(token).await
     {
-        let served = served_if_known(&server.config.state_dir, &server.config.codex_home);
-        // Another account's bridge learns the level and nothing else: it needs it to say that it stopped.
-        let level = path == "/api/airgapped" && request.uri().query().is_none();
-        match served {
-            Ok(served) if served.as_ref() == Some(&identity.user_id) || level && identity.is_binding() => {
-                if identity.is_binding() && stopped() {
-                    return secured(bridge_stopped());
-                }
+        match server.served_account() {
+            Some(served) if served == identity.user_id => {
                 if !bridge_call || identity.is_binding() {
                     let credential = SocketCredential {
                         by: Admitted::Bearer { token: token.to_owned(), binding: identity.is_binding() },
@@ -1290,7 +1275,7 @@ async fn guard(State(server): State<Arc<Server>>, mut request: Request, next: Ne
                     return secured(next.run(request).await);
                 }
             }
-            Ok(_) if identity.is_binding() => {
+            Some(_) if matches!(path, "/ws" | "/ws/answers") && identity.is_binding() => {
                 return secured(json_response(StatusCode::FORBIDDEN, json!({ "error": "wrong_account", "error_description": WRONG_ACCOUNT.trim_end() })));
             }
             _ => {}
@@ -1401,26 +1386,16 @@ pub fn ui_page(path: &str) -> bool {
         || path.starts_with("/forge/")
 }
 
-/// See [`Server::served_account`]: the user id `served-account.json` names, else the account
-/// `<codex_home>` is signed in to.
+/// See [`Server::served_account`]: the user id `served-account.json` names, else the active entry's
+/// account id in `<codex_home>/auth.json`.
 pub fn served_account_in(state_dir: &Path, codex_home: &Path) -> Option<String> {
     let read = |path: PathBuf| std::fs::read_to_string(path).ok().and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
     if let Some(value) = read(state_dir.join(SERVED_ACCOUNT)) {
         return value.get("user_id").map(|id| id.as_str().map_or_else(|| id.to_string(), str::to_string)).filter(|id| !id.is_empty());
     }
-    crate::bound_sign_in::account(codex_home)
-}
-
-/// [`served_account_in`] for one who must know that nobody is served: an error means that it cannot be told.
-fn served_if_known(state_dir: &Path, codex_home: &Path) -> std::io::Result<Option<String>> {
-    if let Some(account) = served_account_in(state_dir, codex_home) {
-        return Ok(Some(account));
-    }
-    match std::fs::read(state_dir.join(SERVED_ACCOUNT)) {
-        Ok(kept) => serde_json::from_slice::<serde_json::Value>(&kept).map(|_| None).map_err(Into::into),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => crate::bound_sign_in::account_if_known(codex_home),
-        Err(err) => Err(err),
-    }
+    let auth = read(codex_home.join("auth.json"))?;
+    let active = auth.get("active").and_then(serde_json::Value::as_str)?;
+    auth.pointer(&format!("/entries/{active}/tokens/account_id")).and_then(serde_json::Value::as_str).filter(|id| !id.is_empty()).map(str::to_string)
 }
 
 /// The file in `ragon web`'s state folder that names the account it serves.
@@ -1432,14 +1407,6 @@ pub const BRIDGE_PAIRS_THROUGH_ITS_ACCOUNT: &str =
 
 /// What the desktop app is told when it is not signed in to the account this server serves.
 pub const APP_OTHER_ACCOUNT: &str = "Sign in to the app with the account this machine's ragon web serves.";
-
-/// What a phone bridge gets once this home was signed in to another primary ([`crate::bound_sign_in::elsewhere`]).
-fn bridge_stopped() -> Response {
-    json_response(StatusCode::FORBIDDEN, json!({
-        "error": "set_up_elsewhere",
-        "error_description": "This computer is signed in to another Ragon primary now. Set this bridge up again.",
-    }))
-}
 
 /// What a valid credential of another account gets (AUTH §14.6).
 pub const WRONG_ACCOUNT: &str = "This ragon web belongs to another account: its threads and files are not yours to open.\n";
@@ -1778,7 +1745,7 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
         return refused;
     }
     let fail = |status: StatusCode, why: &str| json_response(status, json!({ "error": why }));
-    let Some(gate) = crate::phone::gate(&server) else {
+    let Some(authority) = crate::phone::cloud_primary(&server.config.state_dir, server.config.accounts_url.as_deref()) else {
         return fail(StatusCode::SERVICE_UNAVAILABLE, "The gate for cloud tasks is not on this machine. Set its address on this machine with `ragon web phone on --primary 127.0.0.1:PORT`.");
     };
     let Ok(body) = axum::body::to_bytes(body, crate::phone::PROMPT_MAX + 1024).await else {
@@ -1796,7 +1763,7 @@ async fn phone_cloud_task(State(server): State<Arc<Server>>, headers: HeaderMap,
         Err(NoCredential::SignedOut) => return fail(StatusCode::SERVICE_UNAVAILABLE, "This node is not signed in for cloud tasks. Run `ragon login` on it."),
         Err(NoCredential::Unchecked) => return fail(StatusCode::SERVICE_UNAVAILABLE, "The node's sign-in could not be checked now. Try again in a moment."),
     };
-    match crate::phone::post_to_primary(&gate, credential, &payload).await {
+    match crate::phone::post_to_primary(&authority, credential, &payload).await {
         Ok((status, answer)) => json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), answer),
         Err(why) => fail(StatusCode::BAD_GATEWAY, &why),
     }
@@ -2162,12 +2129,7 @@ async fn telegram_pairing_removed() -> Response {
 async fn node_ca(State(server): State<Arc<Server>>, headers: HeaderMap) -> Response {
     match server.node_ca_dir.get().and_then(|dir| crate::node_tls::ca_pem(dir)) {
         Some(pem) => {
-            let authority = server.primary.authority(pem.as_ref());
             let mut response = ([(header::CONTENT_TYPE, "application/x-pem-file")], pem).into_response();
-            // What a person who confirms this node for the first time compares: in a cluster not the body's.
-            if let Some(value) = authority.and_then(|hash| hash.parse().ok()) {
-                response.headers_mut().insert("x-ragon-authority", value);
-            }
             // For the lines Admin shows (OP21): the page's address may be a relay's or a forward's.
             if let Some(value) = server.lan_https().and_then(|origin| origin.parse().ok()) {
                 response.headers_mut().insert("x-ragon-lan-web", value);

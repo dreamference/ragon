@@ -10,16 +10,12 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
-#[path = "../src/auth/test_sign_in.rs"]
-#[allow(dead_code)]
-mod test_sign_in;
 
 use std::ffi::OsString;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ragon_launcher::auth::{pin, store, token_entry};
 use ragon_launcher::relay_forward::{self as relay, Upstream};
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, KeyPair};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -212,7 +208,10 @@ fn local(args: &[OsString]) -> SocketAddr {
 async fn the_flag_points_remote_at_loopback_and_names_the_host_through_the_pin() {
     let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
     let primary = ca("primary ca");
-    test_sign_in::sign_in(&home, PRIMARY, &primary.cert.pem(), None);
+    let pin = home.join("nodes").join(PRIMARY).join("ca.pem");
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::write(&pin, primary.cert.pem()).unwrap();
+    std::fs::write(home.join("auth.json"), format!("{{\"version\":2,\"active\":\"{PRIMARY}\",\"entries\":{{}}}}")).unwrap();
     let (addr, seen) = echo(Some(&primary)).await;
     let remote = format!("wss://localhost:{}/", addr.port());
     let args = relay::with_watch(os(&["ragon", "--remote", &remote, "--watch", "host-9"])).await.unwrap();
@@ -245,7 +244,10 @@ async fn the_flag_is_refused_without_a_pin_or_with_a_bad_id() {
 #[test]
 async fn an_overlay_name_that_is_not_the_remembered_nodes_is_refused_before_any_connection() {
     let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
-    test_sign_in::sign_in(&home, PRIMARY, &ca("primary ca").cert.pem(), None);
+    let pin = home.join("nodes").join(PRIMARY).join("ca.pem");
+    std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+    std::fs::write(&pin, ca("primary ca").cert.pem()).unwrap();
+    std::fs::write(home.join("auth.json"), format!("{{\"version\":2,\"active\":\"{PRIMARY}\",\"entries\":{{}}}}")).unwrap();
     let refused = relay::with_watch(os(&["ragon", "--remote", "wss://box.netbird.selfhosted:8000/", "--watch", "h1"])).await.unwrap_err();
     assert!(refused.contains(ragon_launcher::auth::NO_PIN_OVERLAY), "{refused}");
     assert!(!refused.contains("not supported"), "{refused}");

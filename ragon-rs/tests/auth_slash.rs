@@ -13,27 +13,32 @@ fn token(claims: &serde_json::Value) -> String {
     format!("{}.{}.sig", enc(b"{}"), enc(claims.to_string().as_bytes()))
 }
 
-fn entry(role: &str) -> serde_json::Value {
+fn auth_file(role: &str) -> String {
     let id = token(&serde_json::json!({
         "email": "ann",
         "https://api.openai.com/auth": {"chatgpt_plan_type": role},
         "https://ragon.dev/auth": {"primary_name": "Box"},
     }));
-    serde_json::json!({"tokens": {"id_token": id, "access_token": "tok"}})
+    serde_json::json!({"version": 2, "active": "p1", "entries": {
+        "p1": {"tokens": {"id_token": id, "access_token": "tok"}},
+        "p2": {"tokens": {"id_token": token(&serde_json::json!({"email": "bob"})), "access_token": "x"}},
+    }})
+    .to_string()
 }
 
 #[test]
-fn the_account_is_the_stored_one() {
-    let account = slash::account_from_entry(&entry("admin")).unwrap();
+fn the_account_is_the_active_entry() {
+    let account = slash::account_from_auth(&auth_file("admin")).unwrap();
     assert_eq!((account.user.as_str(), account.role.as_str(), account.node.as_deref()), ("ann", "admin", Some("Box")));
+    assert_eq!(account.bearer.as_deref(), Some("tok"));
     assert_eq!(slash::item(Some(&account)).as_deref(), Some("ann @ Box"));
     assert_eq!(slash::whoami(Some(&account), false), "Signed in as ann (admin) at Box");
 }
 
 #[test]
 fn no_entry_means_no_item_and_not_signed_in() {
-    let old = serde_json::json!({"version": 2, "active": "p1", "entries": {"p1": entry("admin")}});
-    assert!(slash::account_from_entry(&old).is_none());
+    assert!(slash::account_from_auth(r#"{"version":2,"active":"p1","entries":{}}"#).is_none());
+    assert!(slash::account_from_auth("not json").is_none());
     assert_eq!(slash::item(None), None);
     assert_eq!(slash::whoami(None, false), "Not signed in. Run ragon login.");
     assert!(slash::whoami(None, true).starts_with("Using API key"));

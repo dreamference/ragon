@@ -12,7 +12,6 @@ import { closeApp, closeLeftovers, launch } from "./apps";
 import { main, startWork } from "./backlog-session";
 import { homeEnv } from "./node-bin";
 import { projectFolders, received, writeStandIn } from "./stand-in";
-import { testToken, writeSignIn } from "../src/test-sign-in";
 
 const device = "srv_0123456789abcdef01234567";
 const deviceToken = `cli_0123456789abcdef01234567.${"s3cr-t_Z".repeat(5)}`;
@@ -29,12 +28,15 @@ async function instance(home: string, issuer: string, ca: string, enabled: boole
   fs.mkdirSync(home);
   const codexHome = path.join(home, ".ragon");
   const askRoot = path.join(codexHome, "ask");
-  for (const folder of [path.join(askRoot, "q-1a2b3c"), ...Object.values(projectFolders(home))]) {
+  for (const folder of [path.join(askRoot, "q-1a2b3c"), ...Object.values(projectFolders(home)), path.join(codexHome, "nodes", "primary")]) {
     fs.mkdirSync(folder, { recursive: true });
   }
   fs.writeFileSync(path.join(codexHome, "config.toml"), enabled ? "[features]\nremote_sessions = true\n" : "");
-  const accessToken = testToken({ iss: issuer, sub: "fixture-account", "https://ragon.dev/auth": { org: "primary" } });
-  writeSignIn(codexHome, { primary: "primary", authority: fs.readFileSync(ca, "utf8"), accessToken, subject: "fixture-account" });
+  fs.copyFileSync(ca, path.join(codexHome, "nodes", "primary", "ca.pem"));
+  const body = Buffer.from(JSON.stringify({ iss: issuer, sub: "fixture-account", "https://ragon.dev/auth": { org: "primary" } }));
+  fs.writeFileSync(path.join(codexHome, "auth.json"), JSON.stringify({
+    version: 2, active: "primary", entries: { primary: { tokens: { access_token: `fixture.${body.toString("base64url")}.fixture` } } },
+  }));
   const ragon = writeStandIn(home, askRoot);
   if (remoteSocket) {
     // On Windows the stand-in is a program with its script beside it (node-bin.ts, tracker #2702).

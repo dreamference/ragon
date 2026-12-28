@@ -75,7 +75,7 @@ fn thread_of(event: &AgentEvent) -> Option<&str> {
         | AgentEvent::UseChecked { thread, .. }
         | AgentEvent::FilesProposed { thread, .. }
         | AgentEvent::ThreadSealed { thread, .. } => Some(thread),
-        AgentEvent::Connected | AgentEvent::Disconnected | AgentEvent::NotServed | AgentEvent::ThreadReady { .. } | AgentEvent::ThreadFailed { .. } | AgentEvent::NightRepos { .. } | AgentEvent::RequestResolved { .. } => None,
+        AgentEvent::Connected | AgentEvent::Disconnected | AgentEvent::ThreadReady { .. } | AgentEvent::ThreadFailed { .. } | AgentEvent::NightRepos { .. } | AgentEvent::RequestResolved { .. } => None,
     }
 }
 

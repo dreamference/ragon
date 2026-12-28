@@ -194,11 +194,10 @@ describe.skipIf(!RAGON)("ragon web's browser sign-in against a live server", () 
 
   it("the served sign-in page refuses a wrong password, signs the right one in, and signs out", async () => {
     // The person signed in with `ragon login` on this machine: their account is the one served.
-    const claims = Buffer.from(JSON.stringify({ sub: "user-ada", "https://ragon.dev/auth": { org: "node" } })).toString("base64url");
-    const tokens = { id_token: `e30.${claims}.s`, access_token: "access", refresh_token: "refresh", account_id: "user-ada" };
-    const record = { primary_id: "node", primary_name: "node", authority_sha256: "ab".repeat(32), kind: "account" };
-    fs.writeFileSync(path.join(home, ".ragon", "auth.json"), JSON.stringify({ tokens }));
-    fs.writeFileSync(path.join(home, ".ragon", "primary.json"), JSON.stringify(record));
+    fs.writeFileSync(
+      path.join(home, ".ragon", "auth.json"),
+      JSON.stringify({ active: "node", entries: { node: { tokens: { account_id: "user-ada" } } } }),
+    );
     const locked = await page("/");
     locked.signIn("ada", "not the password");
     const message = locked.element("#message");

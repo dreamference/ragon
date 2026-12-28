@@ -611,7 +611,7 @@ impl Events {
 
     /// What a stranger is told: how to pair on a node with accounts, 0.9.7's line without.
     fn unpaired_reply(&self) -> String {
-        if self.accounts { crate::bindings::instruction_in(&self.dir, "discord") } else { crate::telegram::LEGACY_UNPAIRED_REPLY.to_string() }
+        if self.accounts { crate::bindings::instruction("discord") } else { crate::telegram::LEGACY_UNPAIRED_REPLY.to_string() }
     }
 
     pub fn with_home_server(mut self, home_server: Option<String>) -> Events {
@@ -996,7 +996,7 @@ impl Events {
         if !self.accounts {
             return self.pair_locally(user, channel, code);
         }
-        let wrong = crate::bindings::instruction_in(&self.dir, "discord");
+        let wrong = crate::bindings::instruction("discord");
         if code.is_empty() || self.wrong_codes >= PAIRING_ATTEMPTS {
             return wrong;
         }

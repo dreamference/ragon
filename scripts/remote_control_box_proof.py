@@ -31,7 +31,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
-import hashlib
 import json
 import os
 import re
@@ -105,7 +104,7 @@ def line(leg: str, check: str, verdict: str, detail: str = "") -> str:
 
 
 def codex_entry(tokens: dict, account_id: str) -> dict:
-    """Codex's own auth.json entry, as a sign-in writes it."""
+    """Codex's own auth.json entry, as a sign-in writes it (Ragon's v2 file holds the same)."""
     return {
         "auth_mode": "chatgpt",
         "OPENAI_API_KEY": None,
@@ -117,33 +116,6 @@ def codex_entry(tokens: dict, account_id: str) -> dict:
         },
         "last_refresh": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
-
-
-def primary_record(ca: str) -> dict:
-    """The record beside auth.json: which primary the account is of, by the authority it proves.
-
-    A dry run has no `ca`.
-    """
-    authority = ssl.PEM_cert_to_DER_cert(ca) if ca else b""
-    return {
-        "primary_id": PRIMARY_ID,
-        "primary_name": PRIMARY_ID,
-        "kind": "account",
-        "authority_sha256": hashlib.sha256(authority).hexdigest(),
-    }
-
-
-def signed_in_home(home: Path, entry: dict, ca: str) -> None:
-    """What a sign-in leaves in a Ragon home: the account, its record and the authority of both."""
-    record = primary_record(ca)
-    for file in (
-        home / "nodes" / PRIMARY_ID / "ca.pem",
-        home / "authorities" / f"{record['authority_sha256']}.pem",
-    ):
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(ca, encoding="utf-8")
-    (home / "auth.json").write_text(json.dumps(entry), encoding="utf-8")
-    (home / "primary.json").write_text(json.dumps(record), encoding="utf-8")
 
 
 def stand(args: argparse.Namespace) -> int:
@@ -158,7 +130,6 @@ def stand(args: argparse.Namespace) -> int:
     passwords = {who: base64.urlsafe_b64encode(os.urandom(18)).decode() for who in ACCOUNTS}
     ids = {who: store.create_user(f"t15-{who}", passwords[who])["user_id"] for who in ACCOUNTS}
     oauth = AccountsService.build(store, work / "key.pem")
-    oauth.signer.node_id = PRIMARY_ID  # a real primary names its own node in what it signs
     audit_file = work / "audit.jsonl"
     oauth.control_watch = AccountsControlWatch(
         oauth, audit=AdminAudit(path=audit_file, journal=lambda _l: None)
@@ -628,7 +599,7 @@ class Run:
         return json.loads(box.ssh(args.primary, f"cat {work}/stand.json"))
 
     def host(self, ready: dict) -> None:
-        """The pinned CA, a Ragon home per leg, a Codex home, the binaries."""
+        """The pinned CA, a Ragon home per leg (v2 auth.json), a Codex home (v1), the binaries."""
         args, box, work, local = self.args, self.box, self.work, self.local
         # Codex's foreground remote-control makes /tmp/codex-rc-* and leaves it when it is
         # stopped by a signal; the folders already there are noted so the end removes only new ones.
@@ -641,7 +612,15 @@ class Run:
             box.copy(args.ragon_bin, args.host, f"{work}/ragon")
         box.ssh(args.host, f"{args.codex_bin} --version && {self.ragon} relay-forward --help")
         for leg, owner in LEGS.items():
-            signed_in_home(local / f"ragon-home-{leg}", ready["entries"][owner], ready["ca"])
+            pin = local / f"ragon-home-{leg}" / "nodes" / PRIMARY_ID
+            pin.mkdir(parents=True, exist_ok=True)
+            (pin / "ca.pem").write_text(ready["ca"])
+            entry = {
+                "version": 2,
+                "active": PRIMARY_ID,
+                "entries": {PRIMARY_ID: ready["entries"][owner]},
+            }
+            (pin.parent.parent / "auth.json").write_text(json.dumps(entry))
         codex_home = local / "codex-home"
         codex_home.mkdir(exist_ok=True)
         (codex_home / "auth.json").write_text(json.dumps(ready["entries"][LEGS["codex"]]))

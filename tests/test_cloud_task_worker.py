@@ -18,6 +18,7 @@ from dreamference.remote import cloud_job_consumer as consumer
 from dreamference.remote import cloud_task_image as image
 from dreamference.remote import cloud_task_worker as worker
 from dreamference.remote.cloud_task_isolation import Isolation
+from dreamference.remote.cloud_task_rules import PLACEHOLDER
 from dreamference.remote.cloud_task_sandbox import (
     MODEL_ENDPOINT,
     TASK_ENDPOINT,
@@ -68,12 +69,17 @@ def started(tools, tmp_path):
 # -- the sign-in ---------------------------------------------------------------------------------
 
 
-def test_the_tasks_home_holds_no_sign_in_and_no_argument_has_the_token(space, started, monkeypatch):
+def test_the_sign_in_is_a_placeholder_in_a_private_file_and_no_argument_has_the_token(
+    space, started, monkeypatch
+):
     monkeypatch.setenv("RAGON_NODE_TOKEN", "node-secret")
     given = {MODEL_ENDPOINT: TASK_ENDPOINT, "KEY": "node-secret"}
     sandbox = Sandbox("linux", given, worker=started)
-    sandbox.prepare(TOKEN)
-    assert list(space.home.iterdir()) == []
+    sandbox.prepare(space, TOKEN)
+    path = space.home / ".ragon" / "auth.json"
+    assert json.loads(path.read_text()) == {"OPENAI_API_KEY": PLACEHOLDER}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     assert started.relay.token == TOKEN
     argv = sandbox.wrap(space, ["ragon", "exec", "-"])
     outside = [sandbox.runtime_environment(space), sandbox.environment(space)]
@@ -81,6 +87,8 @@ def test_the_tasks_home_holds_no_sign_in_and_no_argument_has_the_token(space, st
     assert "node-secret" not in json.dumps([argv, outside])
     given = [a for a in argv if a.startswith("--env=")] + [argv[argv.index("--env") + 1]]
     assert given == [f"--env={MODEL_ENDPOINT}={TASK_ENDPOINT}", "HOME=/task"]
+    with pytest.raises(FileExistsError):
+        sandbox.prepare(space, TOKEN)  # never into a file or link that was there
 
 
 @pytest.mark.parametrize("runtime", worker.RUNTIMES)

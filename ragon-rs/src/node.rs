@@ -4,8 +4,7 @@
 //! It now resolves where the model server is through tiers, the first that yields a host winning:
 //!
 //! 1. `DREAMFERENCE_VLLM_HOST`, then `vllm_host` in a configuration file: "I know where it is";
-//! 2. the primary this client is signed in to (`primary.json`), found by its id: the steps below look
-//!    for it and for no other;
+//! 2. `RAGON_NODE=<name>`: one node, for one command;
 //! 3. this machine is a node (it has `~/.config/dreamference/node-id`): loopback, and no browse;
 //!    but when it follows a primary, that primary, found by its id ([`own_primary`]);
 //! 3a. the remembered node's overlay name (`ragon-<id>.<domain>`, REMOTE_ACCESS §5), when
@@ -18,10 +17,12 @@
 //!    an address change costs nothing; its last address is tried only when a browse returns
 //!    nothing at all;
 //! 5. a browse of `_ragon-node._tcp`: one node is used and remembered. Of several, the one that
-//!    serves a coding model is used when it is the only one, or the only one not stopped; of
-//!    several, the user signs in to one (`ragon login --primary <name>`).
+//!    serves a coding model is used when it is the only one, or the only one not stopped; when
+//!    two or more serve one, the session uses the least loaded (the quickest to answer
+//!    `/v1/models`, owner Q108) without remembering it, and the next session picks again.
 //!
-//! When a browse misses (nothing answered, the remembered node did not), a Linux client whose own Wi-Fi saves power gets one more line saying so, with the
+//! When a browse misses (nothing answered, the remembered node did not, or the pinned one is not
+//! there), a Linux client whose own Wi-Fi saves power gets one more line saying so, with the
 //! commands that turn it off: power saving loses most of the multicast a browse is (measured).
 //! It is a hint, never a failure, and `ragon` runs none of it
 //! (`ragon_node_locator::wifi_power_save_hint`).
@@ -102,8 +103,9 @@ enum Listen {
 /// answer from a node that is [`serving`] starts [`SETTLE`]. With one wanted, another node's answer starts nothing: on Wi-Fi the
 /// wanted node often answers well after another one, and settling on the first answer declared it
 /// gone (a client on the owner's desktop, with a second, stopped node advertised: two of
-/// four `ragon exec` runs said the remembered node was not on the network). The wanted node is the remembered one, by its id, or, with
-/// no id, the one named by `ragon login --primary` (its name, address or id, as
+/// four `ragon exec` runs said the remembered node was not on the network, and `ragon node use
+/// <name>` said there was no such node). The wanted node is the remembered one, by its id, or, with
+/// no id, the one named by `RAGON_NODE` or `ragon node use` (its name, address or id, as
 /// [`matches`] reads them).
 ///
 /// With nothing wanted, a node whose model server is stopped, or one without a coding model,
@@ -311,11 +313,12 @@ fn places(inputs: &Inputs, waited: &Down) -> Vec<Place> {
 fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resolution {
     let id = waited.node.node.as_str();
     let configured = inputs.configured.as_deref().filter(|host| !host.trim().is_empty());
+    let pinned = inputs.pinned.as_deref().filter(|name| configured.is_none() && !name.trim().is_empty());
     let remembered = inputs.remembered.as_ref();
     let by_the_tiers = if let Some(host) = configured {
         id.is_empty() || overlay_node(host, remembered).is_some_and(|node| node.node == id)
     } else {
-        inputs.primary.is_none() && remembered.is_some_and(|node| node.node == id && inputs.uses_overlay(node))
+        pinned.is_none() && inputs.primary.is_none() && remembered.is_some_and(|node| node.node == id && inputs.uses_overlay(node))
     };
     if by_the_tiers {
         return resolve(inputs, browser);
@@ -328,7 +331,7 @@ fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resoluti
         // An advert without an id is known by its name only.
         browser.browse(Some(&if id.is_empty() { named(&waited.node.name) } else { places.first().map_or(&waited.node, |place| &place.node).clone() }))
     };
-    let seen = match claimant(&found, waited, &places) {
+    let seen = match claimant(&found, waited, &places, pinned) {
         Err(message) => return Resolution::Refused(message),
         Ok(seen) => seen,
     };
@@ -340,7 +343,7 @@ fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resoluti
                 node.node == id || found.iter().any(|seen| seen.node.node == node.node && seen.follows.as_deref() == Some(id))
             });
         let own = inputs.primary.as_deref() == Some(id);
-        let remember = !id.is_empty() && advert.state != "stopped" && (replaces || own);
+        let remember = !id.is_empty() && pinned.is_none() && advert.state != "stopped" && (replaces || own);
         if let Some(place) = places.iter().find(|place| advert.addresses.contains(&place.node.address)) {
             advert.node.address.clone_from(&place.node.address);
         }
@@ -357,10 +360,15 @@ fn look_again(inputs: &Inputs, browser: &dyn Browser, waited: &Down) -> Resoluti
 }
 
 /// The advert of the machine `waited` among `found`. Of several that claim its id, or its name where
-/// it has no id, the one that answers at one of its `places` is taken.
-fn claimant(found: &[Advert], waited: &Down, places: &[Place]) -> Result<Option<Advert>, String> {
+/// it has no id, the one that is pinned or that answers at one of its `places` is taken.
+fn claimant(found: &[Advert], waited: &Down, places: &[Place], pinned: Option<&str>) -> Result<Option<Advert>, String> {
     let id = waited.node.node.as_str();
-    let claim: Vec<Advert> = found.iter().filter(|advert| waited.is(&advert.node.node, &advert.node.name)).cloned().collect();
+    let mut claim: Vec<Advert> = found.iter().filter(|advert| waited.is(&advert.node.node, &advert.node.name)).cloned().collect();
+    if let Some(name) = pinned
+        && claim.iter().any(|advert| is_at(advert, name))
+    {
+        claim.retain(|advert| is_at(advert, name));
+    }
     let there = |place: &Place| claim.iter().find(|advert| !advert.behind && advert.addresses.contains(&place.node.address));
     if let Some(advert) = places.iter().find_map(there) {
         return Ok(Some(advert.clone()));
@@ -369,8 +377,8 @@ fn claimant(found: &[Advert], waited: &Down, places: &[Place]) -> Result<Option<
         return Ok(the_one(&claim, &waited.node.name)?.cloned());
     }
     let seen = the_primary(&claim, id, None)?.cloned();
-    // It may have become a node meanwhile.
-    Ok(seen.or_else(|| claim.into_iter().find(|advert| advert.follows.is_some())))
+    // It may have become a node meanwhile, and a pin may name a machine that is not paired.
+    Ok(seen.or_else(|| claim.into_iter().find(|advert| advert.follows.is_some() || pinned.is_some())))
 }
 
 /// Which of its [`places`] the machine `waited` is at: the first where it says so itself, whoever has
@@ -415,7 +423,7 @@ fn the_primary<'a>(found: &'a [Advert], id: &str, address: Option<&str>) -> Resu
     }
     let claim: Vec<Advert> = claim.into_iter().cloned().collect();
     Err(format!(
-        "{} machines say they are the primary {}:{}\nName the right one by its address: ragon login --primary <address>",
+        "{} machines say they are the primary {}:{}\nName the right one by its address: ragon node use <address>",
         claim.len(),
         locator::short_node_id(id),
         listing(&claim, None)
@@ -495,10 +503,9 @@ fn primary_of(who: &str, id: &str, inputs: &Inputs, browser: &dyn Browser) -> Re
 /// [`primary_of`] for a machine that is a node itself.
 fn own_primary(id: &str, inputs: &Inputs, browser: &dyn Browser) -> Resolution {
     if id.is_empty() {
-        return Resolution::Refused(
-            "This machine is a node, and it cannot be told which primary it follows: the file that says so is missing, damaged or cannot be read. After an update of Ragon, restart the node's service (`ragon server stop`, then `ragon server start`). If that does not help: pair this machine again on the primary."
-            .to_string(),
-        );
+        return Resolution::Refused(format!(
+            "This machine is a node, and it cannot be told which primary it follows: the file that says so is missing, damaged or cannot be read. After an update of Ragon, restart the node's service (`ragon server stop`, then `ragon server start`). If that does not help: pair this machine again on the primary, or name the primary for one command with {PIN_ENV}."
+        ));
     }
     primary_of("This machine", id, inputs, browser)
 }
@@ -577,7 +584,7 @@ async fn confirmed<B: Browser>(mut resolution: Resolution, inputs: &Inputs, brow
 
 /// What a client says of a node that does not name its primary.
 fn mute(node: &str) -> String {
-    format!("{node} is a node of a cluster and does not say which primary it follows. Name the primary: ragon login --primary <name>")
+    format!("{node} is a node of a cluster and does not say which primary it follows. Name the primary: ragon node use <name>")
 }
 
 /// `inputs` as a list of `every` machine on the network shows them: a client that remembers a node,
@@ -610,9 +617,13 @@ fn named(name: &str) -> Node {
     Node { name: name.trim().to_string(), ..Node::default() }
 }
 
-const USAGE: &str = "Usage: ragon node [list [--json]]\n       \
+/// One command's choice of node, by name, address or id.
+pub const PIN_ENV: &str = "RAGON_NODE";
+
+const USAGE: &str = "Usage: ragon node [list [--json]] | ragon node use <name|address> | ragon node forget\n       \
                      ragon node sync-model <paired-node> <model-key>   (send an adopted Windows model)\n       \
                      ragon node peers [--json]   (node peers NetBird lists; none is used by itself)\n       \
+                     ragon node use <overlay name> [--yes]   (adopt one, after checking it is the node)\n       \
                      ragon node remote join --code <pairing code>   (remote access, on the node's LAN)\n       \
                      ragon node pair <user@host> [port]   (on a client without ragon-admin: pair with a node over SSH)\n       \
                      ragon node unpair <node> [--local-only]   (end such a pairing; --local-only does not ask the node)";
@@ -661,13 +672,13 @@ pub struct Inputs {
     pub configured: Option<String>,
     /// Whether `configured` is an address saved in a file, not one typed for this one start.
     pub saved: bool,
+    /// `RAGON_NODE`.
+    pub pinned: Option<String>,
     pub is_node: bool,
     /// This machine's own id, when it is a node.
     pub own_id: Option<String>,
     /// The id of the primary this machine follows, when it is a node of a cluster.
     pub primary: Option<String>,
-    /// The primary this client is signed in to, by its id. No other one is ever used.
-    pub bound: Option<String>,
     pub remembered: Option<Node>,
     /// The node remembered now, where a session that waits goes on with the choice it was started
     /// with and another was made since ([`still`]).
@@ -729,6 +740,10 @@ pub enum Resolution {
     /// Several nodes and no way to choose without asking; `gone` names a remembered node that
     /// did not answer while others did.
     Choose { adverts: Vec<Advert>, gone: Option<String> },
+    /// Nothing remembered and several nodes serving a coding model: the session uses the least
+    /// loaded of them ([`least_loaded`]), measured by whoever needs the model, and does not
+    /// remember it. Nothing has been asked of the nodes yet.
+    Least { adverts: Vec<Advert> },
     /// No node answered and none is remembered.
     NoneFound,
     /// The primary to use is away; the text says so.
@@ -739,10 +754,27 @@ pub enum Resolution {
 
 /// Runs the tiers.
 pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
+    let pinned = inputs.pinned.as_deref().filter(|name| !name.trim().is_empty());
     if let Some(host) = inputs.configured.as_deref().filter(|host| !host.trim().is_empty()) {
-        return match &inputs.primary {
+        let resolution = match &inputs.primary {
             Some(id) if inputs.saved => saved_host(host, id, inputs, browser),
-            _ => Resolution::Host(host.to_string()),
+            _ => return Resolution::Host(host.to_string()),
+        };
+        // It leads to a primary that cannot be told: the name typed for this command is the way out.
+        let way_out = pinned.is_some() && inputs.primary.as_deref() == Some("");
+        if !(way_out && matches!(resolution, Resolution::Refused(_))) {
+            return resolution;
+        }
+    }
+    if let Some(name) = pinned {
+        let found = browser.browse(Some(&named(name)));
+        return match the_one(&found, name) {
+            Ok(Some(advert)) => arrive(&found, advert.clone(), false, None),
+            Ok(None) => Resolution::Refused(format!(
+                "{PIN_ENV}={name}: no such node on this network.{}",
+                listing(&primaries(&found), None)
+            )),
+            Err(message) => Resolution::Refused(format!("{PIN_ENV}={message}")),
         };
     }
     if let Some(id) = &inputs.primary {
@@ -770,10 +802,11 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
             .copied();
         if same_id.len() > 1 && at_remembered.is_none() {
             let choices = primaries(&found);
-            if choices.is_empty() || inputs.bound.is_some() {
+            if choices.is_empty() {
                 return Resolution::Refused(format!(
-                    "Several machines say they are {}, and none is at an address known here. Name the right one by its address: ragon login --primary <address>",
-                    label(remembered)
+                    "Several machines say they are {}, and none is at its address, {}. Choose one with: ragon node use <address>",
+                    label(remembered),
+                    remembered.address
                 ));
             }
             return Resolution::Choose { adverts: choices, gone: Some(label(remembered).to_string()) };
@@ -793,7 +826,7 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
         // between, so the remembered node's last address is tried, as when the browse is silent.
         let every = found;
         let found = primaries(&every);
-        if inputs.bound.is_some() || !found.iter().any(serving) {
+        if !found.iter().any(serving) {
             // Known by its overlay name only: its "last address" is that name, which is never
             // handed to the system's resolver while the overlay does not answer (§5).
             if remembered.overlay_only() {
@@ -808,10 +841,6 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
             }
             if let Some(down) = now_a_nodes(&every, remembered, inputs) {
                 return Resolution::Down(down);
-            }
-            if remembered.address.is_empty() {
-                let text = format!("The primary this computer is signed in to, {}, does not answer on this network.", label(remembered));
-                return Resolution::Down(Down::known(remembered, text));
             }
             let enrolled = if remembered.overlay_name_is_its_own() {
                 format!(
@@ -843,14 +872,20 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
         [] => return Resolution::NoneFound,
         [only] => only,
         several => {
-            // One with a coding model beside one with speech or embeddings needs no answer from
-            // anyone. Nor do two coding nodes of which only one has its model server up: a stopped
-            // one can serve nothing. Of several that serve, the user signs in to one.
+            // Two Sparks, one with a coding model and one with speech or embeddings, need no
+            // answer from anyone. Nor do two coding nodes of which only one has its model server
+            // up: a stopped one can serve nothing, and counting it made a client that remembers
+            // no node (the desktop app on the owner's desktop) refuse to start. Two or more that
+            // serve a coding model need no answer either (owner, Q108): the session uses the least
+            // loaded of them, which `resolve_host` measures, and the next session picks again.
             let mut main = several.iter().filter(|advert| advert.main);
             let up: Vec<&Advert> = several.iter().filter(|advert| serving(advert)).collect();
             match (main.next(), main.next(), up.as_slice()) {
                 (Some(only), None, _) => only,
                 (_, _, [only]) => only,
+                (_, _, [_, _, ..]) => {
+                    return Resolution::Least { adverts: up.into_iter().cloned().collect() };
+                }
                 _ => return Resolution::Choose { adverts: found, gone: None },
             }
         }
@@ -869,13 +904,15 @@ pub fn resolve(inputs: &Inputs, browser: &dyn Browser) -> Resolution {
 }
 
 /// Whether the tiers ended because a browse did not find the node: nothing answered and nothing
-/// is remembered, or the remembered node did not answer (its last address is tried). Those are the ends a lossy network explains,
+/// is remembered, the remembered node did not answer (its last address is tried), or the node
+/// named in [`PIN_ENV`] is not among those that did. Those are the ends a lossy network explains,
 /// so they are the ones [`wifi_hint`] is read for; a configured host, a node, or a node set by
 /// address never browsed.
 pub fn browse_missed(resolution: &Resolution) -> bool {
     match resolution {
         Resolution::NoneFound | Resolution::Down(_) => true,
         Resolution::LastAddress { note, .. } => note.is_some(),
+        Resolution::Refused(message) => message.starts_with(&format!("{PIN_ENV}=")),
         _ => false,
     }
 }
@@ -995,11 +1032,11 @@ fn none_found_text(has_admin: bool) -> String {
     if has_admin {
         "No Ragon node found on this network.\n\
          - On a GB10: ragon-admin server start, then ragon-admin node enable\n\
-         - Or name one by its address: ragon login --primary <address>"
+         - Or name one by its address: ragon node use <address>"
             .to_string()
     } else {
         "No Ragon node found on this network.\n\
-         - Ask the node's owner for its address, then: ragon login --primary <address>\n\
+         - Ask the node's owner for its address, then: ragon node use <address>\n\
          - To run a node here, install with --role node."
             .to_string()
     }
@@ -1039,14 +1076,14 @@ fn on_own_port(inputs: &Inputs) -> bool {
 
 /// What a machine with a node id and nothing on its port is told.
 ///
-/// A sign-in elsewhere does not help here: a node uses its own server whatever is remembered,
+/// `ragon node use` alone does not help here: a node uses its own server whatever is remembered,
 /// so the id has to go first.
 pub fn no_own_server_message(host: &str) -> String {
     format!(
         "This machine is marked as a node, but no model server answers at {host}.\n\
          - To serve a model here: ragon-admin server start\n\
          - To use a node on the network: remove ~/.config/dreamference/node-id, then, \
-         if it is not found by itself: ragon login --primary <address>"
+         if it is not found by itself: ragon node use <address>"
     )
 }
 
@@ -1104,21 +1141,9 @@ pub fn inputs() -> Inputs {
     let remembered = locator::remembered();
     let session = locator::session_node_from(std::env::var(locator::SESSION_ENV).ok().as_deref());
     let own_id = locator::node_id_file().and_then(|path| std::fs::read_to_string(path).ok()).map(|id| id.trim().to_string());
+    let pinned = std::env::var(PIN_ENV).ok();
     let own = if primary.is_some() { own_names(configured.as_deref().filter(|_| saved)) } else { Vec::new() };
-    let record = locator::codex_home().filter(|_| !is_node && primary.is_none()).and_then(|home| ragon_primary_store::primary(&home).ok().flatten());
-    let known = Inputs { configured, saved, is_node, own_id, primary, remembered, session, own, ..Inputs::default() };
-    over_the_vpn(match record {
-        Some(record) => bound_to(known, &record.primary_id, &record.primary_name),
-        None => known,
-    })
-}
-
-/// `inputs` of a client that is signed in to the primary `id`: what is remembered of another machine
-/// does not count, so that no browse and no old address leads anywhere else.
-fn bound_to(inputs: Inputs, id: &str, name: &str) -> Inputs {
-    let known = inputs.remembered.filter(|node| node.node == id);
-    let remembered = known.unwrap_or_else(|| Node { node: id.to_string(), name: name.to_string(), ..Node::default() });
-    Inputs { bound: Some(id.to_string()), remembered: Some(remembered), ..inputs }
+    over_the_vpn(Inputs { configured, saved, pinned, is_node, own_id, primary, remembered, session, own, ..Inputs::default() })
 }
 
 /// This machine's addresses on its networks, and the name in `saved` when it leads here ([`Inputs::own`]).
@@ -1174,33 +1199,6 @@ pub async fn resolve_host(interactive: bool) -> anyhow::Result<String> {
     crate::proxy::bind_overlay(None);
     crate::destination::reset();
     resolve_host_with(&inputs(), &MdnsBrowser, crate::DEFAULT_VLLM_HOST, interactive).await
-}
-
-/// The primary that `ragon login --primary` names, by its name on this network or by its address,
-/// and what is known of it. Nothing is remembered here.
-///
-/// # Errors
-/// No primary of that name, no address, or a machine of a cluster that is asked to leave its own.
-pub(crate) async fn login_host(choice: &str) -> anyhow::Result<(String, Node)> {
-    let (host, node) = if choice.contains("://") {
-        let url = reqwest::Url::parse(choice)?;
-        anyhow::ensure!(matches!(url.scheme(), "http" | "https") && url.username().is_empty() && url.password().is_none()
-            && url.query().is_none() && url.fragment().is_none() && url.path() == "/", "Expected a primary address.");
-        let address = url.host_str().context("Expected a primary address.")?.trim_matches(['[', ']']).to_owned();
-        let port = url.port_or_known_default().context("Expected a primary address.")?;
-        (url.origin().ascii_serialization(), Node { address, model_port: port, ..Node::default() })
-    } else {
-        let name = choice.to_owned();
-        let node = tokio::task::spawn_blocking(move || pick(&MdnsBrowser.browse(Some(&named(&name))), &name)).await?.map_err(anyhow::Error::msg)?;
-        (node.model_url(), node)
-    };
-    let own = locator::own_role();
-    if own.is_node || own.primary.is_some() {
-        let local = resolve_host(false).await?;
-        let normalized = |s: &str| locator::over_tls(s).unwrap_or_else(|| s.trim_end_matches('/').to_owned());
-        anyhow::ensure!(normalized(&host) == normalized(&local), crate::auth::strings::t(crate::auth::strings::Key::OwnPrimaryOnly));
-    }
-    Ok((host, node))
 }
 
 /// [`resolve_host`] with what it reads, the browse and this machine's own model server given.
@@ -1445,7 +1443,7 @@ async fn reach<B: Browser>(
     // The node a configured host may be: the outer session's, or the one remembered here.
     let known_here = || [inputs.session.as_ref(), inputs.remembered.as_ref()].into_iter().flatten();
     // A last address or an overlay name was not advertised just now: its version may be an old one.
-    let browsed = matches!(resolution, Resolution::Found { .. } | Resolution::Choose { .. });
+    let browsed = matches!(resolution, Resolution::Found { .. } | Resolution::Choose { .. } | Resolution::Least { .. });
     // What NetBird's peer list says is told only once the remembered address has not answered (B-5).
     let mut after_silence: Option<String> = None;
     let (node, state, remember, note) = match resolution {
@@ -1520,7 +1518,20 @@ async fn reach<B: Browser>(
             let message = with_hint(none_found_message(), overlay_hint(None, &listed_peers()));
             bail!("{}", with_hint(message, wifi_hint(missed)));
         }
-        Resolution::Choose { adverts, gone } => bail!("{}", several_found(&adverts, gone.as_deref())),
+        Resolution::Choose { adverts, gone } => {
+            let chosen = choose(&adverts, gone.as_deref(), interactive)?;
+            (chosen.node, chosen.state, true, None)
+        }
+        // Resolved once per process (`lib.rs`, or `compat_print.rs`, which hands the host on), so
+        // the pick holds for the whole session.
+        Resolution::Least { adverts } => match session_pick(&adverts, &answer_times(&adverts).await) {
+            Some(Resolution::Found { advert, remember, note }) => (advert.node, advert.state, remember, note),
+            // None answered in time: ask, as before the pick, and remember the answer.
+            _ => {
+                let chosen = choose(&adverts, None, interactive)?;
+                (chosen.node, chosen.state, true, None)
+            }
+        },
         Resolution::Found { advert, remember, note } => (advert.node, advert.state, remember, note),
         Resolution::LastAddress { node, note } => {
             // The browse missed a node with an id and no overlay name: NetBird's peer list may
@@ -1903,13 +1914,36 @@ fn at_overlay_name(node: &Node) -> bool {
     !node.remote.is_empty() && node.address.eq_ignore_ascii_case(&node.remote)
 }
 
-/// Several primaries answer and this computer is signed in to none of them, or to one that is gone.
-fn several_found(adverts: &[Advert], gone: Option<&str>) -> String {
+/// Asks which of several nodes to use, or refuses with the list where no question can be asked.
+fn choose(adverts: &[Advert], gone: Option<&str>, interactive: bool) -> anyhow::Result<Advert> {
     let heading = match gone {
         Some(name) => format!("The remembered node, {name}, is not on this network, and another is:"),
         None => "Several Ragon nodes are on this network:".to_string(),
     };
-    format!("{heading}{}\nSign in to the one you use: ragon login --primary <name>", listing(adverts, None))
+    if !interactive || !std::io::stdin().is_terminal() {
+        bail!(
+            "{heading}{}\nChoose one with: ragon node use <name>   (or {PIN_ENV}=<name> for one command)",
+            listing(adverts, None)
+        );
+    }
+    eprintln!("{heading}");
+    for (index, advert) in adverts.iter().enumerate() {
+        eprintln!("  {}. {} at {}", index + 1, title(advert), advert.node.address);
+    }
+    loop {
+        eprint!("Use which? [1-{}] ", adverts.len());
+        let _ = std::io::stderr().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+            bail!("no node chosen");
+        }
+        if let Some(advert) = line.trim().parse::<usize>().ok().and_then(|n| adverts.get(n.wrapping_sub(1))) {
+            return match checked(advert.clone(), true, None) {
+                Resolution::Refused(message) => Err(anyhow::anyhow!(message)),
+                _ => Ok(advert.clone()),
+            };
+        }
+    }
 }
 
 async fn answers(host: &str) -> bool {
@@ -1991,6 +2025,73 @@ fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Opt
     }
 }
 
+/// How long each node took to list its model on `/v1/models`, asked of all at once; `None` for
+/// one that did not answer within two seconds. A node busy with other sessions answers later, so
+/// this is the load the client can see: nothing that changes minute to minute is advertised. With
+/// each comes whether the node refuses turns now ([`refuses_turns`]).
+async fn answer_times(adverts: &[Advert]) -> Vec<(Option<Duration>, bool)> {
+    let asks = adverts.iter().map(|advert| async move {
+        let started = Instant::now();
+        let (model, door) = listed(&advert.node).await;
+        let took = started.elapsed();
+        match model {
+            Some(_) => (Some(took), refuses_turns(&advert.node.model_url(), door.as_ref()).await),
+            None => (None, false),
+        }
+    });
+    futures::future::join_all(asks).await
+}
+
+/// Whether the node's gate says that it refuses turns (`closed`: a benchmark holds the model),
+/// though it still lists its model. It is asked where it listed that: at `host`, or at its `door`
+/// ([`listed`]). No clear answer, as from a node without a gate, is no refusal.
+async fn refuses_turns(host: &str, door: Option<&crate::auth::Door>) -> bool {
+    let ask = async {
+        let (home, limit) = (locator::codex_home()?, Duration::from_secs(2));
+        let (host, client) = match door {
+            Some(door) => (door.gate.as_str(), door.client(&home, limit).ok()?),
+            None => {
+                let route = crate::destination::require_direct(host, &home).ok()?;
+                (host, route.apply(crate::proxy::direct_client_builder(limit)).build().ok()?)
+            }
+        };
+        let answer = client.get(format!("{}/ragon-gate", host.trim_end_matches('/'))).send().await.ok()?;
+        answer.json::<serde_json::Value>().await.ok()
+    };
+    ask.await.is_some_and(|gate| gate["state"] == "closed")
+}
+
+/// The least loaded of `adverts`, given how long each took to answer ([`answer_times`]): the
+/// quickest, a tie going to the smaller node id ([`locator::least_loaded`]). A node that did not
+/// answer, or speaks a newer protocol than this `ragon`, is never picked.
+pub fn pick_least_loaded(adverts: &[Advert], timings: &[Option<Duration>]) -> Option<Advert> {
+    let answers: Vec<(&str, Option<Duration>)> = adverts
+        .iter()
+        .zip(timings)
+        .map(|(advert, took)| (advert.node.node.as_str(), took.filter(|_| advert.proto <= locator::PROTO)))
+        .collect();
+    locator::least_loaded(&answers).map(|index| adverts[index].clone())
+}
+
+/// What the session uses of `adverts` given their answer times: the least loaded, for this
+/// session only (never remembered), with the line that says so; `None` when none answered. One that
+/// refuses turns is used only when every other one does too: its answer says until when.
+fn session_pick(adverts: &[Advert], answers: &[(Option<Duration>, bool)]) -> Option<Resolution> {
+    let taking: Vec<_> = answers.iter().map(|(took, refuses)| took.filter(|_| !refuses)).collect();
+    let all: Vec<_> = answers.iter().map(|(took, _)| *took).collect();
+    let advert = pick_least_loaded(adverts, &taking).or_else(|| pick_least_loaded(adverts, &all))?;
+    let note = least_loaded_note(&advert.node, adverts.len());
+    Some(Resolution::Found { advert, remember: false, note: Some(note) })
+}
+
+fn least_loaded_note(node: &Node, of: usize) -> String {
+    format!(
+        "Using Ragon node {} at {} for this session, the least loaded of {of} (`ragon node use <name>` keeps one).",
+        label(node),
+        node.address
+    )
+}
+
 /// Hands the session's node to the commands it runs ([`locator::SESSION_ENV`]), so ragon-search,
 /// ragon-fetch and the web commands use the node this session went to and no other. Added after the
 /// program name, so the user's own `-c` still wins. Unchanged when the session went to a configured
@@ -1998,7 +2099,7 @@ fn advertised_by(host: &str, own_id: Option<&str>, browser: &dyn Browser) -> Opt
 pub fn with_session_node(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
     let Some(node) = session_node() else { return args };
     let now = |name: &str| std::env::var(name).ok();
-    let settings = session_settings(node.as_ref(), now("NO_PROXY").as_deref(), now("no_proxy").as_deref());
+    let settings = session_settings(node.as_ref(), now(PIN_ENV).as_deref(), now("NO_PROXY").as_deref(), now("no_proxy").as_deref());
     let mut args = args.into_iter();
     let mut out: Vec<std::ffi::OsString> = args.next().into_iter().collect();
     for setting in settings {
@@ -2012,21 +2113,26 @@ pub fn with_session_node(args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsStrin
 /// host itself in `DREAMFERENCE_VLLM_HOST` and passes this on to its commands. Empty when
 /// [`with_session_node`] adds nothing.
 pub fn session_env() -> Vec<(&'static str, String)> {
-    session_node().map(|node| vec![node_setting(node.as_ref())]).unwrap_or_default()
+    session_node().map(|node| node_settings(node.as_ref(), std::env::var(PIN_ENV).ok().as_deref())).unwrap_or_default()
 }
 
-/// `node` for a session's commands, `None` being this machine.
-fn node_setting(node: Option<&Node>) -> (&'static str, String) {
-    (locator::SESSION_ENV, node.map_or_else(|| locator::SESSION_OWN.to_string(), Node::render_line))
+/// `node` for a session's commands, `None` being this machine. A name in [`PIN_ENV`] beats the
+/// session's node there, and a command knows neither a cluster's name nor the primary of a pinned
+/// node: it gets the address, or no pin for this machine.
+fn node_settings(node: Option<&Node>, pin: Option<&str>) -> Vec<(&'static str, String)> {
+    let mut settings = vec![(locator::SESSION_ENV, node.map_or_else(|| locator::SESSION_OWN.to_string(), Node::render_line))];
+    if pin.is_some_and(|pin| !pin.trim().is_empty()) {
+        settings.push((PIN_ENV, node.map(|node| node.address.clone()).unwrap_or_default()));
+    }
+    settings
 }
 
 /// The `-c` settings that hand `node` to the session's commands: [`locator::SESSION_ENV`], and
 /// both spellings of `NO_PROXY` with the node added (`proxy.rs`), since `proxy::export` ran before
 /// the node was picked and only a remembered node is exempt there.
-fn session_settings(node: Option<&Node>, upper: Option<&str>, lower: Option<&str>) -> Vec<String> {
+fn session_settings(node: Option<&Node>, pin: Option<&str>, upper: Option<&str>, lower: Option<&str>) -> Vec<String> {
     let set = |key: &str, value: String| format!("shell_environment_policy.set.{key}={}", toml::Value::String(value));
-    let (key, value) = node_setting(node);
-    let mut settings = vec![set(key, value)];
+    let mut settings: Vec<String> = node_settings(node, pin).into_iter().map(|(key, value)| set(key, value)).collect();
     if let Some(node) = node {
         let no_proxy = crate::proxy::merged(upper, lower, &crate::proxy::node_urls(node));
         settings.extend([set("NO_PROXY", no_proxy.clone()), set("no_proxy", no_proxy)]);
@@ -2036,7 +2142,7 @@ fn session_settings(node: Option<&Node>, upper: Option<&str>, lower: Option<&str
 
 /// Writes `node.json`, unless it already says the same apart from when the node was last seen
 /// today: the file is rewritten when something changed, not on every start.
-pub(crate) fn remember_node(node: &Node) {
+fn remember_node(node: &Node) {
     let Some(path) = locator::node_file() else { return };
     let now = chrono::Local::now();
     let mut node = node.clone();
@@ -2141,15 +2247,18 @@ pub enum Request {
     List,
     /// `ragon node list --json`: the same browse for the desktop app's node page, as JSON.
     ListJson,
+    Use(String),
+    /// `ragon node use <overlay name> --yes`: the user (or the desktop app, after showing the
+    /// name) vouches for a node peer whose identity cannot be checked.
+    UseConfirmed(String),
     /// `ragon node peers [--json]`: the node peers NetBird lists, as candidates.
     Peers { json: bool },
+    Forget,
     /// `ragon node remote …` (remote_join.rs).
     Remote(Vec<String>),
     /// `ragon node authorize | unauthorize <tag> | id | serve-job --key <tag>` (the node's half of a
     /// pairing and its forced command), `pair <user@host> [port]` and `unpair <node> [--local-only]`.
     Pairing(Vec<String>),
-    /// `ragon node use …`: an app of an older release still asks for it. The primary decides.
-    Use,
     Usage,
 }
 
@@ -2165,10 +2274,12 @@ impl Request {
         match words.as_slice() {
             [] | ["list"] => Request::List,
             ["list", "--json"] => Request::ListJson,
+            ["use", name] => Request::Use(name.to_string()),
+            ["use", name, "--yes"] | ["use", "--yes", name] => Request::UseConfirmed(name.to_string()),
             ["peers"] => Request::Peers { json: false },
             ["peers", "--json"] => Request::Peers { json: true },
+            ["forget"] => Request::Forget,
             ["remote", ..] => Request::Remote(args[1..].to_vec()),
-            ["use", ..] => Request::Use,
             // Pairing and serving jobs through the forced command are the Windows and the Mac node's
             // own (Rust, no Python); a Linux node does the same through `ragon-admin node`. The sender's half,
             // `pair` and `unpair`, is also every Linux client's without ragon-admin.
@@ -2215,14 +2326,15 @@ pub async fn run_cli(args: &[String]) -> i32 {
     match Request::from_args(args) {
         Request::Remote(rest) => crate::remote_join::run_cli(&rest).await,
         Request::Pairing(_) => unreachable!("handled above"),
-        // On stderr, where that app reads the reason.
-        Request::Use => {
-            eprintln!("ragon node use is gone: your primary decides which node serves you. To use another cluster: ragon login --primary <name>");
-            1
-        }
         Request::Usage => {
             println!("{USAGE}");
             2
+        }
+        Request::Forget => {
+            for line in forget(&path) {
+                println!("{line}");
+            }
+            0
         }
         Request::List | Request::ListJson => {
             let every = MdnsBrowser.browse(None);
@@ -2256,6 +2368,52 @@ pub async fn run_cli(args: &[String]) -> i32 {
                 for line in peers_lines(&peers, remembered.as_ref()) {
                     println!("{line}");
                 }
+            }
+            0
+        }
+        Request::Use(name) | Request::UseConfirmed(name) if locator::node_peer(&name).is_some() => {
+            let yes = matches!(Request::from_args(args), Request::UseConfirmed(_));
+            use_overlay(&path, &name, yes).await
+        }
+        Request::Use(name) | Request::UseConfirmed(name) => {
+            let (node, advisor) = match pick_destination(&path, &name) {
+                Ok(picked) => picked,
+                Err(message) => {
+                    eprintln!("{message}");
+                    return 1;
+                }
+            };
+            // ADV-N4: the warning comes before anything else is printed; the session still runs.
+            if let Some(warning) = advisor_warning(&node, advisor) {
+                eprintln!("{warning}");
+            }
+            // A node with accounts is used at its HTTPS gate, by name, with its CA pinned here.
+            let host = match secured(node.model_url(), &node).await {
+                Ok(host) => host,
+                Err(error) => {
+                    eprintln!("{error}");
+                    return 1;
+                }
+            };
+            let reachable = answers(&host).await;
+            let mut remembered = node.clone();
+            remembered.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+            if let Err(error) = write_node_file(&path, &remembered) {
+                eprintln!("Could not write {}: {error}", path.display());
+                return 1;
+            }
+            println!("Using node {} at {host}.", label(&node));
+            if let Some(why) = crate::auth::https_fallback() {
+                println!("{why}");
+            }
+            if !reachable {
+                println!("Its model server does not answer right now; ragon will wait for it.");
+            }
+            let own = locator::own_role();
+            if own.primary.is_some() {
+                println!("Note: this machine is a node of a cluster, so ragon uses the cluster's primary; set {PIN_ENV} to use another for one command.");
+            } else if own.is_node {
+                println!("Note: this machine is a node, so ragon uses its own model server; set {PIN_ENV} to use another for one command.");
             }
             0
         }
@@ -2297,8 +2455,9 @@ fn listed_peers() -> Vec<Node> {
 }
 
 /// The lines that name NetBird's node peers when no node answered. A peer chooses its own label,
-/// so the list is never used by itself (REMOTE_ACCESS §5): the user joins
-/// one with a pairing code. For a remembered node only peers with its id count. `None` when there is nothing to say.
+/// so the list is never used by itself (REMOTE_ACCESS §5): one peer is named with the command that
+/// adopts it; several are listed. For a remembered node only peers with its id count, and only
+/// one of them may be adopted. `None` when there is nothing to say.
 pub fn overlay_hint(remembered: Option<&Node>, peers: &[Node]) -> Option<String> {
     let names = |list: &[&Node]| list.iter().map(|peer| format!("  {}", peer.remote)).collect::<Vec<_>>().join("\n");
     let candidates: Vec<&Node> = match remembered {
@@ -2310,8 +2469,8 @@ pub fn overlay_hint(remembered: Option<&Node>, peers: &[Node]) -> Option<String>
     match candidates.as_slice() {
         [] => None,
         [one] => Some(format!(
-            "NetBird lists a Ragon node peer{of}: {}. Ragon does not use it by itself; to use it: ragon node remote join --code <pairing code>",
-            one.remote
+            "NetBird lists a Ragon node peer{of}: {}. Ragon does not use it by itself; to use it: ragon node use {}",
+            one.remote, one.remote
         )),
         several if remembered.is_some() => Some(format!(
             "NetBird lists {} peers{of}; a peer chooses its own name, so ragon cannot tell which one is the node and uses none:\n{}",
@@ -2319,19 +2478,65 @@ pub fn overlay_hint(remembered: Option<&Node>, peers: &[Node]) -> Option<String>
             names(several)
         )),
         several => Some(format!(
-            "NetBird lists these Ragon node peers; ragon uses none by itself. To use one: ragon node remote join --code <pairing code>\n{}",
+            "NetBird lists these Ragon node peers; ragon uses none by itself. To use one: ragon node use <name>\n{}",
             names(several)
         )),
     }
 }
 
-/// What a user must read before vouching for an overlay name that cannot be checked. Every
-/// `peers --json` entry carries it as its `warning`.
+/// The node `ragon node use <overlay name>` adopts: `wanted` must be in NetBird's list and the
+/// only listed peer with its id, and a name `node.json` already holds for that id is never
+/// replaced. The remembered node of the same id keeps its LAN address and gains the name; any
+/// other node is known by the name only.
+pub fn adoption(wanted: &Node, peers: &[Node], remembered: Option<&Node>) -> Result<Node, String> {
+    if !peers.iter().any(|peer| peer.remote == wanted.remote) {
+        return Err(format!(
+            "{} is not in NetBird's peer list (netbird status): only a listed node peer can be used over the overlay.",
+            wanted.remote
+        ));
+    }
+    let same_id: Vec<&Node> = peers.iter().filter(|peer| peer.node == wanted.node).collect();
+    if same_id.len() > 1 {
+        return Err(format!(
+            "NetBird lists {} peers for node {}; a peer chooses its own name, so ragon cannot tell which one is the node:\n{}\n\
+             Enroll on the node's LAN instead (ragon node remote join), which records the node's own name.",
+            same_id.len(),
+            wanted.node,
+            same_id.iter().map(|peer| format!("  {}", peer.remote)).collect::<Vec<_>>().join("\n")
+        ));
+    }
+    match remembered.filter(|node| node.node == wanted.node) {
+        Some(node) if !node.remote.is_empty() && node.remote != wanted.remote => Err(format!(
+            "node.json already holds {} as the overlay name of node {}; ragon does not replace it with {}. \
+             If the node really was renamed, run ragon node forget first.",
+            node.remote,
+            label(node),
+            wanted.remote
+        )),
+        Some(node) if !node.address.is_empty() => Ok(Node { remote: wanted.remote.clone(), ..node.clone() }),
+        _ => Ok(wanted.clone()),
+    }
+}
+
+/// What a user must read before vouching for an overlay name that cannot be checked. The question
+/// of `ragon node use` and the `warning` of every `peers --json` entry carry this one text, so an
+/// app that asks on the user's behalf shows the same words before it passes `--yes`.
 pub const OVERLAY_SQUAT_WARNING: &str =
     "any peer of the network may take a name like this, and prompts, code and keys would go to it over plain http.";
 
-/// What the user is told when the node behind an overlay name cannot be used (REMOTE_ACCESS §16.5).
-/// Nothing is sent to the node in any of
+/// What `ragon node use <overlay name>` does with what the identity check found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Consent {
+    /// Go on; the line says why.
+    Go(String),
+    /// Show the name and ask.
+    Ask(String),
+    /// Stop; the text says why.
+    Refuse(String),
+}
+
+/// What the user is told when the node behind an overlay name cannot be used (REMOTE_ACCESS §16.5),
+/// the same words for `ragon node use` and for a session. Nothing is sent to the node in any of
 /// these cases, and none of them advises resetting the pin: a refusal at an overlay name is not
 /// evidence that the node was set up again (review B-1).
 pub fn overlay_refusal(node: &Node, proof: &crate::auth::OverlayProof) -> String {
@@ -2352,6 +2557,89 @@ pub fn overlay_refusal(node: &Node, proof: &crate::auth::OverlayProof) -> String
     }
 }
 
+/// The identity step of `ragon node use <overlay name>`: a proof under the pinned CA goes on; a
+/// pinned CA that was not proven always stops, and so does a name with no pin (`--yes` overrides
+/// neither); a proven node that would replace another asks first, or needs `--yes`.
+pub fn consent(node: &Node, proof: &crate::auth::OverlayProof, replaces: Option<&Node>, yes: bool, interactive: bool) -> Consent {
+    use crate::auth::OverlayProof;
+    let replace_note = |other: &Node| format!("This replaces {}, which this computer uses now. Run ragon node forget first, or confirm.", label(other));
+    match proof {
+        OverlayProof::Proven(name) => {
+            let proven = format!("{} proved it is node {name} with the CA pinned for it.", node.remote);
+            match replaces {
+                None => Consent::Go(proven),
+                Some(other) if yes => Consent::Go(format!("{proven}\n{}", replace_note(other))),
+                Some(other) if interactive => Consent::Ask(format!("{proven}\n{}", replace_note(other))),
+                Some(other) => Consent::Refuse(format!("{proven}\n{} (ragon node use {} --yes)", replace_note(other), node.remote)),
+            }
+        }
+        // Nothing the user types makes an unchecked peer the node: with no pin a session would send
+        // nothing to the name (REMOTE_ACCESS §16.4.3, T23), so `--yes` does not override.
+        OverlayProof::NoPin => Consent::Refuse(format!(
+            "NetBird lists {} as node {}. Ragon cannot check it without this node's certificate; join once on your node's home network.",
+            node.remote, node.node
+        )),
+        OverlayProof::Failed(_) | OverlayProof::Outdated | OverlayProof::Unresolved | OverlayProof::NoAnswer(_) => Consent::Refuse(overlay_refusal(node, proof)),
+    }
+}
+
+/// `ragon node use <overlay name> [--yes]`: adopts a node peer NetBird lists, by explicit choice.
+async fn use_overlay(path: &Path, name: &str, yes: bool) -> i32 {
+    let Some(wanted) = locator::node_peer(name) else { return 2 };
+    let Some(status) = crate::destination::netbird_status() else {
+        eprintln!("{name}: NetBird's client did not answer (netbird status), so its peer list cannot be read.");
+        return 1;
+    };
+    if !locator::management_connected(&status) {
+        eprintln!("{name}: NetBird's client is not connected to its management. Check netbird status, or netbird up.");
+        return 1;
+    }
+    let remembered = locator::remembered_at(path);
+    let candidate = peers_on_network(remembered.as_ref(), &status)
+        .and_then(|peers| adoption(&wanted, &peers, remembered.as_ref()));
+    let mut node = match candidate {
+        Ok(node) => node,
+        Err(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+    };
+    let proof = match locator::codex_home() {
+        Some(home) => crate::auth::prove_overlay_node(&node.remote, node.model_port, &home, &node.node).await,
+        None => crate::auth::OverlayProof::NoPin,
+    };
+    let replaces = remembered.as_ref().filter(|held| !held.node.is_empty() && held.node != node.node);
+    match consent(&node, &proof, replaces, yes, std::io::stdin().is_terminal()) {
+        Consent::Go(line) => println!("{line}"),
+        Consent::Refuse(message) => {
+            eprintln!("{message}");
+            return 1;
+        }
+        Consent::Ask(question) => {
+            print!("{question}\nUse it? [y/N] ");
+            let _ = std::io::stdout().flush();
+            let mut answer = String::new();
+            let _ = std::io::stdin().read_line(&mut answer);
+            if !matches!(answer.trim(), "y" | "Y" | "yes" | "Yes") {
+                println!("Not used.");
+                return 1;
+            }
+        }
+    }
+    node.last_seen = chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
+    if let Err(error) = write_node_file(path, &node) {
+        eprintln!("Could not write {}: {error}", path.display());
+        return 1;
+    }
+    println!(
+        "Using node {} over the overlay at {}; remembered in {}.",
+        label(&node),
+        node.via_overlay().model_url(),
+        path.display()
+    );
+    0
+}
+
 /// `ragon node peers`: each node peer NetBird lists, and whether it is the remembered node's.
 pub fn peers_lines(peers: &[Node], remembered: Option<&Node>) -> Vec<String> {
     if peers.is_empty() {
@@ -2364,11 +2652,12 @@ pub fn peers_lines(peers: &[Node], remembered: Option<&Node>) -> Vec<String> {
         let warning = if twins > 1 { "  (several peers claim this node id: none can be used)" } else { "" };
         lines.push(format!("{mark} {}  node {}{warning}", peer.remote, peer.node));
     }
-    lines.push("To use one: ragon node remote join --code <pairing code>, on its own network".to_string());
+    lines.push("To use one: ragon node use <name>".to_string());
     lines
 }
 
-/// `ragon node peers --json`, for the desktop app: `name` is what it shows; `unique` is false where another peer claims the same id (such a
+/// `ragon node peers --json`, for the desktop app: `name` is what it shows and passes to
+/// `ragon node use <name> --yes`; `unique` is false where another peer claims the same id (such a
 /// peer cannot be used); `remembered` marks the name node.json holds.
 pub fn peers_json(peers: &[Node], remembered: Option<&Node>) -> serde_json::Value {
     serde_json::Value::Array(
@@ -2399,6 +2688,43 @@ async fn model_listing(host: &str) -> anyhow::Result<crate::ServedModel> {
     Ok(crate::served_listing(&client, host, crate::configured_context_window()).await?.0)
 }
 
+/// ADV-N4: what `ragon node use` prints before the session when the node advertises `advisor=1`.
+fn advisor_warning(node: &Node, advisor: bool) -> Option<String> {
+    advisor.then(|| ragon_advise::resolve::forced_use_warning(label(node)))
+}
+
+/// Refuse or prove a typed VPN address before the first probe or discovery fallback.
+fn pick_destination(path: &Path, name: &str) -> anyhow::Result<(Node, bool)> {
+    pick_destination_with(path, name, &MdnsBrowser)
+}
+
+/// [`pick_destination`] with the browse given, so a test answers from a list.
+fn pick_destination_with(path: &Path, name: &str, browser: &dyn Browser) -> anyhow::Result<(Node, bool)> {
+    if let Ok(typed) = pick(&[], name) {
+        let home = path.parent().context("missing client home")?;
+        if matches!(crate::destination::inspect(&typed.model_url(), home)?, crate::destination::Destination::Overlay(_)) {
+            return Ok((
+                match locator::remembered_at(path).filter(|n| n.address.eq_ignore_ascii_case(&typed.address)) {
+                    Some(node) => Node { model_port: typed.model_port, ..node },
+                    None => typed,
+                },
+                false,
+            ));
+        }
+    }
+    let adverts = browser.browse(Some(&named(name)));
+    let named = the_one(&adverts, name).ok().flatten();
+    let advisor = named.is_some_and(|advert| advert.advisor && advert.follows.is_none());
+    if let Some(node) = named
+        && let Ok(Some(primary)) = led(&adverts, node)
+    {
+        eprintln!("{}", moved_note(label(&node.node), &primary));
+    }
+    pick(&adverts, name)
+        .map(|node| (node, advisor))
+        .map_err(|message| anyhow::anyhow!(with_hint(message, wifi_hint(adverts.is_empty()))))
+}
+
 /// The node `name` names among those that answered; or, when none does and `name` is an address
 /// (`host` or `host:port`), a node at that address with nothing else known about it, so that a
 /// network without multicast still works. A node of a cluster stands for the cluster's primary.
@@ -2413,7 +2739,7 @@ pub fn pick(adverts: &[Advert], name: &str) -> Result<Node, String> {
     let name = name.trim().trim_end_matches('/');
     let scheme = name.split_once("://").map(|(scheme, _)| scheme.to_ascii_lowercase());
     if scheme.as_deref().is_some_and(|scheme| scheme != "http") {
-        return Err(format!("{name}: a node's model port speaks http. Name it by its address: ragon login --primary <address>"));
+        return Err(format!("{name}: a node's model port speaks http. Name it by its address: ragon node use <address>"));
     }
     let name = name.split_once("://").map_or(name, |(_, rest)| rest);
     let not_an_address = || format!("{name}: not a node name or an address{}", listing(&primaries(adverts), None));
@@ -2435,11 +2761,30 @@ pub fn pick(adverts: &[Advert], name: &str) -> Result<Node, String> {
     let looks_like_address = address.parse::<IpAddr>().is_ok() || address.contains('.');
     if address.is_empty() || !looks_like_address {
         return Err(format!(
-            "No node named {name} on this network.{}\nAn address works without discovery: ragon login --primary <address>",
+            "No node named {name} on this network.{}\nAn address works without discovery: ragon node use <address>",
             listing(&primaries(adverts), None)
         ));
     }
     Ok(Node { address: address.to_string(), model_port: port, ..Node::default() })
+}
+
+fn forget(path: &Path) -> Vec<String> {
+    let result = crate::destination::update_record(path, |record| {
+        if record.get("address").is_none() {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        if record.get("netbird_network").is_some() {
+            record.as_object_mut().expect("node record").retain(|k, _| matches!(k.as_str(), "netbird_network" | "netbird_domain"));
+        } else {
+            *record = serde_json::Value::Null;
+        }
+        Ok(())
+    });
+    match result {
+        Ok(()) => vec!["Forgotten. The next start looks for a node on the network again.".to_string()],
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => vec!["No node was remembered.".to_string()],
+        Err(error) => vec![format!("Could not remove {}: {error}", path.display())],
+    }
 }
 
 /// Whether `node` is the one `used` stands for: the same id, or for a node remembered without one
@@ -2461,7 +2806,7 @@ fn cluster_of<'a>(advert: &'a Advert, adverts: &[Advert]) -> Option<&'a str> {
         .then_some(advert.cluster.as_str())
 }
 
-/// What `ragon login --primary` is given to choose `node`: its name, else its id; never its address, which
+/// What `ragon node use` is given to choose `node`: its name, else its id; never its address, which
 /// changes (a node is found by name or id at use time). None for a node advertising neither.
 fn choice_of(node: &Node) -> Option<&str> {
     [node.name.as_str(), node.node.as_str()].into_iter().find(|text| !text.is_empty())
@@ -2492,7 +2837,6 @@ pub fn list_json(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
                 "id": node.node,
                 "choice": cluster.or_else(|| choice_of(node)),
                 "inUse": in_use.is_some_and(|used| is_used(used, node)),
-                "otherCluster": inputs.bound.as_deref().is_some_and(|bound| bound != node.node),
                 "model": model.map(|model| model.id.clone()),
                 "contextTokens": model.map(|model| model.max_model_len),
                 "state": advert.state,
@@ -2547,13 +2891,7 @@ fn list_lines_at(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
             doors.get(index).cloned().flatten().unwrap_or_else(|| node.model_url()),
             serving,
             if node.version.is_empty() { "?" } else { &node.version },
-            if !advert.main {
-                "  (not a coding model)"
-            } else if inputs.bound.as_deref().is_some_and(|bound| bound != node.node) {
-                "  (another cluster: not signed in there)"
-            } else {
-                ""
-            },
+            if advert.main { "" } else { "  (not a coding model)" },
         ));
         if !node.remote.is_empty() {
             lines.push(format!("      off the LAN: {} (remote access)", node.remote));
@@ -2573,7 +2911,7 @@ fn list_lines_at(inputs: &Inputs, adverts: &[Advert], models: &[Option<crate::Se
             ));
         }
     } else if inputs.configured.is_none() && !inputs.is_node && !adverts.is_empty() {
-        lines.push("None is used yet: sign in to one with ragon login --primary <name>.".to_string());
+        lines.push("None is remembered yet: the next `ragon` uses the one it finds, or the least loaded of several.".to_string());
     }
     lines
 }
@@ -2869,7 +3207,7 @@ mod tests {
         let error = wait_for_own_port(&host, Duration::from_secs(1)).await.unwrap_err().to_string();
         assert!(started.elapsed() < Duration::from_secs(10), "the wait is bounded");
         assert_eq!(error, no_own_server_message(&host));
-        for remedy in ["ragon-admin server start", "~/.config/dreamference/node-id", "ragon login --primary <address>"] {
+        for remedy in ["ragon-admin server start", "~/.config/dreamference/node-id", "ragon node use <address>"] {
             assert!(error.contains(remedy), "{remedy} missing from: {error}");
         }
     }
@@ -2996,7 +3334,7 @@ mod tests {
         // Nothing wanted: the first answer settles.
         assert_eq!(after_answer(None, &[spark2()]), Listen::Settle);
         assert_eq!(after_answer(Some(&named(" ")), &[spark2()]), Listen::Settle);
-        // A node wanted by name (`ragon login --primary`): listen until it answers.
+        // A node wanted by name (RAGON_NODE, `ragon node use`): listen until it answers.
         assert_eq!(after_answer(Some(&named("spark-1")), &[spark2()]), Listen::Deadline);
         assert_eq!(after_answer(Some(&named("spark-1.local")), &[spark2(), spark1()]), Listen::Stop);
         assert_eq!(after_answer(Some(&named("192.168.50.105")), &[spark1()]), Listen::Stop);
@@ -3041,6 +3379,23 @@ mod tests {
     }
 
     #[test]
+    fn adv_n4_use_on_an_advisor_node_warns_before_the_session_and_another_node_does_not() {
+        let dir = std::env::temp_dir().join(format!("ragon-adv-n4-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("node.json");
+        let advisor = Advert { advisor: true, main: false, ..spark2() };
+        let browser = Fixed::new(vec![spark1(), advisor]);
+        let (node, is_advisor) = pick_destination_with(&path, "spark-2", &browser).unwrap();
+        assert!(is_advisor);
+        let warning = advisor_warning(&node, is_advisor).expect("a warning for the advisor node");
+        assert!(warning.contains("spark-2") && warning.contains("advisor node"), "{warning}");
+        let (node, is_advisor) = pick_destination_with(&path, "spark-1", &browser).unwrap();
+        assert!(!is_advisor);
+        assert_eq!(advisor_warning(&node, is_advisor), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_stopped_node_found_alone_is_used_but_not_remembered() {
         let browser = Fixed::new(vec![stopped(spark2())]);
         assert!(matches!(
@@ -3075,56 +3430,26 @@ mod tests {
         assert!(!from(&[("main", "1")]).advisor);
     }
 
-    /// The one sign-in names the one primary: another in sight, remembered or with a better answer never stands in.
     #[test]
-    fn a_signed_in_client_looks_for_its_primary_and_for_no_other() {
-        let id = spark1().node.node;
-        for remembered in [None, Some(spark2().node), Some(spark1().node), Some(Node { address: "192.0.2.77".into(), ..Node::default() })] {
-            let inputs = bound_to(Inputs { remembered: remembered.clone(), ..Inputs::default() }, &id, "spark-1");
-            assert!(matches!(resolve(&inputs, &Fixed::new(vec![spark2(), spark1()])), Resolution::Found { advert, .. } if advert == spark1()), "{remembered:?}");
-            for found in [vec![], vec![spark2()], vec![spark2(), stopped(spark1())]] {
-                match resolve(&inputs, &Fixed::new(found.clone())) {
-                    Resolution::Down(down) => assert!(down.node.node == id && down.text.contains("spark-1") && !down.text.contains("spark-2"), "{down:?}"),
-                    Resolution::LastAddress { node, .. } => assert_eq!(node, spark1().node),
-                    Resolution::Found { advert, .. } => assert_eq!(advert.node.node, id),
-                    other => panic!("{remembered:?} {found:?}: {other:?}"),
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn two_machines_with_the_id_of_the_signed_in_primary_are_a_refusal() {
-        let twin = |last: &str| Advert { addresses: vec![last.into()], node: Node { address: last.into(), ..spark1().node }, ..spark1() };
-        let inputs = bound_to(Inputs::default(), &spark1().node.node, "spark-1");
-        let text = refusal(resolve(&inputs, &Fixed::new(vec![twin("192.168.50.8"), twin("192.168.50.9")])));
-        assert!(text.contains("ragon login --primary <address>"), "{text}");
-    }
-
-    #[test]
-    fn the_list_marks_the_primaries_of_other_clusters_once_signed_in() {
-        let adverts = [spark1(), spark2()];
-        let marks = |inputs: &Inputs| list_json(inputs, &adverts, &[None, None], None)["nodes"].as_array().unwrap().iter().map(|node| node["otherCluster"].clone()).collect::<Vec<_>>();
-        assert_eq!(marks(&Inputs::default()), [false, false]);
-        let inputs = bound_to(Inputs::default(), &spark1().node.node, "spark-1");
-        assert_eq!(marks(&inputs), [false, true]);
-        let lines = list_lines(&inputs, &adverts, &[None, None]);
-        assert!(lines.iter().any(|line| line.contains("spark-2") && line.contains("not signed in there")), "{lines:?}");
-        assert!(lines.iter().any(|line| line.starts_with("* ") && line.contains("spark-1")), "{lines:?}");
+    fn a_pinned_node_is_browsed_for_by_its_name() {
+        let browser = Fixed::new(vec![spark2(), spark1()]);
+        let inputs = Inputs { pinned: Some("spark-1".into()), ..Inputs::default() };
+        assert!(matches!(resolve(&inputs, &browser), Resolution::Found { remember: false, .. }));
+        assert_eq!(*browser.asked_names.borrow(), vec![Some("spark-1".to_string())]);
     }
 
     #[test]
     fn a_configured_host_wins_and_nothing_is_browsed() {
         let browser = Fixed::new(vec![spark1()]);
-        let inputs = Inputs { configured: Some("http://10.0.0.1:8000".into()), is_node: true, remembered: Some(spark2().node), overlay: false, ..Inputs::default() };
+        let inputs = Inputs { configured: Some("http://10.0.0.1:8000".into()), is_node: true, remembered: Some(spark2().node), pinned: Some("spark-1".into()), overlay: false, ..Inputs::default() };
         assert_eq!(resolve(&inputs, &browser), Resolution::Host("http://10.0.0.1:8000".into()));
         assert!(browser.asked.borrow().is_empty());
     }
 
     #[test]
-    fn a_blank_host_is_no_setting() {
+    fn a_blank_host_or_pin_is_no_setting() {
         let browser = Fixed::new(vec![spark1()]);
-        let inputs = Inputs { configured: Some(" ".into()), is_node: true, ..Inputs::default() };
+        let inputs = Inputs { configured: Some(" ".into()), pinned: Some(" \n".into()), is_node: true, ..Inputs::default() };
         assert_eq!(resolve(&inputs, &browser), Resolution::Host(crate::DEFAULT_VLLM_HOST.to_string()));
         assert!(browser.asked.borrow().is_empty());
     }
@@ -3148,6 +3473,16 @@ mod tests {
         let inputs = Inputs { is_node: true, remembered: Some(spark2().node), ..Inputs::default() };
         assert_eq!(resolve(&inputs, &browser), Resolution::Host(crate::DEFAULT_VLLM_HOST.into()));
         assert!(browser.asked.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_pinned_node_is_used_for_one_command_and_not_remembered() {
+        let browser = Fixed::new(vec![spark1(), spark2()]);
+        let inputs = Inputs { pinned: Some("SPARK-2".into()), is_node: true, ..Inputs::default() };
+        assert_eq!(resolve(&inputs, &browser), Resolution::Found { advert: spark2(), remember: false, note: None });
+        let missing = Inputs { pinned: Some("spark-9".into()), ..Inputs::default() };
+        let Resolution::Refused(message) = resolve(&missing, &browser) else { panic!("not refused") };
+        assert!(message.contains("RAGON_NODE=spark-9: no such node") && message.contains("spark-1"), "{message}");
     }
 
     #[test]
@@ -3253,6 +3588,10 @@ mod tests {
         // The remembered node did not answer: its last address is tried, and the hint is read.
         let remembered = Inputs { remembered: Some(spark1().node), ..Inputs::default() };
         assert!(browse_missed(&resolve(&remembered, &empty)));
+        // The node named for one command is not among those that answered.
+        let pinned = Inputs { pinned: Some("spark-9".into()), ..Inputs::default() };
+        assert!(browse_missed(&resolve(&pinned, &Fixed::new(vec![spark1()]))));
+        assert!(browse_missed(&resolve(&pinned, &empty)));
 
         // No browse, or a browse that found the node: nothing is read.
         let configured = Inputs { configured: Some("http://10.0.0.1:8000".into()), ..Inputs::default() };
@@ -3283,6 +3622,72 @@ mod tests {
             && line.ends_with("sudo iw dev wlP9s9 set power_save off")));
         assert_eq!(with_hint(none_found_message(), None), none_found_message());
         assert!(!browse_missed(&Resolution::Refused("Node x speaks a newer protocol".into())));
+        assert!(browse_missed(&Resolution::Refused(format!("{PIN_ENV}=x: no such node on this network."))));
+    }
+
+    #[test]
+    fn the_least_loaded_pick_is_the_quickest_to_answer_and_never_a_silent_or_newer_node() {
+        let ms = |n| Some(Duration::from_millis(n));
+        let adverts = [spark1(), spark2()];
+        assert_eq!(pick_least_loaded(&adverts, &[ms(40), ms(12)]), Some(spark2()));
+        assert_eq!(pick_least_loaded(&adverts, &[ms(12), ms(40)]), Some(spark1()));
+        assert_eq!(pick_least_loaded(&adverts, &[None, ms(900)]), Some(spark2()));
+        // A tie goes to the smaller node id, whichever order the browse returned them in.
+        assert_eq!(pick_least_loaded(&[spark2(), spark1()], &[ms(20), ms(20)]), Some(spark1()));
+        let newer = Advert { proto: locator::PROTO + 1, ..spark1() };
+        assert_eq!(pick_least_loaded(&[newer, spark2()], &[ms(1), ms(50)]), Some(spark2()));
+        // None answered: no pick, and `resolve_host` asks as before.
+        assert_eq!(pick_least_loaded(&adverts, &[None, None]), None);
+    }
+
+    #[test]
+    fn the_least_loaded_pick_is_not_remembered_and_a_remembered_node_still_wins() {
+        // A remembered node found by its id is used and kept, however loaded it is.
+        let inputs = Inputs { remembered: Some(spark1().node), ..Inputs::default() };
+        assert!(matches!(
+            resolve(&inputs, &Fixed::new(vec![spark2(), spark1()])),
+            Resolution::Found { advert, remember: true, .. } if advert == spark1()
+        ));
+        // The pick is used for the session only, never remembered, and says so.
+        let ms = |n| Some(Duration::from_millis(n));
+        let Some(Resolution::Found { advert, remember, note: Some(note) }) = session_pick(&[spark1(), spark2()], &[(ms(30), false), (ms(5), false)]) else {
+            panic!("no pick")
+        };
+        assert_eq!((advert, remember), (spark2(), false));
+        assert!(note.contains("spark-2") && note.contains("for this session") && note.contains("ragon node use"));
+        assert_eq!(session_pick(&[spark1(), spark2()], &[(None, false), (None, true)]), None);
+    }
+
+    #[test]
+    async fn a_node_that_refuses_turns_is_not_picked_while_another_takes_them() {
+        // tracker #1679: it lists its model all the same, and the first turn ended with a 503.
+        let gate = |state: &str| serde_json::json!({ "gate": { "gate": "ragon", "state": state } });
+        let (closed, asked) = machine(gate("closed")).await;
+        let (open, _) = machine(gate("open")).await;
+        let (paused, _) = machine(gate("paused")).await; // a paused run lets the others in
+        let (gateless, _) = machine(serde_json::Value::Null).await;
+        let at = |advert: Advert, on: &Node| up_and_off(&advert, on).0;
+        let picked = |adverts: &[Advert], answers: &[(Option<Duration>, bool)]| match session_pick(adverts, answers) {
+            Some(Resolution::Found { advert, .. }) => advert.node.model_port,
+            other => panic!("{other:?}"),
+        };
+        for takes in [&open, &paused, &gateless] {
+            // Either of the two may answer first, and either has the smaller id.
+            for adverts in [[at(spark1(), &closed), at(spark2(), takes)], [at(spark1(), takes), at(spark2(), &closed)]] {
+                let mut answers = answer_times(&adverts).await;
+                assert!(answers.iter().all(|(took, _)| took.is_some()), "{answers:?}");
+                assert_eq!(picked(&adverts, &answers), takes.model_port);
+                // Also when the one that refuses is by far the quickest.
+                for (answer, advert) in answers.iter_mut().zip(&adverts) {
+                    answer.0 = Some(Duration::from_millis(if advert.node.model_port == closed.model_port { 1 } else { 900 }));
+                }
+                assert_eq!(picked(&adverts, &answers), takes.model_port);
+            }
+        }
+        assert!(asked.lock().unwrap().iter().any(|path| path == "/ragon-gate"));
+        // Every one refuses: one is used all the same, and its refusal names the benchmark.
+        let both = [at(spark1(), &closed), at(spark2(), &closed)];
+        assert_eq!(picked(&both, &answer_times(&both).await), closed.model_port);
     }
 
     #[test]
@@ -3293,7 +3698,7 @@ mod tests {
             let value: toml::Value = toml::from_str(&format!("v = {value}")).unwrap();
             (key.trim_start_matches("shell_environment_policy.set.").to_string(), value["v"].as_str().unwrap().to_string())
         };
-        let settings: Vec<(String, String)> = session_settings(Some(&node), Some("corp.example"), None).iter().map(|s| read(s)).collect();
+        let settings: Vec<(String, String)> = session_settings(Some(&node), None, Some("corp.example"), None).iter().map(|s| read(s)).collect();
         assert_eq!(settings[0].0, locator::SESSION_ENV);
         assert_eq!(locator::session_node_from(Some(&settings[0].1)), Some(node.clone()));
         for (index, key) in [(1, "NO_PROXY"), (2, "no_proxy")] {
@@ -3314,7 +3719,7 @@ mod tests {
         assert_eq!(resolve(&Inputs::default(), &Fixed::new(Vec::new())), Resolution::NoneFound);
         let message = none_found_text(true);
         assert!(message.starts_with("No Ragon node found on this network."));
-        assert!(message.contains("ragon-admin node enable") && message.contains("ragon login --primary <address>"));
+        assert!(message.contains("ragon-admin node enable") && message.contains("ragon node use <address>"));
     }
 
     #[test]
@@ -3322,14 +3727,17 @@ mod tests {
         let message = none_found_text(false);
         assert!(message.starts_with("No Ragon node found on this network."));
         assert!(!message.contains("ragon-admin"), "{message}");
-        assert!(message.contains("ragon login --primary <address>") && message.contains("--role node"));
+        assert!(message.contains("ragon node use <address>") && message.contains("--role node"));
     }
 
     #[test]
-    fn several_coding_nodes_need_a_sign_in_to_one() {
+    fn several_coding_nodes_go_to_the_least_loaded_pick_and_other_mixes_need_an_answer() {
         let both = Fixed::new(vec![spark1(), spark2()]);
-        assert_eq!(resolve(&Inputs::default(), &both), Resolution::Choose { adverts: vec![spark1(), spark2()], gone: None });
-        // The same while both are stopped.
+        assert_eq!(resolve(&Inputs::default(), &both), Resolution::Least { adverts: vec![spark1(), spark2()] });
+        // Only the serving ones are measured: a stopped coding node can serve nothing.
+        let three = Fixed::new(vec![spark1(), stopped(advert("spark-3", "33333333-3333-4333-8333-333333333333", "192.168.50.107")), spark2()]);
+        assert_eq!(resolve(&Inputs::default(), &three), Resolution::Least { adverts: vec![spark1(), spark2()] });
+        // Both stopped: nothing to measure, so the question stays.
         let both_stopped = Fixed::new(vec![stopped(spark1()), stopped(spark2())]);
         assert!(matches!(resolve(&Inputs::default(), &both_stopped), Resolution::Choose { gone: None, .. }));
         let speech = Advert { main: false, ..spark2() };
@@ -3345,18 +3753,18 @@ mod tests {
     fn the_refusal_headings_are_the_ones_the_desktop_picker_reads() {
         let vectors = include_str!("../vectors/node-choice-refusals.txt").lines().collect::<Vec<_>>();
         assert_eq!(vectors.len(), 2);
-        let several = several_found(&[spark1(), spark2()], None);
+        let several = choose(&[spark1(), spark2()], None, false).unwrap_err().to_string();
         assert_eq!(several.lines().next(), Some(vectors[0]));
-        let gone = several_found(&[spark2()], Some("spark-1"));
+        let gone = choose(&[spark2()], Some("spark-1"), false).unwrap_err().to_string();
         assert_eq!(gone.lines().next(), Some(vectors[1]));
     }
 
     #[test]
-    fn several_found_are_listed_with_the_sign_in_to_run() {
-        let error = several_found(&[spark1(), spark2()], None);
+    fn where_no_question_can_be_asked_the_choice_is_refused_with_the_list() {
+        let error = choose(&[spark1(), spark2()], None, false).unwrap_err().to_string();
         assert!(error.starts_with("Several Ragon nodes are on this network:"), "{error}");
-        assert!(error.contains("spark-1") && error.contains("192.168.50.106") && error.contains("ragon login --primary <name>"));
-        let gone = several_found(&[spark2()], Some("spark-1"));
+        assert!(error.contains("spark-1") && error.contains("192.168.50.106") && error.contains("ragon node use <name>"));
+        let gone = choose(&[spark2()], Some("spark-1"), false).unwrap_err().to_string();
         assert!(gone.starts_with("The remembered node, spark-1, is not on this network, and another is:"), "{gone}");
     }
 
@@ -3426,6 +3834,11 @@ mod tests {
         let refused = pick(&adverts, "spark-1").unwrap_err();
         assert!(refused.contains("11111111") && refused.contains("99999999"), "{refused}");
         assert_eq!(pick(&adverts, "1111"), Ok(spark1().node));
+        let pinned = Inputs { pinned: Some("spark-1".into()), ..Inputs::default() };
+        match resolve(&pinned, &Fixed::new(adverts.to_vec())) {
+            Resolution::Refused(message) => assert!(message.contains("99999999"), "{message}"),
+            other => panic!("expected a refusal, got {other:?}"),
+        }
     }
 
     #[test]
@@ -3435,10 +3848,9 @@ mod tests {
         assert_eq!(Request::from_args(&args(&["list"])), Request::List);
         assert_eq!(Request::from_args(&args(&["list", "--json"])), Request::ListJson);
         assert_eq!(Request::from_args(&args(&["--json"])), Request::Usage);
-        for former in [&["use"][..], &["use", "spark-2"], &["use", "spark-2", "--yes"]] {
-            assert_eq!(Request::from_args(&args(former)), Request::Use, "{former:?}");
-        }
-        assert_eq!(Request::from_args(&args(&["forget"])), Request::Usage);
+        assert_eq!(Request::from_args(&args(&["use", "spark-2"])), Request::Use("spark-2".into()));
+        assert_eq!(Request::from_args(&args(&["forget"])), Request::Forget);
+        assert_eq!(Request::from_args(&args(&["use"])), Request::Usage);
         for words in [&["id"][..], &["authorize"], &["unauthorize", "0123456789abcdef"], &["pair", "u@h"], &["pair", "u@h", "22"], &["unpair", "spark"], &["unpair", "spark", "--local-only"], &["request"], &["request", "--installer"], &["serve-job", "--key", "0123456789abcdef"]] {
             assert!(is_pairing_words(words), "{words:?}");
             assert_eq!(Request::from_args_on(&args(words), true, false), Request::Pairing(args(words)), "{words:?}");
@@ -3636,7 +4048,10 @@ mod tests {
         let (lines, json) = list(&every[1..]);
         assert!(lines.contains("* primary node-11111111  did not answer") && !lines.contains("spark-2") && !lines.contains("192.168.50.2"), "{lines}");
         assert_eq!(json["rememberedAway"]["name"], "primary node-11111111");
-        // The same for the name given to `ragon login --primary`.
+        // The same for a name typed for one command, and for `ragon node use`.
+        let pinned = Inputs { pinned: Some("spark-2".into()), ..Inputs::default() };
+        assert_eq!(used(resolve(&pinned, &Fixed::new(every.clone()))), "11111111-1111-4111-8111-111111111111");
+        assert!(refusal(resolve(&pinned, &Fixed::new(every[1..].to_vec()))).contains(ONLY_THE_PRIMARY));
         assert!(pick(&every[1..], "spark-2").unwrap_err().contains(ONLY_THE_PRIMARY));
         // A node that does not say whom it follows is not used either.
         let mut mute = every.clone();
@@ -3691,22 +4106,24 @@ mod tests {
         for remembered in [None, Some(by_address)] {
             let inputs = Inputs { is_node: true, primary: Some(String::new()), remembered, ..Inputs::default() };
             let why = refusal(resolve(&inputs, &Fixed::new(Vec::new())));
-            assert!(why.contains("damaged") && why.contains("pair this machine again"), "{why}");
-            assert!(!why.contains("ragon login"), "a remembered node does not count here: {why}");
+            assert!(why.contains("damaged") && why.contains("pair this machine again") && why.contains(PIN_ENV), "{why}");
+            assert!(!why.contains("node use"), "a remembered node does not count here: {why}");
             assert_eq!(followed(inputs, &[]).remembered, None);
         }
     }
 
-    /// Tracker #1743: a saved address of this machine is no way round it.
+    /// Tracker #1743: the refusal names `RAGON_NODE`, so it must help beside a saved address too.
     #[test]
-    fn a_damaged_pin_is_refused_beside_a_saved_address_too() {
+    fn the_way_out_of_a_damaged_pin_works_beside_a_saved_address() {
         let saved = Inputs { configured: Some(crate::DEFAULT_VLLM_HOST.into()), saved: true, is_node: true, primary: Some(String::new()), ..Inputs::default() };
-        assert!(refusal(resolve(&saved, &Fixed::new(vec![spark1()]))).contains("damaged"));
+        assert!(refusal(resolve(&saved, &Fixed::new(vec![spark1()]))).contains(PIN_ENV));
         // Tracker #1749: with a final dot too, also when this machine's own addresses cannot be read.
         let dotted = Inputs { configured: Some("http://localhost.:8000".into()), ..saved.clone() };
         assert!(refusal(resolve(&dotted, &Fixed::new(Vec::new()))).contains("damaged"));
-        // A saved address that leads somewhere else stays as it was.
-        let elsewhere = Inputs { configured: Some("http://192.0.2.50:8000".into()), ..saved.clone() };
+        let named = Inputs { pinned: Some(spark1().node.name), ..saved.clone() };
+        assert_eq!(used(resolve(&named, &Fixed::new(vec![spark1()]))), spark1().node.node);
+        // A saved address that leads somewhere else, and a primary that is known, stay as they were.
+        let elsewhere = Inputs { configured: Some("http://192.0.2.50:8000".into()), ..named.clone() };
         assert!(matches!(resolve(&elsewhere, &Fixed::new(vec![spark1()])), Resolution::Host(host) if host == "http://192.0.2.50:8000"));
     }
 
@@ -3725,14 +4142,14 @@ mod tests {
         let goes = || resolve(&inputs(), &Fixed::new(two_clusters()));
         let own = Resolution::Host(crate::DEFAULT_VLLM_HOST.into());
         let silent = refusal(goes());
-        assert!(silent.contains("pair this machine again") && silent.contains("restart the node's service"), "an older service may hold a pin: {silent}");
+        assert!(silent.contains(PIN_ENV) && silent.contains("restart the node's service"), "an older service may hold a pin: {silent}");
         publish(&places, Some(&Ok(OFFICE.into()))).unwrap();
         assert_eq!(used(goes()), OFFICE);
         // The pin names nobody, or the file itself is damaged.
         publish(&places, Some(&Ok(String::new()))).unwrap();
-        assert!(refusal(goes()).contains("pair this machine again"));
+        assert!(refusal(goes()).contains(PIN_ENV));
         std::fs::write(state.path().join(FACT_FILE), "{").unwrap();
-        assert!(refusal(goes()).contains("pair this machine again"));
+        assert!(refusal(goes()).contains(PIN_ENV));
         publish(&places, None).unwrap();
         assert_eq!(goes(), own, "not paired");
     }
@@ -3964,6 +4381,22 @@ mod tests {
     }
 
     #[test]
+    async fn a_pinned_primary_that_goes_out_of_sight_during_the_wait_is_waited_for() {
+        let (at, _) = machine(serde_json::Value::Null).await;
+        let (up, off) = up_and_off(&spark1(), &at);
+        let nameless = |advert: &Advert| Advert { node: Node { node: String::new(), ..advert.node.clone() }, ..advert.clone() };
+        for (name, up, off) in [("spark-1", up.clone(), off.clone()), (OFFICE, up.clone(), off.clone()), ("spark-1", nameless(&up), nameless(&off))] {
+            let inputs = Inputs { pinned: Some(name.into()), ..Inputs::default() };
+            // Stopped, switched off, another machine alone in sight, back.
+            let browses = vec![vec![off], vec![], vec![spark2()], vec![spark2(), up]];
+            let (host, said) = session(&inputs, browses, NOTHING, || {}).await;
+            assert_eq!(host.unwrap(), at.model_url(), "{name}");
+            assert_eq!(said[0], waits_for("spark-1", STOPPED), "{name}");
+            assert_eq!(said.iter().filter(|line| line.contains("Waiting for the primary")).count(), 1, "{said:?}");
+        }
+    }
+
+    #[test]
     async fn the_machine_waited_for_is_seen_beside_the_only_one_with_a_main_model() {
         let (at, _) = machine(serde_json::Value::Null).await;
         let (other, asked) = machine(serde_json::Value::Null).await;
@@ -4005,11 +4438,12 @@ mod tests {
 
     /// [`command_goes_to`] with whether something listens at a node's LAN address, and whether the VPN is up.
     fn command_with(handed: Option<&Option<Node>>, inputs: &Inputs, record: Option<&Node>, lan: fn(&Node) -> bool, vpn: fn() -> bool) -> Option<Node> {
-        let handed = handed.map(|node| node_setting(node.as_ref()).1);
+        let settings = handed.map(|node| node_settings(node.as_ref(), inputs.pinned.as_deref())).unwrap_or_default();
+        let set = |name: &str| settings.iter().find(|(key, _)| *key == name).map(|(_, value)| value.as_str());
         let outer = inputs.session.as_ref().map(Node::render_line);
         let (is_node, record) = locator::as_client(inputs.is_node, inputs.primary.as_deref(), record.cloned());
-        let session = handed.as_deref().or(outer.as_deref());
-        locator::remote_node_in_session(is_node, session, record).map(|node| locator::reachable(node, lan, vpn))
+        let (pin, session) = (set(PIN_ENV).or(inputs.pinned.as_deref()), set(locator::SESSION_ENV).or(outer.as_deref()));
+        locator::remote_node_in_session(pin, is_node, session, record).map(|node| locator::reachable(node, lan, vpn))
     }
 
     #[test]
@@ -4024,6 +4458,7 @@ mod tests {
         for inputs in [
             Inputs { remembered: Some(away.clone()), ..pointed(away.model_url()) },
             Inputs { session: Some(away.clone()), remembered: Some(other.clone()), ..pointed(away.model_url()) },
+            Inputs { remembered: Some(away.clone()), pinned: Some("spark-2".into()), ..pointed(away.model_url()) },
         ] {
             HANDED_ON.take();
             let (host, _) = session(&inputs, vec![vec![]], NOTHING, || {}).await;
@@ -4146,7 +4581,7 @@ mod tests {
         let address = Node { address: "127.0.0.2".into(), model_port: free_port(), ..here.clone() };
         let none = Inputs::default;
         let knows = |node: &Node| Inputs { remembered: Some(node.clone()), ..none() };
-        let signed_in = |inputs: Inputs| bound_to(inputs, &here.node, &here.name);
+        let pinned = |name: &str| Inputs { pinned: Some(name.into()), ..none() };
         let on_a_node = |node: &Node| Inputs { is_node: true, primary: Some(OFFICE.into()), ..knows(node) };
         let typed = |inputs: Inputs| Inputs { configured: Some(here.model_url()), ..inputs };
         // tracker #1595: the same address, written otherwise.
@@ -4166,11 +4601,11 @@ mod tests {
             ("back while the saved one was forgotten", knows(&port), none(), after(&late)),
             ("the only one", none(), none(), seen.clone()),
             ("the only one, said to be stopped", none(), none(), coming.clone()),
+            ("the least loaded", none(), none(), vec![vec![up.clone(), lab.clone()]]),
             ("at its last address", knows(&here), knows(&here), vec![vec![]]),
             ("back at an address saved meanwhile", knows(&port), knows(&here), vec![vec![]]),
-            ("signed in, and another in sight", signed_in(none()), signed_in(none()), vec![vec![lab.clone(), up.clone()]]),
-            ("signed in, and another remembered", signed_in(knows(&lab.node)), signed_in(knows(&lab.node)), seen.clone()),
-            ("back after another was in sight", signed_in(none()), signed_in(none()), vec![vec![lab.clone()], vec![lab.clone(), up.clone()]]),
+            ("pinned by its name", pinned("spark-1"), pinned("spark-1"), seen.clone()),
+            ("pinned by its cluster's name", pinned("office"), pinned("office"), seen.clone()),
             ("this node's primary", on_a_node(&lab.node), on_a_node(&lab.node), seen.clone()),
             ("this node's primary, said to be stopped", on_a_node(&port), on_a_node(&port), after(&late)),
             ("typed, and remembered", typed(knows(&here)), typed(knows(&here)), vec![vec![]]),
@@ -4215,13 +4650,16 @@ mod tests {
         assert_eq!(reached_at(&saved, &host), saved.via_overlay());
         assert_eq!(reached_at(&saved, "https://spark-1.local:8000"), saved);
         let handed = Some(told(&saved));
-        // Whatever node.json says by then.
-        for record in [Some(&saved), Some(&spark2().node), None] {
-            let up = command_with(Some(&handed), &inputs(&saved), record, |_| true, || true).unwrap();
-            assert_eq!(up.search_url().unwrap(), format!("http://{}:8899", saved.remote));
-            let down = command_with(Some(&handed), &inputs(&saved), record, |_| true, || false).unwrap();
-            assert!(down.leads_nowhere() && down.name.contains("spark-1") && down.name.contains("VPN"), "{down:?}");
-            assert_eq!(down.search_port, Some(8899), "never this machine's own search");
+        // The outer session's pin by name, too; and whatever node.json says by then.
+        for pinned in [None, Some("spark-1".to_string()), Some("office".to_string())] {
+            let inputs = Inputs { pinned, ..inputs(&saved) };
+            for record in [Some(&saved), Some(&spark2().node), None] {
+                let up = command_with(Some(&handed), &inputs, record, |_| true, || true).unwrap();
+                assert_eq!(up.search_url().unwrap(), format!("http://{}:8899", saved.remote));
+                let down = command_with(Some(&handed), &inputs, record, |_| true, || false).unwrap();
+                assert!(down.leads_nowhere() && down.name.contains("spark-1") && down.name.contains("VPN"), "{down:?}");
+                assert_eq!(down.search_port, Some(8899), "never this machine's own search");
+            }
         }
         // Chosen again in another window during the wait: still the session's machine.
         let moved = Inputs { instead: Some(spark2().node), ..inputs(&saved) };
@@ -4269,7 +4707,7 @@ mod tests {
         let (lab, _) = up_and_off(&spark2(), &other);
         let remembers = |node: &Node| Inputs { remembered: Some(node.clone()), ..Inputs::default() };
         let by_address = |node: &Node| Node { address: node.address.clone(), model_port: node.model_port, ..Node::default() };
-        // B is remembered with its advert, and by its address alone.
+        // `ragon node use B` with B's advert, and by B's address alone.
         for later in [remembers(&lab.node), remembers(&by_address(&other))] {
             for (up, off) in [(up.clone(), off.clone()), (nameless(&up), nameless(&off))] {
                 HANDED_ON.take();
@@ -4319,17 +4757,17 @@ mod tests {
         let (lab, _) = up_and_off(&spark2(), &other);
         let uses_lab = Inputs { remembered: Some(lab.node.clone()), ..Inputs::default() };
         let seen = |advert: Advert| vec![vec![stopped(advert)], vec![lab.clone()]];
-        for case in ["remembered", "another remembered since", "seen", "seen without an id", "signed in"] {
+        for case in ["remembered", "another remembered since", "seen", "seen without an id", "pinned"] {
             let node = Node { address: "127.0.0.1".into(), model_port: free_port(), ..spark1().node };
             let advert = Advert { addresses: vec![node.address.clone()], node: node.clone(), ..spark1() };
             let remembers = Inputs { remembered: Some(node.clone()), ..Inputs::default() };
-            let signed_in = bound_to(Inputs::default(), &node.node, &node.name);
+            let pinned = Inputs { pinned: Some("spark-1".into()), ..Inputs::default() };
             let (first, later, browses) = match case {
                 "remembered" => (remembers.clone(), remembers, vec![vec![], vec![lab.clone()]]),
                 "another remembered since" => (remembers, uses_lab.clone(), vec![vec![], vec![lab.clone()]]),
                 "seen" => (Inputs::default(), Inputs::default(), seen(advert)),
                 "seen without an id" => (Inputs::default(), Inputs::default(), seen(nameless(&advert))),
-                _ => (signed_in.clone(), signed_in, seen(advert)),
+                _ => (pinned.clone(), pinned, seen(advert)),
             };
             let back = || drop(machine_at(node.model_port, serde_json::json!({"node_id": node.node, "name": "spark-1", "follows": null})));
             let (host, said) = session_between(&first, &later, browses, NOTHING, back).await;
@@ -4389,7 +4827,7 @@ mod tests {
         let twins = vec![twin("192.168.50.8"), twin("192.168.50.9")];
         let (host, _) = session(&remembers, vec![vec![], twins], NOTHING, || {}).await;
         let error = host.unwrap_err().to_string();
-        assert!(error.contains("say they are the primary") && error.contains("ragon login --primary <address>"), "{error}");
+        assert!(error.contains("say they are the primary") && error.contains("ragon node use <address>"), "{error}");
         // Without an id it is the name that two answer to.
         let off = Advert { addresses: vec!["127.0.0.1".into()], node: Node { address: "127.0.0.1".into(), model_port: free_port(), ..nameless(&spark1()).node }, ..spark1() };
         let namesakes = vec![nameless(&twin("192.168.50.8")), nameless(&twin("192.168.50.9"))];
@@ -4548,10 +4986,12 @@ mod tests {
                 Resolution::Found { advert, .. } => advert.node.address,
                 other => panic!("{id}: {other:?}"),
             };
-            // Where it was last, and where another window saved it.
+            // Where it was last, where another window saved it, and the one that is pinned.
             assert_eq!(taken(&Inputs::default(), "192.168.50.9"), "192.168.50.9");
             let saved = Inputs { instead: Some(shown("192.168.50.9").node), ..Inputs::default() };
             assert_eq!(taken(&saved, "192.168.50.7"), "192.168.50.9");
+            let pinned = Inputs { pinned: Some("192.168.50.9".into()), ..Inputs::default() };
+            assert_eq!(taken(&pinned, "192.168.50.7"), "192.168.50.9");
         }
     }
 
@@ -4631,19 +5071,19 @@ mod tests {
     }
 
     #[test]
-    fn of_several_that_claim_the_id_the_known_address_is_taken_and_a_node_leads_on() {
+    fn of_several_that_claim_the_id_the_pinned_one_or_the_known_address_is_taken_and_a_node_leads_on() {
         let twin = |last: &str| Advert { addresses: vec![last.into()], node: Node { address: last.into(), ..spark1().node }, ..spark1() };
         let (eight, nine) = (twin("192.168.50.8"), twin("192.168.50.9"));
         let twins = Fixed::new(vec![eight.clone(), nine.clone()]);
-        let back = |advert: &Advert| Resolution::Found { advert: advert.clone(), remember: true, note: None };
-        let none = Inputs::default();
-        for known in [&eight, &nine] {
-            assert_eq!(look_again(&none, &twins, &Down::known(&known.node, String::new())), back(known));
-        }
+        let pinned = Inputs { pinned: Some("192.168.50.9".into()), ..Inputs::default() };
+        let back = |advert: &Advert| Resolution::Found { advert: advert.clone(), remember: false, note: None };
+        assert_eq!(look_again(&pinned, &twins, &Down::known(&eight.node, String::new())), back(&nine));
+        let by_name = Inputs { pinned: Some("spark-1".into()), ..Inputs::default() };
+        assert_eq!(look_again(&by_name, &twins, &Down::known(&eight.node, String::new())), back(&eight));
         // The one waited for joined another cluster meanwhile: that cluster's primary is its primary now.
         let joined = Advert { follows: Some(spark2().node.node), behind: true, ..eight.clone() };
-        let led_on = look_again(&none, &Fixed::new(vec![joined, spark2()]), &Down::known(&eight.node, String::new()));
-        assert_eq!(led_on, Resolution::Found { advert: spark2(), remember: true, note: Some(moved_note("spark-1", &spark2())) });
+        let led_on = look_again(&by_name, &Fixed::new(vec![joined, spark2()]), &Down::known(&eight.node, String::new()));
+        assert_eq!(led_on, Resolution::Found { advert: spark2(), remember: false, note: Some(moved_note("spark-1", &spark2())) });
     }
 
     #[test]
@@ -4679,10 +5119,12 @@ mod tests {
         let mut twin = every[0].clone();
         twin.node.address = "192.168.50.9".into();
         let on_a_node = Inputs { is_node: true, primary: Some(OFFICE.into()), ..Inputs::default() };
+        let pinned = Inputs { pinned: Some("nowhere".into()), ..Inputs::default() };
         for (inputs, found, words) in [
             (Inputs::default(), vec![mute], "does not say which primary"),
             (on_a_node, vec![every[0].clone(), twin], "say they are the primary"),
-            (Inputs::default(), vec![], "ragon login --primary"),
+            (pinned, every, "no such node"),
+            (Inputs::default(), vec![], "ragon node use"),
         ] {
             let (host, said) = session(&inputs, vec![found], NOTHING, || {}).await;
             let error = host.unwrap_err().to_string();
@@ -5097,7 +5539,7 @@ mod tests {
     }
 
     #[test]
-    fn the_node_file_is_written_whole() {
+    fn the_node_file_is_written_whole_and_forgotten() {
         let dir = std::env::temp_dir().join(format!("ragon-node-file-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("home").join(locator::NODE_FILE);
@@ -5109,6 +5551,8 @@ mod tests {
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
         left.sort();
         assert_eq!(left, [".node.lock", locator::NODE_FILE]);
+        assert_eq!(forget(&path), vec!["Forgotten. The next start looks for a node on the network again.".to_string()]);
+        assert_eq!(forget(&path), vec!["No node was remembered.".to_string()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5183,8 +5627,12 @@ mod tests {
         node.node = "another".into();
         write_node_file(&path, &node).unwrap();
         assert!(locator::remembered_at(&path).unwrap().remote_management.is_empty());
+        forget(&path);
         let record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!((&record["netbird_network"], &record["netbird_domain"]), (&"100.64.0.1/24".into(), &"vpn.example".into()));
+        assert_eq!(record, serde_json::json!({
+            "netbird_network": "100.64.0.1/24",
+            "netbird_domain": "vpn.example",
+        }));
     }
 
     #[test]
@@ -5287,7 +5735,7 @@ mod tests {
         assert!(lines.iter().any(|line| line.contains("off the LAN: ragon-11111111-1111-4111-8111-111111111111.netbird.selfhosted")), "{lines:?}");
     }
 
-    // -- NetBird's peer list: named, never used by itself (REMOTE_ACCESS §5, review F1/F2)
+    // -- NetBird's peer list: named, adopted only by `ragon node use` (REMOTE_ACCESS §5, review F1/F2)
 
     fn peer(name: &str) -> Node {
         locator::node_peer(name).expect("a node peer name")
@@ -5300,16 +5748,19 @@ mod tests {
     #[test]
     fn the_peer_commands_are_read_from_the_command_line() {
         let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(Request::from_args(&args(&["use", OWN, "--yes"])), Request::UseConfirmed(OWN.into()));
+        assert_eq!(Request::from_args(&args(&["use", "--yes", OWN])), Request::UseConfirmed(OWN.into()));
+        assert_eq!(Request::from_args(&args(&["use", OWN])), Request::Use(OWN.into()));
         assert_eq!(Request::from_args(&args(&["peers"])), Request::Peers { json: false });
         assert_eq!(Request::from_args(&args(&["peers", "--json"])), Request::Peers { json: true });
         assert_eq!(Request::from_args(&args(&["peers", "--yes"])), Request::Usage);
     }
 
     #[test]
-    fn the_peer_list_only_names_a_candidate_and_how_to_join() {
+    fn the_peer_list_only_names_a_candidate_and_the_command_that_adopts_it() {
         assert_eq!(overlay_hint(None, &[]), None);
         let one = overlay_hint(None, &[peer(OWN)]).unwrap();
-        assert!(one.contains("does not use it by itself") && one.contains(OWN) && one.contains("ragon node remote join"), "{one}");
+        assert!(one.contains("does not use it by itself") && one.contains(&format!("ragon node use {OWN}")), "{one}");
         let several = overlay_hint(None, &[peer(OWN), peer(OTHER)]).unwrap();
         assert!(several.contains("uses none by itself") && several.contains(OWN) && several.contains(OTHER), "{several}");
         // A remembered node: only peers with its id count, and two of them are named, never chosen.
@@ -5325,7 +5776,45 @@ mod tests {
     }
 
     #[test]
-    fn a_refusal_at_an_overlay_name_never_advises_resetting_the_pin() {
+    fn a_peer_is_adopted_only_when_listed_alone_for_its_id_and_no_held_name_is_replaced() {
+        let unlisted = adoption(&peer(OWN), &[peer(OTHER)], None).unwrap_err();
+        assert!(unlisted.contains("not in NetBird's peer list"), "{unlisted}");
+        let twins = adoption(&peer(OWN), &[peer(OWN), peer(SQUAT)], None).unwrap_err();
+        assert!(twins.contains("2 peers for node 11111111-1111-4111-8111-111111111111") && twins.contains(SQUAT), "{twins}");
+        // node.json holds the bundle's name: a squatter's is refused, the same one is kept.
+        let held = adoption(&peer(SQUAT), &[peer(SQUAT)], Some(&enrolled())).unwrap_err();
+        assert!(held.contains("does not replace"), "{held}");
+        assert_eq!(adoption(&peer(OWN), &[peer(OWN)], Some(&enrolled())), Ok(enrolled()));
+        // The remembered node gains the name and keeps its LAN address.
+        let gained = adoption(&peer(OWN), &[peer(OWN), peer(OTHER)], Some(&spark1().node)).unwrap();
+        assert_eq!(gained, Node { remote: OWN.to_string(), ..spark1().node });
+        assert!(!gained.overlay_only());
+        // Anything else is known by the overlay name only.
+        let fresh = adoption(&peer(OTHER), &[peer(OWN), peer(OTHER)], Some(&spark1().node)).unwrap();
+        assert!(fresh.overlay_only() && fresh.node == "22222222-2222-4222-8222-222222222222", "{fresh:?}");
+    }
+
+    #[test]
+    fn a_peer_is_used_only_after_its_identity_is_proven() {
+        use crate::auth::OverlayProof;
+        let node = peer(OWN);
+        assert!(matches!(consent(&node, &OverlayProof::Proven("spark-1".into()), None, false, false), Consent::Go(_)));
+        for refused in [OverlayProof::Failed("x".into()), OverlayProof::Outdated, OverlayProof::Unresolved, OverlayProof::NoAnswer("did not answer".into()), OverlayProof::NoPin] {
+            for yes in [false, true] {
+                for interactive in [false, true] {
+                    assert!(
+                        matches!(consent(&node, &refused, None, yes, interactive), Consent::Refuse(_)),
+                        "a name that was not proven always stops, --yes or not: {refused:?}"
+                    );
+                }
+            }
+        }
+        let Consent::Refuse(text) = consent(&node, &OverlayProof::NoPin, None, true, true) else { panic!("not refused") };
+        assert!(text.contains(OWN) && text.contains("cannot check it without"), "{text}");
+    }
+
+    #[test]
+    fn a_refusal_at_an_overlay_name_never_advises_resetting_the_pin_and_a_proven_node_says_what_it_replaces() {
         use crate::auth::OverlayProof;
         let node = peer(OWN);
         for proof in [OverlayProof::Failed("x".into()), OverlayProof::Outdated, OverlayProof::Unresolved, OverlayProof::NoAnswer("did not answer".into()), OverlayProof::NoPin] {
@@ -5335,6 +5824,13 @@ mod tests {
         assert!(overlay_refusal(&node, &OverlayProof::Failed(String::new())).contains("may hold this name"));
         assert!(overlay_refusal(&node, &OverlayProof::Outdated).contains("must be updated"));
         assert!(overlay_refusal(&node, &OverlayProof::NoAnswer("did not answer".into())).contains("did not answer on port 8000"));
+        let held = spark1().node;
+        let proven = OverlayProof::Proven("spark-1".into());
+        let Consent::Ask(question) = consent(&node, &proven, Some(&held), false, true) else { panic!("not asked") };
+        assert!(question.contains("This replaces") && question.contains(&label(&held)), "{question}");
+        let Consent::Refuse(refusal) = consent(&node, &proven, Some(&held), false, false) else { panic!("not refused") };
+        assert!(refusal.contains("This replaces") && refusal.contains("--yes"), "{refusal}");
+        assert!(matches!(consent(&node, &proven, Some(&held), true, false), Consent::Go(line) if line.contains("This replaces")));
     }
 
     #[test]
@@ -5440,18 +5936,6 @@ mod tests {
             std::fs::copy(home.join(ca), &pin).unwrap();
         };
         let holds = |ca: &str| std::fs::read(&pin).unwrap() == std::fs::read(home.join(ca)).unwrap();
-        let kept_ca = |ca: &str| {
-            let pem = std::fs::read_to_string(home.join(ca)).unwrap();
-            home.join("authorities").join(format!("{}.pem", crate::auth::pin::fingerprint(&pem)))
-        };
-        // The one sign-in: the primary and its cluster's authority.
-        let sign_in = || crate::auth::test_sign_in::sign_in(&home, "fixture-id", &std::fs::read_to_string(home.join("cluster.pem")).unwrap(), None);
-        // A first contact, confirmed by the fingerprint that the primary's page shows.
-        let confirm = || {
-            let shown = std::fs::read_to_string(home.join("cluster.pem")).unwrap();
-            // SAFETY: each case runs in a process of its own.
-            unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", crate::auth::pin::fingerprint(&shown)) };
-        };
         let nobody = Fixed::new(Vec::new());
         let remembered = Inputs { remembered: Some(node.clone()), ..Inputs::default() };
         let advert = Advert { node: node.clone(), addresses: vec![node.address.clone()], state: "stopped".into(), auth_primary: true, ..spark1() };
@@ -5462,13 +5946,11 @@ mod tests {
         let met = async |entry: &str, gate: &str| match entry {
             "wait" => crate::auth::trust_pinned_ca(gate, &home).await.map(|_| ()),
             "start" => crate::auth::start(gate, &home, false).await.map(|_| ()),
-            // Without a proof a sign-in only asks which primary this is, and sends nothing.
-            _ => crate::auth::commands::connect(gate, &home).await.and_then(|primary| primary.ca_file().map(|_| ()).context("not proven")),
+            _ => crate::auth::commands::connect(gate, &home).await.map(|_| ()),
         };
         match case.as_str() {
             // It holds the certificate that the model port showed, and is asked nothing about the other.
             "remembered" => {
-                sign_in();
                 hold("machine.pem");
                 assert!(listed(&node).await.0.is_some(), "the machine proves itself to a list too");
                 assert!(!at_door.exists(), "a list remembers no certificate");
@@ -5480,8 +5962,8 @@ mod tests {
                 // The steps of a start after the search, and a sign-in, know the door by the same file.
                 assert_eq!(crate::auth::trust_pinned_ca(DOOR, &home).await.unwrap(), Some(at_door.clone()));
                 assert!(crate::auth::start(DOOR, &home, false).await.unwrap());
-                assert_eq!(std::env::var_os(crate::auth::CA_ENV), Some(kept_ca("cluster.pem").into_os_string()));
-                assert_eq!(crate::auth::commands::connect(DOOR, &home).await.unwrap().ca_file(), Some(kept_ca("cluster.pem")));
+                assert_eq!(std::env::var_os(crate::auth::CA_ENV), Some(at_door.clone().into_os_string()));
+                assert_eq!(crate::auth::commands::connect(DOOR, &home).await.unwrap().ca_file(), Some(at_door.clone()));
                 let attach = |address: &str| crate::remote_attach::prepare(std::env::consts::OS, &home, "fixture-id", address, Some("-"), None).unwrap().pin.ca_path;
                 assert_eq!(attach("wss://fixture.local:443/"), at_door);
                 assert_eq!(attach("wss://fixture.local:8000/"), pin);
@@ -5495,19 +5977,15 @@ mod tests {
             }
             // Its gate says at the door that a benchmark holds the model (tracker #1679).
             "benchmark" => {
-                assert!(listed(&advert.node).await.0.is_some(), "it lists its model");
+                assert!(matches!(answer_times(&[advert]).await[..], [(Some(_), true)]), "it lists its model and refuses turns");
             }
             "found" => {
-                assert!(listed(&advert.node).await.0.is_some(), "it serves");
+                assert!(matches!(answer_times(std::slice::from_ref(&advert)).await[..], [(Some(_), false)]), "it serves");
                 let (model, door) = listed(&node).await;
                 let line = list_lines_at(&Inputs::default(), std::slice::from_ref(&advert), &[model], &[door.map(|door| door.gate)]).remove(0);
                 assert!(line.starts_with("  fixture  https://fixture.local/v1  stub (4096 tokens)  Ragon "), "{line}");
                 assert!(!pin.exists(), "a list remembers no certificate");
                 assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
-                assert_eq!(model_listing(DOOR).await.unwrap().id, "stub");
-                assert!(!home.join("nodes").exists(), "nobody confirmed it yet");
-                confirm();
-                met("start", DOOR).await.unwrap();
                 assert!(holds("cluster.pem"));
                 // Tracker #2321: over the VPN the machine shows its own authority's certificate.
                 let proven = over_vpn().await.unwrap_or_else(|refused| panic!("refused over the VPN: {refused:?}"));
@@ -5524,27 +6002,19 @@ mod tests {
             // An authority that this machine cannot prove.
             "found-forged" => {
                 assert_eq!(search(&Inputs::default(), &Fixed::new(vec![advert]), true).await.unwrap(), DOOR);
-                assert!(!home.join("nodes").exists(), "nobody confirmed it yet");
-                confirm();
-                met("start", DOOR).await.unwrap();
                 assert!(holds("cluster.pem") && !own.exists(), "it was kept");
                 assert!(matches!(over_vpn().await, Err(crate::auth::OverlayProof::NoAnswer(_))), "it was not refused");
             }
             // First met at the door, and later at its model port: one primary, no question.
             "found-open" => {
                 let port = format!("{DOOR}:{}", node.model_port);
-                sign_in();
-                for entry in ["start", "login"] {
+                for entry in ["wait", "start", "login"] {
+                    let _ = std::fs::remove_dir_all(home.join("nodes"));
                     met(entry, DOOR).await.unwrap();
+                    assert!(holds("cluster.pem"), "{entry}");
                     met(entry, &port).await.unwrap_or_else(|asked| panic!("{entry} at the model port: {asked}"));
+                    assert!(holds("cluster.pem"), "{entry}: the pin stays the cluster's");
                 }
-                let _ = std::fs::remove_dir_all(home.join("nodes"));
-                met("wait", DOOR).await.unwrap();
-                assert!(!home.join("nodes").exists(), "a look remembers nothing");
-                met("start", DOOR).await.unwrap();
-                assert!(holds("cluster.pem"));
-                met("wait", &port).await.unwrap_or_else(|asked| panic!("at the model port: {asked}"));
-                assert!(holds("cluster.pem"), "the pin stays the cluster's");
                 assert_eq!(crate::auth::trust_pinned_ca(&port, &home).await.unwrap(), Some(own.clone()));
                 assert_eq!(model_listing(&port).await.unwrap().id, "stub");
                 // Another machine there is still another one: what is kept is no word for it.
@@ -5605,8 +6075,7 @@ mod tests {
             // address, and later the model port's again: one primary, no question at either.
             "both-open" => {
                 let port = format!("{DOOR}:{}", node.model_port);
-                let mut asked = Vec::new();
-                sign_in();
+                let (mut asked, mut kept) = (Vec::new(), Vec::new());
                 for entry in ["wait", "start", "login"] {
                     hold("machine.pem");
                     let _ = std::fs::remove_file(&at_door);
@@ -5616,9 +6085,10 @@ mod tests {
                         }
                     }
                     assert!(holds("machine.pem"), "{entry}: the model port's authority stays remembered");
-                    assert!(entry != "wait" || door_holds("cluster.pem"), "the cluster's authority is kept beside it");
+                    kept.push(door_holds("cluster.pem"));
                 }
                 assert!(asked.is_empty(), "{}", asked.join("\n"));
+                assert_eq!(kept, [true; 3], "each of them keeps the cluster's authority");
                 // Tracker #2417: a certificate names the primary and no address, so a door typed as a number
                 // cannot be asked under it. Only the name is missing: nothing says the primary was replaced.
                 for entry in ["wait", "start", "login"] {
@@ -5633,10 +6103,7 @@ mod tests {
                 met("wait", DOOR).await.unwrap();
                 // Somebody in between who passes on what the door says is asked about, and so is another
                 // primary at a name that this computer remembers: neither leaves a trace.
-                let refuses = async |entry: &str| {
-                    let refused = met(entry, DOOR).await.unwrap_err();
-                    entry != "wait" || refused.is::<crate::auth::pin::Replaced>()
-                };
+                let refuses = async |entry: &str| met(entry, DOOR).await.unwrap_err().is::<crate::auth::pin::Replaced>();
                 std::fs::remove_file(&at_door).unwrap();
                 std::fs::write(home.join("intercepted"), "").unwrap();
                 for entry in ["wait", "start", "login"] {
@@ -5647,14 +6114,15 @@ mod tests {
                 std::fs::create_dir_all(former.parent().unwrap()).unwrap();
                 std::fs::rename(&pin, &former).unwrap();
                 std::fs::write(home.join("nodes/.names/fixture.local.id"), "former-id").unwrap();
-                assert!(refuses("wait").await && !pin.exists() && !at_door.exists(), "another primary");
+                for entry in ["wait", "start", "login"] {
+                    assert!(refuses(entry).await && !pin.exists() && !at_door.exists(), "{entry}: another primary");
+                }
             }
             "both-impostor" => {
-                sign_in();
                 for entry in ["wait", "start", "login"] {
                     hold("machine.pem");
                     let refused = met(entry, DOOR).await.unwrap_err();
-                    assert!(entry != "wait" || refused.is::<crate::auth::pin::Replaced>(), "{entry}: {refused}");
+                    assert!(refused.is::<crate::auth::pin::Replaced>(), "{entry}: {refused}");
                     assert!(holds("machine.pem") && !at_door.exists(), "{entry}");
                 }
             }
@@ -5662,7 +6130,7 @@ mod tests {
                 hold("machine.pem");
                 let (model, door) = listed(&node).await;
                 assert!(model.is_none() && door.is_none(), "a list shows no model of a machine that is not the paired one");
-                assert!(listed(&advert.node).await.0.is_none(), "nor does it count as answering");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_none(), "nor does it count as answering");
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 assert!(refused.is::<crate::auth::pin::Replaced>(), "{refused}");
                 assert!(holds("machine.pem") && !at_door.exists());
@@ -5674,7 +6142,7 @@ mod tests {
                 crate::auth::pin::meet(&home, "fixture.local", "former-id", &former).unwrap();
                 let (model, door) = listed(&node).await;
                 assert!(model.is_none() && door.is_none(), "a list shows no model of it");
-                assert!(listed(&advert.node).await.0.is_none(), "nor does it count as answering");
+                assert!(answer_times(std::slice::from_ref(&advert)).await[0].0.is_none(), "nor does it count as answering");
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 let replaced = refused.downcast_ref::<crate::auth::pin::Replaced>().unwrap_or_else(|| panic!("{refused}"));
                 assert_eq!(replaced.former.as_deref(), Some("former-id"));
@@ -5685,7 +6153,7 @@ mod tests {
                 hold("machine.pem");
                 let refused = search(&remembered, &nobody, true).await.unwrap_err();
                 assert!(refused.is::<Down>(), "{refused}");
-                assert!(listed(&advert.node).await.0.is_none() && holds("machine.pem"));
+                assert!(answer_times(&[advert]).await[0].0.is_none() && holds("machine.pem"));
             }
         }
     }
@@ -5709,29 +6177,35 @@ mod tests {
         let port: u16 = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
         let node = Node { node: "fixture-id".into(), name: "fixture".into(), address: "::ffff:127.0.0.1".into(), model_port: port, ..Node::default() };
         let remembered = Inputs { remembered: Some(node.clone()), ..Inputs::default() };
-        let pem = std::fs::read_to_string(home.join("cluster.pem")).unwrap();
-        crate::auth::test_sign_in::sign_in(&home, "fixture-id", &pem, None);
         let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("cluster.pem"), &pin).unwrap();
         // Its own name, the cluster's, and the model port.
         let gates = ["https://fixture.local".to_string(), "https://ragon.local".to_string(), format!("https://fixture.local:{port}"), format!("https://ragon.local:{port}")];
         let met = async |entry: &str, gate: &str| match entry {
             "wait" => crate::auth::trust_pinned_ca(gate, &home).await.map(|_| ()),
             "start" => crate::auth::start(gate, &home, false).await.map(|_| ()),
-            // Without a proof a sign-in only asks which primary this is, and sends nothing.
-            _ => crate::auth::commands::connect(gate, &home).await.and_then(|primary| primary.ca_file().map(|_| ()).context("not proven")),
+            _ => crate::auth::commands::connect(gate, &home).await.map(|_| ()),
         };
         // What a sign-in and a slash command do with a password and a key; whether each got an answer.
         let sent = async |gate: &str| {
             // SAFETY: this process runs this one test, on one thread.
-            unsafe { std::env::set_var(crate::auth::ISSUER_ENV, gate) };
+            unsafe {
+                std::env::set_var(crate::auth::CA_ENV, &pin);
+                std::env::set_var(crate::auth::ISSUER_ENV, gate);
+                std::env::set_var(crate::auth::API_KEY_ENV, "a-key");
+            }
             let to = crate::auth::screen::Node { gate: gate.to_string(), ca: Some(pin.clone()), codex_home: home.clone(), ..Default::default() };
             let grant = crate::auth::screen::Grant { username: "someone".into(), password: "a-password".into(), ..Default::default() };
             let password = tokio::task::spawn_blocking(move || crate::auth::screen::sign_in(&to, &grant)).await.unwrap();
-            // SAFETY: as above. A run's own key is what a slash command sends; it opens no sign-in form.
-            unsafe { std::env::set_var("RAGON_API_KEY", "sk-ragon-a-key") };
-            let key = crate::auth::slash::command("users", "") != ["/users: the node did not answer"];
-            unsafe { std::env::remove_var("RAGON_API_KEY") };
-            (password != crate::auth::screen::Outcome::Unreachable, key)
+            let answered = || crate::auth::slash::command("users", "") != ["/users: the node did not answer"];
+            let key = answered();
+            // With a remote session at another primary, Codex is given both authorities in one file.
+            let bundle = home.join(crate::remote_default::BUNDLE_FILE);
+            std::fs::copy(&pin, &bundle).unwrap();
+            // SAFETY: as above.
+            unsafe { std::env::set_var(crate::auth::CA_ENV, &bundle) };
+            (password != crate::auth::screen::Outcome::Unreachable, key, answered())
         };
         let kept = || {
             let mut files: Vec<(PathBuf, Vec<u8>)> = std::fs::read_dir(pin.parent().unwrap()).unwrap().map(|file| file.unwrap().path()).map(|file| (file.clone(), std::fs::read(file).unwrap())).collect();
@@ -5745,22 +6219,22 @@ mod tests {
                 met(entry, gate).await.unwrap_or_else(|refused| panic!("{entry} at {gate}: {refused}"));
             }
             assert_eq!(model_listing(gate).await.unwrap().id, "stub", "{gate}");
-            met("start", gate).await.unwrap();
-            assert_eq!(sent(gate).await, (true, true), "{gate}");
+            assert_eq!(sent(gate).await, (true, true, true), "{gate}");
         }
         let before = kept();
         // The process trusts the primary's authority from here on, as a session does: the last to be
         // met decides at which port, so each gate is met again first.
         let mut passed = Vec::new();
         for gate in &gates {
-            met("start", gate).await.unwrap();
+            crate::auth::trust_pinned_ca(gate, &home).await.unwrap();
             std::fs::write(home.join("former"), "").unwrap();
             if model_listing(gate).await.is_ok() {
                 passed.push(format!("a session's request at {gate}"));
             }
-            let (password, key) = sent(gate).await;
+            let (password, key, bundled) = sent(gate).await;
             passed.extend(password.then(|| format!("a password at {gate}")));
             passed.extend(key.then(|| format!("a key at {gate}")));
+            passed.extend(bundled.then(|| format!("a key beside a remote session at {gate}")));
             for entry in ["wait", "start", "login"] {
                 match met(entry, gate).await {
                     Ok(()) => passed.push(format!("{entry} at {gate}")),
@@ -5833,16 +6307,6 @@ mod tests {
             std::fs::create_dir_all(nodes.join(".names")).unwrap();
             std::fs::write(nodes.join(".names/fixture.local.id"), "fixture-id").unwrap();
         };
-        // The one sign-in belongs to `id`; what is held of the machines stays as it is.
-        let sign_in = |id: &str| {
-            let file = pin::path(&home, id);
-            let held = std::fs::read(&file).ok();
-            crate::auth::test_sign_in::sign_in(&home, id, &std::fs::read_to_string(home.join("cluster.pem")).unwrap(), None);
-            match held {
-                Some(held) => std::fs::write(&file, held).unwrap(),
-                None => std::fs::remove_dir_all(file.parent().unwrap()).unwrap(),
-            }
-        };
         let kept = |folder: &str| {
             let mut files = Vec::new();
             for dir in std::fs::read_dir(&nodes).unwrap().map(|dir| dir.unwrap().path()).filter(|dir| folder.is_empty() || dir.ends_with(folder)) {
@@ -5855,8 +6319,7 @@ mod tests {
         let met = async |entry: &str, gate: &str| match entry {
             "wait" => crate::auth::trust_pinned_ca(gate, &home).await.map(|_| ()),
             "start" => crate::auth::start(gate, &home, false).await.map(|_| ()),
-            // Without a proof a sign-in only asks which primary this is, and sends nothing.
-            _ => crate::auth::commands::connect(gate, &home).await.and_then(|primary| primary.ca_file().map(|_| ()).context("not proven")),
+            _ => crate::auth::commands::connect(gate, &home).await.map(|_| ()),
         };
         let node = Node { node: "another-id".into(), name: "fixture".into(), address: "::ffff:127.0.0.1".into(), model_port, ..Node::default() };
         let advert = || Advert { node: node.clone(), addresses: vec![node.address.clone()], state: "ready".into(), auth_primary: true, ..spark1() };
@@ -5867,7 +6330,6 @@ mod tests {
                 for gate in [DOOR, &port] {
                     let case = format!("trusted {a}, met before {b}, at {gate}");
                     hold(first, other);
-                    sign_in("fixture-id");
                     let before = kept("");
                     mark("another", "another-id");
                     let mut question = None;
@@ -5875,12 +6337,10 @@ mod tests {
                         match met(entry, gate).await.map_err(|refused| refused.downcast::<pin::Replaced>()) {
                             Err(Ok(asked)) => {
                                 assert_eq!((asked.node_id.as_str(), asked.former.as_deref()), ("another-id", Some("fixture-id")), "{case}: {entry}");
-                                assert!(asked.to_string().contains("ragon login"), "{asked}");
+                                assert!(asked.to_string().contains("ragon login --reset-pin"), "{asked}");
                                 question = Some(asked);
                             }
-                            // A start and a sign-in go by the record, and leave the question to the wait and to `ragon login`.
-                            Err(Err(refused)) if entry == "wait" => passed.push(format!("{case}: {entry}: no question: {refused}")),
-                            Err(Err(_)) => {}
+                            Err(Err(refused)) => passed.push(format!("{case}: {entry}: no question: {refused}")),
                             Ok(()) => passed.push(format!("{case}: {entry}")),
                         }
                     }
@@ -5907,7 +6367,6 @@ mod tests {
                         if other.len() == 2 {
                             assert!(kept("another-id") == own, "{case}: what was known of it stays");
                         }
-                        sign_in("another-id");
                         for gate in [gate, DOOR, &port] {
                             for entry in ["wait", "start", "login"] {
                                 met(entry, gate).await.unwrap_or_else(|asked| panic!("{case}: {entry} at {gate} after a yes: {asked}"));
@@ -5921,7 +6380,6 @@ mod tests {
             }
             // One that does not prove to be the machine it says it is: no question, whose yes would trust it.
             hold(first, &[]);
-            sign_in("fixture-id");
             let before = kept("");
             mark("another", "third-id");
             for entry in ["wait", "start", "login"] {
@@ -5939,13 +6397,12 @@ mod tests {
             let asked = met("wait", &port).await.unwrap_err().downcast::<pin::Replaced>().unwrap();
             assert!(!nodes.join("another-id").exists(), "nothing is written before the answer");
             crate::auth::trust_replaced(&home, &asked).unwrap();
-            sign_in("another-id");
             unmark("another");
             let before = kept("");
             for entry in ["wait", "start", "login"] {
                 match met(entry, gate).await {
                     Ok(()) => passed.push(format!("the former one is on again: {entry} at {gate}")),
-                    Err(refused) => assert!(entry != "wait" || refused.is::<pin::Replaced>(), "{entry} at {gate}: {refused}"),
+                    Err(refused) => assert!(refused.is::<pin::Replaced>(), "{entry} at {gate}: {refused}"),
                 }
             }
             if kept("") != before {
@@ -5962,7 +6419,7 @@ mod tests {
         for entry in ["wait", "start", "login"] {
             hold(&[("ca.pem", "stranger.pem")], &[("ca.pem", "another-machine.pem")]);
             met(entry, &port).await.unwrap_or_else(|asked| panic!("two clusters: {entry}: {asked}"));
-            assert_eq!(record().as_deref(), Some(if entry == "start" { "another-id" } else { "fixture-id" }), "only the proven one takes the name");
+            assert_eq!(record().as_deref(), Some("another-id"));
         }
         unmark("trusted");
         // One that does not show its authority is not taken by the pin it was once given.
@@ -5982,8 +6439,6 @@ mod tests {
         hold(trusted[0], met_before[3]);
         std::fs::remove_file(nodes.join(".names/fixture.local.id")).unwrap();
         met("wait", DOOR).await.unwrap();
-        assert_eq!(record(), None, "a look remembers nothing");
-        met("start", DOOR).await.unwrap();
         if record().as_deref() != Some("another-id") {
             passed.push("a name at which nobody is remembered".to_string());
         }
@@ -6006,9 +6461,10 @@ mod tests {
         crate::destination::without_vpn();
         let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
         let port: u16 = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
-        let pem = std::fs::read_to_string(home.join("cluster.pem")).unwrap();
-        crate::auth::test_sign_in::sign_in(&home, "fixture-id", &pem, None);
+        crate::auth::switcher::save_entry(&home, "fixture-id", serde_json::json!({})).unwrap();
         let pin = crate::auth::pin::path(&home, "fixture-id");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::copy(home.join("cluster.pem"), &pin).unwrap();
         let info = async |client: reqwest::Client, gate: &str| crate::auth::fetch_info(&client, gate).await.is_some();
         // Whether the client of that name reaches whoever answers at `host` and `port`.
         let reached = async |client: &str, host: &str, port: u16| {
@@ -6025,9 +6481,9 @@ mod tests {
                     there
                 }
                 "a relay command" => {
-                    let account = crate::relay_cmd::Account { home: home.clone(), primary: "fixture-id".into() };
+                    let account = crate::relay_cmd::Account { home: home.clone(), bearer: "a-key".into(), primary: "fixture-id".into() };
                     let nobody: crate::auth::Resolver<'_> = &|_, _| panic!("no VPN name is asked for");
-                    crate::relay_cmd::proven_primary(&url, &account, nobody).await.is_ok()
+                    info(crate::relay_cmd::relay_client(url, &account, nobody).await.unwrap().1, &gate).await
                 }
                 // The connection that carries the session (tracker #2548), as `connect_websocket_endpoint` in Codex's
                 // app-server-client makes it: here with the authority that a session's start hands to Codex.

@@ -111,6 +111,7 @@ class Node:
     def __init__(self, base: Path, server: ThreadingHTTPServer):
         self.base = base
         self.server = server
+        (base / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "sk-test-seeded"}))
         (base / "config.toml").write_text('model_provider = "openai-custom"\n')
 
     def session(self, prompt: str, call: dict, **env: str) -> list[dict]:
@@ -124,7 +125,6 @@ class Node:
                 "PATH": "/usr/bin:/bin",
                 "HOME": str(self.base),
                 "CODEX_HOME": str(self.base),
-                "RAGON_API_KEY": "sk-ragon-test-seeded",
                 "DREAMFERENCE_VLLM_HOST": f"http://127.0.0.1:{self.server.server_address[1]}",
                 "DREAMFERENCE_CONFIG_PATH": str(self.base / "none.toml"),
                 "DREAMFERENCE_RAGON_GMAIL": "false",

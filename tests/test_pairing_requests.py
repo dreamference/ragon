@@ -3,6 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -1667,18 +1668,13 @@ def _assert_alternate_primary_pairs(tmp_path, pair, monkeypatch, clock, audit, o
 @pytest.fixture
 def pairing_cli(service, tmp_path, monkeypatch):
     """Run the real dispatcher and client against a recorded accounts-service adapter."""
-    import ssl
-    import threading
-    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import io
+    from types import SimpleNamespace
 
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
-    from dreamference.node.node_advertiser import NodeAdvertiser
-    from dreamference.vllm_server.model_gate_tls import (
-        CA_CERT,
-        SERVER_CERT,
-        SERVER_KEY,
-        ModelGateTls,
-    )
+    from dreamference.config.ports import ACCOUNTS_PORT
+    from dreamference.node import node_pairing_admin
+    from dreamference.node.node_settings import LOOPBACK
 
     _switch(True)
     primary = NodeIdentity.ensure()
@@ -1695,54 +1691,46 @@ def pairing_cli(service, tmp_path, monkeypatch):
 
     calls = []
 
-    certs = ModelGateTls.ensure(names=["localhost"])
-    fingerprint = ModelGateTls.fingerprint((certs / CA_CERT).read_bytes()).replace(":", "").lower()
-    service.signer.node_id = primary
+    class RecordingConnection:
+        def __init__(self, host, port, *, timeout):
+            assert (host, port) == (LOOPBACK, ACCOUNTS_PORT)
+            assert timeout > 0
 
-    class Gate(BaseHTTPRequestHandler):
-        def log_message(self, *_):
+        def request(self, method, path, body=None, headers=None):
+            payload = json.loads(body) if body is not None else None
+            if path == "/oauth/token":
+                payload.pop("refresh_token", None)
+            calls.append((method, path, payload))
+            headers = {key.lower(): value for key, value in (headers or {}).items()}
+            status, _, answer = service.handle(method, path, headers, (body or "").encode())
+            self.response = SimpleNamespace(
+                status=status, read=io.BytesIO(json.dumps(answer).encode()).read
+            )
+
+        def getresponse(self):
+            return self.response
+
+        def close(self):
             pass
 
-        def do_GET(self):
-            if self.path == "/ragon/v1/info":
-                status, answer = 200, {"node_id": primary, "primary_id": primary, "accounts": True}
-            else:
-                data = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-                payload = json.loads(data) if data else None
-                if self.path == "/oauth/token":
-                    payload.pop("refresh_token", None)
-                calls.append((self.command, self.path, payload))
-                headers = {key.lower(): value for key, value in self.headers.items()}
-                status, _, answer = service.handle(self.command, self.path, headers, data)
-            content = json.dumps(answer).encode()
-            self.send_response(status)
-            self.send_header("Content-Length", str(len(content)))
-            self.end_headers()
-            self.wfile.write(content)
-
-        do_POST = do_GET  # noqa: N815 - BaseHTTPRequestHandler protocol
-
-    server = ThreadingHTTPServer(("localhost", 0), Gate)
-    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    tls.load_cert_chain(certs / SERVER_CERT, certs / SERVER_KEY)
-    server.socket = tls.wrap_socket(server.socket, server_side=True)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    monkeypatch.setattr(NodeAdvertiser, "model_port", lambda: server.server_port)
+    monkeypatch.setattr(node_pairing_admin, "HTTPConnection", RecordingConnection)
 
     def use_session(authorization, refresh=None):
         token = authorization.removeprefix("Bearer ")
-        tokens = {"id_token": token, "access_token": token}
+        tokens = {"access_token": token}
         if refresh is not None:
             tokens["refresh_token"] = refresh
-        (home / "auth.json").write_text(json.dumps({"tokens": tokens}), encoding="utf-8")
-        (home / "primary.json").write_text(
+        entry = {"tokens": tokens}
+        other_primary = "00000000-0000-4000-8000-000000000001"
+        (home / "auth.json").write_text(
             json.dumps(
                 {
-                    "primary_id": primary,
-                    "primary_name": "Primary",
-                    "kind": "account",
-                    "authority_sha256": fingerprint,
+                    "version": 2,
+                    "active": other_primary,
+                    "entries": {
+                        primary: entry,
+                        other_primary: {"tokens": {"access_token": "fixture.other.session"}},
+                    },
                 }
             ),
             encoding="utf-8",
@@ -1753,38 +1741,7 @@ def pairing_cli(service, tmp_path, monkeypatch):
             DreamferenceCLIController.run_cli(["node", "approve", *args], log_startup=False)
         return result.value.code
 
-    try:
-        yield use_session, run, calls
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join()
-
-
-@pytest.mark.parametrize("key", ["sk-ragon-of-this-run", " another-shape "])
-def test_a_run_with_its_own_key_approves_nothing(
-    service, pairing_cli, tmp_path, capsys, monkeypatch, key
-):
-    """`RAGON_API_KEY` counts for this run only: the stored admin sign-in is not used for it."""
-    use_session, run, calls = pairing_cli
-    use_session(_signin(service, "cli-admin", admin=True))
-    fields = _fields(1, _key())
-    request_id = _request(service, PAIRING_REQUESTS_PATH, fields)[1]["id"]
-    home = tmp_path / "ragon-home"
-    kept = {path.name: path.read_bytes() for path in home.iterdir()}
-    monkeypatch.setenv("RAGON_API_KEY", key)
-    for args in ((), (request_id,)):
-        assert run(*args) == 1
-        shown = capsys.readouterr()
-        assert "RAGON_API_KEY" in shown.err
-        assert len(shown.err.splitlines()) == 1
-        assert key.strip() not in shown.err + shown.out
-        assert request_id not in shown.out
-    assert calls == []
-    assert {path.name: path.read_bytes() for path in home.iterdir()} == kept
-    monkeypatch.setenv("RAGON_API_KEY", " ")
-    assert run() == 0
-    assert request_id in capsys.readouterr().out
+    return use_session, run, calls
 
 
 def test_primary_cli_displays_and_approves_once(service, pairing_cli, capsys, audit):
@@ -1845,13 +1802,14 @@ def test_primary_cli_refreshes_expired_access_for_list_and_approve(
     refresh = ("POST", "/oauth/token", {"grant_type": "refresh_token"})
     assert calls == [listing, refresh, listing, approve]
     saved = json.loads(auth_file.read_text())
-    updated = saved["tokens"]
+    primary = NodeIdentity.read()
+    updated = saved["entries"][primary]["tokens"]
     if updated["refresh_token"] == current["refresh_token"]:
         pytest.fail("Pairing listing did not save the refresh successor")
     grant["refresh_token"] = updated["refresh_token"]
     status, _ = _request(service, "/oauth/token", grant)
     assert status == 200
-    saved["tokens"] = original_auth["tokens"]
+    saved["entries"][primary] = original_auth["entries"][primary]
     if saved != original_auth:
         pytest.fail("Pairing approval changed unrelated account data")
     assert sum("event=node_pairing_approved " in line for line in audit) == 1
@@ -1860,61 +1818,59 @@ def test_primary_cli_refreshes_expired_access_for_list_and_approve(
 def test_primary_cli_names_the_lock_that_another_process_keeps(
     service, pairing_cli, tmp_path, monkeypatch, capsys
 ):
-    from dreamference.node import primary_sign_in
+    from dreamference.node import node_pairing_admin
 
-    monkeypatch.setattr(primary_sign_in, "LOCK_WAIT_S", 0.2)
+    monkeypatch.setattr(node_pairing_admin, "LOCK_WAIT_S", 0.2)
     use_session, run, calls = pairing_cli
     use_session(*_expired_session(service, "cli-admin", admin=True))
     auth_file = tmp_path / "ragon-home" / "auth.json"
     before = auth_file.read_bytes()
-    with primary_sign_in.PrimarySignIn.lock(auth_file):
-        assert run() == 1
-        assert str(auth_file.with_name("sign-in.lock")) in capsys.readouterr().err
-        assert auth_file.read_bytes() == before
-    assert calls == []
+    lock = auth_file.with_suffix(".json.lock")
+    lock.touch()
+
+    assert run() == 1
+    refused = capsys.readouterr().err
+    assert str(lock) in refused
+    assert "admin session" not in refused
+    assert lock.is_file()
+    assert auth_file.read_bytes() == before
+    assert calls == [("GET", PAIRING_REQUESTS_PATH, None)]
 
 
-def test_primary_cli_resumes_when_the_other_writer_exits(service, pairing_cli, tmp_path, capsys):
+def test_primary_cli_clears_the_lock_of_a_crashed_process(service, pairing_cli, tmp_path, capsys):
     use_session, run, calls = pairing_cli
     use_session(*_expired_session(service, "cli-admin", admin=True))
-    auth_file = tmp_path / "ragon-home" / "auth.json"
-    hold = (
-        "import os, sys; from pathlib import Path; "
-        "from dreamference.node.primary_sign_in import PrimarySignIn; "
-        "guard = PrimarySignIn.lock(Path(sys.argv[1])); guard.__enter__(); os._exit(0)"
-    )
-    subprocess.run([sys.executable, "-c", hold, str(auth_file)], check=True, timeout=15)
+    lock = tmp_path / "ragon-home" / "auth.json.lock"
+    lock.touch()
+    crashed = time.time() - 31
+    os.utime(lock, (crashed, crashed))
+
     assert run() == 0
     assert "No pending node pairing requests." in capsys.readouterr().out
-    assert auth_file.with_name("sign-in.lock").is_file()
+    assert not lock.exists()
     assert len(calls) == 3
 
 
-def test_primary_cli_uses_the_renewal_published_under_the_lock(
-    service, pairing_cli, tmp_path, capsys, monkeypatch
+def test_primary_cli_waits_and_uses_the_token_that_another_process_renewed(
+    service, pairing_cli, tmp_path, monkeypatch, capsys
 ):
-    from dreamference.node.node_pairing_admin import NodePairingAdmin
-    from dreamference.node.primary_sign_in import PrimarySignIn
+    from dreamference.node import node_pairing_admin
 
     use_session, run, calls = pairing_cli
-    current, refresh = _signin_tokens(service, "cli-admin", admin=True)
-    claims = service.signer.verify(current)
-    claims["exp"] = claims["iat"]
-    use_session("Bearer " + service.signer.sign(claims), refresh)
-    auth_file = tmp_path / "ragon-home" / "auth.json"
-    request = NodePairingAdmin._request
+    current = _signin(service, "cli-admin")
+    use_session(*_expired_session(service, "cli-earlier", admin=True))
+    lock = tmp_path / "ragon-home" / "auth.json.lock"
+    lock.touch()
 
-    def request_during_renewal(peer, token, request_id):
-        status, answer = request(peer, token, request_id)
-        if status in (401, 403):
-            with PrimarySignIn.lock(auth_file):
-                use_session("Bearer " + current, refresh)
-        return status, answer
+    def renewed_meanwhile(_seconds):
+        use_session(current)
+        lock.unlink()
 
-    monkeypatch.setattr(NodePairingAdmin, "_request", staticmethod(request_during_renewal))
+    monkeypatch.setattr(node_pairing_admin.time, "sleep", renewed_meanwhile)
     assert run() == 0
     assert "No pending node pairing requests." in capsys.readouterr().out
     assert calls == [("GET", PAIRING_REQUESTS_PATH, None)] * 2
+    assert not lock.exists()
 
 
 @pytest.mark.parametrize("admin", [True, False], ids=["revoked-admin", "live-non-admin"])
@@ -2104,56 +2060,3 @@ def test_messenger_approval_refuses_at_expiry(
     assert _request(service, PAIRING_MESSENGER_PATH, action, authorization)[0] == 404
     assert _request(service, PAIRING_MESSENGER_PATH, actor, authorization)[1]["requests"] == []
     assert not any("event=node_pairing_approved " in entry for entry in audit)
-
-
-@pytest.mark.parametrize("layout", ["old", "unknown", "unbound", "another-primary"])
-def test_pairing_approval_requires_the_local_primary_record(layout, pairing_cli, service, tmp_path):
-    """The CLI stays signed out until the local node owns the stored account."""
-    _, approve, calls = pairing_cli
-    token = _signin(service, "fixture").removeprefix("Bearer ")
-    home = tmp_path / "ragon-home"
-    primary_id = NodeIdentity.read()
-    path = home / "auth.json"
-    entry = {"tokens": {"access_token": token}}
-    binding = home / "primary.json"
-    if layout == "old":
-        entry = {"version": 2, "active": primary_id, "entries": {primary_id: entry}}
-    elif layout == "unknown":
-        entry["version"] = 99
-    path.write_text(json.dumps(entry), encoding="utf-8")
-    if layout == "another-primary":
-        binding.write_text(
-            json.dumps(
-                {
-                    "primary_id": "different",
-                    "primary_name": "Different",
-                    "authority_sha256": "a1" * 32,
-                    "kind": "account",
-                }
-            ),
-            encoding="utf-8",
-        )
-    before = path.read_bytes()
-    assert approve() != 0
-    assert calls == []
-    assert path.read_bytes() == before
-
-
-@pytest.mark.skipif(sys.platform != "win32", reason="requires an NTFS owner ACL")
-def test_pairing_renewal_secures_the_staging_file_before_writing(tmp_path, monkeypatch):
-    from dreamference.node import node_pairing_admin
-    from dreamference.node.service_key import is_private_path, set_windows_acl
-
-    protected = []
-
-    def observe_private_file(path):
-        set_windows_acl(path)
-        assert is_private_path(path)
-        protected.append(path.stat().st_size)
-
-    monkeypatch.setattr(node_pairing_admin, "set_windows_acl", observe_private_file)
-    destination = tmp_path / "auth.json"
-    node_pairing_admin.NodePairingAdmin._write_auth(destination, {"fixture": True})
-    assert protected == [0]
-    assert is_private_path(destination)
-    assert json.loads(destination.read_bytes()) == {"fixture": True}

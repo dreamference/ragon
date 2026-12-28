@@ -562,7 +562,6 @@ fn install_wanted(mark: &Path, closed: Option<&str>, terminal: bool, input: &mut
 
 #[cfg(test)]
 mod tests {
-    use crate::test_tls_gate::TlsGate;
     use super::*;
     use std::io::Cursor;
     use wiremock::matchers::{header, method, path};
@@ -874,7 +873,7 @@ mod tests {
 
     async fn gate(accounts: bool, served: bool) -> MockServer {
         let server = MockServer::start().await;
-        let info = json!({"node_id": "p1", "node_name": "box", "primary_id": "p1", "primary_name": "box", "accounts": accounts, "follows": null});
+        let info = json!({"node_id": "n1", "node_name": "box", "primary_id": "p1", "primary_name": "box", "accounts": accounts});
         Mock::given(path("/ragon/v1/info")).respond_with(ResponseTemplate::new(200).set_body_json(info)).mount(&server).await;
         let entry = if served { json!({"type": "model", "id": MODEL, "max_input_tokens": 65_536}) } else { json!({"object": "model", "id": MODEL}) };
         // As the node does it: the model for any key, a message for a good one only.
@@ -906,16 +905,14 @@ mod tests {
         asked.iter().filter(|r| r.url.path().ends_with("/keys")).map(|r| r.body_json::<Value>().unwrap()["name"].as_str().unwrap().into()).collect()
     }
 
-    fn sign_in(home: &Path, front: &TlsGate) {
-        let entry = auth::test_sign_in::account_entry("p1", "session", "again");
-        auth::test_sign_in::sign_in(home, "p1", &front.ca_pem, Some(&entry));
+    fn sign_in(home: &Path) {
+        auth::switcher::save_entry(home, "p1", auth::token_entry("id", "session", "again")).unwrap();
     }
 
     #[test]
     async fn the_key_is_made_once_kept_and_made_again_when_it_was_revoked() {
         let (server, dir) = (gate(true, true).await, tempfile::tempdir().unwrap());
-        let front = TlsGate::before(&server.uri());
-        sign_in(dir.path(), &front);
+        sign_in(dir.path());
         // The first name is held by a key that is not on this machine any more.
         Mock::given(method("POST")).and(path("/ragon/v1/users/me/keys")).respond_with(ResponseTemplate::new(409)).up_to_n_times(1).mount(&server).await;
         Mock::given(method("POST"))
@@ -923,7 +920,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"key": "sk-ragon-new"})))
             .mount(&server)
             .await;
-        let node = auth::commands::connect(&front.gate, dir.path()).await.unwrap();
+        let node = auth::commands::connect(&server.uri(), dir.path()).await.unwrap();
         let name = key_name(&auth::commands::machine_name());
         for _ in 0..2 {
             let (env, model) = settings_of(&node, dir.path()).await.unwrap();
@@ -941,11 +938,10 @@ mod tests {
     async fn a_node_that_does_not_serve_the_api_or_knows_no_user_makes_no_key() {
         for (served, signed_in, words) in [(false, true, "claude_api = true"), (true, false, "ragon login")] {
             let (server, dir) = (gate(true, served).await, tempfile::tempdir().unwrap());
-            let front = TlsGate::before(&server.uri());
             if signed_in {
-                sign_in(dir.path(), &front);
+                sign_in(dir.path());
             }
-            let node = auth::commands::connect(&front.gate, dir.path()).await.unwrap();
+            let node = auth::commands::connect(&server.uri(), dir.path()).await.unwrap();
             let said = format!("{:#}", settings_of(&node, dir.path()).await.unwrap_err());
             assert!(said.contains(words), "{said}");
             assert!(keys_asked(&server).await.is_empty() && !settings_file(dir.path(), &node).exists());
@@ -955,9 +951,7 @@ mod tests {
     #[test]
     async fn a_node_without_accounts_takes_a_key_it_knows_and_says_why_it_makes_none() {
         let (server, dir) = (gate(false, true).await, tempfile::tempdir().unwrap());
-        let front = TlsGate::before(&server.uri());
-        auth::test_sign_in::sign_in(dir.path(), "p1", &front.ca_pem, None);
-        let node = auth::commands::connect(&front.gate, dir.path()).await.unwrap();
+        let node = auth::commands::connect(&server.uri(), dir.path()).await.unwrap();
         let said = format!("{:#}", settings_of(&node, dir.path()).await.unwrap_err());
         assert!(said.contains("accounts turned off"), "{said}");
         save_settings(&settings_file(dir.path(), &node), &[(TOKEN, "sk-ragon-new".into())]).unwrap();

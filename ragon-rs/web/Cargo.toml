@@ -38,8 +38,6 @@ ragon-log = { path = "../log" }
 ragon-node-locator = { path = "../node-locator" }
 # The one Windows device-name check (project_folders.rs shares it with the archive manifest).
 ragon-node-package = { path = "../node-package" }
-# The home's one bound sign-in (bound_sign_in.rs).
-ragon-primary-store = { path = "../primary-store" }
 # Where the remote state lives on each platform (cli.rs `remote_record`): one source for writer and reader.
 ragon-remote-node = { path = "../remote-node" }
 # Whom this machine follows, asked of the node's service (primary_only.rs, the launcher's question). On

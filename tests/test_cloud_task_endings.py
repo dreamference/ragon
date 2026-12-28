@@ -314,17 +314,18 @@ def test_the_real_token_is_nowhere_in_the_container_and_the_relay_puts_it_in(tmp
         (root / name).mkdir(parents=True)
     space = Space("task_a", root, root / "work", root / "home", "ragon-task-task_a")
     sandbox = Sandbox("linux", worker=started)
-    sandbox.prepare(token)
+    sandbox.prepare(space, token)
     mounted = [p for folder in (root, started.relay_folder) for p in folder.rglob("*")]
     assert [str(p) for p in mounted if p.is_file() and token in p.read_text()] == []
     assert token not in json.dumps([sandbox.wrap(space, ["true"]), sandbox.environment(space)])
+    given = json.loads((space.home / ".ragon" / "auth.json").read_text())["OPENAI_API_KEY"]
     gate = Gate()
     started.relay.gate = gate.address
-    call = request("POST /v1/responses HTTP/1.1")
+    call = request("POST /v1/responses HTTP/1.1", f"Authorization: Bearer {given}")
     with contextlib.closing(gate.server):
         assert send_unix(started.relay_folder / worker.SOCKET_NAME, call).endswith(b"ok")
     ((lines, _),) = gate.seen
-    assert f"authorization: Bearer {token}" in lines
+    assert f"authorization: Bearer {token}" in lines and given not in "\n".join(lines)
 
 
 # -- 3: a full disk ------------------------------------------------------------------------------

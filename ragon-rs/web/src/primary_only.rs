@@ -379,23 +379,6 @@ impl Primary {
         self.home.get().map_or(Role::Single, |home| role_beside(self.node_primary(home), home))
     }
 
-    /// The primary that answers on this machine's loopback, read now; None for a server that was told
-    /// no home.
-    pub(crate) fn here(&self, codex_home: &Path) -> Option<crate::bound_sign_in::Here> {
-        crate::bound_sign_in::Here::of(&self.role(), self.home.get()?, codex_home)
-    }
-
-    /// The authority this machine answers for ([`crate::bound_sign_in::authority_named`]), read now.
-    pub(crate) fn authority(&self, machine: &[u8]) -> Option<String> {
-        crate::bound_sign_in::authority_named(self.home.get().map(PathBuf::as_path), machine)
-    }
-
-    /// Whether this machine is a node, also one whose id cannot be read.
-    pub(crate) fn is_node(&self) -> bool {
-        let id = self.home.get().and_then(|home| crate::bound_sign_in::node_id_file(home));
-        self.role() != Role::Single || id.is_some_and(|file| file.symlink_metadata().is_ok())
-    }
-
     /// The primary's id while this machine accepts only it ([`only_primary`]), read now.
     pub fn closed(&self) -> Option<String> {
         let home = self.home.get()?;

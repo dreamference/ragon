@@ -347,10 +347,6 @@ CLOSE_BRACE: Final[int] = ord("}")
 INFO_PATH: Final[str] = "/ragon/v1/info"
 # The files that make this machine a paired node (`cluster_tls.py`, `NodePrimaryOnly`).
 CLUSTER_FILES: Final[tuple[str, ...]] = ("node.pem", "trust.pem")
-# The SHA-256 of the authority a node answers for, beside its CA: in a cluster the two differ.
-AUTHORITY_HEADER: Final[str] = "X-Ragon-Authority"
-PEM_START: Final[bytes] = b"-----BEGIN CERTIFICATE-----"
-PEM_END: Final[bytes] = b"-----END CERTIFICATE-----"
 # There from the moment a pairing closed this node until it leaves its cluster (`NodePrimaryOnly`).
 PAIRED_FILE: Final[str] = "paired"
 PRIMARY_ONLY_CODE: Final[str] = "primary_only"
@@ -1587,36 +1583,8 @@ class ModelGateService:
                 head_only=head_only,
             )
         else:
-            authority = self.named_authority(self.ca_pem)
-            await self.respond_raw(
-                writer,
-                (200, "OK", PEM_TYPE),
-                self.ca_pem,
-                # What a person who confirms this node for the first time compares.
-                extra=[(AUTHORITY_HEADER, authority)] if authority else None,
-                head_only=head_only,
-            )
+            await self.respond_raw(writer, (200, "OK", PEM_TYPE), self.ca_pem, head_only=head_only)
         return True
-
-    def named_authority(self, machine: bytes) -> str | None:
-        """The SHA-256 of the authority this node answers for, as lower-case hex.
-
-        Args:
-            machine: The machine's own CA, which counts where the node is in no cluster.
-
-        Returns:
-            str | None: The cluster's authority where there is one. None when that one cannot be
-                read: the machine's is never named in its place.
-        """
-        pem = machine
-        try:
-            if self.cluster_dir is not None:
-                with contextlib.suppress(FileNotFoundError):
-                    pem = (self.cluster_dir / CLUSTER_FILES[1]).read_bytes()
-            first = pem[pem.index(PEM_START) : pem.index(PEM_END) + len(PEM_END)]
-            return GateTls.fingerprint(first).replace(":", "").lower()
-        except (OSError, ValueError):
-            return None
 
     async def updates_enabled(self, config: "Config") -> bool:
         """Checks the primary's daemon update switch, failing closed when accounts is down."""

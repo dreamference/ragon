@@ -260,10 +260,10 @@ Nothing beyond the launcher. The consult is an HTTP request through the existing
 
 ### 5.4 The box serves only the advisor
 
-A node whose assigned model has role `advisor` is not offered as a coder (`main` suppressed). The advisor box is not a normal coding node (owner answer Q106 of 2026-12-07): it answers consults from interactive sessions, Night Shift and automations, and nothing else. No user can force a coding session onto it: the primary decides which node serves a session (owner ruling of 2026-12-28), and `ragon node use` is gone.
+A node whose assigned model has role `advisor` is not offered as a coder (`main` suppressed). The advisor box is not a normal coding node (owner answer Q106 of 2026-12-07): it answers consults from interactive sessions, Night Shift and automations, and nothing else. A user who forces a coding session onto it with `ragon node use` gets a warning before the session starts (the box is the advisor node; a coding session fights the advisor's page cache and slows every consult); the session then runs, and the advisor's queue rule still applies.
 
 Requirement:
-- **ADV-N4.** Withdrawn with `ragon node use`: `ragon node use` changes nothing and says that the primary decides; a test reads it.
+- **ADV-N4.** `ragon node use` on a node that advertises `advisor=1` prints the warning of §5.4 before the session starts; a test reads it.
 
 ---
 
@@ -359,7 +359,7 @@ Box classes: "DGX Spark gate box" is the advisor box (§8); "Linux build host" b
 | AD2 | Phase 0 on the owner's pick: each picked candidate's memory, page cache, PSI and watchdog behaviour under churn, the disk rule, the Esc check of §3.5, the Codex hook check of §3.1, and the speed rows of §6.2 for a picked candidate AD0 did not measure | AD0, the owner's pick (A8) | 3 | DGX Spark gate box | mid |
 | AD3 | Matrix fields `role`, `exclusive`, `mmap_weights_gb`; advertisement of `advisor=1`; pre-flight disk and mapped-size checks; exclusive profile | none | 3 | Linux build host | mid |
 | AD4 | `ragon advise` with the hooks, the gate rules, the packet, the schema, fail-open, limits and the log | none | 5 | Linux build host | mid |
-| AD5 | Client-side resolution of the advisor, `advisor.level`, `--status`, the status-line message | AD4 | 2 | Linux build host | cheapest |
+| AD5 | Client-side resolution of the advisor, `advisor.level`, `--status`, the status-line message, the warning when a coding session is forced onto the advisor node (ADV-N4) | AD4 | 2 | Linux build host | cheapest |
 | AD6 | Offline replay of §6.3, step 1, for each candidate | AD2, AD4 | 3 | DGX Spark gate box | mid |
 | AD7 | The model choice: the A/B nights of §6.3, step 2, and the Night Shift set, step 3, with the arms for the three roles of A19 (judge, verdict, hint when stuck; ADV-Q4); the report and the winner among the owner's pick | AD6, AD0, the owner's pick (A8, A17) | 6.5 | DGX Spark gate box | strongest |
 | AD8 | The advisor matrix entry of the winner with the hot-weight cache; download and disk rule; the default on; both consult kinds for Night Shift and automations; the Night Shift, automation and benchmark report sections | AD7, AD11 | 2 | Linux build host | mid |
@@ -378,7 +378,7 @@ Total about 39.5 agent-days (AD7 grew by 1.5 agent-days on 2026-12-08 for the th
 | AD2 | every candidate of the owner's pick has a load verdict and the §6.2 rows, or a stated reason it was dropped; ADV-M1 holds for each loaded one; the Esc and hook checks have a recorded result |
 | AD3 | ADV-N1 and ADV-M2 pass in the suite, with the existing advertisement and pre-flight tests unchanged |
 | AD4 | ADV-T1, ADV-T2 and ADV-T3 pass against a stub advisor, including a stub that never answers |
-| AD5 | ADV-N2 passes; `--status` prints the resolved node and the level |
+| AD5 | ADV-N2 and ADV-N4 pass; `--status` prints the resolved node and the level |
 | AD6 | ADV-Q1 and ADV-Q2 hold for the replay |
 | AD7 | the report gives ADV-Q4's three gains per model with intervals and minutes per task, and names a winner by §6.4, or names none and the result goes to the owner, the default staying on (A4) until the owner decides; it records how often a queued consult was skipped (§4.4) |
 | AD8 | ADV-Q3 and ADV-T4 hold; a fresh pairing on a second box assigns the model and a consult succeeds |

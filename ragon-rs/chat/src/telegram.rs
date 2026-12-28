@@ -854,7 +854,7 @@ impl Poller {
                 if crate::bindings::looks_like_code(&text) {
                     self.pair(chat_id, user, &text, &paired).await;
                 } else if crate::bindings::hint_due(&self.dir, &format!("telegram:{chat_id}"), store::now_secs()) {
-                    self.reply(chat_id, &crate::bindings::instruction_in(&self.dir, "telegram")).await;
+                    self.reply(chat_id, &crate::bindings::instruction("telegram")).await;
                 }
                 return;
             }
@@ -957,7 +957,7 @@ impl Poller {
             self.pair_locally(chat_id, user, code).await;
             return;
         }
-        let wrong = || crate::bindings::instruction_in(&self.dir, "telegram");
+        let wrong = || crate::bindings::instruction("telegram");
         if self.wrong_codes >= PAIRING_ATTEMPTS {
             self.reply(chat_id, &wrong()).await;
             return;

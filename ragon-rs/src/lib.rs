@@ -24,9 +24,6 @@ extern crate ragon_test_home_macros;
 #[path = "../test_home.rs"]
 mod launcher_test_home;
 #[cfg(test)]
-#[path = "../tests/support/tls_gate.rs"]
-mod test_tls_gate;
-#[cfg(test)]
 mod test_home_tests;
 
 use std::ffi::OsString;
@@ -515,9 +512,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     if no_new_privs::starts_agents(&args) {
         no_new_privs::set().map_err(anyhow::Error::msg)?;
     }
-    // `exec-server --remote` may use the caller's own key; every other start drops it.
-    let callers_key = std::env::var_os(auth::API_KEY_ENV);
-    if !auth::store::upstream_test_store() { auth::begin_session(); }
     // Before anything asks whom this machine follows (#1744).
     ragon_node_locator::set_service_primary(ragon_web_server::primary_only::service_primary);
     // The environment as the terminal gave it, before anything below changes it (#885).
@@ -609,7 +603,15 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         let mut input = stdin.lock();
         let mut out = std::io::stdout();
         let mut io = auth::commands::Io { input: &mut input, out: &mut out, tty };
-        let (host, outcome) = login_command(which, rest, &codex_home, &mut io).await?;
+        let mut found = login_command(which, rest, &codex_home, &mut io).await;
+        if let Err(error) = found {
+            match auth::commands::met_replaced(which, rest, error, &codex_home, &mut io)? {
+                auth::commands::Met::Done(code) => std::process::exit(code),
+                // Asked once: a second change ends the command with its line.
+                auth::commands::Met::Trusted => found = login_command(which, rest, &codex_home, &mut io).await,
+            }
+        }
+        let (host, outcome) = found?;
         let Some(forward) = outcome.forward else { std::process::exit(outcome.code) };
         let _ = auth::start(&host, &codex_home, false).await?;
         let mut forwarded: Vec<OsString> = args.first().cloned().into_iter().collect();
@@ -1074,7 +1076,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
                 .context("could not resolve CODEX_HOME")?
                 .as_path()
                 .to_path_buf();
-            let (host, _) = auth::start_session(&host, &codex_home, false).await?;
+            let _ = auth::start(&host, &codex_home, false).await?;
             return Ok(with_backend_base_url(args, &host));
         }
         // The executor registers over TLS at the primary it is paired with: it trusts the CA this
@@ -1087,10 +1089,6 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         } else if let Some(index) = subcommand.filter(|&index| user_args[index].as_str() == "exec-server" && !user_args[index + 1..].iter().any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--version" | "-V")))
             && let Some(remote) = option_values(&user_args[index + 1..], &["--remote"]).next()
         {
-            if let Some(key) = callers_key {
-                // SAFETY: as every other write of this start, before anything else runs.
-                unsafe { std::env::set_var(auth::API_KEY_ENV, key) }
-            }
             exec_server::prepare_exec_server_remote(remote, &user_args[index + 1..], &auth::system_resolver).await?;
         }
         return Ok(args);
@@ -1171,8 +1169,21 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
         .as_path()
         .to_path_buf();
     let on_stdin = subcommand.is_some_and(|index| user_args[index] == "app-server") && listens_on_stdin(&user_args);
-    // A certificate that changed ends the start: only a new sign-in moves this computer to it.
-    let host = reach_primary(interactive, on_stdin, &codex_home).await?;
+    let host = match reach_primary(interactive, on_stdin, &codex_home).await {
+        Ok(host) => host,
+        // A certificate that changed is one question, only at a terminal: an app-server's stdin is
+        // its protocol, and the desktop app and the editor extension ask in their own window.
+        Err(error) => {
+            let Some(replaced) = error.downcast_ref::<auth::pin::Replaced>() else { return Err(error) };
+            if !interactive
+                || !std::io::IsTerminal::is_terminal(&std::io::stdin())
+                || !auth::commands::ask_replaced(replaced, &codex_home, &mut std::io::stdin().lock(), &mut std::io::stderr())?
+            {
+                return Err(error);
+            }
+            reach_primary(interactive, on_stdin, &codex_home).await?
+        }
+    };
     let limit = session_wait_limit(&host, bare_remote.is_some());
     let (model, adapters) =
         wait_for_model_within(&host, limit, Duration::from_secs(1), &|| on_stdin && node::client_left()).await?;
@@ -1214,7 +1225,7 @@ pub async fn prepare_args(command: &Command, args: Vec<OsString>) -> anyhow::Res
     }
     // The account system's start: the node's CA pinned, the primary's entry marked active, the
     // environment Codex inherits (auth/mod.rs; specs/DREAMFERENCE_AUTH.md §15).
-    let (host, accounts) = auth::start_session(&host, &codex_home, interactive).await?;
+    let accounts = auth::start(&host, &codex_home, interactive).await?;
     let args = match &bare_remote {
         Some(bare) => remote_default::fill(args, bare, &host).await?,
         None => args,
@@ -2222,51 +2233,6 @@ async fn reach_primary(interactive: bool, on_stdin: bool, codex_home: &std::path
 /// One run of `login`, `logout` or `sessions`: the gate it used and what it came to. Nothing is
 /// read from `io` before the gate's certificate was compared.
 async fn login_command(which: &str, args: &[String], codex_home: &std::path::Path, io: &mut auth::commands::Io<'_>) -> anyhow::Result<(String, auth::commands::Outcome)> {
-    if which == "logout" && args.is_empty() {
-        let host = match auth::store::primary(codex_home)? {
-            Some(_) => auth::commands::reached(node::resolve_host(false)).await,
-            None => String::new(),
-        };
-        let outcome = auth::commands::run(which, args, &host, codex_home, io).await?;
-        return Ok((host, outcome));
-    }
-    if which == "login" {
-        // An app of an older release still asks for this; a new sign-in confirms the certificate now.
-        if args.iter().any(|arg| arg == "--reset-pin") {
-            writeln!(io.out, "ragon login no longer takes --reset-pin. Sign in again: ragon login --primary <name>")?;
-            return Ok((String::new(), auth::commands::Outcome::done(1)));
-        }
-        let login = match auth::commands::Login::parse(args) {
-            Ok(login) => login,
-            Err(usage) => {
-                writeln!(io.out, "{usage}")?;
-                return Ok((String::new(), auth::commands::Outcome::done(2)));
-            }
-        };
-        let found = match &login.choice {
-            Some(choice) => node::login_host(choice).await.map(|(host, node)| (host, Some(node))),
-            None => node::resolve_host(false).await.map(|host| (host, None)),
-        };
-        let (host, chosen) = match found {
-            Ok(found) => found,
-            Err(error) if login.is_status_json() => {
-                let doc = auth::commands::offline_status(codex_home, String::new(), &error, auth::strings::Lang::detect());
-                writeln!(io.out, "{doc}")?;
-                return Ok((String::new(), auth::commands::Outcome::done(0)));
-            }
-            Err(error) => return Ok((String::new(), login.unreachable(codex_home, &error, io)?)),
-        };
-        let outcome = login.run(&host, codex_home, io).await?;
-        // Where the primary was reached is remembered once it is the one this computer is bound to.
-        if let Some(mut node) = chosen.filter(|_| outcome.bound)
-            && let Some(bound) = auth::store::primary(codex_home)?
-        {
-            node.node = bound.primary_id;
-            node.name = bound.primary_name;
-            node::remember_node(&node);
-        }
-        return Ok((host, outcome));
-    }
     let host = node::resolve_host(false).await?;
     let outcome = auth::commands::run(which, args, &host, codex_home, io).await?;
     Ok((host, outcome))
@@ -4347,8 +4313,7 @@ args = ["apps", "serve", "gmail"]
 
         let b64 = |bytes: &[u8]| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes);
         let claims = serde_json::json!({
-            "email": "user@example.com", "sub": "user",
-            "https://ragon.dev/auth": {"org": "gate-id"},
+            "email": "user@example.com",
             "https://api.openai.com/auth": {"chatgpt_plan_type": "plus", "chatgpt_account_id": "acc-1"}
         });
         let id_token = format!(
@@ -4366,10 +4331,7 @@ args = ["apps", "serve", "gmail"]
         let home_099 = format!("model_provider = \"ragon\"\nchatgpt_base_url = \"{gate}/backend-api/\"\n");
         for veto in [false, true] {
             let home = tempfile::tempdir()?;
-            auth::test_sign_in::sign_in(home.path(), "gate-id", "the gate's authority", Some(&auth));
-            let context = auth::store::primary(home.path())?.context("no record")?.session_context(home.path())?;
-            // SAFETY: this process runs this test alone.
-            unsafe { std::env::set_var(auth::store::SESSION_ENV, context) };
+            std::fs::write(home.path().join("auth.json"), serde_json::to_string(&auth)?)?;
             let catalog = home.path().join("model_catalog.json");
             let model = ServedModel { id: "test".into(), max_model_len: 40_000, owned_by: String::new() };
             std::fs::write(&catalog, model_catalog(&model, "Test prompt").to_string())?;
@@ -4582,8 +4544,9 @@ args = ["apps", "serve", "gmail"]
         destination::without_vpn();
         let home = std::path::PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
         let pem = std::fs::read_to_string(home.join("ca.pem")).unwrap();
-        auth::test_sign_in::sign_in(&home, "fixture", &pem, None);
-        let authority = home.join("authorities").join(format!("{}.pem", auth::pin::fingerprint(&pem)));
+        let pin = auth::pin::path(&home, "fixture");
+        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
+        std::fs::write(&pin, pem).unwrap();
         let address = format!("http://[::ffff:127.0.0.1]:{port}");
         let gate = format!("https://fixture.local:{port}");
         assert_eq!(auth::secure_gate(&address, &home, "fixture", "fixture").await.unwrap(),
@@ -4608,7 +4571,7 @@ args = ["apps", "serve", "gmail"]
         let (model, _) = wait_for_model_within(&gate, MAX_WAIT, Duration::from_secs(1), &|| false).await.unwrap();
         assert_eq!(model.id, "stub");
         assert!(auth::start(&gate, &home, true).await.unwrap());
-        assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), authority.into_os_string());
+        assert_eq!(std::env::var_os(auth::CA_ENV).unwrap(), pin.into_os_string());
         let plain_port = std::env::var("RAGON_TEST_PLAIN_PORT").unwrap();
         assert!(auth::gate_has_accounts(&format!("http://fixture.local:{plain_port}")).await);
     }
@@ -4694,6 +4657,7 @@ args = ["apps", "serve", "gmail"]
                     .env("HOME", home.path())
                     .env("CODEX_HOME", home.path())
                     .env("PATH", &bin)
+                    .env_remove(ragon_node_locator::PIN_ENV)
                     .env_remove(ragon_node_locator::SESSION_ENV)
                     .stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())

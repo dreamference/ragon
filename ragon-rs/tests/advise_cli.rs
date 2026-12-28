@@ -560,18 +560,10 @@ mod bound_record {
         unsafe {
             std::env::set_var("RAGON_ADVISOR_STATE_DIR", state.path());
             std::env::set_var("CODEX_HOME", codex.path());
-            std::env::set_var("RAGON_API_KEY", "sk-ragon-account-key");
+            std::env::set_var("RAGON_API_KEY", "account-key");
         }
         let gate = primary(true).await;
         let (address, authority) = https(&gate).await;
-        // A primary with accounts that shows its authority: the key goes to the one named in the environment only.
-        let info = serde_json::json!({"node_id": ID, "primary_id": ID, "accounts": true, "advisor": true});
-        for (at, answer) in [
-            ("/ragon/v1/info", wiremock::ResponseTemplate::new(200).set_body_json(info)),
-            ("/ragon/v1/ca.pem", wiremock::ResponseTemplate::new(200).set_body_string(authority.clone())),
-        ] {
-            wiremock::Mock::given(wiremock::matchers::path(at)).respond_with(answer).with_priority(1).mount(&gate).await;
-        }
 
         // Nobody whom this process trusts answers there: it learns of no advisor.
         meet(&address).await;
@@ -585,13 +577,11 @@ mod bound_record {
         std::fs::write(&file, &authority).unwrap();
         meet(&address).await;
         assert_eq!((handed(setup::DOOR), handed(setup::DOOR_NODE)), (Some(address), Some(ID.to_string())));
-        // SAFETY: as above.
-        unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&authority)) };
         assert_eq!(tokio::task::spawn_blocking(|| super::run_cli(&super::args(&["What changed?"]))).await.unwrap(), 0);
         let requests = gate.received_requests().await.unwrap();
         let asked: Vec<_> = requests.iter().filter(|one| one.url.path().starts_with("/ragon/v1/advisor/")).collect();
         assert_eq!(asked.len(), 2);
-        assert!(asked.iter().all(|one| one.headers["authorization"] == "Bearer sk-ragon-account-key"));
+        assert!(asked.iter().all(|one| one.headers["authorization"] == "Bearer account-key"));
     }
 
     /// FRONTDOOR R34, tracker #1122.

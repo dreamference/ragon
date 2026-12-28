@@ -20,7 +20,6 @@ path = "src/lib.rs"
 standin-release = []
 
 [dependencies]
-ragon-primary-store = { path = "primary-store" }
 ragon-model-transfer = { path = "model-transfer" }
 anyhow = { workspace = true }
 # Release signatures: SHA256SUMS.sig is checked before `ragon update` installs anything

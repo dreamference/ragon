@@ -29,7 +29,6 @@ pub mod assets;
 pub mod auth;
 pub mod automation_tool;
 pub mod automations;
-pub mod bound_sign_in;
 pub mod chat_repos;
 pub mod chat_settings;
 pub mod desk_path;

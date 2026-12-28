@@ -931,26 +931,6 @@ def test_scratch_env_strips_api_keys_and_bridge_env_isolates_service_key(tmp_pat
     )
 
 
-@pytest.mark.parametrize(
-    ("record", "entry", "signed_in"),
-    [
-        ({"kind": "account", "primary_id": "n"}, {"tokens": {"account_id": "u"}}, True),
-        (None, {"tokens": {"account_id": "u"}}, False),
-        ({"kind": None, "primary_id": "n"}, {"tokens": {"account_id": "u"}}, False),
-        ({"kind": "account", "primary_id": "n"}, {"OPENAI_API_KEY": "k"}, False),
-        ({"kind": "account", "primary_id": "n"}, {"version": 2, "entries": {}}, False),
-        ({"kind": "account", "primary_id": "n"}, [], False),
-    ],
-)
-def test_a_home_serves_an_account_only_with_the_record_of_its_primary(
-    tmp_path, record, entry, signed_in
-):
-    (tmp_path / "auth.json").write_text(json.dumps(entry), encoding="utf-8")
-    if record is not None:
-        (tmp_path / "primary.json").write_text(json.dumps(record), encoding="utf-8")
-    assert pairing.has_served_account(tmp_path) is signed_in
-
-
 def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_path, monkeypatch):
     # Reproduces the real `ragon` CLI behaviour: with RAGON_API_KEY in the environment,
     # `ragon login status` exits 0 ("Using API key as ragon-node-...") even without auth.json,
@@ -980,10 +960,9 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
         "        raise SystemExit(1)\n"
         "    sys.stdin.buffer.read()\n"
         "    codex_home.mkdir(parents=True, exist_ok=True)\n"
-        '    payload = \'{"tokens":{"account_id":"u-tester"}}\\n\'\n'
+        '    payload = \'{"version":2,"active":"p1","entries":'
+        '{"p1":{"tokens":{"account_id":"u-tester"}}}}\\n\'\n'
         '    auth.write_text(payload, encoding="utf-8")\n'
-        '    record = \'{"kind":"account","primary_id":"node-one"}\'\n'
-        "    (codex_home / 'primary.json').write_text(record, encoding='utf-8')\n"
         "    raise SystemExit(0)\n"
         "if cmd == 'pair':\n"
         "    print(f'Pairing code for {sub}: USR123')\n"

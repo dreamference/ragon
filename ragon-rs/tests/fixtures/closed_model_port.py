@@ -207,7 +207,7 @@ def fixture(case, command, directory):
     # list of models at an open model port, which the search asks for before it knows of a gate.
     # What the former primary may be asked is who it is and its authority, before it proved anything.
     for method, path, key in asked_of_former:
-        assert method == "GET" and path in ("/ragon/v1/info", "/ragon/v1/ca.pem", "/ragon/v1/machine-ca.pem") and key is None, ("former primary", method, path)
+        assert method == "GET" and path in ("/ragon/v1/info", "/ragon/v1/ca.pem") and key is None, ("former primary", method, path)
     for port, asked in (("door", at_door), ("model port", at_port)):
         for path, key, tls in asked:
             if case == "former" and tls:

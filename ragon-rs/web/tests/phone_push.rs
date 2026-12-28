@@ -35,7 +35,6 @@ use ragon_web_server::phone_push::PushRequest;
 use ragon_web_server::server;
 use ragon_web_server::server::Config;
 use ragon_web_server::server::Server;
-use ragon_web_server::tls;
 use serde_json::Value;
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -43,8 +42,6 @@ use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tower::ServiceExt;
-
-mod own_primary;
 
 /// The node's own sign-in, and the sign-in cookie of the browser.
 const NODE_TOKEN: &str = "h.eyJodHRwczovL3JhZ29uLmRldi9hdXRoIjp7InNpZCI6MX19.node";
@@ -173,16 +170,6 @@ async fn stand_in(router: Router) -> String {
     address
 }
 
-/// [`stand_in`] with the certificate of the machine at `dir`, as the gate has it.
-async fn stand_in_gate(dir: &std::path::Path, router: Router) -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap().to_string();
-    let config = tls::load(&dir.join(tls::TLS_DIR)).unwrap().unwrap();
-    let listener = tls::SniffingListener::new(listener, config).unwrap();
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    address
-}
-
 /// This node, served, with its stand-ins; `sent` is what reached the push service.
 struct Node {
     dir: PathBuf,
@@ -205,7 +192,8 @@ impl Node {
     async fn start() -> Node {
         let dir = std::env::temp_dir().join(format!("lw-push-{}", auth::random_hex(8)));
         std::fs::create_dir_all(dir.join("home")).unwrap();
-        own_primary::sign_in(&dir, &dir.join("home"), "u1", NODE_TOKEN);
+        let record = json!({ "version": 2, "active": "p", "entries": { "p": { "tokens": { "account_id": "u1", "access_token": NODE_TOKEN } } } });
+        std::fs::write(dir.join("home/auth.json"), record.to_string()).unwrap();
         let world = Arc::new(World {
             linked: Mutex::new(vec!["h1"]),
             attached: Mutex::default(),
@@ -214,7 +202,7 @@ impl Node {
             push_status: Mutex::new(201),
         });
         let accounts_addr = stand_in(Router::new().fallback(any(accounts)).with_state(world.clone())).await;
-        let gate = stand_in_gate(&dir, Router::new().route("/ragon/v1/relay/hosts", get(hosts)).route("/", get(attach)).with_state(world.clone())).await;
+        let gate = stand_in(Router::new().route("/ragon/v1/relay/hosts", get(hosts)).route("/", get(attach)).with_state(world.clone())).await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let lan_names = vec!["home.example.org".to_string()];
@@ -244,7 +232,6 @@ impl Node {
             }
         });
         let server = Server::new(config).unwrap();
-        own_primary::runs_on(&server, &dir);
         let (push, sent) = mpsc::unbounded_channel();
         let service = world.clone();
         server.push.set_transport(Arc::new(move |request| {

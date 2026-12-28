@@ -15,7 +15,6 @@ import { expect, test, type ElectronApplication, type Page } from "@playwright/t
 import { closeApp, closeLeftovers, launch, mode } from "./apps";
 import { homeEnv } from "./node-bin";
 import { projectFolders, received, workIn, writeStandIn } from "./stand-in";
-import { writeSignIn } from "../src/test-sign-in";
 
 const main = path.join(__dirname, "..", ".vite", "build", "early-bootstrap.cjs");
 
@@ -376,7 +375,21 @@ async function openDesktop(
     path.join(codexHome, "config.toml"),
     `chatgpt_base_url = "https://127.0.0.1:${port}/backend-api/"${featureBlock}`,
   );
-  writeSignIn(codexHome, { primary: "primary-node", authority: caPem, accessToken: "cloud-e2e-token" });
+  const pinDir = path.join(codexHome, "nodes", "primary-node");
+  fs.mkdirSync(pinDir, { recursive: true });
+  fs.writeFileSync(path.join(pinDir, "ca.pem"), caPem);
+  fs.writeFileSync(
+    path.join(codexHome, "auth.json"),
+    JSON.stringify({
+      version: 2,
+      active: "primary-node",
+      entries: {
+        "primary-node": {
+          tokens: { access_token: "cloud-e2e-token" },
+        },
+      },
+    }),
+  );
 
   const app = await launch({
     args: [main],

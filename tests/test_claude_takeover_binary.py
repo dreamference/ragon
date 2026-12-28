@@ -256,6 +256,7 @@ def terminal(server, tmp_path, monkeypatch):
     write_user_hook(home)
     codex_home = home / ".ragon"
     codex_home.mkdir()
+    (codex_home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": "sk-test-seeded"}))
     (codex_home / "config.toml").write_text(
         f'[projects.{json.dumps(str(project))}]\ntrust_level = "trusted"\n'
         # A hook that waits for its approval opens the hooks page over the composer.

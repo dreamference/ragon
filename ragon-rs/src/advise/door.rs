@@ -58,30 +58,6 @@ impl Door {
         (env.set_up, env.paired, env.door) = (true, true, true);
     }
 
-    /// Re-prove the handed address in this process before an advisor is asked anything there. Only where
-    /// no primary is confirmed and no key is set may it be a server without accounts, which proves nothing.
-    pub(super) fn bind_handed(&self, env: &mut Env, home: &Path) {
-        let (gate, directory) = (self.gate.clone(), home.to_owned());
-        let peer = std::thread::spawn(move || {
-            let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().ok()?;
-            rt.block_on(crate::auth::prove::prove(&directory, &gate)).ok()
-        }).join().ok().flatten();
-        let Some(peer) = peer else {
-            let nobody = matches!(crate::auth::store::primary(home), Ok(None)) && matches!(crate::auth::prove::environment_key(), Ok(None));
-            if nobody { self.bind(env, Some(home), None); }
-            return;
-        };
-        if peer.info().primary_id != self.node { return }
-        let Some(url) = client::parse_url(peer.gate(), None) else { return };
-        if env.airgap && !ragon_advise::is_local_gate(&url.host, url.port) { return }
-        let Ok(path) = peer.ca_file(home) else { return };
-        env.url = Some(peer.gate().to_owned());
-        env.node = Some(self.node.clone());
-        env.ca_file = Some(path);
-        env.token = peer.bearer(home);
-        (env.set_up, env.paired, env.door) = (true, true, true);
-    }
-
     /// The pinned authority of the primary, or this machine's own when it is the primary.
     fn authority(&self, codex_home: &Path) -> Option<PathBuf> {
         if self.node.trim().is_empty() {
@@ -189,37 +165,6 @@ mod tests {
 
         let far = Door { gate: "https://8.8.8.8:9443".into(), ..door };
         assert!(bound(&far, home.path(), false).door && !bound(&far, home.path(), true).door);
-    }
-
-    #[test]
-    fn a_handed_door_is_asked_only_as_the_confirmed_primary() {
-        use crate::auth::test_sign_in::{account_entry, sign_in};
-        let info = serde_json::json!({"node_id": ID, "primary_id": ID, "accounts": true, "follows": null});
-        let gate = crate::test_tls_gate::TlsGate::with_info("http://127.0.0.1:9", Some(info.to_string()));
-        let handed = |home: &Path| {
-            let mut env = Env::new(home);
-            env.set_up = false;
-            door(&gate.gate).bind_handed(&mut env, home);
-            (env.door, env.url, env.token)
-        };
-        let here = (true, Some(gate.gate.clone()));
-
-        let home = tempfile::tempdir().unwrap();
-        sign_in(home.path(), ID, &gate.ca_pem, Some(&account_entry(ID, "account", "refresh")));
-        assert_eq!(handed(home.path()), (here.0, here.1.clone(), Some("account".into())));
-
-        let signed_out = tempfile::tempdir().unwrap();
-        sign_in(signed_out.path(), ID, &gate.ca_pem, None);
-        assert_eq!(handed(signed_out.path()), (here.0, here.1.clone(), None));
-
-        // Another primary is confirmed here; what is still held of this one opens nothing.
-        let elsewhere = tempfile::tempdir().unwrap();
-        let other = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap().cert.pem();
-        sign_in(elsewhere.path(), "other-primary", &other, Some(&account_entry("other-primary", "theirs", "refresh")));
-        let pin = crate::auth::pin::path(elsewhere.path(), ID);
-        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
-        std::fs::write(&pin, &gate.ca_pem).unwrap();
-        assert_eq!(handed(elsewhere.path()), (false, None, None));
     }
 
     #[test]

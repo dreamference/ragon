@@ -28,15 +28,13 @@ import os
 import shutil
 import ssl
 import subprocess
-import tempfile
 import threading
 import time
 from pathlib import Path
 
 import pytest
 import yaml
-from bound_home import bind, keep
-from remote_conform import MockModel, app_server, environment
+from remote_conform import MockModel, app_server, environment, short_socket_dir
 from test_model_gate_session_ws import AppServer
 
 from dreamference.accounts import AccountsService, AccountsStore
@@ -207,12 +205,6 @@ class CodexHost:
 # -- the primary: accounts service, gate, three accounts -----------------------------------------
 
 
-def short_socket_dir() -> Path:
-    """A private folder with a short path for a unix socket, whatever TMPDIR is (#3451)."""
-    base = "/tmp" if os.name == "posix" and Path("/tmp").is_dir() else None
-    return Path(tempfile.mkdtemp(prefix="t15-", dir=base))
-
-
 class Primary:
     """The real accounts service on a thread and the real gate over TLS in this process."""
 
@@ -228,7 +220,6 @@ class Primary:
             "other": store.create_user("t-other", "other-pass-3")["user_id"],
         }
         oauth = AccountsService.build(store, tmp_path / "key.pem")
-        oauth.signer.node_id = PRIMARY_ID  # a real primary names its own node in what it signs
         self.audit_file = tmp_path / "audit.jsonl"
         audit = AdminAudit(path=self.audit_file, journal=lambda _line: None)
         oauth.control_watch = AccountsControlWatch(oauth, audit=audit)
@@ -436,7 +427,11 @@ async def stand_in_forwarder(primary):
 async def binary_forwarder(primary, tmp_path):
     """`ragon relay-forward --port P --to https://localhost:<gate>` under a home that pins the CA."""
     home = tmp_path / "ragon-home"
-    bind(home, PRIMARY_ID, Path(primary.ca))
+    (home / "nodes" / "primary-t15").mkdir(parents=True)
+    (home / "nodes" / "primary-t15" / "ca.pem").write_text(Path(primary.ca).read_text())
+    (home / "auth.json").write_text(
+        json.dumps({"version": 2, "active": "primary-t15", "entries": {"primary-t15": {}}})
+    )
     probe = await asyncio.start_server(lambda _r, w: w.close(), "127.0.0.1", 0)
     port = probe.sockets[0].getsockname()[1]
     probe.close()
@@ -639,10 +634,13 @@ def _pinned_home(root: Path, primary: Primary, who: str, *, pin_text: str | None
     root.mkdir(mode=0o700, exist_ok=True)
     ragon_dir = root / "ragon"
     ragon_dir.mkdir(mode=0o700, exist_ok=True)
-    keep(ragon_dir, primary.entries[who], PRIMARY_ID, Path(primary.ca))
-    if pin_text != "valid":
-        for file in [*ragon_dir.glob("nodes/*/ca.pem"), *ragon_dir.glob("authorities/*.pem")]:
-            file.unlink() if pin_text is None else file.write_text(pin_text, encoding="utf-8")
+    if pin_text is not None:
+        pin_dir = ragon_dir / "nodes" / PRIMARY_ID
+        pin_dir.mkdir(parents=True, exist_ok=True)
+        content = Path(primary.ca).read_text(encoding="utf-8") if pin_text == "valid" else pin_text
+        (pin_dir / "ca.pem").write_text(content, encoding="utf-8")
+    state = {"version": 2, "active": PRIMARY_ID, "entries": {PRIMARY_ID: primary.entries[who]}}
+    (ragon_dir / "auth.json").write_text(json.dumps(state), encoding="utf-8")
     return ragon_dir
 
 
@@ -723,8 +721,7 @@ async def _verify_attach_checks(ragon_bin: str, primary: Primary, tmp_path: Path
         bad_pin_home,
         {},
     )
-    # A file that is not the certificate its name says is held as none.
-    assert rc != 0 and "No certificate is pinned" in out and "run ragon login" in out, out
+    assert rc != 0 and "not exactly one certificate" in out, out
 
     rc, out = await asyncio.to_thread(
         _run_ragon,
@@ -747,9 +744,7 @@ async def _verify_attach_checks(ragon_bin: str, primary: Primary, tmp_path: Path
     finally:
         squatter.close()
     assert rc != 0 and "Could not connect and verify the node" in out, out
-    # It is asked who it is, by an anonymous request, and told nothing: no sign-in, no session.
-    asked = b"GET /ragon/v1/info HTTP/1.1\r\naccept: */*\r\nhost: localhost:%d\r\n\r\n"
-    assert set(squatter_seen) <= {asked % squatter_port}, squatter_seen
+    assert squatter_seen == [], squatter_seen
 
 
 async def _verify_primary_remote_subcommands(
@@ -1046,7 +1041,13 @@ def paired_client_environment(home, primary):
     env = environment(home)
     codex_home = Path(env["CODEX_HOME"])
     (codex_home / "config.toml").write_text(f"[projects.'{home}']\ntrust_level = 'trusted'\n")
-    keep(codex_home, primary.entries["owner"], PRIMARY_ID, Path(primary.ca))
+    pin = codex_home / "nodes" / PRIMARY_ID / "ca.pem"
+    pin.parent.mkdir(parents=True)
+    pin.write_bytes(Path(primary.ca).read_bytes())
+    entries = {PRIMARY_ID: primary.entries["owner"]}
+    (codex_home / "auth.json").write_text(
+        json.dumps({"version": 2, "active": PRIMARY_ID, "entries": entries})
+    )
     return env | {"DREAMFERENCE_VLLM_HOST": f"https://localhost:{primary.port}"}
 
 

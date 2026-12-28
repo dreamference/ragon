@@ -8,7 +8,6 @@ import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 import { RemoteSessions } from "./remote-sessions";
-import { testToken, writeSignIn } from "./test-sign-in";
 
 const id = "srv_0123456789abcdef01234567";
 // What the primary returns to the claiming device: its public ID, a dot, and the private secret.
@@ -65,13 +64,15 @@ itWithOpenssl.each(["machine", "cluster"])("sends every code the relay can issue
   });
   await new Promise<void>((resolve) => primary.listen(0, "localhost", resolve));
   const issuer = `https://localhost:${(primary.address() as AddressInfo).port}`;
-  const own = fs.readFileSync(path.join(dir, "ca.pem"), "utf8");
-  writeSignIn(dir, {
-    primary: "primary", accessToken: testToken({ iss: issuer, sub: "account", "https://ragon.dev/auth": { org: "primary" } }),
-    ...(held === "machine" ? { authority: own } : { authority: fs.readFileSync(stranger, "utf8"), machine: own }),
-  });
+  fs.mkdirSync(path.join(dir, "nodes", "primary"), { recursive: true });
   const shown = path.join(dir, "nodes", "primary", held === "machine" ? "ca.pem" : "machine-ca.pem");
+  if (held === "cluster") fs.copyFileSync(stranger, path.join(dir, "nodes", "primary", "ca.pem"));
+  fs.copyFileSync(path.join(dir, "ca.pem"), shown);
   fs.writeFileSync(path.join(dir, "config.toml"), "[features]\nremote_sessions = true\n");
+  const claims = Buffer.from(JSON.stringify({ iss: issuer, sub: "account", "https://ragon.dev/auth": { org: "primary" } }));
+  fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({
+    version: 2, active: "primary", entries: { primary: { tokens: { access_token: `fixture.${claims.toString("base64url")}.fixture` } } },
+  }));
   const desktop = new RemoteSessions(() => dir, async () => {}, vi.fn(), true);
   try {
     for (const typed of ["WLRE-93HS", " wlre 93hs ", "22223333", "ABCD-EFGH"]) {
@@ -114,13 +115,15 @@ itWithOpenssl("pairs and resumes on the chosen computer, streams output and diff
   const issuer = `https://localhost:${(primary.address() as AddressInfo).port}`;
   function install() {
     const folder = home();
+    fs.mkdirSync(path.join(folder, "nodes", "primary"), { recursive: true });
+    fs.copyFileSync(cert, path.join(folder, "nodes", "primary", "ca.pem"));
     fs.writeFileSync(path.join(folder, "config.toml"), "[features]\nremote_sessions = true\n");
-    signIn(folder);
+    const claims = Buffer.from(JSON.stringify({ iss: issuer, sub: "account", "https://ragon.dev/auth": { org: "primary" } }));
+    const token = `fixture.${claims.toString("base64url")}.fixture`;
+    fs.writeFileSync(path.join(folder, "auth.json"), JSON.stringify({
+      version: 2, active: "primary", entries: { primary: { tokens: { access_token: token } } },
+    }));
     return folder;
-  }
-  function signIn(folder: string, primaryId = "primary", subject = "account") {
-    const accessToken = testToken({ iss: issuer, sub: subject, "https://ragon.dev/auth": { org: primaryId } });
-    writeSignIn(folder, { primary: primaryId, authority: fs.readFileSync(cert, "utf8"), accessToken, subject });
   }
   const controllerHome = install();
   primary.on("request", async (req, res) => {
@@ -205,20 +208,6 @@ itWithOpenssl("pairs and resumes on the chosen computer, streams output and diff
     fs.writeFileSync(path.join(controllerHome, "config.toml"), "[features]\nremote_sessions = false\n");
     expect(await controller.handle(1, { action: "controller-status" })).toBe(false);
     await vi.waitFor(() => expect(controllerEvents).toEqual([{ closed: true }, { closed: true }]));
-
-    // A connection that only listens ends with the sign-in it was opened with, its window is told why, and
-    // the devices paired with that sign-in are not reached with the next one.
-    fs.writeFileSync(path.join(controllerHome, "config.toml"), "[features]\nremote_sessions = true\n");
-    for (const replace of [() => signIn(controllerHome, "second"), () => signIn(controllerHome, "primary", "other"), () => fs.rmSync(path.join(controllerHome, "primary.json"))]) {
-      signIn(controllerHome);
-      await controller.handle(2, { action: "open", device: id });
-      controllerEvents.length = 0;
-      replace();
-      await vi.waitFor(() => expect(controllerEvents).toEqual([{ closed: true, replaced: true }]), 6_000);
-      await vi.waitFor(() => expect(socketServer.clients.size).toBe(0));
-      await expect(controller.handle(2, { action: "open", device: id })).rejects.toThrow();
-      expect(socketServer.clients.size).toBe(0);
-    }
   } finally {
     controller.closeAll();
     for (const socket of socketServer.clients) socket.terminate();
@@ -228,4 +217,4 @@ itWithOpenssl("pairs and resumes on the chosen computer, streams output and diff
     primary.close();
     await closed;
   }
-}, 40_000);
+}, 15_000);

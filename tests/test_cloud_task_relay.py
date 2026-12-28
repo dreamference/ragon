@@ -1,6 +1,5 @@
 """The relay between a cloud task and the gate (tracker #1337): model calls only, one per connection."""
 
-import json
 import socket
 import threading
 import time
@@ -8,6 +7,7 @@ import time
 import pytest
 
 from dreamference.remote.cloud_task_relay import BODY_LIMIT, CONNECTIONS, HEAD_LIMIT, ModelRelay
+from dreamference.remote.cloud_task_rules import PLACEHOLDER
 
 TOKEN = "ragon-task-" + "a" * 43
 OTHER = "ragon-task-" + "b" * 43
@@ -19,7 +19,6 @@ class Gate:
 
     def __init__(self):
         self.seen = []
-        self.said = ANSWER
         self.hold = threading.Event()
         self.hold.set()
         self.server = socket.create_server(("127.0.0.1", 0))
@@ -46,7 +45,7 @@ class Gate:
                 rest += one.recv(65536)
             self.seen.append((lines, rest))
             self.hold.wait(10)
-            one.sendall(self.said)
+            one.sendall(ANSWER)
 
 
 @pytest.fixture
@@ -75,9 +74,10 @@ def request(first="POST /v1/responses HTTP/1.1", *headers, body=b"{}"):
     return "\r\n".join(lines).encode() + b"\r\n\r\n" + body
 
 
-def test_a_model_call_goes_on_with_the_tasks_token_and_its_body(rig):
+@pytest.mark.parametrize("sent", [(), (f"Authorization: Bearer {PLACEHOLDER}",)])
+def test_a_model_call_goes_on_with_the_tasks_token_and_its_body(rig, sent):
     gate, relay = rig
-    answer = send(relay, request("POST /v1/responses HTTP/1.1", body=b"x" * 200_000))
+    answer = send(relay, request("POST /v1/responses HTTP/1.1", *sent, body=b"x" * 200_000))
     assert answer == b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
     ((lines, body),) = gate.seen
     assert lines[0] == "POST /v1/responses HTTP/1.1" and body == b"x" * 200_000
@@ -87,31 +87,8 @@ def test_a_model_call_goes_on_with_the_tasks_token_and_its_body(rig):
 
 def test_a_public_document_is_asked_for_without_the_token(rig):
     gate, relay = rig
-    assert send(relay, request("GET /model_info HTTP/1.1", body=b"")).endswith(b"ok")
+    assert send(relay, request("GET /ragon/v1/info HTTP/1.1", body=b"")).endswith(b"ok")
     assert TOKEN not in str(gate.seen)
-
-
-@pytest.mark.parametrize(
-    "first", ["GET /ragon/v1/info HTTP/1.1", "GET /ragon/v1/info?a=1 HTTP/1.1"]
-)
-def test_the_nodes_info_offers_a_task_no_accounts(rig, first):
-    """A primary on plain HTTP cannot prove its certificate, so `ragon` would start no session."""
-    gate, relay = rig
-    body = b'{"node_id": "n", "accounts": true}'
-    gate.said = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s" % (len(body), body)
-    head, _, answer = send(relay, request(first, body=b"")).partition(b"\r\n\r\n")
-    assert head.startswith(b"HTTP/1.1 200 OK\r\n")
-    assert json.loads(answer) == {"node_id": "n", "accounts": False}
-    assert TOKEN not in str(gate.seen)
-
-
-@pytest.mark.parametrize(
-    "said", [ANSWER, b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n", b"junk\r\n"]
-)
-def test_an_info_the_relay_cannot_read_is_an_error_and_not_a_node_with_accounts(rig, said):
-    gate, relay = rig
-    gate.said = said
-    assert send(relay, request("GET /ragon/v1/info HTTP/1.1", body=b"")).split(b" ")[1] == b"502"
 
 
 @pytest.mark.parametrize(

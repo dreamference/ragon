@@ -30,7 +30,7 @@ def test_manifest_and_marketplace_name_ragon_at_the_package_version() -> None:
     assert [(p["name"], p["source"], p["version"]) for p in marketplace["plugins"]] == [
         ("ragon", "./claude-plugin", __version__)
     ]
-    assert set(manifest["userConfig"]) == {"max_parallel", "allow_classes"}
+    assert set(manifest["userConfig"]) == {"node", "max_parallel", "allow_classes"}
     assert manifest["userConfig"]["allow_classes"]["default"] == "W1,L1,task"
 
 
@@ -108,13 +108,15 @@ def test_the_diff_reviewer_reads_and_nothing_else() -> None:
 
 
 def test_the_user_config_reaches_the_server_as_its_environment() -> None:
-    """Both settings reach `ragon-delegate` as `DREAMFERENCE_DELEGATE_*`; the limit defaults to 2."""
+    """The three settings reach `ragon-delegate` as `DREAMFERENCE_DELEGATE_*`, defaulting to "" and 2."""
     env = _json(PLUGIN / ".mcp.json")["mcpServers"]["ragon"]["env"]
     assert env == {
+        "DREAMFERENCE_DELEGATE_NODE": "${user_config.node}",
         "DREAMFERENCE_DELEGATE_MAX_PARALLEL": "${user_config.max_parallel}",
         "DREAMFERENCE_DELEGATE_ALLOW_CLASSES": "${user_config.allow_classes}",
     }
     config = _json(PLUGIN / ".claude-plugin" / "plugin.json")["userConfig"]
+    assert config["node"]["default"] == ""
     assert config["max_parallel"]["default"] == 2
 
 

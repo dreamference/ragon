@@ -15,11 +15,12 @@ use std::path::{Path, PathBuf};
 
 use super::strings::{self, Key};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use anyhow::Context as _;
+use std::time::Duration;
 
 use base64::Engine as _;
-use codex_login::{AuthDotJson, AuthManager};
+use codex_login::{AuthCredentialsStoreMode, AuthDotJson, AuthKeyringBackendKind, AuthManager};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ragon_remote_node::primary_trust::Trust;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -725,6 +726,21 @@ fn machine() -> String {
         .unwrap_or_default()
 }
 
+fn client(node: &Node) -> anyhow::Result<reqwest::Client> {
+    let mut builder = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(20));
+    if let Some(ca) = &node.ca {
+        // The password goes only to the gate whose CA was pinned at first contact.
+        let pem = std::fs::read(ca)?;
+        let authority = reqwest::Certificate::from_pem(&pem)?;
+        builder = match super::pin::node_of(ca) {
+            Some(id) => crate::proxy::trusting(builder, &Trust { pem, node: Some(id), at_door: super::pin::shows_door(&node.gate), system: false, any_name: false }),
+            None => builder.tls_built_in_root_certs(false).add_root_certificate(authority),
+        };
+    }
+    // At the overlay name: the proven addresses, the pin only, no redirect (REMOTE_ACCESS §16.4.1).
+    Ok(crate::proxy::bound_for(&node.gate, builder).build()?)
+}
+
 /// Sends the grant and, on success, writes the tokens and reloads every registered auth manager.
 pub fn sign_in(node: &Node, grant: &Grant) -> Outcome {
     if !may_send(&node.gate) {
@@ -734,28 +750,17 @@ pub fn sign_in(node: &Node, grant: &Grant) -> Outcome {
         return Outcome::Failed(strings::t(Key::CouldNotStart).to_string());
     };
     runtime.block_on(async {
-        let Some(peer) = super::prove::session(&node.codex_home, &node.gate) else { return Outcome::Unreachable };
-        if !peer.info().accounts || super::prove::environment_key().ok() != Some(None) { return Outcome::Unreachable }
-        let bound = peer.binding();
-        // Who is known to be somebody else is told so before anything is granted, as at a prompt.
-        let stored = peer.entry(&node.codex_home);
-        let name = stored.as_ref().and_then(|entry| entry.pointer("/tokens/id_token")?.as_str()).map(claims);
-        let name = name.as_ref().and_then(|claims| claims["preferred_username"].as_str());
-        if stored.is_some_and(|entry| entry.pointer("/tokens/access_token").is_none()) || name.is_some_and(|name| !name.eq_ignore_ascii_case(&grant.username)) {
-            return Outcome::Failed(strings::fmt(Key::OtherAccount, &[&bound.primary_name]));
-        }
-        let Ok(request) = peer.request(reqwest::Method::POST, "/oauth/token") else { return Outcome::Unreachable };
-        let Ok(response) = request.json(&grant_body(grant, &machine())).send().await else { return Outcome::Unreachable };
+        let Ok(client) = client(node) else { return Outcome::Failed(strings::t(Key::CertUnreadable).to_string()) };
+        let url = format!("{}/oauth/token", node.gate.trim_end_matches('/'));
+        let Ok(response) = client.post(url).json(&grant_body(grant, &machine())).send().await else { return Outcome::Unreachable };
         let status = response.status().as_u16();
         let body = response.text().await.unwrap_or_default();
         let tokens = match classify(status, &body) {
             Ok(tokens) => tokens,
             Err(outcome) => return outcome,
         };
-        match peer.save(&node.codex_home, Some(&bound), &super::token_entry(&tokens.id_token, &tokens.access_token, &tokens.refresh_token), false).await {
-            Ok(true) => {}
-            Ok(false) => return Outcome::Failed(strings::fmt(Key::OtherAccount, &[&bound.primary_name])),
-            Err(error) => return Outcome::Failed(strings::fmt(Key::CouldNotSave, &[&error.to_string()])),
+        if let Err(error) = save(&node.codex_home, &node.primary_id, &tokens) {
+            return Outcome::Failed(strings::fmt(Key::CouldNotSave, &[&error.to_string()]));
         }
         reload().await;
         Outcome::Signed { admin: grant.create && role(&tokens.id_token) == "admin" }
@@ -766,11 +771,12 @@ pub fn sign_in(node: &Node, grant: &Grant) -> Outcome {
 /// of the primary the grant was sent to: what a token says of its primary is not proven. Codex's own
 /// writer, which would replace all of an old one-entry file, serves a node that named no primary.
 pub fn save(codex_home: &Path, primary_id: &str, tokens: &Tokens) -> anyhow::Result<()> {
-    let node = NODE.get().context("Start a session at the primary before signing in.")?;
-    let peer = super::prove::session(codex_home, &node.gate).context("The primary has not been confirmed.")?;
-    anyhow::ensure!(peer.info().primary_id == primary_id, "The selected primary changed.");
-    let bound = peer.binding();
-    peer.install(codex_home, Some(&bound), &super::token_entry(&tokens.id_token, &tokens.access_token, &tokens.refresh_token), false)
+    if !primary_id.is_empty() {
+        return super::switcher::save_entry(codex_home, primary_id, super::token_entry(&tokens.id_token, &tokens.access_token, &tokens.refresh_token));
+    }
+    let entry = auth_entry(tokens)?;
+    codex_login::save_auth(codex_home, &entry, AuthCredentialsStoreMode::File, AuthKeyringBackendKind::Direct)?;
+    Ok(())
 }
 
 /// Asks every registered auth manager to read the stored sign-in again.

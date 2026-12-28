@@ -3322,10 +3322,10 @@ def test_a_session_over_the_overlay_is_never_plain_http_to_a_pinned_node() -> No
 
 
 def test_a_failed_overlay_proof_does_not_advise_resetting_the_pin() -> None:
-    """Resetting the pin would turn the next try into NoPin, where a squatter could be adopted."""
+    """Resetting the pin would turn the next ``node use`` into NoPin, where a squatter could be adopted."""
     source = _NODE_RS.read_text(encoding="utf-8")
-    body = _function_body(source, "async fn overlay_proven(")
-    assert "Err(proof) =>" in body and "overlay_refusal(node, &proof)" in body
+    body = _function_body(source, "pub fn consent(")
+    assert "OverlayProof::Failed(_)" in body and "overlay_refusal(node, proof)" in body
     refusal = _function_body(source, "pub fn overlay_refusal(")
     assert "reset-pin" not in refusal and "did not prove it is" in refusal
     assert "reset-pin" not in body

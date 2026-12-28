@@ -1,19 +1,17 @@
 r"""Box proof of session placement on two nodes (placement row 4; remote sessions spec §7.2, T13, S22).
 
-Runs on a client machine that has `ragon` installed; reaches each node of a two-node group over ssh
-only to read and to stop and start its model gate. The run signs in to the primary in a throwaway home
-of its own, which ends with it: a home holds one sign-in, for one primary, and the user's stays as it
-is. Every case prints what it checked; the script exits 0 only when every check held.
+Runs on a client machine that has `ragon` installed and is signed in (`ragon login`) to the
+primary of a two-node group; reaches each node over ssh only to read and to stop and start its
+model gate. Every case prints what it checked; the script exits 0 only when every check held.
 
     python3 scripts/placement_box_proof.py --primary <ssh host> --secondary <ssh host> \\
         --primary-node <node id> --secondary-node <node id> --primary-address <address> \\
-        --secondary-address <address> --fingerprint <the primary's, from its admin page> \\
-        --username <test account> --password-file <0600 file> [--dry-run] [--report FILE]
+        --secondary-address <address> [--dry-run] [--report FILE]
 
 Cases, in order (each needs the ones before it):
 
 1. `preflight`: `ragon` answers; both gates are active.
-2. `signed-in`: `ragon login --primary <primary address>` signs in to the primary; `ragon node remote
+2. `remembered`: `ragon node use <primary address>` remembers the primary; `ragon node remote
    place` (no `--address`) reaches it at its certificate name with the pin checked, and
    `attach-check` refuses the bare address, which the certificate does not name.
 3. `refused-node`: `ragon node remote place <secondary>` and `ragon --remote --node <secondary>` are
@@ -21,8 +19,8 @@ Cases, in order (each needs the ones before it):
 4. `notice`: a bare `ragon --remote` prints one line naming the primary before the session.
 5. `closed-gate`: with the secondary's gate stopped, the next session goes to the primary; the gate
    is started again.
-6. `secondary-gate`: with `DREAMFERENCE_VLLM_HOST` naming the secondary, a bare `ragon --remote` still
-   goes to the primary (the CA bundle of RS17).
+6. `secondary-gate`: with the secondary remembered (the launcher's gate is a secondary), a bare
+   `ragon --remote` still goes to the primary (the CA bundle of RS17).
 7. `primary-down`: with the primary's gate stopped, a bare `ragon --remote` ends with a refusal
    within the time limit instead of hanging; the gate is started again.
 
@@ -40,9 +38,8 @@ import shlex
 import signal
 import subprocess
 import sys
-import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -93,7 +90,7 @@ class Proof:
     """One run against two nodes: the commands it runs, the checks it made, the gates it stopped."""
 
     args: argparse.Namespace
-    run: Callable[..., Result] = field(default_factory=lambda: run_local)
+    run: Callable[[Sequence[str], int], Result] = field(default_factory=lambda: run_local)
     session: Callable[[Sequence[str], int], Result] = field(default_factory=lambda: run_session)
     lines: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
@@ -125,20 +122,6 @@ class Proof:
         if self.args.dry_run:
             return Result(0, "")
         result = self.run(argv, timeout)
-        for line in result.text.strip().splitlines()[-12:]:
-            self.say(f"  | {line}")
-        return result
-
-    def sign_in(self) -> Result:
-        """Signs the test account in to the primary; the password goes in on stdin only."""
-        a = self.args
-        argv = [a.ragon, "login", "--primary", a.primary_address, "--fingerprint", a.fingerprint]
-        argv += ["--username", a.username, "--password-stdin"]
-        self.say(f"$ {shlex.join(argv)}")
-        if a.dry_run:
-            return Result(0, "")
-        password = a.password_file.read_text(encoding="utf-8").rstrip("\r\n") + "\n"
-        result = self.run(argv, COMMAND_TIMEOUT_S, password)
         for line in result.text.strip().splitlines()[-12:]:
             self.say(f"  | {line}")
         return result
@@ -190,36 +173,11 @@ class Proof:
             self.check(self.gate(host, START).code == 0, f"the gate on {host} is started again")
 
 
-@contextlib.contextmanager
-def set_environment(**values: str) -> Iterator[None]:
-    """Sets variables for the commands run inside, and puts back what was there."""
-    before = {name: os.environ.get(name) for name in values}
-    os.environ.update(values)
-    try:
-        yield
-    finally:
-        for name, value in before.items():
-            if value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = value
-
-
-@contextlib.contextmanager
-def throwaway_home() -> Iterator[None]:
-    """One empty home for the whole run: the user's own sign-in is neither read nor changed."""
-    with tempfile.TemporaryDirectory(prefix="placement-proof-") as home:
-        codex_home = Path(home, ".ragon")
-        codex_home.mkdir(mode=0o700)
-        with set_environment(HOME=home, CODEX_HOME=str(codex_home)):
-            yield
-
-
-def run_local(argv: Sequence[str], timeout: int, typed: str = "") -> Result:
-    """Runs a command here, `typed` on its stdin; its output (stdout and stderr) and exit code."""
+def run_local(argv: Sequence[str], timeout: int) -> Result:
+    """Runs a command here; its output (stdout and stderr) and exit code."""
     try:
         done = subprocess.run(
-            list(argv), input=typed, capture_output=True, text=True, timeout=timeout, check=False
+            list(argv), capture_output=True, text=True, timeout=timeout, check=False
         )
     except subprocess.TimeoutExpired as error:
         out = (error.stdout or b"") + (error.stderr or b"")
@@ -279,15 +237,18 @@ def case_preflight(proof: Proof) -> None:
         proof.check(a.dry_run or active.text.strip() == ACTIVE, f"the gate on {host} is active")
 
 
-def case_signed_in(proof: Proof) -> None:
-    """Case 2: the primary signed in to is dialled by name with the pin checked."""
+def case_remembered(proof: Proof) -> None:
+    """Case 2: the remembered primary is dialled by name with the pin checked."""
     a = proof.args
-    proof.check(proof.sign_in().code == 0, "the run is signed in to the primary")
+    proof.check(
+        proof.ragon("node", "use", a.primary_address).code == 0,
+        "the primary is the remembered node",
+    )
     proof.ragon("node", "remote", "place", "--clear")
     view = proof.view()
     proof.check(
         a.dry_run or next_session(view) is not None,
-        "place reaches the primary by name, pin checked",
+        "place reaches the remembered primary by name, pin checked",
     )
     by_address = proof.ragon(
         "node", "remote", "attach-check", address_url(a.primary_address, a.port)
@@ -353,18 +314,25 @@ def case_closed_gate(proof: Proof) -> None:
 def case_secondary_gate(proof: Proof) -> None:
     """Case 6: behind a secondary gate, a bare `--remote` still reaches the primary."""
     a = proof.args
-    secondary = address_url(a.secondary_address, a.port).replace("wss://", "https://").rstrip("/")
-    proof.say(f"  (DREAMFERENCE_VLLM_HOST={secondary})")
-    with set_environment(DREAMFERENCE_VLLM_HOST=secondary):
+    try:
+        proof.check(
+            proof.ragon("node", "use", a.secondary_address).code == 0,
+            "the secondary is the remembered node",
+        )
         started = proof.remote_session()
-    proof.check(
-        a.dry_run or session_notice(started.text) is not None,
-        "a bare --remote reaches the primary's placement",
-    )
-    proof.check(
-        a.dry_run or started.code == 0,
-        "the session started through the CA bundle (no TLS error)",
-    )
+        proof.check(
+            a.dry_run or session_notice(started.text) is not None,
+            "a bare --remote reaches the primary's placement",
+        )
+        proof.check(
+            a.dry_run or started.code == 0,
+            "the session started through the CA bundle (no TLS error)",
+        )
+    finally:
+        proof.check(
+            proof.ragon("node", "use", a.primary_address).code == 0,
+            "the primary is remembered again",
+        )
 
 
 def case_primary_down(proof: Proof) -> None:
@@ -388,7 +356,7 @@ def case_primary_down(proof: Proof) -> None:
 
 CASES: dict[str, Callable[[Proof], None]] = {
     "preflight": case_preflight,
-    "signed-in": case_signed_in,
+    "remembered": case_remembered,
     "refused-node": case_refused_node,
     "notice": case_notice,
     "closed-gate": case_closed_gate,
@@ -401,7 +369,7 @@ CONNECT_FAILED = "Could not connect and verify the node:"
 
 
 def address_url(address: str, default_port: int) -> str:
-    """A wss URL for the bare address, from any form a user may type."""
+    """A wss URL for the bare address, from any form `ragon node use` accepts."""
     host = address.strip()
     host = host.split("://", 1)[-1].split("/", 1)[0]
     port = str(default_port)
@@ -435,16 +403,11 @@ def parse(argv: Sequence[str]) -> argparse.Namespace:
         "--secondary-node", required=True, help="the secondary's node id, as place prints it"
     )
     parser.add_argument(
-        "--primary-address", required=True, help="the primary's address for ragon login"
+        "--primary-address", required=True, help="the primary's address for ragon node use"
     )
     parser.add_argument(
-        "--secondary-address",
-        required=True,
-        help="the secondary's address, for the case behind its gate",
+        "--secondary-address", required=True, help="the secondary's address for ragon node use"
     )
-    parser.add_argument("--fingerprint", required=True, help="as the primary's admin page shows it")
-    parser.add_argument("--username", required=True, help="a test account of the primary")
-    parser.add_argument("--password-file", type=Path, required=True, help="its password, mode 0600")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--ragon", default="ragon", help="the ragon binary on this client")
     parser.add_argument("--gate-unit", default=GATE_UNIT)
@@ -475,13 +438,12 @@ def main(argv: Sequence[str] | None = None, proof: Proof | None = None) -> int:
     proof = proof or Proof(args)
     proof.args = args
     try:
-        with throwaway_home():
-            for name in args.cases.split(","):
-                if not proof.budget_left():
-                    proof.check(False, f"the {args.budget_min}-minute budget ran out before {name}")
-                    break
-                proof.say(f"## {name}")
-                CASES[name](proof)
+        for name in args.cases.split(","):
+            if not proof.budget_left():
+                proof.check(False, f"the {args.budget_min}-minute budget ran out before {name}")
+                break
+            proof.say(f"## {name}")
+            CASES[name](proof)
     except KeyboardInterrupt:
         proof.check(False, "interrupted")
     finally:

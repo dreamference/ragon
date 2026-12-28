@@ -28,9 +28,6 @@ use tokio::io::AsyncReadExt;
 use tokio::io::AsyncWriteExt;
 use tower::ServiceExt;
 
-mod own_primary;
-use own_primary::base64url;
-
 const HOST: &str = "127.0.0.1:3100";
 const ORIGIN: &str = "http://127.0.0.1:3100";
 const BROWSER_COOKIE: &str = "ragon_browser_device";
@@ -65,7 +62,6 @@ fn node_with(tag: &str, port: u16, change: impl FnOnce(&mut Config)) -> (Scratch
     config.user_config = Some(dir.join("config.toml"));
     change(&mut config);
     let server = Server::new(config).unwrap();
-    own_primary::runs_on(&server, &dir);
     // A home served by an account, so the sign-in form is offered.
     std::fs::write(server.config.state_dir.join("served-account.json"), r#"{"user_id":"7","username":"ann"}"#).unwrap();
     (Scratch { dir, revoked }, server)
@@ -183,8 +179,20 @@ fn app_signed_in_as(server: &Server, user_id: &str) -> String {
 }
 
 fn write_auth(server: &Server, user_id: &str, token: &str) {
-    let codex_home = &server.config.codex_home;
-    own_primary::sign_in(codex_home.parent().unwrap(), codex_home, user_id, token);
+    let tokens = serde_json::json!({ "account_id": user_id, "access_token": token, "refresh_token": "r" });
+    let auth = serde_json::json!({ "version": 2, "active": "p", "entries": { "p": { "tokens": tokens } } });
+    std::fs::create_dir_all(&server.config.codex_home).unwrap();
+    std::fs::write(server.config.codex_home.join("auth.json"), auth.to_string()).unwrap();
+}
+
+fn base64url(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let bits = chunk.iter().fold(0u32, |bits, byte| bits << 8 | u32::from(*byte)) << (8 * (3 - chunk.len()));
+        out.extend((0..=chunk.len()).map(|at| DIGITS[(bits >> (18 - 6 * at)) as usize & 63] as char));
+    }
+    out
 }
 
 /// A code as the app's main process writes one (desktop/electron/src/automations.ts), good for `secs`.
@@ -587,18 +595,6 @@ async fn with_accounts_on_the_app_needs_a_live_sign_in_to_the_served_account() {
     let token = app_signed_in_as(&server, "8");
     write_auth(&server, "7", &token);
     refused("another account's token").await;
-    // The same account and token, of a home that is signed in to another primary, to one of the same
-    // id with another authority, or that has no record of its primary.
-    let token = app_signed_in_as(&server, "7");
-    let home = &server.config.codex_home;
-    let own = own_primary::authority(&scratch.dir);
-    own_primary::sign_in_to(home, (own_primary::OTHER, &own), "7", &token);
-    refused("another primary's sign-in").await;
-    own_primary::sign_in_to(home, (own_primary::OWN, &"ab".repeat(32)), "7", &token);
-    refused("a sign-in under another authority").await;
-    write_auth(&server, "7", &token);
-    std::fs::remove_file(home.join("primary.json")).unwrap();
-    refused("no record of the primary").await;
 
     // A home that names no account at all, with accounts on by default or by a broken file.
     let served = server.config.state_dir.join(server::SERVED_ACCOUNT);

@@ -126,7 +126,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [device, setDevice] = useState<Device | null>(null);
   const [code, setCode] = useState("");
-  const [closed, setClosed] = useState<"remoteClosed" | "remoteReplaced" | null>(null);
+  const [closed, setClosed] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   /** Counts the ended connections: a failed message goes back only into the chat it was written in. */
@@ -148,7 +148,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
         setDevice(null);
         dispatch({ type: "clear" });
         setText("");
-        setClosed(event.replaced ? "remoteReplaced" : "remoteClosed");
+        setClosed(true);
       } else {
         dispatch({ type: "notification", notification: event.notification as ServerNotification });
       }
@@ -183,7 +183,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   };
   const open = (id: string) => run(async () => {
     const result = await remoteSessions.open<{ device: Device; threads: Thread[] }>(id);
-    setClosed(null);
+    setClosed(false);
     dispatch({ type: "clear" });
     dispatch({ type: "threads", list: result.threads });
     setDevice(result.device);
@@ -218,7 +218,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   };
   return (
     <SettingCard title={t("controlOthers")}>
-      {closed && <p role="status">{t(closed)}</p>}
+      {closed && <p role="status">{t("remoteClosed")}</p>}
       {device ? (
         <>
           <p>{withParts(t("runningOn"), { device: <strong>{device.name}</strong> })}</p>

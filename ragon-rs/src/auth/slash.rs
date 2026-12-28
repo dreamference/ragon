@@ -3,7 +3,7 @@
 //!
 //! Patch `0039` adds `/whoami`, `/password`, `/apikey`, `/sessions`, `/users` and `/delete-account`
 //! to the TUI with one dispatch arm into [`command`]. Everything that decides what is asked or how
-//! an answer reads is pure ([`plan`], [`render`], [`account_from_entry`]); only [`command`] touches
+//! an answer reads is pure ([`plan`], [`render`], [`account_from_auth`]); only [`command`] touches
 //! the file, the environment and the network.
 
 use std::time::Duration;
@@ -11,9 +11,10 @@ use std::time::Duration;
 use super::strings::{self, Key};
 
 use base64::Engine;
+use ragon_remote_node::primary_trust::Trust;
 use serde_json::{Value, json};
 
-/// What the stored sign-in says about the signed-in user.
+/// What the active `auth.json` entry says about the signed-in user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     /// The username (the `email` claim holds it, spec §5.3).
@@ -22,6 +23,8 @@ pub struct Account {
     pub role: String,
     /// The node's name (the `primary_name` claim), when the token has one.
     pub node: Option<String>,
+    /// The bearer token the gate sees: the access token, else the stored API key.
+    pub bearer: Option<String>,
 }
 
 /// One request to the gate.
@@ -49,14 +52,22 @@ pub(super) fn claims(token: &str) -> Option<Value> {
     serde_json::from_slice(&payload).ok()
 }
 
-/// The signed-in account of a stored credential. `None` when nobody is signed in with a token.
-pub fn account_from_entry(entry: &Value) -> Option<Account> {
+/// The signed-in account from the text of `auth.json`: the active entry of a version 2 file, or
+/// the single entry of an older one. `None` when nobody is signed in with a token.
+pub fn account_from_auth(text: &str) -> Option<Account> {
+    let file: Value = serde_json::from_str(text).ok()?;
+    let entry = match file.get("entries") {
+        Some(entries) => entries.get(file.get("active")?.as_str()?)?,
+        None => &file,
+    };
     let claims = claims(entry.pointer("/tokens/id_token")?.as_str()?)?;
     let text = |value: Option<&Value>| value.and_then(Value::as_str).filter(|v| !v.is_empty()).map(str::to_string);
+    let bearer = text(entry.pointer("/tokens/access_token")).or_else(|| text(entry.get("OPENAI_API_KEY")));
     Some(Account {
         user: text(claims.get("email"))?,
         role: text(claims.pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type")).unwrap_or_else(|| "user".to_string()),
         node: text(claims.pointer("/https:~1~1ragon.dev~1auth/primary_name")),
+        bearer,
     })
 }
 
@@ -69,12 +80,12 @@ pub fn item(account: Option<&Account>) -> Option<String> {
     })
 }
 
-/// The account this session started with; none after it was replaced elsewhere.
 fn read_account() -> Option<Account> {
-    account_from_entry(&super::store::session_read(&super::ragon_home()?).ok()??)
+    let home = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| ragon_node_locator::home_dir().map(|home| home.join(".ragon")))?;
+    account_from_auth(&std::fs::read_to_string(home.join("auth.json")).ok()?)
 }
 
-/// The Account item for the status line.
+/// The Account item for the status line, read from the active entry of `auth.json`.
 pub fn status_item() -> Option<String> {
     item(read_account().as_ref())
 }
@@ -214,23 +225,38 @@ pub fn render(cmd: &str, status: u16, body: &str) -> Vec<String> {
     lines
 }
 
-fn send(gate: &str, request: &Request) -> Result<(u16, String), String> {
-    let silent = || "the node did not answer".to_string();
+fn send(gate: &str, request: &Request, bearer: Option<&str>) -> Result<(u16, String), String> {
     let method = reqwest::Method::from_bytes(request.method.as_bytes()).map_err(|e| e.to_string())?;
-    let home = super::ragon_home().ok_or_else(silent)?;
-    // Only the primary that this session proved gets a credential.
-    let peer = super::prove::session(&home, gate).ok_or_else(silent)?;
-    let mut call = peer.request(method, &request.path).map_err(|e| e.to_string())?.timeout(Duration::from_secs(10));
-    if let Some(bearer) = peer.bearer(&home) {
-        call = call.bearer_auth(bearer);
-    }
-    if let Some(body) = &request.body {
-        call = call.json(body);
-    }
+    let url = format!("{}{}", gate.trim_end_matches('/'), request.path);
+    let file = std::env::var_os(super::CA_ENV).map(std::path::PathBuf::from);
+    // At a proven door the paired authority alone, as in every client of the session.
+    let alone = file.as_deref().is_some_and(super::pin::is_of_door);
+    let node = file.as_deref().and_then(super::pin::node_of);
+    // The file of a remote session holds two authorities and names no primary: what was met at this gate does.
+    let met = if node.is_none() { crate::proxy::trust_at(gate) } else { None };
+    let at_door = super::pin::shows_door(gate);
+    let ca = file.and_then(|path| std::fs::read(path).ok());
+    let request = request.clone();
+    let bearer = bearer.map(str::to_string);
     // Its own thread and runtime: the TUI calls in from inside Codex's runtime, which cannot block.
     std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
         runtime.block_on(async {
+            let mut client = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10));
+            if let (Some(_), Some(pem)) = (&node, &ca) {
+                client = crate::proxy::trusting(client, &Trust { pem: pem.clone(), node, at_door, system: !alone, any_name: false });
+            } else if let Some(trust) = &met {
+                client = crate::proxy::trusting(client, trust);
+            } else if let Some(cert) = ca.and_then(|pem| reqwest::Certificate::from_pem(&pem).ok()) {
+                client = client.tls_built_in_root_certs(!alone).add_root_certificate(cert);
+            }
+            let mut call = crate::proxy::bound_for(&url, client).build().map_err(|e| e.to_string())?.request(method, url);
+            if let Some(bearer) = bearer {
+                call = call.bearer_auth(bearer);
+            }
+            if let Some(body) = &request.body {
+                call = call.json(body);
+            }
             let response = call.send().await.map_err(|_| "the node did not answer".to_string())?;
             let status = response.status().as_u16();
             Ok((status, response.text().await.unwrap_or_default()))
@@ -258,7 +284,8 @@ pub fn command(cmd: &str, args: &str) -> Vec<String> {
     let Some(gate) = std::env::var(super::ISSUER_ENV).ok().filter(|g| !g.is_empty()) else {
         return vec![strings::t(Key::NoAccounts).to_string()];
     };
-    match send(&gate, &request) {
+    let bearer = std::env::var(super::API_KEY_ENV).ok().filter(|k| !k.is_empty()).or_else(|| account.as_ref().and_then(|a| a.bearer.clone()));
+    match send(&gate, &request, bearer.as_deref()) {
         Ok((status, body)) => render(cmd, status, &body),
         Err(error) => vec![format!("/{cmd}: {error}")],
     }

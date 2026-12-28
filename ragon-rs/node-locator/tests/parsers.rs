@@ -3,6 +3,7 @@
 
 use ragon_node_locator::*;
 use std::ffi::OsString;
+use std::time::Duration;
 
 const ID: &str = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b001";
 
@@ -102,6 +103,18 @@ fn the_windows_state_folder_needs_a_non_empty_program_data() {
     let dir = windows_state_dir(Some(OsString::from("C:\\ProgramData"))).unwrap();
     assert!(dir.ends_with("Ragon"));
     assert!(dir.starts_with("C:\\ProgramData"));
+}
+
+#[test]
+fn the_quickest_answer_wins_and_a_silent_node_never_does() {
+    let ms = |n| Some(Duration::from_millis(n));
+    assert_eq!(least_loaded(&[]), None);
+    assert_eq!(least_loaded(&[("a", None), ("b", None)]), None);
+    assert_eq!(least_loaded(&[("a", None), ("b", ms(90))]), Some(1));
+    assert_eq!(least_loaded(&[("a", ms(30)), ("b", ms(20)), ("c", ms(40))]), Some(1));
+    // a tie goes to the smaller key, whatever the order
+    assert_eq!(least_loaded(&[("b", ms(5)), ("a", ms(5))]), Some(1));
+    assert_eq!(least_loaded(&[("a", ms(5)), ("b", ms(5))]), Some(0));
 }
 
 fn status(peers: &str) -> String {

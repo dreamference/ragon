@@ -8,9 +8,6 @@ extern crate ragon_test_home_macros;
 #[cfg(test)]
 #[path = "../test_home.rs"]
 mod launcher_test_home;
-#[path = "support/tls_gate.rs"]
-#[allow(dead_code)]
-mod tls_gate;
 
 use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::net::TcpListener;
@@ -20,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use base64::Engine;
 use codex_login::{AuthCredentialsStoreMode, AuthKeyringBackendKind, AuthManager};
 use ragon_launcher::auth::commands::{self, Io};
-use ragon_launcher::auth::{self, pin};
+use ragon_launcher::auth::{self, switcher};
 use serde_json::{Value, json};
 
 fn tempdir(name: &str) -> PathBuf {
@@ -48,7 +45,6 @@ fn token_set(user: &str, generation: u64) -> Value {
     let token = jwt(json!({
         "iss": "stub", "sub": format!("uid-{user}"), "aud": "ragon", "iat": exp - 3600, "exp": exp,
         "preferred_username": user, "generation": generation,
-        "https://ragon.dev/auth": {"org": "p1"},
         "https://api.openai.com/auth": {
             "chatgpt_plan_type": "user", "chatgpt_user_id": format!("uid-{user}"),
             "chatgpt_account_id": format!("uid-{user}"), "user_id": format!("uid-{user}"),
@@ -62,7 +58,7 @@ struct Stub {
     seen: Arc<Mutex<Vec<Value>>>,
 }
 
-/// One stub primary for the test.
+/// One stub primary for the binary, its refresh URL set before any test runs.
 fn stub() -> &'static Stub {
     static STUB: OnceLock<Stub> = OnceLock::new();
     STUB.get_or_init(|| {
@@ -96,7 +92,7 @@ fn stub() -> &'static Stub {
                 let (method, path) = (parts.next().unwrap().to_string(), parts.next().unwrap().to_string());
                 let grant = body["grant_type"].as_str().unwrap_or_default().to_string();
                 let (status, answer) = match (method.as_str(), path.as_str(), grant.as_str()) {
-                    ("GET", "/ragon/v1/info", _) => (200, json!({"node_id": "p1", "node_name": "box", "primary_id": "p1", "primary_name": "box", "accounts": true, "follows": null})),
+                    ("GET", "/ragon/v1/info", _) => (200, json!({"node_id": "n1", "node_name": "box", "primary_id": "p1", "primary_name": "box", "accounts": true})),
                     ("POST", "/oauth/token", "password") => (200, token_set(body["username"].as_str().unwrap_or_default(), 0)),
                     ("POST", "/oauth/token", "refresh_token") => {
                         let user = body["refresh_token"].as_str().unwrap_or_default().strip_prefix("rt-").unwrap_or_default().to_string();
@@ -113,10 +109,11 @@ fn stub() -> &'static Stub {
                 let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
             }
         });
-        let front = tls_gate::TlsGate::before(&gate);
-        // SAFETY: each test runs in a process of its own.
-        unsafe { std::env::set_var("RAGON_CLUSTER_FINGERPRINT", pin::fingerprint(&front.ca_pem)) };
-        Stub { gate: front.gate, seen }
+        // What the launcher hands Codex for every run (auth::start).
+        for (key, value) in auth::codex_env(&gate, None, None, None) {
+            unsafe { std::env::set_var(key, value) };
+        }
+        Stub { gate, seen }
     })
 }
 
@@ -131,9 +128,7 @@ async fn sign_in(user: &str, home: &Path) {
     assert_eq!(outcome.code, 0, "{}", String::from_utf8_lossy(&out));
 }
 
-/// Codex as the launcher starts it.
 async fn codex(home: &Path) -> Arc<AuthManager> {
-    assert!(auth::start(&stub().gate, home, false).await.unwrap(), "the primary has accounts");
     AuthManager::shared(
         home.to_path_buf(),
         false,
@@ -147,7 +142,7 @@ async fn codex(home: &Path) -> Arc<AuthManager> {
 }
 
 fn stored(home: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(home.join("auth.json")).unwrap()).unwrap()
+    switcher::read_state(home).unwrap().entries["p1"].clone()
 }
 
 fn refreshes(user: &str) -> usize {
@@ -177,4 +172,26 @@ async fn codex_refreshes_an_expired_password_sign_in() {
     recovery.next().await.expect("the recovery reloads");
     recovery.next().await.expect("then refreshes at the gate");
     assert_eq!(refreshes("ann"), 2);
+}
+
+#[test]
+async fn an_rc_sign_in_without_account_id_is_refreshed_once_repaired() {
+    let home = tempdir("repair");
+    sign_in("bob", &home).await;
+    // What 0.9.9-rc.1 to rc.3 stored.
+    let mut entry = stored(&home);
+    entry["tokens"]["account_id"] = Value::Null;
+    switcher::save_entry(&home, "p1", entry).unwrap();
+
+    let error = codex(&home).await.refresh_token().await.expect_err("no account id, no refresh");
+    assert!(error.to_string().contains("another account"), "{error}");
+    assert_eq!(refreshes("bob"), 0);
+
+    // The launcher's start repairs the file before Codex reads it.
+    assert!(switcher::fill_account_ids(&home).unwrap());
+    assert_eq!(stored(&home)["tokens"]["account_id"], "uid-bob");
+    assert!(!switcher::fill_account_ids(&home).unwrap(), "nothing left to repair");
+    let auth = codex(&home).await.auth().await.expect("signed in");
+    assert_eq!(payload(&auth.get_token().unwrap())["generation"], 1);
+    assert_eq!(refreshes("bob"), 1);
 }

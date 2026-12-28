@@ -245,7 +245,8 @@ fn the_lines_say_what_happened() {
 async fn a_sign_in_refused_over_plain_http_says_so() {
     let gate = serve("403 Forbidden", REFUSAL);
     let home = home("signin");
-    let message = commands::connect(&gate, &home).await.err().unwrap().to_string();
+    let primary = commands::connect(&gate, &home).await.unwrap();
+    let message = primary.sign_in("ada", "pw").await.unwrap().unwrap_err();
     assert!(message.contains("https only"), "{message}");
     assert!(!message.contains("answered 403"), "{message}");
 }
