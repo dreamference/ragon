@@ -19,9 +19,14 @@ def jobs(name):
 
 def test_release_cannot_build():
     dispatch = jobs("release.yml")
-    assert dispatch["promote"]["if"] == "inputs.version == '0.9.12' && !inputs.winget_refresh && !inputs.prerelease"
+    assert (
+        dispatch["promote"]["if"]
+        == "inputs.version == '0.9.12' && !inputs.winget_refresh && !inputs.prerelease"
+    )
     assert dispatch["promote"]["uses"] == "./.github/workflows/release-promote.yml"
-    assert dispatch["validate"]["if"] == "${{ !inputs.winget_refresh && inputs.version != '0.9.12' }}"
+    assert (
+        dispatch["validate"]["if"] == "${{ !inputs.winget_refresh && inputs.version != '0.9.12' }}"
+    )
     assert dispatch["mac-clients"]["needs"] == "validate"
     assert "validate" in dispatch["build"]["needs"]
     assert "if" not in dispatch["build"] and "if" not in dispatch["mac-clients"]
@@ -34,12 +39,19 @@ def test_release_cannot_build():
     # New executable steps, transitive scripts and reusable build workflows must be reviewed.
     # Pin the complete executable plan, including step env, with and helper contents.
     digest = hashlib.sha256(json.dumps(release, sort_keys=True).encode())
-    for name in ("verify_promotion.sh", "promote_engine_tags.sh", "promotion_checksums.py"):
+    for name in (
+        "verify_promotion.sh",
+        "promote_engine_tags.sh",
+        "promotion_checksums.py",
+        "release_workflow_files.py",
+    ):
         digest.update((ROOT / "scripts" / name).read_bytes())
-    assert digest.hexdigest() == "cad5e56296776f8cb328f8242d8b1252153f77439e8be3fa0aeb38e4b0f7334f"
+    assert digest.hexdigest() == "f98b3ab5ef864eed5a4ca3eb25c76e97cfa0b14bf7b54a35f8e1e29828dfe0d1"
 
 
-@pytest.mark.parametrize("mutate", ["none", "asset", "manifest", "both", "extra", "wrong-head", "public"])
+@pytest.mark.parametrize(
+    "mutate", ["none", "asset", "manifest", "both", "extra", "wrong-head", "public"]
+)
 def test_verify_private_draft(tmp_path, mutate):
     head = "b" * 40
     tag = "candidate-0.9.12-" + head[:12]
@@ -62,12 +74,76 @@ def test_verify_private_draft(tmp_path, mutate):
         ' download) cp "$FIXTURE"/* "$7/";;\n *) exit 9;;\nesac\n'
     )
     gh.chmod(0o755)
-    metadata = dict(targetCommitish="a" * 40 if mutate == "wrong-head" else head,
-                    tagName=tag, isDraft=mutate != "public")
+    metadata = {
+        "targetCommitish": "a" * 40 if mutate == "wrong-head" else head,
+        "tagName": tag,
+        "isDraft": mutate != "public",
+    }
     result = subprocess.run(
         ["bash", ROOT / "scripts/verify_promotion.sh", "draft", tmp_path / "download"],
-        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "METADATA": json.dumps(metadata),
-             "GH_REPO": "test/fixture", "PROVEN_SUMS": proof, "CANDIDATE_SHA": head, "FIXTURE": str(fixture)},
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "METADATA": json.dumps(metadata),
+            "GH_REPO": "test/fixture",
+            "PROVEN_SUMS": proof,
+            "CANDIDATE_SHA": head,
+            "FIXTURE": str(fixture),
+        },
         check=False,
     )
     assert (result.returncode == 0) == (mutate == "none")
+
+
+@pytest.mark.parametrize("phase", ["draft", "sealed", "published", "ambiguous", "foreign"])
+def test_resume_requires_one_release_at_the_proven_commit(tmp_path, phase):
+    head = "b" * 40
+    candidate = "candidate-0.9.12-" + head[:12]
+    tag = "v0.9.12" if phase == "published" else candidate
+    draft = phase != "published"
+    assets = tmp_path / "assets"
+    assets.mkdir()
+    (assets / "cli.gz").write_bytes(b"packaged")
+    manifest = f"{hashlib.sha256(b'packaged').hexdigest()}  cli.gz\n".encode()
+    (assets / "SHA256SUMS").write_bytes(manifest)
+    if phase in ("sealed", "published"):
+        (assets / "SHA256SUMS.sig").write_bytes(b"detached")
+    listing = {
+        "tag_name": tag,
+        "draft": draft,
+        "target_commitish": "a" * 40 if phase == "foreign" else head,
+        "assets": [{"name": f.name} for f in assets.iterdir()],
+    }
+    gh = tmp_path / "gh"
+    gh.write_text(
+        '#!/bin/sh\ncase "$*" in\n'
+        "  *matching-refs*) exit 0;;\n"
+        '  *commits/v0.9.12*) echo "$CANDIDATE_SHA";;\n'
+        '  api*) echo "$LISTING";;\n'
+        '  "release view"*) echo "$METADATA";;\n'
+        '  "release download"*) cp "$FIXTURE"/* "$7/";;\n'
+        "  *) exit 99;;\nesac\n"
+    )
+    gh.chmod(0o755)
+    output = tmp_path / "outputs"
+    result = subprocess.run(
+        ["bash", ROOT / "scripts/verify_promotion.sh", "resume", tmp_path / "download"],
+        env={
+            **os.environ,
+            "PATH": f"{tmp_path}:{os.environ['PATH']}",
+            "GH_REPO": "test/fixture",
+            "CANDIDATE_SHA": head,
+            "PROVEN_SUMS": hashlib.sha256(manifest).hexdigest(),
+            "GITHUB_OUTPUT": str(output),
+            "FIXTURE": str(assets),
+            "LISTING": json.dumps([[listing] * (2 if phase == "ambiguous" else 1)]),
+            "METADATA": json.dumps({"targetCommitish": head, "tagName": tag, "isDraft": draft}),
+        },
+        check=False,
+    )
+    if phase in ("foreign", "ambiguous"):
+        assert result.returncode != 0
+        assert not output.exists()
+    else:
+        assert result.returncode == 0
+        assert output.read_text().strip() == f"phase={phase}"

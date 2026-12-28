@@ -177,7 +177,17 @@ def main() -> int:
     with TemporaryDirectory(
         prefix="ragon-desktop-signin-", ignore_cleanup_errors=sys.platform == WINDOWS
     ) as root:
-        return 0 if asyncio.run(check(args.app.resolve(), os.environ.get("RAGON_DISPLAY_VERSION") or args.version, Path(root))) else 1
+        return (
+            0
+            if asyncio.run(
+                check(
+                    args.app.resolve(),
+                    os.environ.get("RAGON_DISPLAY_VERSION") or args.version,
+                    Path(root),
+                )
+            )
+            else 1
+        )
 
 
 if __name__ == "__main__":

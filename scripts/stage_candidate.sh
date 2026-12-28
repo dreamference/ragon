@@ -28,7 +28,7 @@ fi
 )
 previous=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
 gh release view "$previous" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name | select(. != "SHA256SUMS" and . != "SHA256SUMS.sig")' > previous-assets
-flags=()
+flags=(--require ragon-rescue-aarch64-unknown-linux-gnu.gz --require ragon-rescue-x86_64-unknown-linux-gnu.gz)
 for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-pc-windows-msvc; do
   flags+=(--require "ragon-rescue-$target.gz" --require "ragon-telemetry-export-$target.gz")
 done
@@ -38,5 +38,10 @@ python3 scripts/release_asset_check.py --previous-assets previous-assets --previ
 jq -e '.model.engines.ragon | {engine_commit, images}' ragon-rs/vectors/model-registry.json > payload/engine-images.json
 python3 scripts/promotion_checksums.py write payload SHA256SUMS
 tag="candidate-0.9.12-${GITHUB_SHA:0:12}"
+existing=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+if grep -Fxq "$tag" <<<"$existing"; then
+  echo "A release already exists for $tag" >&2
+  exit 1
+fi
 python3 scripts/release_notes.py --version 0.9.12 > notes.md
 gh release create "$tag" -R "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "Ragon 0.9.12+g${GITHUB_SHA:0:12}" --notes-file notes.md payload/* SHA256SUMS

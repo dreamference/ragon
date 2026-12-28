@@ -323,7 +323,7 @@ jobs:
           pip install build
           if [[ -n "$RAGON_DISPLAY_VERSION" ]]; then
             [[ "$RAGON_DISPLAY_VERSION" == "$VERSION+g${GITHUB_SHA:0:12}" ]]
-            printf '\n__version__ = "%s"\n' "$RAGON_DISPLAY_VERSION" >> dreamference/__init__.py
+            printf '\n__display_version__ = "%s"\n' "$RAGON_DISPLAY_VERSION" >> dreamference/__init__.py
           fi
           python -m build
           # The installer for a machine with no checkout (README, "Install from a release"): it
@@ -335,6 +335,25 @@ jobs:
           # embedded in the two scripts, which travel beside the installers and are listed in the
           # signed SHA256SUMS with them.
           python scripts/fit_embed.py --release "$VERSION" --out dist
+      - name: Check release identity from the installed candidate wheel
+        if: inputs.display_version != ''
+        run: |
+          python -m venv "$RUNNER_TEMP/wheel-env"
+          py="$RUNNER_TEMP/wheel-env/bin/python"
+          "$py" -m pip install --no-deps dist/*.whl
+          "$py" -m pip install rich pyyaml toml requests
+          cd "$RUNNER_TEMP"
+          "$py" - <<'PYTHON'
+          import os
+          from dreamference import __display_version__, __version__
+          from dreamference.admin.update_power_actions import AdminUpdatePowerActions
+          from dreamference.node.fleet_bundle import FleetBundle
+          from dreamference.node.node_advertiser import NodeAdvertiser
+          assert __display_version__ == os.environ["RAGON_DISPLAY_VERSION"]
+          assert __version__ == NodeAdvertiser.version() == os.environ["VERSION"]
+          assert FleetBundle.expected_version() == f"v{__version__}"
+          assert AdminUpdatePowerActions._installed_version() == __version__
+          PYTHON
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: python-dist
