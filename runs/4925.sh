@@ -28,6 +28,11 @@ export CARGO_BUILD_JOBS=${JOBS:-8} PYTHONPATH=$tree
 mkdir -p "$work/home/.local/bin" || exit 1
 export HOME=$work/home
 rm -rf "$tree" && mkdir "$tree" && git archive HEAD | tar -x -m -C "$tree" || exit 1
+# The export and the pinned V8 read the submodule there, in every part of the launcher.
+if [ "$system" = unix ]; then
+    rmdir "$tree/codex" 2> /dev/null
+    ln -sfn "$codex" "$tree/codex"
+fi
 result=PASS
 
 fail() {
@@ -126,8 +131,6 @@ for part in $parts; do
         [ "$system" = windows ] || run watchdog watchdog --no-fail-fast
         ;;
     launcher)
-        rmdir "$tree/codex" 2> /dev/null
-        ln -sfn "$codex" "$tree/codex"
         if [ "$(git -C "$codex" rev-parse HEAD)" != "$pin" ] || ! export_workspace; then
             fail "no exported workspace; CODEX must be at $pin"
             continue
