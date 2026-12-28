@@ -334,6 +334,7 @@ def check_service(tmp_path, service, occupied, front, span=0):
     )
     if (
         not conflict
+        or (span and not re.search(r"no free port|ephemeral ports?", output, re.I))
         or (not span and not re.search(rf"\b{occupied}\b", output))
         or not REMEDY.search(output)
     ):
@@ -383,26 +384,14 @@ def test_advisor_ports_fit_together():
         "advisor",
         "gate",
         "gate-tls",
-        *(
-            pytest.param(
-                service,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    raises=MissingAdviceError,
-                    reason="bug #4867: bind error lacks port or recovery step",
-                ),
-            )
-            for service in (
-                "accounts",
-                "accounts-secondary",
-                "diffusion",
-                "gmail",
-                "images",
-                "embedding",
-                "speech",
-                "siglip",
-            )
-        ),
+        "accounts",
+        "accounts-secondary",
+        "diffusion",
+        "gmail",
+        "images",
+        "embedding",
+        "speech",
+        "siglip",
     ],
 )
 def test_occupied_service_port(tmp_path, service):
@@ -416,14 +405,7 @@ def test_occupied_service_port(tmp_path, service):
     [
         "advisor-link",
         "gate-link",
-        pytest.param(
-            "siglip-images",
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=MissingAdviceError,
-                reason="bug #4867: image listener exits silently",
-            ),
-        ),
+        "siglip-images",
     ],
 )
 def test_occupied_second_port(tmp_path, service):

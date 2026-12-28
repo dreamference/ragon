@@ -104,9 +104,6 @@ def advice(output, port):
         raise MissingAdviceError(output)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
-)
 @pytest.mark.parametrize("service", ["names", "search", "watch", "native-advisor"])
 def test_native_listener_conflict(tmp_path, built_example, service):
     with socket.socket() as holder:
@@ -216,9 +213,6 @@ def chat_command(service, binary, port, home):
     return [binary, "chat", "serve"]
 
 
-@pytest.mark.xfail(
-    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
-)
 @pytest.mark.parametrize(
     "service",
     [
@@ -263,9 +257,6 @@ def test_native_sidecar_conflict(service, tmp_path, built_example):
         advice(result(command, port, tmp_path), port)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
-)
 @pytest.mark.parametrize("held", ["public", "tunnel"])
 def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
     binary = executable("RAGON_KAKAO_RELAY_BINARY", built_example)
@@ -285,9 +276,6 @@ def test_relay_unwinds_on_port_conflict(held, tmp_path, built_example):
         advice(result([binary, str(settings)], occupied, tmp_path, free), occupied)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
-)
 @pytest.mark.own_lan_address
 def test_matrix_sidecar_health_conflict(tmp_path, built_example, request):
     from dreamference.vllm_server.model_gate_tls import ModelGateTls
@@ -420,9 +408,6 @@ def test_public_web_port_conflict(held, tmp_path, built_example):
         advice(result(cmd, occupied, tmp_path, free), occupied)
 
 
-@pytest.mark.xfail(
-    strict=True, raises=MissingAdviceError, reason="bug #4867: bind error lacks recovery guidance"
-)
 def test_native_accounts_forwarder_port_conflict(tmp_path, built_example):
     binary = executable("RAGON_WEB_SIDECAR_EXAMPLE", built_example)
     certificate(tmp_path)
