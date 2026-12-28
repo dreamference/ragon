@@ -283,9 +283,11 @@ fn start_status_stop_without_a_service() {
         "service", "service_state", "supervisor", "state", "supervisor_pid", "engine_pid", "url", "probe", "restarts",
         "last_exit", "next_start_s", "last_error", "updated",
     ];
-    // macOS: the power source follows the shared keys.
+    // macOS: the power source and the chip follow the shared keys.
     if cfg!(target_os = "macos") {
-        expected.push("power");
+        expected.extend(["power", "chip"]);
+        let brand = ragon_supervisor::mac_chip::brand();
+        assert!(text.ends_with(&format!("\n{}\n", ragon_supervisor::mac_chip::status_line(brand.as_deref()))), "{text}");
         assert!(text.contains("\nservice_state: not installed\n"), "{text}");
     }
     assert_eq!(keys, expected);

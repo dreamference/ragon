@@ -19,6 +19,20 @@ const admin: Session = {
 };
 
 describe("T15 dashboard and fleet table (row A26)", () => {
+  it("shows that a node's chip is untested, on that node only", async () => {
+    const { transport } = mockFleet(2, {
+      overrides: {
+        0: { gpuName: "Apple M4 Pro", gpuInUse: true, gpuUntested: true },
+        1: { gpuName: "Apple M5 Max", gpuInUse: true, gpuUntested: false },
+      },
+    });
+    await dashboardFor(transport).load();
+    const html = render(h(AdminShell, { session: admin, transport, modes: null }));
+    expect(html).toContain("Apple M4 Pro · in use · untested chip</dd>");
+    expect(html).toContain("Apple M5 Max · in use</dd>");
+    expect(html.match(/untested chip/g)).toHaveLength(1);
+  });
+
   it("mounts Dashboard first in AdminShell with 3 mocked nodes as cards showing every RQ-11.1 field", async () => {
     const { transport } = mockFleet(3, {
       overrides: {

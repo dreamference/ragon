@@ -354,11 +354,13 @@ def test_a_mac_that_cannot_be_a_node_is_refused_before_any_change(
     assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
 
 
-def test_older_apple_silicon_with_enough_memory_is_admitted_as_slower(tmp_path, release_server):
+def test_older_apple_silicon_with_enough_memory_is_admitted_as_untested(tmp_path, release_server):
     result = dry_run(tmp_path, release_server, FAKE_CHIP="Apple M3 Ultra", FAKE_MEM_GB="192")
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "✅ Apple M3 Ultra (supported, slower" in result.stdout
-    assert "M3 and M4 with enough memory: supported, slower (expected, not proven)" in result.stdout
+    note = installer_constant("MAC_UNTESTED_NOTE")
+    assert f"⚠️  Apple M3 Ultra. {note}" in result.stdout
+    assert "✅ Apple M3" not in result.stdout and "supported, slower" not in result.stdout
+    assert "ask you to confirm the untested chip" in result.stdout
     assert "❌" not in result.stdout
 
 
@@ -443,6 +445,7 @@ def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mod
         tmp_path,
         release_server,
         "--no-model",
+        "--accept-untested-chip",
         FAKE_CHIP="Apple M3 Ultra",
         FAKE_MEM_GB="192",
         RAGON_MAC_MODE=mode,
@@ -454,6 +457,98 @@ def test_the_mode_reaches_the_service_through_sudo(tmp_path, release_server, mod
     if mode == "standard":
         assert "RAGON_MAC_MODE" not in sudo
     assert f"(ragon server install, mode {mode})" in result.stdout
+
+
+CONFIRM = "Install the node on this untested chip? [y/N]"
+UNTESTED = [("Apple M4 Pro", "48"), ("Apple M3 Max", "64")]
+
+
+def nothing_was_installed(tmp_path, result):
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "Nothing was installed." in result.stderr
+    assert not (tmp_path / "sudo.log").exists() and not (tmp_path / ".local").exists()
+    assert not (tmp_path / "mac").exists()
+    return True
+
+
+@pytest.mark.parametrize("chip, gb", UNTESTED)
+def test_an_untested_chip_is_installed_after_one_yes(tmp_path, release_server, chip, gb):
+    # The question comes before "first machine or one more", which the `1` answers.
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        terminal_input="",
+        kind="y\n1\n",
+        FAKE_CHIP=chip,
+        FAKE_MEM_GB=gb,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert installer_constant("MAC_UNTESTED_NOTE") in result.stdout
+    assert result.stdout.count(CONFIRM) == 1
+    assert (tmp_path / "mac/lib/engine/bin/ragon-serve").is_file()
+
+
+@pytest.mark.parametrize("answer", ["n\n", "\n", "1\n"])
+@pytest.mark.parametrize("chip, gb", UNTESTED)
+def test_an_untested_chip_without_a_yes_installs_nothing(
+    tmp_path, release_server, chip, gb, answer
+):
+    result = installed(
+        tmp_path,
+        release_server,
+        "--no-model",
+        terminal_input="",
+        kind=answer,
+        FAKE_CHIP=chip,
+        FAKE_MEM_GB=gb,
+    )
+    assert nothing_was_installed(tmp_path, result)
+    assert CONFIRM in result.stdout and "was not confirmed" in result.stderr
+
+
+@pytest.mark.parametrize("chip, gb", UNTESTED)
+def test_an_untested_chip_needs_the_flag_where_nobody_can_confirm(
+    tmp_path, release_server, chip, gb
+):
+    env = {"FAKE_CHIP": chip, "FAKE_MEM_GB": gb}
+    refused = installed(tmp_path, release_server, "--no-model", **env)
+    assert nothing_was_installed(tmp_path, refused)
+    assert installer_constant("MAC_UNTESTED_NOTE") in refused.stdout
+    assert "--accept-untested-chip" in refused.stderr
+    taken = installed(tmp_path, release_server, "--no-model", "--accept-untested-chip", **env)
+    assert taken.returncode == 0, taken.stdout + taken.stderr
+    assert installer_constant("MAC_UNTESTED_NOTE") in taken.stdout and CONFIRM not in taken.stdout
+    assert (tmp_path / "mac/lib/engine/bin/ragon-serve").is_file()
+
+
+def test_a_tested_chip_is_installed_with_no_notice_and_no_question(tmp_path, release_server):
+    result = installed(tmp_path, release_server, "--no-model", FAKE_CHIP="Apple M5 Pro")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "ntested chip" not in result.stdout + result.stderr
+
+
+def test_every_place_marks_the_same_chips_as_untested():
+    """The fit table, the installer's range and the node's own status name M3 and M4, no other chip."""
+    table = json.loads((REPO_ROOT / "release/fit-table.json").read_text(encoding="utf-8"))
+    marked = [family for family in table["families"] if family.get("untested")]
+    low, high = (int(installer_constant(f"MAC_{n}_CHIP")) for n in ("MIN", "FULL_SPEED"))
+    rust = (REPO_ROOT / "ragon-rs/supervisor/src/mac_chip.rs").read_text(encoding="utf-8")
+    listed = re.search(r"UNTESTED_GENERATIONS: \[u32; \d+\] = \[([^\]]*)\]", rust).group(1)
+    assert [int(number) for number in listed.split(",")] == list(range(low, high))
+    for generation in range(1, 12):
+        hit = any(re.search(f["match"]["cpu_brand_re"], f"Apple M{generation}") for f in marked)
+        assert hit == (low <= generation < high), generation
+
+
+def test_the_mac_guide_lists_m3_and_m4_as_untested_without_a_figure():
+    guide = (REPO_ROOT / "docs/nodes/mac.md").read_text(encoding="utf-8")
+    row = next(line for line in guide.splitlines() if line.startswith("| Chip |"))
+    assert "**M3** and **M4** with at least 48 GB are **untested**" in row
+    assert "--accept-untested-chip" in guide and CONFIRM in guide
+    for line in guide.splitlines():
+        if re.search(r"\bM[34]\b", line):
+            assert not re.search(r"tokens/s|tok/s|\d ?%", line), line
 
 
 def test_an_m5_is_full_speed(tmp_path, release_server):
@@ -523,6 +618,10 @@ def test_the_fit_check_and_the_installer_give_one_answer(tmp_path, release_serve
     assert (result.returncode == 0) == (fit["tier"] != "client"), (result.stdout, fit)
     warned = re.search(r"⚠️  memory: \d+ GB\. (.*)", result.stdout)
     assert (warned.group(1) if warned else None) == fit.get("warning")
+    untested = chip.startswith(("M3", "M4"))
+    note = installer_constant("MAC_UNTESTED_NOTE")
+    assert (note in result.stdout) == (note in fit_check_text(tmp_path)) == untested
+    assert fit.get("untested", False) == untested
     if fit["tier"] == "client":
         assert "needs an Apple M3 or later chip" in result.stdout
         assert fit["reason_key"] == "fc.client_chip_m3"

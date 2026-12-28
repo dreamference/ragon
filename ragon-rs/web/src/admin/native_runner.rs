@@ -1119,7 +1119,7 @@ fn action_dashboard_summary(home: &Path) -> Value {
             "serverUp": server_up,
             "sessions": 0,
             "memory": { "usedGb": used_gb, "totalGb": total_gb },
-            "gpu": { "name": null, "inUse": server_up },
+            "gpu": gpu_card(ragon_supervisor::mac_chip::brand().as_deref(), server_up),
             "temperatureC": null,
             "watts": null,
             "disk": { "freeGb": free_bytes / 1_000_000_000, "totalGb": total_bytes / 1_000_000_000 },
@@ -1131,6 +1131,13 @@ fn action_dashboard_summary(home: &Path) -> Value {
             "problems": [],
         }),
     )
+}
+
+/// The GPU line of the node's card. On a Mac the GPU is a part of the chip, and a chip that Ragon was
+/// not tested on is marked.
+fn gpu_card(chip: Option<&str>, in_use: bool) -> Value {
+    let untested = chip.is_some_and(ragon_supervisor::mac_chip::untested);
+    json!({ "name": chip, "inUse": in_use, "untested": untested })
 }
 
 fn action_server_status(home: &Path) -> Value {
@@ -3092,6 +3099,15 @@ mod cancel_tests;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_card_marks_an_untested_chip() {
+        let card = |chip| super::gpu_card(chip, true);
+        for (chip, untested) in [("Apple M3 Max", true), ("Apple M4 Pro", true), ("Apple M5 Max", false), ("Apple M2 Ultra", false)] {
+            assert_eq!(card(Some(chip)), serde_json::json!({ "name": chip, "inUse": true, "untested": untested }));
+        }
+        assert_eq!(card(None), serde_json::json!({ "name": null, "inUse": true, "untested": false }));
+    }
+
     /// "Remove unused images" runs the runtime's prune, and a runtime that fails or is missing is
     /// reported, never answered as a clean-up.
     #[cfg(unix)]
