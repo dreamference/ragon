@@ -26,7 +26,7 @@ Ili kuendesha modeli, chagua nodi yako hapa chini. Tayari una nodi? Nenda kwenye
 
 Usanidi wa nodi unahitaji ruhusa ya msimamizi. Unaweza [kusoma kisakinishi cha Linux na macOS](https://github.com/dreamference/ragon/releases/latest/download/install.sh) kwanza.
 
-### Nodi: DGX Spark au mfumo unaofanana wenye 128 GB
+### Nodi: DGX Spark au mfumo unaooana wenye 128 GB
 
 Kwenye DGX Spark, tumia DGX OS 7 au Ubuntu 24.04 inayoauniwa, pamoja na Docker na NVIDIA Container Toolkit. Kwa kompyuta ya AMD Ryzen AI Max+ 395 yenye 128 GB inayotumia Ubuntu 24.04, fuata [mwongozo wa usanidi wa AMD](https://ragon.dreamference.ai/docs/nodes/amd-linux/) ili kutenga kumbukumbu ya michoro na kukagua kernel na Docker Engine kabla ya kuendesha amri ile ile.
 
