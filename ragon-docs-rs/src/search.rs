@@ -795,6 +795,70 @@ mod tests {
     }
 
     #[test]
+    fn filtered_keyword_hit_below_the_ranking_cutoff() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = store::open_rw(&dir.path().join("docs.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let distractors = DEPTH * 10;
+        for i in 0..=distractors {
+            let (path, title, body) = if i < distractors {
+                (
+                    format!("discard/{i}.txt"),
+                    "quartz 石英矿",
+                    "quartz quartz quartz 石英矿 石英矿 石英矿".to_string(),
+                )
+            } else {
+                (
+                    "wanted/report.txt".to_string(),
+                    "Report",
+                    format!("quartz 石英矿 {}", "unrelated material ".repeat(100)),
+                )
+            };
+            let id = (i + 1) as i64;
+            tx.execute(
+                "INSERT INTO documents(id, path, title, kind, size, mtime_ns, status)
+                 VALUES (?, ?, ?, 'text', 1, 0, 'ok')",
+                rusqlite::params![id, path, title],
+            )
+            .unwrap();
+            tx.execute(
+                "INSERT INTO chunks(id, doc_id, ord, loc, heading, text)
+                 VALUES (?1, ?1, 0, 'lines 1-1', '', ?2)",
+                rusqlite::params![id, body],
+            )
+            .unwrap();
+            for table in ["chunks_fts", "chunks_cjk"] {
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {table}(rowid, title, heading, text) VALUES (?, ?, '', ?)"
+                    ),
+                    rusqlite::params![id, title, body],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+        let mut searcher = Searcher {
+            opened: vec![Opened {
+                collection: Collection::new("documents", dir.path().to_path_buf()),
+                conn,
+                vectors: None,
+                stamp: (0, 0),
+            }],
+            ..Searcher::default()
+        };
+        let filters = Filters {
+            path_glob: Some("wanted/**".into()),
+            ..Filters::default()
+        };
+        for query in ["quartz", "石英矿"] {
+            let answer = searcher.search(query, 3, &filters, None, 0.25).unwrap();
+            assert_eq!(answer.hits.len(), 1, "{query}");
+            assert_eq!(answer.hits[0].rel, "wanted/report.txt");
+        }
+    }
+
+    #[test]
     fn document_filters_match_globs_extensions_kinds_and_modification_times() {
         let dir = tempfile::tempdir().unwrap();
         let conn = store::open_rw(&dir.path().join("c.db")).unwrap();
