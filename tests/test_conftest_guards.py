@@ -921,3 +921,30 @@ def test_a_path_taken_from_the_product_by_name_lies_in_the_tests_home():
     # Paths only: where this fails, the folder is the machine's own.
     assert model_gate.GATE_DIR.is_relative_to(pathlib.Path.home())
     assert GATE_DIR == model_gate.GATE_DIR
+
+
+def test_a_real_docker_read_is_answered_without_the_machines_docker():
+    """A test sees a docker with nothing in it, whatever this machine has (tracker #4470)."""
+    from dreamference.chat.searxng_sidecar import SearxngSidecar
+
+    looked = subprocess.run(
+        ["docker", "inspect", "dreamference-searxng"], capture_output=True, text=True, check=False
+    )
+    assert (looked.returncode, looked.stdout) == (1, "")
+    assert "a test never reaches the real docker" in looked.stderr
+    listed = subprocess.run(
+        ["docker", "ps", "--format", "{{.Names}}"], capture_output=True, text=True, check=False
+    )
+    assert (listed.returncode, listed.stdout) == (0, "")
+    assert SearxngSidecar.published_address() == ""
+    with pytest.raises(subprocess.CalledProcessError):
+        subprocess.check_output(["docker", "inspect", "x"], stderr=subprocess.DEVNULL)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a shell script")
+def test_a_stand_in_docker_of_the_test_is_still_run(tmp_path, monkeypatch):
+    program = tmp_path / "docker"
+    program.write_text("#!/bin/sh\necho stand-in\n")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}/usr/bin{os.pathsep}/bin")
+    assert subprocess.check_output(["docker", "ps"], text=True) == "stand-in\n"
