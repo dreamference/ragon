@@ -26,7 +26,7 @@ from test_advisor_two_boxes import _verdicts, boxes  # noqa: F401  (a fixture)
 from dreamference.advisor import env as advisor_env
 from dreamference.advisor.pair_readiness import PairReadiness
 from dreamference.advisor.stage_record import StageRecord
-from dreamference.advisor.state import AdvisorState
+from dreamference.advisor.state import MACHINE_FIELDS, AdvisorState
 from dreamference.cli.advisor_command import AdvisorCommand
 
 pytestmark = needs_proc
@@ -254,7 +254,7 @@ def test_a_running_pair_keeps_its_weights_until_setup_runs_again(boxes) -> None:
 
 @pytest.mark.parametrize("on", [0, 1])
 def test_a_front_knows_of_a_difference_before_anybody_asks_for_the_state(boxes, on: int) -> None:  # noqa: F811
-    """No `status` and no look at `/v1/models` since the setups: the front looked when it started."""
+    """No `status` and no look at `/v1/models` since the setups."""
     for box in (boxes[1], boxes[0]):
         choose(box, False, box.half == on)
         assert set_up(box)[0] == 0
@@ -282,7 +282,7 @@ def test_stream_refuses_newly_drafting_peer_without_status(
     assert started(boxes[0]) == before
 
 
-def test_a_healthy_pair_with_neither_is_not_asked_before_a_question(boxes) -> None:  # noqa: F811
+def test_a_healthy_pair_with_neither_is_not_asked_for_records_before_a_question(boxes) -> None:  # noqa: F811
     both_set_up(boxes, False, False)
     asked = asks_for_records(boxes[0])
     without_records(boxes[0])
@@ -291,36 +291,52 @@ def test_a_healthy_pair_with_neither_is_not_asked_before_a_question(boxes) -> No
     assert not asked.exists()
 
 
-@pytest.mark.parametrize("known", [False, True])
-def test_a_front_with_neither_looks_at_the_other_half_only_after_it_was_seen_to_differ(
-    tmp_path: Path, known: bool
+def test_a_front_with_neither_asks_the_link_each_time_and_for_the_record_only_when_it_is_silent(
+    tmp_path: Path,
 ) -> None:
-    """Counts what a question costs: nothing for a healthy pair, not even one on the stage link."""
+    """Counts what a question costs: one on the stage link for a healthy pair, and nothing is remembered."""
     AdvisorState(installed=True, half=0, peer=NODES[1]).write(tmp_path)
     asked: list[str] = []
-    replies = [not known]
+    replies = [True]
+    records: list[StageRecord | None] = [StageRecord(1, "b", "m", "s", weights="w8")]
 
     class Hello:
         def answered(self, timeout: float) -> bool:
             asked.append("link")
             return replies[0]
 
-    def others(timeout: float) -> list[StageRecord]:
+    def others(timeout: float) -> list[StageRecord | None]:
         asked.append("record")
-        return [StageRecord(1, "b", "m", "s", weights="w8")]
+        return records
+
+    def question() -> tuple[str, list[str]]:
+        asked.clear()
+        return front.known_difference(), list(asked)
 
     own = SimpleNamespace(root=tmp_path, record=lambda: StageRecord(0, "b", "m", "s"))
     front = PairReadiness(own, Hello(), others)
-    front.look()
-    asked.clear()
-    if not known:
-        assert front.known_difference() == "" and not asked
-        return
-    assert SWITCH in front.known_difference() and asked == ["link", "record"]
-    replies[0] = True  # the other half was set up again, with the same settings
+    assert question() == question() == ("", ["link"])
+    replies[0] = False  # the other half was set up anew, with 8-bit weights
+    for _ in range(2):
+        why, cost = question()
+        assert SWITCH in why and cost == ["link", "record"]
+    records[0] = None  # it is away: the stage starts and waits for it
+    assert question() == ("", ["link", "record"])
+    replies[0] = True  # it is back, with the same settings
+    assert question() == ("", ["link"])
+
+
+def test_a_front_of_three_macs_asks_nobody_before_a_question(tmp_path: Path) -> None:
+    """Their stages have neither setting, so there is nothing to learn."""
+    machines = [dict.fromkeys(MACHINE_FIELDS, name) for name in "abc"]
+    AdvisorState(installed=True, half=0, peer="b", machines=machines).write(tmp_path)
+    assert AdvisorState.read(tmp_path).machines
+
+    def never(*_: object) -> None:
+        raise AssertionError("somebody was asked")
+
+    front = PairReadiness(SimpleNamespace(root=tmp_path), SimpleNamespace(answered=never), never)
     assert front.known_difference() == ""
-    asked.clear()
-    assert front.known_difference() == "" and not asked
 
 
 @pytest.mark.parametrize("empty", [False, True])

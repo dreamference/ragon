@@ -159,7 +159,7 @@ def test_without_the_switch_a_half_that_returns_during_the_load_answers(
     tmp_path: Path,
     stream: bool,
 ) -> None:
-    """The front asks nobody before its stage starts, and a stream has its headers at once."""
+    """Half 1 is away and gives no record: the stage starts all the same, and a stream has its headers at once."""
     loads = tmp_path / "loads"
     boxes[0].traits["loads_at"] = str(loads)
     boxes[0].write()
@@ -173,7 +173,7 @@ def test_without_the_switch_a_half_that_returns_during_the_load_answers(
         front.request("POST", "/v1/chat/completions", json.dumps(body))
         try:
             until_a_stage_starts(boxes[0], 0)
-            assert not asked.exists()
+            assert asked.exists()  # a silent half is asked for its record, and there is none
             if stream:  # the stage still loads
                 front.sock.settimeout(10)
                 reply = front.getresponse()
