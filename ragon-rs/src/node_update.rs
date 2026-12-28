@@ -725,7 +725,11 @@ impl NodeHost for CommandHost<'_> {
         }
         self.answer(&args, |output| {
             if !output.status.success() {
-                bail!("{}", job_list_error(&String::from_utf8_lossy(&output.stderr)));
+                let said = String::from_utf8_lossy(&output.stderr);
+                if said.trim().is_empty() {
+                    bail!("ragon server job list failed: it ended with {} and said nothing", output.status);
+                }
+                bail!("{}", job_list_error(&said));
             }
             count_in_flight(&String::from_utf8_lossy(&output.stdout))
         })
