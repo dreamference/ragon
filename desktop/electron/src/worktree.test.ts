@@ -280,6 +280,7 @@ describe("managed worktrees", () => {
       run(ignored, "reset", "-q", "--hard", "HEAD~1");
       run(ignored, "reflog", "expire", "--expire=now", "--all");
     };
+    const noBranch = (ignored: string) => { run(ignored, "switch", "-q", "--detach"); run(ignored, "branch", "-q", "-D", "main"); };
     it.each([
       ["expired", (ignored: string) => tagOnly(ignored)],
       ["expired, and the tag is annotated", (ignored: string) => tagOnly(ignored, "-a", "-m", "kept")],
@@ -289,6 +290,14 @@ describe("managed worktrees", () => {
         tagOnly(ignored);
       }],
       ["expired, and git gc packed the clone", (ignored: string) => { tagOnly(ignored); run(ignored, "gc", "-q", "--prune=now"); }],
+      ["expired, and git gc packed the clone while it had no branch", (ignored: string) => { noBranch(ignored); tagOnly(ignored); run(ignored, "gc", "-q", "--prune=now"); }],
+      ["expired, and its remote's HEAD was set again after such a git gc", (ignored: string) => {
+        noBranch(ignored);
+        tagOnly(ignored);
+        run(ignored, "gc", "-q", "--prune=now");
+        run(ignored, "remote", "set-head", "origin", "--delete");
+        run(ignored, "remote", "set-head", "origin", "main");
+      }],
       // git gc leaves objects/info/packs behind; these leave less, and set-head makes the clone look younger than its packed tags.
       ["expired, and its tags and objects were packed one by one", (ignored: string) => {
         tagOnly(ignored);

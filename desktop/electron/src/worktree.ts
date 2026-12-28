@@ -340,7 +340,10 @@ async function entryKind(dir: string, entry: Dirent): Promise<"dir" | "link" | "
  * proof does not use the HEAD log, which expires and can be off. A clone writes its tags to packed-refs and their commits to
  * a pack, then names its remote's HEAD; a tag made here is a file of its own and its commit a loose object, until git packs
  * them. So any trace of packing here (objects/info/packs, a branch or a later change in packed-refs, a commit in no pack)
- * leaves nothing proven: after `git gc`, for a tag fetched later, and for a clone that copied loose objects.
+ * leaves nothing proven, and a commit only a tag names then keeps the worktree: after `git gc`, for a tag fetched later, once
+ * a tag the clone brought is deleted, for a clone of a plain path (loose objects), without the remote's HEAD (a single other
+ * branch) and with reftable. Not seen: `git repack -n` and `git pack-refs` by hand in a clone with no branch of its own,
+ * followed by `git remote set-head`; that leaves the files of a fresh clone.
  */
 async function broughtTags(dir: string, env: Record<string, string>): Promise<string[]> {
   const common = path.resolve(dir, (await gitWith(dir, env, ["rev-parse", "--git-common-dir"])).replace(/\r?\n$/, ""));
