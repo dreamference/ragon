@@ -140,6 +140,37 @@ mod tests {
     }
 
     #[test]
+    fn drain_keeps_rebuilds_of_concurrent_writers() {
+        let dir = tempfile::tempdir().unwrap();
+        append(dir.path(), &Request::All).unwrap();
+
+        // Pause a writer after opening the queue, while it owns the writer lock.
+        let lock = std::fs::File::create(dir.path().join("requests.lock")).unwrap();
+        lock.lock().unwrap();
+        let mut writer = std::fs::OpenOptions::new()
+            .append(true)
+            .open(path(dir.path()))
+            .unwrap();
+        std::thread::scope(|scope| {
+            let (started, ready) = std::sync::mpsc::channel();
+            let (finished, result) = std::sync::mpsc::channel();
+            let queue = dir.path();
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                finished.send(drain(queue)).unwrap();
+            });
+            ready.recv().unwrap();
+            let early = result.recv_timeout(std::time::Duration::from_secs(1));
+            writeln!(writer, "rebuild documents").unwrap();
+            drop(writer);
+            drop(lock);
+            let mut requests = early.unwrap_or_else(|_| result.recv().unwrap());
+            requests.extend(drain(queue));
+            assert_eq!(requests, [Request::All, Request::Rebuild("documents".into())]);
+        });
+    }
+
+    #[test]
     fn only_fixed_words_and_valid_names_count() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
