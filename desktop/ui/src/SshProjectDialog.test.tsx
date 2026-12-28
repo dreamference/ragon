@@ -54,7 +54,7 @@ const card = () => host.querySelector('[aria-label="Approval"]')!;
 
 /** Connects and opens the chat in the list. */
 async function openChat() {
-  await act(async () => root.render(<SshProjectDialog onClose={() => {}} />));
+  await act(async () => root.render(<SshProjectDialog onClose={() => {}} accountRefusal={() => null} />));
   await act(async () => {
     host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((resolve) => setTimeout(resolve, 0));

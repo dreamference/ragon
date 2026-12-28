@@ -47,7 +47,7 @@ import * as git from "./git";
 import * as handoff from "./handoff";
 import * as prs from "./prs";
 import { changedLines } from "./repolines";
-import { ACCOUNT_UNREAD, SIGN_IN_FIRST, accountConfirmed, gateShut } from "../../shared/account-gate";
+import { ACCOUNT_UNREAD, SIGN_IN_FIRST, accountConfirmed, behindTheGate, gateShut } from "../../shared/account-gate";
 import { accountState, runRagon } from "./account";
 import { automationsRequest, closeLocalWebSession, localWebSession, machineRequirements, scheduledViewEnabled } from "./automations";
 import { boardFile, readBoards } from "./board";
@@ -1049,6 +1049,9 @@ export function createMessageHandler({
             detail: `Ragon will start or reuse its app-server on that host and open ${cwd} there.`,
           });
           if (answer.response !== 0 || sshProjects.get(id) !== project) throw new Error("SSH connection canceled.");
+          const checkAccount = await requireAccount();
+          if (sshProjects.get(id) !== project) throw new Error("SSH connection canceled.");
+          checkAccount();
           return await project.open(ssh, host, cwd);
         } catch (error) {
           if (sshProjects.get(id) === project) closeSshProject(id);
@@ -1056,8 +1059,16 @@ export function createMessageHandler({
         }
       }
       case "ssh-project/send": {
-        const project = sshProjects.get(own.webContents.id);
+        const id = own.webContents.id;
+        const project = sshProjects.get(id);
         if (!project) throw new Error("The SSH project is disconnected.");
+        const rpc = message.message as { method?: unknown } | null;
+        const method = rpc?.method;
+        if (typeof method !== "string" || (method !== "initialized" && !behindTheGate(method))) {
+          const checkAccount = await requireAccount();
+          if (sshProjects.get(id) !== project) throw new Error("The SSH project is disconnected.");
+          checkAccount();
+        }
         project.send(message.message);
         return null;
       }

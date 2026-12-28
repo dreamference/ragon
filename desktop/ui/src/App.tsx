@@ -362,6 +362,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (gateShut(accountNow.current, putAwayNow.current, Boolean(POPOUT))) return SIGN_IN_FIRST;
     return confirmedNow.current ? null : ACCOUNT_UNREAD;
   });
+  const accountRefusal = useCallback(() => refusal.current(), []);
   /** Settles with the first answer about the account, or its failure; null after it. */
   const firstAccount = useRef<{ waiting: Promise<void> | null; end: () => void }>(null!);
   if (!firstAccount.current) {
@@ -772,7 +773,9 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
   /** The dialog that is open now: one that was closed while its project was being saved is not this one any more. */
   const projectDialogRef = useRef(projectDialog);
   projectDialogRef.current = projectDialog;
-  const [sshProjectOpen, setSshProjectOpen] = useState(false);
+  const [sshProjectTenure, setSshProjectTenure] = useState<number | null>(null);
+  const sshProjectOwner = sshProjectTenure === null ? "gone" : keeping.whose(sshProjectTenure);
+  const sshProjectOpen = sshProjectOwner !== "gone";
   const [sshProjectsEnabled, setSshProjectsEnabled] = useState(false);
   useEffect(() => {
     if (HOST === "electron") void sshProject.enabled().then(setSshProjectsEnabled).catch(() => {});
@@ -4798,7 +4801,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
     if (known) {
       setSyncedOpen(false);
       setProjectDialog(null);
-      setSshProjectOpen(false);
+      setSshProjectTenure(null);
     }
     setScheduledRun(null);
     setPluginFocus(null);
@@ -5611,7 +5614,7 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
             </div>
             {readingRows}
             {sshProjectsEnabled ? (
-              <button className="nav-row new-project-button" onClick={() => setSshProjectOpen(true)}><Icon name="folderTree" />Open SSH project</button>
+              <button className="nav-row new-project-button" onClick={() => setSshProjectTenure(keeping.now)}><Icon name="folderTree" />Open SSH project</button>
             ) : null}
             {!prefs.projectsOpen || prefs.threadOrder === "chronological" ? null : listedProjects.map((project) => projectSection(project, workByProject.get(project.id) ?? [], "work"))}
             {!prefs.projectsOpen ? null : pinnedFirst(sidebarFolders, prefs.pinnedProjects, (project) => project.cwd)
@@ -6328,7 +6331,11 @@ export function App({ adminPreview = false }: { adminPreview?: boolean } = {}) {
           onAction={(action) => void pathAction(action, pathMenu.path)} />
       ) : null}
       {exporting ? <ExportDialog client={client} thread={exporting.thread} title={exporting.title} home={exporting.home} opener={exporting.opener} notice={notice} onClose={() => setExporting(null)} /> : null}
-      {sshProjectOpen ? <Kept key={tenure}><SshProjectDialog onClose={() => setSshProjectOpen(false)} /></Kept> : null}
+      {sshProjectOpen ? (
+        <div key={sshProjectTenure} {...(sshProjectOwner === "here" ? { style: { display: "contents" } } : outOfSight)}>
+          <SshProjectDialog onClose={() => setSshProjectTenure(null)} accountRefusal={accountRefusal} />
+        </div>
+      ) : null}
       {projectDialog ? (
         <Kept key={tenure}><ProjectDialog client={client} account={whoseWindow} project={projectDialog.project} names={serverProjects.map((each) => each.name)} notice={notice} onClose={() => setProjectDialog(null)}
           onKnowledgeChange={() => setKnowledgeChanges((count) => count + 1)}

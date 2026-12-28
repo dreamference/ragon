@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { approvalScope, Asked, askedItem, changeLines, mayAnswer, plainLine } from "./approval-scope";
 import { sshProject } from "./bridge";
+import { behindTheGate } from "./account";
 import { ScopeLines, ScopeUnshown } from "./ScopeLines";
 import { RpcClient } from "./rpc";
 import type { Thread } from "./protocol/v2/Thread";
@@ -53,8 +54,15 @@ function toldChanges(message: unknown): [string, unknown][] {
   return isRecord(item) && item.type === "fileChange" && typeof item.id === "string" ? [[item.id, item.changes]] : [];
 }
 
-export function SshProjectDialog({ onClose }: { onClose(): void }) {
+export function SshProjectDialog({ onClose, accountRefusal }: { onClose(): void; accountRefusal(): string | null }) {
   const client = useMemo(() => new RpcClient(sshProject.transport), []);
+  const requireAccount = () => {
+    const refused = accountRefusal();
+    if (refused) throw new Error(refused);
+  };
+  client.mayLeave = (method) => {
+    if (!behindTheGate(method)) requireAccount();
+  };
   const [host, setHost] = useState("");
   const [folder, setFolder] = useState("");
   const [cwd, setCwd] = useState<string | null>(null);
@@ -195,6 +203,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
     setCursor(result.nextCursor);
   };
   const connect = () => run(async (active) => {
+    requireAccount();
     try {
       const selected = await sshProject.open(host.trim(), folder);
       if (!active()) return;
@@ -231,7 +240,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
       if (active()) {
         finishStop();
         setTurnPending(false);
-        setDraft(text);
+        setDraft(draft);
         setTranscript((entries) => entries.slice(0, -1));
       }
       throw reason;
@@ -304,6 +313,7 @@ export function SshProjectDialog({ onClose }: { onClose(): void }) {
                           // Its turn is over: nothing waits for this answer, and the card goes.
                           if (asked.seen(approval.id)) {
                             if (!may(decision) || (unclear !== null && decision === "accept") || asked.refusal({ id: approval.id, result: { decision }, seen })) return;
+                            requireAccount();
                             await client.respond(approval.id, { decision }, seen);
                           }
                           if (active()) setApprovals((entries) => entries.filter((entry) => entry.id !== approval.id));
