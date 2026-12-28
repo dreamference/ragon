@@ -133,7 +133,7 @@ def test_setup_takes_the_program_of_the_version_that_the_update_record_names(
     asked = tmp_path / "asked"
     rescue = _script(
         tmp_path / "ragon-rescue",
-        f"#!/bin/sh\necho \"$@\" > {asked}\ncat {tmp_path / 'answer'}\nexit $(cat {tmp_path / 'code'})\n",
+        f'#!/bin/sh\necho "$@" > {asked}\ncat {tmp_path / "answer"}\nexit $(cat {tmp_path / "code"})\n',
     )
     (tmp_path / "state").mkdir()
     (tmp_path / "state/record.json").write_text("{}")

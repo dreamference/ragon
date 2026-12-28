@@ -234,7 +234,7 @@ def test_only_the_pinned_program_is_signed_and_the_installers_list_names_it(tmp_
 def test_a_full_release_is_built_on_the_runner_whose_client_carries_the_program(tmp_path):
     script = _step("validate", "Require release CI jobs")["run"]
     built = ("RUN_TESTS", "BUILD_RAGON", "BUILD_DESKTOP", "BUILD_CLIENTS", "BUILD_MAC_PREVIEW")
-    inputs = {name: "true" for name in (*built, "BUILD_DESK", "BUILD_WINDOWS")}
+    inputs = dict.fromkeys((*built, "BUILD_DESK", "BUILD_WINDOWS"), "true")
 
     def run(version, prerelease, runner):
         more = {"VERSION": version, "PRERELEASE": prerelease, "CANDIDATE": prerelease}
