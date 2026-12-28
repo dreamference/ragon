@@ -362,18 +362,17 @@ pub(crate) fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: 
 /// [`removed_with`] where every box answers `answer`.
 pub(crate) fn removed_answering(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>, bool) {
     let settings = switch::data_root(&supervisor).join(switch::SETTINGS_FILE);
-    let (outcome, asked) = removed_by(dirs, switches, Ok(supervisor.clone()), supervisor, args, answer);
+    let (outcome, asked) = removed_by(dirs, switches, Ok(supervisor), args, answer);
     (outcome, asked, settings.exists())
 }
 
-/// The same with what is known of the installed service, and the state folder of the usual name.
-fn removed_by(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: Result<PathBuf, Unsure>, usual: PathBuf, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>) {
+/// The same with what is known of the installed service.
+fn removed_by(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: Result<PathBuf, Unsure>, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>) {
     let mut ssh = Asked { commands: Vec::new(), answer };
     let machine = Machine {
         dirs,
         switches,
         supervisor,
-        usual,
         program: PathBuf::from("ssh"),
         ssh: &mut ssh,
         remove_renewal: &mut || Ok(()),
@@ -473,11 +472,11 @@ fn a_purge_keeps_the_data_when_the_service_is_not_known() {
             let before = placed(&dirs, Some(r#"{"dns_name": "remote.example.org"}"#), None);
             let store = dirs.server.join("store.db");
             std::fs::write(&store, "every enrolment").unwrap();
-            let usual = root.path().join("supervisor").join("node");
             if made {
-                std::fs::create_dir_all(&usual).unwrap();
+                // The usual folder, there and empty: `remove` is not told of it, as it proves nothing.
+                std::fs::create_dir_all(root.path().join("supervisor").join("node")).unwrap();
             }
-            let (outcome, asked) = removed_by(&dirs, &[], Err(unsure.clone()), usual, &RemoveArgs { purge: true, yes: true }, cleared());
+            let (outcome, asked) = removed_by(&dirs, &[], Err(unsure.clone()), &RemoveArgs { purge: true, yes: true }, cleared());
             let (code, why) = outcome.expect_err("the stop is not confirmed");
             assert_eq!(code, 1);
             for part in ["the tunnel", "the control plane"] {
@@ -497,8 +496,7 @@ fn remove_without_purge_changes_nothing_when_the_service_is_not_known() {
         let root = tempfile::tempdir().unwrap();
         let dirs = RemoteDirs::unix(root.path());
         let before = placed(&dirs, Some(r#"{"dns_name": "remote.example.org"}"#), None);
-        let usual = root.path().join("supervisor").join("node");
-        let (outcome, asked) = removed_by(&dirs, &[], Err(unsure.clone()), usual, &RemoveArgs { purge: false, yes: true }, cleared());
+        let (outcome, asked) = removed_by(&dirs, &[], Err(unsure.clone()), &RemoveArgs { purge: false, yes: true }, cleared());
         assert_eq!(outcome, Err((1, format!("❌ {unsure}"))));
         assert!(asked.is_empty(), "{asked:?}");
         assert_eq!(held(&dirs), before);

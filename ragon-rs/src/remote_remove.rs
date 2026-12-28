@@ -17,6 +17,7 @@ use ragon_remote_node::status::TUNNEL_SIDECAR;
 use ragon_remote_node::{ca, public_cert_task, setup_run, switch};
 use ragon_supervisor::installed_node::Unsure;
 use ragon_supervisor::json::Value;
+use ragon_supervisor::sidecar::STATE_DIR_VAR;
 use sha1::Digest as _;
 
 use super::Failure;
@@ -326,8 +327,6 @@ struct Machine<'a> {
     switches: &'a [PathBuf],
     /// The supervisor's state folder, or why it is not known which one it is.
     supervisor: Result<PathBuf, Unsure>,
-    /// The state folder of the usual name.
-    usual: PathBuf,
     /// The ssh client, and what runs it.
     program: PathBuf,
     ssh: &'a mut dyn Ssh,
@@ -350,7 +349,6 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
         dirs: &dirs,
         switches: &switches,
         supervisor: ragon_supervisor::node_state_folder::here(),
-        usual: ragon_supervisor::cli::default_state_dir(),
         program: super::setup::ssh_program(),
         ssh: &mut SystemSsh,
         remove_renewal: &mut remove_renewal,
@@ -360,11 +358,16 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
 }
 
 fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
-    let Machine { dirs, switches, supervisor, usual, program, ssh, remove_renewal, leave } = machine;
-    let state = match supervisor {
-        Ok(state) => state,
-        Err(_) if args.purge => usual,
-        Err(unsure) => return Err((1, format!("❌ {unsure}"))),
+    let Machine { dirs, switches, supervisor, program, ssh, remove_renewal, leave } = machine;
+    let supervisor = match supervisor {
+        Err(unsure) if !args.purge => return Err((1, format!("❌ {unsure}"))),
+        known => known.map_err(|unsure| format!("its stop is not confirmed: {unsure}")),
+    };
+    // Not known which service: nothing is asked of the usual folder, which may be another's, and its
+    // silence would not say that this node's sidecars have stopped.
+    let stop = |ids: &[&str]| match &supervisor {
+        Ok(state) => stop_sidecars(state, ids, STOP_WAIT),
+        Err(why) => Err(why.clone()),
     };
     // Judged before anything is asked or changed, and again under the lock, which a setup may just have
     // given back. A purge goes on, and says what it cannot undo.
@@ -431,11 +434,11 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
     if let Some(why) = &found.hooks {
         left.push(format!("the hooks name: its rule on the box, its DNS records and certificate, the listener on this machine ({why})"));
     }
-    if let Err(why) = stop_sidecars(&state, &[TUNNEL_SIDECAR], STOP_WAIT) {
+    if let Err(why) = stop(&[TUNNEL_SIDECAR]) {
         left.push(format!("the tunnel ({why})"));
     }
     if args.purge {
-        let stopped = stop_sidecars(&state, &[STATE_SIDECAR, SERVER_SIDECAR], STOP_WAIT);
+        let stopped = stop(&[STATE_SIDECAR, SERVER_SIDECAR]);
         if let Err(why) = &stopped {
             left.push(format!("the control plane ({why})"));
         }
@@ -495,7 +498,8 @@ fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
                 }
             }
         } else {
-            left.push(format!("{} (kept for a rerun of remove --purge)", dirs.state.display()));
+            let how = if supervisor.is_err() { format!(" with {STATE_DIR_VAR} set to the node's state folder") } else { String::new() };
+            left.push(format!("{} (kept for a rerun of remove --purge{how})", dirs.state.display()));
         }
     }
     if !left.is_empty() {
