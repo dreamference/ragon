@@ -11,7 +11,7 @@ prepare_run_python "tokenizers<0.24" || exit 1
 copy_source . || exit 1
 cd "$fixture/source"
 file=tests/test_advisor_8bit_weights.py
-run_pytest 7 "$file::test_a_settings_file_that_names_neither_switch_has_8bit_weights_and_no_drafts" \
+run_pytest 7 "$file::test_a_settings_file_that_names_neither_switch_has_8bit_weights_and_drafts" \
     "$file::test_each_default_decides_its_own_switch_and_only_where_the_file_is_silent" \
     "$file::test_a_mac_never_has_8bit_weights_also_before_its_first_setup"
 finish_run
