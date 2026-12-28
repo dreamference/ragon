@@ -63,6 +63,7 @@ green() {
 }
 # The crate by itself: without the launcher's manifest above it, which only the exported workspace can read.
 crate() { (cd "$work/crates/update-rollback" && cargo test --target-dir "$work/target-crate" "$@"); }
+watchdog() { (cd "$work/crates/watchdog" && cargo test --target-dir "$work/target-crate" "$@"); }
 # The launcher in the exported Codex workspace, without the web page and the programs beside it.
 export_workspace() {
     (cd "$tree" && "$python" - "$work/export") <<'PY'
@@ -126,6 +127,10 @@ for part in $parts; do
     case $part in
     crates)
         run crate crate --no-fail-fast
+        # The watchdog's test of the rollback is built on this crate and on its test support.
+        run watchdog watchdog --no-fail-fast
+        green watchdog "the watchdog and the rollback" \
+            a_failed_update_is_undone_after_the_softer_steps_and_the_incident_survives
         green crate "#1566 a list that a user could have written" \
             a_list_of_containers_that_a_user_could_have_written_is_refused
         green crate "#1957 the preallocated file" \
