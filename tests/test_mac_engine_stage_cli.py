@@ -38,6 +38,7 @@ def make_pin(tarball: Path, serve: bytes = b"serve") -> dict:
         "staged_release": f"engine-stage-macos-{VERSION}",
         "tarball_sha256": hashlib.sha256(tarball.read_bytes()).hexdigest(),
         "ragon_serve_sha256": hashlib.sha256(serve).hexdigest(),
+        "ragon_mac_stage_sha256": hashlib.sha256(b"stage").hexdigest(),
         "minos": "27.2",
         "built_on": "a Mac",
     }
@@ -203,3 +204,11 @@ def test_staged_archive_without_the_advisor_program_is_rejected(tmp_path):
     )
     with pytest.raises(SystemExit, match="has no bin/ragon-mac-stage"):
         stage.check(tarball, make_pin(tarball))
+
+
+def test_staged_advisor_binary_must_match_its_own_pin(staged_files):
+    tarball, pin_path = staged_files
+    pin = json.loads(pin_path.read_text())
+    pin["ragon_mac_stage_sha256"] = "0" * 64
+    with pytest.raises(SystemExit, match=r"bin/ragon-mac-stage in .* the pin is"):
+        stage.check(tarball, pin)

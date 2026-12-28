@@ -26,12 +26,14 @@ COMMIT = "7014eb5d68c24d7551055a6594c162b21624be55"
 def _tarball(path: Path, serve: bytes = b"serve") -> Path:
     with tarfile.open(path, "w:gz") as tar:
         info = tarfile.TarInfo("bin/ragon-serve")
+        info.mode = 0o755
         info.size = len(serve)
         tar.addfile(info, io.BytesIO(serve))
-        for name in ("bin/ragon-mac-stage", "bin/ragon-admin"):
+        for name, content in (("bin/ragon-mac-stage", b"stage"), ("bin/ragon-admin", b"admin")):
             info = tarfile.TarInfo(name)
             info.mode = 0o755
-            tar.addfile(info)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
     return path
 
 
@@ -45,6 +47,7 @@ def _pin_file(tmp_path: Path, **over: str) -> Path:
         "staged_release": f"engine-stage-macos-{VERSION}",
         "tarball_sha256": hashlib.sha256(tar.read_bytes()).hexdigest(),
         "ragon_serve_sha256": hashlib.sha256(b"serve").hexdigest(),
+        "ragon_mac_stage_sha256": hashlib.sha256(b"stage").hexdigest(),
         "minos": "27.2",
         "built_on": "a Mac",
     }

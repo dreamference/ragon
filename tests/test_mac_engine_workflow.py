@@ -177,12 +177,14 @@ def test_the_hosted_fallback_has_the_macos_26_sdk():
 def tarball(path: Path, serve: bytes = b"serve") -> Path:
     with tarfile.open(path, "w:gz") as tar:
         info = tarfile.TarInfo("bin/ragon-serve")
+        info.mode = 0o755
         info.size = len(serve)
         tar.addfile(info, io.BytesIO(serve))
-        for name in ("bin/ragon-mac-stage", "bin/ragon-admin"):
+        for name, content in (("bin/ragon-mac-stage", b"stage"), ("bin/ragon-admin", b"admin")):
             info = tarfile.TarInfo(name)
             info.mode = 0o755
-            tar.addfile(info)
+            info.size = len(content)
+            tar.addfile(info, io.BytesIO(content))
     return path
 
 
@@ -194,6 +196,7 @@ def pin_for(path: Path, serve: bytes = b"serve", version: str = "0.9.10") -> dic
         "staged_release": f"engine-stage-macos-{version}",
         "tarball_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "ragon_serve_sha256": hashlib.sha256(serve).hexdigest(),
+        "ragon_mac_stage_sha256": hashlib.sha256(b"stage").hexdigest(),
         "minos": "27.2",
         "built_on": "our own Mac (Apple M5), not a GitHub runner",
     }
