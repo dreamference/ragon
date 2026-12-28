@@ -780,10 +780,11 @@ fn app_is_running() -> bool {
 }
 
 /// What the probe of [`app_is_running`] said: whether it succeeded, and its output; `None` when it
-/// did not start.
+/// did not start. Windows refuses `tasklist` to an ordinary account over ssh: the app may be running then.
 fn said_running(windows: bool, answer: Option<(bool, String)>) -> bool {
     match answer {
-        Some((_, text)) if windows => text.contains("Ragon.exe"),
+        Some((true, text)) if windows => text.contains("Ragon.exe"),
+        _ if windows => true,
         Some((found, _)) => found,
         None => false,
     }
