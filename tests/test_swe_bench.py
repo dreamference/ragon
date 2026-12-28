@@ -3249,6 +3249,65 @@ def test_instances_go_to_a_replica_through_a_relay_on_the_gateway(bench, monkeyp
     )
 
 
+def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench, monkeypatch):
+    """Tracker #5155 (#4838): the session uses this machine's server, not the replica's."""
+    from dreamference.night_shift import NightShiftRunner
+
+    class SessionOpenHost(FakeHost):
+        @classmethod
+        def host_safety_ok(cls):
+            return True
+
+        @classmethod
+        def mem_available_bytes(cls):
+            return 512 * 1024**3
+
+        @classmethod
+        def interactive_ragon_pids(cls, ragon_bin):
+            return [4242]
+
+        @classmethod
+        def agent_run_places(cls):
+            return []
+
+        @classmethod
+        def parse_size(cls, size):
+            return 1024**3
+
+    class RealAdmission(NightShiftRunner):
+        host = SessionOpenHost
+
+    replica = {
+        "name": "spark-2",
+        "node": "2222-bbbb",
+        "host": "http://192.168.50.106:8000",
+        "parallel": 1,
+        "budget": None,
+    }
+    local = {"name": "this machine", "node": None, "budget": None}
+    monkeypatch.setattr(SweBenchRunner, "admission", RealAdmission)
+    monkeypatch.setattr(
+        SweBenchRunner,
+        "lanes",
+        classmethod(
+            lambda cls, vllm_host, served, settings, parallel: (
+                [{**local, "host": vllm_host, "parallel": parallel}, dict(replica)],
+                [],
+            )
+        ),
+    )
+
+    def relays(cls, gateway, lanes):
+        for lane in lanes:
+            lane["model_url"] = f"http://{gateway}:40001"
+        return []
+
+    monkeypatch.setattr(SweBenchRunner, "open_relays", classmethod(relays))
+    assert run(bench, instances=["acme__widget-1"], idle_minutes=0) == 0
+    notes = SweBenchRunStore("r1").state("acme__widget-1")["notes"]
+    assert "model server: spark-2 (a replica of this machine's model)" in notes
+
+
 def test_without_a_paired_node_a_benchmark_asks_nobody(bench, monkeypatch):
     from dreamference.node import NodePairing
 
