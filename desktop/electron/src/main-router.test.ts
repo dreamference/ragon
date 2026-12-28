@@ -413,6 +413,51 @@ async function stubLocalWeb(f: Fixture, routePath: string, answer: unknown) {
   return cookies;
 }
 
+const signInFirst = "Sign in first: nothing was sent or opened.";
+
+function signedOutAfterLogout(f: Fixture): void {
+  let signedIn = true;
+  const executable = fixtureProgram(f.home, "RAGON_BIN");
+  desktop.execFile.mockImplementation((file: string, args: string[], _options, callback) => {
+    expect(file).toBe(executable);
+    if (args[0] === "logout") {
+      signedIn = false;
+      callback(null, "", "");
+      return;
+    }
+    expect(args).toEqual(["login", "status", "--json"]);
+    callback(null, JSON.stringify({
+      reachable: true, accounts: true, setup: false, signedIn, apiKey: false,
+      local: true, user: signedIn ? "fixture" : null,
+    }), "");
+  });
+}
+
+it.each([
+  { method: "POST", path: "/api/automations", body: { name: "Fixture", prompt: "Check", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0" } },
+  { method: "PATCH", path: "/api/automations/fixture", body: { prompt: "Recheck" } },
+  { method: "DELETE", path: "/api/automations/fixture" },
+] as const)("refuses automation $method in the main process after sign-out (#4408)", async (request) => {
+  const f = fixture();
+  const calls = await stubLocalWeb(f, request.path, { ok: true });
+  signedOutAfterLogout(f);
+  const action = { type: "automations/request" as const, ...request };
+  await expect(f.handle(action, f.own)).resolves.toEqual({ ok: true });
+  const sentBefore = calls.length;
+  await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+  await expect(f.handle(action, f.own)).rejects.toThrow(signInFirst);
+  expect(calls).toHaveLength(sentBefore);
+});
+
+it("keeps reading automations in the main process after sign-out (#4408)", async () => {
+  const f = fixture();
+  const path = "/api/automations";
+  await stubLocalWeb(f, path, { automations: [] });
+  signedOutAfterLogout(f);
+  await expect(f.handle({ type: "account/signOut" }, f.own)).resolves.toMatchObject({ ok: true });
+  await expect(f.handle({ type: "automations/request", method: "GET", path }, f.own)).resolves.toEqual({ automations: [] });
+});
+
 /** A primary node on the loopback address that gives one answer to every request, and what it was asked. */
 async function stubCloud(agent: string, answer: unknown) {
   switchOn(agent, "remote_sessions");

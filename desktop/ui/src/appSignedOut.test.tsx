@@ -156,6 +156,33 @@ const pick = (files: File[]) => act(async () => {
 const openChat = () => click(document.querySelector<HTMLElement>('.thread-row[data-thread-id="thread-1"] .thread-label')!);
 const composer = () => document.querySelector<HTMLTextAreaElement>(".composer textarea")!;
 
+it.each([
+  { window: "main", hash: "#work", args: { mode: "create", name: "Fixture", prompt: "Check", rrule: "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", cwds: [FOLDER] }, method: null },
+  { window: "main", hash: "#work", args: { mode: "update", id: "fixture", prompt: "Recheck" }, method: null },
+  { window: "pop-out", hash: "#popout=thread-1", args: { mode: "delete", id: "fixture" }, method: null },
+  { window: "pop-out", hash: "#popout=thread-1", args: { mode: "view" }, method: "GET" },
+])("answers an automation $args.mode from a signed-out $window (#4408)", async ({ hash, args, method }) => {
+  account = ANN;
+  answers["automations/request"] = () => ({ automations: [] });
+  await open(hash);
+  account = OUT;
+  await accountChanged();
+  await settle();
+  const id = "tool-after-logout";
+  await news("work://message", {
+    id, method: "item/tool/call",
+    params: { threadId: THREAD.id, turnId: "turn-1", callId: id, namespace: "codex_app", tool: "automation_update", arguments: args },
+  });
+  const calls = () => sent.filter((message) => message.type === "automations/request").map((message) => message.method);
+  const reply = () => sent.find((message) => message.type === "work/send" && (message.message?.id as unknown) === id)?.message;
+  await vi.waitFor(() => expect(reply()).toBeDefined());
+  expect(calls()).toEqual(method ? [method] : []);
+  expect(reply()).toMatchObject({ result: method ? { success: true } : {
+    success: false,
+    contentItems: [{ type: "inputText", text: "Sign in first: nothing was sent or opened." }],
+  } });
+});
+
 describe("the window while nobody is signed in (#4314)", () => {
   it("sends no question that Quick Entry or a link brings, and does once somebody is signed in", async () => {
     await open();
