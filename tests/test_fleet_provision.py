@@ -199,7 +199,9 @@ def machine(monkeypatch):
     }
     from dreamference.node import node_prepare
 
-    monkeypatch.setattr(NodePrepare, "_host_steps", classmethod(lambda cls: list(state["host"])))
+    monkeypatch.setattr(
+        NodePrepare, "_host_steps", classmethod(lambda cls, user: list(state["host"]))
+    )
     monkeypatch.setattr(NodePrepare, "_docker_step", classmethod(lambda cls, user: state["docker"]))
     monkeypatch.setattr(NodePrepare, "_avahi_step", classmethod(lambda cls, user: state["avahi"]))
     monkeypatch.setattr(NodePrepare, "_sandbox_step", classmethod(lambda cls: state["sandbox"]))
@@ -259,7 +261,7 @@ def test_the_real_steps_never_touch_ssh_the_network_accounts_or_apt(monkeypatch)
     from dreamference.node import node_prepare
     from dreamference.vllm_server.sandbox_prerequisite import SandboxPrerequisite
 
-    monkeypatch.setattr(NodePrepare, "_host_steps", classmethod(lambda cls: []))
+    monkeypatch.setattr(NodePrepare, "_host_steps", classmethod(lambda cls, user: []))
     monkeypatch.setattr(
         node_prepare,
         "grp",

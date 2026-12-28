@@ -271,7 +271,7 @@ def test_node_prepare_turns_it_off_too(network, only_wifi_to_fix, monkeypatch, c
     # Decided: the one NetworkManager change node prepare makes.
     from dreamference.node import node_prepare
 
-    assert [step["name"] for step in NodePrepare._host_steps()] == [STEP_NAME]
+    assert [step["name"] for step in NodePrepare._host_steps("owner")] == [STEP_NAME]
     ran = []
 
     def fake_run(command, **kwargs):
@@ -283,13 +283,13 @@ def test_node_prepare_turns_it_off_too(network, only_wifi_to_fix, monkeypatch, c
         return subprocess.CompletedProcess(command, 0, "", "")
 
     monkeypatch.setattr(node_prepare.subprocess, "run", fake_run)
-    for command in NodePrepare._host_steps()[0]["commands"]:
+    for command in NodePrepare._host_steps("owner")[0]["commands"]:
         assert NodePrepare._execute(command) is True
     assert ran == [
         ["nmcli", "connection", "modify", "TP-Link_DA74", "802-11-wireless.powersave", "2"],
         ["iw", "dev", "wlP9s9", "set", "power_save", "off"],
     ]
-    assert NodePrepare._host_steps() == []
+    assert NodePrepare._host_steps("owner") == []
     assert "Refused" not in capsys.readouterr().out
 
 
