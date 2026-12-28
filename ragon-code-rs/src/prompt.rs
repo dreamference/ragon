@@ -67,13 +67,12 @@ pub fn submodules_line(decisions: &[crate::submodules::Submodule]) -> String {
 }
 
 /// Which block applies to `repo`, if any; with `tools`, the one that names the `code_*` tools.
-pub fn block(repo: &Repo, tools: bool) -> Option<String> {
-    if !repo.is_git || crate::file_limit::scope_hold(repo).is_some() {
+pub fn block(repo: &Repo, settings: &crate::config::Settings, tools: bool) -> Option<String> {
+    if !settings.enabled || !repo.is_git || crate::file_limit::scope_hold(repo).is_some() {
         return None;
     }
     if ready(repo) {
-        let settings = crate::config::Settings::load(&repo.root);
-        let decisions = crate::submodules::evaluate(repo, &settings);
+        let decisions = crate::submodules::evaluate(repo, settings);
         return Some(format!(
             "{}{}",
             if tools { READY_TOOLS } else { READY },

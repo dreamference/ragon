@@ -217,7 +217,7 @@ fn run(command: Command, out: &mut impl Write) -> anyhow::Result<ExitCode> {
     let settings = Settings::load(&repo.root);
     match command {
         Command::PromptBlock { tools } => {
-            if let Some(block) = ragon_code::prompt::block(&repo, tools) {
+            if let Some(block) = ragon_code::prompt::block(&repo, &settings, tools) {
                 writeln!(out, "{block}")?;
             }
             Ok(ExitCode::SUCCESS)
