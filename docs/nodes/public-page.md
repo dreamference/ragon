@@ -95,6 +95,9 @@ ragon-admin web public unlock alice  # lift a lockout after too many wrong passw
 ragon-admin web public log           # who came from the internet, and what they asked for
 ```
 
+The access log is kept for 30 days. Older days are deleted while the web server runs, also when nobody
+visits or the page is off, and each time you run `log`.
+
 `renew` renews the certificate once a third of its lifetime or less is left. The timer runs it
 every six hours. If a renewal fails, the old certificate stays in use and the next run tries again.
 
