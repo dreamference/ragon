@@ -3297,13 +3297,18 @@ def test_without_a_gate_an_open_session_leaves_an_idle_replica_to_the_run(bench,
         ),
     )
 
+    replica_hosts = []
+
     def relays(cls, gateway, lanes):
         for lane in lanes:
+            if lane["node"] == replica["node"]:
+                replica_hosts.append(lane["host"])
             lane["model_url"] = f"http://{gateway}:40001"
         return []
 
     monkeypatch.setattr(SweBenchRunner, "open_relays", classmethod(relays))
     assert run(bench, instances=["acme__widget-1"], idle_minutes=0) == 0
+    assert replica_hosts == ["http://replica.example.invalid:8000"]
     notes = SweBenchRunStore("r1").state("acme__widget-1")["notes"]
     assert "model server: spark-2 (a replica of this machine's model)" in notes
 
