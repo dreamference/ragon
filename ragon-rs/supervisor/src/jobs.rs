@@ -567,6 +567,7 @@ impl Store {
             if !is_final(status_of(record)) {
                 record.set("status", Value::str("cancelled"));
                 record.set("finished", Value::str(now));
+                record.set("result_unsaved", Value::Null);
                 changed = true;
             }
         })?;
@@ -860,6 +861,24 @@ mod tests {
         let settled = store.read("20261125-1131-abc").unwrap();
         assert_eq!(status_of(&settled), "failed");
         assert!(settled.get("note").and_then(Value::as_str).unwrap().contains("restarted"));
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn cancel_clears_result_unsaved_so_mark_fetched_succeeds_at_once() {
+        let store = temp_store("cancel-unsaved");
+        let now = "2026-11-25T11:30:00Z";
+        let r = store.submit(&request(&[]), &node(), now).unwrap();
+        let id = id_of(&r).to_string();
+        store
+            .update(&id, |rec| {
+                rec.set("status", Value::str("running"));
+                rec.set("result_unsaved", Value::Bool(true));
+            })
+            .unwrap();
+        assert!(store.cancel(&id, now).unwrap());
+        assert!(!result_unsaved(&store.read(&id).unwrap()));
+        assert!(store.mark_fetched(&id, now).unwrap());
         let _ = std::fs::remove_dir_all(&store.root);
     }
 }
