@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from pathlib import Path
-from typing import IO, TYPE_CHECKING, Any, ClassVar, Final, TypeVar
+from typing import TYPE_CHECKING, Any, ClassVar, Final, TypeVar
 
 from dreamference.config.container_log_options import ContainerLogOptions
 from dreamference.config.container_restart import ContainerRestart
@@ -345,8 +345,6 @@ class VLLMServerManager:
         # adapters this one has.
         self.old_engine_gone = False
         self.adapter_start: bool | AdapterStart = False
-        # The start file of the port, locked while the launch is under way (`AdapterServing.starting`).
-        self.start_held: IO[str] | None = None
 
         from dreamference.vllm_server.diagnostics import ContainerDiagnostics
 
@@ -2970,7 +2968,7 @@ class VLLMServerManager:
 
         with AdapterServing.starting(
             port, lambda: self._engine_exists(f"dreamference-vllm-{port}")
-        ) as self.start_held:
+        ) as held:
             self._patch_engine_files(model, docker_image, overrides)
             # The compile cache persists across container lifetimes now, which means it also outlives
             # the recipe that produced it. Reconcile the two before the graph is loaded rather than
@@ -2992,6 +2990,7 @@ class VLLMServerManager:
                 model, docker_image, gate and not api_key, engine, port=port
             )
             try:
+                serve_adapters = AdapterServing.with_port(serve_adapters, held)
                 return self._start_prepared(launch, overrides, serve_adapters, gate, background)
             finally:
                 # The engine's container, if there is one, keeps the library from here on.
@@ -3281,7 +3280,7 @@ class VLLMServerManager:
         """
         from dreamference.vllm_server.adapter_serving import AdapterServing
 
-        self.adapter_start = AdapterServing.announce(self.adapter_start, port, self.start_held)
+        self.adapter_start = AdapterServing.announce(self.adapter_start, port)
 
     def _conclude_adapters(self, port: int) -> None:
         """Ends that: the gate's list has its engine, or it is gone.

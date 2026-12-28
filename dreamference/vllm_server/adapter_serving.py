@@ -1060,7 +1060,7 @@ class AdapterServing:
             runs: As in `settle()`.
 
         Yields:
-            IO[str] | None: The start file, for `announce()`; None when it cannot be locked at all,
+            IO[str] | None: The start file, for `with_port()`; None when it cannot be locked at all,
             and the start then goes on without adapters.
 
         Raises:
@@ -1101,10 +1101,21 @@ class AdapterServing:
         finally:
             held.close()
 
+    @staticmethod
+    def with_port(prepared: AdapterStart, held: IO[str] | None) -> AdapterStart:
+        """Hands a start the port it holds, for `announce()`.
+
+        Args:
+            prepared: `prepare()`'s answer. Anything else is given back as it is.
+            held: `starting()`'s answer.
+
+        Returns:
+            AdapterStart: The answer to go on with.
+        """
+        return replace(prepared, held=held) if isinstance(prepared, AdapterStart) else prepared
+
     @classmethod
-    def announce(
-        cls, prepared: bool | AdapterStart, port: int, held: IO[str] | None
-    ) -> bool | AdapterStart:
+    def announce(cls, prepared: bool | AdapterStart, port: int) -> bool | AdapterStart:
         """Puts on record that this start takes the port, before it removes the engine there.
 
         From here until `conclude()` the gate's list is in question: whoever comes after a start that
@@ -1112,9 +1123,8 @@ class AdapterServing:
         nothing to record.
 
         Args:
-            prepared: `prepare()`'s answer.
+            prepared: `prepare()`'s answer, `with_port()`.
             port: The gate's public port.
-            held: `starting()`'s answer.
 
         Returns:
             bool | AdapterStart: The answer to go on with: `prepared` with the intent, or a refused
@@ -1130,7 +1140,7 @@ class AdapterServing:
             return prepared
         path = cls.list_path(port)
         try:
-            if held is None:
+            if (held := prepared.held) is None:
                 raise OSError(f"{AdapterIntents.path_for(path)} cannot be locked")
             with cls._list_locked(path):
                 AdapterIntents.note(held, prepared.found)
