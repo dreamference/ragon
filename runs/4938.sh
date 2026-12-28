@@ -2,7 +2,8 @@
 # est_minutes=45
 # The programs from an ordinary Windows account, as far as a Linux host can show it: one home rule, a
 # process that may not be opened, an app that could not be looked for, the versions of a patch release,
-# skill links without the right to make them. The Windows half is runs/4938.ps1. A Linux build host with
+# skill links without the right to make them, copies that are whole or absent. The Windows half is
+# runs/4938.ps1. A Linux build host with
 # the pinned submodule, the development Python environment and Cargo; nothing outside is asked.
 # PARTS="python rust" runs a part; PYTHON names the interpreter; WORK_DIR keeps the export and the logs.
 set -euo pipefail
@@ -27,7 +28,8 @@ trap finish EXIT
 if [[ " $parts " == *" python "* ]]; then
     "$python" -m pytest -q -p no:cacheprovider --basetemp "$work/pytest" \
         tests/test_one_home_on_windows.py tests/test_primary_watchdog_packaging.py \
-        tests/test_node_monitor_crate.py tests/test_ragon_rs_small_workspaces.py
+        tests/test_node_monitor_crate.py tests/test_ragon_rs_small_workspaces.py \
+        tests/test_release_asset_downloader.py
 fi
 
 if [[ " $parts " == *" rust "* ]]; then
