@@ -43,7 +43,7 @@ export interface AutomationFormProps {
 
 export function AutomationForm(props: AutomationFormProps) {
   const { editing, permissions, notice } = props;
-  const { text } = useDesktopText();
+  const { text, line } = useDesktopText();
   const file = editing?.file ?? null;
   const [name, setName] = useState(file?.name ?? "");
   const [prompt, setPrompt] = useState(file?.prompt ?? "");
@@ -169,7 +169,12 @@ export function AutomationForm(props: AutomationFormProps) {
         );
 
     req
-      .then((res) => props.onSaved(res.automation))
+      .then((res) => {
+        // A scheduler from before null cleared these two drops it and answers with what it kept.
+        const saved = res.automation.file;
+        if (editing && ((!model.trim() && saved?.model) || (!effort && saved?.reasoning_effort))) notice(line("autoOldScheduler", { device: editing.owner }));
+        else props.onSaved(res.automation);
+      })
       .catch(notice)
       .finally(() => setSaving(false));
   };
