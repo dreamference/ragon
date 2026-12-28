@@ -434,8 +434,8 @@ pub const REFUSAL: &str = "ragon server: this key may only ask for Ragon node op
 (job-submit, job-list, job-logs, job-fetched, job-cancel, and git's push and fetch of jobs/<name>.git).";
 
 /// The keys `job-list` shows of each record, as the Linux node's `serve-job job-list`.
-const LISTED: [&str; 11] =
-    ["id", "status", "command", "branch", "submitted", "finished", "exit_code", "note", "fetched", "out_files", "result_unsaved"];
+const LISTED: [&str; 10] =
+    ["id", "status", "command", "branch", "submitted", "finished", "exit_code", "note", "fetched", "out_files"];
 
 /// Carries out a job operation as the sender asks for it over SSH (`NodeJobSender`; the Linux
 /// node's `ragon-admin node serve-job`), so the sender talks to a Windows node unchanged:
@@ -565,10 +565,12 @@ fn serve_list(store: &Store) -> i32 {
 
 /// One record projected to the keys `job-list` prints (`LISTED` + `prune_after`).
 pub fn list_entry(record: &Value) -> Value {
+    let mut listed: Vec<(String, Value)> =
+        LISTED.iter().map(|key| (key.to_string(), record.get(key).cloned().unwrap_or(Value::Null))).collect();
     // Nothing is lost while the job still runs.
-    let hidden = |key: &str| key == "result_unsaved" && !jobs::is_final(jobs::status_of(record));
-    let value = |key: &str| record.get(key).filter(|_| !hidden(key)).cloned().unwrap_or(Value::Null);
-    let mut listed: Vec<(String, Value)> = LISTED.iter().map(|key| (key.to_string(), value(key))).collect();
+    if jobs::result_unsaved(record) && jobs::is_final(jobs::status_of(record)) {
+        listed.push(("result_unsaved".into(), Value::Bool(true)));
+    }
     let after = prune_after(record).map(Value::str).unwrap_or(Value::Null);
     listed.push(("prune_after".into(), after));
     Value::Object(listed)

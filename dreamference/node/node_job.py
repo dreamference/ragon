@@ -1226,6 +1226,10 @@ class NodeJob:
             note=f"the job was stopped without a result: it passed its time limit ({record['time']}), "
             f"its memory cap ({record['memory']}), or the node was restarted",
         )
+        tree = cls.job_dir(job_id) / "tree"
+        if tree.exists():
+            record["result_unsaved"] = True
+            record["note"] += f"; result could not be saved. Job files remain on the node in {tree}"
         return record, True
 
     @classmethod
