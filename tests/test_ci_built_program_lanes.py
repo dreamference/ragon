@@ -63,7 +63,9 @@ def test_the_built_ragons_commands_run_in_the_release_build(tmp_path: Path) -> N
 
 
 def test_a_real_firefox_pairs_with_the_built_ragon_in_the_release_build() -> None:
-    found = step("release-build.yml", "ragon", "Test that ragon browser pair pairs with a real Firefox")
+    found = step(
+        "release-build.yml", "ragon", "Test that ragon browser pair pairs with a real Firefox"
+    )
     assert "if" not in found
     script = found["run"]
     assert "RAGON_REQUIRE_BUILT=1 RAGON_REQUIRE_FIREFOX=1" in script
@@ -83,7 +85,12 @@ def test_the_scanned_page_test_cannot_skip_in_the_release_build() -> None:
 @pytest.mark.parametrize(
     ("workflow", "job_name", "name", "channel"),
     [
-        ("build-clients.yml", "build", "Install this build with Homebrew from a stand-in release", "homebrew"),
+        (
+            "build-clients.yml",
+            "build",
+            "Install this build with Homebrew from a stand-in release",
+            "homebrew",
+        ),
         ("windows.yml", "checks", "Install this build with Scoop from a stand-in release", "scoop"),
     ],
 )
@@ -149,4 +156,5 @@ def test_a_missing_program_stops_the_stand_in_release(tmp_path: Path) -> None:
     dist = packaged(tmp_path / "dist", "x86_64-pc-windows-msvc", PROGRAMS[2:])
     done = stand_in("scoop", dist, tmp_path / "out")
     assert done.returncode != 0
+    assert "SHA-256 entry for ragon-x86_64-pc-windows-msvc.gz" in done.stderr
     assert not (tmp_path / "out" / "ragon.json").exists()
