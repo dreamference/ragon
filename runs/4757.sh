@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=25 needs=none platform=mac scope=platform-specific
+# est_minutes=25 needs=none platform=mac scope=platform-specific tools=cargo
 # Issue #4757: an update of a Mac node to the version it runs that fails before the engine folder is
 # moved aside leaves the live engine in place, and the daemon starts again. The tests make their own node
 # in a temporary folder; the machine's own node is not touched. RUN_REPO is a checkout at RUN_HEAD (default:
@@ -11,6 +11,8 @@ RUN_HEAD=${RUN_HEAD:-$(git -C "$RUN_REPO" rev-parse HEAD)}
 case "$(uname -s)" in Darwin) here=mac ;; *) here=linux ;; esac
 RUN_PLATFORM=${RUN_PLATFORM:-$here}
 export PATH="$PATH:$HOME/.cargo/bin"
+source "$RUN_REPO/runs/common.bash" || exit 1
+check_run_tools "$0" || exit 1
 fixture=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-4757.XXXXXX")
 finish() {
     local rc=$? result=PASS

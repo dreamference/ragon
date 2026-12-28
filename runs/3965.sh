@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=screen platform=mac scope=platform-specific kit=none
+# est_minutes=15 needs=screen platform=mac scope=platform-specific kit=none tools=npm
 # covers: Native macOS title-bar request routing and offered answers. Windows requires its own run.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

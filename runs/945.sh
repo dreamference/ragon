@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux,spark scope=shared kit=none hosted=true
+# est_minutes=2 needs=none platform=linux,spark scope=shared kit=none hosted=true tools=python3.11
 # covers: the winget job of release.yml, run as it stands on the latest published release and the public WinGet request.
 # Every read is a real public one; every write is kept here and sent nowhere. The credentialed refresh is an owner step.
 set -euo pipefail

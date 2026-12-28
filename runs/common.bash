@@ -11,6 +11,8 @@ start_run() {
         printf '%s\n' 'Invalid run environment' >&2
         return 1
     fi
+    export PATH="$PATH:/opt/homebrew/bin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/v24.19.0/bin"
+    check_run_tools "${BASH_SOURCE[1]}" || return 1
     mkdir -p "$RUN_EVIDENCE" || return 1
     RUN_EVIDENCE=$(cd "$RUN_EVIDENCE" && pwd -P) || return 1
     fixture=$(mktemp -d "${TMPDIR:-/tmp}/ragon-run-$issue.XXXXXX") || return 1
@@ -18,7 +20,51 @@ start_run() {
     absolute_fixture=$(cd "$fixture" && pwd -P) || return 1
     fixture=$absolute_fixture
     export CI=1 GIT_TERMINAL_PROMPT=0 TMPDIR="$fixture"
-    export PATH="$PATH:/opt/homebrew/bin:$HOME/.cargo/bin:$HOME/.local/bin:$HOME/.nvm/versions/node/v24.19.0/bin"
+}
+
+# Read only the leading comments of the entry script. Bash 3.2 has no mapfile.
+check_run_tools() {
+    local line field tool tools= missing= python_ready=0
+    local -a fields names
+    while IFS= read -r line || [[ -n $line ]]; do
+        [[ $line =~ ^[[:space:]]*$ ]] && continue
+        [[ $line =~ ^[[:space:]]*# ]] || break
+        IFS=$' \t\r' read -r -a fields <<< "${line#*#}"
+        for field in ${fields[@]+"${fields[@]}"}; do
+            case "$field" in tools=*) tools=${field#tools=} ;; esac
+        done
+    done < "$1" || return 1
+    [[ -n $tools ]] || return 0
+    IFS=, read -r -a names <<< "$tools"
+    # Select the interpreter before checking its imports, regardless of declaration order.
+    if [[ ,$tools, == *,python3.11,* ]] && select_run_python >/dev/null 2>&1; then
+        python_ready=1
+    fi
+    for tool in "${names[@]}"; do
+        case "$tool" in
+            python3.11) [[ $python_ready == 1 ]] || missing="$missing $tool" ;;
+            pytest) "${RUN_PYTHON:-python3}" -c 'import pytest' >/dev/null 2>&1 || missing="$missing $tool" ;;
+            *) command -v -- "$tool" >/dev/null 2>&1 || missing="$missing $tool" ;;
+        esac
+    done
+    if [[ -n $missing ]]; then
+        trap - EXIT
+        printf 'TOOLS-MISSING%s\n' "$missing"
+        exit 75
+    fi
+}
+
+select_run_python() {
+    local python=${RUN_PYTHON:-python3}
+    local version='import sys; sys.exit(sys.version_info < (3, 11))'
+    if ! "$python" -c "$version"; then
+        [[ -z ${RUN_PYTHON:-} ]] || return 1
+        python=/opt/homebrew/bin/python3
+        "$python" -c "$version" || return 1
+    fi
+    # Keep a PATH command resolvable even if a proof changes its working directory.
+    RUN_PYTHON=$(command -v -- "$python") || return 1
+    export RUN_PYTHON
 }
 
 end_run() {
@@ -162,17 +208,11 @@ linux_launcher() {
 
 # Provision the test imports without installing the project or its model runtimes.
 prepare_run_python() {
-    local python=python3
-    if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
-        python=/opt/homebrew/bin/python3
-        if ! "$python" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
-            printf '%s\n' 'Python 3.11 or newer is required' >&2
-            return 1
-        fi
-    fi
+    select_run_python || { printf '%s\n' 'Python 3.11 or newer is required' >&2; return 1; }
     export PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-    "$python" -m venv "$fixture/venv" 2>&1 | tee "$RUN_EVIDENCE/python.log" || return 1
+    "$RUN_PYTHON" -m venv "$fixture/venv" 2>&1 | tee "$RUN_EVIDENCE/python.log" || return 1
     export PATH="$fixture/venv/bin:$PATH"
+    export RUN_PYTHON="$fixture/venv/bin/python3"
     python3 -m pip install --no-input --no-cache-dir \
         pytest requests pyyaml toml rich argon2-cffi cryptography numpy "$@" \
         2>&1 | tee -a "$RUN_EVIDENCE/python.log"
@@ -182,9 +222,9 @@ run_pytest() {
     local expected=$1
     shift
     export PYTHONPATH="$PWD"
-    python3 -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
+    "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
         --junitxml="$RUN_EVIDENCE/pytest.xml" "$@" 2>&1 | tee "$RUN_EVIDENCE/pytest.log"
-    python3 - "$RUN_EVIDENCE/pytest.xml" "$expected" <<'PY'
+    "${RUN_PYTHON:-python3}" - "$RUN_EVIDENCE/pytest.xml" "$expected" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
 

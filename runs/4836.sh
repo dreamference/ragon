@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux scope=shared kit=none
+# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=python3.11
 # covers: two runs writing the morning report at once each keep their own complete report.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
