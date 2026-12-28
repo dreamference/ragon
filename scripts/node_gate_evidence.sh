@@ -14,8 +14,8 @@
 # Record one: runs scripts/node_gate_probes/G<n>.sh (the only command it runs) with NODE_GATE_RUN_ID and NODE_GATE_CANDIDATE set, keeps its stdout's KEY=VALUE
 # lines, adds the provenance. A row with no probe script cannot be recorded and its check fails.
 #   NODE_GATE_RUN_ID=<id> NODE_GATE_CANDIDATE=<v> scripts/node_gate_evidence.sh record DIR G12
-# Add `mac` after the row to select G<n>-mac.sh. Unsuffixed probes are for AMD Linux,
-# except G12, which is shared.
+# Add `mac` after the row to select G<n>-mac.sh. G12 and the shared long-row
+# dispatchers (G15, G16, G19 and G20) use their unsuffixed filenames.
 # Sourced by the gates: node_gate_prov_ok FILE.
 
 node_gate_sha256() { if command -v sha256sum > /dev/null 2>&1; then sha256sum; else shasum -a 256; fi | awk '{print $1}'; }
@@ -64,16 +64,14 @@ node_gate_prepare() {
     [ -x "$probe" ] || continue
     name="$(basename "$probe" .sh)"
     case "$platform:$name" in
-      *:G12) row=G12 ;;
-      mac:G[0-9]*-mac)
-        row="${name%-mac}"
-        if [ "${stage:-full}" = preview ]; then
-          case " ${ENGINE_CHECKS:-} " in *" $row "*) continue ;; esac
-        fi
-        ;;
+      *:G12|mac:G15|mac:G16|mac:G19|mac:G20) row="$name" ;;
+      mac:G[0-9]*-mac) row="${name%-mac}" ;;
       amd:G[0-9]*) case "$name" in *-*) continue ;; esac; row="$name" ;;
       *) continue ;;
     esac
+    if [ "$platform" = mac ] && [ "${stage:-full}" = preview ]; then
+      case " ${ENGINE_CHECKS:-} " in *" $row "*) continue ;; esac
+    fi
     rm -f "$eff/$row.env" "$eff/$row.out"
     node_gate_record "$eff" "$row" "$platform" > /dev/null || true
   done
@@ -83,7 +81,7 @@ node_gate_prepare() {
 node_gate_record() {
   local dir="$1" check="$2" platform="${3:-amd}" name="$2" probes script out rc here
   case "$platform:$check" in
-    amd:G*|mac:G12|shared:G12) ;;
+    amd:G*|mac:G12|mac:G15|mac:G16|mac:G19|mac:G20|shared:G12) ;;
     mac:G*) name="$check-mac" ;;
     *) echo "invalid probe platform or row: $platform $check" >&2; return 2 ;;
   esac

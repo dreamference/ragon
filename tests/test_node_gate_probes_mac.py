@@ -229,7 +229,7 @@ def test_mac_prepare_selects_platform_probes_and_preserves_canonical_rows(tmp_pa
     probes.mkdir(parents=True)
     evidence_script = scripts / "node_gate_evidence.sh"
     evidence_script.write_bytes((ROOT / "scripts/node_gate_evidence.sh").read_bytes())
-    for name in ("G4", "G4-mac", "G5", "G12"):
+    for name in ("G4", "G4-mac", "G5", "G12", "G16"):
         script = probes / f"{name}.sh"
         script.write_text(f"#!/bin/bash\nprintf 'observed={name}\\n'\n", encoding="utf-8")
         script.chmod(0o755)
@@ -251,5 +251,6 @@ def test_mac_prepare_selects_platform_probes_and_preserves_canonical_rows(tmp_pa
     assert result.returncode == 0, result.stderr
     assert _keys(tmp_path, "G4") == {"observed": "G4-mac"}
     assert _keys(tmp_path, "G12") == {"observed": "G12"}
+    assert _keys(tmp_path, "G16") == {"observed": "G16"}
     assert not (tmp_path / "evidence/G4-mac.env").exists()
     assert not (tmp_path / "evidence/G5.env").exists()
