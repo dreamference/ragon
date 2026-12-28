@@ -9,5 +9,5 @@ if ! "$RUN_PYTHON" -c 'import pytest, requests, yaml, rich, argon2, cryptography
     prepare_run_python || exit 1
 fi
 cd "$RUN_REPO"
-run_pytest 77 tests/test_node_gate_probes_amd.py
+run_pytest 81 tests/test_node_gate_probes_amd.py
 finish_run

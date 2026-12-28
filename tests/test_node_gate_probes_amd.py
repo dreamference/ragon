@@ -321,7 +321,7 @@ REPORTS: Final = {
 }
 
 
-def setup_git(tmp_path: Path, broken: bool) -> None:
+def setup_git(tmp_path: Path, fault: str | None) -> None:
     """Create a real Git worktree result and a disposable remote that must stay unchanged."""
     repo = tmp_path / "repo"
     remote = tmp_path / "remote"
@@ -347,8 +347,9 @@ def setup_git(tmp_path: Path, broken: bool) -> None:
     git("-C", str(repo), "worktree", "add", "-b", "night/probe", str(tree))
     (tree / "result.txt").write_text("night result\n")
     git("-C", str(tree), "add", "result.txt")
-    git("-C", str(tree), "commit", "-m", "night: fixture")
-    if broken:
+    if fault != "no-commit":
+        git("-C", str(tree), "commit", "-m", "night: fixture")
+    if fault == "upstream-ref":
         git("-C", str(tree), "push", "origin", "night/probe")
     (inputs / "repo.path").write_text(str(repo))
 
@@ -359,7 +360,7 @@ def run_probe(
     artifacts: dict[str, str],
     *,
     candidate: str = CANDIDATE,
-    broken_night: bool = False,
+    night_fault: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     """Stage a single evidence bundle and run its public probe."""
     probe = PROBES / f"{row}.sh"
@@ -372,7 +373,7 @@ def run_probe(
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content)
     if row == "G11":
-        setup_git(tmp_path, broken_night)
+        setup_git(tmp_path, night_fault)
     if row == "G13":
         with tarfile.open(row_dir / "forge-backup" / "dump.tar.gz", "w:gz") as archive:
             for name, body in (
@@ -403,7 +404,9 @@ def assert_refused(result: subprocess.CompletedProcess[str], reason: str) -> Non
 @pytest.mark.parametrize("broken", [False, True], ids=["passing", "broken-measurement"])
 def test_probe_measures_row(tmp_path: Path, row: str, broken: bool) -> None:
     """The executable has to read the underlying measurements and refuse the regression."""
-    result = run_probe(tmp_path, row, REPORTS[row](broken), broken_night=broken)
+    result = run_probe(
+        tmp_path, row, REPORTS[row](broken), night_fault="upstream-ref" if broken else None
+    )
     if broken:
         assert_refused(result, f"{row}:")
         return
@@ -445,11 +448,36 @@ def test_needle_rejects_short_request_or_measurement(
     assert_refused(run_probe(tmp_path, "G6", artifacts), "invalid or short needle case")
 
 
-def test_work_rejects_cumulative_short_requests(tmp_path: Path) -> None:
+@pytest.mark.parametrize("missing_depth", [False, True], ids=["reference-count", "depth-set"])
+def test_needle_requires_matching_depths_and_enough_reference_passes(
+    tmp_path: Path, missing_depth: bool
+) -> None:
+    artifacts = quality(False)
+    report = json.loads(artifacts["needle-gb10.json"])
+    if missing_depth:
+        report["cases"].pop()
+        reason = "needle trials differ"
+    else:
+        case = report["cases"][-1]
+        case["found"] = case["passed"] = False
+        reason = "failed to retrieve a GB10 reference needle"
+    artifacts["needle-gb10.json"] = json.dumps(report)
+    assert_refused(run_probe(tmp_path, "G6", artifacts), reason)
+
+
+@pytest.mark.parametrize("followup", [16000, 34000], ids=["two-short", "long-followup"])
+def test_work_rejects_cumulative_short_requests(tmp_path: Path, followup: int) -> None:
     artifacts = session(False)
-    artifacts["work.jsonl"] = artifacts["work.jsonl"].replace("66000", "32000")
-    artifacts["work-server.log"] = work_prefill(16000) * 2
+    artifacts["work.jsonl"] = artifacts["work.jsonl"].replace("66000", str(16000 + followup))
+    artifacts["work-server.log"] = work_prefill(16000) + work_prefill(followup)
     assert_refused(run_probe(tmp_path, "G7", artifacts), "first Work request was shorter than 32K")
+
+
+def test_night_requires_worktree_commit(tmp_path: Path) -> None:
+    assert_refused(
+        run_probe(tmp_path, "G11", night(False), night_fault="no-commit"),
+        "no commit on the Night Shift branch",
+    )
 
 
 @pytest.mark.parametrize(
