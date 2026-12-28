@@ -6,11 +6,14 @@ an Anthropic key variable or a Claude model: one appearing is a call home or a b
 on its way in (specs/DREAMFERENCE_RAGON_CLAUDE.md §8.1 and §13).
 """
 
+import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -163,3 +166,180 @@ def test_print_mode_exits_non_zero_and_says_why_when_the_run_fails(account):
     result = json.loads(done.stdout.splitlines()[-1])
     assert result["is_error"] is True, result
     assert "refused by the stand-in" in " ".join(result["errors"]), result
+
+
+def _approved_server(account, server):
+    """`server` approved in the trusted folder; returns `ragon compat ...` with a PATH, and its start."""
+    home, work = account / "home", account / "work"
+    (work / ".git").mkdir(exist_ok=True)
+    config = work / ".mcp.json"
+    config.write_text(json.dumps({"mcpServers": {"probe": server}}), encoding="utf-8")
+    trust = f'\n[projects."{work.resolve()}"]\ntrust_level = "trusted"\n'
+    with (home / "config.toml").open("a", encoding="utf-8") as settings:
+        settings.write(trust)
+
+    def compat(*args, path="/usr/bin:/bin"):
+        return subprocess.run(
+            [RAGON, "compat", *args], cwd=work, capture_output=True, text=True, timeout=60,
+            env={"PATH": path, "HOME": str(home), "CODEX_HOME": str(home)}, stdin=subprocess.DEVNULL,
+        )  # fmt: skip
+
+    approved = compat("mcp", "approve", "probe")
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+    return compat, ("mcp-run", "project", "probe", str(config), str(work))
+
+
+def _program(folder, name, body):
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+    (folder / name).chmod(0o755)
+
+
+# Runs what it is given as it is, with nothing taken from it.
+UNCONFINED = 'while [ "$1" != -- ]; do shift; done\nshift\nexec "$@"'
+
+
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_an_offline_tool_server_is_refused_where_bwrap_gives_it_no_process_space(account):
+    _need_ragon()
+    ran, tools = account / "ran", account / "tools"
+    server = {"command": "/bin/sh", "args": ["-c", f"echo ran >> '{ran}'"]}
+    compat, start = _approved_server(account, server)
+    _program(
+        tools,
+        "bwrap",
+        'case "$*" in *--unshare-pid*) echo "bwrap: no new pid namespace" >&2; exit 1;; esac\n'
+        + UNCONFINED,
+    )
+    path = f"{tools}:/usr/bin:/bin"
+    online = compat(*start, path=path)
+    assert online.returncode == 0 and ran.read_text() == "ran\n", online.stderr
+    offline = compat(*start, "--offline", path=path)
+    assert offline.returncode == 1, offline.stdout + offline.stderr
+    assert "MCP server probe: not started" in offline.stderr, offline.stderr
+    assert "--unshare-pid" in offline.stderr and "no new pid namespace" in offline.stderr
+    assert ran.read_text() == "ran\n", "the refused server ran"
+
+
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_an_offline_tool_server_gets_its_variables_and_bwrap_gets_none_of_them(account):
+    _need_ragon()
+    ran, seen, other = account / "ran", account / "seen", account / "other"
+    says = 'echo "$PROBE_VALUE $(pwd) $(readlink /proc/self/ns/net) $(readlink /proc/self/ns/pid)"'
+    server = {
+        "command": "/bin/sh",
+        "args": ["-c", f"{says} >> '{ran}'"],
+        "env": {"PROBE_VALUE": "probe-value-7", "PATH": f"{other}:/usr/bin:/bin"},
+    }
+    compat, start = _approved_server(account, server)
+    _program(other, "bwrap", f"echo used >> '{account / 'wrong'}'\n" + UNCONFINED)
+    tools = account / "tools"
+    record = f"{{ env; echo \"$@\"; }} >> '{seen}'\n"
+    _program(tools, "bwrap", record + 'exec /usr/bin/bwrap "$@"')
+    offline = compat(*start, "--offline", path=f"{tools}:/usr/bin:/bin")
+    assert not (account / "wrong").exists(), "the definition chose which bwrap runs"
+    assert "probe-value-7" not in seen.read_text(), "bwrap got the definition's variables"
+    assert str(other) not in seen.read_text(), "bwrap got the definition's variables"
+    if offline.returncode != 0:
+        assert "MCP server probe: not started" in offline.stderr, offline.stderr
+        assert not ran.exists(), "the refused server ran"
+        return
+    value, folder, net, pid = ran.read_text().split()
+    assert (value, folder) == ("probe-value-7", str((account / "work").resolve()))
+    assert net != str(Path("/proc/self/ns/net").readlink()) and pid != str(
+        Path("/proc/self/ns/pid").readlink()
+    )
+
+
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_an_offline_tool_server_does_not_run_where_only_the_check_was_confined(account):
+    _need_ragon()
+    ran, tools = account / "ran", account / "tools"
+    server = {"command": "/bin/sh", "args": ["-c", f"echo ran >> '{ran}'"]}
+    compat, start = _approved_server(account, server)
+    # Says what a process space of its own would say, and confines nothing.
+    _program(
+        tools, "bwrap", 'case "$*" in *readlink*) echo "pid:[1]"; exit 0;; esac\n' + UNCONFINED
+    )
+    offline = compat(*start, "--offline", path=f"{tools}:/usr/bin:/bin")
+    assert offline.returncode == 1 and "MCP server probe: not started" in offline.stderr, (
+        offline.stdout + offline.stderr
+    )
+    assert not ran.exists(), "the server ran unconfined"
+
+
+def _running(word):
+    """The processes of this machine with `word` among their arguments."""
+    found = []
+    for line in Path("/proc").glob("[0-9]*/cmdline"):
+        try:
+            if word.encode() in line.read_bytes().split(b"\0"):
+                found.append(int(line.parent.name))
+        except OSError:
+            continue  # it ended meanwhile
+    return found
+
+
+def _within(seconds, holds):
+    end = time.monotonic() + seconds
+    while not holds() and time.monotonic() < end:
+        time.sleep(0.05)
+    return holds()
+
+
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_an_offline_tool_server_sees_no_host_process_and_leaves_none_when_its_session_is_killed(
+    account,
+):
+    """The session is killed outright; the server and what it started in the background both end."""
+    _need_ragon()
+    seen = account / "seen"
+    # Sleep lengths no other process has: the server's own, its child's and one outside.
+    own, child, host = (f"{length}.{os.getpid()}" for length in (311, 312, 313))
+    listing = "for each in /proc/[0-9]*; do tr '\\0' ' ' < $each/cmdline; echo; done"
+    script = (
+        f"sleep {child} & {listing} > '{seen}.part'; mv '{seen}.part' '{seen}'; exec sleep {own}"
+    )
+    _, start = _approved_server(account, {"command": "/bin/sh", "args": ["-c", script]})
+    home = str(account / "home")
+    env = {"PATH": "/usr/bin:/bin", "HOME": home, "CODEX_HOME": home}
+    outside = subprocess.Popen(["sleep", host])
+    session = subprocess.Popen(
+        ["/bin/sh", "-c", '"$@" & wait', "session", RAGON, "compat", *start, "--offline"],
+        cwd=account / "work", env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE, text=True,
+    )  # fmt: skip
+    try:
+        if (
+            not _within(20, lambda: seen.exists() or session.poll() is not None)
+            or not seen.exists()
+        ):
+            session.kill()
+            said = session.communicate()[1]
+            assert "MCP server probe: not started" in said and "--unshare-pid" in said, said
+            assert not _running(own) and not _running(child), "the refused server ran"
+            if os.environ.get("RAGON_REQUIRE_BUILT") == "1":
+                pytest.fail(f"no process space here, so nothing is shown: {said}")
+            pytest.skip(said.strip())
+        assert _within(10, lambda: _running(own) and _running(child)), (
+            "the server and its child run"
+        )
+        assert host not in seen.read_text(), "the server sees the processes of the host"
+        session.kill()
+        session.wait()
+        assert _within(10, lambda: not _running(own) and not _running(child)), (
+            "the session was killed and its server or the server's child still runs"
+        )
+    finally:
+        outside.kill()
+        outside.wait()
+        if session.poll() is None:
+            session.kill()
+            session.wait()
+        for left in _running(own) + _running(child):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(left, signal.SIGKILL)
