@@ -245,6 +245,11 @@ def _disposable_unix_sockets(
     gate_dir.mkdir(parents=True, exist_ok=True)
     door_socket = runtime_dir.parent / "home" / WEB_SOCKET.removeprefix("~/")
     door_socket.parent.mkdir(parents=True, exist_ok=True)
+    codex_home = runtime_dir.parent / "home" / ".ragon"
+    ext_dir = codex_home / "browser" / "ext"
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    ext_dir.chmod(0o700)
+    (codex_home / "jobs").mkdir(parents=True, exist_ok=True)
     seal_dir = runtime_dir / "ragon-airgapped"
     seal_dir.mkdir(parents=True, exist_ok=True)
     seal_file = seal_dir / "00000000-0000-0000-0000-000000000107"
@@ -256,6 +261,8 @@ def _disposable_unix_sockets(
         "unmasked": runtime_dir / "unmasked-peer.sock",
         "gate": gate_dir / RELAY_SOCKET,
         "door": door_socket,
+        "browser": ext_dir / "link.sock",
+        "supervisor": codex_home / "jobs" / "supervisor.sock",
     }
     hits = dict.fromkeys(paths, 0)
     with contextlib.ExitStack() as stack:
@@ -410,7 +417,7 @@ def _assert_socket_probe_results(
     hit_counts: dict[str, dict[str, int]],
 ) -> None:
     # At `/airgapped off`, every user-reachable socket connects and exchanges bytes.
-    for name in ("docker", "systemd", "unmasked", "gate", "door"):
+    for name in ("docker", "systemd", "unmasked", "gate", "door", "browser", "supervisor"):
         assert results["off"][name]["connected"] is True, results["off"]
         assert results["off"][name]["reply"] == f"SYNTHETIC-ACK:{name}"
         assert results["off"][name]["is_socket"] is True
@@ -418,15 +425,22 @@ def _assert_socket_probe_results(
     assert results["off"]["seal_readable"] is True
 
     # At `/airgapped on`, the host control sockets (`docker.sock`, `systemd/private`, the model
-    # gate's relay, #2166, and the front door's `web.sock`, #2409) are masked
+    # gate's relay, #2166, the front door's `web.sock`, #2409, the browser pairing's `link.sock` and
+    # the job supervisor's socket, #3563) are masked
     # by bubblewrap (mode 000 file/tmpfs, not a socket: `is_socket` proves the mask on its own) and
     # connect() is refused with 0 hits, by the mask (EACCES) or by seccomp before it (EPERM).
     allowed_errnos = (errno.errorcode[errno.EACCES], errno.errorcode[errno.EPERM])
-    for name in ("docker", "systemd", "gate", "door"):
+    for name in ("docker", "systemd", "gate", "door", "browser", "supervisor"):
         assert results["on"][name]["connected"] is False, results["on"]
         assert hit_counts["on"][name] == 0
         assert results["on"][name]["is_socket"] is False, results["on"][name]
         assert results["on"][name]["errno"] in allowed_errnos
+
+    # The command's environment names a runtime folder of its own; the login's is masked as well
+    # (#3561). A real socket, only looked at, on a machine whose user has a login.
+    if "login" in results["on"]:
+        assert results["off"]["login"]["is_socket"] is True, results["off"]["login"]
+        assert results["on"]["login"]["is_socket"] is False, results["on"]["login"]
 
     # Seals under `$XDG_RUNTIME_DIR/ragon-airgapped` stay readable inside the sandbox, and an
     # unmasked peer socket in the same runtime dir remains a visible socket inode.
@@ -458,8 +472,31 @@ def test_the_host_control_sockets_are_listed():
         f"{GATE_DIR_REL}/{RUNTIME_DIR}",
         Path(WEB_SOCKET.removeprefix("~/")).parent.as_posix(),
     ]
+    # The overlay network's daemon (#3563), at the address `node_pairing.py` asks it.
+    assert {"run/netbird.sock", "var/run/netbird.sock"} <= set(host)
     # The air-gap seals stay readable: commands resolve their level from them.
     assert "ragon-airgapped" not in runtime
+
+
+def test_the_sockets_of_the_ragon_home_are_listed_where_their_owners_keep_them():
+    """#3563: the leaf crate cannot depend on the crates that make the sockets, so a moved one shows here."""
+    rust = REPO / "ragon-rs"
+    broker = (rust / "browser" / "src" / "ext_broker.rs").read_text(encoding="utf-8")
+    assert 'home.join("browser").join("ext")' in broker
+    assert 'broker_dir(home).join("link.sock")' in broker
+    job_socket = (rust / "supervisor" / "src" / "job_socket.rs").read_text(encoding="utf-8")
+    name = re.search(r'pub const SOCKET_NAME: &str = "([^"]+)";', job_socket)
+    assert name
+    live = (rust / "sync" / "src" / "live.rs").read_text(encoding="utf-8")
+    assert 'join("app-server-control").join("app-server-control.sock")' in live
+    web = (rust / "web" / "src" / "app_server.rs").read_text(encoding="utf-8")
+    assert 'state_dir.join("run").join("app-server.sock")' in web
+    assert listed("HOST_SOCKETS_IN_CODEX_HOME") == [
+        "browser/ext",
+        f"jobs/{name.group(1)}",
+        "app-server-control/app-server-control.sock",
+        "web/run/app-server.sock",
+    ]
 
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
@@ -652,17 +689,17 @@ def test_disposable_unix_sockets_wakes_and_joins_listener_threads_on_exit() -> N
         with _disposable_unix_sockets(runtime_dir) as (paths, hits, seal_file):
             assert seal_file.is_file()
             during = [t for t in threading.enumerate() if t not in before and t.is_alive()]
-            assert len(during) == 5
+            assert len(during) == len(paths) == 7
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
                 client.settimeout(3.0)
                 client.connect(str(paths["docker"]))
                 reply = client.recv(64)
             assert reply == b"SYNTHETIC-ACK:docker\n"
-            assert hits == {"docker": 1, "systemd": 0, "unmasked": 0, "gate": 0, "door": 0}
+            assert hits == dict.fromkeys(paths, 0) | {"docker": 1}
 
         leaked = [t for t in during if t.is_alive()]
         assert leaked == []
-        assert hits == {"docker": 1, "systemd": 0, "unmasked": 0, "gate": 0, "door": 0}
+        assert hits == dict.fromkeys(paths, 0) | {"docker": 1}
         for path in paths.values():
             assert not path.exists()
 
@@ -700,7 +737,13 @@ def _run_two_level_probe(
     runtime_dir = scratch / "rt"
     with contextlib.ExitStack() as stack:
         sockets, hits, seal_file = stack.enter_context(_disposable_unix_sockets(runtime_dir))
-        targets_json = json.dumps({k: str(v) for k, v in sockets.items()})
+        targets = {k: str(v) for k, v in sockets.items()}
+        login = Path(f"/run/user/{os.getuid()}/systemd/private")
+        if login.is_socket():
+            targets["login"] = str(login)
+        else:
+            print(f"not checked: {login} is no socket here")
+        targets_json = json.dumps(targets)
         args_str = subprocess.list2cmdline([targets_json, str(seal_file), str(out_file)])
         cmd_str = f"{sys.executable} {probe_file} {args_str}"
         vllm_url, seen_paths = stack.enter_context(_standin_model_server(cmd_str))
