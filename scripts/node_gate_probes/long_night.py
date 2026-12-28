@@ -6,7 +6,7 @@ import math
 from pathlib import Path
 from xml.etree import ElementTree
 
-from long_run import grouped, integer, require, string
+from long_records import grouped, integer, require, string
 
 
 def artifact(archive, record, name):
@@ -44,6 +44,7 @@ def night(records, platform, candidate, archive):
     for r in nights:
         role = r["role"]
         run = string(r, "run")
+        require(integer(r, "started", 1) < r["at"], "invalid night interval")
         require(run not in ids, "duplicate night")
         ids.add(run)
         require(
@@ -89,7 +90,7 @@ def night(records, platform, candidate, archive):
     p = paired_loss(median_run(node), median_run(ref))
     if not linux:
         require(len(ref) == 1, "ambiguous reference night")
-        return dict(mcnemar_p=p, mac_resolved=score(node[0]), gb10_resolved=score(ref[0]))
+        return {"mcnemar_p": p, "mac_resolved": score(node[0]), "gb10_resolved": score(ref[0])}
     tests = []
     for suite in suites:
         try:
@@ -106,21 +107,21 @@ def night(records, platform, candidate, archive):
     se = math.sqrt(pooled * (1 - pooled) * (1 / total + 1 / ref_total))
     rate = parsed / total
     z = (rate - ref_parsed / ref_total) / se if se else 0
-    values = dict(
-        candidate=candidate,
-        c1_ref_runs=len(ref),
-        c1_runs=len(node),
-        c1_slice_tasks=len(tasks),
-        c1_band_min=min(map(score, ref)),
-        c1_mcnemar_p=p,
-        c5_total_calls=total,
-        c5_parse_rate=rate,
-        c5_ref_band_min=min(r[1] / r[2] for r in ref),
-        c5_two_prop_p=0.5 * math.erfc(-z / math.sqrt(2)) if se else 1,
-        c5_structured_server_pass=int(
+    values = {
+        "candidate": candidate,
+        "c1_ref_runs": len(ref),
+        "c1_runs": len(node),
+        "c1_slice_tasks": len(tasks),
+        "c1_band_min": min(map(score, ref)),
+        "c1_mcnemar_p": p,
+        "c5_total_calls": total,
+        "c5_parse_rate": rate,
+        "c5_ref_band_min": min(r[1] / r[2] for r in ref),
+        "c5_two_prop_p": 0.5 * math.erfc(-z / math.sqrt(2)) if se else 1,
+        "c5_structured_server_pass": int(
             all(t.find(tag) is None for t in tests for tag in ("error", "failure", "skipped"))
         ),
-    )
+    }
     for i, run in enumerate(node, 1):
         values[f"c1_run{i}_graded"] = len(run[0])
         values[f"c1_run{i}_resolved"] = score(run)

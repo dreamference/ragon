@@ -422,34 +422,38 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(tmp_path: Path, stan
         trial.mkdir(parents=True)
         now = int(time.time())
         records = [
-            dict(
-                event="start",
-                run=os.environ["NODE_GATE_RUN_ID"],
-                candidate=os.environ["NODE_GATE_CANDIDATE"],
-                platform="Darwin",
-                row="G16",
-                at=now - 20,
-            ),
-            dict(event="power-cut", at=now - 15, boot_id="before", relay="off"),
-            dict(
-                event="boot",
-                at=now,
-                boot_id="after",
-                filevault="Off",
-                auto_login=True,
-                console_session=True,
-                unlocks=0,
-                models=["test"],
-                status=200,
-            ),
-            dict(event="finish", at=now, count=2, exit=0),
+            {
+                "event": "start",
+                "run": os.environ["NODE_GATE_RUN_ID"],
+                "candidate": os.environ["NODE_GATE_CANDIDATE"],
+                "platform": "Darwin",
+                "row": "G16",
+                "at": now - 20,
+            },
+            {"event": "power-cut", "at": now - 15, "boot_id": "before", "relay": "off"},
+            {
+                "event": "boot",
+                "at": now,
+                "boot_id": "after",
+                "filevault": "Off",
+                "auto_login": True,
+                "console_session": True,
+                "unlocks": 0,
+                "models": ["test"],
+                "status": 200,
+            },
+            {"event": "finish", "at": now, "count": 2, "exit": 0},
         ]
         (trial / "G16.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
         env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
         commands = tmp_path / "platform-bin"
         commands.mkdir()
         (commands / "uname").symlink_to(env["UNAME"])
-        env.update(NODE_GATE_RESULTS=str(evidence), PATH=f"{commands}:/usr/bin:/bin")
+        env.update(
+            NODE_GATE_TRIAL_SINCE=str(now - 20),
+            NODE_GATE_RESULTS=str(evidence),
+            PATH=f"{commands}:/usr/bin:/bin",
+        )
         env["ENGINE_PID_CMD"] = str(pid_cmd)
         _, rows, _ = _gate(
             tmp_path,
