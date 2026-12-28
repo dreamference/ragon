@@ -1201,6 +1201,75 @@ async fn a_withdrawn_conversation_with_later_turns_stays_private_and_unremarked(
     assert!(hub.server.sync_store().unwrap().threads().is_empty());
 }
 
+/// Lines of 8 KiB in the rollouts of the memory tests.
+#[cfg(target_os = "linux")]
+const BACKLOG_LINES: usize = 24 * 1024;
+
+/// This process's peak memory, against a budget that leaves room for the test hub inside the 256 MiB unit budget.
+#[cfg(target_os = "linux")]
+fn assert_within_budget(what: &str) {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap();
+    let peak_kib: usize = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))
+        .unwrap().split_whitespace().next().unwrap().parse().unwrap();
+    assert!(peak_kib < 160 * 1024, "{what} peak {peak_kib} KiB");
+}
+
+/// Tracker #5155 (#4907): an agent that lost its state finds where the hub is without reading the rollout
+/// whole, and goes on from there, far past the first chunk boundary. In its own process, as below.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_lost_state_is_recovered_within_the_budget_and_resumed_past_a_chunk() {
+    const CHILD: &str = "RAGON_TEST_BACKLOG_RECOVERY";
+    if std::env::var_os(CHILD).is_none() {
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_lost_state_is_recovered_within_the_budget_and_resumed_past_a_chunk", "--nocapture"])
+            .env(CHILD, "1")
+            .status().unwrap();
+        assert!(status.success(), "the recovery failed");
+        return;
+    }
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        use std::io::Write;
+
+        let scratch = scratch("lost-state-backlog");
+        let hub = hub(&scratch.dir, true).await;
+        let (laptop, ragon) = device(&scratch.dir, &hub, "laptop");
+        let path = rollout_path(&laptop, THREAD);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut expected = sync_store::Chain::new();
+        let event = format!("{{\"message\":\"{}\"}}\n", "x".repeat(8192));
+        let mut file = std::fs::File::create(&path).unwrap();
+        let meta = meta_line(THREAD, "vscode", "/project");
+        for line in std::iter::once(meta.as_str()).chain(std::iter::repeat_n(event.as_str(), BACKLOG_LINES)) {
+            file.write_all(line.as_bytes()).unwrap();
+            expected.push(line.as_bytes());
+        }
+        drop(file);
+        let client = client(&hub, &laptop);
+        let report = agent(&laptop, &ragon, Settings::default()).cycle(&client).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+        std::fs::remove_file(laptop.join("sync/agent.json")).unwrap();
+        append(&path, &event);
+        expected.push(event.as_bytes());
+        let mut agent = agent(&laptop, &ragon, Settings::default());
+        // The first cycle is answered with where the hub is, the next one goes on from there.
+        for _ in 0..2 {
+            let report = agent.cycle(&client).await;
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+        }
+        // Again, now from the chunk boundary the agent itself kept.
+        append(&path, &event);
+        expected.push(event.as_bytes());
+        let report = agent.cycle(&client).await;
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let held = hub.server.sync_store().unwrap().record(THREAD).unwrap();
+        assert!(held.length > 2 * sync_store::CHUNK as u64);
+        assert_eq!((held.length, held.hash), (expected.len(), expected.digest()));
+        assert_within_budget("recovery");
+    });
+}
+
 /// Measure one upload in its own process so concurrent tests cannot inflate its RSS.
 #[cfg(target_os = "linux")]
 #[test]
@@ -1228,7 +1297,8 @@ fn large_rollout_within_service_budget() {
             let mut expected = sync_store::Chain::new();
             let meta = meta_line(THREAD, "vscode", "/project");
             let event = format!("{{\"message\":\"{}\"}}\n", "x".repeat(8192));
-            for line in std::iter::once(meta.as_str()).chain(std::iter::repeat_n(event.as_str(), 12 * 1024)) {
+            // About 192 MiB: a single read of the whole file alone is past the budget below (tracker #5155).
+            for line in std::iter::once(meta.as_str()).chain(std::iter::repeat_n(event.as_str(), BACKLOG_LINES)) {
                 out.write_all(line.as_bytes()).unwrap();
                 expected.push(line.as_bytes());
             }
@@ -1252,11 +1322,7 @@ fn large_rollout_within_service_budget() {
         let held = hub.server.sync_store().unwrap().record(THREAD).unwrap();
         assert_eq!((held.length, held.hash), (expected.len(), expected.digest()));
 
-        let status = std::fs::read_to_string("/proc/self/status").unwrap();
-        let peak_kib: usize = status.lines().find_map(|line| line.strip_prefix("VmHWM:"))
-            .unwrap().split_whitespace().next().unwrap().parse().unwrap();
-        // This smaller fixture leaves room for the test hub inside the 256 MiB unit budget.
-        assert!(peak_kib < 160 * 1024, "{format} backlog peak {peak_kib} KiB");
+        assert_within_budget(&format!("{format} backlog"));
     });
 }
 
