@@ -63,10 +63,20 @@ GOOD_G6 = (
 
 
 class _StandIn(http.server.BaseHTTPRequestHandler):
+    reply: str = "51"
+
     def do_GET(self) -> None:
         body = b'{"object":"list","data":[{"id":"stand-in","object":"model"}]}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self) -> None:
+        self.rfile.read(int(self.headers["Content-Length"]))
+        body = json.dumps({"choices": [{"message": {"content": self.reply}}]}).encode()
+        self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -418,7 +428,7 @@ def test_real_run_g1_fails_a_node_not_healthy_within_the_limit(tmp_path: Path) -
     assert "memory=" not in detail
 
 
-@pytest.mark.parametrize("stage", ["preview", "full", "short"])
+@pytest.mark.parametrize("stage", ["preview", "full", "short", "release12"])
 def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
     tmp_path: Path, stand_in: str, stage: str
 ) -> None:
@@ -462,7 +472,7 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
             },
             {"event": "finish", "at": now, "count": 2, "exit": 0},
         ]
-        if stage != "short":
+        if stage not in ("short", "release12"):
             (trial / "G16.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
         env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
         commands = tmp_path / "platform-bin"
@@ -487,12 +497,72 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
         status, detail = rows["G16"]
         assert status == "pass", detail
         assert f"pid={old}->{new}" in detail
-        if stage == "short":
+        if stage in ("short", "release12"):
             assert "power cut deferred to 0.9.13 (#5250)" in detail
         assert subprocess.run(["kill", "-0", old], capture_output=True).returncode != 0
     finally:
         for pid in (old, new):
             subprocess.run(["kill", "-9", pid], capture_output=True)
+
+
+@pytest.mark.parametrize("broken", ["", "G1", "G2", "G3", "G16", "answer"])
+def test_release12_stage_requires_exactly_its_named_mac_rows(
+    tmp_path: Path, stand_in: str, monkeypatch: pytest.MonkeyPatch, broken: str
+) -> None:
+    """A real 0.9.12 run passes on install, start, pairing, answer and engine kill, and on no less."""
+    monkeypatch.setattr(_StandIn, "reply", "I cannot say." if broken == "answer" else "51")
+    spawn = ["sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $!"]
+    pids = [
+        subprocess.run(spawn, capture_output=True, text=True, check=True).stdout.strip()
+        for _ in range(2)
+    ]
+    try:
+        calls = tmp_path / "pid-calls"
+        pid_cmd = tmp_path / "engine_pid"
+        pid_cmd.write_text(
+            f'#!/bin/sh\necho x >> "{calls}"\n'
+            f'if [ "$(wc -l < "{calls}")" -le 1 ]; then echo {pids[0]}; else echo {pids[1]}; fi\n',
+            encoding="utf-8",
+        )
+        pid_cmd.chmod(0o755)
+        clients = ["linux", "windows"] if broken == "G2" else ["linux", "windows", "macos"]
+        results = tmp_path / "client.tsv"
+        results.write_text(
+            "".join(f"G2\tpass\tfound\t{client}\n" for client in clients)
+            + f"G3\t{'fail' if broken == 'G3' else 'pass'}\tpaired\tlinux\n",
+            encoding="utf-8",
+        )
+        console = "someone" if broken == "G1" else "root"
+        env = _mac_stand_ins(tmp_path, "137438953472", console, boottime=_boottime(46))
+        if broken != "G16":
+            env["ENGINE_PID_CMD"] = str(pid_cmd)
+        code, rows, report = _gate(
+            tmp_path,
+            "--stage",
+            "release12",
+            "--engine-url",
+            stand_in,
+            "--client-results",
+            str(results),
+            env_extra=env,
+        )
+    finally:
+        for pid in pids:
+            subprocess.run(["kill", "-9", pid], capture_output=True, check=False)
+
+    assert code == (1 if broken else 0), report
+    assert list(rows) == ALL_CHECKS
+    required = ["G1", "G2", "G3", "G16"]
+    assert {row for row, (status, _) in rows.items() if status == "fail"} == {broken} & set(
+        required
+    )
+    for row in ALL_CHECKS:
+        if row not in required:
+            assert rows[row] == ("deferred", "0.9.13 (#5250)")
+    assert "power cut deferred to 0.9.13 (#5250)" in rows["G16"][1] or broken == "G16"
+    answer = re.search(r"^\| ANSWER \| (\w+) \|", report, re.MULTILINE)
+    assert answer, report
+    assert answer[1] == ("fail" if broken == "answer" else "pass")
 
 
 def test_short_stage_requires_mac_engine_kill(tmp_path: Path, stand_in: str) -> None:

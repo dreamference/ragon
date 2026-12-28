@@ -87,6 +87,7 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
     """Minimal stand-in answering `/health`, `/v1/models` and `/v1/chat/completions`."""
 
     expected_token: str | None = None
+    reply: str = "OK"
 
     def do_GET(self) -> None:
         if self.path == "/health":
@@ -122,7 +123,10 @@ class _StandIn(http.server.BaseHTTPRequestHandler):
             200,
             {
                 "choices": [
-                    {"message": {"role": "assistant", "content": "OK"}, "finish_reason": "stop"}
+                    {
+                        "message": {"role": "assistant", "content": self.reply},
+                        "finish_reason": "stop",
+                    }
                 ],
                 "usage": {"prompt_tokens": 4, "completion_tokens": 1},
             },
@@ -156,6 +160,7 @@ def _gate_with_a_stand_in_g12_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPa
 def stand_in() -> Iterator[str]:
     """Starts an ephemeral loopback stand-in engine server."""
     _StandIn.expected_token = None
+    _StandIn.reply = "OK"
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _StandIn)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -492,6 +497,56 @@ def test_short_stage_runs_only_required_amd_rows(
     for row in ("G19", "G20"):
         assert rows[row] == ("deferred", "0.9.13 (#5250)")
         assert not (tmp_path / row).exists()
+
+
+# The rows 0.9.12 is gated on (install, start, pairing, answer, restart) and the ones moved to #5250.
+RELEASE12_ROWS = ["G1", "G2", "G3", "G16"]
+
+
+@pytest.mark.parametrize("broken", ["", "G2", "G3", "G16", "answer", "key"])
+def test_release12_stage_requires_exactly_its_named_rows(
+    tmp_path: Path, stand_in: str, broken: str
+) -> None:
+    """Each named row can fail the stage; the moved rows are listed, and their probes never start."""
+    _StandIn.expected_token = "test-gate-token"
+    _StandIn.reply = "I cannot say." if broken == "answer" else "51"
+    token_file = tmp_path / "token"
+    token_file.write_text(
+        "wrong-token\n" if broken == "key" else "test-gate-token\n", encoding="utf-8"
+    )
+    fs_root = _write_fake_strix_fs(tmp_path / "fs")
+    evidence = _write_full_evidence(tmp_path / "evidence")
+    if broken in ("G2", "G3", "G16"):
+        (evidence / f"{broken}.env").write_text("nothing=1\n", encoding="utf-8")
+    probe = GATE.parent / "node_gate_probes" / "G12.sh"
+    probe.write_text(f'#!/bin/sh\ntouch "{tmp_path / "deferred-ran"}"\n', encoding="utf-8")
+
+    code, rows, report, output = _run_gate(
+        tmp_path,
+        "--stage",
+        "release12",
+        "--engine-url",
+        stand_in,
+        "--evidence",
+        str(evidence),
+        "--candidate",
+        CANDIDATE,
+        "--auth-token-file",
+        str(token_file),
+        env_overrides={"AMD_LINUX_FS": str(fs_root)},
+    )
+
+    assert code == (1 if broken else 0), report + output
+    assert list(rows) == ALL_CHECKS, output
+    failed = {row for row, (status, _) in rows.items() if status == "fail"}
+    assert failed == ({"G3"} if broken in ("G3", "key") else {broken} & set(RELEASE12_ROWS))
+    for row in ALL_CHECKS:
+        if row not in RELEASE12_ROWS:
+            assert rows[row] == ("deferred", "0.9.13 (#5250)")
+    assert not (tmp_path / "deferred-ran").exists()
+    answer = re.search(r"^\| ANSWER \| (\w+) \|", report, re.MULTILINE)
+    assert answer, report
+    assert answer[1] == ("fail" if broken in ("answer", "key") else "pass")
 
 
 def test_full_live_gate_passes_on_valid_strix_halo_node(tmp_path: Path, stand_in: str) -> None:
