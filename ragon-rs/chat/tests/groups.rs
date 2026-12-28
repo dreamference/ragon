@@ -2270,3 +2270,21 @@ async fn bug_3729_a_question_needs_its_whole_option_list() {
         assert_eq!(rig.answered().await, [(json!(4), json!({ "answers": {} }))]);
     }
 }
+
+/// Tracker #425: another link signing in (the owner's after a restart, a user's first message) does
+/// not cut off a running answer to an unnamed member; losing the answers-only link does.
+#[tokio::test]
+async fn only_the_loss_of_the_answers_link_cuts_off_an_unnamed_members_answer() {
+    let (mut rig, _, _) = rig_answers("cut-off");
+    rig.allow(&["42"]);
+    rig.say("99", true, "what is this").await;
+    rig.hub.on_event(json!({ "method": ragon_chat::agent::CONNECTED })).await;
+    assert_eq!(rig.notices(), Vec::<String>::new(), "another link's sign-in cuts nothing off");
+    rig.finish("an1", "It is a box.").await;
+    let shown = rig.shown();
+    assert!(shown.iter().any(|out| matches!(out, Outbound::Message { markdown, .. } if markdown.contains("It is a box."))), "{shown:?}");
+
+    rig.say("99", true, "and this").await;
+    rig.hub.on_event(json!({ "method": "ragon/answers-lost" })).await;
+    assert_eq!(rig.notices(), vec!["That answer was cut off; ask again.".to_string()]);
+}

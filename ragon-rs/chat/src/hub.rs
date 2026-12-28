@@ -2694,6 +2694,10 @@ impl Hub {
             self.reconnected().await;
             return;
         }
+        if method == crate::agent::ANSWERS_LOST {
+            self.answers_lost();
+            return;
+        }
         if method == crate::agent::FORBIDDEN_EVENT {
             // A binding's link was refused (403): its chats are told once a day, and no turn waits on it.
             let Some(key) = params.get("key").and_then(Value::as_str) else { return };
@@ -3754,18 +3758,22 @@ impl Hub {
         }
     }
 
-    /// A new connection: subscriptions are gone. Resubscribe to running turns and deliver any
-    /// that ended while the bridge was away.
-    async fn reconnected(&mut self) {
-        self.subscribed.clear();
-        // A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+    /// A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+    fn answers_lost(&mut self) {
         for thread in std::mem::take(&mut self.answers_threads) {
             if let Some(turn) = self.turns.remove(&thread) {
                 self.send(Outbound::TurnEnded { chat: turn.chat.clone() });
                 self.notice(&turn.chat, "That answer was cut off; ask again.");
             }
         }
-        let running: Vec<String> = self.turns.keys().cloned().collect();
+    }
+
+    /// A new connection: subscriptions are gone. Resubscribe to running turns and deliver any
+    /// that ended while the bridge was away.
+    async fn reconnected(&mut self) {
+        self.subscribed.clear();
+        // Answers-only turns run on their own link, which says itself when it is lost.
+        let running: Vec<String> = self.turns.keys().filter(|thread| !self.answers_threads.contains(*thread)).cloned().collect();
         for thread in running {
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
             let agent = self.agent_for_thread(&thread);

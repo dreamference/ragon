@@ -1409,3 +1409,29 @@ async fn an_unnamed_member_is_answered(supervised: bool) {
     bridge.abort();
     web.stop().await;
 }
+
+/// Tracker #425: the answers-only link tells the hub when its connection is lost, and nothing when it
+/// opens, so that its sign-in cannot cut off an answer that waited for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answers_link_reports_its_lost_connection_and_not_its_sign_in() {
+    let scratch = scratch("answers-lost");
+    let codex_home = scratch.dir.join("home");
+    let socket = Config::for_test(&scratch.dir, codex_home.clone(), 0).socket;
+    let mut app_server = fake_app_server(&socket).await;
+    let web = RunningWeb::start(&scratch.dir, &codex_home).await;
+    let (_agent, commands) = AgentHandle::channel();
+    let (events_tx, mut events) = mpsc::unbounded_channel();
+    let target = WebTarget { state: auth::state_dir(&codex_home), ragon: None, key: None };
+    tokio::spawn(ragon_chat::agent::run_answers_link(target, commands, events_tx));
+    let (frame, reply) = next_frame(&mut app_server).await;
+    assert_eq!(frame["method"], "initialize");
+    reply.send(json!({ "id": frame["id"], "result": {} })).unwrap();
+    assert_eq!(next_frame(&mut app_server).await.0["method"], "initialized");
+    let early = tokio::time::timeout(Duration::from_millis(500), events.recv()).await;
+    assert!(early.is_err(), "signing in says nothing to the hub: {early:?}");
+
+    reply.send(json!("close")).unwrap();
+    let lost = tokio::time::timeout(Duration::from_secs(10), events.recv()).await.expect("the loss was not reported").unwrap();
+    assert_eq!(lost["method"], "ragon/answers-lost");
+    web.stop().await;
+}

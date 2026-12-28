@@ -36,6 +36,9 @@ use ragon_web_server::ask_client::Saved;
 
 /// The event the link sends after every successful (re)connection.
 pub const CONNECTED: &str = "ragon/connected";
+/// Sent to the hub when the answers-only link loses its connection: `{"method": ANSWERS_LOST}`. That
+/// link sends no [`CONNECTED`]; its sign-in loses nothing, and a question may be waiting for it.
+pub const ANSWERS_LOST: &str = "ragon/answers-lost";
 
 /// The event a keyed link sends when `ragon web` refuses its binding key with 403 (the key's account
 /// is not the one this home belongs to): `{"method": FORBIDDEN_EVENT, "params": {"key": <key>}}`.
@@ -440,6 +443,7 @@ pub async fn run_link_traced(target: WebTarget, commands: mpsc::UnboundedReceive
 }
 
 async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::UnboundedReceiver<AgentCommand>, events: mpsc::UnboundedSender<Value>, channels: Channels) {
+    let answers = path == ANSWERS_PATH;
     let mut backoff = Duration::from_secs(1);
     loop {
         let mut session = match connect(&target, path, &events, &channels).await {
@@ -480,7 +484,9 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
             }
         };
         backoff = Duration::from_secs(1);
-        let _ = events.send(json!({ "method": CONNECTED }));
+        if !answers {
+            let _ = events.send(json!({ "method": CONNECTED }));
+        }
         loop {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -546,6 +552,9 @@ async fn serve_link(target: WebTarget, path: &str, mut commands: mpsc::Unbounded
             }
         }
         session.fail_all("the connection to ragon web was lost");
+        if answers {
+            let _ = events.send(json!({ "method": ANSWERS_LOST }));
+        }
         eprintln!("ragon chat: the connection to ragon web closed; signing in again");
         tokio::time::sleep(Duration::from_secs(1)).await;
     }

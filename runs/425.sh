@@ -15,6 +15,7 @@ export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}"
 links=(
     the_running_bridge_answers_an_unnamed_group_member_on_the_answers_only_link
     the_supervised_telegram_bridge_answers_an_unnamed_group_member_on_the_answers_only_link
+    the_answers_link_reports_its_lost_connection_and_not_its_sign_in
 )
 replies=(
     an_endless_bot_api_reply_is_refused_at_the_size_limit
@@ -35,5 +36,6 @@ run() {
     tail -n 4 "$log"
 }
 run link "${links[@]}"
+run groups only_the_loss_of_the_answers_link_cuts_off_an_unnamed_members_answer
 run telegram "${replies[@]}"
 finish_run
