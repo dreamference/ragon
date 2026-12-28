@@ -53,9 +53,11 @@ rust_names=(
 # The checkout under test, exported into the pinned workspace.
 mkdir -p "$work/rounds"
 "$python" - "$work" <<'PY' || { echo "The workspace could not be prepared"; exit 1; }
-from pathlib import Path
 import shlex
 import sys
+from pathlib import Path
+
+from dreamference.runner.codex_branded_builder import RELEASE_PROFILE_OVERRIDES
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder as Builder
 from dreamference.runner.codex_test_runner import CodexTestRunner
 
@@ -66,7 +68,9 @@ if not (Builder.prepare_source(export) and CodexTestRunner.apply_test_overlay(ex
 v8 = Builder.fetch_rusty_v8(export)
 if not v8:
     sys.exit("Could not prepare the workspace's V8 inputs")
-lines = [f"export {name}={shlex.quote(str(value))}\n" for name, value in v8.items()]
+# The builder's own release settings: less memory for the link, and its compile cache fits.
+settings = {**v8, **RELEASE_PROFILE_OVERRIDES}
+lines = [f"export {name}={shlex.quote(str(value))}\n" for name, value in settings.items()]
 (work / "cargo-env").write_text("".join(lines))
 PY
 # shellcheck disable=SC1091
