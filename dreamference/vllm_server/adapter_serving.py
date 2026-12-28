@@ -1018,7 +1018,7 @@ class AdapterServing:
         }
 
     @classmethod
-    def confirm(cls, prepared: object, port: int) -> object:
+    def confirm(cls, prepared: bool | AdapterStart, port: int) -> bool | AdapterStart:
         """Has the gate's list say what this start's engine is given, now that the port is its own.
 
         Only here does a start change the list, once the engine that was served by it is gone. What
@@ -1031,7 +1031,7 @@ class AdapterServing:
             port: The gate's public port.
 
         Returns:
-            object: The answer to launch with: `prepared` with the stamp of the list written, or a
+            bool | AdapterStart: The answer to launch with: `prepared` with the stamp of the list written, or a
             refused one without adapters.
         """
         if not isinstance(prepared, AdapterStart):

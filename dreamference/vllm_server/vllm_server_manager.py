@@ -334,7 +334,7 @@ class VLLMServerManager:
         # Of the launch under way: whether the engine that ran on its port is gone, and what of the
         # adapters this one has.
         self.old_engine_gone = False
-        self.adapter_start: object = None
+        self.adapter_start: bool | AdapterStart = False
 
         from dreamference.vllm_server.diagnostics import ContainerDiagnostics
 
@@ -3234,7 +3234,8 @@ class VLLMServerManager:
         given = AdapterServing.confirm(self.adapter_start, launch["port"])
         self.adapter_start = given
         AdapterServing.sweep_libraries(given)
-        if not AdapterServing.served_by(cmd) or getattr(given, "adapters", ()):
+        adapters: object = getattr(given, "adapters", ())
+        if adapters or not AdapterServing.served_by(cmd):
             return cmd
         return HostMountSources.ensure(
             self.build_launch_command(**launch, gate=gate, serve_adapters=given)
