@@ -14,9 +14,13 @@ python=${PYTHON:-$root/.venv/bin/python}
 [ -x "$python" ] || python=python3
 rc=0
 
+# A copy of the two crates, those they take by path and the tables ../log reads, without the folder above
+# them (its manifest needs the Codex workspace).
+mkdir "$fixture/src" && cp -R ragon-rs/{supervisor,airgapped,safegit,node-package,log,vectors} "$fixture/src/" || exit 1
+
 # A filter that matches no test succeeds and a skipped test proves nothing: each one must be seen to pass.
 rust() { # crate, test
-    CARGO_TARGET_DIR="$fixture/target" cargo test --manifest-path "ragon-rs/$1/Cargo.toml" "$2" >"$fixture/log" 2>&1 &&
+    CARGO_TARGET_DIR="$fixture/target" cargo test --manifest-path "$fixture/src/$1/Cargo.toml" "$2" >"$fixture/log" 2>&1 &&
         grep -q "$2 \.\.\. ok" "$fixture/log" && return
     tail -n 60 "$fixture/log"
     echo "not shown: $1 $2"
