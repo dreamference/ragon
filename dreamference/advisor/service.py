@@ -302,7 +302,8 @@ class AdvisorService:
         root = self.env.root
         if AdvisorServeOnly.on(root) and NativeModelServer.has_hold(root):
             return ""  # it gave way to the earlier setup
-        return NativeModelServer.folder_refusal(root) or self._refused_by_sudo()
+        # The folder may still come: this sudo call carries no path, and `hold` looks again.
+        return NativeModelServer.folder_refusal(root, may_come=True) or self._refused_by_sudo()
 
     @staticmethod
     def _refused_by_sudo() -> str:

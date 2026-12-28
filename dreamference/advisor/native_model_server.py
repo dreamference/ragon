@@ -247,8 +247,8 @@ class NativeModelServer:
         raise OSError("ragon server status did not confirm that the native supervisor started.")
 
     @classmethod
-    def folder_refusal(cls, root: Path) -> str:
-        """Why root may not make its link lead to this profile's folder, or ""; one still to come is fine.
+    def folder_refusal(cls, root: Path, *, may_come: bool = False) -> str:
+        """Why root may not make its link lead to this profile's folder, or "".
 
         The home is the account's own: a caller can set HOME.
         """
@@ -259,7 +259,7 @@ class NativeModelServer:
         user, real = os.geteuid(), root.resolve()
         home = Path(pwd.getpwuid(user).pw_dir).resolve()
         fit = not root.is_symlink() and home in real.parents
-        if fit and real.exists():
+        if fit and (real.exists() or not may_come):
             fit = real.is_dir() and real.stat().st_uid == user
         return "" if fit else f"{root} must be a real folder of yours inside your home folder."
 

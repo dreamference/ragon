@@ -52,17 +52,13 @@ MAC_LISTEN_S: Final[float] = 3.0
 MAC_BRIDGE_ANSWER_S: Final[float] = 0.5
 
 # One service in the output of `dns-sd -Z`: name, port, `.local` host and TXT record.
-MAC_SERVICE: Final[re.Pattern] = re.compile(
-    rf"^(\S+)\.{re.escape(SERVICE_TYPE)}\s+SRV\s+\d+ \d+ (\d+) ([^\s;]+\.local)\. .*\n"
-    rf'\1\.{re.escape(SERVICE_TYPE)}\s+TXT\s+(".*")\n',
-    re.MULTILINE,
+# These three are compiled at their use, so that no other system does.
+MAC_SERVICE: Final[str] = (
+    rf"(?m)^(\S+)\.{re.escape(SERVICE_TYPE)}\s+SRV\s+\d+ \d+ (\d+) ([^\s;]+\.local)\. .*\n"
+    rf'\1\.{re.escape(SERVICE_TYPE)}\s+TXT\s+(".*")\n'
 )
-MAC_NETWORK: Final[re.Pattern] = re.compile(
-    r"^(\S+): flags|^\s+inet (\S+) .*?netmask 0x([0-9a-f]{8})", re.MULTILINE
-)
-MAC_BRIDGE: Final[re.Pattern] = re.compile(
-    r"^Hardware Port: Thunderbolt Bridge\nDevice: (\S+)$", re.M
-)
+MAC_NETWORK: Final[str] = r"(?m)^(\S+): flags|^\s+inet (\S+) .*?netmask 0x([0-9a-f]{8})"
+MAC_BRIDGE: Final[str] = r"(?m)^Hardware Port: Thunderbolt Bridge\nDevice: (\S+)$"
 
 
 class NodeBrowser:
@@ -264,17 +260,17 @@ class NodeBrowser:
     def _mac_lines(cls, listen_s: float) -> str:
         """What macOS sees, written as `avahi-browse -rtp` writes it, so that `parse` decides."""
         text = cls._mac_output([DNS_SD, "-Z", SERVICE_TYPE, "local"], listen_s)
-        services = dict.fromkeys(MAC_SERVICE.findall(text))  # it names one more than once
+        services = dict.fromkeys(re.findall(MAC_SERVICE, text))  # it names one more than once
         if not services:
             return ""
         networks, device = [], ""
-        for name, address, mask in MAC_NETWORK.findall(cls._mac_output([IFCONFIG], listen_s)):
+        for name, address, mask in re.findall(MAC_NETWORK, cls._mac_output([IFCONFIG], listen_s)):
             device = name or device
             if address:
                 bits = int(mask, 16).bit_count()
                 networks.append((device, ipaddress.IPv4Interface(f"{address}/{bits}").network))
-        found = MAC_BRIDGE.search(
-            cls._mac_output([NETWORKSETUP, "-listallhardwareports"], listen_s)
+        found = re.search(
+            MAC_BRIDGE, cls._mac_output([NETWORKSETUP, "-listallhardwareports"], listen_s)
         )
         # A network that the bridge gave itself does not count: macOS routes it to another port.
         bridge = [

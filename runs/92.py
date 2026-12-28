@@ -7,7 +7,9 @@ node and for each thing that the agent and the hooks say; exit 0 when the node i
 completed. Without a task it only looks at the node.
 """
 
+import ipaddress
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -20,15 +22,45 @@ SESSION_NODE = (
 )
 
 
+def plain(host: str) -> str:
+    """An address in its one short form, a name in small letters."""
+    host = urllib.parse.unquote(host).strip("[]").lower()
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host
+
+
+def endpoints(node: dict) -> set[tuple[str, str, int]]:
+    """Where the client sends the requests of a session with `node`: the model port, or its HTTPS gate.
+
+    The gate is that of `https_gate_for` in ragon-rs/src/auth/mod.rs: the same port, and the host as it
+    is when it is a name. For an address it is `<name>.local`, as the node's certificate names no address.
+    """
+    host, name, port = plain(node["address"]), node.get("name", ""), int(node["model_port"])
+    found = {("http", host, port)}
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return found | {("https", host, port)}
+    if re.fullmatch(r"(?!-)[A-Za-z0-9-]{1,63}(?<!-)", name):
+        found.add(("https", f"{name}.local".lower(), port))
+    return found
+
+
 def session_node(config: dict, provider: str) -> dict:
     """The node that the session's model requests go to, by the settings that the session runs with."""
-    host = urllib.parse.urlsplit(config["model_providers"][provider]["base_url"]).hostname
+    url = urllib.parse.urlsplit(config["model_providers"][provider]["base_url"])
+    used = url.netloc
     told = ((config.get("shell_environment_policy") or {}).get("set") or {}).get(SESSION_NODE, "")
     if not told.startswith("{"):
-        sys.exit(f"the session uses {host}, which is no node that ragon found")
+        sys.exit(f"the session uses {used}, which is no node that ragon found")
     node = json.loads(told)
-    if urllib.parse.unquote(host) != node["address"].strip("[]").lower():
-        sys.exit(f"the session's requests go to {host} and not to its node {node.get('name')}")
+    port = url.port or {"http": 80, "https": 443}.get(url.scheme)
+    if (url.scheme, plain(url.hostname or ""), port) not in endpoints(node):
+        sys.exit(
+            f"the session's requests go to {url.scheme}://{used} and not to its node {node.get('name')}"
+        )
     return node
 
 
