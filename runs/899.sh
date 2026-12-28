@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=4 needs=none platform=spark scope=shared
+# est_minutes=4 needs=none platform=spark scope=shared tools=npm
 # covers: The six desktop rows in the packaged app with its real app-server, each with its switch on and off.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1

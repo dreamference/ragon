@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=5 needs=none platform=linux,mac scope=shared kit=none
+# est_minutes=5 needs=none platform=linux,mac scope=shared kit=none tools=npm
 # covers: moving a task between worktrees and staging, unstaging, reverting or editing a hunk in the desktop app keep the bytes of a file that is not UTF-8.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
