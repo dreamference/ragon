@@ -422,15 +422,26 @@ mac_remote_login_state() {
 mac_pairing_enabled() {
     local config="$HOME/.config/dreamference/config.toml"
     [ -f "$config" ] || return 1
-    # Apple's python3 (3.9, or 3.8) has no tomllib. Like install.ps1, read only the literal
+    # A python3 with tomllib reads the file as Ragon does; a malformed one is off. Apple's
+    # python3 (3.9, or 3.8) has none: like install.ps1, read only the literal
     # `node_pairing_v2 = true` of one [features] table, with strings and comments taken out first.
     python3 -I - "$config" 2>/dev/null <<'PYTHON'
 import re
 import sys
 
+try:
+    import tomllib
+except ImportError:
+    tomllib = None
+if tomllib:
+    with open(sys.argv[1], "rb") as config:
+        features = tomllib.load(config).get("features")  # a malformed file exits 1
+    sys.exit(0 if isinstance(features, dict) and features.get("node_pairing_v2") is True else 1)
+
 with open(sys.argv[1], encoding="utf-8") as config:
     text = config.read()
-strings = r'(?s)""".*?(?<!\\)"""|\x27{3}.*?\x27{3}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|#[^\r\n]*'
+# A multiline string may end in one or two quotes of its own before the closing three.
+strings = r'(?s)"""(?:\\.|(?!""")[^\\])*"{3,5}|\x27{3}(?:(?!\x27{3}).)*\x27{3,5}|"(?:\\.|[^"\\])*"|\x27[^\x27\r\n]*\x27|#[^\r\n]*'
 text = re.sub(strings, lambda found: "" if found[0].startswith("#") else '""', text)
 tables = switches = 0
 inside = False
