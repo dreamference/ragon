@@ -423,7 +423,7 @@ class RemovedNodes:
             answer = NodePairing.run(removal, UNPAIR_OPERATION, timeout=NODE_TIMEOUT_S)
             if NodePairing.confirmed(answer, UNPAIRED):
                 return True, "; ".join([CANNOT, *filter(None, [cls._left_there(removal, answer)])])
-        said = " ".join((answer.stderr or "").split())[-MAX_REASON:]
+        said = " ".join((answer.stderr or "").split())[:MAX_REASON]
         # 255 and a signal are of the ssh here: nobody knows then what the node did.
         ended = 0 <= answer.returncode < SSH_FAILED
         why = said or (NO_REASON if ended else NOT_REACHED)
