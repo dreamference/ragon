@@ -102,11 +102,20 @@ for part in $parts; do
             src/RemoteSessions.test.tsx src/i18n/desktop.test.ts
         have "says the server's own time in the user's language" \
             "gives a waiting message the permissions picked before it runs (#1048)" \
-            "an emptied model is cleared (#1264)" "each state in words" "waits for an approval or an answer on the other computer"
+            "keeps the permissions of each chat to that chat, with a message waiting in one (#1048)" \
+            "leaves the permissions as they were when the server refuses others, and says so (#1048)" \
+            "shows the earlier permissions until the server has taken others, and sends nothing before (#1048)" \
+            "does not send a message under other permissions than those it waited for (#1048)" \
+            "shows the permissions the server names for the chat, also when another program changes them (#1048)" \
+            "an emptied model is cleared (#1264)" \
+            "does not call an emptied model saved when the computer that holds the task kept it (#1264)" "each state in words" "waits for an approval or an answer on the other computer"
         check "the main process" vitests desktop/electron src/toml.test.ts src/policy.test.ts src/server.test.ts \
             src/automations.test.ts src/ssh-connections.test.ts \
             src/handoff.test.ts src/main-quit.test.ts src/main-router.test.ts
         have "gives a waiting message the approval mode chosen for it, in both directions (#1048)" \
+            "keeps the earlier approval policy over a restart until a turn has carried it (#1048)" \
+            "drops the earlier approval policy for a newer one that comes while it waits to go back (#1048)" \
+            "removes a key by its name, bare or quoted, and leaves every other byte (#1264)" \
             "clears a model and an effort sent as null, and keeps those not sent (#1264)"
         check "the extension" vitests ide/vscode src/policy.test.ts
         ;;
