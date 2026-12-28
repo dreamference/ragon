@@ -40,32 +40,21 @@ class PairReadiness:
         self._stage = stage
         self._hello = hello
         self._others = others
-        self._differs = False  # what was seen last; only a front with neither setting uses it
-
-    def look(self) -> None:
-        """Learns whether the other half is set up differently; asks for its record only when it is silent."""
-        self._differs = not self._hello.answered(PEER_PROBE_S) and bool(
-            self._difference(PEER_PROBE_S)
-        )
 
     def known_difference(self) -> str:
         """Why a front with neither drafts nor 8-bit weights takes no question, or "".
 
-        It asks nobody while no difference is known. One that was seen is looked at again, as the other
-        half may have been set up anew since. When its record cannot be had, the stage starts and waits.
+        Asked for every question, as the other half can be set up anew at any time. A healthy pair costs
+        one question on the stage link. Only a half that is silent there is asked for its record; when
+        that cannot be had, the stage starts and waits, so a half that returns meanwhile still answers.
         """
-        if not self._differs:
+        if AdvisorState.read(self._stage.root).machines:  # three Macs have neither setting
             return ""
-        if self._hello.answered(PEER_PROBE_S):
-            self._differs = False
-            return ""
-        return self._difference(PEER_PROBE_S)
+        return "" if self._hello.answered(PEER_PROBE_S) else self._difference(PEER_PROBE_S)
 
     def _difference(self, timeout: float) -> str:
         """In what the halves of a pair differ, by the other half's record; "" also when it gives none."""
         state = AdvisorState.read(self._stage.root)
-        if state.machines:  # the stages of three Macs have neither setting
-            return ""
         return PairSettings.difference(state, next(iter(self._others(timeout)), None))
 
     def refusal(self) -> str:
@@ -104,15 +93,11 @@ class PairReadiness:
         )
 
     def ready(self) -> bool:
-        """Asks nobody when this stage is not whole; all questions share `PEER_PROBE_S`.
-
-        A next stage that does not reply may be set up differently: `known_difference` then knows it.
-        """
+        """Asks nobody when this stage is not whole; all questions share `PEER_PROBE_S`."""
         own = self._stage.record()
         if own is None:
             return False
         deadline = time.monotonic() + PEER_PROBE_S
         replies = self._hello.answered(PEER_PROBE_S)
         left = max(deadline - time.monotonic(), 0.0)
-        self._differs = not replies and bool(self._difference(left))
         return replies and StageRecord.complete([own, *self._others(left)])

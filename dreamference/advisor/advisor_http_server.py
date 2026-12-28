@@ -29,8 +29,8 @@ class AdvisorHttpServer:
         `ready` is the state that `/v1/models` gives, and `model` the name it gives. `refusal`
         is for a pair with drafts or 8-bit weights: why no question may be asked now, or "". The generator asks it again
         before each start, and a stream has its headers only once the stage generates. Without it,
-        nobody is asked and the headers leave at once. `known` is for a pair with neither: what is
-        known already to stand in the way of a question.
+        the headers leave before the stage generates. `known` is for a pair with neither: in what the
+        halves differ, or "", asked once for each question before its stage starts.
 
         `beside` takes the other port once this one is bound and before it listens, so whoever finds
         this port open knows that both are held.

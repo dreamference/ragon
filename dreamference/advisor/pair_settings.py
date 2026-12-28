@@ -34,7 +34,7 @@ class PairSettings:
         """Whether a stage command has drafts or 8-bit weights.
 
         Such a pair says before a question whether it can be answered, and why not. One with neither
-        does what it did before there were any.
+        refuses only when the halves are known to differ.
         """
         return DRAFT in stage_argv or WEIGHTS in stage_argv
 
