@@ -1946,3 +1946,17 @@
 /runs/5088.sh @dreamference/release
 /runs/381.sh                                   @dreamference/quality
 /runs/4987.sh                                  @dreamference/quality
+
+/tests/test_node_gate_probes_long.py @dreamference/nodes
+/scripts/node_gate_probes/G15.sh @dreamference/nodes
+/scripts/node_gate_probes/G16.sh @dreamference/nodes
+/scripts/node_gate_probes/G19.sh @dreamference/nodes
+/scripts/node_gate_probes/G20.sh @dreamference/nodes
+/scripts/node_gate_probes/long_run.py @dreamference/nodes
+/scripts/node_gate_probes/long_night.py @dreamference/nodes
+/runs/5240-long.sh @dreamference/nodes
+/scripts/node_gate_probes/long_records.py @dreamference/nodes
+/scripts/node_gate_probes/long_amd_linux.py @dreamference/nodes
+/scripts/node_gate_probes/long_mac.py @dreamference/nodes
+/scripts/node_gate_probes/long_trials.md @dreamference/nodes
+/scripts/node_gate_probes/long_gate4.py @dreamference/nodes
