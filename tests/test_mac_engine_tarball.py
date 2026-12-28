@@ -207,11 +207,11 @@ def test_pack_serve_ships_the_checkout_wrapper_and_openssl_notice(tmp_path, pack
         assert b"END OF TERMS AND CONDITIONS" in notice
 
 
-def test_pack_serve_explains_a_missing_wrapper(tmp_path, pack_inputs, monkeypatch):
-    serve, sidecars = pack_inputs
+def test_pack_serve_explains_a_missing_wrapper(tmp_path, monkeypatch):
     monkeypatch.setattr(met, "__file__", str(tmp_path / "source/scripts/mac_engine_tarball.py"))
     with pytest.raises(SystemExit, match=r"Cannot pack the Mac engine: bin/ragon-admin is missing"):
-        met.pack_serve(serve, "0.9.12", tmp_path, sidecars=sidecars)
+        met.pack_serve(tmp_path / "missing-serve", "0.9.12", tmp_path / "out")
+    assert not (tmp_path / "out").exists()
 
 
 def test_appledouble_files_are_refused(tmp_path):

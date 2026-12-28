@@ -514,13 +514,20 @@ def pack_serve(
     keychain: str | None = None,
     sidecars: Path | None = None,
 ) -> Path:
+    scripts = Path(__file__).resolve().parent
+    wrapper = scripts.parent / ADMIN
+    if not wrapper.is_file():
+        raise SystemExit(f"Cannot pack the Mac engine: {ADMIN} is missing from the checkout.")
     out.mkdir(parents=True, exist_ok=True)
     tarball = out / asset_name(version)
     with tempfile.TemporaryDirectory(prefix="ragon-engine-stage-") as tmp:
         stage = Path(tmp) / "stage"
         stage_serve(serve, stage, identity, keychain)
-        shutil.copyfile(Path(__file__).resolve().parents[1] / ADMIN, stage / ADMIN)
+        shutil.copyfile(wrapper, stage / ADMIN)
         (stage / ADMIN).chmod(0o755)
+        notices = stage / LIB_DIR / "notices"
+        notices.mkdir()
+        shutil.copy(scripts / "macos/notices/OpenSSL-LICENSE.txt", notices)
         if sidecars is None or not sidecars.is_dir():
             raise SystemExit(f"no sidecar runtime at {sidecars}: the Mac node needs --sidecars DIR")
         stage_sidecars(sidecars, stage)
