@@ -3463,6 +3463,60 @@ pub(crate) mod tests {
         assert_eq!(std::fs::read_to_string(app.join("marker")).unwrap(), "installed");
     }
 
+    /// Tracker #5155 (#4763): each way that restores nothing and keeps the record prints one line that
+    /// says what to do. The lines are read from a second run of this test.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn an_app_left_unrestored_says_what_to_do() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if let Some(bin) = std::env::var_os("RAGON_TEST_APP_BIN") {
+            let admin = std::env::var("RAGON_TEST_APP_ROOT").ok().map(|id| id.parse().unwrap());
+            assert!(installed_app_with(Path::new(&bin), admin).is_none());
+            return;
+        }
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        for home in temp.ancestors().take(2).filter(|_| temp.with_file_name("test-case").is_file()) {
+            std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let name = format!("{}::an_app_left_unrestored_says_what_to_do", module_path!().split_once("::").unwrap().1);
+        for case in ["roots own interrupted swap", "a link to nothing", "a copy that is no folder"] {
+            let dir = tempfile::tempdir().unwrap();
+            let folder = dir.path().canonicalize().unwrap();
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let bin = folder.join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let app = folder.join("Ragon");
+            let aside = folder.join(".Ragon.old");
+            let file = folder.join(APP_RECORD);
+            std::fs::write(&file, format_app_record(&AppRecord { path: app.clone(), version: "v1".into() })).unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child.args(["--exact", &name, "--nocapture", "--test-threads=1"]).env("RAGON_TEST_APP_BIN", &bin).env_remove("RAGON_TEST_APP_ROOT");
+            let named = match case {
+                "roots own interrupted swap" => {
+                    std::fs::create_dir(&aside).unwrap();
+                    child.env("RAGON_TEST_APP_ROOT", std::fs::metadata(&folder).unwrap().uid().to_string());
+                    &aside
+                }
+                "a link to nothing" => {
+                    std::os::unix::fs::symlink(folder.join("nowhere"), &app).unwrap();
+                    &app
+                }
+                _ => {
+                    std::fs::write(&aside, "not an app").unwrap();
+                    &aside
+                }
+            };
+            let output = child.output().unwrap();
+            let said = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{case}: {said}");
+            let lines: Vec<&str> = said.lines().filter(|line| line.contains("desktop app")).collect();
+            assert_eq!(lines.len(), 1, "{case}: {said}");
+            assert!(lines[0].contains(named.to_str().unwrap()) && lines[0].contains("`ragon update`"), "{case}: {}", lines[0]);
+            assert!(file.is_file(), "{case}: the record is kept");
+        }
+    }
+
     /// Tracker #4169: with root's rights the record of the user's folder is a hint, never an order. The
     /// second argument is who counts as root.
     #[cfg(unix)]
