@@ -23,6 +23,9 @@ QUICK = [
     "tests/test_ragon_queue_place_built.py",
 ]
 
+# The release build's remote-control step gives these the program by name.
+EXECUTOR = ["tests/test_exec_server_sign_in.py", "tests/test_model_gate_exec_registry.py"]
+
 
 def install(home: Path, key: str | None) -> Path:
     """An installed `ragon` that only notes that it was started, with the build key of its build."""
@@ -38,11 +41,13 @@ def install(home: Path, key: str | None) -> Path:
     return program
 
 
-def outcome(home: Path, *tests: str, **env: str) -> str:
+def outcome(home: Path, *tests: str, stop: bool = True, **env: str) -> str:
     """The end of a pytest run on a machine whose account has this home folder."""
     kept = {name: value for name, value in os.environ.items() if name not in NAMED}
     kept |= {"HOME": str(home), "PATH": f"{home}/.local/bin:{os.environ['PATH']}"} | env
-    command = [sys.executable, "-m", "pytest", "-q", "-rs", "-x", "-p", "no:cacheprovider", *tests]
+    command = [sys.executable, "-m", "pytest", "-q", "-rs", "-p", "no:cacheprovider", *tests]
+    if stop:
+        command.append("-x")
     return subprocess.run(
         command, cwd=ROOT, env=kept, capture_output=True, text=True, check=False, timeout=240
     ).stdout
@@ -67,6 +72,21 @@ def test_the_program_of_this_checkout_and_a_named_one_are_run(tmp_path: Path, ho
     output = outcome(tmp_path, QUICK[0], **env.get(how, {}))
     assert (tmp_path / "started").exists(), output
     assert "was not built from this checkout" not in output
+
+
+def test_the_executor_tests_start_the_installed_ragon_they_are_given(tmp_path: Path) -> None:
+    """The release build's step names the program in its install folder, which the guard refuses."""
+    program = install(tmp_path, None)
+    env = {"RAGON_TEST_EXEC_REGISTRY_BINARY": str(program)}
+    # The stand-in ends at once, so most of these fail later: only how each one starts it is judged.
+    output = outcome(tmp_path, *EXECUTOR, stop=False, **env)
+    assert "a test tried to run the installed" not in output
+    started = (tmp_path / "started").read_text(encoding="utf-8").splitlines()
+    assert len(started) == 18, output  # 17 cases, one of which starts it twice
+    # The mark also lifts the ban on the model server's ports: the tests without it start nothing.
+    output = outcome(tmp_path, "-m", "not installed_binary", *EXECUTOR, **env)
+    assert re.search(r"^\d+ passed", output.splitlines()[-1]), output
+    assert (tmp_path / "started").read_text(encoding="utf-8").splitlines() == started
 
 
 def test_every_test_that_falls_back_to_the_installed_ragon_asks_for_its_build() -> None:
