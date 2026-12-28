@@ -8,6 +8,8 @@ import importlib.util
 import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -259,3 +261,166 @@ def test_terminal_keys_follow_the_arabic_tab_strip(chrome: Any, base: str) -> No
         assert page.js("document.activeElement.getAttribute('aria-selected')") == "true"
     finally:
         page.close()
+
+
+def _node_binary() -> str:
+    found = shutil.which("node")
+    if not found and hasattr(os, "getuid"):
+        import pwd
+
+        candidate = Path(pwd.getpwuid(os.getuid()).pw_dir) / ".local" / "bin" / "node"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            found = str(candidate)
+    if not found:
+        pytest.skip("Node.js is required to execute next.js in a stub window")
+    return os.path.realpath(found)
+
+
+def test_root_redirect_keeps_anchor_and_chosen_language(tmp_path: Path) -> None:
+    """Tracker #4881: root redirect keeps query + fragment, honours chosen language, tolerates blocked storage."""
+    spec = importlib.util.spec_from_file_location(
+        "menus_builder", WEBSITE / "src" / "website_builder.py"
+    )
+    assert spec is not None and spec.loader is not None
+    builder_mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(builder_mod)
+    builder_mod.WebsiteBuilder.build_front(tmp_path)
+
+    hrefs_root = re.findall(
+        r'<a href="([^"]+)"[^>]*hreflang=',
+        (WEBSITE / "index.html").read_text(encoding="utf-8"),
+    )
+    hrefs_privacy = re.findall(
+        r'<a href="([^"]+)"[^>]*hreflang=',
+        (WEBSITE / "de" / "privacy" / "index.html").read_text(encoding="utf-8"),
+    )
+    assert len(hrefs_root) == 20 and len(hrefs_privacy) == 20
+
+    driver = tmp_path / "run_next.js"
+    driver.write_text(
+        r"""
+const fs = require("fs");
+const vm = require("vm");
+const [scriptPath, hrefsRootJson, hrefsPrivacyJson] = process.argv.slice(2);
+const code = fs.readFileSync(scriptPath, "utf8");
+const hrefsRoot = JSON.parse(hrefsRootJson);
+const hrefsPrivacy = JSON.parse(hrefsPrivacyJson);
+
+function runPage({ pathname = "/", search = "", hash = "", languages = ["en-US"], storage = {}, blockStorage = false, hrefs = hrefsRoot }) {
+  const replaced = [];
+  let focused = null;
+  const listeners = new Map();
+  const makeLink = (href) => {
+    const linkListeners = {};
+    return {
+      getAttribute: (k) => (k === "href" ? href : null),
+      addEventListener: (ev, fn) => { linkListeners[ev] = fn; },
+      click: () => { if (linkListeners.click) linkListeners.click({ preventDefault() {} }); },
+      focus: () => { focused = href; },
+    };
+  };
+  const links = hrefs.map(makeLink);
+  const summary = { focus: () => { focused = "summary"; } };
+  const menu = {
+    open: false,
+    querySelectorAll: (sel) => (sel === ".top-lang-list a" ? links : []),
+    querySelector: (sel) => (sel === "summary" ? summary : null),
+    addEventListener: (ev, fn) => { listeners.set(ev, fn); },
+  };
+  const doc = {
+    documentElement: { getAttribute: () => "light", setAttribute() {} },
+    querySelectorAll: () => [],
+    querySelector: (sel) => (sel === ".top-langmenu" ? menu : null),
+    getElementById: () => null,
+    addEventListener() {},
+  };
+  const win = {
+    document: doc,
+    location: { pathname, search, hash, replace: (u) => replaced.push(u) },
+    navigator: { languages, language: languages[0] || "" },
+    matchMedia: () => ({ matches: false, addEventListener() {} }),
+  };
+  if (blockStorage === "getter") {
+    Object.defineProperty(win, "localStorage", {
+      get() { throw new Error("SecurityError: storage disabled"); },
+    });
+  } else if (blockStorage === "methods") {
+    win.localStorage = {
+      getItem() { throw new Error("SecurityError"); },
+      setItem() { throw new Error("QuotaExceededError"); },
+    };
+  } else {
+    win.localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(storage, k) ? storage[k] : null),
+      setItem: (k, v) => { storage[k] = String(v); },
+    };
+  }
+  const ctx = vm.createContext({
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    location: win.location,
+    matchMedia: win.matchMedia,
+    setTimeout: () => 1,
+    clearTimeout() {},
+  });
+  vm.runInContext(code, ctx);
+  return { replaced, links, menu, summary, listeners, getFocused: () => focused, storage };
+}
+
+const out = {};
+// 1. Fragment and query are kept on root redirect.
+out.anchorAndQuery = runPage({ pathname: "/", search: "?ref=docs", hash: "#benchmarks", languages: ["en-US"] }).replaced;
+out.indexAnchor = runPage({ pathname: "/index.html", hash: "#fit", languages: ["de-DE", "en-US"] }).replaced;
+// 2. Old install anchor redirect after lang.js still reaches the install docs page.
+out.legacyInstall = runPage({ pathname: "/en/", hash: "#install-macos", languages: ["en-US"] }).replaced;
+// 3. Picked language wins over browser preference (both front page and subpage language switchers).
+const shared = {};
+const dePage = runPage({ pathname: "/de/", languages: ["de-DE"], storage: shared });
+dePage.links.find((l) => l.getAttribute("href") === "/en/").click();
+out.storedAfterEnClick = shared.lang || null;
+out.logoAfterEnChoice = runPage({ pathname: "/", hash: "#features", languages: ["de-DE"], storage: shared }).replaced;
+
+const subShared = {};
+const privPage = runPage({ pathname: "/en/privacy/", languages: ["en-US"], storage: subShared, hrefs: hrefsPrivacy });
+privPage.links.find((l) => l.getAttribute("href") === "/fr/privacy/").click();
+out.afterPrivacyChoice = runPage({ pathname: "/", search: "?from=nav", hash: "#companies", languages: ["en-US"], storage: subShared }).replaced;
+
+// 4. Blocked storage (throwing getter and throwing methods) does not break redirect, clicks or keyboard menu.
+const blockedGetter = runPage({ pathname: "/", hash: "#benchmarks", languages: ["de-DE"], blockStorage: "getter" });
+blockedGetter.links[0].click();
+blockedGetter.listeners.get("keydown")({ key: "ArrowDown", target: blockedGetter.summary, preventDefault() {} });
+out.blockedGetter = { replaced: blockedGetter.replaced, open: blockedGetter.menu.open, focused: blockedGetter.getFocused() };
+
+const blockedMethods = runPage({ pathname: "/", search: "?q=1", hash: "#fit", languages: ["ja-JP"], blockStorage: "methods" });
+blockedMethods.links[0].click();
+out.blockedMethods = blockedMethods.replaced;
+
+process.stdout.write(JSON.stringify(out));
+""",
+        encoding="utf-8",
+    )
+
+    node = _node_binary()
+    for script_path in (WEBSITE / "next" / "next.js", tmp_path / "next" / "next.js"):
+        ran = subprocess.run(
+            [node, str(driver), str(script_path), json.dumps(hrefs_root), json.dumps(hrefs_privacy)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=30,
+        )
+        res = json.loads(ran.stdout)
+        assert res["anchorAndQuery"] == ["/en/?ref=docs#benchmarks"], script_path
+        assert res["indexAnchor"] == ["/de/#fit"], script_path
+        assert res["legacyInstall"] == ["/docs/get-started/installation/#install-macos"], script_path
+        assert res["storedAfterEnClick"] == "en", script_path
+        assert res["logoAfterEnChoice"] == ["/en/#features"], script_path
+        assert res["afterPrivacyChoice"] == ["/fr/?from=nav#companies"], script_path
+        assert res["blockedGetter"] == {
+            "replaced": ["/de/#benchmarks"],
+            "open": True,
+            "focused": hrefs_root[0],
+        }, script_path
+        assert res["blockedMethods"] == ["/ja/?q=1#fit"], script_path
+

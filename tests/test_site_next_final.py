@@ -328,7 +328,7 @@ def test_front_switch_next_links_name_the_root_and_assets(tmp_path: Path, monkey
             assert set(NEXT_ASSET_LINK.findall(text)) <= {"/next/next.css", "/next/next.js"}
     js = (tmp_path / "next" / "next.js").read_text(encoding="utf-8")
     assert '"/next/"' not in js and "/next/en/" not in js
-    assert 'window.location.replace("/" + primary + "/")' in js
+    assert 'window.location.replace("/" + primary + "/" + tail)' in js
 
 
 def test_front_switch_next_sitemap_lists_pages_and_privacy(tmp_path: Path, monkeypatch) -> None:

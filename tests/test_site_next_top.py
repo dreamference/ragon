@@ -392,7 +392,7 @@ def test_lang_switch_label_is_a_top_string_in_the_next_i18n() -> None:
 def test_lang_switch_root_goes_to_first_browser_language_the_site_has() -> None:
     script = LANG_JS.read_text(encoding="utf-8")
     assert "navigator.languages" in script
-    assert 'window.location.replace("/next/" + primary + "/")' in script
+    assert 'window.location.replace("/next/" + primary + "/" + tail)' in script
     assert 'split("-")[0]' in script
     assert "ROOT.test(path)" in script
 
