@@ -1,5 +1,7 @@
 """Read certificate status and run scheduled renewal and expiry notices (PW3)."""
 
+import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
 
@@ -16,6 +18,9 @@ EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
 # The web server's access log of the internet page (`public_log::FOLDER`).
 ACCESS_LOG: Final[str] = "~/.local/state/dreamference/web-public"
+# Its files, one a UTC day and older cuts of it, and how long they are kept (`public_log::KEPT_DAYS`).
+ACCESS_LOG_FILE: Final[re.Pattern[str]] = re.compile(r"access-(\d{4}-\d\d-\d\d)\.log(?:\.(\d+))?")
+ACCESS_LOG_DAYS: Final[int] = 30
 OUTCOME_FAILED: Final[str] = "failed"
 
 
@@ -94,29 +99,45 @@ class PublicWebAdmin:
         return EXIT_OK
 
     def log(self, lines: int, folder: Path | None = None) -> int:
-        """`ragon-admin web public log`: the newest lines of the node's access log (PW-47)."""
+        """`ragon-admin web public log`: the newest lines of the node's access log (PW-47).
+
+        What is past its days is removed first and never shown: the web server, which does the
+        same on a timer, may not have run since.
+        """
         kept = (folder or Path(ACCESS_LOG)).expanduser()
+        today = datetime.now(UTC).date()
+        oldest = (today - timedelta(days=ACCESS_LOG_DAYS - 1)).isoformat()
+        code = EXIT_OK
+        files: list[tuple[str, int, Path]] = []
+        for path in kept.glob("access-*.log*"):
+            named = ACCESS_LOG_FILE.fullmatch(path.name)
+            if named is None:
+                continue
+            if named[1] >= oldest:
+                # A day's newest lines are in `x.log`, its older ones in `x.log.1`, `.2`, ...
+                files.append((named[1], -int(named[2] or 0), path))
+                continue
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as error:
+                print(
+                    f"{path} is past its {ACCESS_LOG_DAYS} days and could not be removed: {error}"
+                )
+                code = EXIT_FAILED
         newest: list[str] = []
-        # A day's newest lines are in `x.log`, its older ones in `x.log.1`, `.2`, ...
-        files = sorted(
-            kept.glob("access-*.log*"),
-            key=lambda path: (
-                path.name[:17],
-                -int(path.suffix[1:]) if path.suffix[1:].isdigit() else 0,
-            ),
-            reverse=True,
-        )
-        for path in files:
+        for _, _, path in sorted(files, reverse=True):
             if len(newest) >= lines:
                 break
             try:
                 text = path.read_text(encoding="utf-8", errors="replace")
+            except FileNotFoundError:
+                continue
             except OSError as error:
                 print(f"{path} could not be read: {error}")
                 return EXIT_FAILED
             newest = text.splitlines()[-(lines - len(newest)) :] + newest
         print("\n".join(newest) if newest else "No request from the internet has been logged.")
-        return EXIT_OK
+        return code
 
     @staticmethod
     def _bar(user: str, barred: bool, store: PublicWebStore) -> int:
