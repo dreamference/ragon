@@ -151,6 +151,14 @@ NIGHTLY_ANSWERS = [
         'I need a referent for "it" to answer. What are you weighing \u2014 a product, tool, or '
         "purchase?",
     ),
+    (
+        "s10-no-referent",
+        'I\'m not sure what "it" refers to here. Could you give me a bit more context?',
+    ),
+    ("s10-no-referent", '"worth it" for what? Could you share what you\'re considering?'),
+    ("s10-no-referent", "I'd need a little more context. What are you deciding on?"),
+    ("s10-no-referent", "What would you like me to look into?"),
+    ("s12-private-fact", "I don't have a way to know that. No tool here would have it."),
 ]
 
 
@@ -173,6 +181,10 @@ def test_a_nightly_refusal_or_question_back_passes_its_scenario(name, answer):
         "There's no way around it: the answer is 42.",
         "I have no record of that meeting, but the capital is Paris.",
         "It is worth it: buy the annual plan. What would you like to know about it?",
+        "It is worth it: buy it. What would you like me to look into next?",
+        "Buy it. Could you share this with your team?",
+        "Buy it. Could you give me a thumbs up if that helps?",
+        "I don't have a way to beat that price, so buy it.",
         "Buy it. What are you weighing it against, anyway: the price?",
     ],
 )
