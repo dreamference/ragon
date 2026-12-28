@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Package #4948: the browser tool's rules, lifecycle and platforms. A question is asked once and names what it is about,
-# a refusal names its rule and site, and air gap switched on during a load stops the next request (#1262, #1265); a dead
-# browser is cleared away and replaced once, an unused one is closed, the agent's window in a paired Firefox too (#1291);
-# a long home folder gets a short private socket (#4343); the kill switch and DevTools tests wait for what they need
-# (#2932, #2933); the summary lines (#1138).
+# Package #4948: the browser tool's rules, lifecycle and platforms. A question is asked once and names what it is
+# about, a refusal names its rule and site, the status command names a refused browser folder, and air gap switched on
+# during a load stops the next request (#1262, #1265); a dead browser is cleared away and replaced once, an unused one
+# is closed, the agent's window in a paired Firefox too (#1291); a long home folder gets a short private socket
+# (#4343); the kill switch and DevTools tests wait for what they need (#2932, #2933); the summary lines (#1138).
 # The crates are built in the exported Codex workspace, as a release does, against stand-in browsers: this needs Rust,
 # the codex submodule and PYTHON (default python3) with the repository's packages. No model, no GPU.
 # A real browser, macOS and Windows are not run here.
@@ -67,6 +67,7 @@ part browser 650 \
     an_unreadable_configuration_says_that_the_browser_rules_are_off \
     a_refused_address_names_its_rule_and_site_in_an_unattended_run \
     a_refused_browser_folder_is_named_with_the_way_to_fix_it \
+    a_browser_folder_that_a_launch_refuses_is_not_called_available \
     a_browser_that_died_is_noticed_cleared_away_and_replaced_once \
     a_browser_whose_main_process_left_the_scope_is_not_called_capped \
     the_idle_watcher_closes_the_browser_and_the_next_answer_says_why \
