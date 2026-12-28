@@ -549,6 +549,11 @@ fn uninstall_mac_node(
     bin: PathBuf,
     rollback: impl FnOnce() -> Result<Option<crate::update_rollback::Undo>, String>,
 ) -> i32 {
+    // Before rollback is taken back: a refusal changes nothing.
+    if mac.holds_a_stage() {
+        eprintln!("❌ Nothing removed: {}", mac::STAGE_IS_SET_UP);
+        return 1;
+    }
     let undo = match rollback() {
         Ok(undo) => undo,
         Err(reason) => {
