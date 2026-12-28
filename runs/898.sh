@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # est_minutes=2 needs=none platform=linux scope=shared tools=pytest,python3.11
-# covers: The five window pages show their pictures, and a page that leaves the navigation is noticed.
+# covers: The five window pages show their pictures, a page that leaves the navigation is noticed, and the capture login stays with its own server.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 898 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
@@ -9,7 +9,8 @@ require_linux
 copy_source contracts desktop docs dreamference ide ragon-rs/web scripts tests mkdocs.yml pyproject.toml
 cd "$fixture/source"
 suite=tests/test_docs_pages_not_thin.py
-run_pytest 47 "$suite"
+# The second suite: the capture fixture hands out its login only for a server it started itself.
+run_pytest 50 "$suite" tests/test_docs_pictures_node.py
 
 # The control: with one page's line gone from the navigation, the check is red and names the page.
 line='          - Ask: apps/ask.md'
