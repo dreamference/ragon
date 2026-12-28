@@ -350,25 +350,37 @@ pub(crate) fn held(dirs: &RemoteDirs) -> Vec<(String, Vec<u8>)> {
     found
 }
 
+/// A box that removed everything.
+fn cleared() -> RunOutput {
+    RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() }
+}
+
 pub(crate) fn removed_with(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs) -> (Result<(), Failure>, Vec<String>, bool) {
-    removed_answering(dirs, switches, supervisor, args, RunOutput { code: 0, stdout: format!("{}\n", box_deploy::REMOVED_MARK), stderr: String::new() })
+    removed_answering(dirs, switches, supervisor, args, cleared())
 }
 
 /// [`removed_with`] where every box answers `answer`.
 pub(crate) fn removed_answering(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: PathBuf, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>, bool) {
+    let settings = switch::data_root(&supervisor).join(switch::SETTINGS_FILE);
+    let (outcome, asked) = removed_by(dirs, switches, Ok(supervisor.clone()), supervisor, args, answer);
+    (outcome, asked, settings.exists())
+}
+
+/// The same with what is known of the installed service, and the state folder of the usual name.
+fn removed_by(dirs: &RemoteDirs, switches: &[PathBuf], supervisor: Result<PathBuf, Unsure>, usual: PathBuf, args: &RemoveArgs, answer: RunOutput) -> (Result<(), Failure>, Vec<String>) {
     let mut ssh = Asked { commands: Vec::new(), answer };
     let machine = Machine {
         dirs,
         switches,
-        supervisor: supervisor.clone(),
+        supervisor,
+        usual,
         program: PathBuf::from("ssh"),
         ssh: &mut ssh,
         remove_renewal: &mut || Ok(()),
         leave: &mut |_| Ok(()),
     };
     let outcome = remove_here(args, machine);
-    let switched = switch::data_root(&supervisor).join(switch::SETTINGS_FILE).exists();
-    (outcome, ssh.commands, switched)
+    (outcome, ssh.commands)
 }
 
 /// `remove` on a machine of its own: the outcome, the ssh commands, and whether the supervisor's
@@ -442,6 +454,54 @@ fn a_record_without_hooks_is_removed_as_before() {
             assert_eq!(outcome, Ok(()), "{switch:?} {purge}");
             assert!(asked.len() == 1 && asked[0].contains("the-box") && switched, "{asked:?}");
         }
+    }
+}
+
+/// Why it may not be known which service is this machine's node.
+fn not_known() -> [Unsure; 2] {
+    [Unsure::Unread("the services may not be listed".into()), Unsure::Several { reason: "one service may not be read".into(), nodes: None }]
+}
+
+/// Tracker #4937: with the service not known, an absent or empty usual folder was taken for a stopped node,
+/// and the control plane's data went from under it.
+#[test]
+fn a_purge_keeps_the_data_when_the_service_is_not_known() {
+    for unsure in not_known() {
+        for made in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let dirs = RemoteDirs::unix(root.path());
+            let before = placed(&dirs, Some(r#"{"dns_name": "remote.example.org"}"#), None);
+            let store = dirs.server.join("store.db");
+            std::fs::write(&store, "every enrolment").unwrap();
+            let usual = root.path().join("supervisor").join("node");
+            if made {
+                std::fs::create_dir_all(&usual).unwrap();
+            }
+            let (outcome, asked) = removed_by(&dirs, &[], Err(unsure.clone()), usual, &RemoveArgs { purge: true, yes: true }, cleared());
+            let (code, why) = outcome.expect_err("the stop is not confirmed");
+            assert_eq!(code, 1);
+            for part in ["the tunnel", "the control plane"] {
+                assert!(why.contains(&format!("{part} (its stop is not confirmed: {unsure})")), "{part}: {why}");
+            }
+            assert!(why.contains("kept for a rerun of remove --purge") && why.contains("RAGON_NODE_STATE_DIR"), "{why}");
+            assert_eq!(held(&dirs), before);
+            assert!(store.is_file(), "the control plane's data stays");
+            assert_eq!(asked.len(), 1, "the box is still cleared: {asked:?}");
+        }
+    }
+}
+
+#[test]
+fn remove_without_purge_changes_nothing_when_the_service_is_not_known() {
+    for unsure in not_known() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = RemoteDirs::unix(root.path());
+        let before = placed(&dirs, Some(r#"{"dns_name": "remote.example.org"}"#), None);
+        let usual = root.path().join("supervisor").join("node");
+        let (outcome, asked) = removed_by(&dirs, &[], Err(unsure.clone()), usual, &RemoveArgs { purge: false, yes: true }, cleared());
+        assert_eq!(outcome, Err((1, format!("❌ {unsure}"))));
+        assert!(asked.is_empty(), "{asked:?}");
+        assert_eq!(held(&dirs), before);
     }
 }
 

@@ -15,6 +15,7 @@ use ragon_remote_node::paths::{RemoteDirs, SERVER_SIDECAR, STATE_SIDECAR};
 use ragon_remote_node::record_fault;
 use ragon_remote_node::status::TUNNEL_SIDECAR;
 use ragon_remote_node::{ca, public_cert_task, setup_run, switch};
+use ragon_supervisor::installed_node::Unsure;
 use ragon_supervisor::json::Value;
 use sha1::Digest as _;
 
@@ -323,8 +324,10 @@ pub(super) fn unsupported_platform(os: &str) -> Option<String> {
 struct Machine<'a> {
     dirs: &'a RemoteDirs,
     switches: &'a [PathBuf],
-    /// The supervisor's state folder.
-    supervisor: PathBuf,
+    /// The supervisor's state folder, or why it is not known which one it is.
+    supervisor: Result<PathBuf, Unsure>,
+    /// The state folder of the usual name.
+    usual: PathBuf,
     /// The ssh client, and what runs it.
     program: PathBuf,
     ssh: &'a mut dyn Ssh,
@@ -343,16 +346,11 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
         let node_id = super::setup::node_id().filter(|id| super::super::is_node_id(id));
         leave(&dirs, node_id.as_deref(), enrolled)
     };
-    // A purge goes on whatever it finds.
-    let supervisor = match ragon_supervisor::node_state_folder::here() {
-        Ok(state) => state,
-        Err(_) if args.purge => ragon_supervisor::cli::default_state_dir(),
-        Err(unsure) => return Err((1, format!("❌ {unsure}"))),
-    };
     let machine = Machine {
         dirs: &dirs,
         switches: &switches,
-        supervisor,
+        supervisor: ragon_supervisor::node_state_folder::here(),
+        usual: ragon_supervisor::cli::default_state_dir(),
         program: super::setup::ssh_program(),
         ssh: &mut SystemSsh,
         remove_renewal: &mut remove_renewal,
@@ -362,7 +360,12 @@ pub(super) fn run(args: &RemoveArgs) -> Result<(), Failure> {
 }
 
 fn remove_here(args: &RemoveArgs, machine: Machine<'_>) -> Result<(), Failure> {
-    let Machine { dirs, switches, supervisor: state, program, ssh, remove_renewal, leave } = machine;
+    let Machine { dirs, switches, supervisor, usual, program, ssh, remove_renewal, leave } = machine;
+    let state = match supervisor {
+        Ok(state) => state,
+        Err(_) if args.purge => usual,
+        Err(unsure) => return Err((1, format!("❌ {unsure}"))),
+    };
     // Judged before anything is asked or changed, and again under the lock, which a setup may just have
     // given back. A purge goes on, and says what it cannot undo.
     let mut lock = None;
