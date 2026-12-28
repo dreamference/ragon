@@ -82,11 +82,18 @@ pub fn browser_declaration(program: &Path, codex_home: &Path) -> Vec<std::ffi::O
     out
 }
 
-/// [`browser_declaration`] for a run whose user keeps the configuration at `config_path`.
+/// [`browser_declaration`] for a run whose user keeps the configuration at `config_path`: the
+/// browser server gets a clean environment, so the place is handed on by name.
 pub fn browser_declaration_with(
     program: &Path,
     codex_home: &Path,
-    _config_path: Option<&Path>,
+    config_path: Option<&Path>,
 ) -> Vec<std::ffi::OsString> {
-    browser_declaration(program, codex_home)
+    let mut out = browser_declaration(program, codex_home);
+    if let Some(path) = config_path {
+        let path = serde_json::Value::String(path.to_string_lossy().into_owned());
+        out.push("-c".into());
+        out.push(format!("mcp_servers.ragon_browser.env.DREAMFERENCE_CONFIG_PATH={path}").into());
+    }
+    out
 }

@@ -938,7 +938,7 @@ impl<T: ExtTransport> ExtensionDispatcher<T> {
         let message = format!(
             "Click a {kind} on {origin} in your Firefox? The page's own text is not shown here."
         );
-        let prompt = ApprovalPrompt::custom(&message, ChoiceSet::once_only(), None);
+        let prompt = ApprovalPrompt::custom(&message, ChoiceSet::once_only(), None).about("click", &origin);
         let outcome = call.authorize(&prompt);
         if !outcome.is_approved() {
             return ToolOutput::denied(outcome);

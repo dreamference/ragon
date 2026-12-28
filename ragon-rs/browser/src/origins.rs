@@ -1375,7 +1375,8 @@ impl OriginGate {
                             &format!("Open internet origin {canonical}?"),
                             ChoiceSet::for_origin_access(&policy),
                             None,
-                        );
+                        )
+                        .about("open origin", &canonical);
                         let outcome = elicit(&prompt);
                         if !turn_live() || self.is_scope_turn_ended(scope) {
                             return OriginVerdict::Deny {

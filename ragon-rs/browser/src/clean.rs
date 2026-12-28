@@ -881,7 +881,12 @@ pub(crate) fn open_browser_home(path: &Path, create: bool) -> io::Result<Option<
                 }
                 File::from(openat(&directory, name, DIRECTORY, FileMode::empty())?)
             }
-            Err(Errno::LOOP | Errno::NOTDIR) => return Err(untrusted_directory()),
+            Err(Errno::LOOP | Errno::NOTDIR) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{}: {} is a link or not a folder", untrusted_directory(), walked.display()),
+                ));
+            }
             Err(error) => return Err(error.into()),
         };
         let metadata = directory.metadata()?;
@@ -1004,14 +1009,19 @@ pub(crate) fn owned_dir(
     let dir = match openat(parent, name, DIRECTORY, FileMode::empty()) {
         Ok(dir) => File::from(dir),
         Err(Errno::NOENT) if !create => return Ok(None),
-        Err(Errno::LOOP | Errno::NOTDIR) => return Err(untrusted_directory()),
+        Err(Errno::LOOP | Errno::NOTDIR) => {
+            return Err(untrusted_child(name, "is a link or not a folder"));
+        }
         Err(error) => return Err(error.into()),
     };
     let metadata = dir.metadata()?;
     // SAFETY: geteuid has no arguments or preconditions.
     let uid = unsafe { libc::geteuid() };
-    if metadata.uid() != uid || metadata.mode() & forbidden_permissions != 0 {
-        return Err(untrusted_directory());
+    if metadata.uid() != uid {
+        return Err(untrusted_child(name, "belongs to another account"));
+    }
+    if metadata.mode() & forbidden_permissions != 0 {
+        return Err(untrusted_child(name, "is open to other accounts"));
     }
     Ok(Some(dir))
 }
@@ -1023,9 +1033,25 @@ fn untrusted_directory() -> io::Error {
     )
 }
 
-/// The refusal for one folder on the way to the browser data path.
-fn untrusted_directory_at(_folder: &Path, _owned: bool) -> io::Error {
-    untrusted_directory()
+/// The refusal for one folder on the way to the browser data path: which one it is, and the
+/// command that is enough when the folder is this account's own.
+fn untrusted_directory_at(folder: &Path, owned: bool) -> io::Error {
+    let folder = folder.display();
+    let why = if owned {
+        let quoted = folder.to_string().replace('\'', r"'\''");
+        format!("other accounts can write to {folder}; run: chmod go-w '{quoted}'")
+    } else {
+        format!("{folder} belongs to another account")
+    };
+    io::Error::new(io::ErrorKind::PermissionDenied, format!("{}: {why}", untrusted_directory()))
+}
+
+/// The refusal for one folder inside the browser data path, whose own path is not known here.
+fn untrusted_child(name: &str, why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        format!("{}: the folder {name} in it {why}", untrusted_directory()),
+    )
 }
 
 fn remove_contents(parent: &File) -> io::Result<()> {

@@ -1,5 +1,6 @@
-//! Denials travel on the same app-server channel as the tool result. Only the
-//! browser server in this run's thread and turn can contribute report lines.
+//! Denials travel on the same app-server channel as the tool result. On a shared app-server only
+//! the browser server in this run's thread and turn can contribute report lines. An app-server
+//! that this run started itself carries nobody else: a helper's conversation counts there too.
 
 use serde_json::Value;
 use std::collections::HashSet;
@@ -36,12 +37,14 @@ pub(crate) struct BrowserReport {
     lines: Vec<String>,
     pending: HashSet<String>,
     incomplete: bool,
+    /// Every conversation on the app-server belongs to this run.
+    own_server: bool,
 }
 
 impl BrowserReport {
     /// The report of a run that has an app-server, and so a browser, of its own.
     pub(crate) fn for_own_server() -> Self {
-        Self::default()
+        Self { own_server: true, ..Self::default() }
     }
 
     pub(crate) fn mark_incomplete(&mut self) {
@@ -56,17 +59,23 @@ impl BrowserReport {
         turn: Option<&str>,
     ) {
         if !matches!(method, "item/started" | "item/completed")
-            || params["threadId"].as_str() != Some(thread)
             || params["item"]["type"] != "mcpToolCall"
             || params["item"]["server"] != "ragon_browser"
         {
             return;
         }
-        let Some(event_turn) = params["turnId"].as_str().filter(|_| turn.is_some()) else {
+        let event_thread = params["threadId"].as_str();
+        let own_thread = event_thread == Some(thread);
+        if !own_thread && !self.own_server {
+            return;
+        }
+        let (Some(event_thread), Some(event_turn)) =
+            (event_thread, params["turnId"].as_str().filter(|_| turn.is_some()))
+        else {
             self.incomplete = true;
             return;
         };
-        if Some(event_turn) != turn {
+        if own_thread && Some(event_turn) != turn {
             return;
         }
         let item = &params["item"];
@@ -77,15 +86,17 @@ impl BrowserReport {
             self.incomplete = true;
             return;
         };
+        // An item id is unique in its own conversation only.
+        let call = format!("{event_thread}/{id}");
         if method == "item/started" {
             if self.pending.len() < MAX_LINES {
-                self.pending.insert(id.to_owned());
+                self.pending.insert(call);
             } else {
                 self.incomplete = true;
             }
             return;
         }
-        self.pending.remove(id);
+        self.pending.remove(&call);
         let cut = cut_result_meta(&item["result"]);
         let meta = cut.as_ref().unwrap_or(&item["result"]["_meta"]);
         let Some(lines) = meta["ragon/browserDenials"].as_array() else {

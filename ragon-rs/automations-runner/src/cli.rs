@@ -13,7 +13,7 @@ use ragon_automations::{
 };
 
 use crate::appserver::{ChildTransport, Client, RuntimeTransport, SocketTransport};
-use crate::env::{browser_declaration, run_env};
+use crate::env::{browser_declaration_with, run_env};
 use crate::limits::Limits;
 use crate::permissions::SKIP_NO_LIVE_APP_SERVER;
 use crate::limits::scope_unit;
@@ -215,7 +215,10 @@ pub fn main_with(args: &[String]) -> i32 {
         // Its full path: `systemd-run` would look a name up again, in the project.
         let program = ragon_safegit::programs::chosen(ragon_program().as_os_str(), cwd).map_err(|e| e.to_string())?;
         let flags = if unattended_browser {
-            browser_declaration(&program, &parsed.codex_home)
+            let config_path = std::env::var_os("DREAMFERENCE_CONFIG_PATH")
+                .filter(|path| !path.is_empty())
+                .and_then(|path| std::path::absolute(path).ok());
+            browser_declaration_with(&program, &parsed.codex_home, config_path.as_deref())
         } else {
             Vec::new()
         };

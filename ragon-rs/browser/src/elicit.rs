@@ -340,6 +340,8 @@ pub struct ApprovalPrompt {
     message: String,
     choices: ChoiceSet,
     key: Option<ApprovalKey>,
+    /// What a prompt without a key is about, category and origin, for the unattended log.
+    subject: Option<(String, String)>,
 }
 
 impl ApprovalPrompt {
@@ -349,6 +351,7 @@ impl ApprovalPrompt {
             message: format!("Open internet origin {canonical}?"),
             choices: ChoiceSet::for_origin_access(policy),
             key: Some(ApprovalKey::OriginAccess { origin: canonical }),
+            subject: None,
         })
     }
 
@@ -364,6 +367,7 @@ impl ApprovalPrompt {
                 source_origin: source,
                 target_origin: target,
             }),
+            subject: None,
         })
     }
 
@@ -439,6 +443,7 @@ impl ApprovalPrompt {
             message,
             choices,
             key,
+            subject: Some((kind.category_label().to_owned(), canonical)),
         })
     }
 
@@ -449,6 +454,7 @@ impl ApprovalPrompt {
             message: format!("download from {canonical}: {target_url}"),
             choices: ChoiceSet::for_download(policy),
             key: Some(ApprovalKey::Download { origin: canonical }),
+            subject: None,
         })
     }
 
@@ -484,6 +490,7 @@ impl ApprovalPrompt {
             // to the next file unless the origin's policy says `downloads = "allow"` (Q7).
             choices: ChoiceSet::once_only(),
             key: None,
+            subject: Some(("download".to_owned(), canonical)),
         })
     }
 
@@ -493,7 +500,14 @@ impl ApprovalPrompt {
             message: sanitize_text(message, MAX_PROMPT_VALUE_CHARS * 2),
             choices,
             key,
+            subject: None,
         }
+    }
+
+    /// Names what a prompt without a key asks about, so a refusal with nobody to ask says it.
+    pub(crate) fn about(mut self, category: &str, origin: &str) -> Self {
+        self.subject = Some((category.to_owned(), origin.to_owned()));
+        self
     }
 
     pub fn message(&self) -> &str {
@@ -1149,7 +1163,7 @@ impl Elicitor {
                 }
                 Some(ApprovalKey::Download { origin }) => ("download".to_owned(), origin.clone()),
                 Some(ApprovalKey::Mutation { origin, category }) => ((*category).to_owned(), origin.clone()),
-                None => ("approval".to_owned(), String::new()),
+                None => prompt.subject.clone().unwrap_or_else(|| ("approval".to_owned(), String::new())),
             };
             log.approval(&category, &origin);
             return Outcome::Denied(DenyReason::Unattended);
