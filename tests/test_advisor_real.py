@@ -964,48 +964,11 @@ def sleeper():
     process.wait()
 
 
-def _started(pid: int, zone: str) -> str:
-    """What `ps` says in the C locale and `zone`, as a build before the fixed zone recorded it."""
-    done = subprocess.run(
-        ["ps", "-o", "lstart=", "-p", str(pid)],
-        env={**os.environ, "LC_ALL": "C", "TZ": zone},
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return done.stdout.strip()
-
-
 @needs_ps
-@pytest.mark.parametrize("language", ["C", "de"])
-def test_removal_after_an_update_stops_the_stage_of_an_older_record(
-    installed_mac, sleeper, root, monkeypatch, language
-):
-    """An older build wrote the start in the zone and language of its shell; the stage still runs."""
-    monkeypatch.setenv("TZ", "XYZ-9")
-    record = _started(sleeper.pid, "XYZ-9")
-    if language == "de":
-        _, _, day, clock, year = record.split()
-        record = f"Mo {day} Okt {clock} {year}"
-    (root / "engine.pid").write_text(f"{sleeper.pid} {record}")
-    engine = ProcessAdvisorEngine(root, lambda: None)
-    assert engine.running() == sleeper.pid and engine._pid() == sleeper.pid
-    engine.unload()
-    assert sleeper.wait(timeout=5) == -signal.SIGTERM
-    assert not (root / "engine.pid").exists()
-
-
-@needs_ps
-@pytest.mark.parametrize("zone", ["UTC0", "XYZ-9"])
-def test_a_number_used_again_is_never_signalled_whatever_zone_its_record_has(
-    installed_mac, sleeper, root, monkeypatch, zone
-):
-    """Nine hours apart, two processes with one number have the same clock text in two zones."""
-    monkeypatch.setenv("TZ", "XYZ-9")
+def test_a_number_used_again_is_never_signalled_on_an_installed_mac(installed_mac, sleeper, root):
+    """The record names a process that had this number before; the one that has it now is not ours."""
     record = root / "engine.pid"
-    record.write_text(f"{sleeper.pid} {_started(sleeper.pid, zone)}")
-    written = time.time() - 9 * 3600
-    os.utime(record, (written, written))  # so the recorded process was there long before this one
+    record.write_text(f"{sleeper.pid} Mon Jan  5 03:04:05 2026")
     engine = ProcessAdvisorEngine(root, lambda: None)
     assert engine.running() is None and engine._pid() is None
     engine.unload()

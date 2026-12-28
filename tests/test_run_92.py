@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -54,7 +55,8 @@ def resolved():
     name = os.environ["RAGON_NODE"]
     if name not in found:
         sys.exit(f"Error: RAGON_NODE={name}: no such node on this network.")
-    return f"http://{found[name]}:8000", {"node": f"id-{name}", "name": name, "address": found[name]}
+    node = {"node": f"id-{name}", "name": name, "address": found[name], "model_port": 8000}
+    return f"http://{found[name]}:8000", node
 
 
 whole = all(alive(mac) for mac in order)
@@ -445,6 +447,40 @@ def test_a_session_that_would_not_use_the_fourth_node_fails_the_run(rehearsal, n
     assert done.returncode == 1, done.stdout
     assert not (rehearsal.evidence / "setup-2.log").exists(), "it is known before the first setup"
     assert rehearsal.files() == before
+
+
+@pytest.mark.parametrize(
+    ("address", "url", "fits"),
+    [
+        ("192.0.2.4", "http://192.0.2.4:8000/v1", True),
+        ("192.0.2.4", "https://fourth.local:8000/v1", True),
+        ("fourth.lan", "https://fourth.lan:8000/v1", True),
+        ("2001:db8::4", "http://[2001:db8::4]:8000/v1", True),
+        ("2001:db8::4", "https://fourth.local:8000/v1", True),
+        ("192.0.2.4", "http://192.0.2.4:8001/v1", False),
+        ("192.0.2.4", "https://fourth.local:8001/v1", False),
+        ("2001:db8::4", "http://[2001:db8::4]:8001/v1", False),
+        ("192.0.2.4", "http://192.0.2.9:8000/v1", False),
+        ("192.0.2.4", "https://fifth.local:8000/v1", False),
+        ("2001:db8::4", "http://[2001:db8::5]:8000/v1", False),
+        ("fourth.lan", "https://fourth.local:8000/v1", False),
+        ("192.0.2.4", "https://192.0.2.4:8000/v1", False),  # its certificate names no address
+    ],
+)
+def test_the_session_goes_to_its_node_by_an_endpoint_that_the_client_builds(address, url, fits):
+    """The plain one, or the HTTPS gate as `https_gate_for` in ragon-rs/src/auth/mod.rs names it."""
+    script = Path(__file__).resolve().parents[1] / "runs/92.py"
+    session_node = runpy.run_path(str(script))["session_node"]
+    node = {"node": "4" * 32, "name": "fourth", "address": address, "model_port": 8000}
+    config = {
+        "model_providers": {"ragon": {"base_url": url}},
+        "shell_environment_policy": {"set": {"RAGON_SESSION_NODE": json.dumps(node)}},
+    }
+    if fits:
+        assert session_node(config, "ragon") == node
+    else:
+        with pytest.raises(SystemExit, match="and not to its node fourth"):
+            session_node(config, "ragon")
 
 
 SAID_BY_ANOTHER = ["only the agent says it", "another event says it"]

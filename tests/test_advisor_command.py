@@ -7736,7 +7736,7 @@ def test_a_mac_setup_without_an_administrator_changes_nothing(
 
 
 @on_a_mac
-@pytest.mark.parametrize("why", ["a link", "a file", "another's", "outside the home"])
+@pytest.mark.parametrize("why", ["a link", "a file", "missing", "another's", "outside the home"])
 def test_root_makes_no_link_to_a_folder_that_is_not_the_users_own(
     sudo_stage, monkeypatch, capsys, tmp_path, why
 ):
@@ -7750,7 +7750,7 @@ def test_root_makes_no_link_to_a_folder_that_is_not_the_users_own(
         root.symlink_to(tmp_path / "elsewhere")
     elif why == "a file":
         root.touch()
-    else:
+    elif why != "missing":
         root.mkdir()
     if why == "another's":
         user = os.geteuid() + 1
@@ -7760,7 +7760,7 @@ def test_root_makes_no_link_to_a_folder_that_is_not_the_users_own(
         monkeypatch.setattr(pwd, "getpwuid", lambda user: home)
     with pytest.raises(OSError, match="must be a real folder of yours inside your home"):
         native_model_server.NativeModelServer.hold(root)
-    if why != "a file":  # setup itself cannot begin there
+    if why not in ("a file", "missing"):  # setup cannot begin there; a missing folder it makes
         assert native.setup() == 1
         output = capsys.readouterr().out
         assert "must be a real folder of yours" in output and "Nothing was changed." in output
