@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># मॉडेल एकदाच डाउनलोड होते (~20 GB), मग सुरू होते</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># झाले, एवढेच</span></pre></div>
-<p class="note">तो NVIDIA DGX Spark व सुसंगत मशीनवर, Linux किंवा Windows 11 वरील AMD Ryzen AI Max प्रणालींवर (64 GB एंट्री, 128 GB पूर्ण) आणि Apple silicon Mac वर चालतो. स्क्रिप्ट प्रत्येक डाउनलोड चेकसमशी तपासते आणि चालवण्यापूर्वी प्रत्येक <code>sudo</code> कमांड दाखवते. तुम्ही <a href="https://github.com/dreamference/ragon/blob/main/install.sh">आधी स्क्रिप्ट वाचू शकता</a>.</p>
+<p class="note">तो NVIDIA DGX Spark व सुसंगत मशीनवर, Linux किंवा Windows 11 वरील AMD Ryzen AI Max प्रणालींवर (Windows 11: 64 GB एंट्री, 128 GB पूर्ण; Linux: 128 GB नोड, 0.9.12 मध्ये 64 GB फक्त क्लायंट) आणि Apple silicon Mac वर चालतो. स्क्रिप्ट प्रत्येक डाउनलोड चेकसमशी तपासते आणि चालवण्यापूर्वी प्रत्येक <code>sudo</code> कमांड दाखवते. तुम्ही <a href="https://github.com/dreamference/ragon/blob/main/install.sh">आधी स्क्रिप्ट वाचू शकता</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Mac आणि Linux क्लायंट</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark आणि सुसंगत मशीनमध्ये 128 GB एकत्रित मेमरी व DGX OS 7 सामायिक असतात. Ragon नोड म्हणून AMD Ryzen AI Max असलेल्या Linux व Windows 11 वर (64 GB एंट्री, 128 GB पूर्ण; 32 GB मशीन GiB संदेशासह नाकारली जातात) आणि Apple silicon Mac वरही (M5 Max व M5 Pro) चालतो; AMD व Mac नोडवर अद्याप चित्र इनपुट नाही.</p>
+<p class="sub flush">DGX Spark आणि सुसंगत मशीनमध्ये 128 GB एकत्रित मेमरी व DGX OS 7 सामायिक असतात. Ragon नोड म्हणून AMD Ryzen AI Max असलेल्या Linux व Windows 11 वर (Windows 11: 64 GB एंट्री, 128 GB पूर्ण; Linux: 128 GB नोड, 0.9.12 मध्ये 64 GB फक्त क्लायंट; 32 GB मशीन GiB संदेशासह नाकारली जातात) आणि Apple silicon Mac वरही (M5 Max व M5 Pro) चालतो; AMD व Mac नोडवर अद्याप चित्र इनपुट नाही.</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>मला DGX Spark लागेल का?</summary>
-<p>DGX Spark मॉडेल चालवतो. Ragon पूर्ण समर्थनासह AMD Ryzen AI Max सह Linux (64 GB किंवा 128 GB) वरही मॉडेल चालवतो; Apple silicon Mac (M5 Max व M5 Pro, 64 GB किंवा 128 GB) आणि AMD Ryzen AI Max सह Windows 11 समर्थित आहेत. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट बनू शकतो (Windows <a href="#install">PowerShell ओळ</a> वापरतो).</p></details>
+<p>DGX Spark मॉडेल चालवतो. Ragon पूर्ण समर्थनासह AMD Ryzen AI Max सह Linux (128 GB) वरही मॉडेल चालवतो; Apple silicon Mac (M5 Max व M5 Pro, 64 GB किंवा 128 GB) आणि AMD Ryzen AI Max सह Windows 11 समर्थित आहेत. कोणताही Linux, macOS किंवा Windows 11 संगणक क्लायंट बनू शकतो (Windows <a href="#install">PowerShell ओळ</a> वापरतो). Ragon 0.9.12 मध्ये AMD Ryzen AI Max आणि 64 GB मेमरी असलेली Linux मशीन फक्त क्लायंट म्हणून समर्थित आहे. नोड समर्थन 0.9.13 पर्यंत पुढे ढकलले आहे.</p></details>
 <details><summary>ते खरंच मोफत आहे का?</summary>
 <p>हो. Ragon AGPL अंतर्गत ओपन सोर्स आहे, आणि मॉडेलचे वेट्स मोफत आहेत. तुमचा एकमेव चालू खर्च वीज आहे.</p></details>
 <details><summary>मशीनशिवाय आणखी काय लागते?</summary>

@@ -60,6 +60,7 @@ These commands only check your machine; they install nothing. To install, use th
 | **Apple M5**<br>64 GB · macOS 27.2+ | Entry node | 434 tok/s measured | 45.6 tok/s measured | 2 estimated | 2026-11-23 |
 | **AMD Ryzen AI Max+ 395**<br>128 GB · Windows<br><sub>Reads and writes 1.6 to 2.0 times as fast as a general local runner on the same machine; warm load is 5.63 s and 32K idle memory is 24.74 GiB (measured 6 December 2026).</sub> | Full node | 508 tok/s measured | 38 tok/s measured | not measured yet | 2026-11-30 |
 | **AMD Ryzen AI Max+ 395**<br>128 GB · Linux | Full node | 450 tok/s measured | 38.1 tok/s measured | 3 estimated | 2026-12-04 |
+| **AMD Ryzen AI Max+ 395**<br>64 GB · Linux | Client only | — | — | — | — |
 | **AMD Ryzen AI Max+ 395**<br>64 GB · Windows | Entry node | 508 tok/s estimated | 38 tok/s estimated | 2 estimated | 2026-11-30 |
 
 ## Measured on our machines
@@ -215,12 +216,12 @@ Read the docs: [ragon.dreamference.ai](https://ragon.dreamference.ai/docs/)
 
 ### Four node platforms
 
-64 GB unified memory runs an entry node; 128 GB runs a full node. On Linux and Windows, physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). An Apple M5 Mac with 32 GB can still be installed by hand (install.sh --role node), for one short conversation at a time, and starts with a small-memory warning, unless macOS reports no memory size or not even one short session fits in the available memory. AMD and Apple silicon nodes serve text and code only and refuse image requests.
+64 GB unified memory runs an entry node; 128 GB runs a full node. In Ragon 0.9.12, a 64 GB Linux machine with AMD Ryzen AI Max can connect as a client. Node support for that configuration is deferred to 0.9.13. On Linux and Windows, physical 32 GB machines are refused at start with a plain message in GiB (use client mode instead). An Apple M5 Mac with 32 GB can still be installed by hand (install.sh --role node), for one short conversation at a time, and starts with a small-memory warning, unless macOS reports no memory size or not even one short session fits in the available memory. AMD and Apple silicon nodes serve text and code only and refuse image requests.
 
 - NVIDIA DGX Spark (128 GB unified memory, Linux, text and image input)
 - Apple silicon Mac (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M3 and M4 untested; macOS 27.2+)
 - Windows 11 on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB)
-- Linux on AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB, Ubuntu 24.04)
+- Linux on AMD Ryzen AI Max (Strix Halo, 128 GB, Ubuntu 24.04)
 
 ### DGX Spark and compatible machines
 
@@ -266,7 +267,7 @@ Each cell about another product quotes that product's own public documentation, 
 <details>
 <summary><b>Do I need a DGX Spark?</b></summary>
 
-A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max (64 GB or 128 GB); physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M3 and M4 untested) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) can run the model too. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses [the PowerShell install script](install.ps1)).
+A DGX Spark runs the model. Ragon also runs the model on Linux with AMD Ryzen AI Max and 128 GB of memory. In Ragon 0.9.12, a 64 GB Linux machine with AMD Ryzen AI Max can connect as a client. Node support for that configuration is deferred to 0.9.13. Physical 32 GB machines are refused with a plain message in GiB. Apple silicon Macs (M3 or later with 48 GB or more; by hand on M5 from 32 GB; full speed on M5; M3 and M4 untested) and Windows 11 with AMD Ryzen AI Max (Strix Halo, 64 GB or 128 GB) can run the model too. Any Linux, macOS or Windows 11 computer can connect as a client (Windows uses [the PowerShell install script](install.ps1)).
 
 </details>
 

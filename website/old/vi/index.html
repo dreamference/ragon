@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># tải mô hình một lần (~20 GB), rồi bắt đầu phục vụ</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># xong rồi đấy</span></pre></div>
-<p class="note">Chạy trên NVIDIA DGX Spark và máy tương thích, hệ thống AMD Ryzen AI Max trên Linux hoặc Windows 11 (64 GB khởi điểm, 128 GB đầy đủ) và Mac Apple silicon. Kịch bản đối chiếu từng tệp tải về với mã kiểm tra và hiển thị mọi lệnh <code>sudo</code> trước khi chạy. Bạn có thể <a href="https://github.com/dreamference/ragon/blob/main/install.sh">đọc kịch bản trước</a>.</p>
+<p class="note">Chạy trên NVIDIA DGX Spark và máy tương thích, hệ thống AMD Ryzen AI Max trên Linux hoặc Windows 11 (Windows 11: 64 GB khởi điểm, 128 GB đầy đủ; Linux: 128 GB làm nút, 64 GB chỉ làm máy khách trong 0.9.12) và Mac Apple silicon. Kịch bản đối chiếu từng tệp tải về với mã kiểm tra và hiển thị mọi lệnh <code>sudo</code> trước khi chạy. Bạn có thể <a href="https://github.com/dreamference/ragon/blob/main/install.sh">đọc kịch bản trước</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Máy khách Mac và Linux</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark và các máy tương thích dùng chung 128 GB bộ nhớ hợp nhất cùng DGX OS 7. Ragon còn chạy làm nút trên Linux và Windows 11 dùng AMD Ryzen AI Max (64 GB khởi điểm, 128 GB đầy đủ; máy 32 GB bị từ chối kèm thông báo GiB) và trên Mac Apple silicon (M5 Max và M5 Pro); các nút AMD và Mac chưa hỗ trợ đầu vào ảnh.</p>
+<p class="sub flush">DGX Spark và các máy tương thích dùng chung 128 GB bộ nhớ hợp nhất cùng DGX OS 7. Ragon còn chạy làm nút trên Linux và Windows 11 dùng AMD Ryzen AI Max (Windows 11: 64 GB khởi điểm, 128 GB đầy đủ; Linux: 128 GB làm nút, 64 GB chỉ làm máy khách trong 0.9.12; máy 32 GB bị từ chối kèm thông báo GiB) và trên Mac Apple silicon (M5 Max và M5 Pro); các nút AMD và Mac chưa hỗ trợ đầu vào ảnh.</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>Hỏi đáp</h2>
 <details><summary>Tôi có cần DGX Spark không?</summary>
-<p>DGX Spark chạy mô hình. Ragon còn chạy mô hình với hỗ trợ đầy đủ trên Linux dùng AMD Ryzen AI Max (64 GB hoặc 128 GB); Mac Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB) cùng Windows 11 dùng AMD Ryzen AI Max được hỗ trợ. Mọi máy Linux, macOS hoặc Windows 11 đều kết nối làm trình khách được (Windows dùng <a href="#install">dòng lệnh PowerShell</a>).</p></details>
+<p>DGX Spark chạy mô hình. Ragon còn chạy mô hình với hỗ trợ đầy đủ trên Linux dùng AMD Ryzen AI Max (128 GB); Mac Apple silicon (M5 Max và M5 Pro, 64 GB hoặc 128 GB) cùng Windows 11 dùng AMD Ryzen AI Max được hỗ trợ. Mọi máy Linux, macOS hoặc Windows 11 đều kết nối làm trình khách được (Windows dùng <a href="#install">dòng lệnh PowerShell</a>). Trong Ragon 0.9.12, máy Linux dùng AMD Ryzen AI Max và có 64 GB bộ nhớ chỉ được hỗ trợ ở chế độ máy khách. Hỗ trợ làm nút được dời sang 0.9.13.</p></details>
 <details><summary>Có thật sự miễn phí không?</summary>
 <p>Có. Ragon là mã nguồn mở theo AGPL, và trọng số của mô hình cũng miễn phí. Chi phí vận hành duy nhất của bạn là tiền điện.</p></details>
 <details><summary>Ngoài máy này tôi cần gì nữa?</summary>

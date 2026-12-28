@@ -160,7 +160,7 @@
 <pre><span class="p">$ </span>curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash</pre></div>
 <div class="cmd"><pre><span class="p">$ </span>ragon-admin server start      <span class="c"># mengunduh model sekali (~20 GB), lalu menjalankannya</span>
 <span class="p">$ </span>cd ~/your-project &amp;&amp; ragon    <span class="c"># selesai, itu saja</span></pre></div>
-<p class="note">Ini berjalan di NVIDIA DGX Spark dan mesin kompatibel, sistem AMD Ryzen AI Max di Linux atau Windows 11 (64 GB pemula, 128 GB penuh), serta Mac Apple silicon. Skrip memeriksa tiap unduhan terhadap checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum dijalankan. Anda dapat <a href="https://github.com/dreamference/ragon/blob/main/install.sh">membaca skripnya terlebih dahulu</a>.</p>
+<p class="note">Ini berjalan di NVIDIA DGX Spark dan mesin kompatibel, sistem AMD Ryzen AI Max di Linux atau Windows 11 (Windows 11: 64 GB pemula, 128 GB penuh; Linux: node dengan 128 GB, hanya klien dengan 64 GB pada 0.9.12), serta Mac Apple silicon. Skrip memeriksa tiap unduhan terhadap checksum rilis dan menampilkan setiap perintah <code>sudo</code> sebelum dijalankan. Anda dapat <a href="https://github.com/dreamference/ragon/blob/main/install.sh">membaca skripnya terlebih dahulu</a>.</p>
 <div class="clients">
 <div class="client">
 <h3>Klien Mac dan Linux</h3>
@@ -187,7 +187,7 @@
 <li>NVIDIA DGX Spark</li><li>Acer Veriton GN100</li><li>ASUS Ascent GX10</li><li>Dell Pro Max with NVIDIA Grace Blackwell</li>
 <li>Gigabyte TOP ATOM</li><li>HP ZGX Nano</li><li>Lenovo ThinkStation PGX</li><li>MSI EdgeXpert</li>
 </ul>
-<p class="sub flush">DGX Spark dan mesin kompatibel berbagi memori terpadu 128 GB serta DGX OS 7. Ragon juga berjalan sebagai node di Linux dan Windows 11 berprosesor AMD Ryzen AI Max (64 GB pemula, 128 GB penuh; mesin 32 GB ditolak disertai pesan GiB) serta di Mac Apple silicon (M5 Max dan M5 Pro); node AMD dan Mac belum mendukung input gambar.</p>
+<p class="sub flush">DGX Spark dan mesin kompatibel berbagi memori terpadu 128 GB serta DGX OS 7. Ragon juga berjalan sebagai node di Linux dan Windows 11 berprosesor AMD Ryzen AI Max (Windows 11: 64 GB pemula, 128 GB penuh; Linux: node dengan 128 GB, hanya klien dengan 64 GB pada 0.9.12; mesin 32 GB ditolak disertai pesan GiB) serta di Mac Apple silicon (M5 Max dan M5 Pro); node AMD dan Mac belum mendukung input gambar.</p>
 </div>
 </div>
 </section>
@@ -369,7 +369,7 @@ Networked git commands: none</pre></div>
 <div class="wrap">
 <h2>FAQ</h2>
 <details><summary>Apakah saya butuh DGX Spark?</summary>
-<p>DGX Spark menjalankan model. Ragon juga menjalankan model berdukungan penuh di Linux berprosesor AMD Ryzen AI Max (64 GB atau 128 GB); Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB) dan Windows 11 berprosesor AMD Ryzen AI Max didukung. Komputer Linux, macOS, atau Windows 11 mana pun dapat menjadi klien (Windows memakai <a href="#install">baris PowerShell</a>).</p></details>
+<p>DGX Spark menjalankan model. Ragon juga menjalankan model berdukungan penuh di Linux berprosesor AMD Ryzen AI Max (128 GB); Mac Apple silicon (M5 Max dan M5 Pro, 64 GB atau 128 GB) dan Windows 11 berprosesor AMD Ryzen AI Max didukung. Komputer Linux, macOS, atau Windows 11 mana pun dapat menjadi klien (Windows memakai <a href="#install">baris PowerShell</a>). Pada Ragon 0.9.12, mesin Linux dengan AMD Ryzen AI Max dan memori 64 GB hanya didukung sebagai klien. Dukungan sebagai node ditunda hingga 0.9.13.</p></details>
 <details><summary>Benarkah gratis?</summary>
 <p>Ya. Ragon bersumber terbuka di bawah AGPL, dan bobot modelnya gratis. Satu-satunya biaya operasional Anda adalah listrik.</p></details>
 <details><summary>Apa yang saya butuhkan selain mesinnya?</summary>

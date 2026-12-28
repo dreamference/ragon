@@ -36,6 +36,9 @@ ROW_KEYS: Final[frozenset[str]] = frozenset(
 ESTIMATE_RULES: Final[frozenset[str]] = frozenset({"same_chip_less_memory", "server_plan"})
 OS_VALUES: Final[frozenset[str]] = frozenset({"linux", "macos", "windows", "any"})
 
+# Ragon 0.9.12 supports 64 GB Strix Halo on Linux as a client (tracker #5248).
+CLIENT_ONLY_ROWS: Final[frozenset[tuple[str, str, int]]] = frozenset({("amd-gfx1151", "linux", 64)})
+
 # Fixed part of the disk figure: the largest target checkpoint measured on a test machine (21.9 GB on
 # Windows, rounded up) and room for the engine, its image, caches and the user's work.
 TARGET_MODEL_GB: Final[float] = 22.0
@@ -157,9 +160,11 @@ def _check_cell(root: Path, label: str, cell: Any) -> list[str]:
     return []
 
 
-def _expected_tier(fam: dict[str, Any], memory_gb: int) -> str:
+def _expected_tier(fam: dict[str, Any], memory_gb: int, os_name: str) -> str:
     """The tier a row must carry: a family's `warn_memory_gb` is a node with a little-room warning."""
     if not fam.get("engine"):
+        return "client"
+    if (fam["id"], os_name, memory_gb) in CLIENT_ONLY_ROWS:
         return "client"
     return "entry" if memory_gb == fam.get("warn_memory_gb") else tier_for(memory_gb, TIERS)
 
@@ -175,10 +180,11 @@ def _check_row(root: Path, index: int, row: Any, families: dict[str, dict[str, A
         errors.append(f"{label}: unknown family")
     if row.get("memory_gb") not in NOMINAL_SIZES_GB:
         errors.append(f"{label}: memory_gb is not a nominal size")
-    if row.get("os") not in OS_VALUES:
+    os_name = row.get("os")
+    if not isinstance(os_name, str) or os_name not in OS_VALUES:
         errors.append(f"{label}: os must be one of {sorted(OS_VALUES)}")
     if fam is not None and row.get("memory_gb") in NOMINAL_SIZES_GB:
-        expected = _expected_tier(fam, row["memory_gb"])
+        expected = _expected_tier(fam, row["memory_gb"], row.get("os"))
         if row.get("tier") != expected:
             errors.append(
                 f"{label}: tier {row.get('tier')!r} disagrees with the rule ({expected!r})"

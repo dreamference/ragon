@@ -32,7 +32,7 @@ The answer is one of three tiers, with the reason in one plain sentence.
 | --- | --- |
 | **Full node** | The machine runs the model (128 GB tier) with room for several conversations at once. |
 | **Entry node** | The machine runs the model (64 GB tier) at the same per-conversation speed as the full machine of the same chip, with fewer conversations at once. |
-| **Client only** | The machine is below the 64 GB entry-node tier (48 GB on a Mac with an M3 or later chip; M3 and M4 are untested) or lacks a supported chip or operating system version (including 32 GiB machines; see item 3 below for Apple M5 Macs below 48 GB). |
+| **Client only** | The machine can connect to a node. This includes 64 GB AMD Ryzen AI Max machines running Linux in Ragon 0.9.12. It also applies when the machine is below the 64 GB entry-node tier (48 GB on a Mac with an M3 or later chip; M3 and M4 are untested) or lacks a supported chip or operating system version (including 32 GiB machines; see item 3 below for Apple M5 Macs below 48 GB). |
 
 The check determines your tier from chip and operating system support, then memory.
 
