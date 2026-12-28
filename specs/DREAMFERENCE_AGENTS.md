@@ -52,7 +52,8 @@ See `DREAMFERENCE_RAGON_CODEX.md` for the full description.
 Ragon 0.9.13 removed the Cline, Continue and OpenHands runners (tracker #5069), with their installers and the Python wait for the server that only they used. The model server is an ordinary OpenAI-style endpoint, so another tool can still be pointed at it by hand.
 
 - `--agent cline`, `continue` or `openhands` is refused, with a message that names the removal.
-- A config file, `DREAMFERENCE_AGENT` or `DREAMFERENCE_RUNNER` that still names one gets the same message once on stderr, and Codex runs (`dreamference/config/removed_runners.py`).
+- A config file, `DREAMFERENCE_AGENT` or `DREAMFERENCE_RUNNER` that still names one is said once, and Ragon's own agent runs: on stderr by `ragon-admin` and by the native `ragon` start and its `server` and `node` commands, and in the summary of an Admin answer. The names and words are in `dreamference/config/removed_runners.py`, with a copy in `ragon-rs/src/removed_runners.rs`.
+- No save removes such a choice from the config file; its owner does, and the message says how.
 - Ragon does not read, write or remove the other program, its container, extension or settings files.
 
 ---
