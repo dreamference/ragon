@@ -745,7 +745,7 @@ test("12 scheduled: Night Shift's inbox with an unread count, the queue, a task 
   }
 });
 
-test("Settings › Node: the nodes on the network by name, the one in use marked, and Use for another", async () => {
+test("Settings › Node: the one primary, and another cluster greyed out until the user signs in there instead", async () => {
   const { page, home, shoot, close } = await open();
   try {
     // Nothing browses before the page opens.
@@ -758,11 +758,53 @@ test("Settings › Node: the nodes on the network by name, the one in use marked
     // Names only: no address on the page.
     await expect(page.getByRole("region", { name: "Settings" })).not.toContainText("192.168.");
     await shoot("node-settings.png");
-    await table.locator("tr", { hasText: "spark-2" }).getByRole("button", { name: "Use" }).click();
-    await expect(page.getByText("Using spark-2.")).toBeVisible();
-    await expect(table.locator("tr.in-use")).toContainText("spark-2");
-    await expect(page.getByRole("region", { name: "Settings" })).not.toContainText("192.168.");
-    expect(runs(home).filter((args) => args[0] === "node").map((args) => args.join(" "))).toEqual(["node list --json", "node use spark-2", "node list --json"]);
+    const other = table.locator("tr.other-cluster");
+    await expect(other).toContainText("another cluster");
+    await other.getByRole("button", { name: "Sign in there instead" }).click();
+    const question = page.getByRole("alertdialog");
+    await expect(question).toContainText("BA78-16BF-8F01-CFEA-4141");
+    await expect(question).toContainText("This replaces your sign-in at spark-1.");
+    await expect(question.getByRole("button", { name: "Not now" })).toBeFocused();
+    await shoot("node-sign-in-there.png");
+    await question.getByRole("button", { name: "Sign in" }).click();
+    await page.getByLabel("Username").fill("ada");
+    await page.getByLabel("Password").fill("fixture-only");
+    await page.getByRole("dialog").getByRole("button", { name: "Sign in" }).click();
+    await expect(page.getByRole("alertdialog")).toContainText("The Slack bridge");
+    expect(runs(home).filter((args) => args[0] === "node").every((args) => args.join(" ") === "node list --json")).toBe(true);
+    expect(JSON.stringify(runs(home))).not.toContain("fixture-only");
+  } finally {
+    await close();
+  }
+});
+
+test("a sign-in, another primary and a sign-out made in a terminal reach the app at once", async () => {
+  const { page, home, close } = await open();
+  // The stand-in's `login status` says what this record says, as the launcher's does.
+  const terminal = (state: object) => {
+    const file = path.join(home, ".ragon", "primary.json");
+    fs.writeFileSync(`${file}.tmp`, JSON.stringify(state));
+    fs.renameSync(`${file}.tmp`, file);
+  };
+  const looks = () => runs(home).filter((args) => args[0] === "login" && args[1] === "status").length;
+  // Sooner than the reading the window makes every 30 seconds anyway.
+  const soon = { timeout: 12_000 };
+  try {
+    const signedIn = { accounts: true, signedIn: true, user: "ada", role: "user", fingerprint: "BA78-16BF-8F01-CFEA-4141" };
+    expect(appServers(home)).toBe(1);
+    terminal(signedIn);
+    await expect.poll(() => appServers(home), soon).toBe(2);
+    await page.locator(".thread", { hasText: "GB10" }).waitFor(soon);
+    const before = looks();
+    terminal(signedIn);
+    await expect.poll(looks, soon).toBeGreaterThan(before);
+    terminal({ ...signedIn, fingerprint: "0F0F-0F0F-0F0F-0F0F-0F0F" });
+    await expect.poll(() => appServers(home), soon).toBe(3);
+    expect(received(home).some((m) => m.method === "account/logout")).toBe(false);
+    terminal({ accounts: true, signedIn: false, user: null });
+    await expect.poll(() => received(home).some((m) => m.method === "account/logout"), soon).toBe(true);
+    await expect(page.locator("#account-password")).toBeVisible(soon);
+    expect(appServers(home)).toBe(3);
   } finally {
     await close();
   }

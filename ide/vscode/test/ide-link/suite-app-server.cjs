@@ -133,7 +133,7 @@ async function drive(workspace, enabled, filename, selected) {
     child = pty.spawn(process.env.RAGON_IE8_TUI, ["--no-alt-screen", "-c", 'model_provider="fixture"', "--model", "fixture"], {
       cwd: workspace, cols: 120, rows: 35, name: "xterm-256color",
       env: { PATH: process.env.PATH, ...(process.env.SystemRoot && { SystemRoot: process.env.SystemRoot }),
-        DREAMFERENCE_VLLM_HOST: "http://localhost:" + provider.address().port, RAGON_API_KEY: "fixture", TERM: "xterm-256color",
+        DREAMFERENCE_VLLM_HOST: "http://localhost:" + provider.address().port, RAGON_API_KEY: "sk-ragon-fixture", TERM: "xterm-256color",
         HOME: process.env.HOME || home, USERPROFILE: process.env.USERPROFILE || home, CODEX_HOME: home,
         XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME || path.join(home, ".config"),
         XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR || home,
@@ -254,7 +254,7 @@ async function driveRealAppServer(workspace) {
   });
   void stubExit.catch(() => {});
 
-  const overrides = { CODEX_HOME: appHome, DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_API_KEY: "fixture" };
+  const overrides = { CODEX_HOME: appHome, DREAMFERENCE_VLLM_HOST: stubUrl, RAGON_API_KEY: "sk-ragon-fixture" };
   const oldEnv = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
   Object.assign(process.env, overrides);
 

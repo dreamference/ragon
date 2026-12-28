@@ -109,19 +109,36 @@ it("says there is none when the server holds none, and fails on another answer",
   await expect(webAuthority()).rejects.toThrow();
 });
 
-it("asks for it through the app's bridge", async () => {
+it("asks for it through the app's bridge, the cluster's identity included", async () => {
+  const authority = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
   const transport = await connectAdmin(async message => {
     switch (message.type) {
       case "admin/nodes": return { status: 200, body: { primary: "n1", nodes: [{ id: "n1", name: "one" }] } };
       case "admin/catalogue": return { status: 200, body: { actions: {} } };
-      case "admin/public/authority": return { status: 200, body: { ok: true, ...own } };
+      case "admin/public/authority": return { status: 200, body: { ok: true, ...own, authority } };
       default: throw new Error("Unexpected request");
     }
   }, true);
-  expect(await transport.authority!()).toEqual(own);
+  expect(await transport.authority!()).toEqual({ ...own, authority });
 });
 
 it("says in the account documentation exactly what the page says", () => {
   const doc = readFileSync(path.resolve(__dirname, "../../../../../../../docs/nodes/accounts.md"), "utf8");
   for (const { line } of trustLines({ web: "https://node.local:8443" })) expect(doc).toContain(line.replace(/node\.local/g, "<node>.local"));
+});
+
+it("shows the cluster's identity first, as a computer that signs in shows it, and none that was not named", async () => {
+  const authority = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(pem, { headers: { "x-ragon-lan-web": web, "x-ragon-authority": authority } })));
+  const read = await webAuthority();
+  expect(read).toEqual({ ...own, authority });
+  const { host } = await mount(async () => read);
+  expect(host.querySelector("code")!.textContent).toBe("BA78-16BF-8F01-CFEA-4141");
+  expect(host.textContent).toContain(text.identity);
+  const without = await mount(async () => own);
+  expect(without.host.textContent).not.toContain(text.identity);
+  expect(without.host.textContent).toContain(print);
+  // Anything else than a SHA-256 is no identity.
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(pem, { headers: { "x-ragon-lan-web": web, "x-ragon-authority": "abc" } })));
+  expect(await webAuthority()).toEqual(own);
 });

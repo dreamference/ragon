@@ -1,15 +1,15 @@
 // Row 105 of the fake-tests audit: Settings › Connections' node list through the REAL
 // `ragon node list --json` (nodes.test.ts uses a six-line script that prints a fixed list). Whatever
-// this network answers, the launcher's own output must be what `parseList` and `Nodes` accept.
+// this network answers, the launcher's own output must be what `parseList` accepts.
 // The nodes seen depend on the machine, so the checks hold for any answer (a node, a configured host,
-// a client with no node found). The choice with the real `ragon node use` runs in
-// nodes.discovery.real.test.ts, against a node it keeps advertised for both CLI calls.
+// a client with no node found). The list of nodes that are kept
+// advertised is in nodes.discovery.real.test.ts.
 
 import { execFileSync } from "node:child_process";
 
 import { describe, expect, it } from "vitest";
 
-import { Nodes, parseList } from "./nodes";
+import { listNodes, parseList } from "./nodes";
 import { realRagon, withCleanHome } from "./real-ragon";
 
 const ragon = realRagon();
@@ -17,18 +17,14 @@ const ragon = realRagon();
 describe.skipIf(!ragon)("Settings › Connections against the real ragon node", () => {
   it("reads what `ragon node list --json` prints, and offers a choice only on a client", async () => {
     await withCleanHome(async () => {
-      const nodes = new Nodes();
-      const list = await nodes.list(ragon as string);
+      const list = await listNodes(ragon as string);
       expect(["client", "node", "configured"]).toContain(list.thisMachine);
       for (const node of list.nodes) {
         expect(typeof node.id).toBe("string");
         expect(typeof node.state).toBe("string");
-        // The launcher's own `choice` is one `ragon node use` takes, or null.
+        // The launcher's own `choice` is one `ragon login --primary` takes, or null.
         if (node.choice !== null) expect(node.choice).toMatch(/^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$/);
       }
-      // Nothing outside the list can be chosen, whatever the machine is.
-      await expect(nodes.use(ragon as string, "no-such-node-here")).rejects.toThrow("from the list");
-      if (list.thisMachine !== "client") await expect(nodes.use(ragon as string, list.nodes[0]?.choice ?? "x")).rejects.toThrow("from the list");
     });
   }, 60_000);
 

@@ -30,8 +30,8 @@ primary without nodes: it has the same address and works as before.
   computer accept it.
 - **A Mac or Windows PC that runs the model by itself** does not have this address. Use its own; see
   [Apple silicon Mac](mac.md#on-your-local-network) and [Windows](windows.md).
-- **Several clusters on one network:** `ragon node list` shows the primary of each, and
-  `ragon node use <name>` picks one.
+- **Several clusters on one network:** `ragon node list` shows the primary of each. You use the one you
+  are signed in at; `ragon login --primary <name>` signs in at another one instead.
 
 ## Where does my request go?
 

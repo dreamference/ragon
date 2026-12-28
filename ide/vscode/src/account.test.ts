@@ -65,13 +65,17 @@ function gate(options: { answer?: (call: Call) => unknown; status?: unknown; rag
       if (options.runFails) throw new Error(options.runFails);
       return `notice first\n${JSON.stringify(options.status ?? SIGNED_OUT)}\n`;
     },
+    runWithInput: async (ragon, args, env) => {
+      runs.push({ ragon, args, env });
+      return '{"ok":true,"username":null,"role":null,"unlinked":[]}\n';
+    },
   };
   return { gate: new AccountGate(host), requests, runs };
 }
 
 const signInMessage = (mode: string, password: string = SENTINEL) => ({ type: "account/signIn", mode, username: " ann ", password });
 // Messages in policy.json's `desktopAccount` that belong only to Electron (host-inventory.json `"ide": "none"`).
-const ELECTRON_ONLY = new Set(["account/adminState", "account/adminSignIn", "account/companyStart", "account/companyCancel", "account/replacePassword"]);
+const ELECTRON_ONLY = new Set(["account/adminState", "account/adminSignIn", "account/companyStart", "account/companyCancel", "account/replacePassword", "account/replacePasswordAt"]);
 
 describe("the panel's account messages (vectors/account.json)", () => {
   it("answers every accepted case and refuses every other before anything runs, naming no value it carried", async () => {
@@ -109,9 +113,14 @@ describe("the panel's account messages (vectors/account.json)", () => {
         case "account/signOut":
           expect(requests, testCase.name).toEqual([{ method: "account/logout", params: undefined }]);
           break;
-        case "account/trustPrimary":
+        case "account/lookPrimary":
           expect(requests, testCase.name).toEqual([]);
-          expect(runs.map((run) => run.args), testCase.name).toEqual([["login", "--reset-pin", "--certificate", message.certificate]]);
+          expect(runs.map((run) => run.args), testCase.name).toEqual([["login", "--primary", message.choice, "--look", "--json"]]);
+          break;
+        case "account/usePrimary":
+        case "account/signInAt":
+          expect(requests, testCase.name).toEqual([]);
+          expect(runs.map((run) => run.args.slice(0, 5)), testCase.name).toEqual([["login", "--primary", message.choice, "--fingerprint", message.certificate]]);
           break;
         default:
           throw new Error(`${testCase.name}: a type the gate does not know`);
@@ -119,17 +128,41 @@ describe("the panel's account messages (vectors/account.json)", () => {
     }
   });
 
-  it("stops the child once the replaced primary is trusted, and not when the launcher refuses", async () => {
-    const trust = { type: "account/trustPrimary", certificate: "0f".repeat(32) };
+  it("stops the child once another primary is taken, and not when the launcher refuses", async () => {
+    const at = { choice: "studio", certificate: "0f".repeat(32), replace: "n1" };
     for (const [refused, stops] of [[false, 1], [true, 0]] as const) {
       const stopServer = vi.fn();
+      const given: { args: string[]; input?: string }[] = [];
       const account = new AccountGate({
         server: { request: async () => ({}) }, ragon: () => "ragon", locale: () => "en", env: {}, stopServer,
-        run: async () => { if (refused) throw new Error("another certificate now"); return ""; },
+        runWithInput: async (_ragon, args, _env, input) => {
+          given.push({ args, input });
+          return JSON.stringify(refused ? { ok: false, code: null, message: "another identity now" } : { ok: true, username: "ann", role: "user", unlinked: [] });
+        },
       });
-      expect(await account.handle(trust)).toEqual(refused ? { ok: false, message: "another certificate now" } : { ok: true, message: null });
+      expect(await account.handle({ type: "account/signInAt", ...at, mode: "signIn", username: "ann", password: SENTINEL }))
+        .toEqual(refused ? { ok: false, code: null, message: "another identity now" } : { ok: true, username: "ann", role: "user", unlinked: [] });
       expect(stopServer).toHaveBeenCalledTimes(stops);
+      expect(given[0].args.join(" ")).not.toContain(SENTINEL);
+      expect(JSON.parse(given[0].input!)).toEqual({ mode: "signIn", username: "ann", password: SENTINEL });
     }
+  });
+
+  it("starts its child again when the sign-in was replaced in another window, the same name included", async () => {
+    const stopServer = vi.fn();
+    let status: object = { ...SIGNED_OUT, signedIn: true, user: "ann", fingerprint: "BA78-16BF-8F01-CFEA-4141" };
+    const asked: string[] = [];
+    const account = new AccountGate({
+      server: { request: async (method) => { asked.push(method); return {}; } }, ragon: () => "ragon", locale: () => "en", env: {}, stopServer,
+      run: async () => JSON.stringify(status),
+    });
+    await account.handle({ type: "account/state" });
+    await account.handle({ type: "account/state" });
+    expect(stopServer).not.toHaveBeenCalled();
+    status = { ...status, fingerprint: "0F0F-0F0F-0F0F-0F0F-0F0F" };
+    await account.handle({ type: "account/state" });
+    expect(stopServer).toHaveBeenCalledTimes(1);
+    expect(asked).toEqual([]);
   });
 
   it("tells the account messages from the protocol's", () => {
@@ -275,6 +308,9 @@ describe("signing out", () => {
 const SIGNED_IN_ADA = { ...SIGNED_OUT, signedIn: true, user: "ada", role: "user" };
 const LOGOUT: Call = { method: "account/logout", params: undefined };
 
+/** A home folder that is not there: nobody is signed in on this computer. */
+const NO_HOME = path.join(os.tmpdir(), "ragon-no-such-home", String(process.pid));
+
 /**
  * One editor window: its gate, the requests its child got, how often its panel was told to read its
  * state again, and every `ragon` run. `status` is what `ragon login status --json` prints now;
@@ -284,6 +320,7 @@ function editorWindow(status: () => unknown, child: (call: Call) => unknown | Pr
   const requests: Call[] = [];
   const runs: string[][] = [];
   let refreshes = 0;
+  const restarts: string[] = [];
   const host: AccountHost = {
     server: {
       async request(method, params) {
@@ -294,7 +331,7 @@ function editorWindow(status: () => unknown, child: (call: Call) => unknown | Pr
     },
     ragon: () => "/opt/ragon/bin/ragon",
     locale: () => "en",
-    env: home ? { PATH: "/usr/bin", CODEX_HOME: home } : { PATH: "/usr/bin" },
+    env: { PATH: "/usr/bin", CODEX_HOME: home ?? NO_HOME },
     run: async (_ragon, args) => {
       runs.push(args);
       return `${JSON.stringify(status())}\n`;
@@ -302,21 +339,28 @@ function editorWindow(status: () => unknown, child: (call: Call) => unknown | Pr
     refresh: () => {
       refreshes += 1;
     },
+    stopServer: () => void restarts.push("stop"),
+    restart: () => void restarts.push("restart"),
   };
-  return { gate: new AccountGate(host), requests, runs, refreshes: () => refreshes };
+  return { gate: new AccountGate(host), requests, runs, restarts, refreshes: () => refreshes };
 }
 
-/** auth.json as patch 0041 keeps it: the active primary's entry, none after a sign-out (its `delete`). */
+/** auth.json as Codex keeps it: the one sign-in, and no file after a sign-out. */
 function writeAuth(home: string, user: string | null): void {
-  const entries = user ? { box: { tokens: { access_token: `token-of-${user}` }, user } } : {};
-  fs.writeFileSync(path.join(home, AUTH_FILE), JSON.stringify({ version: 2, active: "box", entries }));
+  const file = path.join(home, AUTH_FILE);
+  if (user) fs.writeFileSync(file, JSON.stringify({ tokens: { access_token: `token-of-${user}` }, user }));
+  else fs.rmSync(file, { force: true });
 }
 
 /** `ragon login status --json` as the launcher derives it from that file. */
 function statusFrom(home: string): unknown {
-  const file = JSON.parse(fs.readFileSync(path.join(home, AUTH_FILE), "utf8")) as { active: string; entries: Record<string, { user: string }> };
-  const entry = file.entries[file.active];
-  return entry ? { ...SIGNED_IN_ADA, user: entry.user } : SIGNED_OUT;
+  let user: string;
+  try {
+    user = (JSON.parse(fs.readFileSync(path.join(home, AUTH_FILE), "utf8")) as { user: string }).user;
+  } catch {
+    return SIGNED_OUT;
+  }
+  return { ...SIGNED_IN_ADA, user };
 }
 
 /** A watch that the test fires by hand. */
@@ -396,31 +440,45 @@ describe("a sign-out in another window (one child per window, §3.1)", () => {
     }
   });
 
-  it("leaves the child alone when the file changes but the session stays: a token refresh, another account made active", async () => {
+  it("leaves the child alone when the file changes but the session stays: a token refresh", async () => {
     let status: unknown = SIGNED_IN_ADA;
     const window = editorWindow(() => status);
     await window.gate.handle({ type: "account/state" });
     await window.gate.authChanged();
     expect(window.requests).toEqual([]);
     expect(window.refreshes()).toBe(0);
-    // A logout here would delete the entry another window just wrote; the panel only reads its state again.
+    expect(window.restarts).toEqual([]);
+  });
+
+  it("starts another child when another person signed in elsewhere, and logs nobody out", async () => {
+    let status: unknown = SIGNED_IN_ADA;
+    const window = editorWindow(() => status);
+    await window.gate.handle({ type: "account/state" });
     status = { ...SIGNED_IN_ADA, user: "bob" };
     await window.gate.authChanged();
     expect(window.requests).toEqual([]);
-    expect(window.refreshes()).toBe(1);
+    expect(window.restarts).toEqual(["stop", "restart"]);
   });
 
   it("does nothing on a state it could not read, and still acts on the next one", async () => {
-    let status: unknown = SIGNED_IN_ADA;
-    const window = editorWindow(() => status);
-    await window.gate.handle({ type: "account/state" });
-    status = { ...SIGNED_OUT, reachable: false, error: "the node did not answer" };
-    await window.gate.authChanged();
-    expect(window.requests).toEqual([]);
-    expect(window.refreshes()).toBe(0);
-    status = SIGNED_OUT;
-    await window.gate.authChanged();
-    expect(window.requests).toEqual([LOGOUT]);
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-auth-"));
+    try {
+      writeAuth(home, "ada");
+      let status: unknown = SIGNED_IN_ADA;
+      const window = editorWindow(() => status, undefined, home);
+      await window.gate.handle({ type: "account/state" });
+      status = { ...SIGNED_OUT, reachable: false, error: "the node did not answer" };
+      await window.gate.authChanged();
+      expect(window.requests).toEqual([]);
+      expect(window.refreshes()).toBe(0);
+      // The same answer once the sign-in is gone: the window still follows.
+      writeAuth(home, null);
+      await window.gate.authChanged();
+      expect(window.requests).toEqual([LOGOUT]);
+      expect(window.refreshes()).toBe(1);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("logs the child out once, however often the file changes afterwards", async () => {
@@ -532,8 +590,8 @@ describe("a sign-out in another window (one child per window, §3.1)", () => {
   });
 });
 
-describe("watching auth.json", () => {
-  it("reads only auth.json's changes, several at once as one, and stops on close", async () => {
+describe("watching the sign-in's files", () => {
+  it("reads only their changes, several at once as one, and stops on close", async () => {
     vi.useFakeTimers();
     try {
       const hand = handWatch();
@@ -549,10 +607,13 @@ describe("watching auth.json", () => {
       hand.fire("auth.json");
       await vi.advanceTimersByTimeAsync(100);
       expect(window.runs).toEqual([["login", "status", "--json"]]);
+      hand.fire("primary.json");
+      await vi.advanceTimersByTimeAsync(100);
+      expect(window.runs.length).toBe(2);
       hand.fire("auth.json");
       watch.close();
       await vi.advanceTimersByTimeAsync(100);
-      expect(window.runs.length).toBe(1);
+      expect(window.runs.length).toBe(2);
       expect(hand.closed()).toBe(1);
     } finally {
       vi.useRealTimers();
@@ -588,14 +649,19 @@ function freePort(): Promise<number> {
 function makeFakeJwt(username: string, role: string): string {
   const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
   // The account service signs the role as the plan type (accounts_jwt.py); it sends no top-level role.
-  const claims = { sub: username, preferred_username: username, "https://api.openai.com/auth": { chatgpt_plan_type: role } };
+  // Its primary is named too: a sign-in for another one is not stored.
+  const claims = {
+    sub: username, preferred_username: username, "https://ragon.dev/auth": { org: "box" },
+    "https://api.openai.com/auth": { chatgpt_plan_type: role, chatgpt_account_id: username },
+  };
   const payload = Buffer.from(JSON.stringify(claims)).toString("base64url");
   return `${header}.${payload}.sig`;
 }
 
-async function startNodeGateFixture(stubPort: number): Promise<{ url: string; close: () => Promise<void> }> {
+/** A primary with accounts, over TLS as every sign-in is; its model routes are the stub's. */
+function startNodeGateFixture(stubPort: number, dir: string): Promise<Primary> {
   const users = new Map<string, { password: string; role: string }>();
-  const gateServer = http.createServer((req, res) => {
+  const answer = (req: http.IncomingMessage, res: http.ServerResponse): boolean => {
     const urlPath = (req.url ?? "/").split("?")[0];
     if (urlPath.startsWith("/v1/")) {
       const proxy = http.request(
@@ -613,7 +679,7 @@ async function startNodeGateFixture(stubPort: number): Promise<{ url: string; cl
       );
       proxy.on("error", () => res.writeHead(502).end());
       req.pipe(proxy);
-      return;
+      return true;
     }
 
     const sendJson = (status: number, body: unknown) => {
@@ -622,16 +688,6 @@ async function startNodeGateFixture(stubPort: number): Promise<{ url: string; cl
       res.end(raw);
     };
 
-    if (req.method === "GET" && urlPath === "/ragon/v1/info") {
-      sendJson(200, {
-        node_id: "box-node-fixture",
-        node_name: "box",
-        primary_id: "box",
-        primary_name: "box",
-        accounts: true,
-      });
-      return;
-    }
     if (req.method === "GET" && urlPath === "/ragon/v1/setup") {
       sendJson(200, {
         setup: users.size === 0,
@@ -639,7 +695,7 @@ async function startNodeGateFixture(stubPort: number): Promise<{ url: string; cl
         company: false,
         password_login: true,
       });
-      return;
+      return true;
     }
     if (req.method === "POST" && (urlPath === "/ragon/v1/users" || urlPath === "/oauth/token")) {
       const chunks: Buffer[] = [];
@@ -683,21 +739,11 @@ async function startNodeGateFixture(stubPort: number): Promise<{ url: string; cl
           refresh_token: `ref-${randomUUID()}`,
         });
       });
-      return;
+      return true;
     }
-    sendJson(404, {});
-  });
-
-  await new Promise<void>((resolve, reject) => gateServer.once("error", reject).listen(0, "127.0.0.1", resolve));
-  const addr = gateServer.address();
-  const port = typeof addr === "object" && addr ? addr.port : 0;
-  return {
-    url: `http://127.0.0.1:${port}`,
-    close: async () => {
-      gateServer.closeAllConnections();
-      await new Promise<void>((resolve) => gateServer.close(() => resolve()));
-    },
+    return false;
   };
+  return startPrimary(dir, "box", { accounts: true, answer });
 }
 
 realAccountDescribe("AccountGate against the built ragon app-server and login status CLI (tracker #152 / b-ide-02)", () => {
@@ -721,8 +767,8 @@ realAccountDescribe("AccountGate against the built ragon app-server and login st
         cwd: repoRoot,
         stdio: ["ignore", "ignore", "pipe"],
       });
-      const gateFixture = await startNodeGateFixture(stubPort);
       const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-real-acct-")));
+      const gateFixture = await startNodeGateFixture(stubPort, path.join(root, "primary"));
       const userHome = path.join(root, "user-home");
       const codexHome = path.join(root, "codex-home");
       const workspace = path.join(root, "workspace");
@@ -812,21 +858,27 @@ realAccountDescribe("AccountGate against the built ragon app-server and login st
       let watchB: { close(): void } | null = null;
 
       try {
-        // Wait for stub_model_server via the gate proxy.
+        // Wait for stub_model_server behind the gate.
         const stop = Date.now() + 15_000;
         for (;;) {
           const ok = await new Promise<boolean>((resolve) => {
             http
-              .get(`${gateFixture.url}/v1/models`, (res) => {
+              .get(`http://127.0.0.1:${stubPort}/v1/models`, (res) => {
                 res.resume();
                 resolve(res.statusCode === 200);
               })
               .on("error", () => resolve(false));
           });
           if (ok) break;
-          if (Date.now() > stop) throw new Error("gateFixture /v1/models never answered 200");
+          if (Date.now() > stop) throw new Error("the stub's /v1/models never answered 200");
           await new Promise((r) => setTimeout(r, 40));
         }
+
+        // Nobody confirmed this primary yet: the panel asks, and the yes is about what it showed.
+        const asked = accountView((await winA.gate.handle({ type: "account/state" })) as never);
+        expect(asked).toMatchObject({ kind: "firstTrust", name: "box", id: "box" });
+        const { certificate } = asked as { certificate: string };
+        expect(await winA.gate.handle({ type: "account/usePrimary", choice: "box", certificate, replace: "no" })).toMatchObject({ ok: true });
 
         const initialState = await winA.gate.handle({ type: "account/state" });
         expect(initialState).toMatchObject({
@@ -856,6 +908,7 @@ realAccountDescribe("AccountGate against the built ragon app-server and login st
           role: "admin",
           mustChangePassword: false,
           issuer: gateFixture.url,
+          nodeId: "box",
         });
         expect(fs.existsSync(path.join(codexHome, AUTH_FILE))).toBe(true);
 
@@ -924,7 +977,7 @@ realAccountDescribe("AccountGate against the built ragon app-server and login st
 
 // Tracker #1108: the panel's gate and its child against the real launcher, at a primary that is replaced.
 realAccountDescribe("the panel at a primary whose certificate it remembers", () => {
-  it.skipIf(process.platform === "win32")("asks once when another primary holds the name, and starts again after the yes", async () => {
+  it.skipIf(process.platform === "win32")("asks about the first primary and once when another one holds the name, and starts after each yes", async () => {
     const home = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-replaced-")));
     const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: path.join(home, ".ragon"), XDG_CONFIG_HOME: path.join(home, ".config"), XDG_DATA_HOME: path.join(home, ".local/share"), LANG: "en_US.UTF-8", LANGUAGE: "en" };
     delete env.DREAMFERENCE_RAGON_NODE;
@@ -947,20 +1000,26 @@ realAccountDescribe("the panel at a primary whose certificate it remembers", () 
       started.once("close", () => { clearTimeout(timer); resolve(said || "ended without a word"); });
       started.stdin.write(`${JSON.stringify({ id: 1, method: "initialize", params: { clientInfo: { name: "t", version: "1" }, capabilities: null } })}\n`);
     });
+    /** The yes to the question `view` shows. */
+    const use = (view: ReturnType<typeof accountView>, id: string, kind: "firstTrust" | "replaced") => {
+      expect(view).toMatchObject({ kind, name: id, id });
+      return panel.handle({ type: "account/usePrimary", choice: id, certificate: (view as { certificate: string }).certificate, replace: "no" });
+    };
     let primary = await startPrimary(path.join(home, "first"), "t-first");
     try {
       env.DREAMFERENCE_VLLM_HOST = primary.url;
-      expect(await child()).toBe("");
+      expect(await child()).toContain("Confirm t-first");
+      expect(await use(await face(primary), "t-first", "firstTrust")).toMatchObject({ ok: true });
+      expect(stopServer).toHaveBeenCalledTimes(1);
       expect((await face(primary)).kind).toBe("none");
+      expect(await child()).toBe("");
       expect(await child()).toBe("");
       await primary.close();
       primary = await startPrimary(path.join(home, "second"), "t-second");
       const view = await face(primary);
-      expect(view).toMatchObject({ kind: "replaced", name: "localhost" });
       expect(await child()).toContain("localhost was replaced");
-      const certificate = (view as { certificate: string }).certificate;
-      expect(await panel.handle({ type: "account/trustPrimary", certificate })).toEqual({ ok: true, message: null });
-      expect(stopServer).toHaveBeenCalledTimes(1);
+      expect(await use(view, "t-second", "replaced")).toMatchObject({ ok: true });
+      expect(stopServer).toHaveBeenCalledTimes(2);
       expect((await face(primary)).kind).toBe("none");
       expect(await child()).toBe("");
     } finally {

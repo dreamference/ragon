@@ -7,7 +7,8 @@
 // The packaged app's fuses turn off Node's inspector, so Playwright's `_electron.launch` cannot drive
 // it: the app is started with Chromium's `--remote-debugging-port=0` and its window is reached over
 // the DevTools protocol (`chromium.connectOverCDP`). HOME and CODEX_HOME are fresh, so the client is
-// no node and remembers none; `RAGON_NODE` pins the test node by name (never an address).
+// no node and has no primary; the test node is confirmed before the app starts, by its name (never an address),
+// or at DREAMFERENCE_VLLM_HOST where that names the server (the release build's fixture, which nothing advertises).
 //
 // Skipped unless the gate sets RAGON_GATE_E7_DIR: a mode-700 folder holding `user` and `pass` (the
 // password is read from the file, never from an argument or the environment, and never printed).
@@ -19,9 +20,8 @@
 // The debug-port plumbing (executable, endpoint, scratch profile, ending the app by its pid) is
 // debug-port.ts, shared with node-pieces.e2e.ts and the same on Windows, macOS and Linux.
 import { expect, test } from "@playwright/test";
-import fs from "node:fs";
 import path from "node:path";
-import { appVersionLine, closeDriven, credentials, launchOverCdp, packagedApp, welcomed, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, confirmPrimary, credentials, launchOverCdp, packagedApp, terminalRagon, terminalSignIn, welcomed, type DrivenApp } from "./debug-port";
 import { storedSignIn } from "../src/stored-sign-in";
 
 const dir = process.env.RAGON_GATE_E7_DIR ?? "";
@@ -35,13 +35,17 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
   expect(version, "RAGON_GATE_VERSION").not.toBe("");
   const { user, password } = credentials(dir);
   const exe = packagedApp();
+  const primary = process.env.DREAMFERENCE_VLLM_HOST || node;
 
   // The version the About panel shows is app.getVersion(), which `--version` prints first.
   expect(appVersionLine(exe)).toBe(`Ragon ${version}`);
 
   let app: DrivenApp | null = null;
   try {
-    app = await launchOverCdp(exe, { RAGON_NODE: node }, 60_000, welcomed);
+    app = await launchOverCdp(exe, {}, 60_000, (home) => {
+      welcomed(home);
+      confirmPrimary(exe, primary, home);
+    });
     const page = app.page;
     // A fresh profile gets the first-run page over the window; put it away as a person does. It can also flash up
     // before the account is read and give way to the sign-in face by itself: then its button is gone, not late.
@@ -68,7 +72,15 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
       await expect(gate).toBeVisible({ timeout: 90_000 });
       await expect(logOut).toHaveCount(0);
     };
-    const authFile = path.join(app.home, ".ragon", "auth.json");
+    /** A sign-out forgets the primary too: the window asks about the one it finds, and the yes brings the sign-in face. */
+    const confirmAgain = async () => {
+      await expect(page.locator(".account-gate .primary-print")).toBeVisible({ timeout: 90_000 });
+      await expect(gate).toHaveCount(0);
+      expect(loginStored(), "a sign-out removes the stored login").toBe(false);
+      await page.locator(".account-gate").getByRole("button", { name: "Continue", exact: true }).click();
+      await expectSignedOut();
+    };
+    const { home } = app;
     /**
      * The RUNNING app-server's own account (`account/read` over the page's bridge, not the gate: the gate
      * is drawn from `ragon login status`, which reads auth.json from disk). Resolves with the user's name
@@ -107,15 +119,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
       }
     };
     /** Whether the home holds a login: the sign-in and the record of the primary it belongs to. */
-    const loginStored = (): boolean => storedSignIn(path.dirname(authFile)) !== null;
-    /** Both files of the sign-in as they are now; what `putBack` writes again. */
-    const signInFiles = () => [authFile, path.join(path.dirname(authFile), "primary.json")].map((file) => ({ file, bytes: fs.existsSync(file) ? fs.readFileSync(file) : null }));
-    const putBack = (files: ReturnType<typeof signInFiles>) => {
-      for (const { file, bytes } of files) {
-        if (bytes) fs.writeFileSync(file, bytes, { mode: 0o600 });
-        else fs.rmSync(file, { force: true });
-      }
-    };
+    const loginStored = (): boolean => storedSignIn(path.join(home, ".ragon")) !== null;
     /** The sign-in is sent to the main process and the page navigates in the SAME script task: it is in flight when the page goes. */
     const signInThenReload = (name: string, pass: string) =>
       page.evaluate(
@@ -139,22 +143,21 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     const latency = Date.now() - began;
     expect(await serverAccount(), "the running app-server holds the account").toBe(user);
     expect(loginStored(), "the sign-in stores its login in CODEX_HOME/auth.json").toBe(true);
-    const stored = signInFiles();
     // A reload keeps the signed-in state.
     await page.reload();
     await expectSignedIn();
     await accountButton.click();
     await logOut.click();
-    await expectSignedOut();
-    expect(loginStored(), "sign-out removes the stored login").toBe(false);
-    const signedOut = signInFiles();
+    await confirmAgain();
     expect(await serverAccount(), "the app-server is signed out after sign-out").toBeNull();
-    // The discriminator for the guard. The login is back on disk but the app-server has not loaded it.
-    // The page is NOT reloaded here (the gate would read the file and go away); only the app-server's
-    // own account counts. A refused sign-in with the reload in flight must not make the server reload its
-    // auth from disk: with the guard reverted it does, and the account turns into the stored user.
-    putBack(stored);
-    expect(await serverAccount(), "restoring the file alone does not sign the running server in").toBeNull();
+    // A sign-in made in a terminal reaches the running app, and a sign-out there as well; nobody touches the window.
+    terminalSignIn(exe, primary, home, user, password);
+    await expect.poll(serverAccount, { timeout: 60_000, intervals: [1_000] }).toBe(user);
+    await expectSignedIn();
+    terminalRagon(exe, home, ["logout"]);
+    await confirmAgain();
+    expect(await serverAccount(), "a sign-out in a terminal signs the app-server out").toBeNull();
+    // A refused sign-in with the reload in flight signs nobody in.
     await signInThenReload(user, `${password}x-wrong`);
     await page.waitForLoadState("load");
     // Hold for twice the measured time of a real sign-in (at least 8 s): the refused request has then finished.
@@ -164,9 +167,7 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
       expect(await serverAccount(), "a refused sign-in with a reload in flight signs nobody in").toBeNull();
       await page.waitForTimeout(1_000);
     }
-    // Back to a clean disk: the gate reads it again.
-    putBack(signedOut);
-    await page.reload();
+    expect(loginStored(), "a refused sign-in stores nothing").toBe(false);
     await expectSignedOut();
     // A correct sign-in with the reload in flight loses nothing: nothing is resubmitted, and the node
     // finishes the request the page left behind.
@@ -176,12 +177,12 @@ test("E7: the packaged app signs in on the test node, signs out, and reports the
     expect(loginStored(), "the in-flight sign-in stored its login").toBe(true);
     await page.reload();
     await expectSignedIn();
-    // Sign out last; a reload after it shows the face and no account.
+    // Sign out last; a reload after it asks about the primary again and shows no account.
     await accountButton.click();
     await logOut.click();
-    await expectSignedOut();
+    await expect(page.locator(".account-gate .primary-print")).toBeVisible({ timeout: 90_000 });
     await page.reload();
-    await expectSignedOut();
+    await confirmAgain();
   } finally {
     await closeDriven(app);
   }

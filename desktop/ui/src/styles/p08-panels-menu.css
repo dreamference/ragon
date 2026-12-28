@@ -56,6 +56,11 @@
 .account-gate { width: min(420px, calc(100vw - 32px)); }
 .account-gate > header { justify-content: flex-start; gap: 8px; }
 .account-gate > header .mark { flex: none; }
+.primary-facts { margin: 8px 0; }
+.primary-facts p { margin: 0 0 4px; }
+.primary-print, .account-primary, .node-primary { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.primary-unlinked { margin: 8px 0; padding-inline-start: 20px; }
+.nodes .other-cluster td:not(.shortcut-actions) { color: var(--muted); }
 .account-gate .field input[aria-invalid="true"] { border-color: var(--danger); }
 .account-error { color: var(--danger); font-size: 13px; margin: 6px 0 0; }
 .account-chip { display: inline-flex; gap: 6px; align-items: center; }

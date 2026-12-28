@@ -1994,6 +1994,8 @@
   "admin.nodes.pairingText.unread": "No se pudieron leer las solicitudes de emparejamiento. Actualice las solicitudes para volver a intentarlo.",
   "admin.nodes.pairingText.failed": "No se pudo actualizar la solicitud de emparejamiento. Actualice las solicitudes para ver su estado.",
   "admin.nodes.authorityText.title": "Certificado del nodo principal",
+  "admin.nodes.authorityText.identity": "Huella digital de este clúster",
+  "admin.nodes.authorityText.compare": "Un equipo que inicia sesión aquí por primera vez muestra esta huella digital. Compare las dos.",
   "admin.nodes.authorityText.intro": "Las demás herramientas confían en el nodo principal cuando reciben su certificado.",
   "admin.nodes.authorityText.fingerprint": "Huella SHA-256 de la autoridad",
   "admin.nodes.authorityText.download": "Descargar el certificado",

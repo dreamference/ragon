@@ -40,16 +40,16 @@ def test_the_linux_client_steps_name_the_programs_a_fresh_ubuntu_lacks() -> None
     assert "`~/.local/bin` is not on your `PATH`" in after.split("cd ~/project && ragon")[0]
 
 
-def test_the_first_steps_say_when_ragon_asks_about_a_node_and_when_to_sign_in() -> None:
-    """A new client uses the node it finds without a question, and signs in only where accounts exist."""
-    node = (REPO / "ragon-rs" / "src" / "node.rs").read_text(encoding="utf-8")
-    assert "one node is used and remembered" in node, (
-        "the choice of a node changed: read the pages again"
-    )
+def test_the_first_steps_say_when_ragon_asks_about_a_primary_and_when_to_sign_in() -> None:
+    """A new client asks once about the primary it finds, and signs in only where accounts exist."""
+    strings = (REPO / "ragon-rs" / "src" / "auth" / "strings.rs").read_text(encoding="utf-8")
+    assert "FirstTrustAsk => [" in strings, "the first question changed: read the pages again"
 
     installation = _page("installation.md")
-    assert "asks before it uses a node it has not used before" not in installation
-    assert "it asks before it leaves a node it remembers" in installation
+    assert "asks once whether to trust it, with its name and fingerprint" in installation
+    assert "its primary decides which node serves you" in installation
+    assert "`ragon login --primary <name or address>`" in installation
+    assert "ragon node use" not in installation and "RAGON_NODE=" not in installation
     assert "the desktop app, and finds your node" not in installation, (
         "`ragon` looks for the node, not the installer"
     )

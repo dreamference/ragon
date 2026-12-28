@@ -2219,6 +2219,16 @@ async fn reach_primary(interactive: bool, on_stdin: bool, codex_home: &std::path
     Ok(host)
 }
 
+/// Where this computer's primary is, when `choice` is the id that `login status --json` gives for it.
+/// The windows answer its question with that id, also at a primary that is known by its address only
+/// and that no discovery finds. Who it is, is proved by what follows, as for every other choice.
+async fn named_by_status(choice: &str, codex_home: &std::path::Path) -> Option<String> {
+    let host = node::resolve_host(false).await.ok()?;
+    let secure = ragon_node_locator::over_tls(&host);
+    let primary = auth::commands::connect(secure.as_deref().unwrap_or(&host), codex_home).await.ok()?;
+    (primary.info.is_some() && primary.primary_id() == choice).then_some(host)
+}
+
 /// One run of `login`, `logout` or `sessions`: the gate it used and what it came to. Nothing is
 /// read from `io` before the gate's certificate was compared.
 async fn login_command(which: &str, args: &[String], codex_home: &std::path::Path, io: &mut auth::commands::Io<'_>) -> anyhow::Result<(String, auth::commands::Outcome)> {
@@ -2244,7 +2254,10 @@ async fn login_command(which: &str, args: &[String], codex_home: &std::path::Pat
             }
         };
         let found = match &login.choice {
-            Some(choice) => node::login_host(choice).await.map(|(host, node)| (host, Some(node))),
+            Some(choice) => match node::login_host(choice).await {
+                Ok((host, node)) => Ok((host, Some(node))),
+                Err(error) => named_by_status(choice, codex_home).await.map(|host| (host, None)).ok_or(error),
+            },
             None => node::resolve_host(false).await.map(|host| (host, None)),
         };
         let (host, chosen) = match found {

@@ -141,7 +141,6 @@ const views: [name: string, page: SettingsPage, extra?: Partial<SettingsProps>, 
   ["no site yet", "browser", { prefs: { ...DEFAULT_PREFS } }],
   ["the panes of Connections", "connections", { connection: { pane: "computer" } as never }],
   ["adding a host", "connections", { connection: { pane: "ssh", addAlias: "h9" } as never }],
-  ["a node chosen", "connections", {}, (say) => click(say.useNode)],
   ["a pairing code", "connections", {}, (say) => click(say.getPairingCode)],
   ["no device online", "connections", {}, async (say) => { await click(say.showPairedDevices); act(() => calls.remote!({ closed: true })); }],
   ["no agent's server", "hooks", { customize: null }],
@@ -155,7 +154,7 @@ const quickProblems: [code: "keys" | "wayland" | "taken", problem: string][] = [
 ];
 const nodeStates = { thisMachine: "client" as const, rememberedAway: null,
   hint: "Hint: Wi-Fi power saving is on for w0 (home), and it loses most of the multicast a node is found by. Turn it off: sudo iw dev w0 set power_save off",
-  nodes: ["loading", "ready", "stopped"].map((state, index) => ({ id: state, name: `n${index}`, model: null, contextTokens: null, state, coding: true, version: "", inUse: false, choice: null })) };
+  nodes: ["loading", "ready", "stopped"].map((state, index) => ({ id: state, name: `n${index}`, model: null, contextTokens: null, state, coding: true, version: "", inUse: index === 0, otherCluster: index === 2, choice: `n${index}` })) };
 /** What the launcher's status commands print, as electron/src/nodes.ts puts it together. */
 const printed = {
   messengers: ["ragon chat status", "Bridge: running", "Telegram: on (less private), 0 paired user(s); pair one with `ragon pair telegram`", "Matrix: off (`ragon-admin matrix start`)",

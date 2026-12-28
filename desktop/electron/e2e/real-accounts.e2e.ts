@@ -9,7 +9,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { closeDriven, expectSignedInAs, type DrivenApp } from "./debug-port";
+import { answerFirstPrimary, closeDriven, expectSignedInAs, type DrivenApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 import { startApp } from "./real-app-session";
 import { startStub, type Stub } from "./real-stub";
@@ -64,7 +64,7 @@ const journey = (kind: "admin" | "user") => async (): Promise<void> => {
   test.setTimeout(240_000);
   app = await startApp(url);
   const { page } = app;
-  await expect(page.locator("#account-username")).toBeVisible({ timeout: 90_000 });
+  await answerFirstPrimary(page);
   const name = read(`${kind}-user`);
 
   await sendSignIn(page, name, "wrong-password");
@@ -80,7 +80,8 @@ const journey = (kind: "admin" | "user") => async (): Promise<void> => {
   await expect(page.getByText("pong").first()).toBeVisible({ timeout: 120_000 });
   await page.getByRole("button", { name: "Account", exact: true }).click();
   await page.getByRole("menuitem", { name: "Log out", exact: true }).click();
-  await expect(page.locator("#account-username")).toBeVisible({ timeout: 60_000 });
+  // The sign-out forgot the primary with the account: the window asks about it again.
+  await answerFirstPrimary(page);
 };
 
 // Two calls, not a loop: the release build counts the `test(` lines of these files.
@@ -91,7 +92,7 @@ test("the packaged app takes the one-time password of an admin's reset only for 
   test.setTimeout(240_000);
   app = await startApp(url);
   const { page } = app;
-  await expect(page.locator("#account-username")).toBeVisible({ timeout: 90_000 });
+  await answerFirstPrimary(page);
   await sendSignIn(page, read("reset-user"), read("reset-pass"));
   // Not a session: the form stays and asks for the new password, twice.
   await expect(page.locator("#account-confirm")).toBeVisible({ timeout: 60_000 });

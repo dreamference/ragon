@@ -24,7 +24,7 @@ const beta: StartProject = { id: "p2", name: "Beta", hasFolder: false };
 type Props = Parameters<typeof StartRow>[0];
 function props(over: Partial<Props> = {}): Props {
   return {
-    mode: "local", onMode: vi.fn(), nodes: [], onNode: vi.fn(), onLocation: vi.fn(), projects: [alpha, beta], project: null, folder: "",
+    mode: "local", onMode: vi.fn(), onLocation: vi.fn(), projects: [alpha, beta], project: null, folder: "",
     onChoose: vi.fn(), onNewProject: vi.fn(), onAddFolder: vi.fn(), ...over,
   };
 }
@@ -47,17 +47,15 @@ describe("helpers", () => {
     expect(projectChipName(null, "C:\\a\\b")).toBe("b");
     expect(projectChipName(null, "")).toBe("Choose project");
   });
-  it("locationRows lists Local, Worktree only with git, cloud environments when provided, then nodes", () => {
-    const nodes = [{ name: "Box", choice: "box-1" }];
-    expect(locationRows({ worktree: true, nodes }).map((r) => r.id)).toEqual(["local", "worktree", "node:box-1"]);
-    expect(locationRows({ worktree: false, nodes: [] }).map((r) => r.label)).toEqual(["Local"]);
+  it("locationRows lists Local, Worktree only with git, and cloud environments when provided; never a node", () => {
+    expect(locationRows({ worktree: true }).map((r) => r.id)).toEqual(["local", "worktree"]);
+    expect(locationRows({ worktree: false }).map((r) => r.label)).toEqual(["Local"]);
     expect(
       locationRows({
         worktree: true,
-        nodes,
         cloudEnvironments: [{ id: "env_1", label: "Spark Cloud" }],
       }).map((r) => r.label),
-    ).toEqual(["Local", "Worktree", "Cloud: Spark Cloud", "Node: Box"]);
+    ).toEqual(["Local", "Worktree", "Cloud: Spark Cloud"]);
     expect(locationLabel("worktree")).toBe("Worktree");
     expect(locationLabel("local")).toBe("Local");
     expect(locationLabel("cloud", { id: "env_1", label: "Spark Cloud" })).toBe("Cloud: Spark Cloud");
@@ -153,17 +151,14 @@ describe("StartRow", () => {
     click(item("New project"));
     expect(p.onNewProject).toHaveBeenCalled();
   });
-  it("location menu picks a mode or a node", () => {
-    const p = props({ nodes: [{ name: "Box", choice: "box-1" }] });
+  it("location menu picks a mode", () => {
+    const p = props();
     render(p);
     click(host.querySelector(".location-chip"));
     click(item("Worktree"));
     expect(p.onMode).toHaveBeenCalledWith("worktree");
-    click(host.querySelector(".location-chip"));
-    click(item("Node: Box"));
-    expect(p.onNode).toHaveBeenCalledWith("box-1");
   });
-  it("asks for the nodes when the location menu opens, not before or on closing", () => {
+  it("asks for what the menu lists when the location menu opens, not before or on closing", () => {
     const p = props();
     render(p);
     expect(p.onLocation).not.toHaveBeenCalled();

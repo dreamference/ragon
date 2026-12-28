@@ -1994,6 +1994,8 @@
   "admin.nodes.pairingText.unread": "جوڑنے کی درخواستیں پڑھی نہیں جا سکیں۔ دوبارہ کوشش کرنے کے لیے درخواستیں تازہ کریں۔",
   "admin.nodes.pairingText.failed": "جوڑنے کی درخواست اپ ڈیٹ نہیں ہو سکی۔ حالت دیکھنے کے لیے درخواستیں تازہ کریں۔",
   "admin.nodes.authorityText.title": "پرائمری نوڈ کا سرٹیفکیٹ",
+  "admin.nodes.authorityText.identity": "اس کلسٹر کا فنگرپرنٹ",
+  "admin.nodes.authorityText.compare": "جو کمپیوٹر یہاں پہلی بار سائن ان کرتا ہے وہ یہ فنگرپرنٹ دکھاتا ہے۔ دونوں کا موازنہ کریں۔",
   "admin.nodes.authorityText.intro": "دوسرے ٹولز کو پرائمری کا سرٹیفکیٹ دینے کے بعد وہ اس پر بھروسا کرتے ہیں۔",
   "admin.nodes.authorityText.fingerprint": "CA کا SHA-256 فنگر پرنٹ",
   "admin.nodes.authorityText.download": "سرٹیفکیٹ ڈاؤن لوڈ کریں",

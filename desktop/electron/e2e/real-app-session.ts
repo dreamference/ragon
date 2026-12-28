@@ -5,7 +5,7 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
-import { launchOverCdp, type DrivenApp } from "./debug-port";
+import { bundledRagon, launchOverCdp, type DrivenApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 
 const out = path.join(__dirname, "..", "out");
@@ -20,9 +20,7 @@ export function packagedExe(): string {
 
 /** The launcher bundled with the packaged Electron executable. */
 export function packagedRagon(executable = packagedExe(), platform: NodeJS.Platform = process.platform): string {
-  const dir = path.dirname(executable);
-  const resources = platform === "darwin" ? path.join(dir, "..", "Resources") : path.join(dir, "resources");
-  return path.join(resources, platform === "win32" ? "ragon.exe" : "ragon");
+  return bundledRagon(executable, platform);
 }
 
 /** The scratch profile's preferences: the first-run page (its own spec) is marked seen. */

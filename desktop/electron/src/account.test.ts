@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { accountState, parseState, runRagon, signOut, trustPrimary, withLocale, type Run } from "./account";
+import { accountState, parseState, runRagon, signOut, withLocale, type Run } from "./account";
 import { signIn } from "../../shared/login";
 import { vetDesktopAccount } from "../../shared/policy";
 import { AppServer } from "./server";
@@ -15,7 +15,7 @@ import { nodeScript } from "./test-ragon";
 
 const STATE = {
   lang: "de", text: { SignInAction: "Anmelden", CreateFirstTitle: "Das erste Konto auf {0} anlegen" }, reachable: true, accounts: true,
-  setup: true, local: true, passwordLogin: true, node: "box", primary: "box", company: false, signedIn: false, user: null, role: null, apiKey: false, error: null, replaced: null,
+  setup: true, local: true, passwordLogin: true, node: "box", primary: "box", company: false, signedIn: false, user: null, role: null, apiKey: false, error: null, replaced: null, firstTrust: null,
 };
 
 it("reads the company flag of the status and defaults it to false", () => {
@@ -93,25 +93,21 @@ describe("the primary was replaced", () => {
   const certificate = "0f".repeat(32);
 
   it("reads the question from the status, and nothing that is not one", () => {
-    expect(parseState(JSON.stringify({ ...STATE, replaced: { name: "box", certificate } })).replaced).toEqual({ name: "box", certificate });
+    const read = (extra: object) => parseState(JSON.stringify({ ...STATE, ...extra })).replaced;
+    expect(read({ replaced: { name: "Office Cluster", id: "node-2", certificate }, primaryId: "node-1" })).toEqual({ name: "Office Cluster", id: "node-2", certificate });
+    expect(read({ replaced: { name: "studio.local", certificate }, primaryId: "node-1" })).toEqual({ name: "studio.local", id: "node-1", certificate });
+    expect(read({ replaced: { name: "box", certificate } })).toEqual({ name: "box", id: "box", certificate });
     for (const odd of [undefined, null, {}, "box", { name: "box" }, { name: "box", certificate: "--username" }]) {
       expect(parseState(JSON.stringify({ ...STATE, replaced: odd })).replaced).toBeNull();
     }
   });
 
-  it("hands the launcher the certificate the question named, and gives its refusal back", async () => {
-    const run = vi.fn<Run>(async () => "");
-    expect(await trustPrimary("ragon", certificate, "de-DE", run, {})).toEqual({ ok: true, message: null });
-    expect(run.mock.calls).toEqual([["ragon", ["login", "--reset-pin", "--certificate", certificate], { LANG: "de.UTF-8" }]]);
-    const refused: Run = async () => { throw new Error("WARNING: a warning first\nError: box shows another certificate now."); };
-    expect(await trustPrimary("ragon", certificate, "", refused, {})).toEqual({ ok: false, message: "box shows another certificate now." });
-  });
-
-  it("runs nothing for a value that is no fingerprint, or without a ragon", async () => {
-    const run = vi.fn<Run>(async () => "");
-    expect((await trustPrimary("ragon", "--username", "", run, {})).ok).toBe(false);
-    expect((await trustPrimary(null, certificate, "", run, {})).ok).toBe(false);
-    expect(run).not.toHaveBeenCalled();
+  it("takes over the first primary to confirm, whole or not at all, and the fingerprint it keeps", () => {
+    const line = (extra: object) => JSON.stringify({ lang: "en", text: {}, ...extra });
+    const firstTrust = { name: "studio", id: "node-2", certificate };
+    expect(parseState(line({ firstTrust, fingerprint: "BA78-16BF-8F01-CFEA-4141" }))).toMatchObject({ firstTrust, fingerprint: "BA78-16BF-8F01-CFEA-4141" });
+    for (const bad of [null, {}, { ...firstTrust, certificate: "0f" }, { ...firstTrust, name: 3 }, { ...firstTrust, id: 3 }, { name: "studio", certificate }]) expect(parseState(line({ firstTrust: bad })).firstTrust ?? null).toBeNull();
+    expect(parseState(line({ fingerprint: 3 })).fingerprint).toBeUndefined();
   });
 });
 

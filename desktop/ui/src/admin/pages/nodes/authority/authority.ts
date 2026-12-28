@@ -1,4 +1,5 @@
 import lines from "./trust-lines.json";
+import { shortFingerprint } from "../../../../primary";
 
 /** The primary's certificate authority, as the page reads it. */
 export interface Authority {
@@ -6,6 +7,16 @@ export interface Authority {
   pem: string | null;
   /** The primary's web page on its own network name, as it reports it; null when not known. */
   web: string | null;
+  /** The SHA-256 of the authority a sign-in is held to, in hex: what a client compares; absent when the primary did not name it. */
+  authority?: string;
+}
+
+/** The response header in which the same server names that authority. */
+export const AUTHORITY_HEADER = "x-ragon-authority";
+
+/** That authority, only if it is a SHA-256: it is shown as the cluster's identity. */
+export function named(value: unknown): { authority?: string } {
+  return typeof value === "string" && shortFingerprint(value) !== null ? { authority: value } : {};
 }
 
 /** The response header in which the server of `/ragon/v1/ca.pem` names the address that certificate covers. */

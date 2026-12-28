@@ -157,7 +157,7 @@ async def run(home: Path, app: Path, version: str, command: list[str]) -> int:
     with socket.socket() as probe:
         probe.bind((LISTEN_HOST, 0))
         gate_port = probe.getsockname()[1]
-    gate_url = f"http://{LISTEN_HOST}:{gate_port}"
+    gate_url = f"https://{LISTEN_HOST}:{gate_port}"
 
     class LoopbackAccounts(AccountsService):
         """Use the scratch gate's issuer with the normal accounts handler."""
@@ -179,6 +179,7 @@ async def run(home: Path, app: Path, version: str, command: list[str]) -> int:
             models.server_address,
             str(gate_state),
             accounts=accounts.server_address,
+            tls_dir=str(tls),
         )
         await gate.start()
         try:

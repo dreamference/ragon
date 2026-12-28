@@ -918,20 +918,22 @@ def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> No
     assert "account/read" in spec and "const serverAccount" in spec
     assert "account?.email" in spec and "username ??" not in spec
     # Signed in is the sign-in together with the record of its primary, not a file that is there.
-    assert "existsSync(authFile), " not in spec and spec.count("expect(loginStored()") == 3
-    assert "expect.poll(serverAccount" in spec
-    restore = spec.index("putBack(stored)")
+    assert "existsSync(authFile), " not in spec and spec.count("expect(loginStored()") == 4
+    # The app follows a terminal: the sign-in and the sign-out there reach it without a reload, and
+    # every sign-out asks about the primary again before the form is back.
+    terminal = spec.index("terminalSignIn(exe, primary, home, user, password)")
     order = [
-        restore,
-        spec.index("signInThenReload(user, `${password}x-wrong`)", restore),
+        terminal,
+        spec.index("expect.poll(serverAccount", terminal),
+        spec.index('terminalRagon(exe, home, ["logout"])'),
+        spec.index("confirmAgain()", spec.index('terminalRagon(exe, home, ["logout"])')),
+        spec.index("signInThenReload(user, `${password}x-wrong`)", terminal),
         spec.index("toBeNull()", spec.index("while (Date.now() < until)")),
-        spec.index("putBack(signedOut)", restore),
-        spec.index("signInThenReload(user, password)", restore),
+        spec.index("signInThenReload(user, password)", terminal),
         spec.index("Sign out last"),
     ]
     assert order == sorted(order)
-    # Between the restored login and its removal the gate would read the file: the page is not reloaded
-    # except by the in-flight sign-in itself.
-    stale = spec[restore : spec.index("putBack(signedOut)", restore)]
-    assert "page.reload()" not in stale and "expectSignedOut()" not in stale
+    followed = spec[terminal : spec.index("signInThenReload(user, `${password}x-wrong`)", terminal)]
+    assert "page.reload()" not in followed and "putBack(" not in spec
+    assert spec.count("await confirmAgain()") == 3
     assert "gate-signin" in SCRIPT.read_text()

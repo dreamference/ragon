@@ -1994,6 +1994,8 @@
   "admin.nodes.pairingText.unread": "ペアリング要求を読み取れませんでした。要求を更新してもう一度お試しください。",
   "admin.nodes.pairingText.failed": "ペアリング要求を更新できませんでした。要求を更新して状態を確認してください。",
   "admin.nodes.authorityText.title": "プライマリの証明書",
+  "admin.nodes.authorityText.identity": "このクラスターのフィンガープリント",
+  "admin.nodes.authorityText.compare": "ここに初めてサインインするコンピューターは、このフィンガープリントを表示します。両方を比べてください。",
   "admin.nodes.authorityText.intro": "他のツールは、プライマリの証明書を渡すとプライマリを信頼します。",
   "admin.nodes.authorityText.fingerprint": "認証局の SHA-256 フィンガープリント",
   "admin.nodes.authorityText.download": "証明書をダウンロード",

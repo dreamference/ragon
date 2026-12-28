@@ -2,7 +2,7 @@ import policyFile from "../../../../ragon-rs/web/policy.json";
 import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
 import { messageLogRequest } from "./pages/messageLog/messageLog";
-import { reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
+import { AUTHORITY_HEADER, named, reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
@@ -371,6 +371,7 @@ export async function webAuthority(): Promise<Authority> {
   return {
     pem: reply.status === 200 ? await reply.text() : null,
     web: reported(reply.headers.get(WEB_HEADER)),
+    ...named(reply.headers.get(AUTHORITY_HEADER)),
   };
 }
 
@@ -1716,7 +1717,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (inBrowser) return webAuthority();
       const body = successful(await send({ type: "admin/public/authority" }));
       if (body.ok !== true || (body.pem !== null && typeof body.pem !== "string")) throw new Error(en.failed);
-      return { pem: body.pem, web: reported(body.web) };
+      return { pem: body.pem, web: reported(body.web), ...named(body.authority) };
     },
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);

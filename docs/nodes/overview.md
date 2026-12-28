@@ -24,7 +24,7 @@ A node needs 64 GB of memory or more. Smaller machines, including 32 GiB ones, a
 
 ## More
 
-You can also name a node with `RAGON_NODE=<host>` or `ragon node use <name>`, and `ragon node list` shows what it found.
+If your network blocks discovery, name your primary once with `ragon login --primary <name or address>`. `ragon node list` shows what was found.
 
 - **[One address for all your machines](one-address.md)**: how several machines work as one, and which address to use.
 - **[Manage a cluster](manage-cluster.md)**: the state of each node, why a node gets no requests, drain, and limits on sessions.

@@ -801,7 +801,7 @@ function makeScratchEnv(root: string, vllmUrl: string): {
     XDG_DATA_HOME: path.join(userHome, ".local", "share"),
     XDG_RUNTIME_DIR: runtimeDir,
     DREAMFERENCE_VLLM_HOST: vllmUrl,
-    RAGON_API_KEY: "fixture",
+    RAGON_API_KEY: "sk-ragon-fixture",
   };
   delete env.DREAMFERENCE_RAGON_AIRGAPPED;
   delete env.DREAMFERENCE_CONFIG_PATH;

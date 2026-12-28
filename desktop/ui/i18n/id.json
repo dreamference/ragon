@@ -1994,6 +1994,8 @@
   "admin.nodes.pairingText.unread": "Permintaan pemasangan tidak dapat dibaca. Segarkan permintaan untuk mencoba lagi.",
   "admin.nodes.pairingText.failed": "Permintaan pemasangan tidak dapat diperbarui. Segarkan permintaan untuk memeriksa statusnya.",
   "admin.nodes.authorityText.title": "Sertifikat node utama",
+  "admin.nodes.authorityText.identity": "Sidik jari klaster ini",
+  "admin.nodes.authorityText.compare": "Komputer yang masuk ke sini untuk pertama kali menampilkan sidik jari ini. Bandingkan keduanya.",
   "admin.nodes.authorityText.intro": "Alat lain memercayai node utama setelah diberi sertifikatnya.",
   "admin.nodes.authorityText.fingerprint": "Sidik jari SHA-256 otoritas",
   "admin.nodes.authorityText.download": "Unduh sertifikat",

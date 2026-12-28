@@ -983,6 +983,15 @@ async fn login_answers(line: &str, host: &str, home: &Path) -> serde_json::Value
     serde_json::from_str(&said).unwrap()
 }
 
+/// The one JSON line of `ragon login LINE`, with the primary looked for as the command does.
+async fn login_command_answers(line: &str, home: &Path) -> serde_json::Value {
+    let words: Vec<String> = line.split(' ').map(str::to_string).collect();
+    let mut out = Vec::new();
+    let mut io = super::auth::commands::Io { input: &mut "".as_bytes(), out: &mut out, tty: false };
+    super::login_command("login", &words, home, &mut io).await.unwrap();
+    serde_json::from_slice(&out).unwrap()
+}
+
 /// FRONTDOOR R13 and OP24 in the paths every client uses: the start of the terminal and of the
 /// app-server (`reach_primary`), and the windows' `login status --json`, `login --look --json` and
 /// `login --fingerprint --replace --json`. Silent again after a renewal by the same authority;
@@ -1035,7 +1044,13 @@ async fn a_replaced_primary_stops_every_client_until_the_user_agrees_and_a_renew
     let wrong = login_answers(&format!("--fingerprint {} --json", "0".repeat(64)), &host, &codex_home).await;
     assert_eq!(wrong["ok"], false, "{wrong}");
     assert!(store::primary(&codex_home).unwrap().is_none());
-    let done = login_answers(&format!("--fingerprint {known} --json"), &host, &codex_home).await;
+    // The windows name it by the id of the status, which no discovery finds here; another id is not taken.
+    let named = |id: &str| format!("--primary {id} --fingerprint {known} --json");
+    let refused = login_command_answers(&named("t-other"), &codex_home).await;
+    assert_eq!((&refused["ok"], store::primary(&codex_home).unwrap()), (&false.into(), None), "{refused}");
+    let look = login_command_answers("--primary t-first --look --json", &codex_home).await;
+    assert_eq!((look["id"].as_str(), look["certificate"].as_str()), (Some("t-first"), Some(known.as_str())), "{look}");
+    let done = login_command_answers(&named("t-first"), &codex_home).await;
     assert_eq!(done["ok"], true, "{done}");
     assert_eq!(kept(), (true, on_linux));
     let bound = store::primary(&codex_home).unwrap().unwrap();

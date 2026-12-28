@@ -5,7 +5,6 @@
 // the gate's port, `/api/auth/login` and `/api/admin/*` on 3100, the port the app takes for a node's web server.
 // Run as real-app.e2e.ts is: RAGON_REAL_E2E=1, a display and `npm run package` first.
 import { expect, test, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -13,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { closeDriven, launchOverCdp, type DrivenApp } from "./debug-port";
+import { nodeCertificate } from "./replaced-primary";
 import { appEnv, packagedExe, welcomed } from "./real-app-session";
 
 const NODE = "223e4567-e89b-42d3-a456-426614174111";
@@ -34,8 +34,7 @@ interface Primary { gate: string; ca: string; programData: string; adminReads: (
 
 async function startPrimary(): Promise<Primary> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "language-e2e-tls-"));
-  const [key, cert] = [path.join(dir, "k.pem"), path.join(dir, "c.pem")];
-  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", key, "-out", cert, "-days", "1", "-subj", "/CN=localhost", "-addext", "subjectAltName=IP:127.0.0.1,DNS:localhost"], { stdio: "ignore" });
+  const { key, cert, ca } = nodeCertificate(dir, NODE);
   // On Windows a machine's node id is in its ProgramData, not in anybody's home.
   const programData = path.join(dir, "ProgramData");
   fs.mkdirSync(path.join(programData, "Ragon"), { recursive: true });
@@ -46,11 +45,12 @@ async function startPrimary(): Promise<Primary> {
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(body));
   };
-  const gate = http.createServer((request, response) => {
+  const gate = https.createServer({ key, cert }, (request, response) => {
     let body = "";
     request.setEncoding("utf8").on("data", chunk => { body += chunk; }).on("end", () => {
       const route = `${request.method} ${request.url!.split("?")[0]}`;
       if (route === "GET /ragon/v1/info") return answer(response, 200, { node_id: NODE, node_name: "fixture", primary_id: NODE, primary_name: "fixture", accounts: true });
+      if (route === "GET /ragon/v1/ca.pem") return void response.writeHead(200, { "content-type": "application/x-pem-file" }).end(ca);
       if (route === "GET /ragon/v1/setup") return answer(response, 200, { setup: false, local: false, password_login: true });
       if (route === "GET /ragon/v1/users/me") return answer(response, 200, { username: USER, role: "admin" });
       if (route === "GET /v1/models") return answer(response, 200, { object: "list", data: [{ id: "stub-model", object: "model", owned_by: "ci", max_model_len: 32768 }] });
@@ -62,7 +62,7 @@ async function startPrimary(): Promise<Primary> {
       answer(response, 404, {});
     });
   });
-  const admin = https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (request, response) => {
+  const admin = https.createServer({ key, cert }, (request, response) => {
     request.resume().on("end", () => {
       const route = `${request.method} ${request.url!.split("?")[0]}`;
       if (route === "POST /api/auth/login") return answer(response, 200, { access_token: web });
@@ -93,7 +93,7 @@ async function startPrimary(): Promise<Primary> {
     close();
     throw error;
   }
-  return { gate: `http://127.0.0.1:${(gate.address() as AddressInfo).port}`, ca: fs.readFileSync(cert, "utf8"), programData, adminReads: () => adminReads, close };
+  return { gate: `https://127.0.0.1:${(gate.address() as AddressInfo).port}`, ca, programData, adminReads: () => adminReads, close };
 }
 
 let app: DrivenApp | null = null;
@@ -132,6 +132,7 @@ test("an open Admin window follows the language, and its own picker reaches Ask 
   // The starting preference is explicit so this case also runs on non-English OS profiles.
   await ask.evaluate(() => localStorage.setItem("ragon.language", "en"));
   await ask.reload();
+  // The node trusts its own CA: no question about the primary before the form.
   await ask.locator("#account-username").fill(USER, { timeout: 60_000 });
   await ask.locator("#account-password").fill(PASSWORD);
   await ask.locator(".account-gate button[type=submit]").click();

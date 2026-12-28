@@ -19,12 +19,12 @@ import { INCOGNITO_MARK } from "./ask";
 import { hardenedArgs } from "./git";
 import { findRagon } from "./bridge";
 import type { FromView } from "./api";
+import { SignInFollower } from "./signin-follow";
 import { CompanyLogin } from "./company-login";
 import { writeEnvironment } from "./environments";
 import { createMessageHandler } from "./main";
 import { McpSignin } from "./mcp-signin";
 import { MONITOR_PATH } from "./monitor";
-import { Nodes } from "./nodes";
 import { PetStatus } from "./pet";
 import { Prefs } from "./prefs";
 import { Previews } from "./preview";
@@ -204,8 +204,8 @@ function fixture() {
   const accountIpc = {
     server, session, ragon: () => findRagon(null), locale: () => "en",
     companyLogin: new CompanyLogin(desktop.openExternal), stopServer: () => server.stop(),
+    follower: new SignInFollower({ server, home: () => null, load: () => null }),
   };
-  const nodes = new Nodes();
   const hub = new WindowHub();
   hub.open("1", "full");
   hub.show("1", thread);
@@ -231,9 +231,9 @@ function fixture() {
   const sshProjects = new Map<number, SshProject>();
   const closeSshProject = vi.fn((id: number) => void sshProjects.delete(id));
   const handle = createMessageHandler({
-    accountIpc, adminForwarder, adminSession: session, appWindows: new Map([[1, { win: own, kind: "full", target }]]),
+    accountIpc, adminForwarder, appWindows: new Map([[1, { win: own, kind: "full", target }]]),
     hub, server, prefs, terminals, previews, openWindow, newWindow, showThread, sendTerminals,
-    nodes, tasks: new Tasks(taskEvent), petStatus, syncHost,
+    tasks: new Tasks(taskEvent), petStatus, syncHost,
     session: new WindowSession(path.join(home, "windows.json")),
     offline, paintTheme: vi.fn(), send,
     sendPet, sendWindows: vi.fn(), syncNight: vi.fn(), syncPet: vi.fn(), syncQuick: vi.fn(),
@@ -241,7 +241,7 @@ function fixture() {
     startupAudit: false, sshProjects, closeSshProject, sshConnections: new SshConnections(home, prefs), mcpSignin, remoteAwake, remoteSessions,
   });
   return {
-    home, agent, ask, file, server, nodes, target, window, own, handle, prefs, terminals, openWindow,
+    home, agent, ask, file, server, target, window, own, handle, prefs, terminals, openWindow,
     newWindow, showThread, sendTerminals, offline, deliver, hub, send, sendPet, petStatus, syncHost,
     taskEvent, adminTransport, request, remoteAwake, remoteSessions, renewSignIn, sshProjects, closeSshProject,
   };
@@ -611,6 +611,8 @@ function spawnFixture() {
   });
 }
 
+const fixturePrint = "a".repeat(64);
+
 const cases = {
   "account/state": ({ home }) => {
     stubRagon(home, [["login", "status", "--json"], '{"reachable":true,"accounts":true,"setup":false,"signedIn":true,"apiKey":false,"primaryId":"node-1","user":"fixture"}']);
@@ -619,10 +621,21 @@ const cases = {
   "account/replacePassword": () => [{ username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value(expect.objectContaining({ ok: false }))],
   "account/signIn": () => [{ mode: "signIn", username: "fixture", password: "fixture-only" }, value(expect.objectContaining({ ok: false }))],
   "account/signOut": () => [{}, value(expect.objectContaining({ ok: false }))],
-  "account/trustPrimary": ({ home }) => {
-    const certificate = "a".repeat(64);
-    stubRagon(home, [["login", "--reset-pin", "--certificate", certificate], ""]);
-    return [{ certificate }, value({ ok: true, message: null })];
+  "account/lookPrimary": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--look", "--json"], JSON.stringify({ name: "studio", id: "n2", certificate: fixturePrint, accounts: true, current: null, error: null })]);
+    return [{ choice: "studio" }, value(expect.objectContaining({ name: "studio", certificate: fixturePrint, error: null }))];
+  },
+  "account/usePrimary": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--fingerprint", fixturePrint, "--json"], '{"ok":true,"username":null,"role":null,"unlinked":[]}']);
+    return [{ choice: "studio", certificate: fixturePrint, replace: "no" }, value({ ok: true, username: null, role: null, unlinked: [] })];
+  },
+  "account/signInAt": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--fingerprint", fixturePrint, "--replace", "--replaces", "n1", "--form-stdin", "--json"], '{"ok":true,"username":"fixture","role":"user","unlinked":["A bridge"]}']);
+    return [{ choice: "studio", certificate: fixturePrint, replace: "n1", mode: "signIn", username: "fixture", password: "fixture-only" }, value({ ok: true, username: "fixture", role: "user", unlinked: ["A bridge"] })];
+  },
+  "account/replacePasswordAt": ({ home }) => {
+    stubRagon(home, [["login", "--primary", "studio", "--fingerprint", fixturePrint, "--replace", "--replaces", "n1", "--form-stdin", "--json"], '{"ok":false,"code":-32001,"message":"wrong"}']);
+    return [{ choice: "studio", certificate: fixturePrint, replace: "n1", username: "fixture", password: "fixture-only", newPassword: "fixture-next" }, value({ ok: false, code: -32001, message: "wrong" })];
   },
   "remote-sessions": () => [{ action: "devices" }, value({ on: false })],
   // Nobody is signed in here: Admin asks for nothing, and a password typed all the same goes nowhere.
@@ -727,11 +740,6 @@ const cases = {
   "node/list": ({ home }) => {
     stubRagon(home, [nodeListArgs, nodeReply]);
     return [{}, value(expect.objectContaining({ nodes: [expect.objectContaining({ choice: "fixture-node" })] }))];
-  },
-  "node/use": async ({ home, nodes }) => {
-    const executable = stubRagon(home, [nodeListArgs, nodeReply], [["node", "use", "fixture-node"], "selected"]);
-    await nodes.list(executable);
-    return [{ choice: "fixture-node" }, value("selected")];
   },
   // This box has no Mac or Windows node installed under the fixture's paths, so nothing is asked.
   "node/install-question": ({ home }) => {

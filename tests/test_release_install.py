@@ -751,7 +751,8 @@ def test_a_client_done_message_names_the_mac_node_and_a_next_step(tmp_path, rele
     result = run_install(tmp_path, release_server(binaries()), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "a Mac" in result.stdout and "--role node" in result.stdout
-    assert "ragon node use <address>" in result.stdout
+    assert "ragon login --primary <address>" in result.stdout
+    assert "ragon node use" not in result.stdout
 
 
 def test_a_release_with_the_code_index_installs_it_too(tmp_path, release_server):

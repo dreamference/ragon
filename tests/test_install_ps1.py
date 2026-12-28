@@ -114,7 +114,6 @@ def test_the_audit_runs_with_the_users_home_and_variables():
         "$env:CODEX_HOME = $Values.CodexHome",
         "if ($Values.UserHome) { $env:HOME = $Values.UserHome }",
         '@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost)',
-        '@("RAGON_NODE", $Values.Node)',
         '@("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath)',
     ):
         assert 0 <= text.index(line) < audit, line
@@ -122,9 +121,10 @@ def test_the_audit_runs_with_the_users_home_and_variables():
     outer = script()
     assert "$UserHome = if ($env:HOME) { $env:HOME } else { $env:USERPROFILE }" in outer
     assert (
-        "VllmHost = $env:DREAMFERENCE_VLLM_HOST; Node = $env:RAGON_NODE; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH"
+        "VllmHost = $env:DREAMFERENCE_VLLM_HOST; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH"
         in outer
     )
+    assert "RAGON_NODE)" not in outer and "$Values.Node)" not in outer
 
 
 def step_code() -> str:

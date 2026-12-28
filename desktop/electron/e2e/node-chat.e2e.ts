@@ -4,8 +4,8 @@
 // (`chromium.connectOverCDP`), as the release gate's E7 does (gate-signin.e2e.ts): the packaged
 // app's fuses turn off Node's inspector, so `_electron.launch` cannot drive it.
 //
-// HOME and CODEX_HOME are fresh, so the client is no node and remembers none; `RAGON_NODE` pins the
-// node by name (never an address). Two checks:
+// HOME and CODEX_HOME are fresh, so the client is no node and has no primary; the node is
+// confirmed by its name (never an address) before the app starts. Two checks:
 //   1. an Ask question is answered by the node's model (the answer carries the word asked for);
 //   2. every conformance case of `ragon web` (ragon-rs/web/vectors/outgoing.json) that a fresh
 //      client must REFUSE (no air gap, no repository threads, not a bridge) is sent through the
@@ -21,6 +21,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { mode } from "./apps";
+import { confirmPrimary } from "./debug-port";
 import { homeEnv } from "./node-bin";
 
 const node = process.env.RAGON_E2E_NODE ?? "";
@@ -86,11 +87,11 @@ test("G14: the packaged app asks the node a question and refuses ragon web's ref
     ...homeEnv(home),
     CODEX_HOME: path.join(home, ".ragon"),
     XDG_CONFIG_HOME: path.join(home, ".config"),
-    RAGON_NODE: node,
     LANG: "en_US.UTF-8",
     LANGUAGE: "en",
   };
   delete env.RAGON_E2E_NODE;
+  confirmPrimary(exe, node, home);
   const child = spawn(exe, ["--remote-debugging-port=0"], { env, stdio: ["ignore", "ignore", "pipe"] });
   let browser: Browser | null = null;
   try {
