@@ -2331,16 +2331,44 @@ def test_a_repository_config_cannot_loosen_the_user_level_airgap_of_a_node_job(
     assert NodeJob.node_airgap_level() == "on"
 
 
-def test_the_sandbox_writes_only_the_worktree_hides_the_home_folder_and_the_gpu(tmp_path):
+def _program(folder):
+    """An executable file named `bwrap` in the folder; it is only ever looked up, never run."""
+    folder.mkdir(parents=True, exist_ok=True)
+    program = folder / "bwrap"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    return program
+
+
+@pytest.mark.parametrize("ahead", ["rel", "", "."])
+def test_the_sandbox_program_comes_only_from_an_absolute_path_entry(tmp_path, monkeypatch, ahead):
     from dreamference.node import NodeJob
 
+    _program(tmp_path / "rel")
+    _program(tmp_path)
+    installed = _program(tmp_path / "custom")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", f"{ahead}{os.pathsep}{installed.parent}")
+    assert NodeJob.sandbox_command(tmp_path / "tree", ["true"], False, "j")[2] == str(installed)
+    # No absolute entry holds it: the system's own, never the relative one.
+    monkeypatch.setenv("PATH", ahead)
+    assert NodeJob.sandbox_command(tmp_path / "tree", ["true"], False, "j")[2] == "/usr/bin/bwrap"
+
+
+def test_the_sandbox_writes_only_the_worktree_hides_the_home_folder_and_the_gpu(
+    tmp_path, monkeypatch
+):
+    from dreamference.node import NodeJob
+
+    program = _program(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
     tree = tmp_path / "jobs" / "20151002-1200-abc" / "tree"
     argv = NodeJob.sandbox_command(
         tree, ["python3", "train.py"], network=True, job_id="20151002-1200-abc"
     )
     # bubblewrap itself starts with no variables: it is process 1 of the job.
-    assert argv[:2] == ["/usr/bin/env", "-i"] and argv[-3:] == ["--", "python3", "train.py"]
-    assert Path(argv[2]).is_absolute() and Path(argv[2]).name == "bwrap"
+    assert argv[:3] == ["/usr/bin/env", "-i", str(program)]
+    assert argv[-3:] == ["--", "python3", "train.py"]
     # Its own session (no reaching the terminal it was started from), process and IPC namespaces.
     assert {"--new-session", "--unshare-pid", "--unshare-ipc"} <= set(argv)
     # One read-write bind, and it is the worktree; the system is read-only.

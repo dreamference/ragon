@@ -3758,7 +3758,9 @@ def test_a_task_sent_again_after_an_unanswered_submit_is_not_failed_by_its_own_f
     assert NightShiftRemote.serve("night-submit", [changed]) == 2
 
 
-def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(setup, tmp_path):
+def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(
+    setup, tmp_path, monkeypatch
+):
     from dreamference.night_shift import NightShiftRemote
 
     task = {
@@ -3778,11 +3780,16 @@ def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(s
         model_host="http://127.0.0.1:8000",
     )
     run.airgapped = "on"
+    program = tmp_path / "bin" / "bwrap"
+    program.parent.mkdir()
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
     argv = NightShiftTaskRun.__dict__["remote_sandbox"](
         run, [setup["ragon"], "exec", "-C", str(run.worktree)], {}
     )
     home = NightShiftRemote.task_home(task["id"])
-    assert argv[:2] == ["/usr/bin/env", "-i"] and Path(argv[2]).name == "bwrap"
+    assert argv[:3] == ["/usr/bin/env", "-i", str(program)]
     assert "--unshare-net" not in argv  # loopback reaches the model
     assert [argv[i + 1] for i, word in enumerate(argv) if word == "--bind"] == [
         str(run.worktree),
