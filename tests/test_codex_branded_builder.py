@@ -2935,6 +2935,57 @@ def _snapshots_that_tell_codex(workspace: Path) -> list[str]:
 
 
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
+@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in sandbox-exec is a shell script")
+@pytest.mark.skipif(not RUSTC_WORKS, reason="no Rust compiler")
+def test_ragon_sandbox_leaves_the_terminal_rule_out_only_where_macos_lacks_the_name(tmp_path):
+    # Tracker #1037: macOS 12.3 has no TIOCSTI in its sandbox language, so the one rule made
+    # `ragon sandbox` refuse every command there. The profile that Codex's code generates is built
+    # here from the export's own lines, against stand-ins for an old and a new `sandbox-exec`.
+    export = tmp_path / "src"
+    assert CodexBrandedBuilder.prepare_source(str(export))
+    source = (export / "codex-rs" / "cli" / "src" / "debug_sandbox.rs").read_text(encoding="utf-8")
+    start = source.index("            match args.as_mut_slice() {")
+    end = source.index("            spawn_debug_sandbox_child(", start)
+    block = source[start:end].replace("anyhow::bail!", "panic!")
+    rule = export / "codex-rs" / "ragon" / "src" / "seatbelt_rule.rs"
+    standin = tmp_path / "sandbox-exec"
+    module = ""
+    if rule.exists():
+        text = rule.read_text(encoding="utf-8")
+        assert text.count('"/usr/bin/sandbox-exec"') == 1
+        copied = tmp_path / "seatbelt_rule.rs"
+        copied.write_text(text.replace("/usr/bin/sandbox-exec", str(standin)), encoding="utf-8")
+        module = f'#[path = "{copied}"] pub mod seatbelt_rule;'
+    old = "echo 'sandbox-exec: <input string>:1:41: unbound variable: TIOCSTI' >&2; exit 65"
+    answers = {"old": old, "new": "exit 0", "other": "echo 'sandbox_apply: denied' >&2; exit 71"}
+    main = tmp_path / "main.rs"
+    main.write_text(
+        f"pub mod ragon_launcher {{ {module} }}\n"
+        'fn main() { let mut args = vec!["-p".to_string(), "(version 1)".to_string()];\n'
+        f'{block}\nprintln!("{{}}", args[1]); }}\n',
+        encoding="utf-8",
+    )
+    program = tmp_path / "profile"
+    built = subprocess.run(
+        ["rustc", "--edition", "2024", "-A", "warnings", str(main), "-o", str(program)],
+        capture_output=True,
+        text=True,
+        env=os.environ | {"RUSTUP_HOME": RUSTUP_HOME} if Path(RUSTUP_HOME).is_dir() else None,
+    )
+    assert built.returncode == 0, built.stderr
+    shown = {}
+    for name, body in answers.items():
+        standin.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        standin.chmod(0o755)
+        shown[name] = subprocess.run([str(program)], capture_output=True, text=True, check=True)
+    denied = "(version 1)\n(deny file-ioctl (ioctl-command TIOCSTI))"
+    assert shown["new"].stdout.strip() == denied
+    assert shown["other"].stdout.strip() == denied, "an unclear answer keeps the rule"
+    assert shown["old"].stdout.strip() == "(version 1)"
+    assert "terminal" in shown["old"].stderr, "the missing protection is said"
+    assert not shown["new"].stderr and not shown["other"].stderr
+
+
 def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_ragon(
     tmp_path, monkeypatch
 ):
