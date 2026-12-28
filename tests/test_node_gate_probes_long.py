@@ -165,6 +165,7 @@ def native_requests(root, rep, name, streams, at):
     rows = [
         {"header": True, "streams": streams, "t": at},
         {
+            "kind": "request",
             "id": "turn",
             "rep": 0,
             "t0": at,
@@ -173,6 +174,8 @@ def native_requests(root, rep, name, streams, at):
             "status": "completed",
             "out": 10,
         },
+        {"timeline": [{"t": at, "mem_available_mb": 10000}]},
+        {"summary": True, "streams": streams, "requests": 1, "errors": 0},
     ]
     (directory / "requests.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
 
@@ -245,13 +248,15 @@ def save_serving(archive, row, start, end):
     samples = []
     for offset in range(0, end - start + 1, 10):
         rep = min(3, offset // 9600 + 1)
-        phase = (
-            "P2"
-            if row == "G15"
-            else "L4"
-            if offset < 28800 and offset % 9600 <= 3600
-            else "L2-4-cold"
-        )
+        within_rep = offset % 9600
+        if row == "G15":
+            phase = "P2"
+        elif offset < 28800 and within_rep in (0, 3620):
+            phase = "L4"
+        elif offset < 28800 and 10 <= within_rep <= 3610:
+            phase = "L4-idle"
+        else:
+            phase = "L2-4-cold"
         samples.append(
             {"t": start + offset, "gap_s": 10, "mem_available_mb": 10000, "step": f"{phase}#{rep}"}
         )
