@@ -7,6 +7,7 @@ Both need the binaries named by `RAGON_CONFORM_CODEX` and `RAGON_CONFORM_RAGON` 
 """
 
 import asyncio
+import shutil
 
 import pytest
 from remote_conform import (
@@ -19,6 +20,7 @@ from remote_conform import (
     optional_binary,
     run,
     server_binary,
+    short_socket_dir,
     status_line,
 )
 from test_model_gate_session_ws import GOOD, quiet, signed_in, with_gate  # noqa: F401 - the fixtures
@@ -228,8 +230,7 @@ async def _gate_run(codex, tmp_path, script=None):
     home = tmp_path / "gated"
     model = await MockModel().start()
     write_config(home, model.port)
-    sock_dir = tmp_path / "s"
-    sock_dir.mkdir(mode=0o700, exist_ok=True)
+    sock_dir = short_socket_dir()
     sock = sock_dir / "gated.sock"
 
     async def through(port, _app):
@@ -244,6 +245,7 @@ async def _gate_run(codex, tmp_path, script=None):
         ):
             out = await with_gate(tmp_path / "gate", through, app_socket=str(sock))
     finally:
+        shutil.rmtree(sock_dir, ignore_errors=True)
         await model.stop()
     return normalize(out, str(home))
 
