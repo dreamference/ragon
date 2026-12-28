@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux scope=shared kit=none
+# est_minutes=2 needs=none platform=linux scope=shared kit=none tools=python3.11
 # Check the advisor release label with its switch absent and off in the commands,
 # switch list, and built site (page, navigation, search and Markdown copy).
 set -euo pipefail

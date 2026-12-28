@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux,spark,mac scope=shared kit=none
+# est_minutes=1 needs=none platform=linux,spark,mac scope=shared kit=none tools=pytest,python3.11
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 4821 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
