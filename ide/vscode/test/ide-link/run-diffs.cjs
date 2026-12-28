@@ -21,6 +21,8 @@ try {
   const env = { ...process.env, HOME: home, CODEX_HOME: home, RAGON_IDE_LINK_PROFILE: profile, RAGON_IDE_LINK_NODE: process.execPath };
   delete env.ELECTRON_RUN_AS_NODE;
   const result = spawnSync(editor, [
+    // Without it macOS asks in a window for the keychain that the empty home lacks, and the editor waits for the answer.
+    "--use-mock-keychain",
     "--no-sandbox", "--remote-debugging-port=0", "--disable-extensions", "--disable-workspace-trust", "--disable-updates",
     "--disable-telemetry", "--skip-welcome", "--skip-release-notes", "--disable-gpu",
     "--user-data-dir", profile, "--extensions-dir", path.join(root, "extensions"),
