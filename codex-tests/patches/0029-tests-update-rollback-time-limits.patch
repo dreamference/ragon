@@ -1,7 +1,7 @@
 diff --git a/codex-rs/.config/nextest.toml b/codex-rs/.config/nextest.toml
 --- a/codex-rs/.config/nextest.toml
 +++ b/codex-rs/.config/nextest.toml
-@@ -41,6 +41,16 @@ slow-timeout = { period = "1m", terminate-after = 3 }
+@@ -41,6 +41,26 @@ slow-timeout = { period = "1m", terminate-after = 3 }
  filter = 'package(ragon-browser) & binary(real_chromium_smoke) & test(=real_chromium_gates_hold_over_the_devtools_pipe)'
  slow-timeout = { period = "1m", terminate-after = 4 }
  
@@ -14,6 +14,16 @@ diff --git a/codex-rs/.config/nextest.toml b/codex-rs/.config/nextest.toml
 +# Stops a set-up and its undo at every operation in turn: 110 s measured, alone.
 +filter = 'package(ragon-update-rollback) & binary(units) & test(=a_set_up_and_its_undo_can_stop_anywhere_and_lose_no_container)'
 +slow-timeout = { period = "1m", terminate-after = 6 }
++
++[[profile.default.overrides]]
++# Every step is written through to the disk: over 30 s on an idle disk, over 60 s on a shared one, 3 s in memory.
++filter = 'package(ragon-update-rollback) & binary(base_records)'
++slow-timeout = { period = "1m", terminate-after = 3 }
++
++[[profile.default.overrides]]
++# A ledger on disk for each of some thousand cases: over 30 s on an idle disk, over 60 s on a shared one, 1 s in memory.
++filter = 'package(ragon-node-monitor) & test(=repair_tests::no_input_starts_a_model_removes_a_cache_or_drains)'
++slow-timeout = { period = "1m", terminate-after = 3 }
 +
  [profile.default.junit]
  path = "junit.xml"
