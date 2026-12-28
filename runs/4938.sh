@@ -29,6 +29,7 @@ if [[ " $parts " == *" python "* ]]; then
     "$python" -m pytest -q -p no:cacheprovider --basetemp "$work/pytest" \
         tests/test_one_home_on_windows.py tests/test_primary_watchdog_packaging.py \
         tests/test_node_monitor_crate.py tests/test_ragon_rs_small_workspaces.py \
+        tests/test_standalone_crate_staging.py \
         tests/test_release_asset_downloader.py
 fi
 
