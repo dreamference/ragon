@@ -686,6 +686,7 @@ def test_the_pages_on_the_three_kinds_are_always_offered(site: SiteIndex, tmp_pa
 @pytest.mark.parametrize(
     ("question", "expected"),
     [
+        ("How can I verify that on my mac nothing is sent out", "no machine-checked proof"),
         ("How do I check on my mac what goes out?", "no machine-checked proof"),
         ("can our staff log in with microsoft entra", "tenant-specific issuer"),
         ("I forgot my password, how is it reset?", "one-time password"),
@@ -1196,7 +1197,7 @@ def test_a_chosen_passage_that_misses_the_question_is_not_shown(
 
 
 # All the ways to write that the passage of the check answers the question; ``#`` is its number.
-YES = ("yes [#]", "Yes [#]", "yes [#].", "Yes [#].")
+YES = ("yes [#]", "Yes [#]", "yes [#].", "Yes [#].", "yes #", "Yes #", "yes #.", "Yes #.")
 NOT_YES = (
     # tracker #4220: doubt, in words that no list of such words will ever hold all of.
     "Answer: I am not sure.",
@@ -1206,6 +1207,10 @@ NOT_YES = (
     "maybe yes [#]",
     "not yes [#]",
     "yes, not [#]",
+    "yes #, but I am not sure",
+    "yes #?",
+    "maybe yes #",
+    "not yes #",
     # Without a number, with another one, with two, or with one written otherwise.
     "yes",
     "yes []",
@@ -1219,11 +1224,25 @@ NOT_YES = (
     "yes [#]\nyes [#]",
     "yes [\u0662]",
     "yes [\uff12]",
-    "yes #",
+    "yes 1",
+    "yes 0",
+    "yes ##",
+    "yes -#",
+    "yes 0#",
+    "yes #, 1",
+    "yes # #",
+    "yes #\nyes #",
+    "yes \u0662",
+    "yes \uff12",
+    "yes [#",
+    "yes #]",
+    "no #",
+    "no [#]",
     "yes (#)",
     "[#]",
     # In other letters.
     "YES [#]",
+    "YES #",
     "ye\u017f [#]",
     "y\u0435s [#]",
     "\uff59\uff45\uff53 [#]",
@@ -1323,6 +1342,132 @@ def test_only_a_written_yes_with_the_passages_number_lets_it_through(
     assert events[-1]["sources"]
 
 
+def test_the_three_questions_of_2948_are_answered_over_http_when_the_check_writes_yes_without_brackets(
+    site: SiteIndex, tmp_path: Path
+) -> None:
+    # tracker #2948: Qwen3.8-27B writes "yes 2" without brackets, and rejected the Mac audit bullet as one feature.
+    assert service.affirmed("yes 2", 2) and service.affirmed("Yes 2.", 2)
+    assert not service.affirmed("yes 2", 1) and not service.affirmed("yes 1", 2)
+
+    state: dict[str, str] = {"want": "", "check": "yes 2"}
+    seen_checks: list[tuple[str, str]] = []
+
+    class RealPathModel(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            system = str(asked["messages"][0]["content"])
+            user = str(asked["messages"][1]["content"])
+            if system.startswith(service.LIST_PROMPT):
+                combined = f"{system}\n\n{user}"
+                blocks = re.findall(r"(?ms)^\[(\d+)\] (.*?)(?=^\[\d+\] |\nQUESTION\n)", combined)
+                hit = next(number for number, body in blocks if state["want"] in body)
+                other = "1" if hit != "1" else "2"
+                text = f"{other}, {hit}"
+            elif system.startswith(service.CHOOSE_PROMPT):
+                text = "2"
+            elif system == service.CHECK_PROMPT:
+                seen_checks.append((system, user))
+                text = state["check"]
+            else:
+                text = ""
+            payload = json.dumps(
+                {"choices": [{"finish_reason": "stop", "message": {"content": text}}]}
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *args: Any) -> None:
+            return
+
+    upstream = HTTPServer(("127.0.0.1", 0), RealPathModel)
+    threading.Thread(target=upstream.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{upstream.server_port}/v1"
+    assistant = service.Assistant(
+        index=site,
+        model=service.ModelServer(url, "ragon", url, "whisper"),
+        leads_file=tmp_path / "leads.jsonl",
+    )
+    running = service.AssistantServer(0, assistant)
+    threading.Thread(target=running.serve_forever, daemon=True).start()
+    try:
+        cases = (
+            (
+                "if the agent searches the web where does my question go",
+                "queries public search engines",
+                ("queries public search engines",),
+                ("never to a cloud server",),
+            ),
+            (
+                "How can I verify that on my mac nothing is sent out",
+                "no machine-checked proof",
+                ("no machine-checked proof",),
+                ("audit egress on your Mac",),
+            ),
+            (
+                "can our staff log in with microsoft entra",
+                "tenant-specific issuer",
+                ("tenant-specific issuer", "OpenID Connect provider"),
+                ("cannot log in with Microsoft Entra",),
+            ),
+        )
+        for question, want, must, must_not in cases:
+            state.update(want=want, check="yes 2")
+            status, raw = _post(
+                running, "/assist/ask", json.dumps({"question": question, "lang": "en"}).encode()
+            )
+            assert status == 200, question
+            events = [
+                json.loads(line.removeprefix("data: "))
+                for line in raw.splitlines()
+                if line.startswith("data: ")
+            ]
+            answer = _text(events)
+            assert "unknown" not in events[-1], (question, events[-1])
+            for expected in must:
+                assert expected in answer, (question, expected, answer)
+            for forbidden in must_not:
+                assert forbidden not in answer, (question, forbidden, answer)
+
+        # A check naming another passage's number ("yes 1" for PASSAGE [2]) must still refuse.
+        state.update(want="no machine-checked proof", check="yes 1")
+        status, raw = _post(
+            running,
+            "/assist/ask",
+            json.dumps(
+                {"question": "How can I verify that on my mac nothing is sent out", "lang": "en"}
+            ).encode(),
+        )
+        assert status == 200
+        events = [
+            json.loads(line.removeprefix("data: "))
+            for line in raw.splitlines()
+            if line.startswith("data: ")
+        ]
+        assert _text(events) == "" and _done(events) == UNSURE
+    finally:
+        running.shutdown()
+        running.server_close()
+        upstream.shutdown()
+        upstream.server_close()
+
+    mac_checks = [
+        (sys_prompt, usr)
+        for sys_prompt, usr in seen_checks
+        if "How can I verify that on my mac nothing is sent out" in usr
+    ]
+    assert (
+        mac_checks
+        and "PASSAGE [2]\n\nApple silicon Mac: Mac node limitations\n" in mac_checks[0][1]
+    )
+    check_prompt = mac_checks[0][0]
+    assert "visitor's machine as a whole and the passage about one feature" not in check_prompt
+    assert "runs on other systems only" in check_prompt
+    assert "one feature, tool or extension only" in check_prompt
+
+
 # What is put into a reply or into a figure at every place of it.
 SIGNS = "-\u2212\u2013+~<>=%\u00b1\u00d7*/\\^#$\u20ac?!,.:;'\"()[]\u00b2\u00bd\u0661"
 UNSEEN = "\x00\x08\r\u00ad\u200b\u200e\u202e\u2066\ufeff\u0301"
@@ -1341,7 +1486,7 @@ def test_a_yes_with_anything_in_it_out_of_place_is_no_yes(form: str, tmp_path: P
     # Space and line ends around a reply are no text.
     broken = {one.replace("#", "2") for one in broken}
     broken = {one for one in broken if one.strip(" \n") not in forms}
-    assert len(broken) > 800
+    assert len(broken) > 115 * len(yes)
     for reply in sorted(broken):
         events = _second(tmp_path, reply)
         assert _text(events) == "" and _done(events) == UNSURE, repr(reply)
