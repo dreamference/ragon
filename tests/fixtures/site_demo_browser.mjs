@@ -9,7 +9,7 @@ const browser = spawn(executable, ["--headless", "--no-sandbox", "--disable-gpu"
   "--remote-debugging-pipe", `--user-data-dir=${profile}`, "about:blank"],
 { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] });
 let sequence = 0, pendingBytes = "", sessionId;
-const pending = new Map(), events = new Map(), requests = [], errors = [];
+const pending = new Map(), events = new Map(), requests = [], requestEvents = [], errors = [];
 browser.stdio[4].setEncoding("utf8");
 browser.stdio[4].on("data", chunk => {
   pendingBytes += chunk;
@@ -21,7 +21,10 @@ browser.stdio[4].on("data", chunk => {
       if (message.error) reject(Error(message.error.message)); else resolve(message.result);
       pending.delete(message.id);
     } else {
-      if (message.method === "Network.requestWillBeSent") requests.push(message.params.request.url);
+      if (message.method === "Network.requestWillBeSent") {
+        requests.push(message.params.request.url);
+        requestEvents.push(message.params);
+      }
       if (message.method === "Runtime.exceptionThrown") errors.push(message.params.exceptionDetails.text);
       events.get(message.method)?.();
       events.delete(message.method);
@@ -93,7 +96,8 @@ try {
   await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   if (process.argv[5]) {
     const { checkLivePage } = await import("./site_live_browser.mjs");
-    await checkLivePage({send, evaluate, navigate, point, text, visible, requests, errors},
+    await checkLivePage(
+      {send, evaluate, navigate, point, text, visible, requests, requestEvents, errors},
       process.argv[5], documentFile);
   } else {
     await checkWorkspace();
