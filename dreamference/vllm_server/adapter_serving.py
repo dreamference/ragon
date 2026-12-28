@@ -23,6 +23,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any, ClassVar, Final
 
+from dreamference.hardware.adapter_engine_rules import AdapterEngineRules
 from dreamference.hardware.adapter_installer import AdapterInstaller
 from dreamference.hardware.adapter_manifest import MANIFEST_FILE, SIGNATURE_FILE
 from dreamference.hardware.adapter_store import TRUST_THIRD_PARTY, AdapterStore
@@ -30,6 +31,7 @@ from dreamference.hardware.adapter_verifier import AdapterVerifier
 from dreamference.hardware.model_downloader import ModelDownloader
 from dreamference.hardware.model_matrix_registry import (
     ENGINE_FEATURE_ADAPTERS,
+    ENGINE_SGLANG,
     ModelMatrixRegistry,
 )
 from dreamference.link_or_copy import NO_SYMLINKS, hard_link_or_copy
@@ -142,18 +144,21 @@ class AdapterServing:
             if not answer:
                 return AdapterStart()
             library = cls.listed_library(port) if own_library else None
-            return AdapterStart(tuple(cls.launch_adapters(model_key)), library)
+            engine = ENGINE_RAGON if own_library else ENGINE_SGLANG
+            return AdapterStart(tuple(cls._adapters_for(model_key, engine)), library)
         if answer.adapters and cls._read_key() != answer.key:
             # The gate reads the file at every request and would send the engine another key.
             raise OSError(f"{cls.gate_dir() / KEY_FILE} changed while the adapters were prepared")
         return answer
 
     @classmethod
-    def launch_adapters(cls, model_key: str) -> list[dict[str, object]]:
+    def launch_adapters(cls, model_key: str, engine: str | None = None) -> list[dict[str, object]]:
         """The installed adapters a launch of a model serves: those that pass every check.
 
         Args:
             model_key: The model being launched.
+            engine: The engine it is launched with; None is the one that serves its adapters by
+                default.
 
         Returns:
             list[dict[str, object]]: Their installed entries, by name; empty when the model's
@@ -164,6 +169,9 @@ class AdapterServing:
         base = AdapterVerifier.base_for(model_key)
         if base is None:
             return []
+        chosen_engine = AdapterEngineRules.engine_for(model_key, engine)
+        if chosen_engine is not None:
+            base["engine"] = chosen_engine
         try:
             installed = AdapterStore.read()
         except ValueError as error:
@@ -184,12 +192,27 @@ class AdapterServing:
         return chosen
 
     @classmethod
+    def _adapters_for(cls, model_key: str, engine: str | None) -> list[dict[str, object]]:
+        """`launch_adapters()` for an engine, named only where it is not the default.
+
+        Args:
+            model_key: The model being launched.
+            engine: The engine it is launched with; None is the model's default.
+
+        Returns:
+            list[dict[str, object]]: `launch_adapters()`'s answer.
+        """
+        if engine is None or engine == AdapterEngineRules.engine_for(model_key):
+            return cls.launch_adapters(model_key)
+        return cls.launch_adapters(model_key, engine)
+
+    @classmethod
     def problem(cls, entry: dict[str, object], base: dict[str, str]) -> str | None:
         """An installed adapter's check, remembered while everything it reads is as it was.
 
         Args:
             entry: Its installed entry.
-            base: The base being launched.
+            base: The base being launched, with the `engine` that will load it.
 
         Returns:
             str | None: Why it is not served, or None.
@@ -198,7 +221,8 @@ class AdapterServing:
         if inputs is None:  # Never answered from memory: what was read once may not be there now.
             return AdapterInstaller.verify(entry, base)
         pin, trust = entry.get("manifest_sha256"), entry.get("trust")
-        key = (entry.get("name"), pin, trust, base["repo"], base["revision"], inputs)
+        served = (base["repo"], base["revision"], base.get("engine"))
+        key = (entry.get("name"), pin, trust, *served, inputs)
         if key not in cls.checked:
             found = AdapterInstaller.verify(entry, base)
             if cls._inputs(entry) != inputs:
@@ -854,7 +878,7 @@ class AdapterServing:
         """
         own = cls.list_path(port)
         before = AdapterLists.stamp(own)  # A list that is written later is another start's.
-        adapters = cls.launch_adapters(model_key) if gated else []
+        adapters = cls._adapters_for(model_key, engine) if gated else []
         recipe = ModelMatrixRegistry.get_launch_overrides(model_key, engine)
         ragon = cls.ragon_serves(recipe)
         if not adapters or not (ragon or isinstance(recipe.get("lora"), dict)):
