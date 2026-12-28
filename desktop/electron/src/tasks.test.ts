@@ -58,6 +58,21 @@ describe("Tasks.run execution", () => {
     await exited(second);
   });
 
+  it.runIf(windows)("runs a quoted project task in cmd.exe (#4546)", async () => {
+    const work = mkdtempSync(path.join(cwd, "quoted task "));
+    const script = path.join(work, "test script.cjs");
+    const { tasks, events, exited } = make();
+    try {
+      writeFileSync(script, "console.log(process.argv[2])");
+      const id = tasks.run("Quoted", `"${process.execPath}" "${script}" "a quoted argument"`, work);
+      expect((await exited(id)).code).toBe(0);
+      expect(events.filter((event) => event.kind === "output").map((event) => event.data).join("").trim()).toBe("a quoted argument");
+    } finally {
+      tasks.stopAll();
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("defaults a blank label to Task and truncates a long one to 80 characters", async () => {
     const { tasks, events, exited } = make();
     await exited(tasks.run("  ", succeed, cwd));

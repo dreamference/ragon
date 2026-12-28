@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { command, fullName, pathKey, programFile, programOnPath, realPath, resolvedPath, samePath, slashed, taskShell, withPathFirst } from "./platform";
+import { commandLine } from "../../shared/leader";
 import { commandShell, quoteForCmd, systemProgram, unquoteForCmd } from "../../shared/programs";
 import { programArguments, throughCmd } from "./test-ragon";
 import { skipWithoutLinks } from "./symlink-support";
@@ -121,6 +122,16 @@ describe("taskShell", () => {
 
   it("uses ComSpec or cmd.exe on Windows", () => {
     expect(taskShell("dir", "win32", { ComSpec: "C:\\w\\cmd.exe" })).toEqual({ file: "C:\\w\\cmd.exe", args: ["/d", "/s", "/c", "dir"] });
+  });
+
+  it("hands cmd.exe the exact quoted project task command line (#4546)", () => {
+    const cmd = String.raw`C:\Windows Tools\cmd.exe`;
+    const script = String.raw`"C:\Program Files\nodejs\node.exe" "C:\work folder\x.js"`;
+    const { file, args } = taskShell(script, "win32", { ComSpec: cmd });
+
+    expect(commandLine(file, file, args)).toBe(
+      String.raw`"C:\Windows Tools\cmd.exe" /d /s /c ""C:\Program Files\nodejs\node.exe" "C:\work folder\x.js""`,
+    );
   });
 
   // The task runs in the project's folder, where Windows would look for a bare name first.

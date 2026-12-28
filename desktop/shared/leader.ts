@@ -698,7 +698,7 @@ function scriptIdentity(file: string): string | null {
  * after `/s /c` it takes off the quotes around the rest and runs that, so a command is handed over as it is, as Node's
  * `shell` does. Other words that cmd.exe would read otherwise than they were given are refused.
  */
-function commandLine(named: string, file: string, args: readonly string[]): string {
+export function commandLine(named: string, file: string, args: readonly string[]): string {
   const quoted = [file, ...args].map(quoteArgument);
   if (!/^cmd\.exe$/i.test(path.win32.basename(named))) return quoted.join(" ");
   const command = args.length - 1;
