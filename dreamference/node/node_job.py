@@ -603,8 +603,12 @@ class NodeJob:
             a bind made under a later tmpfs.
         """
         home = str(Path("~").expanduser())
+        # bubblewrap stays process 1 of the job with the environment it was started with, which
+        # `--clearenv` leaves alone. It gets none, and so its full path.
         argv = [
-            "bwrap",
+            "/usr/bin/env",
+            "-i",
+            str(Path(shutil.which("bwrap") or "/usr/bin/bwrap").absolute()),
             "--die-with-parent",
             "--new-session",
             "--unshare-pid",

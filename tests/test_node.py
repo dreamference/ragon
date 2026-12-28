@@ -2338,7 +2338,9 @@ def test_the_sandbox_writes_only_the_worktree_hides_the_home_folder_and_the_gpu(
     argv = NodeJob.sandbox_command(
         tree, ["python3", "train.py"], network=True, job_id="20151002-1200-abc"
     )
-    assert argv[0] == "bwrap" and argv[-3:] == ["--", "python3", "train.py"]
+    # bubblewrap itself starts with no variables: it is process 1 of the job.
+    assert argv[:2] == ["/usr/bin/env", "-i"] and argv[-3:] == ["--", "python3", "train.py"]
+    assert Path(argv[2]).is_absolute() and Path(argv[2]).name.startswith("bwrap")
     # Its own session (no reaching the terminal it was started from), process and IPC namespaces.
     assert {"--new-session", "--unshare-pid", "--unshare-ipc"} <= set(argv)
     # One read-write bind, and it is the worktree; the system is read-only.

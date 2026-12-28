@@ -3782,7 +3782,8 @@ def test_a_task_from_another_machine_runs_in_the_job_sandbox_with_its_own_home(s
         run, [setup["ragon"], "exec", "-C", str(run.worktree)], {}
     )
     home = NightShiftRemote.task_home(task["id"])
-    assert argv[0] == "bwrap" and "--unshare-net" not in argv  # loopback reaches the model
+    assert argv[:2] == ["/usr/bin/env", "-i"] and Path(argv[2]).name.startswith("bwrap")
+    assert "--unshare-net" not in argv  # loopback reaches the model
     assert [argv[i + 1] for i, word in enumerate(argv) if word == "--bind"] == [
         str(run.worktree),
         str(home),
