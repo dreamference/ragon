@@ -87,7 +87,20 @@ impl Bindings {
         Self::read(dir, true)
     }
 
+    /// What the file holds and still counts: a stopped bridge ([`set_up_elsewhere`]) is bound to nobody.
     fn read(dir: &Path, kakao: bool) -> std::io::Result<Bindings> {
+        if set_up_elsewhere(dir) {
+            return Ok(Bindings { map: BTreeMap::new(), original: Some(BTreeMap::new()) });
+        }
+        Self::read_all(dir, kakao)
+    }
+
+    /// The chats bound in the file, whichever primary they were bound with.
+    pub(crate) fn all_chats(dir: &Path) -> Vec<String> {
+        Self::read_all(dir, false).unwrap_or_default().map.into_values().map(|binding| binding.chat).collect()
+    }
+
+    fn read_all(dir: &Path, kakao: bool) -> std::io::Result<Bindings> {
         let file = path(dir);
         let source = if kakao {
             crate::hooks::read_regular(&file, MAX_BINDINGS, false)
@@ -362,6 +375,38 @@ pub fn instruction(kind: &str) -> String {
     format!("This {kind} chat is not paired to a Ragon account. On a machine where you are signed in to Ragon, run `ragon pair {kind}`, then send me the code it shows.")
 }
 
+/// [`instruction`] of the bridge in `dir`, which says first that it stopped with the sign-in it was set up under.
+pub fn instruction_in(dir: &Path, kind: &str) -> String {
+    if set_up_elsewhere(dir) { stopped_line(kind) } else { instruction(kind) }
+}
+
+/// What a chat reads once the computer was signed in to another primary than its bridge was set up with.
+pub fn stopped_line(kind: &str) -> String {
+    format!("This computer is signed in to another Ragon primary now, so this {kind} bridge has stopped. To use it again, run `ragon pair {kind}` on that computer, then send me the code it shows.")
+}
+
+/// Whether the bridge in `dir` was set up under another primary than the one its home is bound to now: its keys are
+/// that one's, so it stops until `ragon pair` sets it up again. A record nobody can read stops it too. A home with
+/// no record, or a setup that names no node, says nothing: a node's own bridge runs on the service key.
+pub fn set_up_elsewhere(dir: &Path) -> bool {
+    let Some(home) = dir.parent() else { return false };
+    match ragon_primary_store::primary(home) {
+        Ok(Some(bound)) => node_id(dir).is_some_and(|id| id != bound.primary_id),
+        // A record that names nobody is not the primary of this setup either.
+        _ => home.join("primary.json").symlink_metadata().is_ok(),
+    }
+}
+
+/// The id of the primary this bridge was set up with.
+fn node_id(dir: &Path) -> Option<String> {
+    setup_field(dir, "node_id")
+}
+
+fn setup_field(dir: &Path, field: &str) -> Option<String> {
+    let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
+    value.get(field).and_then(Value::as_str).map(str::to_string)
+}
+
 /// Whether `chat` may be told how to pair now (once a day), and records that it was.
 pub fn hint_due(dir: &Path, chat: &str, now_secs: u64) -> bool {
     let file = dir.join("pairing-hints.json");
@@ -424,15 +469,28 @@ pub struct Redeemed {
     pub key: String,
 }
 
-/// Writes where the primary is, for the bridge: called by the pairing step.
+/// Writes where the primary is, for the bridge: called by the pairing step. The bindings of another primary go:
+/// their keys are never sent to this one.
 ///
 /// # Errors
 /// The folder cannot be written.
 pub fn write_primary(dir: &Path, gate: &str, node: &str, authority: Option<Authority<'_>>) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
     let mut primary = json!({ "gate": gate, "node": node });
-    if let Some(id) = authority.and_then(|authority| authority.node_id) {
+    let id = authority.and_then(|authority| authority.node_id);
+    if let Some(id) = id {
         primary["node_id"] = id.into();
+    }
+    let same = match (node_id(dir), id) {
+        (Some(former), Some(id)) => former == id,
+        // One of the two setups does not say whose it is: only the address can tell.
+        _ => setup_field(dir, "gate").is_some_and(|former| former.trim_end_matches('/') == gate.trim_end_matches('/')),
+    };
+    if !same && dir.join("primary.json").symlink_metadata().is_ok() {
+        match std::fs::remove_file(path(dir)) {
+            Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err),
+            _ => {}
+        }
     }
     write_private(&dir.join("primary.json"), &primary.to_string())?;
     if let Some(Authority { pem, .. }) = authority {
@@ -496,6 +554,9 @@ impl Primary {
     }
 
     fn load_with_key(dir: &Path, service_key: String) -> Option<Primary> {
+        if set_up_elsewhere(dir) {
+            return None;
+        }
         let value: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("primary.json")).ok()?).ok()?;
         let gate = value.get("gate")?.as_str()?.trim_end_matches('/').to_string();
         let node = value.get("node").and_then(Value::as_str).unwrap_or("this node").to_string();
@@ -505,6 +566,9 @@ impl Primary {
 
     /// The Kakao request path bounds every input before constructing a primary client.
     fn for_kakao(dir: &Path, home: &Path) -> Option<Primary> {
+        if set_up_elsewhere(dir) {
+            return None;
+        }
         let config: Value = serde_json::from_slice(&crate::hooks::read_file(&dir.join("primary.json"), MAX_REDEEM_REPLY, false)?).ok()?;
         let key = std::env::var("RAGON_API_KEY").ok().or_else(|| {
             let bytes = crate::hooks::read_file(&home.join(".config/dreamference/service-key"), 4096, false)?;

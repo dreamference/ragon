@@ -1952,7 +1952,7 @@ step done "Ragon $TAG installed:$INSTALLED"
 # names the command to run after it; `ragon login` says so again when it pins the CA.
 if [ "$os" = "unknown-linux-gnu" ] && [ -x "$INSTALL_DIR/bin/ragon" ]; then
     trust_later="primary's CA: after \`ragon login\`, run \`ragon node remote trust-ca\` (sudo)"
-    if [ ! -f "${CODEX_HOME:-$HOME/.ragon}/auth.json" ]; then
+    if [ ! -f "${CODEX_HOME:-$HOME/.ragon}/primary.json" ]; then
         say "ℹ️  After ragon login, run: ragon node remote trust-ca (asks for sudo), so an unmodified Codex trusts your primary"
         step available "$trust_later"
     elif [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then

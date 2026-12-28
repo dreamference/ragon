@@ -338,6 +338,84 @@ table! {
     TrustAction => [
         "Trust the new one", "Confiar no novo", "Confiar en el nuevo", "Dem neuen vertrauen", "Faire confiance au nouveau"],
     RetryAction => ["Try again", "Tentar novamente", "Reintentar", "Erneut versuchen", "Réessayer"],
+    TrustAsk => [
+        "{0} shows the fingerprint {1}. Trust it?",
+        "{0} mostra a impressão digital {1}. Confiar?",
+        "{0} muestra la huella digital {1}. ¿Confiar?",
+        "{0} zeigt den Fingerabdruck {1}. Vertrauen?",
+        "{0} présente l'empreinte {1}. Lui faire confiance ?"],
+    ReplaceSignInAsk => [
+        "This replaces your sign-in at {0}. Continue?",
+        "Isto substitui sua sessão em {0}. Continuar?",
+        "Esto reemplaza su sesión en {0}. ¿Continuar?",
+        "Das ersetzt Ihre Anmeldung bei {0}. Fortfahren?",
+        "Cela remplace votre connexion à {0}. Continuer ?"],
+    ConfirmWithFlags => [
+        "{0} shows the fingerprint {1}. To confirm, run the command again with {2}.",
+        "{0} mostra a impressão digital {1}. Para confirmar, execute o comando de novo com {2}.",
+        "{0} muestra la huella digital {1}. Para confirmar, ejecute el comando de nuevo con {2}.",
+        "{0} zeigt den Fingerabdruck {1}. Zum Bestätigen führen Sie den Befehl erneut mit {2} aus.",
+        "{0} présente l'empreinte {1}. Pour confirmer, relancez la commande avec {2}."],
+    OtherFingerprint => [
+        "{0} shows the fingerprint {1}, not the one you confirmed. Nothing was changed.",
+        "{0} mostra a impressão digital {1}, não a que você confirmou. Nada foi alterado.",
+        "{0} muestra la huella digital {1}, no la que usted confirmó. No se cambió nada.",
+        "{0} zeigt den Fingerabdruck {1}, nicht den bestätigten. Nichts wurde geändert.",
+        "{0} présente l'empreinte {1}, pas celle que vous avez confirmée. Rien n'a été modifié."],
+    OtherSignInStored => [
+        "The stored sign-in is not the one you agreed to replace. Nothing was changed.",
+        "A sessão guardada não é a que você aceitou substituir. Nada foi alterado.",
+        "La sesión guardada no es la que usted aceptó reemplazar. No se cambió nada.",
+        "Die gespeicherte Anmeldung ist nicht die, deren Ersatz Sie zugestimmt haben. Nichts wurde geändert.",
+        "La connexion enregistrée n'est pas celle que vous avez accepté de remplacer. Rien n'a été modifié."],
+    SignInToReplace => [
+        "You are signed in at {0}. Sign in at the new primary to replace that.",
+        "Você está conectado em {0}. Entre no novo primário para substituir isso.",
+        "Tiene una sesión en {0}. Inicie sesión en el nuevo primario para reemplazarla.",
+        "Sie sind bei {0} angemeldet. Melden Sie sich beim neuen Primärknoten an, um das zu ersetzen.",
+        "Vous êtes connecté à {0}. Connectez-vous au nouveau nœud principal pour remplacer cela."],
+    OtherAccount => [
+        "Another account or key is signed in at {0}. To replace it, run ragon login --replace.",
+        "Outra conta ou chave está conectada em {0}. Para substituí-la, execute ragon login --replace.",
+        "Hay otra cuenta o clave con sesión en {0}. Para reemplazarla, ejecute ragon login --replace.",
+        "Bei {0} ist ein anderes Konto oder ein anderer Schlüssel angemeldet. Zum Ersetzen führen Sie ragon login --replace aus.",
+        "Un autre compte ou une autre clé est connecté à {0}. Pour le remplacer, exécutez ragon login --replace."],
+    KeyRefused => [
+        "{0} did not accept this key ({1}). Nothing was changed.",
+        "{0} não aceitou esta chave ({1}). Nada foi alterado.",
+        "{0} no aceptó esta clave ({1}). No se cambió nada.",
+        "{0} hat diesen Schlüssel nicht angenommen ({1}). Nichts wurde geändert.",
+        "{0} n'a pas accepté cette clé ({1}). Rien n'a été modifié."],
+    PrimaryConfirmed => [
+        "This computer uses {0} ({1}).", "Este computador usa {0} ({1}).", "Este equipo usa {0} ({1}).",
+        "Dieser Computer verwendet {0} ({1}).", "Cet ordinateur utilise {0} ({1})."],
+    FormerSessionStays => [
+        "Your former session at {0} could not be ended there; it stays valid until it is ended on {0}.",
+        "Sua sessão anterior em {0} não pôde ser encerrada lá; ela continua válida até ser encerrada em {0}.",
+        "Su sesión anterior en {0} no se pudo cerrar allí; sigue siendo válida hasta que se cierre en {0}.",
+        "Ihre frühere Sitzung bei {0} konnte dort nicht beendet werden; sie bleibt gültig, bis sie auf {0} beendet wird.",
+        "Votre ancienne session à {0} n'a pas pu y être fermée ; elle reste valable jusqu'à sa fermeture sur {0}."],
+    UnlinkedList => [
+        "No longer linked: {0}.", "Não está mais vinculado: {0}.", "Ya no está vinculado: {0}.",
+        "Nicht mehr verknüpft: {0}.", "N'est plus lié : {0}."],
+    NothingChanged => [
+        "Nothing was changed.", "Nada foi alterado.", "No se cambió nada.", "Nichts wurde geändert.",
+        "Rien n'a été modifié."],
+    EnvironmentKeySet => [
+        "RAGON_API_KEY is set. Unset it to change the stored sign-in.",
+        "RAGON_API_KEY está definida. Remova-a para alterar a sessão guardada.",
+        "RAGON_API_KEY está definida. Quítela para cambiar la sesión guardada.",
+        "RAGON_API_KEY ist gesetzt. Entfernen Sie sie, um die gespeicherte Anmeldung zu ändern.",
+        "RAGON_API_KEY est définie. Supprimez-la pour changer la connexion enregistrée."],
+    DeviceCodeOpen => [
+        "Open {0} and enter {1}.", "Abra {0} e digite {1}.", "Abra {0} e introduzca {1}.",
+        "Öffnen Sie {0} und geben Sie {1} ein.", "Ouvrez {0} et saisissez {1}."],
+    OwnPrimaryOnly => [
+        "This machine is part of a cluster and signs in only at its own primary.",
+        "Esta máquina faz parte de um cluster e entra apenas no seu próprio primário.",
+        "Esta máquina forma parte de un clúster e inicia sesión solo en su propio primario.",
+        "Dieser Rechner gehört zu einem Cluster und meldet sich nur bei dessen Primärknoten an.",
+        "Cette machine fait partie d'un cluster et se connecte seulement à son propre nœud principal."],
 }
 
 /// The text of `key` in `lang`, placeholders unfilled.

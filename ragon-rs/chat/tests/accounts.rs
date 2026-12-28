@@ -377,7 +377,10 @@ async fn revoking_a_session_removes_the_binding_and_closes_its_link() {
     let gate = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let mut rig = rig("revoke", Some("ada"), &[("telegram:7", "ada", "key-ada", "telegram:7")], ok_script(), |_| {});
+    // Another gate is another setup: the chats of the first one go, so they are paired again here.
+    let paired = std::fs::read(rig.dir.join("bindings.json")).unwrap();
     ragon_chat::bindings::write_primary(&rig.dir, &gate, "node-one", None).unwrap();
+    std::fs::write(rig.dir.join("bindings.json"), paired).unwrap();
     rig.inbound.send(text("telegram:7", "hello")).unwrap();
     pause(300).await;
     let link = rig.link("key-ada").expect("the chat's own link was started");
@@ -723,10 +726,40 @@ async fn sessions_lists_the_accounts_paired_chats_with_their_numbers() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let bound = [("telegram:7", "ada", "key-phone", "telegram:7"), ("matrix:@ada:x", "ada", "key-room", "matrix:!a:x")];
     let mut rig = rig("sessions", Some("ada"), &bound, ok_script(), |_| {});
+    // Another gate is another setup: the chats of the first one go, so they are paired again here.
+    let paired = std::fs::read(rig.dir.join("bindings.json")).unwrap();
     ragon_chat::bindings::write_primary(&rig.dir, &gate, "node-one", None).unwrap();
+    std::fs::write(rig.dir.join("bindings.json"), paired).unwrap();
     rig.inbound.send(text("telegram:7", "/sessions")).unwrap();
     pause(500).await;
     let replies = notices(&all(&mut rig.telegram));
     assert_eq!(replies, ["Chats paired to ada:\n1. telegram 7\n2. matrix @ada:x\n/sessions revoke <n> unpairs one."]);
     assert_eq!(*seen.lock().unwrap(), ["Bearer key-phone"]);
+}
+
+/// Once the computer is signed in to another primary, a bridge set up before stops: its links close, each chat is
+/// told once what to do, and nothing a chat sends reaches `ragon web`.
+#[tokio::test]
+async fn a_replaced_sign_in_stops_the_bridge_and_tells_its_chats() {
+    let mut rig = rig("replaced-sign-in", Some("ada"), &BOUND, ok_script(), |_| {});
+    rig.inbound.send(text("matrix:!b:x", "hello")).unwrap();
+    until("the turn", || rig.link("key-bob").is_some_and(|link| link.requests.lock().unwrap().iter().any(|m| m == "turn/start"))).await;
+    all(&mut rig.matrix);
+    let file = rig.dir.join("primary.json");
+    let mut primary: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    primary["node_id"] = "first-node".into();
+    std::fs::write(&file, primary.to_string()).unwrap();
+    let record = json!({ "primary_id": "second-node", "primary_name": "Second", "authority_sha256": "ab".repeat(32), "kind": null });
+    std::fs::write(rig.dir.parent().unwrap().join("primary.json"), record.to_string()).unwrap();
+
+    let asked = rig.link("key-bob").unwrap().requests.lock().unwrap().len();
+    rig.inbound.send(text("matrix:!b:x", "again")).unwrap();
+    rig.inbound.send(text("matrix:!b:x", "and again")).unwrap();
+    until("the old link's end", || *rig.link("key-bob").unwrap().closed.lock().unwrap()).await;
+    pause(200).await;
+    let told = notices(&all(&mut rig.matrix));
+    let stopped: Vec<&String> = told.iter().filter(|line| line.contains("has stopped") && line.contains("ragon pair matrix")).collect();
+    let chats = BOUND.iter().filter(|(.., chat)| chat.starts_with("matrix:")).count();
+    assert_eq!(stopped.len(), chats, "{told:?}");
+    assert_eq!(rig.link("key-bob").unwrap().requests.lock().unwrap().len(), asked);
 }

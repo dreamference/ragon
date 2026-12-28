@@ -532,7 +532,8 @@ mod tests {
         assert_eq!(entry.get("exit_code").and_then(Value::as_u64), Some(3));
         assert_eq!(entry.get("prune_after").and_then(Value::as_str), Some("2026-12-09T12:05:00Z"));
         let Value::Object(fields) = &entry else { panic!("expected object") };
-        assert_eq!(fields.len(), 11);
+        assert_eq!(fields.len(), 12);
+        assert!(entry.get("result_unsaved").is_some_and(Value::is_null));
         assert_eq!(job_exec::result_code(&r), 3);
     }
 

@@ -14,6 +14,7 @@ import { AdminForwarder } from "./admin-forward";
 import { createCloudTask } from "./cloud-tasks";
 import { isThatPrimary } from "./primary-trust";
 import { RemoteSessions } from "./remote-sessions";
+import { sha256Of, testToken, writeSignIn } from "./test-sign-in";
 
 const NAME = "ragon.local";
 const PINNED = "node-pinned";
@@ -85,13 +86,9 @@ async function serve(shown: Shown, answer: (url: string) => unknown) {
 /** The launcher's files of a person signed in to the pinned primary at `origin`. */
 function home(origin: string): string {
   const folder = fs.mkdtempSync(path.join(dir, "home-"));
-  fs.mkdirSync(path.join(folder, "nodes", PINNED), { recursive: true });
-  fs.writeFileSync(path.join(folder, "nodes", PINNED, "ca.pem"), authority);
   fs.writeFileSync(path.join(folder, "config.toml"), `chatgpt_base_url = "${origin}/backend-api/"\n[features]\nremote_sessions = true\n`);
-  const claims = Buffer.from(JSON.stringify({ iss: origin, sub: "account", "https://ragon.dev/auth": { org: PINNED } })).toString("base64url");
-  fs.writeFileSync(path.join(folder, "auth.json"), JSON.stringify({
-    version: 2, active: PINNED, entries: { [PINNED]: { tokens: { access_token: `fixture.${claims}.fixture` } } },
-  }));
+  const accessToken = testToken({ iss: origin, sub: "account", "https://ragon.dev/auth": { org: PINNED } });
+  writeSignIn(folder, { primary: PINNED, authority: String(authority), accessToken });
   return folder;
 }
 
@@ -130,7 +127,7 @@ describeWithOpenssl.each([
 /** The sessions of a person who has paired the device `host`. */
 function paired(origin: string): RemoteSessions {
   const folder = home(origin);
-  const scope = JSON.stringify([origin, PINNED, "account"]);
+  const scope = JSON.stringify([origin, PINNED, sha256Of(String(authority)), "account"]);
   fs.writeFileSync(path.join(folder, "desktop-paired-devices.json"), JSON.stringify({ [scope]: { [host]: `cli_0123456789abcdef01234567.${"s3cr-t_Z".repeat(5)}` } }));
   return new RemoteSessions(() => folder, async () => {}, vi.fn(), true);
 }

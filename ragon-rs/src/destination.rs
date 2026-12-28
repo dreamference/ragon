@@ -669,15 +669,8 @@ mod tests {
                 .unwrap();
             runtime.block_on(async {
                 if source == "typed" {
-                    assert_eq!(
-                        crate::node::run_cli(&[
-                            "use".into(),
-                            format!("{NAME}:{port}"),
-                            "--yes".into()
-                        ])
-                        .await,
-                        1
-                    );
+                    let refused = crate::auth::commands::connect(&host, &home).await.err().unwrap();
+                    eprintln!("{refused}");
                     assert!(locator::remembered_at(&home.join(locator::NODE_FILE)).is_none());
                 } else {
                     let err = crate::node::resolve_host(false).await.unwrap_err();
@@ -720,8 +713,7 @@ mod tests {
                 .env("ProgramData", home)
                 .env("CODEX_HOME", home)
                 .env("DREAMFERENCE_CONFIG_PATH", &config)
-                .env_remove("DREAMFERENCE_VLLM_HOST")
-                .env_remove(locator::PIN_ENV);
+                .env_remove("DREAMFERENCE_VLLM_HOST");
             match source {
                 "environment" => {
                     child.env("DREAMFERENCE_VLLM_HOST", &host);

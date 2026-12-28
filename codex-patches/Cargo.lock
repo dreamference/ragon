@@ -3949,6 +3949,7 @@ dependencies = [
  "once_cell",
  "os_info",
  "pretty_assertions",
+ "ragon-primary-store",
  "rand 0.9.3",
  "regex-lite",
  "serde",
@@ -12978,6 +12979,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-automations",
  "ragon-node-locator",
+ "ragon-primary-store",
  "ragon-safegit",
  "ragon-supervisor",
  "reqwest 0.12.28",
@@ -13020,6 +13022,7 @@ dependencies = [
  "ragon-airgapped",
  "ragon-log",
  "ragon-node-locator",
+ "ragon-primary-store",
  "ragon-safegit",
  "ragon-signal",
  "ragon-web-server",
@@ -13150,6 +13153,7 @@ dependencies = [
  "ragon-monitor",
  "ragon-node-locator",
  "ragon-node-package",
+ "ragon-primary-store",
  "ragon-primary-watchdog",
  "ragon-queue",
  "ragon-safegit",
@@ -13275,6 +13279,20 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "zip",
+]
+
+[[package]]
+name = "ragon-primary-store"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "ragon-supervisor",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -13468,6 +13486,7 @@ dependencies = [
  "ragon-automations-sched",
  "ragon-log",
  "ragon-node-monitor",
+ "ragon-primary-store",
  "ragon-safegit",
  "ragon-signal",
  "ragon-supervisor",

@@ -10,17 +10,15 @@ The tests skip without a binary (`RAGON_BIN` names one that is not installed yet
 `RAGON_RELEASE_GATE=1` a missing one fails instead.
 """
 
-import base64
-import json
 import os
 import socket
 import subprocess
 import sys
 import threading
-import time
 from pathlib import Path
 
 import pytest
+from bound_home import sign_in
 
 from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
 from tests.built_ragon import built_here
@@ -66,33 +64,10 @@ def registry():
     listener.close()
 
 
-def sign_in(home):
-    """A made-up sign-in: without one the relay transport stops before it asks a registry elsewhere."""
-
-    def part(value):
-        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
-
-    claims = {
-        "email": "user@example.com",
-        "exp": int(time.time()) + 86400,
-        "https://api.openai.com/auth": {"chatgpt_account_id": "a", "chatgpt_plan_type": "pro"},
-    }
-    token = f"{part({'alg': 'none'})}.{part(claims)}.{part('x')}"
-    tokens = {
-        "id_token": token,
-        "access_token": token,
-        "refresh_token": "fixture-refresh",
-        "account_id": "a",
-    }
-    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    auth = {"auth_mode": "chatgpt", "tokens": tokens, "last_refresh": now}
-    (home / "auth.json").write_text(json.dumps(auth), encoding="utf-8")
-
-
 def register(home, port, host, level, transport):
     """The end of one `exec-server --remote` run: its exit code (None: still running) and its messages."""
     (home / "config.toml").write_text("[features]\nremote_sessions = true\n", encoding="utf-8")
-    sign_in(home)
+    sign_in(home, "fixture", "fixture-primary")
     env = {
         "HOME": str(home),
         "CODEX_HOME": str(home),

@@ -88,7 +88,7 @@ def test_the_docker_command_is_throwaway_read_only_and_on_the_host_network(tmp_p
         assert [argv[i + 1] for i, a in enumerate(argv) if a == "-v"] == [
             "/b/codex:/conform/codex:ro",
             "/b/ragon:/conform/ragon:ro",
-            f"{tmp_path}/ca.pem:/conform/ca.pem:ro",
+            f"{tmp_path}/ragon-home:/conform/ragon-home:ro",
         ]
         assert "--privileged" not in argv and [
             argv[i + 1] for i, a in enumerate(argv) if a == "-e"

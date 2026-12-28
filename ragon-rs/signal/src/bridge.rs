@@ -350,6 +350,8 @@ struct Status {
 pub enum AgentEvent {
     Connected,
     Disconnected,
+    /// `ragon web` refuses this bridge until it is set up again.
+    NotServed,
     /// The answer to a `thread/start` or `thread/resume`.
     ThreadReady { thread: String },
     ThreadFailed { error: String },
@@ -718,6 +720,8 @@ pub struct Bridge {
     missed_while_airgapped: u64,
     down_since: Option<u64>,
     down_notified: bool,
+    /// `ragon web` refuses this bridge; `Some(true)` once the owner was told.
+    not_served: Option<bool>,
     lost_answer: bool,
 }
 
@@ -806,6 +810,7 @@ impl Bridge {
             desk_opening: false,
             missed_while_airgapped: 0,
             down_since: None,
+            not_served: None,
             down_notified: false,
             lost_answer: false,
         }
@@ -1152,6 +1157,9 @@ impl Bridge {
 
     /// A question: to a new thread after a silence, into the answer in hand, queued, or begun.
     fn question(&mut self, message: OwnerMessage, now: u64) -> Vec<Action> {
+        if self.not_served.is_some() {
+            return vec![Action::Notice(NOT_SERVED.to_string())];
+        }
         let mut actions = Vec::new();
         if !self.is_busy() && self.queue.is_empty() {
             actions.extend(self.fresh_after_silence(now));
@@ -1311,6 +1319,7 @@ impl Bridge {
         match event {
             AgentEvent::Connected => {
                 self.connected = true;
+                self.not_served = None;
                 self.down_since = None;
                 if std::mem::take(&mut self.down_notified) && !self.airgapped() {
                     actions.push(Action::Notice("Ragon's web server is answering again.".to_string()));
@@ -1334,6 +1343,18 @@ impl Bridge {
                         self.close_status(&mut actions);
                     }
                     _ => {}
+                }
+            }
+            AgentEvent::NotServed => {
+                // What waited was meant for the account this bridge had.
+                self.queue.clear();
+                self.down_since = None;
+                self.down_notified = false;
+                self.lost_answer = false;
+                let told = self.not_served.get_or_insert(false);
+                if !*told && self.airgapped_since.is_none() {
+                    *told = true;
+                    actions.push(Action::Notice(NOT_SERVED.to_string()));
                 }
             }
             AgentEvent::ThreadReady { thread } => {
@@ -1909,6 +1930,9 @@ impl Bridge {
         lines.join("\n")
     }
 }
+
+/// What the owner reads once `ragon web` refuses the bridge.
+pub const NOT_SERVED: &str = "This bridge has stopped: the computer it runs on is signed in to another Ragon primary or account now. To use it again, run `ragon signal setup` on that computer.";
 
 #[cfg(test)]
 mod tests {
@@ -2871,6 +2895,25 @@ mod tests {
         b.on_agent(AgentEvent::Disconnected, 1);
         let back = b.on_agent(AgentEvent::Connected, 2);
         assert!(back.contains(&Action::StartThread), "{back:?}");
+    }
+
+    #[test]
+    fn a_bridge_that_is_served_no_more_says_so_once_and_asks_nothing() {
+        let mut b = connected();
+        answered(&mut b, "one", "a", 1);
+        b.on_agent(AgentEvent::Disconnected, 2);
+        b.on_message(msg("waits", 3), 3);
+        let stopped = b.on_agent(AgentEvent::NotServed, 4);
+        assert_eq!(notices(&stopped), [NOT_SERVED]);
+        assert!(b.on_agent(AgentEvent::NotServed, 5).is_empty(), "only once");
+        assert!(b.on_tick(60_000).is_empty(), "the server is not called down");
+        let later = b.on_message(msg("later", 6), 60_001);
+        assert_eq!(notices(&later), [NOT_SERVED]);
+        assert!(!b.is_busy() && b.queue.is_empty());
+        // Set up again: nothing of before is asked.
+        let back = b.on_agent(AgentEvent::Connected, 70_000);
+        assert!(notices(&back).is_empty() && !back.iter().any(|a| matches!(a, Action::StartTurn { .. } | Action::StartThread)), "{back:?}");
+        assert!(!b.on_message(msg("now", 70_001), 70_001).is_empty() && b.is_busy());
     }
 
     #[test]
