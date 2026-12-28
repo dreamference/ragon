@@ -15,7 +15,7 @@ from dreamference.advisor.windows_service_manager import WindowsServiceManager
 
 # What `advisor_drafts` and `advisor_8bit_weights` are while the settings file does not name them.
 DRAFTS_ON: Final[bool] = False
-EIGHT_BIT_ON: Final[bool] = True  # writes 22.5 tokens a second against 17.6, reads prompts 1.8 times more slowly
+EIGHT_BIT_ON: Final[bool] = True  # writes 22.5 tokens/s against 17.6, reads 1.8 times slower
 
 
 @dataclass
