@@ -1,0 +1,29 @@
+{
+  "engine_commit": "242c6dde6bea2b5109533d5bc8df8a0d813cb55c",
+  "tests": [
+    "tiny_app_server",
+    "tiny_chat",
+    "tiny_chat_fields",
+    "tiny_context_limit",
+    "tiny_drafter",
+    "tiny_drafter_routes",
+    "tiny_fairness",
+    "tiny_http",
+    "tiny_kv_fp8",
+    "tiny_kv_pool",
+    "tiny_memory_gate",
+    "tiny_prefix_store",
+    "tiny_repetition",
+    "tiny_request_span",
+    "tiny_sessions",
+    "tiny_structured",
+    "tiny_tokenizer"
+  ],
+  "results_sha256": "26459688a6e7e253f943a3f4e3f6fbb5617419771fd6d5dc365edf1de550fe3c",
+  "server_sha256": "c8f4f076527d00a85583985a680258f43adf95daf82b156dfddcc2998eb9daaa",
+  "ragon_build_key": "064c6b8c737f-1af3be4d0105",
+  "ragon_sha256": "45dda2e259034b5f691e886c0631e26c12b407645a745c2934299a720aba785d",
+  "ctest_exit": 0,
+  "started": "2026-12-27T23:56:31+00:00",
+  "finished": "2026-12-27T23:59:41+00:00"
+}
