@@ -38,6 +38,9 @@ part_nextest() {
     export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" HOME="$fixture/home"
     mkdir "$HOME"
     cd "$fixture/src/codex-rs"
+    # The leaf crates are members of the export only once the release build lists them (the step
+    # "Test the leaf ragon-rs crates" of release-build.yml): list the one tested here the same way.
+    sed -i 's|^members = \[|members = [\n    "ragon/image-search",|' Cargo.toml
     local program package log step line args
     for program in ragon-delegate:programs ragon-safegit:programs ragon-node-locator:programs ragon-image-search:launcher; do
         package=${program%:*} log=$RUN_EVIDENCE/${program%:*}
