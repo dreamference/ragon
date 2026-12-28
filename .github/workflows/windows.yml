@@ -155,7 +155,10 @@ jobs:
             grep -q '^test .* \.\.\. ok$' "$log.$crate"
           done
           grep -q '^test a_second_process_waits_for_the_lock_and_a_killed_holder_leaves_none \.\.\. ok$' "$log.automations"
-          ignored="$(grep -h '^test .* \.\.\. ignored' "$log".* | grep -v -E '^test (lock_holder_process|scheduled_cron_edits_its_worktree_through_the_real_app_server|windows_service_registration_records_one_run) \.\.\. ignored($|, )' || true)"
+          # The logs are named, not globbed: a log that cannot be read fails the step.
+          ignored="$(cat "$log.automations" "$log.automations-runner" "$log.automations-sched" |
+            { grep -v -E '^test (lock_holder_process|scheduled_cron_edits_its_worktree_through_the_real_app_server|windows_service_registration_records_one_run) \.\.\. ignored($|, )' || true; } |
+            { grep '^test .* \.\.\. ignored' || true; })"
           if [ -n "$ignored" ]; then
             printf 'unexpected ignored automations tests:\n%s\n' "$ignored" >&2
             exit 1
