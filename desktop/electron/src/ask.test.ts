@@ -270,6 +270,25 @@ describe("Ask folders", () => {
     }
   });
 
+  it("accepts an Ask upload through a Windows web mapping and keeps it inside the Ask root (#4815)", async () => {
+    const home = scratch("win-web-upload");
+    const root = path.join(home, "ask");
+    const folder = newFolder(root);
+    fs.writeFileSync(path.join(root, "web-question"), path.basename(folder));
+    const data = Buffer.from("notes").toString("base64");
+    const upload = { thread: "web-question", name: "notes.txt", kind: "file" as const, data };
+    const saved = writeUpload(root, upload);
+    expect(saved.path).toBe(path.join(folder, "notes.txt"));
+    expect(fs.readFileSync(saved.path, "utf8")).toBe("notes");
+
+    fs.writeFileSync(path.join(root, "outside"), "D:\\Other\\question");
+    expect(() => writeUpload(root, { ...upload, thread: "outside" })).toThrow(/not one/);
+    const { isDirectAskChild } = await import("./ask");
+    const windowsRoot = "C:\\Users\\Example\\.ragon\\ask";
+    expect(isDirectAskChild(windowsRoot, "c:\\users\\example\\.RAGON\\Ask\\q-1", path.win32)).toBe(true);
+    expect(isDirectAskChild(windowsRoot, "C:\\Users\\Example\\.ragon\\ask-old\\q-1", path.win32)).toBe(false);
+  });
+
   it("take attachments within the caps, under safe names, never over a file", () => {
     const home = scratch("upload");
     const root = path.join(home, "ask");
