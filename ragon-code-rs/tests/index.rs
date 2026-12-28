@@ -568,6 +568,74 @@ fn the_sandbox_holds_against_a_hostile_build_script() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn rust_sandbox_reads_sibling_crates_without_exposing_the_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("repo");
+    std::fs::create_dir_all(root.join("cli")).unwrap();
+    std::fs::create_dir_all(root.join("core")).unwrap();
+    std::fs::write(
+        root.join("cli/Cargo.toml"),
+        "[package]\nname = \"cli\"\n[dependencies]\ncore = { path = \"../core\" }\n",
+    )
+    .unwrap();
+    std::fs::write(root.join("core/Cargo.toml"), "[package]\nname = \"core\"\n").unwrap();
+    std::fs::write(dir.path().join("outside"), "outside the repository").unwrap();
+    std::os::unix::fs::symlink("../../outside", root.join("cli/linked-outside")).unwrap();
+    let repo = git_repo(&root);
+    let tools = plan::Tools {
+        scip: Some("/bin/true".into()),
+        rust_analyzer: Some(("/bin/true".into(), "/usr/bin".into(), "/usr/bin".into())),
+        codebase_memory: None,
+        scip_python: None,
+        scip_typescript: None,
+        scip_clang: None,
+        scip_go: None,
+        scip_java: None,
+        java_build_tools: vec![],
+        scip_dotnet: None,
+    };
+    let target = plan::detect(&repo)
+        .into_iter()
+        .find(|t| t.indexer == "rust-analyzer" && t.root == "cli")
+        .unwrap();
+    let mut run = plan::exact_run(
+        &repo,
+        &ragon_code::config::Settings::default(),
+        &tools,
+        &target,
+        0,
+    )
+    .unwrap();
+    assert!(run.spec.read_only.contains(&root));
+    assert!(!run
+        .spec
+        .read_only
+        .iter()
+        .any(|path| root.starts_with(path) && *path != root));
+    let args = sandbox::bwrap_args(&run.spec);
+    assert!(!args.windows(3).any(|args| args == ["--ro-bind", "/", "/"]));
+
+    // Run the same sandbox with an inert check instead of invoking rust-analyzer.
+    run.spec.home = dir.path().to_path_buf();
+    run.spec.scratch = dir.path().join("scratch");
+    run.spec.cwd = root.join("cli");
+    run.spec.env.retain(|(key, _)| key == "PATH");
+    run.spec.argv = vec![
+        "/bin/sh".into(),
+        "-ec".into(),
+        "test -r ../core/Cargo.toml; test ! -r ../../outside; test ! -r linked-outside; if touch ../core/new-file 2>/dev/null; then exit 1; fi".into(),
+    ];
+    let output = run_sandboxed(&run.spec);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!root.join("core/new-file").exists());
+}
+
 /// The sandbox command itself, with a hostile shell script and no indexer: the repository stays
 /// as it was, the home directory is empty, and a loopback listener of the test is never reached.
 /// Needs bwrap with user namespaces; a lane that is meant to have it sets `CI` and so fails
