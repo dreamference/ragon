@@ -861,7 +861,10 @@ pub async fn status_line(primary: &Primary) -> (String, i32) {
     if primary.primary_name() != node {
         suffix = format!(" (accounts kept by {})", primary.primary_name());
     }
-    if matches!(me, Me::Refused) && !key_only {
+    if matches!(me, Me::Refused) {
+        if key_only {
+            return (format!("API key refused at {node}{suffix}. Run ragon login."), 1);
+        }
         // Neither the launcher nor Codex can refresh it: saying "signed in" would be wrong (G3).
         return (format!("Session expired at {node}{suffix}. Run ragon login."), 1);
     }
@@ -1116,25 +1119,8 @@ async fn sessions(primary: &Primary, revoke: Option<&str>, io: &mut Io<'_>) -> a
     // The accounts service's shape (accounts_store.py `sessions`, accounts_oauth.py `session_list`):
     // {"sessions": [{"id": <integer>, "client_id", "machine", "created", "last_use": <number|null>, "current"}]}.
     let sessions = doc.get("sessions").and_then(Value::as_array).cloned().or_else(|| doc.as_array().cloned()).unwrap_or_default();
-    let text = |item: &Value, keys: &[&str], missing: &str| {
-        keys.iter()
-            .find_map(|key| match item.get(*key) {
-                Some(Value::String(value)) => Some(value.clone()),
-                Some(Value::Number(value)) => Some(value.to_string()),
-                _ => None,
-            })
-            .unwrap_or_else(|| missing.to_string())
-    };
     for item in sessions {
-        let mark = if item.get("current").and_then(Value::as_bool).unwrap_or(false) { "  (this session)" } else { "" };
-        writeln!(
-            io.out,
-            "session {}  {}  {}  last used {}{mark}",
-            text(&item, &["id"], "-"),
-            text(&item, &["machine"], "-"),
-            text(&item, &["client_id", "client"], "-"),
-            text(&item, &["last_use", "last_used"], "never")
-        )?;
+        writeln!(io.out, "{}", super::slash::session_line(&item))?;
     }
     Ok(0)
 }

@@ -148,7 +148,7 @@ pub fn plan(cmd: &str, args: &str, user: Option<&str>) -> Plan {
         // Another blank would belong to one of the two passwords, and nothing says to which.
         ("password", [current, new]) if args.trim_start().chars().filter(|c| c.is_whitespace()).count() == 1 => ask("POST", "/ragon/v1/users/me/password".into(), Some(json!({"current": current, "new": new}))),
         ("password", _) => usage("/password <current> <new>  (no other blanks; an empty password: ragon login)"),
-        ("apikey", []) => ask("GET", "/ragon/v1/users/me/keys".into(), None),
+        ("apikey", [] | ["list"]) => ask("GET", "/ragon/v1/users/me/keys".into(), None),
         ("apikey", ["new"]) => ask("POST", "/ragon/v1/users/me/keys".into(), Some(json!({}))),
         ("apikey", ["new", name]) if name_ok(name) => ask("POST", "/ragon/v1/users/me/keys".into(), Some(json!({"name": name}))),
         ("apikey", ["revoke", name]) if name_ok(name) => ask("DELETE", format!("/ragon/v1/users/me/keys/{}", url_name(name)), None),
@@ -170,6 +170,52 @@ pub fn plan(cmd: &str, args: &str, user: Option<&str>) -> Plan {
     }
 }
 
+fn terminal_text(value: &str) -> String {
+    value.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') { ' ' } else { c }).collect()
+}
+
+fn label(row: &Value, fields: &[&str]) -> String {
+    fields.iter().find_map(|field| match row.get(field)? {
+        Value::String(value) => Some(terminal_text(value)),
+        Value::Number(value) => Some(value.to_string()),
+        _ => None,
+    }).unwrap_or_else(|| "-".into())
+}
+
+fn last_use(row: &Value) -> String {
+    row.get("last_use").or_else(|| row.get("last_used")).and_then(Value::as_f64)
+        .and_then(|seconds| chrono::DateTime::from_timestamp(seconds.floor() as i64, 0))
+        .map_or_else(|| "never".into(), |date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+}
+
+pub(super) fn session_line(row: &Value) -> String {
+    let id = label(row, &["id"]);
+    if row.get("chat_kind").is_some() {
+        return format!("binding {id}  {}  {}", label(row, &["chat_kind"]), label(row, &["chat_identity"]));
+    }
+    let mark = if row.get("current").and_then(Value::as_bool) == Some(true) { "  (this session)" } else { "" };
+    format!("session {id}  {}  {}  last used {}{mark}", label(row, &["machine"]), label(row, &["client_id", "client"]), last_use(row))
+}
+
+fn list_field(cmd: &str) -> Option<&'static str> {
+    match cmd { "sessions" => Some("sessions"), "users" => Some("users"), "apikey" => Some("keys"), _ => None }
+}
+
+fn list_lines(cmd: &str, rows: &[Value]) -> Vec<String> {
+    if rows.is_empty() { return vec![strings::t(Key::NothingToShow).to_string()]; }
+    rows.iter().map(|row| match cmd {
+        "sessions" => session_line(row),
+        "users" => {
+            let name = label(row, &["username", "name"]);
+            let role = label(row, &["role"]);
+            let mut line = format!("name={name}  role={role}");
+            if row.get("last_use").is_some() { line.push_str(&format!("  last used {}", last_use(row))); }
+            line
+        }
+        _ => format!("key {}  last used {}", label(row, &["name"]), last_use(row)),
+    }).collect()
+}
+
 fn describe(value: &Value) -> String {
     match value {
         Value::Object(map) => map
@@ -189,7 +235,7 @@ pub fn render(cmd: &str, status: u16, body: &str) -> Vec<String> {
         .as_ref()
         .and_then(|v| v.pointer("/error/message").or_else(|| v.get("error")).or_else(|| v.get("message")))
         .and_then(Value::as_str)
-        .map(str::to_string);
+        .map(terminal_text);
     // `/users` also answers 403 for a wrong password, which its own message says.
     let code = json.as_ref().and_then(|v| v.pointer("/error/code")).and_then(Value::as_str);
     match status {
@@ -197,6 +243,11 @@ pub fn render(cmd: &str, status: u16, body: &str) -> Vec<String> {
         401 => return vec![strings::t(Key::SessionEnded).to_string()],
         403 if cmd == "users" && code.is_none_or(|code| code == "forbidden") => return vec![strings::t(Key::NeedsAdmin).to_string()],
         _ => return vec![format!("/{cmd}: {}", message.unwrap_or_else(|| strings::fmt(Key::NodeAnswered, &[&status.to_string()])))],
+    }
+    if let (Some(field), Some(value)) = (list_field(cmd), &json)
+        && let Some(rows) = value.get(field).or_else(|| value.is_array().then_some(value))
+    {
+        return list_lines(cmd, rows.as_array().map(Vec::as_slice).unwrap_or_default());
     }
     let mut lines = match json {
         Some(Value::Array(items)) if items.is_empty() => vec![strings::t(Key::NothingToShow).to_string()],
@@ -267,6 +318,11 @@ pub fn command(cmd: &str, args: &str) -> Vec<String> {
         return vec![strings::t(Key::NoAccounts).to_string()];
     };
     match send(&gate, &request) {
+        Ok((200..=299, body)) if request.method == "GET" && list_field(cmd).is_some() => {
+            let doc: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+            let rows = doc.get(list_field(cmd).unwrap()).unwrap_or(&doc).as_array();
+            list_lines(cmd, rows.map(Vec::as_slice).unwrap_or_default())
+        }
         Ok((status, body)) => render(cmd, status, &body),
         Err(error) => vec![format!("/{cmd}: {error}")],
     }

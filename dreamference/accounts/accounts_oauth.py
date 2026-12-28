@@ -1147,6 +1147,9 @@ class AccountsOauth:
         if found is None:
             return self.unauthorized()
         user, sid = found
+        binding = re.fullmatch(r"/ragon/v1/users/me/sessions/binding-([0-9a-f]{16})", route)
+        if binding:
+            return self.only(method, DELETE) or self.remove_binding(headers, binding[1])
         match = SESSION_PATH.match(route)
         if match:
             return self.only(method, DELETE) or self.end_session(user, int(match.group(1)))
@@ -1326,6 +1329,9 @@ class AccountsOauth:
         return [
             {**session, "current": session["id"] == current}
             for session in self.store.sessions(user["user_id"])
+        ] + [
+            {**binding, "id": f"binding-{binding['id']}"}
+            for binding in self.bindings.list(user["user_id"])
         ]
 
     def step_up_check(
