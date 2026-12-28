@@ -64,19 +64,48 @@ const realDir = (folder: string): string | null => {
   }
 };
 
+/** Whether the resolved folder is a direct child, using the platform's path comparison. */
+export function isDirectAskChild(root: string, folder: string, paths = path): boolean {
+  return paths.relative(root, paths.dirname(folder)) === "";
+}
+
 /** Whether a path is one of the Ask folders: a folder whose parent is the root itself. */
 export function isFolder(root: string, folder: string): boolean {
   const real = realDir(folder);
   const realRoot = realDir(root);
-  return real !== null && realRoot !== null && path.dirname(real) === realRoot;
+  return real !== null && realRoot !== null && isDirectAskChild(realRoot, real);
+}
+
+/** Reads the small basename file written by the web host on Windows. */
+function mappedFolder(root: string, link: string): string | null {
+  let fd: number | undefined;
+  try {
+    const entry = fs.lstatSync(link, { bigint: true });
+    if (!entry.isFile() || entry.size > 128n) return null;
+    const c = fs.constants;
+    fd = fs.openSync(link, c.O_RDONLY | (c.O_NOFOLLOW ?? 0) | (c.O_NONBLOCK ?? 0));
+    const opened = fs.fstatSync(fd, { bigint: true });
+    if (!opened.isFile() || !sameEntry(entry, opened)) return null;
+    const bytes = Buffer.alloc(129);
+    const used = fs.readSync(fd, bytes);
+    if (used === bytes.length || BigInt(used) !== opened.size) return null;
+    const basename = bytes.toString("utf8", 0, used).trim();
+    return validThreadId(basename) ? realDir(path.join(root, basename)) : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }
 
 /** The folder of an Ask thread, or null for any other thread. */
 export function folderOf(root: string, threadId: string): string | null {
   if (!validThreadId(threadId)) return null;
-  const folder = realDir(path.join(root, threadId));
   const realRoot = realDir(root);
-  return folder !== null && realRoot !== null && path.dirname(folder) === realRoot ? folder : null;
+  if (realRoot === null) return null;
+  const link = path.join(realRoot, threadId);
+  const folder = realDir(link) ?? mappedFolder(realRoot, link);
+  return folder !== null && isDirectAskChild(realRoot, folder) ? folder : null;
 }
 
 /**
