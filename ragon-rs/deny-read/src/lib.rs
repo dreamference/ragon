@@ -83,8 +83,8 @@ pub trait Os {
     fn open_record(&self, path: &Path, kind: Kind, inside: Option<&Self::Object>) -> io::Result<Self::Object>;
     /// The names in an open folder, whatever its path leads to now.
     fn names(&self, folder: &Self::Object) -> io::Result<Vec<OsString>>;
-    /// Whether the principal is kept from writing in this folder, by whatever entry.
-    fn guarded(&self, folder: &Self::Object) -> io::Result<bool>;
+    /// Whether the principal is kept from writing in this folder or this file, by whatever entry.
+    fn guarded(&self, record: &Self::Object) -> io::Result<bool>;
     /// Whether nobody of the principal can change this record, take it away or give out rights to it. A
     /// folder needs an entry of its own for that, which holds for what is in it too.
     fn protected(&self, record: &Self::Object) -> io::Result<bool>;
@@ -100,6 +100,10 @@ struct Ledger {
     /// Paths of the old list that the user was not told about yet.
     #[serde(default)]
     old: Vec<PathBuf>,
+    /// The folder of the leases was not protected, and has no lease yet that says so. Kept here because
+    /// a ledger that is lost takes nothing off either.
+    #[serde(default)]
+    doubt: bool,
 }
 
 /// A denial that Ragon added, or was about to.
@@ -129,9 +133,11 @@ pub fn sync_with<O: Os>(
     let mut ledger = load(&ledger_path, note)?;
     // Open until the leases are read, so that every look at them is at the same folder. Without them
     // nothing is taken off, and the old list waits: its doubt could not be written down.
-    let records = Records::prepare(os, &folder, !ledger.added.is_empty(), os.uptime());
-    if let Ok(records) = &records {
-        take_over_old_list(codex_home, sid, &mut ledger, &ledger_path, records, os.uptime(), note)?;
+    let mut records = open_records(os, &folder, &mut ledger, &ledger_path);
+    if let Ok(opened) = &records
+        && let Some(error) = take_over_old_list(os, codex_home, sid, &mut ledger, &ledger_path, opened, note)?
+    {
+        records = Err(error);
     }
 
     let mut objects: Vec<Wanted<O::Object>> = Vec::new();
@@ -213,6 +219,35 @@ struct Wanted<T> {
     identity: String,
     names: Vec<PathBuf>,
     missing: bool,
+}
+
+/// The leases, in a folder that is protected. If it was not until now, every denial that somebody may
+/// rely on is in doubt. The ledger says so from before the folder gets its entry until the folder does.
+fn open_records<O: Os>(
+    os: &O,
+    folder: &Path,
+    ledger: &mut Ledger,
+    ledger_path: &Path,
+) -> io::Result<Records<O::Object>> {
+    let records = Records::prepare(os, folder, |parent| {
+        if ledger.added.is_empty() || ledger.doubt {
+            return Ok(());
+        }
+        // Or the sandbox could take the doubt out again. The new file is looked at too.
+        if !os.guarded(parent)? {
+            return lease::may_write(folder);
+        }
+        ledger.doubt = true;
+        store(ledger_path, ledger)?;
+        let noted = os.open_record(ledger_path, Kind::File, Some(parent))?;
+        if os.guarded(&noted)? { Ok(()) } else { lease::may_write(ledger_path) }
+    })?;
+    if ledger.doubt {
+        records.doubt_everything(os, os.uptime())?;
+        ledger.doubt = false;
+        store(ledger_path, ledger)?;
+    }
+    Ok(records)
 }
 
 /// Takes off every denial of the ledger that is not wanted and that nothing can rely on.
@@ -342,16 +377,16 @@ fn look_at(note: &dyn Fn(&str), path: &Path, sid: &str, why: &str) {
 /// Codex's own list names this principal after a version before this one ran a command with denials.
 /// That version's commands have no lease, so every denial stays until a restart. The paths are taken
 /// over, to be named once, and the principal goes from the list: when it is there again, so was that
-/// version.
-fn take_over_old_list<T>(
+/// version. While the doubt cannot be written down the list stays as it is, and why is returned.
+fn take_over_old_list<O: Os>(
+    os: &O,
     codex_home: &Path,
     sid: &str,
     ledger: &mut Ledger,
     ledger_path: &Path,
-    records: &Records<T>,
-    uptime: u64,
+    records: &Records<O::Object>,
     note: &dyn Fn(&str),
-) -> io::Result<()> {
+) -> io::Result<Option<io::Error>> {
     #[derive(Deserialize, Serialize)]
     struct Old {
         principals: BTreeMap<String, Vec<PathBuf>>,
@@ -359,24 +394,31 @@ fn take_over_old_list<T>(
     let path = codex_home.join(OLD_LEDGER);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(at("read", &path, error)),
     };
     let Ok(mut old) = serde_json::from_slice::<Old>(&bytes) else {
         note(&format!("{} cannot be read; every read denial stays until this PC is restarted", path.display()));
-        records.doubt_everything(uptime)?;
+        if let Err(error) = records.doubt_everything(os, os.uptime()) {
+            return Ok(Some(error));
+        }
         return std::fs::rename(&path, path.with_extension("unreadable.json"))
+            .map(|()| None)
             .map_err(|error| at("set aside", &path, error));
     };
-    let Some(paths) = old.principals.remove(sid) else { return Ok(()) };
-    records.doubt_everything(uptime)?;
+    let Some(paths) = old.principals.remove(sid) else { return Ok(None) };
+    if let Err(error) = records.doubt_everything(os, os.uptime()) {
+        return Ok(Some(error));
+    }
     for old in paths {
         if !ledger.old.contains(&old) {
             ledger.old.push(old);
         }
     }
     store(ledger_path, ledger)?;
-    std::fs::write(&path, serde_json::to_vec_pretty(&old)?).map_err(|error| at("write", &path, error))
+    // The sandbox can write in the folder of this list.
+    replace(&path, &serde_json::to_vec_pretty(&old)?).map_err(|error| at("write", &path, error))?;
+    Ok(None)
 }
 
 /// Names each denial that only the old list knows, once no profile asks for it: whether the sandbox
@@ -425,12 +467,22 @@ fn load(path: &Path, note: &dyn Fn(&str)) -> io::Result<Ledger> {
 }
 
 fn store(path: &Path, ledger: &Ledger) -> io::Result<()> {
+    replace(path, &serde_json::to_vec_pretty(ledger)?).map_err(|error| at("write", path, error))
+}
+
+/// Writes a file whole or not at all, and always a new one: whatever has its name, or the name it has
+/// while it is written, may be a link or a file that somebody else prepared.
+fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let new = path.with_extension("new");
-    let mut file = File::create(&new)?;
-    io::Write::write_all(&mut file, &serde_json::to_vec_pretty(ledger)?)?;
+    match std::fs::remove_file(&new) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut file = File::options().write(true).create_new(true).open(&new)?;
+    io::Write::write_all(&mut file, bytes)?;
     file.sync_all()?;
     drop(file);
-    std::fs::rename(&new, path).map_err(|error| at("write", path, error))
+    std::fs::rename(&new, path)
 }
 
 fn at(what: &str, path: &Path, error: io::Error) -> io::Error {

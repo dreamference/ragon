@@ -136,10 +136,8 @@ fn create(folder: &Path, paths: &[PathBuf], uptime: u64) -> io::Result<(PathBuf,
 
 /// Writes a lease that nobody holds, whole or not at all.
 fn renew(path: &Path, paths: Vec<PathBuf>, uptime: u64) -> io::Result<()> {
-    let new = path.with_extension("new");
     let text = serde_json::to_vec(&Text { paths, uptime })?;
-    std::fs::write(&new, [&[RUNS], text.as_slice()].concat())?;
-    std::fs::rename(&new, path)
+    crate::replace(path, &[&[RUNS], text.as_slice()].concat())
 }
 
 /// What the commands of all leases rely on.
@@ -148,6 +146,10 @@ pub(crate) struct Needs {
     pub paths: Vec<PathBuf>,
     /// A command that may rely on any path.
     pub anything: bool,
+}
+
+pub(crate) fn may_write<T>(path: &Path) -> io::Result<T> {
+    Err(io::Error::other(format!("the sandbox may write in {}", path.display())))
 }
 
 /// The folder of the leases and the one it is in, both open: neither can be moved or replaced meanwhile,
@@ -162,9 +164,14 @@ pub(crate) struct Records<T> {
 impl<T> Records<T> {
     /// Opens the folder, makes it if it is missing, and gives it an entry against the sandbox if it has
     /// none. A folder without one says nothing about commands that ran before, and neither does a new one
-    /// in the place of one that was lost: if there is a denial that somebody may rely on (`relied`),
-    /// everything is in doubt.
-    pub(crate) fn prepare<O: Os<Object = T>>(os: &O, parent: &Path, relied: bool, uptime: u64) -> io::Result<Self> {
+    /// in the place of one that was lost: `in_doubt` writes that down, outside the folder, before the
+    /// entry is there. After it nothing else tells of the doubt, and before it the sandbox could have
+    /// prepared any name in the folder, so nothing is written there.
+    pub(crate) fn prepare<O: Os<Object = T>>(
+        os: &O,
+        parent: &Path,
+        in_doubt: impl FnOnce(&T) -> io::Result<()>,
+    ) -> io::Result<Self> {
         let path = parent.join(FOLDER);
         let parent_path = parent.to_owned();
         let parent = os.open_record(parent, Kind::Folder, None)?;
@@ -175,24 +182,28 @@ impl<T> Records<T> {
         let folder = os.open_record(&path, Kind::Folder, Some(&parent))?;
         let records = Self { parent, parent_path, folder, path };
         if !os.protected(&records.folder)? {
-            // Written first: once the folder has its entry, nothing else tells of the doubt.
-            if relied {
-                records.doubt_everything(uptime)?;
-            }
+            in_doubt(&records.parent)?;
             os.protect(&records.folder)?;
+            // An entry is not enough in a folder that the sandbox owns.
+            if !os.protected(&records.folder)? {
+                return may_write(&records.path);
+            }
         }
         Ok(records)
     }
 
-    /// A lease of commands that nobody can tell anything about: every denial stays until a restart.
-    pub(crate) fn doubt_everything(&self, uptime: u64) -> io::Result<()> {
-        renew(&self.path.join("earlier-version"), Vec::new(), uptime)
+    /// A lease of commands that nobody can tell anything about: every denial stays until a restart. It
+    /// counts once it is seen to be a file of this folder that the sandbox cannot write.
+    pub(crate) fn doubt_everything<O: Os<Object = T>>(&self, os: &O, uptime: u64) -> io::Result<()> {
+        let path = self.path.join("earlier-version");
+        renew(&path, Vec::new(), uptime).map_err(|error| crate::at("write", &path, error))?;
+        let doubt = os.open_record(&path, Kind::File, Some(&self.folder))?;
+        if os.protected(&doubt)? { Ok(()) } else { may_write(&path) }
     }
 
     /// Reads the leases, and takes away those no command can rely on. The caller holds the ledger's lock.
     /// Nothing is read or taken away unless the sandbox can write none of it.
     pub(crate) fn needs<O: Os<Object = T>>(&self, os: &O, uptime: u64) -> io::Result<Needs> {
-        let may_write = |path: &Path| Err(io::Error::other(format!("the sandbox may write in {}", path.display())));
         if !os.guarded(&self.parent)? {
             return may_write(&self.parent_path);
         }
