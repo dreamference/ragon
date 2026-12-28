@@ -1441,3 +1441,61 @@ async fn a_stop_from_a_following_device_ends_the_command_of_the_stopped_turn_onl
         .collect();
     assert_eq!(ended, [json!("7")]);
 }
+
+#[tokio::test]
+async fn executed_send_ack_survives_disconnect_and_host_restart() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let scratch = scratch("ack-restart");
+    let (server, base) = hub(&scratch.0).await;
+    let state = &server.config.state_dir;
+    let (device, secret) = auth::add_device_of(state, "laptop", auth::DeviceKind::Sync).unwrap();
+    let owner = Caller { device, name: "laptop".into(), agent: true, scope: auth::Scope::Control };
+    let file = format!("rollout-2015-10-26T10-00-00-{T}.jsonl");
+    server.sync_store().unwrap().append(T, &owner, &Upload::first(&file), b"{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/work/project\"}}\n").unwrap();
+    let (phone_id, phone_token) = auth::add_device(state, "signal-phone").unwrap();
+    auth::set_scope(state, &phone_id, auth::Scope::Control).unwrap();
+    let phone = format!("{}={phone_token}", auth::DEVICE_COOKIE);
+    let hub_client = HubClient::new(&base, &secret).unwrap();
+    hub_client.host(json!({"host":"fixture","kind":"agent","holding":[T]}), 0).await.unwrap();
+    let (status, queued) = command(&base, &phone, json!({"kind":"send","thread":T,"text":"hello"})).await;
+    assert_eq!(status, 200, "{queued}");
+    let delivery = hub_client.host(json!({"host":"fixture","kind":"agent","holding":[T]}), 0).await.unwrap();
+    let id = delivery["commands"][0]["id"].as_u64().unwrap();
+
+    // A one-shot transport sends the hub's actual command and disconnects on the receipt POST.
+    let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let unreliable = HubClient::new(&format!("http://{}", listener.local_addr().unwrap()), &secret).unwrap();
+    let transport = tokio::spawn(async move {
+        let (mut poll, _) = listener.accept().await.unwrap();
+        let body = delivery.to_string();
+        let mut request = [0; 4096];
+        assert!(poll.read(&mut request).await.unwrap() > 0);
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        poll.write_all(response.as_bytes()).await.unwrap();
+        drop(poll);
+        let (mut receipt, _) = listener.accept().await.unwrap();
+        assert!(receipt.read(&mut request).await.unwrap() > 0);
+    });
+
+    let home = scratch.0.join("laptop");
+    let socket = scratch.0.join("first.sock");
+    let (mut heard_rx, _say) = fake_app_server(&socket).await;
+    let (host, _events) = Host::new(&home);
+    host.look(&[socket], &Settings::default()).await;
+    assert!(host.wait_for_commands(&unreliable, 0).await.is_err());
+    transport.await.unwrap();
+    heard(&mut heard_rx, |msg| msg["method"] == "turn/start").await;
+    assert!(!heard_so_far(&mut heard_rx).iter().any(|msg| msg["method"] == "turn/start"));
+    drop(host);
+
+    let socket = scratch.0.join("restarted.sock");
+    let (mut restarted_rx, _say) = fake_app_server(&socket).await;
+    let (restarted, _events) = Host::new(&home);
+    restarted.look(&[socket], &Settings::default()).await;
+    restarted.wait_for_commands(&hub_client, 0).await.unwrap();
+    let status: Value = reqwest::Client::new().get(format!("{base}/api/sync/commands/{id}"))
+        .header("Cookie", &phone).send().await.unwrap().json().await.unwrap();
+    assert_eq!(status["command"]["state"], "done", "{status}");
+    assert!(!heard_so_far(&mut restarted_rx).iter().any(|msg| msg["method"] == "turn/start" || msg["method"] == "turn/steer"));
+}
