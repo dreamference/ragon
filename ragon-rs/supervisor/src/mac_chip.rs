@@ -1,4 +1,4 @@
-//! The chip of a Mac node, for `server status` and Admin. M3 and M4 Macs are admitted as nodes
+//! The chip of a Mac node, for `server status` and Admin. M2, M3 and M4 Macs are admitted as nodes
 //! although Ragon was not tested on them, and every place that shows the node says so
 //! (`MAC_UNTESTED_NOTE` in install.sh, `untested` in release/fit-table.json).
 
@@ -6,7 +6,7 @@
 pub const UNTESTED: &str = "untested chip";
 
 /// The generations that the fit table marks `untested`.
-const UNTESTED_GENERATIONS: [u32; 2] = [3, 4];
+const UNTESTED_GENERATIONS: [u32; 3] = [2, 3, 4];
 
 /// Whether `brand` (`machdep.cpu.brand_string`) names a chip that is admitted untested.
 pub fn untested(brand: &str) -> bool {
@@ -42,11 +42,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_m3_and_an_m4_are_untested_and_no_other_chip_is() {
-        for brand in ["Apple M3", "Apple M3 Ultra", "Apple M4", "Apple M4 Pro", "Apple M4 Max\n"] {
+    fn an_m2_m3_or_m4_is_untested_and_no_other_chip_is() {
+        for brand in ["Apple M2 Ultra", "Apple M3", "Apple M3 Ultra", "Apple M4", "Apple M4 Pro", "Apple M4 Max\n"] {
             assert!(untested(brand), "{brand}");
         }
-        let others = ["Apple M1", "Apple M2 Ultra", "Apple M5", "Apple M5 Max", "Apple M30", "Apple M45 Pro"];
+        let others = ["Apple M1", "Apple M5", "Apple M5 Max", "Apple M30", "Apple M45 Pro"];
         for brand in others.into_iter().chain(["Apple M", "Apple", "", "Intel(R) Core(TM) M3", "é"]) {
             assert!(!untested(brand), "{brand}");
         }
@@ -57,7 +57,7 @@ mod tests {
         assert_eq!(status_line(Some("Apple M4 Pro")), "chip: Apple M4 Pro (untested chip)");
         assert_eq!(status_line(Some("Apple M3 Max")), "chip: Apple M3 Max (untested chip)");
         assert_eq!(status_line(Some("Apple M5 Max")), "chip: Apple M5 Max");
-        assert_eq!(status_line(Some("Apple M2 Ultra")), "chip: Apple M2 Ultra");
+        assert_eq!(status_line(Some("Apple M2 Ultra")), "chip: Apple M2 Ultra (untested chip)");
         assert_eq!(status_line(None), "chip: unknown");
     }
 
