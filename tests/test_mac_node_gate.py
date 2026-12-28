@@ -36,6 +36,7 @@ ROW = re.compile(r"^\| (G\d+) \| (\w+) \| (.*) \|$", re.MULTILINE)
 # The spec's thresholds; a change here is a visible loosening or tightening (spec §8).
 THRESHOLDS = {
     "GATE_MEMORY_GB": "128",
+    "RELEASE12_MEMORY_GB": "64",
     "M3_HOST_GAP_MS_MAX": "1",
     "M3_DECODE_BYTE_MODEL_FRACTION_MIN": "0.90",
     "M4_PREFILL_PROMPT_TOKENS_MIN": "35000",
@@ -563,6 +564,25 @@ def test_release12_stage_requires_exactly_its_named_mac_rows(
     answer = re.search(r"^\| ANSWER \| (\w+) \|", report, re.MULTILINE)
     assert answer, report
     assert answer[1] == ("fail" if broken == "answer" else "pass")
+
+
+@pytest.mark.parametrize(
+    ("stage", "gib", "status", "said"),
+    [
+        ("release12", 64, "pass", "memory=64GB>=64GB"),
+        ("release12", 48, "fail", "memory=48GB<64GB"),
+        ("short", 64, "fail", "memory=64GB<128GB"),
+        ("full", 64, "fail", "memory=64GB<128GB"),
+    ],
+)
+def test_only_release12_takes_a_64_gb_mac(  # noqa: PLR0913 - one per column of the table
+    tmp_path: Path, stand_in: str, stage: str, gib: int, status: str, said: str
+) -> None:
+    """The 0.9.12 stage gates a 64 GB node, and says what it measured; the other stages keep 128 GB."""
+    env = _mac_stand_ins(tmp_path, str(gib * 2**30), "root", boottime=_boottime(46))
+    _, rows, _ = _gate(tmp_path, "--stage", stage, "--engine-url", stand_in, env_extra=env)
+    assert rows["G1"][0] == status, rows["G1"]
+    assert said in rows["G1"][1]
 
 
 def test_short_stage_requires_mac_engine_kill(tmp_path: Path, stand_in: str) -> None:
