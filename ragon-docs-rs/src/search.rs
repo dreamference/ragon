@@ -267,14 +267,6 @@ impl Searcher {
             .iter()
             .map(|i| Ok((*i, allowed_docs(&self.opened[*i].conn, filters)?)))
             .collect::<Result<_>>()?;
-        let depth = if filters.path_glob.is_some()
-            || filters.kind.is_some()
-            || filters.modified_after.is_some()
-        {
-            DEPTH * 10
-        } else {
-            DEPTH
-        };
         let keep = |i: usize, doc: i64| allowed[&i].as_ref().is_none_or(|set| set.contains(&doc));
 
         // Keyword lists, merged across collections by BM25 score (lower is better in SQLite).
@@ -292,19 +284,23 @@ impl Searcher {
             .join(" OR ");
         for &i in &chosen {
             let conn = &self.opened[i].conn;
+            let eligible = allowed[&i]
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
             if !words_query.is_empty() {
-                for (id, doc, score) in bm25(conn, "chunks_fts", &words_query, depth)? {
-                    if keep(i, doc) {
-                        lexical.push(((i, id), score));
-                    }
-                }
+                lexical.extend(
+                    bm25(conn, "chunks_fts", &words_query, eligible.as_deref())?
+                        .into_iter()
+                        .map(|(id, score)| ((i, id), score)),
+                );
             }
             if !grams_query.is_empty() {
-                for (id, doc, score) in bm25(conn, "chunks_cjk", &grams_query, depth)? {
-                    if keep(i, doc) {
-                        trigram.push(((i, id), score));
-                    }
-                }
+                trigram.extend(
+                    bm25(conn, "chunks_cjk", &grams_query, eligible.as_deref())?
+                        .into_iter()
+                        .map(|(id, score)| ((i, id), score)),
+                );
             }
         }
         lexical.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -448,15 +444,33 @@ pub fn join_overlapping(first: &str, second: &str) -> String {
     format!("{first}\n{second}")
 }
 
-fn bm25(conn: &Connection, table: &str, query: &str, depth: usize) -> Result<Vec<(i64, i64, f64)>> {
+fn bm25(
+    conn: &Connection,
+    table: &str,
+    query: &str,
+    eligible: Option<&str>,
+) -> Result<Vec<(i64, f64)>> {
+    // Bind the set as one value so large collections do not hit SQLite's parameter limit.
+    let filter = if eligible.is_some() {
+        " AND c.doc_id IN (SELECT value FROM json_each(?3))"
+    } else {
+        ""
+    };
     let sql = format!(
-        "SELECT f.rowid, c.doc_id, bm25({table}, 2.0, 1.0, 1.0) AS s FROM {table} f JOIN chunks c ON c.id = f.rowid JOIN documents d ON d.id = c.doc_id WHERE d.status = 'ok' AND {table} MATCH ? ORDER BY s LIMIT ?"
+        "SELECT f.rowid, bm25({table}, 2.0, 1.0, 1.0) AS s FROM {table} f
+         JOIN chunks c ON c.id = f.rowid JOIN documents d ON d.id = c.doc_id
+         WHERE d.status = 'ok' AND {table} MATCH ?1{filter} ORDER BY s LIMIT ?2"
     );
     let mut stmt = conn.prepare_cached(&sql)?;
-    let rows = stmt.query_map(rusqlite::params![query, depth as i64], |r| {
-        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-    })?;
-    Ok(rows.filter_map(|r| r.ok()).collect())
+    let mut rows = match eligible {
+        Some(ids) => stmt.query(rusqlite::params![query, DEPTH as i64, ids])?,
+        None => stmt.query(rusqlite::params![query, DEPTH as i64])?,
+    };
+    let mut ranked = Vec::new();
+    while let Some(row) = rows.next()? {
+        ranked.push((row.get(0)?, row.get(1)?));
+    }
+    Ok(ranked)
 }
 
 fn load_vectors(conn: &Connection, dim: usize) -> Result<Vec<(i64, Vec<f32>)>> {
@@ -605,7 +619,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "bug #4856"]
     fn filtered_keyword_hit_below_cutoff() -> Result<()> {
         use crate::chunk::Chunk;
 
