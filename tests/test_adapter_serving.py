@@ -2445,7 +2445,7 @@ def test_a_start_does_not_keep_the_one_of_another_port_waiting(
     install()
     mgr, _ = quiet_server(monkeypatch, engines)
     monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
-    with a_start_that_is_held(monkeypatch, mgr, once_docker_runs):
+    with a_start_that_is_held(monkeypatch, mgr, as_it_prepares):
         mgr.start_server(model=DEFAULT_MODEL_ALIAS, port=8001, background=False)
     assert "dreamference-vllm-8001" in engines
 
@@ -3853,25 +3853,29 @@ def between(monkeypatch, meanwhile):
 def test_two_starts_on_one_port_each_launch_what_they_prepared(
     request, monkeypatch, server, first, second, library
 ):
-    """#4214: the names on a launch line and the files behind them are one start's."""
+    """#4214: the names on a launch line and the files behind them are one start's.
+
+    #4349: the second start is refused while the first one runs, and has its turn after it.
+    """
     if library == "the gate's own":
         request.getfixturevalue("ordinary_account")
     elif sys.platform == "win32" and first == "ragon":
         pytest.skip("it needs the right to make symbolic links")
     version("rust", "2" * 40, b"the first start's")
-    seen = []
+    monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
+    refusals = []
 
     def another_start():
         version("rust", "3" * 40, b"the second start's")
         version("cpp", "4" * 40, b"cpp")
-        seen.append(given(server.start(second)))
+        with pytest.raises(SystemExit, match="Another start is running on port 8000") as refusal:
+            server.start(second)
+        refusals.append(refusal)
 
     between(monkeypatch, another_start)
-    seen.append(given(server.start(first)))
-    assert seen == [
-        {"rust": b"the second start's", "cpp": b"cpp"},
-        {"rust": b"the first start's"},
-    ]
+    assert given(server.start(first)) == {"rust": b"the first start's"}
+    assert len(refusals) == 1
+    assert given(server.start(second)) == {"rust": b"the second start's", "cpp": b"cpp"}
 
 
 @pytest.mark.usefixtures("airgap_off", "ordinary_account")
@@ -3880,21 +3884,32 @@ def test_two_starts_on_one_port_each_launch_what_they_prepared(
 def test_the_gate_lists_what_the_engine_behind_it_was_given(
     monkeypatch, server, gate_of, engine, other
 ):
-    """#4233: another start on the port wrote or withdrew the list before this engine ran."""
+    """#4233: another start on the port would write or withdraw the list before this engine ran.
+
+    #4349: it is refused before it touches the list.
+    """
     entry = version("rust", "2" * 40, b"the first start's")
+    monkeypatch.setattr(adapter_serving, "START_WAIT_S", 0.0, raising=False)
+    refusals = []
+
+    def refused_start():
+        with pytest.raises(SystemExit, match="Another start is running on port 8000") as refusal:
+            server.start(engine)
+        refusals.append(refusal)
 
     def another_start():
         if other == "another set":
             version("rust", "3" * 40, b"the second start's")
             version("cpp", "4" * 40, b"cpp")
-            server.start(engine)
+            refused_start()
             return
         with monkeypatch.context() as patch:
             patch.setattr(AdapterServing, "launch_adapters", classmethod(lambda _cls, _model: []))
-            assert given(server.start(engine)) == {}
+            refused_start()
 
     between(monkeypatch, another_start)
     assert given(server.start(engine)) == {"rust": b"the first start's"}
+    assert len(refusals) == 1
     listing = gate_of(server.gates[-1])()
     assert listing is not None, "the engine wants its key and its gate knows of none"
     paths = {name: adapter["path"] for name, adapter in listing["adapters"].items()}
