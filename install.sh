@@ -1273,7 +1273,8 @@ OPTIONAL="ragon-search ragon-fetch ragon-code ragon-automation-run-one ragon-res
 if [ -L "$INSTALL_DIR/bin" ] && [ ! -d "$INSTALL_DIR/bin" ]; then
     fail "$INSTALL_DIR/bin is a link to a folder that is not there. Nothing was downloaded or installed; make that folder, or remove the link, and run this again."
 fi
-for name in $REQUIRED $OPTIONAL; do
+# The optional ones are looked at again below, once it is known which of them the release carries.
+for name in $REQUIRED; do
     [ ! -d "$INSTALL_DIR/bin/$name" ] \
         || fail "$INSTALL_DIR/bin/$name is a folder, and a program of Ragon's goes there. Nothing was downloaded or installed; move it away, or set RAGON_INSTALL_DIR, and run this again."
 done
@@ -1962,6 +1963,13 @@ if [ -n "$(asset_url "$MIRROR_ASSET")" ]; then
         PLUGIN_MIRROR="$MIRROR_ASSET"
     fi
 fi
+
+# A folder at the name of a program that is about to be placed would swallow it. One at the name of a
+# program this release does not carry is left alone.
+for name in $INSTALLED; do
+    [ ! -d "$INSTALL_DIR/bin/$name" ] \
+        || fail "$INSTALL_DIR/bin/$name is a folder, and a program of Ragon's goes there. Nothing was installed; move it away, or set RAGON_INSTALL_DIR, and run this again."
+done
 
 # Everything is checked before anything is placed. Each file is renamed over the old one, so a
 # running session keeps its binary and a new one never sees a half-written file.
