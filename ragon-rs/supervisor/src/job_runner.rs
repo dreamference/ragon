@@ -903,6 +903,37 @@ mod tests {
     }
 
     #[test]
+    fn a_job_orphaned_before_its_commit_says_where_its_files_are() {
+        let store = temp_store("orphan-unsaved");
+        let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+        store
+            .update(&id, |r| {
+                r.set("status", Value::str("running"));
+                r.set("result_unsaved", Value::Bool(true));
+            })
+            .unwrap();
+        assert_eq!(runner(Store::new(store.root.clone()), FakeSpawner::default()).start(), vec![id.clone()]);
+        let rec = store.read(&id).unwrap();
+        let note = rec.get("note").and_then(Value::as_str).unwrap();
+        let tree = store.job_dir(&id).unwrap().join(TREE_DIR);
+        assert!(note.contains("restarted") && note.contains(&tree.display().to_string()), "{note}");
+        assert!(!store.mark_fetched(&id, "2026-11-25T10:02:00Z").unwrap());
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// The Linux node lists the key for an unsaved result only; the sender and the Mac node read the same.
+    #[test]
+    fn only_a_finished_job_is_listed_as_unsaved() {
+        for (status, unsaved, listed) in [("failed", true, true), ("failed", false, false), ("running", true, false)] {
+            let rec = Value::Object(vec![
+                ("status".into(), Value::str(status)),
+                ("result_unsaved".into(), if unsaved { Value::Bool(true) } else { Value::Null }),
+            ]);
+            assert_eq!(crate::job_cli::list_entry(&rec).get("result_unsaved").is_some(), listed, "{status} {unsaved}");
+        }
+    }
+
+    #[test]
     fn a_killed_job_keeps_an_unsaved_tree_unless_it_was_cancelled() {
         for cancelled in [false, true] {
             let store = temp_store(&format!("unsaved-{cancelled}"));
