@@ -1,14 +1,26 @@
 """Ragon 0.9.13 no longer has the Cline, Continue and OpenHands runners (tracker #5069)."""
 
 import importlib.util
+import io
+import json
 import os
+import re
+import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+from dreamference.admin.result_adapters import AdminResultAdapters
+from dreamference.admin.runner import AdminRunner
+from dreamference.advisor.native_model_server import NativeModelServer
 from dreamference.cli import dreamference_cli_controller as controller
 from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
-from dreamference.config.dreamference_config import DreamferenceConfig
+from dreamference.config import removed_runners
+from dreamference.config.dreamference_config import DEFAULT_DIFFUSION_MODEL, DreamferenceConfig
+from dreamference.hardware import ModelMatrixRegistry
+from dreamference.hardware.adapter_verifier import AdapterVerifier
+from dreamference.runner.codex_installer import CodexInstaller
 
 REMOVED = ("cline", "continue", "openhands")
 NOTICE = "runner was removed in Ragon 0.9.13"
@@ -155,3 +167,153 @@ def test_status_offers_none_of_them(
     help_text = DreamferenceCLIController.build_parser().format_help()
     for word in ("Cline", "Continue and", "OpenHands"):
         assert word not in help_text
+
+
+@pytest.mark.parametrize("source", ["file", "DREAMFERENCE_AGENT", "DREAMFERENCE_RUNNER"])
+def test_the_command_that_said_it_hands_over_without_the_old_name(
+    source: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The native start says the notice too, so `ragon-admin run` must not make it say it again."""
+    monkeypatch.delenv("DREAMFERENCE_AGENT", raising=False)
+    monkeypatch.delenv("DREAMFERENCE_RUNNER", raising=False)
+    config = tmp_path / "dreamference.toml"
+    config.write_text('agent_runner = "cline"\n' if source == "file" else "")
+    if source != "file":
+        monkeypatch.setenv(source, "cline")
+    monkeypatch.setattr(CodexInstaller, "install_if_missing", classmethod(lambda cls: True))
+    monkeypatch.setattr(CodexInstaller, "get_codex_executable", classmethod(lambda cls: "ragon"))
+    handed: list[dict[str, str]] = []
+    monkeypatch.setattr(subprocess, "call", lambda cmd, env: handed.append(env) or 0)
+    _run(["--config", str(config), "run", "hello"])
+    assert capsys.readouterr().err.count(NOTICE) == 1
+    assert [env.get("DREAMFERENCE_AGENT") for env in handed] == ["codex"]
+
+
+def test_the_advisor_asks_the_native_server_without_the_old_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DREAMFERENCE_AGENT", "cline")
+    handed: list[dict[str, str]] = []
+
+    def run(args: list[str], env: dict[str, str] | None = None, **_: Any) -> Any:
+        handed.append(dict(os.environ) if env is None else env)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    NativeModelServer._command("status")
+    assert handed[0]["DREAMFERENCE_AGENT"] == "codex"
+
+
+@pytest.mark.parametrize("name", [*REMOVED, "OpenHands"])
+@pytest.mark.parametrize("overridden", [False, True])
+def test_a_save_keeps_the_old_choice(
+    name: str, overridden: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("DREAMFERENCE_RUNNER", raising=False)
+    if overridden:
+        monkeypatch.setenv("DREAMFERENCE_AGENT", "codex")
+    else:
+        monkeypatch.delenv("DREAMFERENCE_AGENT", raising=False)
+    path = tmp_path / "dreamference.toml"
+    path.write_text(f'agent_runner = "{name}"\nnum_speculative_tokens = 7\n')
+    config = DreamferenceConfig(config_file=str(path))
+    config.num_speculative_tokens = 9
+    config.save_config()
+    saved = path.read_text()
+    assert f'agent_runner = "{name}"' in saved
+    assert "num_speculative_tokens = 9" in saved
+
+
+def test_a_blank_variable_names_no_runner(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A variable that is set, blank or not, wins over the file, as the native start reads it."""
+    path = tmp_path / "dreamference.toml"
+    path.write_text('agent_runner = "cline"\n')
+    monkeypatch.setenv("DREAMFERENCE_RUNNER", "openhands")
+    for value, removed in (("", None), ("codex", None), ("Continue", "continue")):
+        monkeypatch.setenv("DREAMFERENCE_AGENT", value)
+        assert DreamferenceConfig(config_file=str(path)).removed_runner == removed
+    monkeypatch.delenv("DREAMFERENCE_AGENT")
+    assert DreamferenceConfig(config_file=str(path)).removed_runner == "openhands"
+
+
+def _admin(action: str, inputs: dict[str, Any]) -> dict[str, Any]:
+    """One `ragon-admin admin-exec` request; stdout must hold its one JSON answer and no more."""
+    stdout = io.StringIO()
+    request = io.StringIO(json.dumps({"action": action, "inputs": inputs}))
+    assert AdminRunner.main(request, stdout) == 0
+    lines = stdout.getvalue().splitlines()
+    assert len(lines) == 1
+    answer: dict[str, Any] = json.loads(lines[0])
+    assert answer["ok"] is True, answer
+    return answer
+
+
+@pytest.fixture
+def admin_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The user's config file, naming a removed runner, as an Admin action reads it."""
+    monkeypatch.delenv("DREAMFERENCE_AGENT", raising=False)
+    monkeypatch.delenv("DREAMFERENCE_RUNNER", raising=False)
+    path = tmp_path / "config.toml"
+    path.write_text('agent_runner = "cline"\n')
+    monkeypatch.setenv("DREAMFERENCE_CONFIG_PATH", str(path))
+    monkeypatch.setattr(
+        "dreamference.config.config_path_resolver.ConfigPathResolver.user_path",
+        classmethod(lambda _cls: path),
+    )
+    monkeypatch.setattr(ModelMatrixRegistry, "diffusion_enabled", classmethod(lambda _cls: True))
+    # No model server is asked.
+    monkeypatch.setattr(AdapterVerifier, "served_base", classmethod(lambda _cls, *_a: None))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("action", "kind", "inputs"),
+    [
+        ("diffusion-model.set", "Outcome", {"name": DEFAULT_DIFFUSION_MODEL}),
+        ("adapter.list", "Report", {"available": False}),
+    ],
+)
+def test_admin_says_it_once_and_keeps_the_choice(
+    action: str,
+    kind: str,
+    inputs: dict[str, Any],
+    admin_config: Path,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    answer = _admin(action, inputs)
+    shown = AdminResultAdapters.adapt(kind, answer, AdminResultAdapters.Context(action=action))
+    assert json.dumps(shown).count(NOTICE) == 1
+    assert "Cline" in shown["summary"]
+    assert 'agent_runner = "cline"' in admin_config.read_text()
+    printed = capfd.readouterr()
+    assert NOTICE not in printed.out + printed.err
+    # Once the choice is gone, so is the notice.
+    admin_config.write_text("")
+    assert NOTICE not in json.dumps(_admin(action, inputs))
+
+
+def test_a_queued_admin_job_says_it_too(
+    admin_config: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def handler(_inputs: Any) -> dict[str, Any]:
+        DreamferenceConfig()
+        DreamferenceConfig()
+        return {"ok": True, "summary": "Saved.", "fields": {}}
+
+    monkeypatch.setattr(AdminRunner, "handler", classmethod(lambda _cls, _action: handler))
+    summary = AdminRunner._run_queued_action("diffusion-model.set", {})["summary"]
+    assert summary.startswith("Saved. ")
+    assert summary.count(NOTICE) == 1
+
+
+def test_the_native_start_has_the_same_names_and_words() -> None:
+    """The launcher is built without the Python tree, so it holds a copy, compared here."""
+    root = Path(__file__).resolve().parents[1]
+    source = (root / "ragon-rs" / "src" / "removed_runners.rs").read_text(encoding="utf-8")
+    table = source.split("REMOVED_RUNNERS", 1)[1].split(";\n", 1)[0]
+    names = dict(re.findall(r'\("([^"]+)", "([^"]+)"\)', table))
+    assert names == removed_runners.REMOVED_RUNNERS
+    assert f'"{removed_runners.SAVED_MESSAGE}"' in source
