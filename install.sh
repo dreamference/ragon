@@ -514,7 +514,8 @@ mac_change_remote_login() (
 mac_host_setup() {
     local ragon="$MAC_PREFIX/bin/ragon" code=0
     [ "$HOST_SETUP" = 1 ] || return 0
-    "$ragon" server --help 2>/dev/null < /dev/null | grep -q 'server setup' || return 0
+    # It answers with its usage as an error: on standard error, and with exit code 2.
+    case "$("$ragon" server --help 2>&1 < /dev/null || true)" in *"server setup"*) ;; *) return 0 ;; esac
     say ""
     if [ "$HOST_SETUP_YES" = 1 ]; then
         $SUDO "$ragon" server setup --yes < /dev/null || code=$?
