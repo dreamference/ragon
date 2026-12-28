@@ -10,7 +10,7 @@
   "platforms.type0": "NVIDIA DGX Spark (128 GB unified memory wey dey, Linux, text and picture input)",
   "platforms.type1": "Apple silicon Mac (M3 abi one wey new pass, with 48 GB abi more; for M5, by hand from 32 GB; full speed for M5; we never test M3 and M4; macOS 27.2+)",
   "platforms.type2": "Windows 11 for AMD Ryzen AI Max (Strix Halo, 64 GB abi 128 GB)",
-  "platforms.type3": "Linux for AMD Ryzen AI Max (Strix Halo, 128 GB, Ubuntu 24.04)",
+  "platforms.type3": "Linux wey dey run for AMD Ryzen AI Max (Strix Halo, 128 GB, Ubuntu 24.04)",
   "platforms.hardware": "DGX Spark and machines wey fit work with am",
   "platforms.hardware_note": "Dis machines get di same design as DGX Spark: di same chip and 128 GB of unified memory.",
   "platforms.node0": "NVIDIA DGX Spark",
