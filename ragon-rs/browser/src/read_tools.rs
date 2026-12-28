@@ -10381,14 +10381,15 @@ mod airgap_layers_tests {
         let served = |tool: &str, arguments: Value| {
             let input = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
                 "name": tool, "arguments": {}, "_meta": {"threadId": "thr-1"}}});
+            let mut out = Vec::new();
             let serve = crate::mcp::dispatch_with_firefox(
                 home.clone(), home.join("requirements.toml"), Arc::clone(&dispatcher), None,
             );
-            let mut out = Vec::new();
             crate::mcp::run_unattended(format!("{input}\n").as_bytes(), &mut out, |_, _, call| {
                 serve(tool, &arguments, call)
             })
             .unwrap();
+            drop(serve);
             let reply: Value = serde_json::from_slice(&out).unwrap();
             reply["result"]["content"].as_array().unwrap().iter()
                 .filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")
