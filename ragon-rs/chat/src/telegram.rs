@@ -100,6 +100,38 @@ pub struct TelegramApi {
 /// The largest file the Bot API lets a bot download.
 pub const DOWNLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 
+/// The most of one Bot API reply that is read: far above 100 updates of the longest messages.
+pub const REPLY_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// The most updates the Bot API hands out at once.
+const UPDATES_MAX: usize = 100;
+
+/// The body of `response`, or `None` when it is longer than `limit`, by the length it declares or
+/// by what has arrived: nothing past the limit is kept.
+async fn read_up_to(mut response: reqwest::Response, limit: u64) -> Result<Option<Vec<u8>>, reqwest::Error> {
+    if response.content_length().is_some_and(|length| length > limit) {
+        return Ok(None);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if (bytes.len() + chunk.len()) as u64 > limit {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Some(bytes))
+}
+
+/// A Bot API reply as JSON, read up to [`REPLY_LIMIT`].
+async fn read_reply(response: reqwest::Response) -> Result<Value, ApiError> {
+    let failed = |description: String| ApiError { description, retry_after: None, missing_method: false };
+    let bytes = read_up_to(response, REPLY_LIMIT)
+        .await
+        .map_err(|err| failed(err.without_url().to_string()))?
+        .ok_or_else(|| failed("Telegram's reply is larger than the bridge reads".to_string()))?;
+    serde_json::from_slice(&bytes).map_err(|err| failed(format!("Telegram's reply is not JSON: {err}")))
+}
+
 impl TelegramApi {
     /// `root` is `https://api.telegram.org`, or a test's stand-in.
     pub fn new(root: &str, token: &str) -> TelegramApi {
@@ -130,7 +162,7 @@ impl TelegramApi {
             .send()
             .await
             .map_err(|err| failed(err.without_url().to_string()))?;
-        let value: Value = response.json().await.map_err(|err| failed(err.without_url().to_string()))?;
+        let value = read_reply(response).await?;
         if value.get("ok") == Some(&Value::Bool(true)) {
             return Ok(value.get("result").cloned().unwrap_or(Value::Null));
         }
@@ -152,11 +184,10 @@ impl TelegramApi {
         if !response.status().is_success() {
             return Err(failed(format!("Telegram refused the download (HTTP {})", response.status().as_u16())));
         }
-        let bytes = response.bytes().await.map_err(|err| failed(err.without_url().to_string()))?;
-        if bytes.len() as u64 > DOWNLOAD_LIMIT {
-            return Err(failed("the file is larger than a bot may download".to_string()));
-        }
-        Ok(bytes.to_vec())
+        read_up_to(response, DOWNLOAD_LIMIT)
+            .await
+            .map_err(|err| failed(err.without_url().to_string()))?
+            .ok_or_else(|| failed("the file is larger than a bot may download".to_string()))
     }
 
     /// Calls a method. A `retry_after` answer is waited out and retried, up to three times.
@@ -187,7 +218,10 @@ impl TelegramApi {
         let failed = |err: reqwest::Error| ApiError { description: err.without_url().to_string(), retry_after: None, missing_method: false };
         let response = self.http.post(format!("{}/{method}", self.base)).json(params).timeout(timeout).send().await.map_err(failed)?;
         let status = response.status();
-        let body: Value = response.json().await.map_err(failed)?;
+        let body = read_reply(response).await?;
+        if method == "getUpdates" && body.get("result").and_then(Value::as_array).is_some_and(|updates| updates.len() > UPDATES_MAX) {
+            return Err(ApiError { description: "Telegram handed out more updates than it may".to_string(), retry_after: None, missing_method: false });
+        }
         if body.get("ok") == Some(&Value::Bool(true)) {
             return Ok(body.get("result").cloned().unwrap_or(Value::Null));
         }
