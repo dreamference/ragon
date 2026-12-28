@@ -16,6 +16,7 @@ name = "ragon_skills"
 path = "src/lib.rs"
 
 [dependencies]
+ragon-node-locator = { path = "../node-locator" }
 ragon-safegit = { path = "../safegit" }
 flate2 = "1.1.8"
 serde_yaml = "0.9"

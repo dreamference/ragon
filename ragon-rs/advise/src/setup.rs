@@ -31,8 +31,7 @@ pub fn state_dir() -> Option<PathBuf> {
     if let Some(dir) = var("RAGON_ADVISOR_STATE_DIR") {
         return Some(PathBuf::from(dir));
     }
-    let home = var("HOME").or_else(|| var("USERPROFILE"))?;
-    Some(PathBuf::from(home).join(".local/share/dreamference/advisor"))
+    Some(ragon_airgapped::home_dir()?.join(".local/share/dreamference/advisor"))
 }
 
 /// The digest `link.bind` holds: SHA-256 over the length-prefixed (8 bytes big-endian) parts tag, peer,

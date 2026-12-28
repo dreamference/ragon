@@ -42,7 +42,7 @@ diff --git a/codex-rs/login/src/auth/revoke.rs b/codex-rs/login/src/auth/revoke.
 diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
 --- a/codex-rs/login/src/server.rs
 +++ b/codex-rs/login/src/server.rs
-@@ -74,6 +74,32 @@
+@@ -74,6 +74,30 @@
  use tracing::warn;
  
  pub(super) const DEFAULT_ISSUER: &str = "https://auth.openai.com";
@@ -57,9 +57,7 @@ diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
 +        .or_else(|| {
 +            let home = std::env::var_os("CODEX_HOME")
 +                .map(std::path::PathBuf::from)
-+                .or_else(|| {
-+                    std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".codex"))
-+                })?;
++                .or_else(|| std::env::home_dir().map(|h| h.join(".codex")))?;
 +            let text = std::fs::read_to_string(home.join("config.toml")).ok()?;
 +            text.lines()
 +                .take_while(|l| !l.trim_start().starts_with('['))
@@ -75,7 +73,7 @@ diff --git a/codex-rs/login/src/server.rs b/codex-rs/login/src/server.rs
  const DEFAULT_PORT: u16 = 1455;
  // Keep in sync with the Codex CLI Hydra redirect URI allow-list.
  const FALLBACK_PORT: u16 = 1457;
-@@ -112,7 +138,7 @@
+@@ -112,7 +136,7 @@
          Self {
              codex_home,
              client_id,
