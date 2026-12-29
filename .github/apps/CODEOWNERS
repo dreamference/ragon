@@ -2024,3 +2024,6 @@
 /runs/5240-amd.sh @dreamference/nodes
 /runs/852.sh @dreamference/nodes
 /runs/5240.sh @dreamference/nodes
+/tests/windows/test-signature.tests.ps1            @dreamference/release
+/tests/windows/install-signature.tests.ps1         @dreamference/release
+/runs/4889.ps1                                     @dreamference/release

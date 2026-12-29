@@ -796,20 +796,6 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
 }
 '@
                 "Find-SshKeygen" = '{ return $global:RagonProofHost.Keygen }'
-                "Test-Signature" = @'
-{
-    $OutFile = Join-Path (Split-Path -Parent $Signers) "verify.out"
-    if ($IsLinux -or $IsMacOS) {
-        & /bin/sh -c 'msg=$1; shift; exec "$@" < "$msg"' sh $Message $Keygen -Y verify -f $Signers -I ragon-release -n $Namespace -s $Signature > $OutFile 2>&1
-        $script:VerifyOutput = (Get-Content -LiteralPath $OutFile -Raw -ErrorAction SilentlyContinue).Trim()
-        return ($LASTEXITCODE -eq 0)
-    }
-    $Arguments = "-Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`""
-    $Process = Start-Process -FilePath $Keygen -ArgumentList $Arguments -RedirectStandardInput $Message -RedirectStandardOutput $OutFile -RedirectStandardError "$OutFile.err" -NoNewWindow -Wait -PassThru
-    $script:VerifyOutput = (@(Get-Content -Path $OutFile, "$OutFile.err" -ErrorAction SilentlyContinue) -join " ").Trim()
-    return ($Process.ExitCode -eq 0)
-}
-'@
                 "Invoke-FitCheck" = @'
 {
     $Text = (& (Get-ProofShell) -NoProfile -ExecutionPolicy Bypass -File $Path -Json 2>$null) -join "`n"
@@ -851,6 +837,17 @@ function Invoke-NodeProofFixture([string]$InstallerPath, [string]$FitFixturesDir
 '@
             }
             $Spans = @()
+            # On Windows the installer's own signature check runs (#4889). It is built on cmd.exe.
+            if ($IsLinux -or $IsMacOS) {
+                $Replacements["Test-Signature"] = @'
+{
+    $OutFile = Join-Path (Split-Path -Parent $Signers) "verify.out"
+    & /bin/sh -c 'msg=$1; shift; exec "$@" < "$msg"' sh $Message $Keygen -Y verify -f $Signers -I ragon-release -n $Namespace -s $Signature > $OutFile 2>&1
+    $script:VerifyOutput = (Get-Content -LiteralPath $OutFile -Raw -ErrorAction SilentlyContinue).Trim()
+    return ($LASTEXITCODE -eq 0)
+}
+'@
+            }
             foreach ($Stmt in $Ast.EndBlock.Statements) {
                 if ($Stmt -is [Management.Automation.Language.FunctionDefinitionAst] -and $Replacements.ContainsKey($Stmt.Name)) {
                     $Spans += @{ Start = $Stmt.Body.Extent.StartOffset; End = $Stmt.Body.Extent.EndOffset; Text = $Replacements[$Stmt.Name] }
