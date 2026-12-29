@@ -139,7 +139,7 @@ if [[ $(uname -s) == Linux ]]; then
         tail -n 8 "$scratch/out" >&2
         exit 1
     fi
-    # Headless Linux desktop preparation extracts missing shared libraries into $fixture and wraps unprivileged Electron with --no-sandbox.
+    # Headless Linux desktop preparation extracts missing shared libraries into $fixture and switches the Chromium sandbox off only where it cannot work.
     desk="$scratch/desk"
     mkdir -p "$desk/bin" "$desk/repo/runs" "$desk/kit/resources"
     cp "$test_dir/common.bash" "$desk/repo/runs/"
@@ -147,7 +147,10 @@ if [[ $(uname -s) == Linux ]]; then
     ln -s /bin/* "$desk/bin/" 2>/dev/null || true
     rm -f "$desk/bin/xvfb-run" "$desk/bin/Xvfb" "$desk/bin/xauth" \
         "$desk/bin/apt-cache" "$desk/bin/apt-get" "$desk/bin/dpkg-deb" \
-        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/node" "$desk/bin/npm"
+        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/node" "$desk/bin/npm" \
+        "$desk/bin/id" "$desk/bin/unshare"
+    printf '#!/bin/sh\necho 1000\n' > "$desk/bin/id"
+    printf '#!/bin/sh\nexit "${DESK_UNSHARE:-0}"\n' > "$desk/bin/unshare"
     printf '#!/bin/sh\nexit 0\n' > "$desk/kit/Ragon"
     chmod +x "$desk/kit/Ragon"
     : > "$desk/kit/resources/app.asar"
@@ -195,7 +198,8 @@ ASAR
 chmod +x node_modules/electron/dist/electron node_modules/.bin/asar
 SH
     chmod +x "$desk/bin/apt-cache" "$desk/bin/apt-get" "$desk/bin/dpkg-deb" \
-        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/npm" "$desk/bin/node"
+        "$desk/bin/dpkg-architecture" "$desk/bin/ldd" "$desk/bin/npm" "$desk/bin/node" \
+        "$desk/bin/id" "$desk/bin/unshare"
     cat > "$desk/run.bash" <<'SH'
 set -euo pipefail
 source "$RUN_REPO/runs/common.bash"
@@ -204,14 +208,31 @@ mkdir -p "$fixture/source/desktop/electron"
 prepare_linux_desktop
 prepare_scripted_desktop
 test -f .vite/build/early-bootstrap.cjs
-[[ ${RAGON_E2E_APP_ARGS:-} == "--no-sandbox" ]]
-[[ $("$RAGON_E2E_ELECTRON" app.js) == "--no-sandbox app.js" ]]
+if [[ $DESK_SANDBOX == on ]]; then
+    [[ -z ${RAGON_E2E_APP_ARGS:-} && -z ${RAGON_E2E_ELECTRON:-} ]]
+else
+    [[ ${RAGON_E2E_APP_ARGS:-} == "--no-sandbox" ]]
+    [[ $("$RAGON_E2E_ELECTRON" app.js) == "--no-sandbox app.js" ]]
+fi
 finish_run
 SH
-    env PATH="$desk/bin" RUN_REPO="$desk/repo" RUN_KIT="$desk/kit" RUN_PLATFORM=linux \
-        RUN_ISSUE=4062 RUN_HEAD="$RUN_HEAD" RUN_EVIDENCE="$desk/evidence" \
-        "$BASH" "$desk/run.bash" > "$scratch/out" 2>&1
-    grep -q 'RUN-RESULT issue=4062 result=PASS platform=linux' "$scratch/out"
+    # sandbox, AppArmor restriction, exit status of the namespace trial
+    for desk_case in 'on 0 0' 'off 1 0' 'off 0 1'; do
+        read -r sandbox restrict trial <<< "$desk_case"
+        echo "$restrict" > "$desk/restrict"
+        rc=0
+        env -u RAGON_E2E_APP_ARGS -u RAGON_E2E_ELECTRON \
+            PATH="$desk/bin" RUN_REPO="$desk/repo" RUN_KIT="$desk/kit" RUN_PLATFORM=linux \
+            RUN_ISSUE=4062 RUN_HEAD="$RUN_HEAD" RUN_EVIDENCE="$desk/evidence-$sandbox-$restrict$trial" \
+            RUN_APPARMOR_RESTRICT="$desk/restrict" DESK_UNSHARE="$trial" DESK_SANDBOX="$sandbox" \
+            "$BASH" "$desk/run.bash" > "$scratch/out" 2>&1 || rc=$?
+        if [[ $rc != 0 ]] || ! grep -Fq "Chromium sandbox: $sandbox" "$scratch/out" ||
+           ! grep -q 'RUN-RESULT issue=4062 result=PASS platform=linux' "$scratch/out"; then
+            printf 'desktop case "%s" failed (exit %s)\n' "$desk_case" "$rc" >&2
+            tail -n 8 "$scratch/out" >&2
+            exit 1
+        fi
+    done
 fi
 
 printf 'Bash %s: 15 receipt cases passed\n' "$BASH_VERSION"
