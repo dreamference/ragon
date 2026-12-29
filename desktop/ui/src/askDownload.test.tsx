@@ -46,8 +46,10 @@ describe("Download on an Ask file's tab in the web client (#4813)", () => {
   function installBridge(): void {
     const question = () => ({
       id: "ask-1", preview: "Make me a report", cwd: FOLDER, createdAt: 1, updatedAt: 1, name: null, turns: [],
-      status: { type: "idle" }, modelProvider: "ragon", source: "vscode", ephemeral,
+      status: { type: "idle" }, modelProvider: "ragon", source: "vscode", ephemeral: false,
     });
+    // Listed as a saved one, or "Files from answers" leaves it out; incognito is what opening it answers.
+    const opened = () => ({ ...question(), ephemeral });
     window.electronBridge = {
       sendMessageFromView: async (message: { type: string; message?: unknown }) => {
         if (message.type === "account/state") return ACCOUNT_FREE_NODE;
@@ -62,8 +64,8 @@ describe("Download on an Ask file's tab in the web client (#4813)", () => {
         if (request.id === undefined || !request.method) return undefined;
         const answers: Record<string, unknown> = {
           "thread/list": { data: [question()], nextCursor: null },
-          "thread/read": { thread: question() },
-          "thread/resume": { thread: question() },
+          "thread/read": { thread: opened() },
+          "thread/resume": { thread: opened() },
           "thread/turns/list": { data: [], nextCursor: null },
           "permissionProfile/list": { data: [] },
           "model/list": { data: [] },
@@ -134,6 +136,7 @@ describe("Download on an Ask file's tab in the web client (#4813)", () => {
     ephemeral = true;
     await act(async () => root.render(<App />));
     await open(file);
+    await found(() => host.querySelector("main.thread-pane.incognito"));
     expect(links()).toEqual([]);
   });
 
