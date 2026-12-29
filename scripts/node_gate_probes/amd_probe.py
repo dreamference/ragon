@@ -132,6 +132,11 @@ def version(path):
     return match(rf"^ragon v?({VERSION})$", read(path), path.name)
 
 
+def names(observed, expected):
+    """Whether a launcher version is the expected one, or its promoted candidate build."""
+    return expected in (observed, re.sub(r"\+g[0-9a-f]{12}$", "", observed))
+
+
 def candidate_version(directory, candidate):
     """Resolve the candidate's version, using the release manifest for a commit pin."""
     expected = candidate.removeprefix("v")
@@ -153,7 +158,7 @@ def pairing(directory, candidate):
         observed.extend(added)
     require(observed[0] and observed[0] == observed[1], "the clients paired different nodes")
     require(
-        version(directory / "node.version") == candidate_version(directory, candidate),
+        names(version(directory / "node.version"), candidate_version(directory, candidate)),
         "fresh pairing is for another kit",
     )
     require(
@@ -710,8 +715,9 @@ def update(directory, candidate):
     before = version(directory / "before.version")
     updated = version(directory / "updated.version")
     after = version(directory / "after-failure.version")
+    expected = candidate_version(directory, candidate)
     require(
-        before != updated and updated == candidate_version(directory, candidate),
+        not names(before, expected) and names(updated, expected),
         "the running node did not update to the candidate",
     )
     require(
@@ -725,7 +731,7 @@ def update(directory, candidate):
         "failed update rollback",
     )
     require(
-        attempted != updated and restored == updated == after,
+        not names(updated, attempted) and names(updated, restored) and updated == after,
         "the forced failure did not restore the candidate",
     )
     require(
