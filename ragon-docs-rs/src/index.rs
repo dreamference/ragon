@@ -314,9 +314,11 @@ pub fn scan(
     unavailable: &[PathBuf],
 ) -> Result<Scan> {
     let known = store::documents(conn)?;
-    let mut out = Scan::default();
     let tx = conn.transaction()?;
-    out.removed = prune_missing(&tx, &known, found, unavailable)?;
+    let mut out = Scan {
+        removed: prune_missing(&tx, &known, found, unavailable)?,
+        ..Scan::default()
+    };
     let mut on_disk: HashMap<&str, &discover::Candidate> =
         found.iter().map(|c| (c.rel.as_str(), c)).collect();
     // Discovery stores display paths lossily. A usable file owns its key if a malformed name
@@ -391,7 +393,6 @@ pub fn scan(
             };
             let id = upsert(&tx, candidate, None, &status, None)?;
             store::clear_document(&tx, id)?;
-            by_hash.retain(|_, original| *original != id);
             out.skipped += 1;
             continue;
         }
@@ -431,7 +432,6 @@ pub fn scan(
             Err(error) if error.downcast_ref::<std::io::Error>().is_some() => {
                 let id = upsert(&tx, candidate, None, "unreadable", None)?;
                 store::clear_document(&tx, id)?;
-                by_hash.retain(|_, original| *original != id);
                 out.skipped += 1;
                 continue;
             }
