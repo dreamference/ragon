@@ -60,12 +60,14 @@ diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manage
 diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
 --- a/codex-rs/core/src/config/mod.rs
 +++ b/codex-rs/core/src/config/mod.rs
-@@ -4303,4 +4303,8 @@
+@@ -4303,4 +4303,10 @@
              // is important in code to differentiate the mode from the store implementation.
              cli_auth_credentials_store_mode: match cli_auth_credentials_store {
-+                Some(required) if option_env!("RAGON_UPSTREAM_TESTS").is_none() && required.value != AuthCredentialsStoreMode::File => {
-+                    return Err(std::io::Error::other("Ragon sign-in requires the file store; a managed setting requires another store."));
-+                }
-+                None if option_env!("RAGON_UPSTREAM_TESTS").is_none() => AuthCredentialsStoreMode::File,
++                required if !cfg!(debug_assertions) || option_env!("RAGON_UPSTREAM_TESTS").is_none() || std::env::var_os("RAGON_UPSTREAM_TESTS").is_none() => match required {
++                    Some(required) if required.value != AuthCredentialsStoreMode::File => {
++                        return Err(std::io::Error::other("Ragon sign-in requires the file store; a managed setting requires another store."));
++                    }
++                    _ => AuthCredentialsStoreMode::File,
++                },
                  Some(required) => required.value,
                  None => resolve_cli_auth_credentials_store_mode(
