@@ -1,34 +1,13 @@
 #!/usr/bin/env bash
-# est_minutes=6
-# On Windows, run this script in Git Bash for the native #4546 task receipt.
-# The individual Windows command, after npm ci in desktop/electron:
-# npm --prefix desktop/electron test -- src/tasks.test.ts -t '#4546'
-set -eu
-
-cd "$(dirname "$0")/.."
-head=$(git rev-parse HEAD)
-case "$(uname -s)" in
-    Linux) platform=linux ;;
-    Darwin) platform=macos ;;
-    MINGW*|MSYS*|CYGWIN*) platform=windows ;;
-    *) platform=unknown ;;
-esac
-finish() {
-    rc=$?
-    result=FAIL
-    if [ "$rc" -eq 0 ]; then result=PASS; fi
-    printf 'RUN-RESULT issue=4683 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
-    if [ "$rc" -ne 0 ]; then exit 1; fi
-}
-trap finish EXIT
-
-npm --prefix desktop/ui ci --ignore-scripts --no-audit --no-fund --prefer-offline
-npm --prefix desktop/electron ci --ignore-scripts --no-audit --no-fund --prefer-offline
-
-npm --prefix desktop/ui test -- src/account.test.ts -t '#4683'
-npm --prefix desktop/electron test -- src/platform.test.ts -t '#4546'
-if [ "$platform" = windows ]; then
-    npm --prefix desktop/electron test -- src/tasks.test.ts -t '#4546'
-else
-    npm --prefix desktop/electron test -- src/desk-undo.test.ts -t '#4695'
-fi
+# est_minutes=6 needs=none platform=linux,spark,mac scope=shared kit=none
+# covers: New project, Edit project and Add folder on a bare model server without accounts, in the app's window code.
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash"
+start_run 4683 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none'
+copy_source desktop ragon-rs/web ragon-rs/tests/fixtures ragon-rs/vectors || exit 1
+cd "$fixture/source/desktop/ui" || exit 1
+install_js || exit 1
+npm test -- src/account.test.ts src/appSignedOut.test.tsx -t '#4683' \
+    --reporter=json --outputFile="$RUN_EVIDENCE/projects.json" || exit 1
+expect_vitest_passes "$RUN_EVIDENCE/projects.json" 5 '#4683' || exit 1
+finish_run

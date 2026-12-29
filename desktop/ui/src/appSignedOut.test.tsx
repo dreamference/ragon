@@ -45,7 +45,7 @@ function mainProcess(): void {
     "thread/list": { data: [THREAD], nextCursor: null }, "thread/resume": { thread: THREAD }, "thread/read": { thread: THREAD },
     "thread/start": { thread: { ...THREAD, id: "thread-2" } }, "turn/start": { turn: { id: "turn-1", items: [], status: "inProgress", error: null } },
     "permissionProfile/list": { data: [] }, "model/list": { data: [] }, "config/read": { config: {} }, "configRequirements/read": { requirements: null },
-    "collaborationMode/list": { data: [] }, "project/list": { data: projects }, "project/create": { project: PROJECT }, "project/read": { project: { ...PROJECT, roots: [] } }, "fs/readDirectory": { entries: [] },
+    "collaborationMode/list": { data: [] }, "project/list": { data: projects }, "project/create": { project: PROJECT }, "project/update": { project: PROJECT }, "project/read": { project: { ...PROJECT, roots: [] } }, "fs/readDirectory": { entries: [] },
   };
   window.ragonWindowType = "electron";
   window.electronBridge = {
@@ -1030,4 +1030,64 @@ describe("a turn that runs while it cannot be read who is signed in (#6600)", ()
     });
   });
 
+});
+
+
+describe("projects on a bare model server without accounts (#4683)", () => {
+  // Such a node names no primary id: the window is told apart by the host the launcher gives.
+  const BARE: AccountState = { ...OUT, accounts: false };
+  const folders = () => sent.filter((message) => message.type === "project/folder-create");
+  const projectMenu = () => click(document.querySelector<HTMLButtonElement>('button[aria-label="Project Delta"]')!);
+
+  async function newProject(): Promise<(folder: string) => Promise<void>> {
+    account = BARE;
+    let made: (folder: string) => void = () => {};
+    answers["project/folder-create"] = () => new Promise((resolve) => { made = resolve; });
+    await open();
+    await click(document.querySelector<HTMLButtonElement>('button[aria-label="Add new project"]')!);
+    await write(document.querySelector<HTMLInputElement>('.project-dialog input[aria-label="Name"]')!, "Delta");
+    await click(document.querySelector<HTMLButtonElement>(".project-buttons .primary")!);
+    await settle();
+    expect(folders()).toHaveLength(1);
+    return async (folder) => { await act(async () => made(folder)); await settle(); };
+  }
+
+  it("makes a new project in the dialog (#4683)", async () => {
+    const finish = await newProject();
+    await finish("/projects/delta");
+    expect(requests("project/create")).toHaveLength(1);
+    expect(document.querySelector(".project-dialog")).toBeNull();
+  });
+
+  it("makes none once the window is at another bare server (#4683)", async () => {
+    const finish = await newProject();
+    account = { ...BARE, primary: "other", node: "other" };
+    await finish("/projects/delta");
+    expect(requests("project/create")).toEqual([]);
+  });
+
+  it("saves an edited project (#4683)", async () => {
+    account = BARE;
+    projects.push({ ...PROJECT });
+    await open();
+    await projectMenu();
+    await click(labelled("Edit project…"));
+    await write(document.querySelector<HTMLInputElement>('.project-dialog input[aria-label="Name"]')!, "Epsilon");
+    await click(document.querySelector<HTMLButtonElement>(".project-buttons .primary")!);
+    await settle();
+    expect(requests("project/update").map((message) => message.message!.params!.name)).toEqual(["Epsilon"]);
+    expect(document.querySelector(".project-dialog")).toBeNull();
+  });
+
+  it("gives a project its folder with Add folder (#4683)", async () => {
+    account = BARE;
+    projects.push({ ...PROJECT, roots: [] });
+    answers["project/folder-create"] = () => "/projects/delta";
+    await open();
+    await projectMenu();
+    await click(labelled("Add folder"));
+    await settle();
+    expect(folders()).toHaveLength(1);
+    expect(requests("project/update")).toHaveLength(1);
+  });
 });
