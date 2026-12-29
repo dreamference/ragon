@@ -42,6 +42,8 @@ case "$issue" in
         named --test=index extractor_refresh_keeps_unchanged_passages_searchable
         named --test=index inaccessible_folder_and_root_keep_ids_until_recovery
         named --test=index worker_io_failure_is_retried_without_a_file_change
+        named --test=index rebuild_reads_new_passages_after_a_hot_journal
+        named --test=index rebuild_skips_an_unreadable_subfolder_but_refuses_an_unreadable_root
         named --lib requests::tests::drain_keeps_concurrent_rebuild
         named --test=index another_session_takes_over_indexing
         named --lib search::tests::filtered_keyword_hit_below_cutoff
