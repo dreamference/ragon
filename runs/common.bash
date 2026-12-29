@@ -278,15 +278,119 @@ linux_app() {
     return 1
 }
 
+# Unpack any Xvfb or Electron/Chromium shared libraries missing on a headless Debian/Ubuntu host into $fixture.
+prepare_linux_desktop_runtime() {
+    local target=$1
+    if command -v xvfb-run >/dev/null 2>&1 && command -v Xvfb >/dev/null 2>&1 &&
+       command -v xauth >/dev/null 2>&1 && ! ldd "$target" | grep -q '=> not found'; then
+        return 0
+    fi
+    if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-deb >/dev/null 2>&1; then
+        printf 'Missing desktop runtime dependencies for %s\n' "$target" >&2
+        ldd "$target" | grep '=> not found' >&2 || true
+        return 1
+    fi
+    local group pkg
+    local -a groups=(
+        xvfb xauth "libgtk-3-0t64 libgtk-3-0" libgbm1 "libasound2t64 libasound2"
+        libnss3 libxss1 libxshmfence1 "libatk1.0-0t64 libatk1.0-0"
+        "libatk-bridge2.0-0t64 libatk-bridge2.0-0" "libcups2t64 libcups2"
+        libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3
+        libxrandr2 libpango-1.0-0 libcairo2 "libatspi2.0-0t64 libatspi2.0-0"
+    )
+    local -a requested=() missing=()
+    for group in "${groups[@]}"; do
+        for pkg in $group; do
+            if apt-cache policy "$pkg" 2>/dev/null |
+               awk '/Candidate:/ && $2 != "(none)" { ok = 1 } END { exit !ok }'; then
+                requested+=("$pkg")
+                break
+            fi
+        done
+    done
+    while IFS= read -r pkg; do
+        [[ -n $pkg ]] && missing+=("$pkg")
+    done < <(apt-get -s --no-install-recommends install "${requested[@]}" |
+        sed -n 's/^Inst \([^ ]*\).*/\1/p')
+    if ((${#missing[@]} > 0)); then
+        mkdir -p "$fixture/debs" "$fixture/native"
+        (
+            cd "$fixture/debs"
+            apt-get download "${missing[@]}"
+            for pkg in ./*.deb; do
+                dpkg-deb -x "$pkg" "$fixture/native"
+            done
+        ) 2>&1 | tee "$RUN_EVIDENCE/desktop-runtime-debs.log"
+    fi
+    if [[ -d $fixture/native/usr/bin ]]; then
+        export PATH="$fixture/native/usr/bin:$PATH"
+    fi
+    local arch dir
+    arch=$(dpkg-architecture -qDEB_HOST_MULTIARCH 2>/dev/null || true)
+    for dir in \
+        "$fixture/native/usr/lib${arch:+/$arch}" \
+        "$fixture/native/lib${arch:+/$arch}" \
+        "$fixture/native/usr/lib" \
+        "$fixture/native/lib"; do
+        if [[ -d $dir ]]; then
+            export LD_LIBRARY_PATH="$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        fi
+    done
+    if ldd "$target" | grep -q '=> not found'; then
+        printf 'Unresolved shared libraries remain for %s\n' "$target" >&2
+        ldd "$target" | grep '=> not found' >&2
+        return 1
+    fi
+}
+
+# Chromium needs its setuid helper or an unprivileged user namespace. AppArmor's
+# restriction binds a binary without a profile, as in the fixture, even where
+# unshare has one, so read it before trying the namespace. Root has no sandbox.
+linux_sandbox_works() {
+    local helper=$1
+    local restrict=${RUN_APPARMOR_RESTRICT:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}
+    local works=1
+    if [[ $(id -u) != 0 ]]; then
+        if [[ -u $helper && $(stat -c '%u' "$helper" 2>/dev/null) == 0 ]]; then
+            works=0
+        elif [[ ! -r $restrict || $(<"$restrict") != 1 ]] &&
+             unshare --user --map-root-user true 2>/dev/null; then
+            works=0
+        fi
+    fi
+    if ((works == 0)); then
+        printf 'Chromium sandbox: on (%s)\n' "$helper"
+    else
+        printf 'Chromium sandbox: off, --no-sandbox (%s)\n' "$helper"
+    fi
+    return "$works"
+}
+
 prepare_linux_desktop() {
     export RAGON_GATE_APP
     RAGON_GATE_APP=$(linux_app)
+    prepare_linux_desktop_runtime "$RAGON_GATE_APP"
+    local helper
+    helper="$(dirname "$RAGON_GATE_APP")/chrome-sandbox"
+    if [[ -z ${RAGON_E2E_APP_ARGS:-} ]] && ! linux_sandbox_works "$helper"; then
+        export RAGON_E2E_APP_ARGS="--no-sandbox"
+    fi
     cd "$fixture/source/desktop/electron"
     install_js 2>&1 | tee "$RUN_EVIDENCE/electron-deps.log"
 }
 
 prepare_scripted_desktop() {
     node node_modules/electron/install.js 2>&1 | tee "$RUN_EVIDENCE/electron-runtime.log"
+    local electron_bin="$PWD/node_modules/electron/dist/electron"
+    local helper="$PWD/node_modules/electron/dist/chrome-sandbox"
+    if [[ $(uname -s) == Linux ]]; then
+        prepare_linux_desktop_runtime "$electron_bin"
+        if [[ -z ${RAGON_E2E_ELECTRON:-} ]] && ! linux_sandbox_works "$helper"; then
+            printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$electron_bin" > "$fixture/electron-nosandbox"
+            chmod +x "$fixture/electron-nosandbox"
+            export RAGON_E2E_ELECTRON="$fixture/electron-nosandbox"
+        fi
+    fi
     node_modules/.bin/asar extract "$(dirname "$RAGON_GATE_APP")/resources/app.asar" "$fixture/app"
     mv "$fixture/app/.vite" .
 }
@@ -295,7 +399,8 @@ run_playwright() {
     local name=$1 expected=$2
     shift 2
     local output="$RUN_EVIDENCE/$name.json"
-    xvfb-run -a node_modules/.bin/playwright test -c e2e/playwright.config.ts \
+    env -u WAYLAND_DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+        xvfb-run -a node_modules/.bin/playwright test -c e2e/playwright.config.ts \
         --workers=1 --retries=0 --max-failures=1 --reporter=json --output="$RUN_EVIDENCE/$name" "$@" > "$output"
     node - "$output" "$expected" <<'JS'
 const report = require(process.argv[2]);
