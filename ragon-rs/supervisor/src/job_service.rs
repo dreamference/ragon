@@ -610,26 +610,27 @@ mod windows {
     fn the_level_pipe_checks_the_connected_process() {
         use crate::beside::tests::Stand;
         let pid = std::process::id();
-        let service = format!("level-test-{pid}");
-        let endpoint = pipe(&service);
+        let node = format!("level-test-{pid}");
+        let endpoint = pipe(&node);
         let listener = Listener::open(&endpoint, &access_list(&["S-1-5-11".into()]).unwrap()).unwrap();
         let created = Installed.created(pid).unwrap();
         let off: AirgapReader = std::sync::Arc::new(|| false);
         let stand = Stand::default();
-        for (worker, birth, expected) in [(pid, created, "off\n"), (pid, created ^ 1, "unknown\n"), (pid ^ 1, created, "unknown\n")] {
+        let cases = [(pid, created, "off\n"), (pid, created ^ 1, "unknown\n"), (pid ^ 1, created, "unknown\n")];
+        for (service, (worker, birth, expected)) in Work::ALL.iter().flat_map(|work| cases.map(|case| (work.name(&node), case))) {
             stand.running.borrow_mut().insert(service.clone(), worker);
             Installed.identified(&service, Some((worker, birth)));
             std::thread::scope(|scope| {
                 let client = scope.spawn(|| named_pipe::call(&endpoint, move || Ok(pid), &format!("level {service}\n"), ANSWER));
                 listener.serve_next(ANSWER, |caller| answer_level(caller, Some(&off), &stand)).unwrap();
-                assert_eq!(client.join().unwrap().unwrap(), expected);
+                assert_eq!(client.join().unwrap().unwrap(), expected, "{service}");
             });
+            Installed.identified(&service, None);
         }
-        Installed.identified(&service, None);
     }
 
-    /// Tracker #4725: the process that the worker started for a job asks, and is told; its worker's
-    /// starter, its sibling and what the job's own command starts are not.
+    /// Tracker #4725: the process that the job service's worker started for a job asks, and is told. What
+    /// the job's own command starts is not, nor what another program or the Night Shift worker started.
     #[cfg(test)]
     #[test]
     fn the_level_pipe_answers_what_the_worker_started_for_a_job_and_nothing_else() {
@@ -658,12 +659,13 @@ mod windows {
         let off: AirgapReader = std::sync::Arc::new(|| false);
         let stand = Stand::default();
         let cases = [
-            ("a job's process", (me, created), 0, "off"),
-            ("what a job's command starts", (me, created), 1, "unknown"),
-            ("another program's process", other, 0, "unknown"),
+            ("a job's process", Work::Jobs, (me, created), 0, "off"),
+            ("what a job's command starts", Work::Jobs, (me, created), 1, "unknown"),
+            ("another program's process", Work::Jobs, other, 0, "unknown"),
+            ("what the Night Shift worker starts", Work::Night, (me, created), 0, "unknown"),
         ];
-        for (n, (who, worker, between, expected)) in cases.into_iter().enumerate() {
-            let service = format!("level-child-{me}-{n}");
+        for (n, (who, work, worker, between, expected)) in cases.into_iter().enumerate() {
+            let service = work.name(&format!("level-child-{me}-{n}"));
             let listener = Listener::open(&pipe(&service), &access_list(&["S-1-5-11".into()]).unwrap()).unwrap();
             stand.running.borrow_mut().insert(service.clone(), worker.0);
             Installed.identified(&service, Some(worker));
