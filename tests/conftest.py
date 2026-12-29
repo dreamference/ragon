@@ -828,8 +828,10 @@ def _reads_the_machines_docker(request, program, argv, env: Mapping[str, str] | 
 
 
 def _with_stand_in_path(request, args, kwargs, argv, env):
-    """The call with the test's own `docker` by path: Windows looks for a bare name on the
-    parent's PATH, and never for a batch file."""
+    """The call with the test's own `docker` by path.
+
+    Windows looks for a bare name on the parent's PATH, and never for a batch file.
+    """
     found = REAL_WHICH("docker", path=(os.environ if env is None else env).get("PATH", ""))
     if not found or not _docker_of_the_test(request, found):
         return args, kwargs
