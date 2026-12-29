@@ -106,7 +106,8 @@ jobs:
             awk '!/^#/ && NF {print "ragon-release " $1 " " $2}' candidate/assets/release-key-transition.pub >> trusted
           fi
           ssh-keygen -Y verify -f trusted -I ragon-release -n ragon-release -s candidate/SHA256SUMS.sig < candidate/SHA256SUMS
-          (cd candidate && cat SHA256SUMS && sha256sum SHA256SUMS SHA256SUMS.sig) > subjects
+          python3 scripts/promotion_checksums.py full candidate/assets candidate/SHA256SUMS > subjects
+          (cd candidate && sha256sum SHA256SUMS SHA256SUMS.sig) >> subjects
       - name: Attach the detached signature
         if: steps.receipt.outputs.phase == 'draft'
         env:

@@ -53,7 +53,7 @@ jobs:
             printf 'ragon-release %s\n' "$(grep -v '^#' ragon-rs/release-signing.pub | head -1)" > proof/keys/allowed
             ssh-keygen -Y verify -f proof/keys/allowed -I ragon-release -n ragon-release \
               -s proof/assets/SHA256SUMS.sig < proof/assets/SHA256SUMS
-            (cd proof/assets && sha256sum --ignore-missing -c SHA256SUMS)
+            (cd proof/assets && sha256sum --ignore-missing -c SHA256SUMS "ragon-$target.sha256sums")
           elif [[ "$BUILD_RUN" =~ ^[0-9]+$ && -z "$RELEASE" ]]; then
             # Only a run of this repository's own release pipeline, never one a fork's code made.
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > proof/run.json
