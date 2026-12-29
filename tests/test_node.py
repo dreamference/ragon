@@ -1189,12 +1189,31 @@ def test_an_empty_txt_record_adds_no_key():
 
 
 def test_a_node_seen_under_two_names_is_one_node_at_its_first_address_of_the_best_rank():
-    first = (
-        '=;wlP9s9;IPv4;gx10-1a2b;_ragon-node._tcp;local;gx10-1a2b.local;10.0.0.5;8000;"node=abc"'
-    )
-    second = '=;enP7s7;IPv4;gx10-1a2b #2;_ragon-node._tcp;local;gx10-1a2b-2.local;10.0.0.6;8000;"node=abc"'
+    prefix = "192.0.2"
+    record = '=;{};IPv4;{};_ragon-node._tcp;local;{}.local;{};8000;"node=example-node"'
+    first = record.format("eth0", "example", "example", f"{prefix}.10")
+    second = record.format("eth1", "example #2", "example-2", f"{prefix}.20")
     (node,) = NodeBrowser.parse("\n".join([first, second]))
-    assert (node["name"], node["address"]) == ("gx10-1a2b", "10.0.0.5")
+    assert (node["name"], node["address"]) == ("example", f"{prefix}.10")
+
+
+@pytest.mark.xfail(
+    strict=True, reason="bug #4474: discovery can prefer Wi-Fi while a wired link is available"
+)
+def test_a_peer_prefers_the_wired_address_and_falls_back_to_wifi():
+    # RFC 5737 addresses for the two links on the same advertised node.
+    prefix = "192.0.2"
+    record = '=;{};IPv4;example;_ragon-node._tcp;local;example.local;{};8000;"node=example-node"'
+    wifi, wired = f"{prefix}.10", f"{prefix}.20"
+    wireless_record = record.format("wlan0", wifi)
+    wired_record = record.format("eth0", wired)
+
+    for output in (f"{wireless_record}\n{wired_record}", f"{wired_record}\n{wireless_record}"):
+        (node,) = NodeBrowser.parse(output)
+        assert node["address"] == wired
+
+    (node,) = NodeBrowser.parse(wireless_record)
+    assert node["address"] == wifi
 
 
 def test_addresses_rank_ipv4_then_global_ipv6_then_link_local_then_anything_else():
