@@ -1621,6 +1621,16 @@ jobs:
       - name: Installer fit preflight against signed fixtures
         shell: powershell
         run: .\tests\windows\install-fit.tests.ps1
+      - name: The installer's signature check on a file it holds open
+        shell: powershell
+        run: |
+          foreach ($Shell in "powershell", "pwsh") {
+            & $Shell -NoProfile -ExecutionPolicy Bypass -File tests\windows\test-signature.tests.ps1
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Signed, wrongly signed and unsigned releases under Windows PowerShell 5.1 and PowerShell 7
+        shell: powershell
+        run: .\tests\windows\install-signature.tests.ps1
       # install.ps1 against a signed stand-in release whose Setup exe was damaged: refused, nothing
       # installed. Stand-in programs, a temporary folder, no build needed.
       - name: A damaged desktop app installer is refused under Windows PowerShell 5.1

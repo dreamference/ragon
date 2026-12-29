@@ -2026,3 +2026,6 @@
 /runs/5240.sh @dreamference/nodes
 /tests/windows/install-scriptblock.tests.ps1 @dreamference/release
 /runs/4724.ps1 @dreamference/release
+/tests/windows/test-signature.tests.ps1            @dreamference/release
+/tests/windows/install-signature.tests.ps1         @dreamference/release
+/runs/4889.ps1                                     @dreamference/release

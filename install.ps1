@@ -1806,15 +1806,15 @@ function Get-Signers([string[]]$Keys) {
 }
 
 # ssh-keygen -Y verify, the signed file on standard input. Windows's ssh-keygen never sees the end
-# of a pipe, and 5.1 re-encodes text it pipes to a program, so the input is the file itself
-# (Start-Process hands ssh-keygen the file's handle).
+# of a pipe, and 5.1 re-encodes text it pipes to a program, so the input is the file itself. cmd.exe
+# opens it: Start-Process wants it for itself alone, and Lock-File holds it open (tracker #4889).
 function Test-Signature([string]$Keygen, [string]$Signers, [string]$Namespace, [string]$Signature, [string]$Message) {
     $Folder = Split-Path -Parent $Signers
     $Out = Join-Path $Folder "verify.out"
     $Err = Join-Path $Folder "verify.err"
-    $Arguments = "-Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`""
-    $Process = Start-Process -FilePath $Keygen -ArgumentList $Arguments -RedirectStandardInput $Message `
-        -RedirectStandardOutput $Out -RedirectStandardError $Err -NoNewWindow -Wait -PassThru
+    $Verify = "`"$Keygen`" -Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`""
+    $Process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) "cmd.exe") `
+        -ArgumentList "/d /v:off /s /c `"$Verify < `"$Message`" > `"$Out`" 2> `"$Err`"`"" -NoNewWindow -Wait -PassThru
     $script:VerifyOutput = (@(Get-Content -Path $Out, $Err) -join " ").Trim()
     return ($Process.ExitCode -eq 0)
 }
