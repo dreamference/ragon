@@ -1328,15 +1328,15 @@ fn share_tmpfs_clock(disks: &std::collections::BTreeSet<u64>, clocks: &mut Vec<(
 #[cfg(not(target_os = "linux"))]
 fn share_tmpfs_clock(_: &std::collections::BTreeSet<u64>, _: &mut Vec<(u64, std::time::Duration)>) {}
 
-/// What is mounted where, in the words of proc_pid_mountinfo(5).
+/// What is mounted where, in the words of proc_pid_mountinfo(5). A name there is bytes, not always UTF-8: read
+/// as text, two names could become one.
 #[cfg(target_os = "linux")]
-fn mount_table() -> Option<String> {
+fn mount_table() -> Option<Vec<u8>> {
     #[cfg(test)]
     let said = tests::MOUNT_TABLE.with(|table| table.borrow().clone());
     #[cfg(not(test))]
     let said: Option<Vec<u8>> = None;
-    let table = said.or_else(|| std::fs::read("/proc/self/mountinfo").ok())?;
-    Some(String::from_utf8_lossy(&table).into_owned())
+    said.or_else(|| std::fs::read("/proc/self/mountinfo").ok())
 }
 
 /// The numbers of `disk` in the table, as makedev(3) packs them.
@@ -1349,14 +1349,14 @@ fn disk_numbers(disk: u64) -> String {
 
 /// Whether every mount of `disk` in `mounts`, and there is one, is a tmpfs.
 #[cfg(target_os = "linux")]
-fn is_tmpfs(mounts: &str, disk: u64) -> bool {
+fn is_tmpfs(mounts: &[u8], disk: u64) -> bool {
     let of_disk = disk_numbers(disk);
     let mut types = mounts
-        .lines()
-        .filter(|line| line.split(' ').nth(2) == Some(of_disk.as_str()))
-        .map(|line| line.split_once(" - ").and_then(|(_, rest)| rest.split(' ').next()))
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.split(|byte| *byte == b' ').nth(2) == Some(of_disk.as_bytes()))
+        .map(|line| line.split(|byte| *byte == b' ').skip_while(|word| *word != b"-").nth(1))
         .peekable();
-    types.peek().is_some() && types.all(|kind| kind == Some("tmpfs"))
+    types.peek().is_some() && types.all(|kind| kind == Some(b"tmpfs".as_slice()))
 }
 
 /// The folder of [`clock_of`] in this program's own ones, for nothing else: those are above the levels
@@ -1643,19 +1643,20 @@ impl Seen {
 /// is on another disk is no proof: a plain folder of another disk can be mounted there, and a btrfs
 /// subvolume has a disk of its own. Such a one is compared by its times, as any other folder. macOS mounts
 /// no plain folders, and the top of its disks has the number 2, which a firmlink's folder has not.
-fn cannot_move(folder: &Path, state: &FileState, mounts: Option<&str>) -> bool {
+fn cannot_move(folder: &Path, state: &FileState, mounts: Option<&[u8]>) -> bool {
     if folder.parent().is_none() {
         return true;
     }
     #[cfg(target_os = "linux")]
-    if let (Some(folder), Some((disk, _)), Some(mounts)) = (folder.to_str(), state.id, mounts) {
+    if let (Some((disk, _)), Some(mounts)) = (state.id, mounts) {
+        let folder = std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str());
         let of_disk = disk_numbers(disk);
-        let mut parts = mounts.lines().filter_map(|line| {
-            let mut words = line.split(' ').skip(2);
+        let mut parts = mounts.split(|byte| *byte == b'\n').filter_map(|line| {
+            let mut words = line.split(|byte| *byte == b' ').skip(2);
             let (numbers, part, place) = (words.next()?, words.next()?, words.next()?);
-            (numbers == of_disk && unescaped(place) == folder).then_some(part)
+            (numbers == of_disk.as_bytes() && unescaped(place) == folder).then_some(part)
         });
-        return parts.next() == Some("/") && parts.all(|part| part == "/");
+        return parts.next() == Some(b"/".as_slice()) && parts.all(|part| part == b"/");
     }
     #[cfg(target_os = "macos")]
     if is_root(folder, state) && state.id.is_some_and(|(_, number)| number == 2) {
@@ -1668,18 +1669,19 @@ fn cannot_move(folder: &Path, state: &FileState, mounts: Option<&str>) -> bool {
 /// A name in the table of mounts as it is: a space, a tab, a line's end and a backslash are three octal
 /// digits there.
 #[cfg(target_os = "linux")]
-fn unescaped(name: &str) -> String {
-    let mut parts = name.split('\\');
-    let mut plain = parts.next().unwrap_or_default().to_string();
+fn unescaped(name: &[u8]) -> Vec<u8> {
+    let mut parts = name.split(|byte| *byte == b'\\');
+    let mut plain = parts.next().unwrap_or_default().to_vec();
     for part in parts {
-        match part.get(..3).and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
+        let digits = part.get(..3).and_then(|digits| std::str::from_utf8(digits).ok());
+        match digits.and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
             Some(byte) if byte.is_ascii() => {
-                plain.push(byte.into());
-                plain.push_str(&part[3..]);
+                plain.push(byte);
+                plain.extend_from_slice(&part[3..]);
             }
             _ => {
-                plain.push('\\');
-                plain.push_str(part);
+                plain.push(b'\\');
+                plain.extend_from_slice(part);
             }
         }
     }
@@ -1771,7 +1773,7 @@ impl Open {
         #[cfg(target_os = "linux")]
         let mounts = mount_table();
         #[cfg(not(target_os = "linux"))]
-        let mounts: Option<String> = None;
+        let mounts: Option<Vec<u8>> = None;
         for folder in above {
             let state = FileState::of(&folder).ok()??;
             let fixed = cannot_move(&folder, &state, mounts.as_deref());
