@@ -105,7 +105,8 @@ def _start(tmp_path, users):
         give_up(
             f"ragon web serve exited with code {web.returncode} before the stack was up on {base}"
         )
-    assert answered, f"ragon web serve did not answer {base}/signin within {START_TIMEOUT_S:.0f} s"
+    if not answered:
+        give_up(f"ragon web serve did not answer {base}/signin within {START_TIMEOUT_S:.0f} s")
     return {"store": store, "oauth": oauth, "accounts": accounts_url, "base": base}, web, service
 
 
