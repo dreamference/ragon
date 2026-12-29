@@ -277,7 +277,7 @@ class ForgeCommand:
         from dreamference.forge.forge_service import ForgeService
         from dreamference.forge.forge_state_error import ForgeStateError
 
-        if not args.stop:
+        if not getattr(args, "stop", False):
             return ForgeService.run()
         try:
             ForgeContainer.stop()
