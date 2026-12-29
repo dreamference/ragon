@@ -944,8 +944,12 @@ mod tests {
             assert!(error.contains("[features]"), "{error}");
             assert!(error.contains("agent configuration"), "{error}");
             assert!(error.contains("~/.ragon/config.toml"), "{error}");
-            assert!(error.contains("ragon server stop"), "{error}");
-            assert!(error.contains("ragon server start"), "{error}");
+            assert!(error.contains("$CODEX_HOME/config.toml"), "{error}");
+            assert!(error.contains("If it is off on the primary"), "{error}");
+            // The primary's gate runs on Linux, where `ragon server` exits 2.
+            assert!(error.contains("ragon-admin server stop"), "{error}");
+            assert!(error.contains("ragon-admin server start"), "{error}");
+            assert!(!error.contains("ragon server "), "{error}");
             assert!(!error.contains("gate"), "{error}");
         }
     }
