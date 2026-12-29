@@ -33,11 +33,19 @@ from dreamference.forge.forge_settings import (
     MEMORY_CAP_GIB,
     NETWORK,
     SSH_PORT,
+    ForgeSettings,
 )
+from dreamference.forge.forge_state_error import ForgeStateError
 
 API_TIMEOUT_S: Final[float] = 30.0
 LABEL: Final[str] = "dreamference.forge=1"
-# What `docker inspect -f {{.State.Running}}` prints for a running container.
+# Share the mount lookup with the pre-install fleet probe. Legacy containers already have this bind.
+DATA_MOUNT_FORMAT: Final[str] = (
+    '{{range .Mounts}}{{if and (eq .Type "bind") (eq .Destination "' + WORK_DIR + '")}}'
+    "{{.Source}}{{end}}{{end}}"
+)
+INSPECT_FORMAT: Final[str] = "{{.Id}}\n{{.State.Running}}\n" + DATA_MOUNT_FORMAT
+# What Docker writes for the container's running state.
 RUNNING_TRUE: Final[str] = "true"
 RUNNING_FALSE: Final[str] = "false"
 # What `docker inspect` says (lower case) of a container that is not there.
@@ -220,41 +228,97 @@ class ForgeContainer:
         return cls.docker(["pull", cls.image], timeout=1800).returncode == 0
 
     @classmethod
-    def running(cls) -> bool:
-        """Tell whether the forge's container is running.
+    def _inspect(cls) -> tuple[str, bool, bool] | None:
+        """Read the immutable ID, running state and ownership of the named container."""
+        result = cls.docker(
+            ["inspect", "--type", "container", "-f", INSPECT_FORMAT, cls.name], timeout=30
+        )
+        if result.returncode == 1 and NO_CONTAINER in (result.stderr or "").lower():
+            return None
+        if result.returncode != 0:
+            raise ForgeStateError(f"Docker could not inspect the forge container {cls.name}.")
+        container_id, _, state_and_mount = result.stdout.partition("\n")
+        running, _, source = state_and_mount.removesuffix("\n").partition("\n")
+        if not container_id or running not in (RUNNING_TRUE, RUNNING_FALSE):
+            raise ForgeStateError(f"Docker did not report the state of forge container {cls.name}.")
+        data_dir = ForgeSettings.data_dir()
+        owned = bool(source) and (Path(source) == data_dir or Path(source) == data_dir.resolve())
+        return container_id, running == RUNNING_TRUE, owned
 
-        Returns:
-            bool: Whether the forge's container is running.
-        """
-        result = cls.docker(["inspect", "-f", "{{.State.Running}}", cls.name], timeout=30)
-        return result.returncode == 0 and result.stdout.strip() == RUNNING_TRUE
+    @classmethod
+    def foreign_refusal(cls) -> str:
+        """Say why a second account cannot start this forge, if another owns its name."""
+        try:
+            container = cls._inspect()
+        except ForgeStateError:
+            # The service also checks and reports Docker errors in its own session.
+            return ""
+        if container is not None and not container[2]:
+            return f"Forge container {cls.name} is in use outside this account."
+        return ""
+
+    @classmethod
+    def prepare_start(cls) -> None:
+        """Refuse an occupied name, or remove this account's stopped container by ID."""
+        container = cls._inspect()
+        if container is None:
+            return
+        container_id, running, owned = container
+        if not owned:
+            raise ForgeStateError(f"Forge container {cls.name} is in use outside this account.")
+        if running:
+            raise ForgeStateError(f"Forge container {cls.name} is already running.")
+        # No force: even our container may have started again since the inspection.
+        result = cls.docker(["rm", container_id], timeout=30)
+        if result.returncode != 0 and NO_CONTAINER not in (result.stderr or "").lower():
+            raise ForgeStateError(
+                f"Docker could not remove this account's stopped forge container {cls.name}."
+            )
+
+    @classmethod
+    def stop(cls) -> None:
+        """Stop the inspected container only if this account owns its data mount."""
+        container = cls._inspect()
+        if container is None:
+            return
+        container_id, running, owned = container
+        if running and owned:
+            result = cls.docker(["stop", "-t", "30", container_id], timeout=45)
+            if result.returncode != 0 and NO_CONTAINER not in (result.stderr or "").lower():
+                raise ForgeStateError(
+                    f"Docker could not stop this account's forge container {cls.name}."
+                )
+
+    @classmethod
+    def running(cls) -> bool:
+        """Tell whether this account's forge container is running."""
+        try:
+            container = cls._inspect()
+        except ForgeStateError:
+            return False
+        return container is not None and container[1] and container[2]
 
     @classmethod
     def stopped(cls) -> bool:
-        """Tell whether the forge's container is known not to run.
-
-        Not the opposite of `running`: a docker that does not answer makes both False.
-
-        Returns:
-            bool: Whether docker says there is no such container, or that it does not run.
-        """
-        result = cls.docker(["inspect", "-f", "{{.State.Running}}", cls.name], timeout=30)
-        if result.returncode == 0:
-            return result.stdout.strip() == RUNNING_FALSE
-        return NO_CONTAINER in (result.stderr or "").lower()
+        """Tell whether this account's forge is known to be stopped."""
+        try:
+            container = cls._inspect()
+        except ForgeStateError:
+            return False
+        return container is None or not (container[1] and container[2])
 
     @classmethod
     def forgejo(cls, arguments: list[str], timeout: int = 300) -> subprocess.CompletedProcess:
-        """Run the `forgejo` command inside the running container, as its own user.
-
-        Args:
-            arguments: The arguments after `forgejo`.
-            timeout: Seconds to allow.
-
-        Returns:
-            subprocess.CompletedProcess: Its result.
-        """
-        return cls.docker(["exec", cls.name, "forgejo", *arguments], timeout=timeout)
+        """Run Forgejo inside this account's running container, as its own user."""
+        try:
+            container = cls._inspect()
+        except ForgeStateError as error:
+            return subprocess.CompletedProcess(arguments, 1, "", str(error))
+        if container is None or not (container[1] and container[2]):
+            return subprocess.CompletedProcess(
+                arguments, 1, "", "This account's forge is not running."
+            )
+        return cls.docker(["exec", container[0], "forgejo", *arguments], timeout=timeout)
 
     @classmethod
     def base_url(cls) -> str:
@@ -323,9 +387,10 @@ class ForgeContainer:
         while time.monotonic() < deadline:
             # With sign-in required for everything, an anonymous `/version` is refused: any
             # answer from the application is an answer.
-            status, _ = cls.api("GET", "/version", None, timeout=5)
-            if HTTPStatus.OK <= status < HTTPStatus.INTERNAL_SERVER_ERROR:
-                return True
+            if cls.running():
+                status, _ = cls.api("GET", "/version", None, timeout=5)
+                if HTTPStatus.OK <= status < HTTPStatus.INTERNAL_SERVER_ERROR:
+                    return True
             time.sleep(2)
         return False
 

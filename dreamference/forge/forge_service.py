@@ -21,7 +21,6 @@ itself. Otherwise the role is decided at the first setup: a node that finds a fo
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -131,7 +130,6 @@ class ForgeService:
             dict[str, str]: Each unit file's name and text.
         """
         admin = cls.admin_executable()
-        docker = shutil.which("docker") or "/usr/bin/docker"
         trigger = ForgeSettings.data_dir() / "ragon" / "pushed"
 
         def oneshot(description: str, command: str) -> str:
@@ -144,10 +142,8 @@ class ForgeService:
         return {
             UNIT: (
                 "[Unit]\nDescription=Ragon forge (Forgejo)\nAfter=network-online.target\n\n"
-                "[Service]\n"
-                + UnitLogDirectives.block("forge")
-                + f"ExecStartPre=-{docker} rm -f {ForgeContainer.name}\nExecStart={admin} forge run\n"
-                f"ExecStop={docker} stop -t 30 {ForgeContainer.name}\nRestart=on-failure\nRestartSec=30\n\n"
+                "[Service]\n" + UnitLogDirectives.block("forge") + f"ExecStart={admin} forge run\n"
+                f"ExecStop={admin} forge run --stop\nRestart=on-failure\nRestartSec=30\n\n"
                 "[Install]\nWantedBy=default.target\n"
             ),
             "ragon-forge-tick.service": oneshot("Ragon forge: budget, hooks, mirrors", "tick"),
@@ -640,6 +636,11 @@ class ForgeService:
         if not state.get("role") and state.get("told_record"):
             print(f"❌ This node's forge waits: {WAITS}.", file=sys.stderr)
             return 1
+        try:
+            ForgeContainer.prepare_start()
+        except ForgeStateError as error:
+            print(f"❌ {error}", file=sys.stderr)
+            return 1
         if not ForgeContainer.ensure_network() or not ForgeContainer.ensure_image():
             print("❌ Docker could not prepare the forge's network or image.", file=sys.stderr)
             return 1
@@ -818,6 +819,9 @@ class ForgeService:
     @classmethod
     def _started(cls, role: str) -> bool:
         """Start the forge in its role and wait until it answers; `last_failure` says why not."""
+        refusal = ForgeContainer.foreign_refusal()
+        if refusal:
+            return cls._not_published(refusal)
         cls.install_units()
         started = cls._start_as(role)
         if started is None:
