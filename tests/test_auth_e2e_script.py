@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import py_compile
+import re
 import shutil
 import subprocess
 import sys
@@ -937,3 +938,18 @@ def test_e7_spec_reloads_in_flight_and_uses_the_current_account_controls() -> No
     assert "page.reload()" not in followed and "putBack(" not in spec
     assert spec.count("await confirmAgain()") == 3
     assert "gate-signin" in SCRIPT.read_text()
+
+
+def test_e9b_opens_ragon_web_on_the_node_over_https() -> None:
+    # E9b's browser runs on the client, and `ragon web` refuses clear HTTP from another machine
+    # (tracker #463). Loopback, on the node itself, is still served in clear.
+    e2e = SCRIPT.parent.parent / "desktop" / "electron" / "e2e"
+    spec = (e2e / "gate-forge.e2e.ts").read_text(encoding="utf-8")
+    default = re.search(r"process\.env\.RAGON_GATE_FORGE_URL \|\| `([^`]+)`", spec)
+    assert default is not None
+    assert default.group(1) == "https://${node}.local:3100"
+    for path in (SCRIPT, HELPER, *sorted(e2e.glob("gate-*.e2e.ts"))):
+        clear = re.findall(
+            r"http://(?!localhost\b|127\.0\.0\.1\b)[^\s\"'`]*:3100", path.read_text(encoding="utf-8")
+        )
+        assert clear == [], path.name
