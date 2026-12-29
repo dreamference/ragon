@@ -341,13 +341,18 @@ def test_invites_reset_groups_limits_stop_and_lifecycle(
     assert purged["ok"] is True
 
 
-def test_usage_period_returns_only_primary_counts(primary_env: PrimaryAccountsEnv) -> None:
+def test_usage_period_returns_only_primary_counts(
+    primary_env: PrimaryAccountsEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from datetime import UTC, datetime
 
-    day = datetime.now(UTC).date().isoformat()
+    now = datetime(2026, 5, 31, 23, 59, tzinfo=UTC)
+    day = now.date().isoformat()
     store = primary_env.open_store()
     try:
-        store.record_usage(primary_env.admin["username"], "web", 12, 3)
+        with monkeypatch.context() as clock:
+            clock.setattr("dreamference.accounts.accounts_store.time.gmtime", now.utctimetuple)
+            store.record_usage(primary_env.admin["username"], "web", 12, 3)
     finally:
         store.db.close()
     answer = primary_env.run("node.user.usage", {"from": day, "to": day, "by": "day"})
