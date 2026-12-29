@@ -205,7 +205,7 @@ The cap went from 136,180 to 139,040 bytes, allowed by the coordinator on 2026-1
 
 `0102-sandbox-notice-to-clients` (645 bytes; tracker #2575) has an allowance of its own too. When bubblewrap is missing or refused, the launcher says so in the terminal, and `0001` keeps Codex's own line about a missing one quiet because it names a bundled copy that Ragon does not ship. A client of the app server has no terminal, so it heard nothing. The app server now sends the launcher's words (`client_notice` in `ragon-rs/src/userns.rs`) as one `configWarning` when a client connects, and only where commands would run in the sandbox.
 
-`0103-sandbox-on-older-macos` (440 bytes; tracker #1037) has an allowance of its own too. Codex ends the profile of `ragon sandbox` with a rule against typing into the user's terminal. macOS 12.3 does not know the name in it and refuses the whole profile. `ragon-rs/src/seatbelt_rule.rs` asks `sandbox-exec` first and leaves the rule out only when it answers that the name is unknown; it says so when it does.
+`0103-sandbox-on-older-macos` (440 bytes; tracker #1037) has an allowance of its own too. Codex ends the profile of `ragon sandbox` with a rule against typing into the user's terminal. macOS 12.3 does not know the name in it and refuses the whole profile. `ragon-rs/src/seatbelt_rule.rs` asks `sandbox-exec` first; where it answers that the name is unknown, `ragon sandbox` starts nothing and says why. Nothing runs without the rule.
 
 ### V8 is not denoland's
 
