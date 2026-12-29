@@ -4285,3 +4285,29 @@ fn copy_becomes_searchable_when_its_original_changes() {
         "kettle is blue"
     ));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn refused_rebuild_preserves_existing_passages() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, docs, host) = one_note();
+    let env = env(&host, &home, exe());
+    index::run(&env, &docs, None, false).unwrap();
+    let check = || assert!(search_finds(&home, "kettle", "note.md", "kettle is blue"));
+    check();
+    let root = home.join("Documents");
+    let away = home.join("away");
+    std::fs::rename(&root, &away).unwrap();
+    assert!(matches!(
+        index::run(&env, &docs, Some("documents"), true).unwrap()[0].1,
+        Outcome::Failed(_)
+    ));
+    std::fs::rename(away, root).unwrap();
+    check();
+    let out = cli_command(&home, &["index", "--collection", "documents", "--rebuild"])
+        .env(TEST_AVAILABLE, "4")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&out.stdout).contains("deferred: memory"));
+    check();
+}
