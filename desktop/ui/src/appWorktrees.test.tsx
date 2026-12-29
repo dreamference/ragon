@@ -298,6 +298,19 @@ describe("worktrees", { timeout: 120_000 }, () => {
     expect(fs.readFileSync(path.join(lib, "work.py"), "utf8")).toBe("print(1)\n");
   });
 
+  it.each(["Archive", "Delete"])("%s keeps a clean checkout with a commit of its own and says what to do (#4923)", async (action) => {
+    await open(5);
+    const own = await chat("Worktree", "one", repo);
+    fs.writeFileSync(path.join(own, "work.py"), "print(1)\n");
+    run(own, "add", "-A");
+    run(own, "commit", "-q", "-m", "work");
+    const oid = run(own, "rev-parse", "HEAD");
+    if (action === "Archive") await archived(started[0].id);
+    else await deleted(started[0].id);
+    await until(() => host.textContent?.includes("Create a branch or tag first"), "the window says why it stays");
+    expect(run(own, "rev-parse", "HEAD")).toBe(oid);
+  });
+
   it.each(["the worktree root changed", "the source folder is gone"] as const)(
     "Archive still archives a worktree chat after %s (#4773)",
     async (what) => {
