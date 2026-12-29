@@ -547,6 +547,25 @@ describe("managed worktrees", () => {
     }, 45_000);
   });
 
+  it.each([1, 3])("with %i commits of their own on the detached HEAD stay until a branch holds them (#4923)", async (count) => {
+    const { source, root } = repo();
+    const { root: checkout } = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+    const commits = Array.from({ length: count }, (_, index) => {
+      fs.writeFileSync(path.join(checkout, `work-${index}.txt`), "work\n");
+      run(checkout, "add", "-A");
+      run(checkout, "commit", "-q", "-m", "work");
+      return run(checkout, "rev-parse", "HEAD");
+    });
+    expect(run(checkout, "status", "--porcelain")).toBe("");
+    await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow("Create a branch or tag first");
+    expect(run(checkout, "rev-parse", "HEAD")).toBe(commits[count - 1]);
+    // What the refusal asks for, as the window's "Create branch here" does it.
+    await worktree.createBranch(checkout, "kept");
+    expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+    expect(fs.existsSync(checkout)).toBe(false);
+    for (const oid of commits) expect(run(source, "for-each-ref", "--contains", oid, "--format=%(refname)")).toBe("refs/heads/kept");
+  }, 45_000);
+
   it("made to stay are marked on disk: listed as permanent, and refused by every removal (#4000)", async () => {
     const { source, root } = repo();
     const permanent = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root, permanent: true });

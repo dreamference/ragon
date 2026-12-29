@@ -1,12 +1,20 @@
 """Promotion compares downloaded bytes and the complete asset inventory."""
 
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
-SCRIPT = Path(__file__).resolve().parents[1] / "scripts/promotion_checksums.py"
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPT = ROOT / "scripts/promotion_checksums.py"
+TARGET = "x86_64-pc-windows-msvc"
+PROGRAM = f"ragon-{TARGET}.gz"
+TARGET_LIST = f"ragon-{TARGET}.sha256sums"
+# The ssh-keygen of Windows returns for a signed file of 8192 bytes and never for a longer one.
+WINDOWS_LIMIT = 8192
 
 
 @pytest.mark.parametrize("change", ["modified", "missing", "extra", "renamed", "unmodified"])
@@ -28,3 +36,116 @@ def test_verify_downloaded_candidate(tmp_path, change):
         asset.rename(directory / "different-name")
     result = subprocess.run([*command, "verify", directory, sums], check=False)
     assert (result.returncode == 0) == (change == "unmodified")
+
+
+def run(*args):
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), *args], capture_output=True, text=True, check=False
+    )
+
+
+def line(path):
+    return f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n"
+
+
+def release(folder, names, target=TARGET):
+    """A payload of ``names``, its programs of ``target`` in the target's own list."""
+    folder.mkdir(exist_ok=True)
+    for name in names:
+        (folder / name).write_bytes(name.encode())
+    programs = sorted(folder.glob(f"*-{target}.gz"))
+    (folder / f"ragon-{target}.sha256sums").write_text("".join(map(line, programs)))
+    return folder
+
+
+@pytest.mark.parametrize("extra", [0, 1])
+def test_a_list_too_long_for_the_ssh_keygen_of_windows_stops_the_release(tmp_path, extra):
+    payload = tmp_path / "payload"
+    payload.mkdir()
+    # 64 lines of 128 bytes: a digest, two spaces, a name of 61 and the line's end.
+    for n in range(64):
+        (payload / f"{n:02}".ljust(61 + (extra if n == 0 else 0), "a")).write_bytes(b"x")
+    sums = tmp_path / "SHA256SUMS"
+    done = run("write", payload, sums)
+    if extra:
+        assert done.returncode != 0 and "8193 bytes" in done.stderr
+        assert not sums.exists()
+    else:
+        assert done.returncode == 0, done.stderr
+        assert sums.stat().st_size == WINDOWS_LIMIT
+
+
+def test_every_file_this_checkout_releases_fits_the_list(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
+    import release_asset_plan
+
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())
+    asked = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]
+    inputs = {name: value.get("default", "") for name, value in asked.items()}
+    inputs |= {"build_ide_extension": True, "mac_clients": "build"}
+    names = release_asset_plan.planned_assets(ROOT, "0.9.12", inputs)
+    assert len(names) > 100
+    targets = [
+        name.removeprefix("ragon-").removesuffix(".sha256sums")
+        for name in names
+        if name.endswith(("-darwin.sha256sums", "-msvc.sha256sums", "-gnu.sha256sums"))
+    ]
+    assert len(targets) == 6
+    # The candidate's own file, which stage_candidate.sh adds.
+    payload = release(tmp_path / "payload", names | {"engine-images.json"}, targets[0])
+    for target in targets[1:]:
+        release(payload, [], target)
+    sums = tmp_path / "SHA256SUMS"
+    done = run("write", payload, sums)
+    assert done.returncode == 0, done.stderr
+    assert sums.stat().st_size <= WINDOWS_LIMIT
+    full = run("full", payload, sums)
+    assert {row.split()[1] for row in full.stdout.splitlines()} == {
+        p.name for p in payload.iterdir()
+    }
+
+
+def test_a_program_is_listed_by_its_target_alone_and_still_checked(tmp_path):
+    payload = release(tmp_path / "payload", [PROGRAM, "install.ps1"])
+    sums = tmp_path / "SHA256SUMS"
+    assert run("write", payload, sums).returncode == 0
+    named = [payload / TARGET_LIST, payload / "install.ps1"]
+    assert sorted(sums.read_text().splitlines(True)) == sorted(map(line, named))
+    full = run("full", payload, sums)
+    assert sorted(full.stdout.splitlines(True)) == sorted(map(line, payload.iterdir()))
+
+    (payload / PROGRAM).write_bytes(b"changed")
+    assert run("verify", payload, sums).returncode != 0
+    (payload / PROGRAM).unlink()
+    assert run("verify", payload, sums).returncode != 0
+    assert run("write", payload, tmp_path / "other").returncode != 0
+
+
+def test_a_program_its_target_does_not_list_stays_in_the_list(tmp_path):
+    payload = release(tmp_path / "payload", [PROGRAM])
+    (payload / f"new-{TARGET}.gz").write_bytes(b"new")
+    sums = tmp_path / "SHA256SUMS"
+    assert run("write", payload, sums).returncode == 0
+    assert line(payload / f"new-{TARGET}.gz") in sums.read_text()
+
+
+@pytest.mark.parametrize("change", ["changed", "missing"])
+def test_the_full_list_needs_the_target_list_that_was_signed(tmp_path, change):
+    payload = release(tmp_path / "payload", [PROGRAM])
+    sums = tmp_path / "SHA256SUMS"
+    assert run("write", payload, sums).returncode == 0
+    if change == "missing":
+        (payload / TARGET_LIST).unlink()
+    else:
+        (payload / TARGET_LIST).write_text(f"{'0' * 64}  {PROGRAM}\n")
+    done = run("full", payload, sums)
+    assert done.returncode != 0 and not done.stdout
+
+
+def test_a_release_that_lists_its_programs_twice_reads_the_same(tmp_path):
+    payload = release(tmp_path / "payload", [PROGRAM, "install.ps1"])
+    sums = tmp_path / "SHA256SUMS"
+    sums.write_text("".join(map(line, sorted(payload.iterdir()))))
+    assert run("full", payload, sums).stdout == sums.read_text()
+    sums.write_text(sums.read_text().replace(line(payload / PROGRAM), f"{'0' * 64}  {PROGRAM}\n"))
+    assert run("full", payload, sums).returncode != 0

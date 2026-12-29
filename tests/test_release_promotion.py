@@ -46,7 +46,7 @@ def test_release_cannot_build():
         "release_workflow_files.py",
     ):
         digest.update((ROOT / "scripts" / name).read_bytes())
-    assert digest.hexdigest() == "f98b3ab5ef864eed5a4ca3eb25c76e97cfa0b14bf7b54a35f8e1e29828dfe0d1"
+    assert digest.hexdigest() == "a9fcdd6354c877fcd8d898bd85b951645f2a5aeac107f945e444826596e86960"
 
 
 @pytest.mark.parametrize(

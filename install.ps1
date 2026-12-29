@@ -923,7 +923,10 @@ function Remove-NodeTree([string]$Path) {
         foreach ($Child in @($Item.EnumerateFileSystemInfos())) { Remove-NodeTree $Child.FullName }
         [IO.Directory]::Delete($Item.FullName)
     } else {
-        $Item.Attributes = [IO.FileAttributes]::Normal
+        # Only a read-only file needs its attributes changed before the delete. That change needs a
+        # right on the file itself, which a private file of the node's service (its key: the access
+        # list names that account alone) gives to no administrator, while the folder lets one delete it.
+        if ($Item.IsReadOnly) { $Item.Attributes = [IO.FileAttributes]::Normal }
         [IO.File]::Delete($Item.FullName)
     }
 }
@@ -1864,15 +1867,18 @@ function Get-Signers([string[]]$Keys) {
 }
 
 # ssh-keygen -Y verify, the signed file on standard input. Windows's ssh-keygen never sees the end
-# of a pipe, and 5.1 re-encodes text it pipes to a program, so the input is the file itself
-# (Start-Process hands ssh-keygen the file's handle).
+# of a pipe, and 5.1 re-encodes text it pipes to a program, so the input is the file itself. cmd.exe
+# opens it: Start-Process wants it for itself alone, and Lock-File holds it open (tracker #4889).
+# The command goes to cmd.exe in a variable: what a variable holds, a % in a path too, is not expanded.
 function Test-Signature([string]$Keygen, [string]$Signers, [string]$Namespace, [string]$Signature, [string]$Message) {
     $Folder = Split-Path -Parent $Signers
     $Out = Join-Path $Folder "verify.out"
     $Err = Join-Path $Folder "verify.err"
-    $Arguments = "-Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`""
-    $Process = Start-Process -FilePath $Keygen -ArgumentList $Arguments -RedirectStandardInput $Message `
-        -RedirectStandardOutput $Out -RedirectStandardError $Err -NoNewWindow -Wait -PassThru
+    $env:RAGON_VERIFY = "`"$Keygen`" -Y verify -f `"$Signers`" -I ragon-release -n $Namespace -s `"$Signature`" < `"$Message`" > `"$Out`" 2> `"$Err`""
+    try {
+        $Process = Start-Process -FilePath (Join-Path ([Environment]::SystemDirectory) "cmd.exe") `
+            -ArgumentList '/d /v:off /s /c "%RAGON_VERIFY%"' -NoNewWindow -Wait -PassThru
+    } finally { Remove-Item Env:RAGON_VERIFY }
     $script:VerifyOutput = (@(Get-Content -Path $Out, $Err) -join " ").Trim()
     return ($Process.ExitCode -eq 0)
 }
@@ -1944,9 +1950,10 @@ function Expand-Checked([string]$From, [string]$Wanted, [string]$To) {
 }
 
 # Holds a file open until the downloads are removed, so nobody can write it between its check and its use.
-$Held = @()
+# One list that is added to: as a script block (the line with arguments above) this script is not $script:.
+$Held = New-Object System.Collections.ArrayList
 function Lock-File([string]$Path) {
-    $script:Held += [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    [void]$Held.Add([IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read))
 }
 
 try {
@@ -1994,7 +2001,7 @@ try {
             $Signature = Get-Asset "SHA256SUMS.sig" -Quiet
             $SignedSums = Get-Asset "SHA256SUMS" -Quiet
             $Signers = Join-Path $Work "allowed_signers"
-            $Lines = Get-Signers $ReleaseKeys
+            $Lines = @(Get-Signers $ReleaseKeys)
             # A key rotation: the release names the new key, signed by a key trusted here under a
             # namespace of its own (specs/DREAMFERENCE_RELEASE_SIGNING.md section 5).
             if ($Assets.ContainsKey("release-key-transition.pub")) {
@@ -2620,11 +2627,11 @@ if ($Same) {
     } catch {
         Note "firewall=failed: $($_.Exception.Message)"
     }
-    # The audit as the user would run it: their CODEX_HOME (the remembered node), their home folder
+    # The audit as the user would run it: their CODEX_HOME (their primary), their home folder
     # (the configuration file), and their variables, never the administrator's.
     $env:CODEX_HOME = $Values.CodexHome
     if ($Values.UserHome) { $env:HOME = $Values.UserHome }
-    foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost), @("RAGON_NODE", $Values.Node), @("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath))) {
+    foreach ($Pair in @(@("DREAMFERENCE_VLLM_HOST", $Values.VllmHost), @("DREAMFERENCE_CONFIG_PATH", $Values.ConfigPath))) {
         if ($Pair[1]) { Set-Item -Path "Env:$($Pair[0])" -Value $Pair[1] } else { Remove-Item -Path "Env:$($Pair[0])" -ErrorAction SilentlyContinue }
     }
     & $Ragon audit egress 2>&1 | ForEach-Object { Note "$_" }
@@ -2708,7 +2715,7 @@ if ($NoSandbox) {
     $Values = [ordered]@{
         Id = $StepId; InstallDir = $InstallDir; AppDir = $AppDir; Programs = $NodeExpect.Binaries; Rules = $Programs
         User = $User; CodexHome = $CodexHome; UserHome = $UserHome
-        VllmHost = $env:DREAMFERENCE_VLLM_HOST; Node = $env:RAGON_NODE; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH
+        VllmHost = $env:DREAMFERENCE_VLLM_HOST; ConfigPath = $env:DREAMFERENCE_CONFIG_PATH
     }
     # The system's own PowerShell: a name alone is looked up in folders and keys that the user can change.
     $Shell = Join-Path ([Environment]::SystemDirectory) "WindowsPowerShell\v1.0\powershell.exe"
@@ -2767,7 +2774,7 @@ if ($NoSandbox) {
     } elseif ($Changed.Count -gt 0) {
         Say "Firewall: left as it was."
     } elseif ($Lines.Count -gt 0) {
-        Say "Firewall: the mDNS rule was not added; discovery may find nothing (ragon node use <address> still works)."
+        Say "Firewall: the mDNS rule was not added; discovery may find nothing (ragon login --primary <address> still works)."
     } elseif ($NoDesktop) {
         Say "Firewall: the mDNS rule needs the same Administrator step; until then ragon finds nodes by asking"
         Say "  (ragon node list), but does not hear their announcements."
@@ -2855,7 +2862,7 @@ Say ""
 Say "Next:"
 Say "  ragon node list          # the Ragon nodes (DGX Spark or another GB10) on your network"
 Say "  cd <your project>; ragon # start working; it finds the node by itself"
-Say "  ragon node use <address> # if your network is marked Public and discovery finds nothing"
+Say "  ragon login --primary <address> # if your network is marked Public and discovery finds nothing"
 
 # Last: a yes restarts this PC, and everything above is done and said by then.
 if ($Role -eq "node") {

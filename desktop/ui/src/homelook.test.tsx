@@ -228,7 +228,7 @@ describe("small controls", () => {
 
   it("draws the tray's icons at 16px", async () => {
     const noop = () => undefined;
-    await show(<StartRow mode="local" onMode={noop} nodes={[]} onNode={noop} onLocation={noop} projects={[]} project={null} folder="" onChoose={noop} onNewProject={noop} onAddFolder={noop} />);
+    await show(<StartRow mode="local" onMode={noop} onLocation={noop} projects={[]} project={null} folder="" onChoose={noop} onNewProject={noop} onAddFolder={noop} />);
     expect([...host.querySelectorAll(".start-row .chip > svg:first-child")].map((icon) => icon.getAttribute("width"))).toEqual(["16", "16"]);
   });
 });

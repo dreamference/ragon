@@ -1225,7 +1225,22 @@ impl Api {
         let mut staged_ref: Option<String> = None;
 
         if let Some(wt) = wt_path.as_deref().filter(|p| p.is_dir()) {
-            let (wt_head, head_tree, tree) = match worktree_tree(wt) {
+            let state = worktree_tree(wt);
+            // Before anything is written: a snapshot holds another repository only as a commit id.
+            match nested_repository(wt, state.as_ref().map_or("HEAD", |(_, _, tree)| tree)) {
+                Ok(None) => {}
+                Ok(Some((folder, place))) => {
+                    return error(
+                        409,
+                        format!(
+                            "not discarded: {folder} is a git repository of its own, and a snapshot cannot keep its files and commits. Move {} elsewhere, or delete it, then discard the run again.",
+                            place.display()
+                        ),
+                    );
+                }
+                Err(msg) => return error(409, format!("not discarded: could not look for other git repositories in the worktree ({msg})")),
+            }
+            let (wt_head, head_tree, tree) = match state {
                 Ok(found) => found,
                 Err(msg) => return error(500, format!("not discarded: could not snapshot worktree ({msg})")),
             };
@@ -1886,6 +1901,96 @@ fn worktree_tree(wt: &Path) -> Result<(String, String, String), String> {
     }
     let tree = String::from_utf8_lossy(&wt_out.stdout).trim().to_owned();
     Ok((wt_head, head_tree, tree))
+}
+
+/// The first folder in the worktree, or in the git data that is removed with it, that belongs to
+/// another repository: a clone, a submodule that was checked out, or files in the folder of one that
+/// was not. Answers its name and where it is. `tree` is the snapshot's. The desktop app's check (`nestedWork` in worktree.ts, tracker
+/// #4773) also lets a clone go when a repository on this machine has all its commits; this one does not.
+fn nested_repository(wt: &Path, tree: &str) -> Result<Option<(String, PathBuf)>, String> {
+    let listed = git_long(wt, &["ls-tree", "-r", "-d", "-z", "--full-tree", tree])?;
+    if !listed.status.success() {
+        return Err(String::from_utf8_lossy(&listed.stderr).trim().to_owned());
+    }
+    for line in listed.stdout.split(|byte| *byte == 0).filter(|line| line.starts_with(b"160000 ")) {
+        let Some(tab) = line.iter().position(|byte| *byte == b'\t') else { continue };
+        let link = wt.join(git_path(&line[tab + 1..])?);
+        let held = match std::fs::symlink_metadata(&link) {
+            Ok(meta) if meta.is_dir() => entries(&link)?.next().is_some(),
+            Ok(_) => true,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+            Err(err) => return Err(format!("{}: {err}", link.display())),
+        };
+        if held {
+            return Ok(Some((shown(&link, wt), link)));
+        }
+    }
+    let git_dir = PathBuf::from(git_trimmed(wt, &["rev-parse", "--path-format=absolute", "--git-dir"])?);
+    // Where the worktree's own submodules keep their commits, also after `git submodule deinit`.
+    let modules = git_dir.join("modules");
+    if let Some(found) = repository_under(wt, is_git_dir)? {
+        return Ok(Some((shown(&found, wt), found)));
+    }
+    match std::fs::symlink_metadata(&modules) {
+        Ok(_) => Ok(repository_under(&modules, |_| Ok(true))?.map(|found| (shown(&found, &modules), found))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("{}: {err}", modules.display())),
+    }
+}
+
+/// A path as git wrote it, byte for byte; an error where the system has no such name.
+fn git_path(bytes: &[u8]) -> Result<PathBuf, String> {
+    #[cfg(unix)]
+    return Ok(PathBuf::from(<std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(bytes)));
+    #[cfg(not(unix))]
+    std::str::from_utf8(bytes).map(PathBuf::from).map_err(|_| format!("{} is not UTF-8", String::from_utf8_lossy(bytes)))
+}
+
+/// Whether git takes the folder itself for a repository's data (HEAD, objects and refs, each of its kind).
+fn is_git_dir(dir: &Path) -> Result<bool, String> {
+    let parent = dir.parent().unwrap_or(dir);
+    let mut cmd = ragon_safegit::command(parent, &["rev-parse", "--resolve-git-dir"]).map_err(|err| err.to_string())?;
+    cmd.arg(dir);
+    let out = ragon_safegit::run(cmd, GIT_LONG_TIMEOUT).map_err(|err| err.to_string())?;
+    match out.status.code() {
+        Some(0) => Ok(true),
+        Some(128) => Ok(false),
+        _ => Err(format!("{}: git rev-parse ended with {}", dir.display(), out.status)),
+    }
+}
+
+fn shown(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
+fn entries(dir: &Path) -> Result<std::fs::ReadDir, String> {
+    std::fs::read_dir(dir).map_err(|err| format!("{}: {err}", dir.display()))
+}
+
+/// The first folder below `root` that is a repository, with a work tree or bare. Links are not followed.
+/// `is_bare` has the last word on a folder with the names of a bare one: in a worktree ordinary files may
+/// have them, in git's own `modules` folder nothing else does, so there a damaged one counts too.
+fn repository_under(root: &Path, is_bare: impl Fn(&Path) -> Result<bool, String>) -> Result<Option<PathBuf>, String> {
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let (mut dot_git, mut head, mut refs, mut objects) = (false, false, false, false);
+        for entry in entries(&dir)? {
+            let entry = entry.map_err(|err| format!("{}: {err}", dir.display()))?;
+            let name = entry.file_name();
+            // The file systems of Windows and macOS find `.git` under any case.
+            dot_git |= name.eq_ignore_ascii_case(".git");
+            head |= name == "HEAD";
+            refs |= name == "refs";
+            objects |= name == "objects";
+            if entry.file_type().map_err(|err| format!("{}: {err}", entry.path().display()))?.is_dir() {
+                pending.push(entry.path());
+            }
+        }
+        if dir != root && (dot_git || (objects && (head || refs) && is_bare(&dir)?)) {
+            return Ok(Some(dir));
+        }
+    }
+    Ok(None)
 }
 
 fn git_commit_tree(wt: &Path, tree: &str, parent: &str, message: &str) -> Result<String, String> {

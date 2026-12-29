@@ -10,7 +10,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
-import { closeDriven, expectSignedInAs, restartDriven, type DrivenApp } from "./debug-port";
+import { answerFirstPrimary, closeDriven, expectSignedInAs, restartDriven, type DrivenApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 import { appEnv, packagedExe, startApp, welcomed } from "./real-app-session";
 import { startStub, type Stub } from "./real-stub";
@@ -32,7 +32,7 @@ test.beforeEach(async () => {
   stub = await startStub("pong");
   home = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-e2e-remote-"));
   fs.mkdirSync(path.join(home, "creds"), { mode: 0o700 });
-  service = spawn(python, [path.join(__dirname, "real-accounts-gate.py"), new URL(stub.url).port, path.join(home, "creds"), "tls"],
+  service = spawn(python, [path.join(__dirname, "real-accounts-gate.py"), new URL(stub.url).port, path.join(home, "creds")],
     { env: { ...process.env, ...homeEnv(home) }, stdio: ["ignore", "pipe", "inherit"] });
   const line = await new Promise<string>((resolve, reject) => {
     service.once("error", reject);
@@ -75,6 +75,7 @@ async function signedIn(on: boolean): Promise<DrivenApp> {
   });
   apps.push(app);
   const { page } = app;
+  await answerFirstPrimary(page);
   await page.locator("#account-username").fill(read("user-user"), { timeout: 90_000 });
   await page.locator("#account-password").fill(read("user-pass"));
   await page.locator(".account-gate button[type=submit]").click();

@@ -863,7 +863,7 @@ try {
     $env:RAGON_FAKE_LOG = $Log
     function New-Fake([string]$Name, [string]$ExitVar) {
         $Path = Join-Path $Temp "$Name.cmd"
-        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%2`"==`"--help`" if defined FAKE_SETUP echo server setup [--plan]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if `"%2`"==`"uninstall`" if defined FAKE_UNINSTALL_SAYS echo %FAKE_UNINSTALL_SAYS%", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
+        Set-Content -Path $Path -Encoding ASCII -Value @("@echo off", "echo $Name %* >> `"%RAGON_FAKE_LOG%`"", "if defined FAKE_STDERR echo noise 1>&2", "if `"%2`"==`"--help`" if not defined FAKE_NO_ADVERTISE echo usage server --advertise NODE_ID", "if `"%2`"==`"--help`" if not defined FAKE_NO_JOBS echo usage server [--jobs-dir D]", "if `"%2`"==`"--help`" if defined FAKE_SETUP echo server setup [--plan]", "if `"%~3`"==`"--install-timer`" mkdir `"%~5\..\night\scheduled-task`"", "if `"%~3`"==`"--remove-timer`" rmdir `"%~5\..\night\scheduled-task`"", "if `"%2`"==`"uninstall`" if defined FAKE_UNINSTALL_SAYS echo %FAKE_UNINSTALL_SAYS%", "if `"%1`"==`"uninstall`" if defined FAKE_WATCHDOG_SAYS echo %FAKE_WATCHDOG_SAYS%", "if defined $ExitVar exit /b %$ExitVar%", "exit /b 0")
         return $Path
     }
     $Tools = @{ Sc = (New-Fake "sc" "FAKE_SC_EXIT"); Icacls = (New-Fake "icacls" "FAKE_ICACLS_EXIT"); Ragon = (New-Fake "ragon" "FAKE_RAGON_EXIT"); Sshd = (New-Fake "sshd" "FAKE_SSHD_EXIT") }
@@ -1173,16 +1173,18 @@ try {
     Add-Watchdog $PW
     # Its own uninstall fails, and sc.exe deletes the service but not here: both stay, and that is said.
     $env:FAKE_WATCHDOG_EXIT = "1"
+    $env:FAKE_WATCHDOG_SAYS = "the service manager refused"
     Reset-Log
-    $Said = & { Uninstall-RagonNode $PW $Tools $Hooks "" $false $true } 6>&1 | Out-String
-    Check "a watchdog that cannot be removed is named with the reason and the way" ($Said -match "(?s)WARNING: the primary's watchdog was not removed whole: the service ragon-primary-watchdog and .*sc\.exe delete ragon-primary-watchdog") $true
+    # The lines as they were written: Out-String folds them at the width of the console (tracker #4711).
+    $Said = (& { Uninstall-RagonNode $PW $Tools $Hooks "" $false $true } 6>&1) -join "`n"
+    Check "a watchdog that cannot be removed is named with the reason and the way" ($Said -match "WARNING: the primary's watchdog was not removed whole: the service ragon-primary-watchdog and [^\n]* stays\. the service manager refused To remove it as administrator: [^\n]*sc\.exe delete ragon-primary-watchdog") $true
     Check "its service was stopped before it was deleted, and both before the node's" ((@(Read-Log | Where-Object { $_ -match "^(watchdog uninstall|sc \w+ ragon-primary-watchdog|ragon server uninstall)" } | ForEach-Object { ($_ -split " ")[0..1] -join " " }) -join ",")) "watchdog uninstall,sc stop,sc delete,ragon server"
     Check "and the node is removed all the same" (Test-Path $PW.Root) $false
-    Remove-Item Env:\FAKE_WATCHDOG_EXIT
+    Remove-Item Env:\FAKE_WATCHDOG_EXIT, Env:\FAKE_WATCHDOG_SAYS
     # Its own uninstall took the service away and left the program that ran, as Windows does.
     $JobServices.Remove("ragon-primary-watchdog")
     Reset-Log
-    $Said = & { $script:Gone = Uninstall-RagonNode $PW $Tools $Hooks "" $false $true } 6>&1 | Out-String
+    $Said = (& { $script:Gone = Uninstall-RagonNode $PW $Tools $Hooks "" $false $true } 6>&1) -join "`n"
     Check "the watchdog is among what was removed" (@($script:Gone)[0]) "watchdog"
     Check "by its own uninstall, which keeps the key" (@(Read-Log)[0].Trim()) "watchdog uninstall"
     Check "its program folder is gone" (Test-Path (Split-Path -Parent $PW.Watchdog)) $false
@@ -1201,7 +1203,7 @@ try {
     Add-Watchdog $PW
     $JobServices["ragon-primary-watchdog"] = @{ Line = '"C:\other\program.exe" run'; Account = "LocalSystem" }
     Reset-Log
-    $Said = & { Uninstall-RagonNode $PW $Tools $Hooks "" $true $true } 6>&1 | Out-String
+    $Said = (& { Uninstall-RagonNode $PW $Tools $Hooks "" $true $true } 6>&1) -join "`n"
     Check "also when the watchdog's program is still there" (@(Read-Log | Where-Object { $_ -match "watchdog" }).Count) "0"
     Check "and it is named with its program" ($Said -replace "\s+", " " -match "service ragon-primary-watchdog stays: it runs C:\\other\\program\.exe") $true
     Check "the watchdog's own files are gone" ((Test-Path (Split-Path -Parent $PW.Watchdog)), (Test-Path $PW.WatchdogState)) "False False"

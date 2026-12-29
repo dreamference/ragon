@@ -14,7 +14,10 @@ function Get-MissingRunTools([string]$ScriptPath) {
     }
     $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
     foreach ($tool in $tools) {
-        if ($tool -cin @('pytest', 'python3.11')) {
+        if ($tool -ceq 'disposable-windows-vm') {
+            # No program: the caller says that this Windows VM is thrown away after the run.
+            if ($env:RUN_DISPOSABLE_WINDOWS -cne '1') { $tool }
+        } elseif ($tool -cin @('pytest', 'python3.11')) {
             if (!(Get-Command -Name $python -CommandType Application -ErrorAction SilentlyContinue)) {
                 $tool
                 continue

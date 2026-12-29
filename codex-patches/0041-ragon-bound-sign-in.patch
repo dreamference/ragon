@@ -1,0 +1,73 @@
+diff --git a/codex-rs/login/Cargo.toml b/codex-rs/login/Cargo.toml
+--- a/codex-rs/login/Cargo.toml
++++ b/codex-rs/login/Cargo.toml
+@@ -8,6 +8,7 @@
+ workspace = true
+ 
+ [dependencies]
++ragon-primary-store = { path = "../ragon/primary-store" }
+ base64 = { workspace = true }
+ chrono = { workspace = true, features = ["serde"] }
+ codex-agent-identity = { workspace = true }
+diff --git a/codex-rs/login/src/auth/storage.rs b/codex-rs/login/src/auth/storage.rs
+--- a/codex-rs/login/src/auth/storage.rs
++++ b/codex-rs/login/src/auth/storage.rs
+@@ -183,6 +183,11 @@
+     /// Attempt to read and parse the `auth.json` file in the given `CODEX_HOME` directory.
+     /// Returns the full AuthDotJson structure.
+     pub(super) fn try_read_auth_json(&self, auth_file: &Path) -> std::io::Result<AuthDotJson> {
++        if !ragon_primary_store::upstream_test_store() {
++            let entry = ragon_primary_store::session_read(&self.codex_home)?
++                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))?;
++            return Ok(serde_json::from_value(entry)?);
++        }
+         let mut file = File::open(auth_file)?;
+         let mut contents = String::new();
+         file.read_to_string(&mut contents)?;
+@@ -204,6 +209,9 @@
+     }
+ 
+     fn save(&self, auth_dot_json: &AuthDotJson) -> std::io::Result<()> {
++        if !ragon_primary_store::upstream_test_store() {
++            return ragon_primary_store::renew(&self.codex_home, &serde_json::to_value(auth_dot_json)?);
++        }
+         let auth_file = get_auth_file(&self.codex_home);
+ 
+         if let Some(parent) = auth_file.parent() {
+@@ -223,6 +231,9 @@
+     }
+ 
+     fn delete(&self) -> std::io::Result<bool> {
++        if !ragon_primary_store::upstream_test_store() {
++            return ragon_primary_store::session_delete(&self.codex_home);
++        }
+         delete_file_if_exists(&self.codex_home)
+     }
+ }
+diff --git a/codex-rs/login/src/auth/manager.rs b/codex-rs/login/src/auth/manager.rs
+--- a/codex-rs/login/src/auth/manager.rs
++++ b/codex-rs/login/src/auth/manager.rs
+@@ -1498,5 +1498,8 @@
+ ) -> std::io::Result<Option<CodexAuth>> {
+     // API key via env var takes precedence over any other auth method.
+-    if enable_codex_api_key_env
++    let launcher_key = std::env::var("RAGON_SIGNIN_CONTEXT").as_deref() == Ok("signed-out")
++        && std::env::var("RAGON_API_KEY").is_ok_and(|key| key.trim().starts_with("sk-ragon-")
++            && read_codex_api_key_from_env().as_deref() == Some(key.trim()));
++    if (enable_codex_api_key_env || launcher_key)
+         && auth_mode_is_allowed(allowed_login_methods, AuthMode::ApiKey)
+         && let Some(api_key) = read_codex_api_key_from_env()
+diff --git a/codex-rs/core/src/config/mod.rs b/codex-rs/core/src/config/mod.rs
+--- a/codex-rs/core/src/config/mod.rs
++++ b/codex-rs/core/src/config/mod.rs
+@@ -4303,4 +4303,10 @@
+             // is important in code to differentiate the mode from the store implementation.
+             cli_auth_credentials_store_mode: match cli_auth_credentials_store {
++                required if !cfg!(debug_assertions) || option_env!("RAGON_UPSTREAM_TESTS").is_none() || std::env::var_os("RAGON_UPSTREAM_TESTS").is_none() => match required {
++                    Some(required) if required.value != AuthCredentialsStoreMode::File => {
++                        return Err(std::io::Error::other("Ragon sign-in requires the file store; a managed setting requires another store."));
++                    }
++                    _ => AuthCredentialsStoreMode::File,
++                },
+                 Some(required) => required.value,
+                 None => resolve_cli_auth_credentials_store_mode(

@@ -24,7 +24,6 @@ desktop window) is run.
 
 import contextlib
 import functools
-import json
 import os
 import re
 import subprocess
@@ -55,6 +54,7 @@ ROWS, COLS = 60, 200
 SLASH_SOURCE = Path(CODEX_SUBMODULE_DIR) / "codex-rs" / "tui" / "src" / "slash_command.rs"
 # RAGON_BIN points the tests at another build, e.g. one not yet installed.
 RAGON = os.environ.get("RAGON_BIN") or CodexBrandedBuilder.executable_path()
+SEEDED_KEY = "sk-ragon-test-seeded"
 VLLM_HOST = (os.environ.get("DREAMFERENCE_VLLM_HOST") or DreamferenceConfig().vllm_host).rstrip("/")
 
 # Text that means something broke, whatever the command was.
@@ -362,6 +362,9 @@ class Session:
             TERM="xterm-256color",
             DREAMFERENCE_VLLM_HOST=VLLM_HOST,
         )
+        # A node that enforces keys answers a model turn only for a real one, from the caller's
+        # environment; the placeholder reaches the composer but not an authenticated model.
+        env["RAGON_API_KEY"] = env.get("RAGON_API_KEY") or SEEDED_KEY
         self.child = pexpect.spawn(
             RAGON, args, cwd=str(workspace), env=env, dimensions=(ROWS, COLS)
         )
@@ -479,23 +482,13 @@ def workspace(tmp_path: Path) -> Path:
 def codex_home(tmp_path: Path, workspace: Path) -> Path:
     """A CODEX_HOME that already trusts the workspace and names the local provider.
 
-    Both are pre-seeded so every test reaches the composer. A seeded `auth.json` (an API key entry,
-    never sent anywhere by these tests) is the account: without it a node that keeps accounts shows
+    `Session` gives each run a key (`RAGON_API_KEY`): without one a node that keeps accounts shows
     its sign-in screen (patch 0038) instead of the composer, so the result would depend on the
     machine running the suite. test_a_fresh_home_opens_on_the_composer checks the launcher's own
     handling of a home with nothing seeded.
     """
     home = tmp_path / "codex-home"
     home.mkdir()
-    # A node that enforces keys answers a model turn only for a real one: RAGON_API_KEY (or
-    # OPENAI_API_KEY) from the environment is seeded when set, else a placeholder that reaches the
-    # composer but not an authenticated model.
-    key = (
-        os.environ.get("RAGON_API_KEY")
-        or os.environ.get("OPENAI_API_KEY")
-        or "sk-test-seeded-account"
-    )
-    (home / "auth.json").write_text(json.dumps({"OPENAI_API_KEY": key}) + "\n")
     (home / "config.toml").write_text(
         f'model_provider = "openai-custom"\n\n[projects."{workspace}"]\ntrust_level = "trusted"\n',
         encoding="utf-8",

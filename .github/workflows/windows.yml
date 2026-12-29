@@ -130,6 +130,10 @@ jobs:
           # skills takes safegit by path (../safegit): staged beside it, not tested here.
           rm -rf "$RUNNER_TEMP/safegit"
           cp -r ragon-rs/safegit "$RUNNER_TEMP/safegit"
+          # node-locator's test program takes in ../../tests/support/own_main.rs.
+          rm -rf "$RUNNER_TEMP/tests"
+          mkdir "$RUNNER_TEMP/tests"
+          cp -r ragon-rs/tests/support "$RUNNER_TEMP/tests/support"
           for crate in airgapped node-locator skills model-transfer; do
             rm -rf "$RUNNER_TEMP/$crate"
             cp -r "ragon-rs/$crate" "$RUNNER_TEMP/$crate"
@@ -665,6 +669,12 @@ jobs:
         run: |
           & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\install-node.tests.ps1
           if ($LASTEXITCODE -ne 0) { throw "the node installer's tests failed" }
+      # The installer's tree removal on real access lists: a private key file (#4697).
+      - name: The node installer's removal of a private file
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File tests\windows\remove-node-tree.tests.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the node tree's removal test failed" }
       # The Night Shift task in the runner's real Task Scheduler, registered and removed by the
       # installer's own two functions through the built ragon.exe (#3238). The runner is thrown away.
       - name: The Night Shift scheduled task
@@ -1669,6 +1679,16 @@ jobs:
       - name: Installer fit preflight against signed fixtures
         shell: powershell
         run: .\tests\windows\install-fit.tests.ps1
+      - name: The installer's signature check on a file it holds open
+        shell: powershell
+        run: |
+          foreach ($Shell in "powershell", "pwsh") {
+            & $Shell -NoProfile -ExecutionPolicy Bypass -File tests\windows\test-signature.tests.ps1
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Signed, wrongly signed and unsigned releases under Windows PowerShell 5.1 and PowerShell 7
+        shell: powershell
+        run: .\tests\windows\install-signature.tests.ps1
       # install.ps1 against a signed stand-in release whose Setup exe was damaged: refused, nothing
       # installed. Stand-in programs, a temporary folder, no build needed.
       - name: A damaged desktop app installer is refused under Windows PowerShell 5.1

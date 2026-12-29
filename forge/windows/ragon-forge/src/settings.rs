@@ -119,8 +119,8 @@ pub fn make_folders(paths: &Paths) -> std::io::Result<()> {
 
 /// The installer's step, run elevated once (`ragon-forge secure --account A`): the folders, then
 /// the root closed to everyone but SYSTEM, the Administrators and `account` (Q20, Q28). On
-/// Windows the inheritance is cut and `account` (the node's service account, `NT SERVICE\...`)
-/// gets Modify (`icacls`); elsewhere the root is 0700 and `account` is not used.
+/// Windows nothing is inherited and `account` (the node's service account, `NT SERVICE\...`)
+/// gets Modify; elsewhere the root is 0700 and `account` is not used.
 pub fn make_private(paths: &Paths, account: &str) -> std::io::Result<()> {
     for dir in [paths.data(), paths.secrets(), paths.dumps()] {
         std::fs::create_dir_all(dir)?;
@@ -134,34 +134,90 @@ fn close_to_others(root: &Path, _account: &str) -> std::io::Result<()> {
     std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700))
 }
 
-/// The `icacls` arguments that close `root` to everyone but SYSTEM, the Administrators and
-/// `account` (Modify), with the inherited entries removed.
-pub fn acl_args(root: &Path, account: &str) -> Result<Vec<String>, String> {
+/// Who has the root, and with which rights: SYSTEM and the Administrators all of them, `account` Modify.
+/// An account is a name, or a SID with a star before it, as `icacls` takes both.
+pub fn grants(account: &str) -> Result<[(String, u32); 3], String> {
+    const FULL: u32 = 0x1f_01ff;
+    const MODIFY: u32 = 0x13_01bf;
     let account = account.trim();
     if account.is_empty() || account.ends_with('$') {
         return Err("name the node's service account (for example NT SERVICE\\ragon-node)".into());
     }
-    Ok(vec![
-        root.to_string_lossy().into_owned(),
-        "/inheritance:r".into(),
-        "/grant:r".into(),
-        "*S-1-5-18:(OI)(CI)F".into(),
-        "/grant:r".into(),
-        "*S-1-5-32-544:(OI)(CI)F".into(),
-        "/grant:r".into(),
-        format!("{account}:(OI)(CI)M"),
-    ])
+    Ok([("*S-1-5-18".into(), FULL), ("*S-1-5-32-544".into(), FULL), (account.into(), MODIFY)])
 }
 
+/// Writes the access list of `root` in one step: the [`grants`], and nothing inherited (tracker #5334).
 #[cfg(windows)]
 fn close_to_others(root: &Path, account: &str) -> std::io::Result<()> {
-    let args = acl_args(root, account).map_err(std::io::Error::other)?;
-    let out = std::process::Command::new(ragon_safegit::programs::system("icacls.exe")).args(&args).output()?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(std::io::Error::other(format!("icacls refused: {}", String::from_utf8_lossy(&out.stderr).trim())))
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr::null_mut;
+    use windows_sys::Win32::Foundation::{LocalFree, NO_ERROR};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSidToSidW, EXPLICIT_ACCESS_W, SE_FILE_OBJECT, SET_ACCESS, SetEntriesInAclW, SetNamedSecurityInfoW, TRUSTEE_IS_NAME,
+        TRUSTEE_IS_SID, TRUSTEE_IS_UNKNOWN, TRUSTEE_W,
+    };
+    use windows_sys::Win32::Security::{
+        DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID, SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+    };
+
+    /// What Windows hands out from its own heap.
+    struct Local(*mut core::ffi::c_void);
+    impl Drop for Local {
+        fn drop(&mut self) {
+            // SAFETY: owned, from an API that asks for LocalFree; null is allowed.
+            unsafe { LocalFree(self.0) };
+        }
     }
+    let wide = |text: &std::ffi::OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let done = |code: u32| if code == NO_ERROR { Ok(()) } else { Err(std::io::Error::from_raw_os_error(code as i32)) };
+
+    let mut entries = Vec::new();
+    // What the entries point to, until the list is made.
+    let (mut names, mut sids) = (Vec::new(), Vec::new());
+    for (who, rights) in grants(account).map_err(std::io::Error::other)? {
+        let mut name = wide(who.strip_prefix('*').unwrap_or(&who).as_ref());
+        let (form, given) = if who.starts_with('*') {
+            let mut sid: PSID = null_mut();
+            // SAFETY: a terminated string and the place for the result.
+            if unsafe { ConvertStringSidToSidW(name.as_ptr(), &mut sid) } == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            sids.push(Local(sid));
+            (TRUSTEE_IS_SID, sid.cast())
+        } else {
+            (TRUSTEE_IS_NAME, name.as_mut_ptr())
+        };
+        names.push(name);
+        entries.push(EXPLICIT_ACCESS_W {
+            grfAccessPermissions: rights,
+            grfAccessMode: SET_ACCESS,
+            grfInheritance: SUB_CONTAINERS_AND_OBJECTS_INHERIT,
+            Trustee: TRUSTEE_W {
+                pMultipleTrustee: null_mut(),
+                MultipleTrusteeOperation: 0,
+                TrusteeForm: form,
+                TrusteeType: TRUSTEE_IS_UNKNOWN,
+                ptstrName: given,
+            },
+        });
+    }
+    let mut list = null_mut();
+    // SAFETY: the entries and what they point to live here; no older list goes in.
+    done(unsafe { SetEntriesInAclW(entries.len() as u32, entries.as_ptr(), null_mut(), &mut list) })?;
+    let list = Local(list.cast());
+    let root = wide(root.as_os_str());
+    // SAFETY: a terminated path and a list that lives throughout the call.
+    done(unsafe {
+        SetNamedSecurityInfoW(
+            root.as_ptr().cast_mut(),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            null_mut(),
+            null_mut(),
+            list.0.cast(),
+            null_mut(),
+        )
+    })
 }
 
 /// The OS account currently running this process, in the form Forgejo's `IsRunUserMatchCurrentUser`
@@ -315,12 +371,12 @@ mod tests {
 
     #[test]
     fn the_installer_grants_the_service_account_modify_and_serve_changes_no_acl() {
-        let args = acl_args(Path::new("C:/ProgramData/Ragon/forge"), "NT SERVICE\\ragon-node").unwrap();
-        assert_eq!(args.last().unwrap(), "NT SERVICE\\ragon-node:(OI)(CI)M");
-        assert!(args.contains(&"/inheritance:r".to_string()));
-        assert!(acl_args(Path::new("x"), " ").is_err() && acl_args(Path::new("x"), "BOX$").is_err());
+        let given = grants("NT SERVICE\\ragon-node").unwrap();
+        let given: Vec<(&str, u32)> = given.iter().map(|(who, rights)| (who.as_str(), *rights)).collect();
+        assert_eq!(given, [("*S-1-5-18", 0x1f_01ff), ("*S-1-5-32-544", 0x1f_01ff), ("NT SERVICE\\ragon-node", 0x13_01bf)]);
+        assert!(grants(" ").is_err() && grants("BOX$").is_err());
         let serve = include_str!("serve.rs");
-        assert!(!serve.contains("make_private") && !serve.contains("icacls"));
+        assert!(!serve.contains("make_private") && !serve.contains("icacls") && !serve.contains("SecurityInfo"));
     }
 
     #[test]

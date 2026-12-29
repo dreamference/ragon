@@ -67,13 +67,23 @@ class Release:
         self.workspace = root / "workspace"
         for folder in ("published", "bin", "workspace/dist", "workspace/source/ragon-rs"):
             (root / folder).mkdir(parents=True)
+        # What the job checks out, and nothing else of the repository.
+        checkout = yaml.safe_load(WORKFLOW.read_text())["jobs"]["resign"]["steps"][0]["with"]
+        for name in checkout["sparse-checkout"].split():
+            (self.workspace / "source" / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / name, self.workspace / "source" / name)
         public = self.key.with_suffix(".pub").read_text()
         (self.workspace / "source/ragon-rs/release-signing.pub").write_text("# key\n" + public)
         for name in (BINARY, "install.sh", SDIST, WHEEL):
             (self.published / name).write_text(f"published {name}\n", newline="\n")
+        # As a release from 0.9.12 on: the program is in its target's list alone.
+        target_list = self.published / BINARY.replace(".gz", ".sha256sums")
+        target_list.write_text(f"{digest(self.published / BINARY)}  {BINARY}\n", newline="\n")
         for name in (SDIST, WHEEL):
             (self.workspace / "dist" / name).write_text(f"rebuilt {name}\n", newline="\n")
-        sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(self.published.iterdir()))
+        sums = "".join(
+            f"{digest(p)}  {p.name}\n" for p in sorted(self.published.iterdir()) if p.name != BINARY
+        )
         (self.published / "SHA256SUMS").write_text(sums, newline="\n")  # sha256sum reads no CRLF
         self.sign(self.key)
         (root / "bin/gh").write_text(FAKE_GH)
@@ -140,6 +150,11 @@ def test_only_the_sources_and_their_two_lines_change_and_the_new_signature_holds
         line for line in old if line.split()[1] in (SDIST, WHEEL)
     ]
     assert sorted(line.split()[1] for line in new) == sorted(line.split()[1] for line in old)
+    # The new attestation names every file of the release, the program its target alone lists too.
+    attested = (release.workspace / "attested.sha256").read_text().splitlines()
+    assert sorted(line.replace(" *", "  ") for line in attested) == sorted(
+        f"{hashlib.sha256(data).hexdigest()}  {name}" for name, data in after.items()
+    )
     for command, stdin in (
         (["sha256sum", "-c", "--strict", "SHA256SUMS"], b""),
         (

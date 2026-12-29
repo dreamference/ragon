@@ -295,8 +295,20 @@ pub fn status_of(record: &Value) -> &str {
     record.get("status").and_then(Value::as_str).unwrap_or("")
 }
 
+/// Set from the start of the job's command until its result is committed, so that a job that ends in
+/// between, however it ends, keeps its tree. Only a cancelled job loses it.
 pub fn result_unsaved(record: &Value) -> bool {
     record.get("result_unsaved") == Some(&Value::Bool(true))
+}
+
+/// Says in the note of a job with an unsaved result that its files are kept in `tree`.
+pub fn note_kept_tree(record: &mut Value, tree: &Path) {
+    let place = tree.display().to_string();
+    let note = record.get("note").and_then(Value::as_str).unwrap_or("the result was not saved");
+    if result_unsaved(record) && !note.contains(&place) {
+        let note = format!("{note}; the job's files are kept on the node in {place}");
+        record.set("note", Value::str(note));
+    }
 }
 
 pub fn lane_of(record: &Value) -> &str {
@@ -555,6 +567,7 @@ impl Store {
             if !is_final(status_of(record)) {
                 record.set("status", Value::str("cancelled"));
                 record.set("finished", Value::str(now));
+                record.set("result_unsaved", Value::Null);
                 changed = true;
             }
         })?;
@@ -607,6 +620,9 @@ impl Store {
                     record.set("status", Value::str("failed"));
                     record.set("finished", Value::str(now));
                     record.set("note", Value::str(note));
+                    if let Ok(dir) = self.job_dir(&id) {
+                        note_kept_tree(record, &dir.join(TREE_DIR));
+                    }
                     settled.push(id.clone());
                 }
             });
@@ -845,6 +861,24 @@ mod tests {
         let settled = store.read("20261125-1131-abc").unwrap();
         assert_eq!(status_of(&settled), "failed");
         assert!(settled.get("note").and_then(Value::as_str).unwrap().contains("restarted"));
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn cancel_clears_result_unsaved_so_mark_fetched_succeeds_at_once() {
+        let store = temp_store("cancel-unsaved");
+        let now = "2026-11-25T11:30:00Z";
+        let r = store.submit(&request(&[]), &node(), now).unwrap();
+        let id = id_of(&r).to_string();
+        store
+            .update(&id, |rec| {
+                rec.set("status", Value::str("running"));
+                rec.set("result_unsaved", Value::Bool(true));
+            })
+            .unwrap();
+        assert!(store.cancel(&id, now).unwrap());
+        assert!(!result_unsaved(&store.read(&id).unwrap()));
+        assert!(store.mark_fetched(&id, now).unwrap());
         let _ = std::fs::remove_dir_all(&store.root);
     }
 }

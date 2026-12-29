@@ -1,5 +1,5 @@
 // The desktop's Admin grant lives only in Electron main. The launcher owns the ordinary account
-// and reports the gate and verified node id used for sign-in. Reuse that binding and its pin.
+// and reports the gate and verified node id used for sign-in. Reuse that binding.
 
 import { createHmac, randomBytes } from "node:crypto";
 import fs from "node:fs";
@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { signIn, type Requester, type SignInMode, type SignInResult } from "../../shared/login";
 import { pinnedHttps, type AdminTarget, type AdminTransport } from "./admin-forward";
-import { isDoor } from "./primary-trust";
+import { authorityAt, storedSignIn, tokenClaims } from "./stored-sign-in";
 import { parseToml } from "./toml";
 
 // The node's web port. The end-to-end tests name another one (RAGON_E2E_ADMIN_WEB_PORT) because 3100 may be a
@@ -44,14 +44,7 @@ interface Claims {
   [ROLE_CLAIM]?: { chatgpt_plan_type?: string };
 }
 
-function claims(token: unknown): Claims | null {
-  if (typeof token !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return null;
-  try {
-    return JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
-}
+const claims = (token: unknown) => tokenClaims(token) as Claims | null;
 
 /** Read the configured gate only to check it against the app-server's issuer. */
 export function configuredGate(home: string | null): string | null {
@@ -87,6 +80,8 @@ interface Primary {
   gate: string;
   url: string;
   nodeId: string;
+  /** The authority the person confirmed for that node (SHA-256). */
+  authority: string;
   ca: string;
   user: string;
   subject: string;
@@ -102,25 +97,22 @@ interface Snapshot extends Primary {
 
 function readPrimary(home: string, localHome: string, gate: URL, nodeId: string): Snapshot | null {
   try {
-    const auth = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
-    if (auth.version !== 2 || auth.active !== nodeId) return null;
-    const bearer = auth.entries?.[nodeId]?.tokens?.access_token;
+    const stored = storedSignIn(home);
+    if (stored?.primary.id !== nodeId) return null;
+    const { bearer, primary } = stored;
     const identity = claims(bearer);
     const account = identity?.[RAGON_CLAIM];
-    if (account?.org !== nodeId || typeof account.sid !== "number" || typeof identity?.sub !== "string" ||
+    if (account?.org !== nodeId || typeof account.sid !== "number" || identity?.sub !== stored.subject ||
         typeof identity.preferred_username !== "string" || identity[ROLE_CLAIM]?.chatgpt_plan_type !== "admin") return null;
 
-    // The local launcher can use loopback HTTP. The web action still needs TLS and uses the
-    // machine's own CA, the same fallback the launcher uses for a local node.
-    const own = isLoopback(gate) ? readCa(path.join(localHome, ".local", "share", "dreamference", "tls", "ca.pem")) : null;
-    const ca = machineCaFrom(home, nodeId) ?? own;
-    const gateCa = gateCaFrom(home, nodeId, gate) ?? own;
-    if (!ca || !gateCa) return null;
     const web = new URL(gate);
     web.protocol = "https:";
     web.port = WEB_PORT;
+    const ca = authorityAt(home, localHome, primary, web);
+    const gateCa = authorityAt(home, localHome, primary, gate);
+    if (!ca || !gateCa) return null;
     return {
-      gate: gate.origin, url: web.origin, nodeId, ca, user: identity.preferred_username, subject: identity.sub, accountSession: account.sid,
+      gate: gate.origin, url: web.origin, nodeId, authority: primary.authority, ca, user: identity.preferred_username, subject: stored.subject, accountSession: account.sid,
       gateCa, bearer, nodeName: account.primary_name || gate.hostname,
     };
   } catch {
@@ -129,7 +121,7 @@ function readPrimary(home: string, localHome: string, gate: URL, nodeId: string)
 }
 
 function samePrimary(left: Primary, right: Primary | null): boolean {
-  return left.gate === right?.gate && left.url === right.url && left.nodeId === right.nodeId && left.ca === right.ca &&
+  return left.gate === right?.gate && left.url === right.url && left.nodeId === right.nodeId && left.authority === right.authority && left.ca === right.ca &&
     left.user === right.user && left.subject === right.subject && left.accountSession === right.accountSession;
 }
 
@@ -189,8 +181,8 @@ export class AdminSession {
 
   /** The same value for as long as the node, its pin, the account and its session stay the same. */
   private binding(primary: Primary): string {
-    const { gate, url, nodeId, ca, user, subject, accountSession } = primary;
-    return createHmac("sha256", this.bindingKey).update(JSON.stringify([gate, url, nodeId, ca, user, subject, accountSession])).digest("hex");
+    const { gate, url, nodeId, authority, ca, user, subject, accountSession } = primary;
+    return createHmac("sha256", this.bindingKey).update(JSON.stringify([gate, url, nodeId, authority, ca, user, subject, accountSession])).digest("hex");
   }
 
   /** What the node says the account signs in with. Only its 200 answer says anything. */
@@ -231,13 +223,8 @@ export class AdminSession {
     const home = this.home();
     const gate = issuerGate(configuredGate(home) ?? undefined);
     if (!home || !gate) return null;
-    try {
-      const { active } = JSON.parse(fs.readFileSync(path.join(home, "auth.json"), "utf8"));
-      if (typeof active !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(active)) return null;
-      return readPrimary(home, this.localHome, gate, active);
-    } catch {
-      return null;
-    }
+    const bound = storedSignIn(home)?.primary;
+    return bound ? readPrimary(home, this.localHome, gate, bound.id) : null;
   }
 
   /** The web password grant, over the primary's pin. It is kept in memory only, and not when a later call or sign-out overtook it. */
@@ -301,43 +288,4 @@ export class AdminSession {
   async caFor(nodeId: string): Promise<string | null> {
     return this.current?.primary.nodeId === nodeId ? this.current.primary.ca : null;
   }
-}
-
-/** The pin store's file name for a node id: the same reduction as `pin::path` in the launcher. */
-export function pinnedCaPath(home: string, nodeId: string): string {
-  const safe = Array.from(nodeId, (c) => (/[A-Za-z0-9\-_.]/.test(c) ? c : "_")).join("").replace(/^\.+|\.+$/g, "");
-  return path.join(home, "nodes", safe, "ca.pem");
-}
-
-function readCa(file: string): string | null {
-  try {
-    const pem = fs.readFileSync(file, "utf8");
-    return pem.includes("BEGIN CERTIFICATE") ? pem : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The pinned CA (PEM) of `nodeId`, or null when the node was never pinned. */
-export function pinnedCaFrom(home: string | null, nodeId: string): string | null {
-  return home ? readCa(pinnedCaPath(home, nodeId)) : null;
-}
-
-/** A certificate the launcher keeps beside the pin, proven by it: it counts only while there is a pin. */
-function besidePin(home: string, nodeId: string, file: string): string | null {
-  const pin = pinnedCaFrom(home, nodeId);
-  return pin && (readCa(path.join(path.dirname(pinnedCaPath(home, nodeId)), file)) ?? pin);
-}
-
-/**
- * What the node's own machine shows at its web page and its model port (`pin::of_machine` in the launcher):
- * its own authority where the pin is the cluster's, because the primary was first met at its door.
- */
-export function machineCaFrom(home: string, nodeId: string): string | null {
-  return besidePin(home, nodeId, "machine-ca.pem");
-}
-
-/** What the primary shows at `gate` (`pin::path_at` in the launcher): the cluster's authority at its door, else its machine's. */
-export function gateCaFrom(home: string, nodeId: string, gate: URL): string | null {
-  return isDoor(gate) ? besidePin(home, nodeId, "door-ca.pem") : machineCaFrom(home, nodeId);
 }

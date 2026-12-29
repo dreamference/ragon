@@ -175,19 +175,19 @@ describe("the composer's menus", () => {
   });
 
   it("draws the project search as a plain field with a glass (tracker #961)", () => {
-    show(<StartRow mode="local" onMode={noop} nodes={[]} onNode={noop} onLocation={noop} projects={[]} project={null} folder="/w" onChoose={noop} onNewProject={noop} onAddFolder={noop} />);
+    show(<StartRow mode="local" onMode={noop} onLocation={noop} projects={[]} project={null} folder="/w" onChoose={noop} onNewProject={noop} onAddFolder={noop} />);
     click(".project-chip");
     const field = host.querySelector(".project-menu .menu-search")!;
     expect([...field.children].map((child) => child.matches(".icon-search") || child.getAttribute("role"))).toEqual([true, "searchbox"]);
   });
 
   it("gives the place menu icons and a tick on the current place", () => {
-    show(<StartRow mode="worktree" onMode={noop} nodes={[{ name: "attic", choice: "a" }]} onNode={noop} onLocation={noop} projects={[]} project={null} folder="/w" onChoose={noop} onNewProject={noop} onAddFolder={noop} />);
+    show(<StartRow mode="worktree" onMode={noop} onLocation={noop} projects={[]} project={null} folder="/w" onChoose={noop} onNewProject={noop} onAddFolder={noop} />);
     click(".location-chip");
     const rows = [...host.querySelectorAll(".location-menu > button")];
-    expect(rows.map((row) => row.textContent)).toEqual(["Local", "Worktree", "Node: attic"]);
+    expect(rows.map((row) => row.textContent)).toEqual(["Local", "Worktree"]);
     expect(rows.every((row) => row.firstElementChild!.matches(".icon-svg"))).toBe(true);
-    expect(rows.map((row) => row.querySelector(".picker-check") !== null)).toEqual([false, true, false]);
+    expect(rows.map((row) => row.querySelector(".picker-check") !== null)).toEqual([false, true]);
   });
 });
 

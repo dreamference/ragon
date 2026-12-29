@@ -1,0 +1,1115 @@
+//! The OS user's primary binding and Codex credential, serialized by an OS file lock.
+//! A writer holds the same lock from checking the previous generation through publishing the next.
+
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::path::Path;
+
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use ragon_supervisor::private_file;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Account,
+    Key,
+}
+
+/// The authority confirmed for this operating-system user. No field contains a credential.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Primary {
+    pub primary_id: String,
+    pub primary_name: String,
+    pub authority_sha256: String,
+    /// Machine authority attested by the cluster door, when it differs from the cluster CA.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_sha256: Option<String>,
+    pub kind: Option<Kind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_mark: Option<String>,
+}
+
+impl Primary {
+    fn valid(&self) -> bool {
+        !self.primary_id.is_empty()
+            && !self.primary_name.is_empty()
+            && self.authority_sha256.len() == 64
+            && self.authority_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+
+    /// Whether this is the primary of `former`, also after it proved the cluster authority of the
+    /// machine that `former` was bound to.
+    fn succeeds(&self, former: &Self) -> bool {
+        self.primary_id == former.primary_id
+            && (self.authority_sha256 == former.authority_sha256
+                || self.machine_sha256.as_ref() == Some(&former.authority_sha256))
+    }
+
+    /// Whether the sign-in that a caller read as `former` is still the stored one.
+    fn holds(&self, former: &Self) -> bool {
+        self == former
+            || (self.generation.is_some()
+                && self.generation == former.generation
+                && self.kind == former.kind
+                && self.key_mark == former.key_mark
+                && self.succeeds(former))
+    }
+
+    fn accepts(&self, entry: &Value) -> bool {
+        match (self.kind, credential(entry)) {
+            (Some(Kind::Account), Some(Identity::Account { primary, .. })) => {
+                self.key_mark.is_none() && self.primary_id == primary
+            }
+            (Some(Kind::Key), Some(Identity::Key(mark))) => self.key_mark.as_ref() == Some(&mark),
+            _ => false,
+        }
+    }
+
+    fn with_entry(mut self, entry: &Value) -> io::Result<Self> {
+        match credential(entry) {
+            Some(Identity::Account { primary, .. }) if primary == self.primary_id => {
+                self.kind = Some(Kind::Account);
+                self.key_mark = None;
+            }
+            Some(Identity::Key(mark)) => {
+                self.kind = Some(Kind::Key);
+                self.key_mark = Some(mark);
+            }
+            _ => return Err(refused()),
+        }
+        Ok(self)
+    }
+}
+
+#[derive(Eq, PartialEq)]
+enum Identity {
+    Key(String),
+    Account { primary: String, subject: String },
+}
+
+/// Domain-separated mark used in the public status document and the binding.
+pub fn key_mark(key: &str) -> String {
+    let digest = Sha256::new()
+        .chain_update(b"ragon api key\0")
+        .chain_update(key.as_bytes())
+        .finalize();
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn credential(entry: &Value) -> Option<Identity> {
+    let doc = entry.as_object()?;
+    if doc.contains_key("version")
+        || [
+            "agent_identity",
+            "personal_access_token",
+            "bedrock_api_key",
+            "bedrock_access_keys",
+        ]
+        .iter()
+        .any(|name| doc.get(*name).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    let mode = entry.get("auth_mode").filter(|v| !v.is_null());
+    let key = entry.get("OPENAI_API_KEY").filter(|v| !v.is_null());
+    let tokens = entry.get("tokens").filter(|v| !v.is_null());
+    match (key, tokens) {
+        (Some(key), None) if mode.is_none_or(|v| v == "apikey") => Some(Identity::Key(key_mark(
+            key.as_str().filter(|s| !s.trim().is_empty())?,
+        ))),
+        (None, Some(tokens)) if mode.is_none_or(|v| v == "chatgpt") => {
+            let text = |field: &str| tokens.get(field)?.as_str().filter(|s| !s.is_empty());
+            text("access_token")?;
+            let payload = text("id_token")?.split('.').nth(1)?;
+            let claims: Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+            let primary = claims["https://ragon.dev/auth"]["org"]
+                .as_str()
+                .filter(|s| !s.is_empty())?;
+            let subject = claims["sub"].as_str().filter(|s| !s.is_empty())?;
+            Some(Identity::Account {
+                primary: primary.into(),
+                subject: subject.into(),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn refused() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "The sign-in does not match the confirmed primary or account.",
+    )
+}
+
+fn lock(home: &Path) -> io::Result<File> {
+    fs::create_dir_all(home)?;
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let path = home.join("sign-in.lock");
+    let file = match File::open(&path) {
+        Ok(existing) => existing,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => options.open(path)?,
+        Err(e) => return Err(e),
+    };
+    #[cfg(not(windows))]
+    file.lock()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{LOCKFILE_EXCLUSIVE_LOCK, LockFileEx};
+        // Byte zero is also locked by the pairing client's msvcrt.locking.
+        let mut region = Default::default();
+        if unsafe {
+            LockFileEx(
+                file.as_raw_handle(),
+                LOCKFILE_EXCLUSIVE_LOCK,
+                0,
+                1,
+                0,
+                &mut region,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(file)
+}
+
+fn writer_lock(home: &Path) -> io::Result<File> {
+    let file = lock(home)?;
+    match fs::remove_dir_all(home.join(".sign-in-pending")) {
+        Ok(()) => (),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    Ok(file)
+}
+
+fn read_file<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Read only the non-secret binding. Unattended runs may call this without opening auth.json.
+pub fn primary(home: &Path) -> io::Result<Option<Primary>> {
+    Ok(read_file::<Primary>(&home.join("primary.json"))?.filter(Primary::valid))
+}
+
+/// Read the credential and binding together. A partial replacement or an old file is signed out.
+fn read(home: &Path) -> io::Result<Option<(Primary, Value)>> {
+    if primary(home)?.is_none() {
+        return Ok(None);
+    }
+    let _guard = lock(home)?;
+    let Some(binding) = primary(home)? else {
+        return Ok(None);
+    };
+    let entry = read_file(&home.join("auth.json"))?;
+    Ok(entry
+        .filter(|value| binding.accepts(value))
+        .map(|value| (binding, value)))
+}
+
+/// Return the credential only for the generation selected by the caller.
+pub fn read_bound(home: &Path, expected: &Primary) -> io::Result<Option<Value>> {
+    Ok(read(home)?.and_then(|(actual, entry)| actual.holds(expected).then_some(entry)))
+}
+
+/// Details used for offline status. No bearer is exposed by this interface.
+pub struct Status {
+    pub primary: Primary,
+    pub user: Option<String>,
+    pub role: Option<String>,
+}
+
+pub fn status(home: &Path) -> io::Result<Option<Status>> {
+    let Some((primary, entry)) = read(home)? else {
+        return Ok(None);
+    };
+    let claims = entry
+        .pointer("/tokens/id_token")
+        .and_then(Value::as_str)
+        .and_then(|token| token.split('.').nth(1))
+        .and_then(|payload| URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok())
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let user = claims
+        .as_ref()
+        .and_then(|c| {
+            ["preferred_username", "username", "sub"]
+                .iter()
+                .find_map(|k| c[*k].as_str())
+        })
+        .map(str::to_owned);
+    let role = claims.as_ref().map(|c| {
+        c.pointer("/https:~1~1api.openai.com~1auth/chatgpt_plan_type")
+            .and_then(Value::as_str)
+            .unwrap_or("user")
+            .to_owned()
+    });
+    Ok(Some(Status {
+        primary,
+        user,
+        role,
+    }))
+}
+
+fn put(home: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
+    private_file::write(&home.join(name), &serde_json::to_vec_pretty(value)?)
+}
+
+fn remove(path: &Path) -> io::Result<bool> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+/// Commit a successful launcher sign-in only if the binding which the user agreed to replace is current.
+pub fn replace(
+    home: &Path,
+    expected: Option<&Primary>,
+    next: Primary,
+    entry: &Value,
+    agreed: bool,
+) -> io::Result<Primary> {
+    if !next.valid() {
+        return Err(refused());
+    }
+    let mut next = next.with_entry(entry)?;
+    next.generation = Some(uuid::Uuid::new_v4().to_string());
+    let _guard = writer_lock(home)?;
+    let current = current(home, expected)?;
+    // A record without a credential has no sign-in that could be lost.
+    if !agreed && let Some(old) = current.filter(|old| old.kind.is_some()) {
+        let same_binding = next.succeeds(&old);
+        let same_sign_in = read_file::<Value>(&home.join("auth.json"))?.is_some_and(|previous| {
+            old.accepts(&previous) && credential(&previous) == credential(entry)
+        });
+        if !same_binding || !same_sign_in {
+            return Err(io::Error::other(
+                "Confirm replacement of the existing sign-in with --replace.",
+            ));
+        }
+    }
+    publish(home, &next, Some(entry), rename)?;
+
+    Ok(next)
+}
+
+/// The stored record, when it is still the one the caller acts on.
+fn current(home: &Path, expected: Option<&Primary>) -> io::Result<Option<Primary>> {
+    let stored = primary(home)?;
+    let same = match (&stored, expected) {
+        (Some(stored), Some(expected)) => stored.holds(expected),
+        (None, None) => true,
+        _ => false,
+    };
+    same.then_some(stored).ok_or_else(refused)
+}
+
+/// Whether two entries are of one account of one primary, or are one key.
+pub fn same_identity(one: &Value, other: &Value) -> bool {
+    credential(one).is_some_and(|identity| credential(other) == Some(identity))
+}
+
+/// Keep the credential and its generation when the primary proves its cluster authority.
+pub fn update_authority(
+    home: &Path,
+    expected: &Primary,
+    authority: String,
+    machine: String,
+) -> io::Result<Primary> {
+    let _guard = writer_lock(home)?;
+    let mut next = current(home, Some(expected))?.ok_or_else(refused)?;
+    next.authority_sha256 = authority;
+    next.machine_sha256 = Some(machine);
+    if !next.valid() {
+        return Err(refused());
+    }
+    put(home, "primary.json", &next)?;
+    Ok(next)
+}
+
+/// Record a confirmed primary even when it has accounts disabled. A stored sign-in is refused,
+/// unless the user agreed that this primary takes its place: then it is removed with its links. A file
+/// that no record binds is no sign-in: it stays, and this record never adopts it.
+pub fn bind(
+    home: &Path,
+    expected: Option<&Primary>,
+    mut next: Primary,
+    agreed: bool,
+) -> io::Result<Primary> {
+    if !next.valid() || next.kind.is_some() || next.key_mark.is_some() {
+        return Err(refused());
+    }
+    let _guard = writer_lock(home)?;
+    let expected = current(home, expected)?;
+    next.generation = Some(uuid::Uuid::new_v4().to_string());
+    let signed_in = expected.as_ref().is_some_and(|p| p.kind.is_some());
+    if signed_in && !agreed {
+        return Err(refused());
+    }
+    if signed_in || expected.is_some_and(|old| !next.succeeds(&old)) {
+        publish(home, &next, None, rename)?;
+    } else {
+        put(home, "primary.json", &next)?;
+    }
+    Ok(next)
+}
+
+fn rename(old: &Path, new: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    for _ in 0..10 {
+        match fs::rename(old, new) {
+            Err(e) if matches!(e.raw_os_error(), Some(5 | 32 | 33)) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+    fs::rename(old, new)
+}
+
+fn bytes_if_present(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+const HISTORY: &str = "primary-history.json";
+const DAMAGED_HISTORY: &str = "primary-history.damaged.json";
+const SERVED_ACCOUNT: &str = "web/served-account.json";
+/// The session the primary gave this device when it was paired; only that primary may see it.
+const DEVICE_COOKIE: &str = "web/device-cookie";
+/// Written when a messenger was paired: the primary that its bridge serves (ragon-chat's bindings.rs).
+const BRIDGES: &str = "chat/primary.json";
+
+fn serves_account(home: &Path, old: &Value) -> io::Result<bool> {
+    let Some(Identity::Account { subject, .. }) = credential(old) else {
+        return Ok(false);
+    };
+    Ok(read_file::<Value>(&home.join(SERVED_ACCOUNT))?
+        .and_then(|served| served["user_id"].as_str().map(str::to_owned))
+        .is_some_and(|id| id == subject))
+}
+
+/// Links removed when this generation took the place of another sign-in.
+pub fn unlinked(home: &Path, generation: &str) -> io::Result<Vec<String>> {
+    let history = read_file::<Vec<Value>>(&home.join(HISTORY))?.unwrap_or_default();
+    Ok(history
+        .iter()
+        .rev()
+        .find(|row| row["generation"].as_str() == Some(generation))
+        .and_then(|row| row["unlinked"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_owned))
+        .collect())
+}
+
+fn publish(
+    home: &Path,
+    binding: &Primary,
+    entry: Option<&Value>,
+    move_file: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let pending = home.join(".sign-in-pending");
+    fs::create_dir_all(&pending)?;
+    let dir = tempfile::Builder::new()
+        .prefix("pair-")
+        .tempdir_in(pending)?;
+    let staged = dir.path();
+    put(staged, "primary.json", binding)?;
+    if let Some(entry) = entry {
+        put(staged, "auth.json", entry)?;
+    }
+    let record = home.join("primary.json");
+    let auth = home.join("auth.json");
+    let old_record = bytes_if_present(&record)?;
+    let old_auth = bytes_if_present(&auth)?;
+    let former = old_record
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Primary>(bytes).ok());
+    // A file that nothing bound stays until a sign-in takes its place.
+    let unowned = entry.is_none() && former.as_ref().is_none_or(|old| old.kind.is_none());
+    let credential_before = old_auth
+        .as_deref()
+        .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
+        .filter(|before| former.as_ref().is_some_and(|old| old.accepts(before)));
+    let replaced = former.filter(|old| {
+        !binding.succeeds(old)
+            || credential_before
+                .as_ref()
+                .is_some_and(|before| credential(before) != entry.and_then(credential))
+    });
+    let mut links = Vec::new();
+    let mut changed_history = false;
+    if let Some(old) = replaced {
+        if let Some(before) = &credential_before
+            && serves_account(home, before)?
+        {
+            links.push((SERVED_ACCOUNT, "Web account"));
+        }
+        if home.join(DEVICE_COOKIE).try_exists()? {
+            links.push((DEVICE_COOKIE, "Paired device"));
+        }
+        if home.join("sync/device.toml").try_exists()? {
+            links.push(("sync/device.toml", "Sync"));
+        }
+        // These stay where they are: the primary alone keeps the sessions, and a bridge stops by itself.
+        let mut stopped = Vec::new();
+        if old.kind == Some(Kind::Account) {
+            stopped.push("Remote sessions");
+        }
+        if home.join(BRIDGES).try_exists()? {
+            stopped.push("Messenger bridges");
+        }
+        let history_path = home.join(HISTORY);
+        let mut history: Vec<Value> = match bytes_if_present(&history_path)? {
+            // A damaged list is set aside: it must not stand in the way of a sign-in.
+            Some(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(rows) => rows,
+                Err(_) => {
+                    private_file::write(&home.join(DAMAGED_HISTORY), &bytes)?;
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
+        let until = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_millis();
+        history.push(serde_json::json!({"primary_id":old.primary_id,"name":old.primary_name,"until":until,
+            "generation":binding.generation,"unlinked":links.iter().map(|(_, label)| *label).chain(stopped).collect::<Vec<_>>()}));
+        put(staged, HISTORY, &history)?;
+        changed_history = true;
+    }
+    if !unowned {
+        remove(&auth)?;
+    }
+    let mut moved = Vec::new();
+    let mut old_history = None;
+    let install = (|| {
+        for (index, (file, _)) in links.iter().enumerate() {
+            let from = home.join(file);
+            let backup = staged.join(format!("link-{index}"));
+            rename(&from, &backup)?;
+            moved.push((backup, from));
+        }
+        if changed_history {
+            old_history = Some(bytes_if_present(&home.join(HISTORY))?);
+            rename(&staged.join(HISTORY), &home.join(HISTORY))?;
+        }
+        move_file(&staged.join("primary.json"), &record)?;
+        if entry.is_some() {
+            move_file(&staged.join("auth.json"), &auth)?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = install {
+        for (backup, original) in moved.into_iter().rev() {
+            rename(&backup, &original)?;
+        }
+        if let Some(before) = old_history {
+            if let Some(bytes) = before {
+                private_file::write(&home.join(HISTORY), &bytes)?;
+            } else {
+                remove(&home.join(HISTORY))?;
+            }
+        }
+        // Restore the binding before its matching credential. A cut-off restore is signed out.
+        if let Some(bytes) = old_record {
+            private_file::write(&record, &bytes)?;
+        } else {
+            remove(&record)?;
+        }
+        if let Some(bytes) = old_auth {
+            private_file::write(&auth, &bytes)?;
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Only the upstream test build and its test runner use the original Codex storage. A release build
+/// never does, also when the switch is set where it is compiled and where it runs.
+pub fn upstream_test_store() -> bool {
+    cfg!(debug_assertions)
+        && option_env!("RAGON_UPSTREAM_TESTS") == Some("1")
+        && std::env::var("RAGON_UPSTREAM_TESTS").as_deref() == Ok("1")
+}
+
+/// The process binding is installed by the launcher before it starts a Codex session.
+pub const SESSION_ENV: &str = "RAGON_SIGNIN_CONTEXT";
+pub const SIGNED_OUT: &str = "signed-out";
+
+static ADOPTED: std::sync::Mutex<Option<(std::path::PathBuf, String)>> =
+    std::sync::Mutex::new(None);
+
+/// An in-process sign-in rebinds its own account manager after the launcher saved the grant.
+pub fn adopt_session(home: &Path, primary: &Primary, entry: &Value) {
+    *ADOPTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = primary
+        .identity_context(entry)
+        .map(|id| (home.to_owned(), id));
+}
+
+fn context(home: &Path) -> Option<String> {
+    let adopted = ADOPTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some((path, value)) = adopted.as_ref()
+        && path == home
+    {
+        return Some(value.clone());
+    }
+    std::env::var(SESSION_ENV).ok()
+}
+
+impl Primary {
+    fn identity_context(&self, entry: &Value) -> Option<String> {
+        let subject = match credential(entry)? {
+            Identity::Key(mark) => mark,
+            Identity::Account { subject, .. } => subject,
+        };
+        serde_json::to_string(&(&self.primary_id, &self.authority_sha256, self.kind, subject)).ok()
+    }
+
+    /// Whether a session started as `context` is of this sign-in, also after the record moved from
+    /// the machine's authority to the one of its cluster.
+    fn is_of_context(&self, entry: &Value, context: &str) -> bool {
+        let Ok((_, authority, _, _)) =
+            serde_json::from_str::<(Value, String, Value, Value)>(context)
+        else {
+            return false;
+        };
+        let same_authority = self.authority_sha256 == authority
+            || self.machine_sha256.as_ref() == Some(&authority);
+        let former = Self {
+            authority_sha256: authority,
+            ..self.clone()
+        };
+        same_authority && former.identity_context(entry).as_deref() == Some(context)
+    }
+
+    /// Identify the account or key for this exact binding when the launcher starts a session.
+    pub fn session_context(&self, home: &Path) -> io::Result<String> {
+        Ok(read_bound(home, self)?
+            .and_then(|entry| self.identity_context(&entry))
+            .unwrap_or_else(|| SIGNED_OUT.to_owned()))
+    }
+}
+
+/// Drop any in-process sign-in before establishing a new session.
+pub fn reset_session() {
+    *ADOPTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+}
+
+fn session_pair(home: &Path) -> io::Result<Option<(Primary, Value)>> {
+    let Some(ctx) = context(home).filter(|s| s != SIGNED_OUT) else {
+        return Ok(None);
+    };
+    Ok(read(home)?
+        .filter(|(binding, entry)| binding.is_of_context(entry, &ctx)))
+}
+
+/// A long-lived account manager keeps the primary it started with.
+pub fn session_read(home: &Path) -> io::Result<Option<Value>> {
+    Ok(session_pair(home)?.map(|(_, entry)| entry))
+}
+
+/// Codex sign-out after a concurrent launcher replacement leaves the new sign-in intact.
+pub fn session_delete(home: &Path) -> io::Result<bool> {
+    let Some((binding, _)) = session_pair(home)? else {
+        return Ok(false);
+    };
+    sign_out(home, &binding)
+}
+
+/// Codex may save an account renewal or the same key. Changing identities requires a launcher sign-in.
+pub fn renew(home: &Path, entry: &Value) -> io::Result<()> {
+    let (binding, _) = session_pair(home)?.ok_or_else(refused)?;
+    renew_bound(home, &binding, entry)
+}
+
+/// Complete a request only while the launcher still owns the same generation.
+pub fn renew_bound(home: &Path, expected: &Primary, entry: &Value) -> io::Result<()> {
+    let _guard = writer_lock(home)?;
+    let binding = primary(home)?
+        .filter(|actual| actual.holds(expected))
+        .ok_or_else(refused)?;
+    let old: Value = read_file(&home.join("auth.json"))?.ok_or_else(refused)?;
+    if !binding.accepts(&old) || credential(&old) != credential(entry) {
+        return Err(refused());
+    }
+    let pending = home.join(".sign-in-pending");
+    fs::create_dir_all(&pending)?;
+    let stage = tempfile::Builder::new()
+        .prefix("renew-")
+        .tempdir_in(pending)?;
+    put(stage.path(), "auth.json", entry)?;
+    rename(&stage.path().join("auth.json"), &home.join("auth.json"))
+}
+
+/// Remove only the sign-in for the binding the caller actually selected.
+pub fn sign_out(home: &Path, expected: &Primary) -> io::Result<bool> {
+    let _guard = writer_lock(home)?;
+    if !primary(home)?.is_some_and(|stored| stored.holds(expected)) {
+        return Ok(false);
+    }
+    remove_sign_in(home)
+}
+
+/// Remove what is stored without a valid record: the file of an older Ragon, or a damaged pair.
+/// A sign-in that was completed meanwhile stays.
+pub fn sign_out_unbound(home: &Path) -> io::Result<bool> {
+    let _guard = writer_lock(home)?;
+    if primary(home)?.is_some() {
+        return Ok(false);
+    }
+    remove_sign_in(home)
+}
+
+fn remove_sign_in(home: &Path) -> io::Result<bool> {
+    let served = read_file::<Value>(&home.join("auth.json"))?
+        .map(|entry| serves_account(home, &entry))
+        .transpose()?
+        .unwrap_or(false);
+    if served {
+        remove(&home.join(SERVED_ACCOUNT))?;
+    }
+    remove(&home.join(DEVICE_COOKIE))?;
+    remove(&home.join("primary.json"))?;
+    remove(&home.join("auth.json"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn authority(id: &str) -> Primary {
+        Primary {
+            primary_id: id.into(),
+            primary_name: id.into(),
+            authority_sha256: "ab".repeat(32),
+            kind: None,
+            generation: None,
+            key_mark: None,
+            machine_sha256: None,
+        }
+    }
+
+    #[test]
+    fn replacement_restores_the_original_pair_on_publication_error() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let first = json!({"OPENAI_API_KEY":"fixture-one"});
+        let second = json!({"OPENAI_API_KEY":"fixture-two"});
+        let before = replace(directory, None, authority("first"), &first, true).unwrap();
+        let after = authority("second").with_entry(&second).unwrap();
+        for filename in ["primary.json", "auth.json"] {
+            let result = publish(directory, &after, Some(&second), |src, dst| {
+                assert!(read_file::<Value>(&directory.join("auth.json"))?.is_none());
+                if dst.ends_with(filename) {
+                    return Err(io::Error::other("fixture"));
+                }
+                rename(src, dst)
+            });
+            assert!(result.is_err());
+            assert_eq!(
+                read(directory).unwrap(),
+                Some((before.clone(), first.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_replaced_generation_cannot_renew_or_sign_out() {
+        let home = tempfile::tempdir().unwrap();
+        let credential = json!({"OPENAI_API_KEY":"fixture"});
+        let first = replace(home.path(), None, authority("first"), &credential, true).unwrap();
+        let next = replace(
+            home.path(),
+            Some(&first),
+            authority("second"),
+            &credential,
+            true,
+        )
+        .unwrap();
+        assert!(renew_bound(home.path(), &first, &credential).is_err());
+        assert!(!sign_out(home.path(), &first).unwrap());
+        assert_eq!(
+            read(home.path()).unwrap(),
+            Some((next.clone(), credential.clone()))
+        );
+        assert!(sign_out(home.path(), &next).unwrap());
+        assert!(renew_bound(home.path(), &next, &credential).is_err());
+        assert!(read(home.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn same_account_context_survives_sign_in_and_requires_an_existing_credential() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = json!({"OPENAI_API_KEY":"fixture-key"});
+        let first = replace(home.path(), None, authority("one"), &entry, true).unwrap();
+        let next = replace(home.path(), Some(&first), authority("one"), &entry, true).unwrap();
+        assert_eq!(
+            first.identity_context(&entry),
+            next.identity_context(&entry)
+        );
+        assert_ne!(first.generation, next.generation);
+        assert!(bind(home.path(), Some(&next), authority("other"), false).is_err());
+        assert_eq!(read_bound(home.path(), &next).unwrap(), Some(entry.clone()));
+        fs::remove_file(home.path().join("auth.json")).unwrap();
+        assert!(renew_bound(home.path(), &next, &entry).is_err());
+    }
+
+    #[test]
+    fn replacement_preserves_local_history_and_unlinks_the_previous_device_once() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = serde_json::json!({"OPENAI_API_KEY":"fixture-key"});
+        let first = replace(home.path(), None, authority("one"), &entry, false).unwrap();
+        fs::create_dir(home.path().join("sync")).unwrap();
+        fs::write(home.path().join("sync/device.toml"), b"fixture").unwrap();
+        fs::write(home.path().join("history.jsonl"), b"one thread").unwrap();
+        assert!(replace(home.path(), Some(&first), authority("two"), &entry, false).is_err());
+        assert_eq!(
+            fs::read(home.path().join("sync/device.toml")).unwrap(),
+            b"fixture"
+        );
+        assert!(!home.path().join(HISTORY).exists());
+        let next = replace(home.path(), Some(&first), authority("two"), &entry, true).unwrap();
+        assert_eq!(
+            unlinked(home.path(), next.generation.as_deref().unwrap()).unwrap(),
+            ["Sync"]
+        );
+        assert!(!home.path().join("sync/device.toml").exists());
+        assert_eq!(
+            fs::read(home.path().join("history.jsonl")).unwrap(),
+            b"one thread"
+        );
+        let later = replace(home.path(), Some(&next), authority("three"), &entry, true).unwrap();
+        let rows: Vec<Value> = read_file(&home.path().join(HISTORY)).unwrap().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "one");
+        assert_eq!(rows[1]["name"], "two");
+        assert!(
+            unlinked(home.path(), later.generation.as_deref().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_record_without_a_sign_in_leaves_a_file_nobody_owns_and_never_adopts_it() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = serde_json::to_vec(&json!({"OPENAI_API_KEY":"fixture-key"})).unwrap();
+        fs::write(home.path().join("auth.json"), &entry).unwrap();
+        let mut before = None;
+        for (id, agreed) in [("one", false), ("one", true), ("two", false)] {
+            let bound = bind(home.path(), before.as_ref(), authority(id), agreed).unwrap();
+            assert_eq!(fs::read(home.path().join("auth.json")).unwrap(), entry, "{id}");
+            assert_eq!(primary(home.path()).unwrap(), Some(bound.clone()));
+            assert_eq!(read_bound(home.path(), &bound).unwrap(), None);
+            assert!(!bound.session_context(home.path()).unwrap().contains(id), "signed out");
+            before = Some(bound);
+        }
+        let signed_in = json!({"OPENAI_API_KEY":"another-key"});
+        let bound = replace(home.path(), before.as_ref(), authority("two"), &signed_in, false).unwrap();
+        assert_eq!(read_bound(home.path(), &bound).unwrap(), Some(signed_in));
+    }
+
+    fn account(primary: &str) -> Value {
+        let claims = json!({"sub":"fixture","https://ragon.dev/auth":{"org":primary}}).to_string();
+        let claims = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, claims);
+        json!({"tokens":{"id_token":format!("e30.{claims}.fixture"),"access_token":"fixture","refresh_token":"fixture"}})
+    }
+
+    #[test]
+    fn a_replacement_names_the_remote_sessions_and_the_bridges_that_stop() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join("chat")).unwrap();
+        fs::write(home.path().join(BRIDGES), b"{}").unwrap();
+        let first = replace(home.path(), None, authority("one"), &account("one"), false).unwrap();
+        assert!(!home.path().join(HISTORY).exists(), "a first sign-in replaces nothing");
+        let next = replace(home.path(), Some(&first), authority("two"), &account("two"), true).unwrap();
+        assert_eq!(
+            unlinked(home.path(), next.generation.as_deref().unwrap()).unwrap(),
+            ["Remote sessions", "Messenger bridges"]
+        );
+        assert!(home.path().join(BRIDGES).exists(), "the bridge reads there that it was set up elsewhere");
+    }
+
+    #[test]
+    fn a_paired_device_session_leaves_with_its_primary() {
+        let home = tempfile::tempdir().unwrap();
+        let cookie = home.path().join("web/device-cookie");
+        let entry = json!({"OPENAI_API_KEY":"fixture-key"});
+        fs::create_dir_all(home.path().join("web")).unwrap();
+        let first = bind(home.path(), None, authority("one"), false).unwrap();
+        fs::write(&cookie, b"fixture-session").unwrap();
+        let same = replace(home.path(), Some(&first), authority("one"), &entry, false).unwrap();
+        assert!(cookie.exists(), "a sign-in at the same primary keeps it");
+        assert!(sign_out(home.path(), &same).unwrap());
+        assert!(!cookie.exists(), "a sign-out removes it");
+        // A record without a credential gives way without an agreement; its session goes all the same.
+        for bind_only in [true, false] {
+            let old = primary(home.path()).unwrap();
+            let old = bind(home.path(), old.as_ref(), authority("two"), true).unwrap();
+            fs::write(&cookie, b"fixture-session").unwrap();
+            let next = if bind_only {
+                bind(home.path(), Some(&old), authority("three"), false).unwrap()
+            } else {
+                replace(home.path(), Some(&old), authority("three"), &entry, false).unwrap()
+            };
+            assert!(!cookie.exists());
+            assert_eq!(
+                unlinked(home.path(), next.generation.as_deref().unwrap()).unwrap(),
+                ["Paired device"]
+            );
+        }
+    }
+
+    #[test]
+    fn an_agreed_binding_takes_the_place_of_the_stored_sign_in_and_lists_its_links_once() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = json!({"OPENAI_API_KEY":"fixture-key"});
+        let old = replace(home.path(), None, authority("one"), &entry, false).unwrap();
+        fs::create_dir_all(home.path().join("sync")).unwrap();
+        fs::write(home.path().join("sync/device.toml"), b"fixture").unwrap();
+        assert!(bind(home.path(), Some(&old), authority("two"), false).is_err());
+        assert_eq!(read_bound(home.path(), &old).unwrap(), Some(entry));
+        let next = bind(home.path(), Some(&old), authority("two"), true).unwrap();
+        assert_eq!(primary(home.path()).unwrap(), Some(next.clone()));
+        assert!(!home.path().join("auth.json").exists());
+        assert!(!home.path().join("sync/device.toml").exists());
+        assert_eq!(
+            unlinked(home.path(), next.generation.as_deref().unwrap()).unwrap(),
+            ["Sync"]
+        );
+        // The agreement named `old`: once another sign-in is recorded it does not count.
+        assert!(bind(home.path(), Some(&old), authority("three"), true).is_err());
+        assert_eq!(primary(home.path()).unwrap(), Some(next));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_reader_leaves_staging_cleanup_to_the_writer() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let home = tempfile::tempdir().unwrap();
+        let entry = json!({"OPENAI_API_KEY":"fixture-key"});
+        let bound = replace(home.path(), None, authority("one"), &entry, true).unwrap();
+        let pending = home.path().join(".sign-in-pending");
+        fs::create_dir_all(&pending).unwrap();
+        fs::write(pending.join("interrupted"), b"fixture").unwrap();
+        fs::set_permissions(
+            home.path().join("sign-in.lock"),
+            fs::Permissions::from_mode(0o400),
+        )
+        .unwrap();
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o500)).unwrap();
+        let read = read_bound(home.path(), &bound);
+        fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(read.unwrap(), Some(entry));
+        assert!(pending.join("interrupted").exists());
+        sign_out(home.path(), &bound).unwrap();
+        assert!(!pending.exists());
+    }
+
+    #[test]
+    fn the_pairing_client_and_store_share_the_lock() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::process::{Command, Stdio};
+        let home = tempfile::tempdir().unwrap();
+        let program = r#"import os,sys
+f=open(sys.argv[1],"a+b")
+if os.name=="nt":
+ import msvcrt
+ msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)
+else:
+ import fcntl
+ fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+print("held",flush=True)
+input()
+"#;
+        let mut child = Command::new(if cfg!(windows) { "python" } else { "python3" })
+            .args(["-c", program])
+            .arg(home.path().join("sign-in.lock"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "held");
+        let (started, waiting) = std::sync::mpsc::channel();
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let path = home.path();
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                done.send(replace(
+                    path,
+                    None,
+                    authority("first"),
+                    &json!({"OPENAI_API_KEY":"fixture"}),
+                    false,
+                ))
+                .unwrap();
+            });
+            waiting.recv().unwrap();
+            let blocked = finished.recv_timeout(std::time::Duration::from_millis(200));
+            child.stdin.take().unwrap().write_all(b"\n").unwrap();
+            assert!(child.wait().unwrap().success());
+            assert!(matches!(
+                blocked,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            finished
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+        });
+        assert!(home.path().join("sign-in.lock").is_file());
+    }
+
+    fn cluster_of(machine: &Primary) -> Primary {
+        Primary {
+            authority_sha256: "cd".repeat(32),
+            machine_sha256: Some(machine.authority_sha256.clone()),
+            ..authority(&machine.primary_id)
+        }
+    }
+
+    #[test]
+    fn a_running_session_goes_on_when_its_primary_proves_the_cluster_authority() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = json!({"OPENAI_API_KEY":"fixture"});
+        let first = replace(home.path(), None, authority("first"), &entry, false).unwrap();
+        adopt_session(home.path(), &first, &entry);
+        let cluster = cluster_of(&first);
+        let moved = update_authority(
+            home.path(),
+            &first,
+            cluster.authority_sha256.clone(),
+            first.authority_sha256.clone(),
+        )
+        .unwrap();
+        assert_eq!(moved.generation, first.generation);
+        assert_eq!(session_read(home.path()).unwrap(), Some(entry.clone()));
+        assert_eq!(read_bound(home.path(), &first).unwrap(), Some(entry.clone()));
+        renew_bound(home.path(), &first, &entry).unwrap();
+        renew(home.path(), &entry).unwrap();
+        // The same primary id under an authority that nobody vouched for is another one.
+        let other = Primary {
+            authority_sha256: "ef".repeat(32),
+            ..authority("first")
+        };
+        replace(home.path(), Some(&moved), other, &entry, true).unwrap();
+        assert_eq!(session_read(home.path()).unwrap(), None);
+        reset_session();
+    }
+
+    #[test]
+    fn the_same_account_signs_in_again_once_its_primary_has_a_cluster_without_losing_links() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = json!({"OPENAI_API_KEY":"fixture"});
+        let first = replace(home.path(), None, authority("first"), &entry, false).unwrap();
+        put(home.path(), "sync/device.toml", &"device").unwrap();
+        replace(
+            home.path(),
+            Some(&first),
+            cluster_of(&first),
+            &entry,
+            false,
+        )
+        .unwrap();
+        assert!(home.path().join("sync/device.toml").exists());
+        assert!(!home.path().join(HISTORY).exists());
+    }
+
+    #[test]
+    fn sign_out_removes_a_sign_in_that_no_valid_record_binds() {
+        for record in [None, Some("{")] {
+            let home = tempfile::tempdir().unwrap();
+            fs::write(home.path().join("auth.json"), r#"{"version":2}"#).unwrap();
+            if let Some(text) = record {
+                fs::write(home.path().join("primary.json"), text).unwrap();
+            }
+            assert!(sign_out_unbound(home.path()).unwrap());
+            assert!(!home.path().join("auth.json").exists());
+            assert!(!home.path().join("primary.json").exists());
+        }
+        let home = tempfile::tempdir().unwrap();
+        let entry = json!({"OPENAI_API_KEY":"fixture"});
+        let kept = replace(home.path(), None, authority("first"), &entry, false).unwrap();
+        assert!(!sign_out_unbound(home.path()).unwrap());
+        assert_eq!(read(home.path()).unwrap(), Some((kept, entry)));
+    }
+
+    #[test]
+    fn a_damaged_history_is_set_aside_and_the_replacement_goes_on() {
+        let home = tempfile::tempdir().unwrap();
+        let entry = json!({"OPENAI_API_KEY":"fixture"});
+        let first = replace(home.path(), None, authority("first"), &entry, false).unwrap();
+        fs::write(home.path().join(HISTORY), "[{").unwrap();
+        replace(home.path(), Some(&first), authority("second"), &entry, true).unwrap();
+        let rows: Vec<Value> = read_file(&home.path().join(HISTORY)).unwrap().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["primary_id"], "first");
+        assert_eq!(
+            fs::read_to_string(home.path().join(DAMAGED_HISTORY)).unwrap(),
+            "[{"
+        );
+    }
+
+    #[test]
+    fn a_failed_replacement_puts_the_links_of_the_former_sign_in_back() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path();
+        let entry = json!({"OPENAI_API_KEY":"fixture"});
+        replace(directory, None, authority("first"), &entry, false).unwrap();
+        put(directory, "sync/device.toml", &"device").unwrap();
+        put(directory, DEVICE_COOKIE, &"cookie").unwrap();
+        let after = authority("second").with_entry(&entry).unwrap();
+        for filename in ["primary.json", "auth.json"] {
+            let result = publish(directory, &after, Some(&entry), |src, dst| {
+                assert!(!directory.join("sync/device.toml").exists());
+                if dst.ends_with(filename) {
+                    return Err(io::Error::other("fixture"));
+                }
+                rename(src, dst)
+            });
+            assert!(result.is_err());
+            assert!(directory.join("sync/device.toml").exists());
+            assert!(directory.join(DEVICE_COOKIE).exists());
+            assert!(!directory.join(HISTORY).exists());
+        }
+    }
+}

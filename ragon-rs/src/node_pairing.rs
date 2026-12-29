@@ -1200,12 +1200,18 @@ pub fn run_node_side(args: &[String]) -> i32 {
 }
 
 /// What a client asks a node over its first login: (the command that prints the node id and its
-/// name, the command that authorises the key). A Linux or Mac node has `ragon-admin` (its `ragon
-/// node id` is Usage there); a Windows node has none and answers `ragon node` itself.
+/// name, the command that authorises the key). A Linux node has `ragon-admin` (its `ragon node id`
+/// is Usage there). An installed Mac node has none there and answers by its own `ragon`, which is named
+/// by its path: sshd on a Mac gives a command `/usr/bin:/bin:/usr/sbin:/sbin` and nothing of the user's.
+/// Only a machine that says it is a Mac is asked there.
+/// Both are one command, because each command is a login that may ask for the password again, and fish
+/// reads them as sh does. A Windows node answers `ragon node` itself.
 const PAIR_REMOTE_COMMANDS: [(&str, &str); 2] = [
     (
-        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
-        "\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
+        "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node id; \
+\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node id && hostname",
+        "uname | grep -q Darwin && test ! -x \"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" && exec /usr/local/lib/ragon/bin/ragon node authorize; \
+\"$HOME/.local/share/dreamference/venv/bin/ragon-admin\" node authorize",
     ),
     ("ragon node id", "ragon node authorize"),
 ];
@@ -1520,6 +1526,54 @@ mod tests {
         assert_eq!(parse_node_answer(&format!("{id}\nbox\n")), Some((id.into(), "box".into())));
         assert_eq!(parse_node_answer("usage: ragon node\n"), None);
         assert_eq!(parse_node_answer(""), None);
+    }
+
+    /// Both systems at the same PATH of ssh, with a program at the Mac's fixed place and none of `ragon-admin`.
+    #[cfg(unix)]
+    #[test]
+    fn only_a_mac_is_paired_through_the_ragon_at_its_fixed_path() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let id = "0123abcd-0123-4abc-8abc-0123456789ab";
+        for (system, answers) in [("Darwin", "fixed"), ("Linux", "on-path")] {
+            let home = tempfile::tempdir().unwrap();
+            let script = |path: &str, text: &str| {
+                let path = home.path().join(path);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            };
+            let ragon = |path: &str, name: &str| {
+                script(path, &format!("[ \"$1 $2\" = 'node id' ] && printf '{id}\\n{name}\\n' || echo \"{name} $1 $2 $(cat)\""));
+            };
+            let run = |command: &str| {
+                let command = command.replace("/usr/local/lib/ragon", home.path().join("mac").to_str().unwrap());
+                let path = format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", home.path().join("bin").display());
+                let mut shell = std::process::Command::new("/bin/sh");
+                shell.args(["-c", &command]).env_clear().env("HOME", home.path()).env("PATH", path);
+                let mut shell = shell.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+                let _ = std::io::Write::write_all(&mut shell.stdin.take().unwrap(), b"the key");
+                let done = shell.wait_with_output().unwrap();
+                (done.status.success(), String::from_utf8(done.stdout).unwrap())
+            };
+            // As `pair` does it: who answers with an id is sent the key.
+            let pair = || {
+                PAIR_REMOTE_COMMANDS.iter().find_map(|(ask, authorise)| {
+                    let (_, name) = Some(run(ask)).filter(|(done, _)| *done).and_then(|(_, said)| parse_node_answer(&said))?;
+                    Some((name, run(authorise).1))
+                })
+            };
+            script("bin/uname", &format!("echo {system}"));
+            assert_eq!(pair(), None, "{system} without Ragon");
+            ragon("mac/bin/ragon", "fixed");
+            if system == "Linux" {
+                assert_eq!(pair(), None, "a program at a Mac's place is not looked at on Linux");
+            }
+            ragon("bin/ragon", "on-path");
+            assert_eq!(pair(), Some((answers.into(), format!("{answers} node authorize the key\n"))), "{system}");
+            script(".local/share/dreamference/venv/bin/ragon-admin", &format!("[ \"$2\" = id ] && echo {id} || echo \"admin $1 $2 $(cat)\""));
+            script("bin/hostname", "echo box");
+            assert_eq!(pair(), Some(("box".into(), "admin node authorize the key\n".into())), "{system} with ragon-admin");
+        }
     }
 
     fn command(tag: &str) -> String {

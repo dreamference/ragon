@@ -700,6 +700,27 @@ def test_the_client_is_installed_from_the_release_checked_and_linked(tmp_path, r
     assert not (tmp_path / ".local/share/dreamference/venv").exists()
 
 
+@pytest.mark.parametrize(
+    ("held", "asked"), [((), False), (("auth.json",), False), (("primary.json",), True)]
+)
+def test_the_primarys_ca_is_trusted_only_for_a_home_whose_record_names_a_primary(
+    tmp_path, release_server, held, asked
+):
+    """A sign-in file without its record belongs to no primary: it reads as signed out."""
+    folder = tmp_path / ".ragon"
+    folder.mkdir()
+    for name in held:
+        (folder / name).write_text("{}", encoding="utf-8")
+    launcher = b'#!/bin/sh\necho "$*" >> "$HOME/ragon.log"\n'
+    server = release_server(binaries(launcher=launcher))
+    result = run_install(tmp_path, server, "--role", "client")
+    assert result.returncode == 0, result.stdout + result.stderr
+    log = tmp_path / "ragon.log"
+    called = log.read_text(encoding="utf-8") if log.exists() else ""
+    assert ("node remote trust-ca" in called) is asked
+    assert ("After ragon login, run: ragon node remote trust-ca" in result.stdout) is not asked
+
+
 def test_the_link_folder_is_named_when_it_is_not_on_the_path(tmp_path, release_server):
     result = run_install(tmp_path, release_server(binaries()), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
@@ -731,7 +752,8 @@ def test_a_client_done_message_names_the_mac_node_and_a_next_step(tmp_path, rele
     result = run_install(tmp_path, release_server(binaries()), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "a Mac" in result.stdout and "--role node" in result.stdout
-    assert "ragon node use <address>" in result.stdout
+    assert "ragon login --primary <address>" in result.stdout
+    assert "ragon node use" not in result.stdout
 
 
 def test_a_release_with_the_code_index_installs_it_too(tmp_path, release_server):
@@ -3521,6 +3543,26 @@ def test_a_new_key_endorsed_by_the_current_one_is_accepted(tmp_path, release_ser
     result = run_install(tmp_path, release_server(assets), "--role", "client")
     assert result.returncode == 0, result.stdout + result.stderr
     assert "signed by Ragon's release key" in result.stdout
+
+
+@pytest.mark.parametrize("corrupt", [None, "ragon"])
+def test_programs_that_only_their_target_lists_are_installed_and_checked(
+    tmp_path, release_server, corrupt
+):
+    """From 0.9.12 on SHA256SUMS leaves the programs to the target's list (tracker #5356)."""
+    assets = binaries(corrupt=corrupt)
+    rows = assets["SHA256SUMS"].decode().splitlines(keepends=True)
+    kept = [row for row in rows if not row.endswith(f"-{TARGET}.gz\n")]
+    assert len(kept) < len(rows)
+    assets["SHA256SUMS"] = "".join(kept).encode()
+    assets["SHA256SUMS.sig"] = ssh_sign(assets["SHA256SUMS"])
+    result = run_install(tmp_path, release_server(assets), "--role", "client")
+    if corrupt:
+        assert result.returncode == 1
+        assert f"does not match its checksum in ragon-{TARGET}.sha256sums" in result.stderr
+        assert nothing_installed(tmp_path)
+    else:
+        assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_the_current_key_still_signs_a_release_that_names_the_next_one(tmp_path, release_server):

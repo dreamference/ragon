@@ -2,19 +2,23 @@
 
     python .github/scripts/sign_fake_release.py <assets-dir> <work-dir> [--tamper]
 
-Makes an ephemeral Ed25519 key in <work-dir>, writes <assets-dir>/SHA256SUMS (every other file of
-the folder, `sha256sum`'s format) and <assets-dir>/SHA256SUMS.sig (`ssh-keygen -Y sign -n
-ragon-release`), and writes <work-dir>/install.ps1, a copy of the repository's install.ps1 whose
-$ReleaseKeys is the ephemeral public key (the real key's private half never leaves its owner).
+Makes an ephemeral Ed25519 key in <work-dir>, writes <assets-dir>/SHA256SUMS (the folder's other
+files, as scripts/promotion_checksums.py lists a release's) and <assets-dir>/SHA256SUMS.sig
+(`ssh-keygen -Y sign -n ragon-release`), and writes <work-dir>/install.ps1, a copy of the
+repository's install.ps1 whose $ReleaseKeys is the ephemeral public key (the real key's private
+half never leaves its owner).
 With --tamper SHA256SUMS is changed after it was signed. Used by .github/workflows/windows.yml and
 tests/test_sign_fake_release.py.
 """
 
-import hashlib
 import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+
+import promotion_checksums
 
 TAMPER = "--tamper"
 ROOT = Path(__file__).resolve().parent.parent.parent
@@ -43,11 +47,7 @@ def sign(assets: Path, work: Path, tamper: bool = False) -> Path:
         )
     for stale in ("SHA256SUMS", "SHA256SUMS.sig"):
         (assets / stale).unlink(missing_ok=True)
-    sums = "".join(
-        f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
-        for p in sorted(assets.iterdir())
-        if p.is_file()
-    )
+    sums = promotion_checksums.manifest(assets).decode()
     (assets / "SHA256SUMS").write_bytes(sums.encode())
     subprocess.run(
         [

@@ -27,6 +27,8 @@ import { SettingCard, SettingRow, SwitchRow } from "./SettingRow";
 import type { RpcClient } from "./rpc";
 import type { Listen } from "./turns";
 import { nodeState, outsideText } from "./outsideText";
+import { primaryLine, say, type AccountState } from "./account";
+import type { PrimaryKind } from "./primary";
 import { ACROSS_REPOS_KEY, cleanupPool, type WorktreeSettings } from "./worktrees";
 
 export type SettingsPage = "general" | "documents" | "profile" | "shortcuts" | "appearance" | "configuration" | "approvals" | "personalization" | "archived" | "git" | "worktrees" | "browser" | "pets" | "suggestions" | "agents" | "node" | "voice" | "notifications" | "connections" | "hooks" | "import";
@@ -66,6 +68,10 @@ export interface SettingsProps {
   listArchived: () => Promise<Thread[]>;
   /** Who is signed in, for the Profile page; null when nobody is. */
   profile?: { name: string; line: string } | null;
+  /** The window's account: its primary and fingerprint, for the Connections page. */
+  account?: AccountState | null;
+  /** Asks about a primary to sign in at: the first one, or another cluster in place of the stored one. */
+  onPrimary?: (choice: string, kind: PrimaryKind) => void;
   /** Projects removed from the sidebar (projects.ts), and bringing one back. */
   removedProjects?: Project[];
   restoreProject?: (project: Project) => void;
@@ -826,8 +832,9 @@ function nodeLabel(node: { name: string; id: string }, locale: AdminLocale | nul
 }
 
 /**
- * Settings › Node: the Ragon nodes on the network (`ragon node list`), the one in use marked,
- * and Use for another (`ragon node use <name>`). Names only: nothing here takes or shows an address.
+ * Settings › Node: the one primary this machine signs in to with its fingerprint, and the Ragon nodes
+ * on the network (`ragon node list`). A node of another cluster is greyed out: it is used only by
+ * signing in there instead. Names only: nothing here takes or shows an address.
  * The list is browsed when the page opens and on Refresh, never at start-up.
  */
 /** What is set up in a terminal, folded away: the page itself stays in plain words. */
@@ -921,7 +928,7 @@ const CONNECTION_PANES = [
 ] as const;
 
 /** Settings › Connections (owner answer 12): the nodes, the paired devices and remote access. */
-function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConnection }: SettingsProps) {
+function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConnection, account, onPrimary }: SettingsProps) {
   const { text: t } = useDesktopText();
   const pane = connection?.pane;
   const [awakeAvailable, setAwakeAvailable] = useState(false);
@@ -947,7 +954,7 @@ function ConnectionsPage({ notice, prefs, onChange, onClose, connection, setConn
       {(!pane || pane === "computer") && awakeAvailable ? <SwitchRow title={t("keepAwake")}
         note={t("keepAwakeNote")}
         checked={prefs.keepRemoteAwake} onChange={(value) => onChange({ keepRemoteAwake: value })} /> : null}
-      {!pane || pane === "computer" ? <NodePage notice={notice} /> : null}
+      {!pane || pane === "computer" ? <NodePage key={account?.primaryId} notice={notice} account={account} onPrimary={onPrimary} /> : null}
       {!pane || pane === "ssh" ? <SshConnectionsPane notice={notice} /> : null}
       {connection?.addAlias !== undefined ? (
         <AddSshDialog alias={connection.addAlias} onClose={() => setConnection?.({ pane: "ssh" })} />
@@ -1061,34 +1068,24 @@ function CustomizePane(props: SettingsProps) {
   );
 }
 
-function NodePage({ notice }: { notice: (error: unknown) => void }) {
+export function NodePage({ notice, account, onPrimary }: Pick<SettingsProps, "notice" | "account" | "onPrimary">) {
   const { locale, text: t, line } = useDesktopText();
   const [list, setList] = useState<bridge.NodeList | null>(null);
   const [busy, setBusy] = useState(false);
-  const [chosen, setChosen] = useState<{ label: string; waiting: boolean } | null>(null);
   const load = useCallback(() => {
     setBusy(true);
     bridge.nodes.list().then(setList).catch(notice).finally(() => setBusy(false));
   }, [notice]);
   useEffect(load, [load]);
-  const use = (node: bridge.NodeEntry) => {
-    if (!node.choice) return;
-    setBusy(true);
-    bridge.nodes.use(node.choice)
-      .then((said) => {
-        setChosen({ label: nodeLabel(node, locale), waiting: /does not answer/.test(said) });
-        load();
-      })
-      .catch((error) => {
-        setBusy(false);
-        notice(error);
-      });
-  };
   const client = list?.thisMachine === "client";
+  const primary = account ? primaryLine(account) : null;
+  /** Nothing is this machine's primary yet: any node with a name can become it. */
+  const unbound = !account?.fingerprint && list !== null && !list.rememberedAway && !list.nodes.some((node) => node.inUse);
   return (
     <>
       <h4>{t("nodesHeading")}</h4>
       <p className="dialog-note">{t("nodesNote")}</p>
+      {client && primary && !unbound ? <p className="node-primary">{primary}</p> : null}
       {list?.thisMachine === "node" ? <p className="dialog-note node-note">{t("thisIsANode")}</p> : null}
       {list?.thisMachine === "configured" ? <p className="dialog-note node-note">{t("nodeIsConfigured")}</p> : null}
       {list === null ? <p className="empty small">{busy ? t("lookingForNodes") : t("noNodeList")}</p> : list.nodes.length === 0 && !list.rememberedAway ? (
@@ -1097,15 +1094,17 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
         <table className="shortcut-table nodes" aria-label={t("nodesHeading")}>
           <tbody>
             {list.nodes.map((node) => (
-              <tr key={node.id || node.name} className={node.inUse ? "node in-use" : "node"}>
-                <td>{nodeLabel(node, locale)}{node.inUse ? <span className="node-current"> · {t("inUse")}</span> : null}</td>
+              <tr key={node.id || node.name} className={node.inUse ? "node in-use" : node.otherCluster ? "node other-cluster" : "node"}>
+                <td>{nodeLabel(node, locale)}{node.inUse ? <span className="node-current"> · {t("inUse")}</span> : node.otherCluster ? <span className="node-current"> · {t("anotherCluster")}</span> : null}</td>
                 <td className="planned-note">
                   {node.model ? `${node.model}${node.contextTokens ? ` (${line("tokenCount", { n: node.contextTokens.toLocaleString() })})` : ""}` : nodeState(node.state, locale) || t("notAnswering")}
                   {node.coding ? "" : ` · ${t("notCodingModel")}`}
                   {node.version ? ` · Ragon ${node.version}` : ""}
                 </td>
                 <td className="shortcut-actions">
-                  {client && !node.inUse && node.choice ? <button className="link-button" disabled={busy} onClick={() => use(node)}>{t("useNode")}</button> : null}
+                  {client && onPrimary && !node.inUse && node.choice && (unbound || node.otherCluster) ? (
+                    <button className="link-button" disabled={busy} onClick={() => onPrimary(node.choice!, unbound ? "first" : "there")}>{unbound ? say(account?.text ?? {}, "SignInAction") : t("signInThere")}</button>
+                  ) : null}
                 </td>
               </tr>
             ))}
@@ -1120,12 +1119,6 @@ function NodePage({ notice }: { notice: (error: unknown) => void }) {
         </table>
       )}
       {list?.hint ? <p className="dialog-note">{outsideText(list.hint, locale)}</p> : null}
-      {chosen ? (
-        <p className="dialog-note">
-          {line("usingNode", { node: chosen.label })}{chosen.waiting ? ` ${t("usingNodeWaiting")}` : ""} {t("usingNodeRestart")}{" "}
-          <button className="link-button" onClick={() => void bridge.relaunchApp().catch(notice)}>{t("restartRagon")}</button>
-        </p>
-      ) : null}
       <div className="buttons dialog-buttons">
         <button disabled={busy} onClick={load}>{busy ? t("looking") : t("refresh")}</button>
       </div>

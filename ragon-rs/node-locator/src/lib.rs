@@ -10,7 +10,7 @@
 //! node's LAN address silent uses that name instead, if NetBird's client reports its management
 //! connected: with the overlay down the name is never handed to the system's resolver. NetBird's
 //! peer list ([`node_peers`]) never chooses a node: a peer picks its own label, so the launcher
-//! only names the candidates it lists and adopts one on the user's explicit `ragon node use`.
+//! only names the candidates it lists and uses none by itself.
 //!
 //! Standard library only: this file is compiled into the launcher and the web commands.
 //!
@@ -68,7 +68,7 @@ pub struct Node {
     /// The node's stable id. Empty for a node set by address that never answered a browse.
     pub node: String,
     pub name: String,
-    /// An IP address, or a host name the user gave to `ragon node use`.
+    /// An IP address, or a host name the user gave to `ragon login --primary`.
     pub address: String,
     pub model_port: u16,
     pub web_port: Option<u16>,
@@ -187,8 +187,8 @@ impl Node {
             })
     }
 
-    /// Whether this node is known by its overlay name only (adopted from NetBird's peer list by
-    /// `ragon node use <overlay name>`, never seen on the LAN): its address is that name.
+    /// Whether this node is known by its overlay name only (it was
+    /// never seen on the LAN): its address is that name.
     pub fn overlay_only(&self) -> bool {
         !self.remote.is_empty()
             && same_host(&self.address, &self.remote)
@@ -705,72 +705,43 @@ pub fn remote_node() -> Option<Node> {
 pub fn remote_node_beside(remembered: Option<Node>) -> Option<Node> {
     let own = own_role();
     let node = node_beside(
-        std::env::var(PIN_ENV).ok().as_deref(),
         std::env::var(SESSION_ENV).ok().as_deref(),
         own.is_node,
         own.primary.as_deref(),
         remembered,
-        follows,
     )?;
     Some(reachable(node, lan_answers, overlay_up))
 }
 
 /// [`remote_node_beside`]'s choice, with what the environment and the files say given.
 fn node_beside(
-    pin: Option<&str>,
     session: Option<&str>,
     is_node: bool,
     primary: Option<&str>,
     remembered: Option<Node>,
-    follows: impl FnOnce(&Node) -> Option<String>,
 ) -> Option<Node> {
     // It follows a primary, and nothing here says which: neither loopback nor another node will do.
-    let named = pin.is_some_and(|pin| !pin.trim().is_empty());
-    if primary == Some("")
-        && !named
-        && session != Some(SESSION_OWN)
-        && session_node_from(session).is_none()
-    {
+    if primary == Some("") && session != Some(SESSION_OWN) && session_node_from(session).is_none() {
         return Some(nowhere(
             String::new(),
-            format!(
-                "primary, not known here: the file that names it is missing, damaged or cannot be read; restart the node's service, pair this machine again, or name the primary in {PIN_ENV}"
-            ),
+            "primary, not known here: the file that names it is missing, damaged or cannot be read; restart the node's service, or pair this machine again".to_string(),
         ));
     }
-    let seen = [session_node_from(session), remembered.clone()];
     let (is_node, remembered) = as_client(is_node, primary, remembered);
-    let known = session_node_from(session).or_else(|| remembered.clone());
-    let Some(node) = remote_node_in_session(pin, is_node, session, remembered) else {
+    let node = remote_node_in_session(is_node, session, remembered);
+    if node.is_none() {
         // Its primary is named and nothing here says where that is: loopback would be this machine.
         let id = primary.filter(|id| !id.is_empty() && session != Some(SESSION_OWN))?;
         let short = short_node_id(id);
         let name = format!(
-            "primary {short}, not known here yet: this machine is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}"
+            "primary {short}, not known here yet: this machine is a node of its cluster; start ragon once"
         );
         return Some(nowhere(id.to_string(), name));
-    };
-    Some(if named {
-        its_primary(with_overlay_name(node, seen), known, follows)
-    } else {
-        node
-    })
-}
-
-/// A pinned `node` that is named by the overlay name of one `seen` before knows that name for one:
-/// nothing is asked of it before it proved itself ([`follows`]). Its address stays as it was typed.
-fn with_overlay_name(node: Node, seen: [Option<Node>; 2]) -> Node {
-    let its_own = |seen: &Node| !seen.remote.is_empty() && same_host(&seen.remote, &node.address);
-    match seen.into_iter().flatten().find(its_own) {
-        Some(seen) if node.remote.is_empty() => Node {
-            remote: seen.remote,
-            ..node
-        },
-        _ => node,
     }
+    node
 }
 
-/// The machine a pinned `node` stands for, as in the launcher: a node of a cluster, which
+/// The machine a `node` that was given by its address stands for, as in the launcher: a node of a cluster, which
 /// `follows` tells, stands for the cluster's primary. That is the session's or the remembered node
 /// (`known`) when it is the one. Otherwise nothing here says where the primary is, since this crate
 /// does not browse: a name that leads nowhere is returned, so that the request fails with the
@@ -793,7 +764,7 @@ pub fn its_primary(
         &node.name
     };
     let name = format!(
-        "primary {short}, not known here yet: {who} is a node of its cluster; start ragon once, or name the primary in {PIN_ENV}"
+        "primary {short}, not known here yet: {who} is a node of its cluster; start ragon once"
     );
     nowhere(id, name)
 }
@@ -811,7 +782,7 @@ fn nowhere(node: String, name: String) -> Node {
     }
 }
 
-/// How long the machine at a pinned address may take to say who it is.
+/// How long the machine at an address may take to say who it is.
 const WHO_WAIT: Duration = Duration::from_secs(1);
 
 /// The most that is read of its answer.
@@ -873,21 +844,20 @@ pub fn as_client(
     }
 }
 
-/// [`remote_node_pinned`] with the session's node given as [`SESSION_ENV`]'s text. The launcher went
+/// [`remote_node_from`] with the session's node given as [`SESSION_ENV`]'s text. The launcher went
 /// there, so it stands in for the remembered node and for this machine's own services, also on a
-/// node; [`SESSION_OWN`] is this machine, whatever is remembered. A pin still beats both.
+/// node; [`SESSION_OWN`] is this machine, whatever is remembered.
 pub fn remote_node_in_session(
-    pin: Option<&str>,
     is_node: bool,
     session: Option<&str>,
     remembered: Option<Node>,
 ) -> Option<Node> {
     if session == Some(SESSION_OWN) {
-        return remote_node_pinned(pin, true, remembered);
+        return None;
     }
     match session_node_from(session) {
-        Some(node) => remote_node_pinned(pin, false, Some(node)),
-        None => remote_node_pinned(pin, is_node, remembered),
+        Some(node) => Some(node),
+        None => remote_node_from(is_node, remembered),
     }
 }
 
@@ -904,64 +874,10 @@ pub fn session_node_from(text: Option<&str>) -> Option<Node> {
     text.and_then(Node::parse)
 }
 
-/// Which of several nodes a client uses for a session, by how long each took to answer
-/// `/v1/models` (`None`: it did not answer, and is never picked): the quickest, the busiest
-/// node's model server being the slowest to answer. A tie goes to the smaller key (the node's id),
-/// so that the same answers always pick the same node. The index into `answers`, or `None` when
-/// no node answered.
-pub fn least_loaded(answers: &[(&str, Option<Duration>)]) -> Option<usize> {
-    answers
-        .iter()
-        .enumerate()
-        .filter_map(|(index, (key, took))| took.map(|took| (took, *key, index)))
-        .min()
-        .map(|(_, _, index)| index)
-}
-
-/// One command's choice of node, by name, address or id (the launcher reads it too).
-pub const PIN_ENV: &str = "RAGON_NODE";
-
-/// [`remote_node_from`] with `RAGON_NODE` given. A pin beats loopback on a node and the
-/// remembered node, as in the launcher. It names the remembered node (by name, address or id) or
-/// else a host: a bare name is looked up as `<name>.local`, since this crate does not browse.
-pub fn remote_node_pinned(
-    pin: Option<&str>,
-    is_node: bool,
-    remembered: Option<Node>,
-) -> Option<Node> {
-    let Some(pin) = pin.map(str::trim).filter(|pin| !pin.is_empty()) else {
-        return remote_node_from(is_node, remembered);
-    };
-    let wanted = pin.to_lowercase();
-    if let Some(node) = remembered.filter(|node| {
-        node.name.to_lowercase() == wanted
-            || node.name.to_lowercase() == wanted.trim_end_matches(".local")
-            || node.address.to_lowercase() == wanted
-            || (wanted.len() >= 4
-                && !node.node.is_empty()
-                && node.node.to_lowercase().starts_with(&wanted))
-    }) {
-        return Some(node);
-    }
-    let bare = !pin.contains('.') && !pin.contains(':');
-    let address = if bare {
-        format!("{pin}.local")
-    } else {
-        pin.to_string()
-    };
-    Some(Node {
-        name: pin.to_string(),
-        address,
-        model_port: DEFAULT_MODEL_PORT,
-        search_port: Some(8888),
-        ..Node::default()
-    })
-}
-
 /// [`remote_node`]'s choice of address, with the LAN probe and NetBird's state given.
 pub fn reachable(node: Node, lan_answers: fn(&Node) -> bool, overlay_up: fn() -> bool) -> Node {
-    // A node that a session reached over the overlay, or that was adopted from it (`ragon node use
-    // <overlay name>`), has no LAN address here. Its name is not probed as one and is used only while
+    // A node that a session reached over the overlay, or that is known by its overlay
+    // name only, has no LAN address here. Its name is not probed as one and is used only while
     // the overlay is up, or it would be handed to the system's resolver. Whoever has the address it
     // has at home is not asked: nothing here can prove that machine.
     if node.overlay_only() {
@@ -1937,37 +1853,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_node_beats_loopback_and_the_remembered_node() {
-        // Unset or blank: as before.
-        assert_eq!(remote_node_pinned(None, true, Some(node())), None);
-        assert_eq!(
-            remote_node_pinned(Some(" "), false, Some(node())),
-            Some(node())
-        );
-        assert_eq!(remote_node_pinned(None, false, None), None);
-        // Naming the remembered node, by name or id, gives it back whole, even on a node.
-        assert_eq!(
-            remote_node_pinned(Some("GX10-1a2b"), true, Some(node())),
-            Some(node())
-        );
-        assert_eq!(
-            remote_node_pinned(Some("7c1e0c7a"), false, Some(node())),
-            Some(node())
-        );
-        // Another host: an address as it is, a bare name through mDNS; the search port is the default.
-        let other = remote_node_pinned(Some("10.0.0.7"), false, Some(node())).unwrap();
-        assert_eq!(
-            (other.search_url().as_deref(), other.model_url().as_str()),
-            (Some("http://10.0.0.7:8888"), "http://10.0.0.7:8000")
-        );
-        let bare = remote_node_pinned(Some("spark-9"), false, None).unwrap();
-        assert_eq!(
-            bare.search_url().as_deref(),
-            Some("http://spark-9.local:8888")
-        );
-    }
-
-    #[test]
     fn the_overlay_name_is_remembered_and_absent_without_remote_access() {
         assert!(!node().render().contains("remote"));
         let text = enrolled().render();
@@ -2230,35 +2115,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pin_names_the_remembered_node_only_by_its_whole_name_address_or_a_long_id_prefix() {
-        for pin in ["gx10-1a2b.local", "  GX10-1A2B  ", "192.168.50.105", "7C1E"] {
-            assert_eq!(
-                remote_node_pinned(Some(pin), false, Some(node())),
-                Some(node()),
-                "{pin}"
-            );
-        }
-        // Three characters of the id, or a part of the name, are another host.
-        for (pin, address) in [("7c1", "7c1.local"), ("gx10", "gx10.local")] {
-            let other = remote_node_pinned(Some(pin), false, Some(node())).unwrap();
-            assert_eq!((other.address.as_str(), other.node.as_str()), (address, ""));
-        }
-        // A node with no id is never named by a prefix of nothing.
-        let unnamed = Node {
-            node: String::new(),
-            ..node()
-        };
-        assert_eq!(
-            remote_node_pinned(Some("abcd"), false, Some(unnamed)).map(|n| n.address),
-            Some("abcd.local".to_string())
-        );
-        // An IPv6 pin is an address, bracketed in its URLs.
-        let v6 = remote_node_pinned(Some("fd00::7"), false, None).unwrap();
-        assert_eq!(v6.model_url(), "http://[fd00::7]:8000");
-        assert_eq!(url_host("[fd00::7]"), "[fd00::7]");
-    }
-
-    #[test]
     fn the_file_reader_takes_escapes_and_line_ends_and_refuses_what_render_never_writes() {
         let parsed = Node::parse(
             "{\r\n  \"address\": \"10.0.0.2\",\r\n  \"name\": \"caf\\u00e9\",\r\n  \"model_port\": 70000,\r\n}\r\n",
@@ -2439,12 +2295,15 @@ mod tests {
     }
 
     #[test]
-    fn a_pinned_node_of_a_cluster_stands_for_its_primary() {
+    fn an_address_of_a_clusters_node_stands_for_its_primary() {
         let primary = node();
         let id = primary.node.clone();
-        let pinned = remote_node_pinned(Some("spark-9"), false, Some(primary.clone())).unwrap();
-        assert_eq!(pinned.address, "spark-9.local");
-        let led = |known| its_primary(pinned.clone(), known, |_| Some(id.clone()));
+        let named = Node {
+            name: "spark-9".to_string(),
+            address: "spark-9.local".to_string(),
+            ..Node::default()
+        };
+        let led = |known| its_primary(named.clone(), known, |_| Some(id.clone()));
         assert_eq!(led(Some(primary.clone())), primary);
         // The primary is not known here: the name leads nowhere, and never to the node or loopback.
         for known in [
@@ -2465,7 +2324,7 @@ mod tests {
                 nowhere.name
             );
         }
-        assert_eq!(its_primary(pinned.clone(), Some(primary), |_| None), pinned);
+        assert_eq!(its_primary(named.clone(), Some(primary), |_| None), named);
     }
 
     /// Trackers #1604, #1830 and #1868. The launcher and the scheduler both ask here.
@@ -2585,56 +2444,6 @@ mod tests {
         assert!(!is_overlay_name("", Some(&Node::default())), "it has none");
     }
 
-    /// Tracker #1927: named by [`PIN_ENV`], as for the same saved name.
-    #[test]
-    fn a_machine_named_by_a_remembered_overlay_name_is_known_by_it_before_it_is_asked() {
-        let node = |id: &str, remote: &str| Node {
-            node: id.to_string(),
-            address: "192.0.2.7".to_string(),
-            remote: remote.to_string(),
-            ..node()
-        };
-        let remembered = node("7c1e0c7a-aaaa", "box.vpn.example");
-        let session = node("0c7a7c1e-bbbb", "desk.vpn.example").render_line();
-        // Whether it counts as this machine's primary or not, and also in a session that went elsewhere.
-        for primary in [None, Some("7c1e0c7a-aaaa"), Some("0c7a7c1e-bbbb"), Some("")] {
-            for (pin, session) in [
-                ("box.vpn.example", None),
-                ("Box.VPN.example.", None),
-                ("box.vpn.example", Some(session.as_str())),
-                ("desk.vpn.example", Some(session.as_str())),
-                ("box.vpn.example", Some(SESSION_OWN)),
-            ] {
-                let mut asked = None;
-                let used = node_beside(
-                    Some(pin),
-                    session,
-                    true,
-                    primary,
-                    Some(remembered.clone()),
-                    |node| {
-                        asked = Some(is_overlay_name(&node.address, Some(node)));
-                        None
-                    },
-                );
-                assert_eq!(asked, Some(true), "{pin} {primary:?} {session:?}");
-                assert_eq!(used.unwrap().address, pin, "as it was typed");
-            }
-        }
-        // Any other name is asked as before.
-        node_beside(
-            Some("other.example"),
-            None,
-            false,
-            None,
-            Some(remembered),
-            |node| {
-                assert!(node.remote.is_empty() && !is_overlay_name(&node.address, Some(node)));
-                None
-            },
-        );
-    }
-
     #[test]
     fn a_machine_says_which_primary_it_follows() {
         let answer =
@@ -2744,13 +2553,11 @@ mod tests {
     #[test]
     fn a_named_primary_that_is_not_remembered_leads_nowhere_and_is_named() {
         let id = "7c1e0c7a-58a4-4b0c-9a7e-0d7a54f6b002";
-        let beside = |pin, session, primary, remembered| {
-            node_beside(pin, session, true, primary, remembered, |_| None)
-        };
+        let beside = |session, primary, remembered| node_beside(session, true, primary, remembered);
         // Nothing is remembered, or a machine that is not the primary.
         for remembered in [None, Some(node())] {
             for session in [None, Some(""), Some("not a node")] {
-                let nowhere = beside(None, session, Some(id), remembered.clone());
+                let nowhere = beside(session, Some(id), remembered.clone());
                 let nowhere = nowhere.expect("never loopback");
                 assert!(nowhere.leads_nowhere(), "{nowhere:?}");
                 assert_eq!(nowhere.node, id);
@@ -2761,23 +2568,20 @@ mod tests {
                 assert!(nowhere.search_url().unwrap().contains(".invalid:"));
             }
         }
-        // What was named for this command or this session stays.
-        let pinned = beside(Some("192.0.2.7"), None, Some(id), None).unwrap();
-        assert_eq!(pinned.address, "192.0.2.7");
+        // The session's node stays.
         let session = node().render_line();
-        assert_eq!(beside(None, Some(&session), Some(id), None), Some(node()));
-        assert_eq!(beside(None, Some(SESSION_OWN), Some(id), None), None);
+        assert_eq!(beside(Some(&session), Some(id), None), Some(node()));
+        assert_eq!(beside(Some(SESSION_OWN), Some(id), None), None);
         // A single machine, and the primary itself, follow nobody: their own server.
-        assert_eq!(beside(None, None, None, None), None);
+        assert_eq!(beside(None, None, None), None);
     }
 
     /// Tracker #1742: search and the scheduler run without the launcher, which refuses here.
     #[test]
     fn a_program_on_a_machine_whose_primary_cannot_be_told_never_uses_this_machine() {
-        let beside =
-            |pin, session| node_beside(pin, session, true, Some(""), Some(node()), |_| None);
+        let beside = |session| node_beside(session, true, Some(""), Some(node()));
         for session in [None, Some(""), Some("not a node")] {
-            let nowhere = beside(None, session).expect("never loopback");
+            let nowhere = beside(session).expect("never loopback");
             assert!(nowhere.address.ends_with(".invalid"), "{nowhere:?}");
             assert!(
                 nowhere.name.contains("pair this machine again"),
@@ -2785,28 +2589,21 @@ mod tests {
             );
             assert!(nowhere.search_port.is_some());
         }
-        // Whoever says where to go is followed: one command's name, or the launcher's session.
-        assert_eq!(
-            beside(Some("192.0.2.9"), None).unwrap().address,
-            "192.0.2.9"
-        );
+        // The launcher's session says where to go.
         let session = node().render_line();
-        assert_eq!(beside(None, Some(&session)), Some(node()));
-        assert_eq!(beside(None, Some(SESSION_OWN)), None);
+        assert_eq!(beside(Some(&session)), Some(node()));
+        assert_eq!(beside(Some(SESSION_OWN)), None);
         // A primary that is known by its id, and a machine that follows nobody, as before.
         let id = node().node;
         assert_eq!(
-            node_beside(None, None, true, Some(&id), Some(node()), |_| None),
+            node_beside(None, true, Some(&id), Some(node())),
             Some(node())
         );
-        assert_eq!(
-            node_beside(None, None, true, None, Some(node()), |_| None),
-            None
-        );
+        assert_eq!(node_beside(None, true, None, Some(node())), None);
     }
 
     #[test]
-    fn the_sessions_node_stands_in_for_the_remembered_one_and_for_this_machine_below_a_pin() {
+    fn the_sessions_node_stands_in_for_the_remembered_one_and_for_this_machine() {
         let picked = Node {
             node: "2222bbbb".to_string(),
             name: "spark-2".to_string(),
@@ -2819,44 +2616,30 @@ mod tests {
         assert!(!line.contains('\n'), "{line}");
         assert_eq!(session_node_from(Some(&line)), Some(picked.clone()));
         assert_eq!(
-            remote_node_in_session(None, false, Some(&line), Some(node())),
+            remote_node_in_session(false, Some(&line), Some(node())),
             Some(picked.clone())
         );
         assert_eq!(
-            remote_node_in_session(None, false, Some(&line), None),
+            remote_node_in_session(false, Some(&line), None),
             Some(picked.clone())
         );
         // A node that serves itself, whose session was pointed at another (tracker #1593).
         assert_eq!(
-            remote_node_in_session(None, true, Some(&line), Some(node())),
+            remote_node_in_session(true, Some(&line), Some(node())),
             Some(picked.clone())
         );
-        assert_eq!(remote_node_in_session(None, true, None, Some(node())), None);
+        assert_eq!(remote_node_in_session(true, None, Some(node())), None);
         // A session with this machine's own server, whatever is remembered.
         for is_node in [true, false] {
             assert_eq!(
-                remote_node_in_session(None, is_node, Some(SESSION_OWN), Some(node())),
+                remote_node_in_session(is_node, Some(SESSION_OWN), Some(node())),
                 None
             );
         }
-        assert_eq!(
-            remote_node_in_session(Some("gx10-1a2b"), true, Some(SESSION_OWN), Some(node())),
-            Some(node())
-        );
-        // A pin names a node for one command, the session's included.
-        assert_eq!(
-            remote_node_in_session(Some("spark-2"), false, Some(&line), Some(node())),
-            Some(picked)
-        );
-        assert_eq!(
-            remote_node_in_session(Some("spark-1"), false, Some(&line), Some(node()))
-                .map(|n| n.address),
-            Some("spark-1.local".to_string())
-        );
         // Unset, empty or not a node's text: the remembered node, as before.
         for text in [None, Some(""), Some("spark-2"), Some("{}")] {
             assert_eq!(
-                remote_node_in_session(None, false, text, Some(node())),
+                remote_node_in_session(false, text, Some(node())),
                 Some(node())
             );
         }
@@ -2869,21 +2652,6 @@ mod tests {
             ..node()
         };
         assert_eq!(Node::parse(&odd.render_line()), Some(odd));
-    }
-
-    #[test]
-    fn the_quickest_node_to_answer_is_picked_and_a_silent_one_never() {
-        let ms = |n: u64| Some(Duration::from_millis(n));
-        assert_eq!(
-            least_loaded(&[("a", ms(90)), ("b", ms(12)), ("c", ms(40))]),
-            Some(1)
-        );
-        assert_eq!(least_loaded(&[("a", None), ("b", ms(500))]), Some(1));
-        assert_eq!(least_loaded(&[("a", None), ("b", None)]), None);
-        assert_eq!(least_loaded(&[]), None);
-        // A tie goes to the smaller id, whatever order the answers came in.
-        assert_eq!(least_loaded(&[("bbbb", ms(20)), ("aaaa", ms(20))]), Some(1));
-        assert_eq!(least_loaded(&[("aaaa", ms(20)), ("bbbb", ms(20))]), Some(0));
     }
 
     const WIFI_ONLY: &str = "wlP9s9:wifi:connected\np2p-dev-wlP9s9:wifi-p2p:disconnected\nenP7s7:ethernet:unavailable\nlo:loopback:connected (externally)\n";
@@ -3070,15 +2838,8 @@ mod tests {
                 address: "192.0.2.3".into(),
                 ..Node::default()
             };
-            node_beside(
-                None,
-                None,
-                is_node,
-                primary.as_deref(),
-                Some(remembered),
-                |_| None,
-            )
-            .map(|node| node.address)
+            node_beside(None, is_node, primary.as_deref(), Some(remembered))
+                .map(|node| node.address)
         };
         assert_eq!(role(false, None), (false, None), "a client");
         assert_eq!(leads(role(false, None)).as_deref(), Some("192.0.2.3"));

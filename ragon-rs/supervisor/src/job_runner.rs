@@ -186,11 +186,9 @@ impl<S: Spawner> Runner<S> {
         let reason = done.watch.reason().or_else(|| done.job.memory_tripped().then_some(Reason::MemoryCap));
         let wall = done.started.elapsed().as_secs();
         let now = job_exec::now();
+        let dir = self.store.job_dir(&done.id);
         let mut repo_slug = None;
         let _ = self.store.update(&done.id, |r| {
-            if !jobs::result_unsaved(r) {
-                repo_slug = r.get("repo").and_then(Value::as_str).map(String::from);
-            }
             if let Some(peak) = peak {
                 r.set("peak_memory_bytes", Value::num(peak as f64));
             }
@@ -214,9 +212,19 @@ impl<S: Spawner> Runner<S> {
             } else if reason.is_some() && jobs::status_of(r) == "done" {
                 r.set("status", Value::str("failed"));
             }
+            if jobs::status_of(r) == "cancelled" {
+                r.set("result_unsaved", Value::Null);
+            }
+            if let Ok(dir) = &dir
+                && jobs::result_unsaved(r)
+            {
+                jobs::note_kept_tree(r, &dir.join(TREE_DIR));
+            } else {
+                repo_slug = r.get("repo").and_then(Value::as_str).map(String::from);
+            }
         });
-        // A killed job leaves its worktree; remove it as exec would have.
-        if let Ok(dir) = self.store.job_dir(&done.id) {
+        // A killed job leaves its worktree; remove it as exec would have, unless its result is only there.
+        if let Ok(dir) = dir {
             let tree = dir.join(TREE_DIR);
             if let Some(slug) = repo_slug
                 && tree.exists()
@@ -892,6 +900,66 @@ mod tests {
         assert!(note.contains("the job passed its memory cap"), "the limit's note replaces the job's: {note}");
         assert!(!note.contains("the job's own note"), "{note}");
         let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    #[test]
+    fn a_job_orphaned_before_its_commit_says_where_its_files_are() {
+        let store = temp_store("orphan-unsaved");
+        let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+        store
+            .update(&id, |r| {
+                r.set("status", Value::str("running"));
+                r.set("result_unsaved", Value::Bool(true));
+            })
+            .unwrap();
+        assert_eq!(runner(Store::new(store.root.clone()), FakeSpawner::default()).start(), vec![id.clone()]);
+        let rec = store.read(&id).unwrap();
+        let note = rec.get("note").and_then(Value::as_str).unwrap();
+        let tree = store.job_dir(&id).unwrap().join(TREE_DIR);
+        assert!(note.contains("restarted") && note.contains(&tree.display().to_string()), "{note}");
+        assert!(!store.mark_fetched(&id, "2026-11-25T10:02:00Z").unwrap());
+        let _ = std::fs::remove_dir_all(&store.root);
+    }
+
+    /// The Linux node lists the key for an unsaved result only; the sender and the Mac node read the same.
+    #[test]
+    fn only_a_finished_job_is_listed_as_unsaved() {
+        for (status, unsaved, listed) in [("failed", true, true), ("failed", false, false), ("running", true, false)] {
+            let rec = Value::Object(vec![
+                ("status".into(), Value::str(status)),
+                ("result_unsaved".into(), if unsaved { Value::Bool(true) } else { Value::Null }),
+            ]);
+            assert_eq!(crate::job_cli::list_entry(&rec).get("result_unsaved").is_some(), listed, "{status} {unsaved}");
+        }
+    }
+
+    #[test]
+    fn a_killed_job_keeps_an_unsaved_tree_unless_it_was_cancelled() {
+        for cancelled in [false, true] {
+            let store = temp_store(&format!("unsaved-{cancelled}"));
+            let id = submit(&store, "default", "2026-11-25T10:00:00Z", "1h");
+            let spawner = FakeSpawner::default();
+            let mut r = runner(Store::new(store.root.clone()), spawner.clone());
+            r.tick();
+            let tree = store.job_dir(&id).unwrap().join(TREE_DIR);
+            std::fs::create_dir_all(&tree).unwrap();
+            store.update(&id, |r| r.set("result_unsaved", Value::Bool(true))).unwrap();
+            if cancelled {
+                store.cancel(&id, "2026-11-25T10:01:00Z").unwrap();
+            } else {
+                fake_of(&spawner, 0).lock().unwrap().tripped = true;
+            }
+            r.tick();
+            r.tick();
+            assert!(r.active_ids().is_empty());
+            let rec = store.read(&id).unwrap();
+            let note = rec.get("note").and_then(Value::as_str).unwrap();
+            assert_eq!(tree.exists(), !cancelled, "{rec:?}");
+            assert_eq!(note.contains(&tree.display().to_string()), !cancelled, "{note}");
+            assert_eq!(note.contains("memory cap"), !cancelled, "{note}");
+            assert_eq!(store.mark_fetched(&id, "2026-11-25T10:02:00Z").unwrap(), cancelled);
+            let _ = std::fs::remove_dir_all(&store.root);
+        }
     }
 
     #[test]

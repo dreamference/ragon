@@ -46,13 +46,14 @@ function Invoke-TestInstall([string]$ExpectedError, [string[]]$ExpectedCalls,
                             [switch]$NoModel, [switch]$HostSetup, [string]$Role = "node") {
     $Calls.Clear()
     $Failure = ""
-    $Messages = & {
+    # An array also for one message: the last one of a string is its last character.
+    $Messages = @(& {
         try {
             if ($FromFile) { & $Entry -Role node -NoSshd -Uninstall:$Uninstall -HostSetup:$HostSetup }
             else { & ([scriptblock]::Create($Installer)) -Role $Role -NoSshd -NoModel:$NoModel }
         } catch { $Failure = $_.Exception.Message }
         $Failure
-    } 6>&1
+    } 6>&1)
     if ("$($Messages[-1])" -notlike "*$ExpectedError*") {
         throw "Expected error [$ExpectedError], got [$($Messages[-1])]"
     }

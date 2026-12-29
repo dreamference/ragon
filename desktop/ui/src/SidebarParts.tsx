@@ -97,12 +97,16 @@ export function AvatarMenu(props: {
   name: string;
   /** The quieter second line: how they are signed in; null when there is nothing to add. */
   line: string | null;
+  /** The one primary and its fingerprint; null while none is known. */
+  primary?: string | null;
   settingsKey: string;
   shortcutsKey: string;
   onSettings: () => void;
   onShortcuts: () => void;
   onWhatsNew: () => void;
   onGuide: () => void;
+  /** Offered while the primary does not answer: another one in its place. */
+  onElsewhere?: { label: string; open: () => void } | null;
   /** Null when there is nothing to log out of. */
   onLogOut: (() => void) | null;
   busy?: boolean;
@@ -130,6 +134,7 @@ export function AvatarMenu(props: {
             <span className="avatar" aria-hidden="true">{props.initial}</span>
             <span className="account-name">{props.name}</span>
             {props.line ? <span className="account-detail">{props.line}</span> : null}
+            {props.primary ? <span className="account-detail account-primary">{props.primary}</span> : null}
           </span>
           <button role="menuitem" onClick={done(props.onSettings)}><Icon name="settings" size={16} />{shared("admin.shell.areas.settings")}<span className="menu-key">{props.settingsKey}</span></button>
           {props.onToggleTheme ? <button role="menuitem" onClick={done(props.onToggleTheme)}><Icon name={props.shownTheme === "dark" ? "sun" : "moon"} size={16} />{props.shownTheme === "dark" ? text("lightTheme") : text("darkTheme")}</button> : null}
@@ -144,6 +149,7 @@ export function AvatarMenu(props: {
               </span>
             ) : null}
           </span>
+          {props.onElsewhere ? <button role="menuitem" onClick={done(props.onElsewhere.open)}><Icon name="globe" size={16} />{props.onElsewhere.label}</button> : null}
           {props.onLogOut ? <button role="menuitem" disabled={props.busy} onClick={done(props.onLogOut)}><Icon name="logOut" size={16} />{menuText("logOut", "Log out")}</button> : null}
         </span>
       ) : null}

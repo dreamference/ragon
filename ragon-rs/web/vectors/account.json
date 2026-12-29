@@ -237,18 +237,58 @@
       "accept": false
     },
     {
-      "name": "trusting the primary that replaced the remembered one names its certificate",
-      "message": {"type": "account/trustPrimary", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "name": "asking what another primary is names it",
+      "message": {"type": "account/lookPrimary", "choice": "studio"},
       "accept": true
     },
     {
-      "name": "trusting a primary without naming the certificate is refused",
-      "message": {"type": "account/trustPrimary"},
+      "name": "asking about a primary without naming it is refused",
+      "message": {"type": "account/lookPrimary"},
       "accept": false
     },
     {
-      "name": "trusting a primary by its address is refused: only the certificate shown counts",
-      "message": {"type": "account/trustPrimary", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "host": "main-box"},
+      "name": "asking about a primary by an address beside its name is refused",
+      "message": {"type": "account/lookPrimary", "choice": "studio", "host": "192.0.2.7"},
+      "accept": false
+    },
+    {
+      "name": "using a primary names it, the fingerprint shown and whose sign-in is replaced",
+      "message": {"type": "account/usePrimary", "choice": "studio", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "replace": "no"},
+      "accept": true
+    },
+    {
+      "name": "using a primary without the fingerprint shown is refused",
+      "message": {"type": "account/usePrimary", "choice": "studio", "replace": "no"},
+      "accept": false
+    },
+    {
+      "name": "using a primary without saying whose sign-in is replaced is refused",
+      "message": {"type": "account/usePrimary", "choice": "studio", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
+      "accept": false
+    },
+    {
+      "name": "whose sign-in is replaced is one word",
+      "message": {"type": "account/usePrimary", "choice": "studio", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "replace": ["n1"]},
+      "accept": false
+    },
+    {
+      "name": "signing in at another primary carries the form and what was shown",
+      "message": {"type": "account/signInAt", "choice": "studio", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "replace": "n1", "mode": "signIn", "username": "ada", "password": "correct horse"},
+      "accept": true
+    },
+    {
+      "name": "signing in at another primary without the fingerprint shown is refused",
+      "message": {"type": "account/signInAt", "choice": "studio", "replace": "n1", "mode": "signIn", "username": "ada", "password": "correct horse"},
+      "accept": false
+    },
+    {
+      "name": "a required password is replaced at another primary",
+      "message": {"type": "account/replacePasswordAt", "choice": "studio", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "replace": "n1", "username": "ada", "password": "one-time", "newPassword": "correct horse"},
+      "accept": true
+    },
+    {
+      "name": "trusting a changed primary in place, without signing in again, is refused",
+      "message": {"type": "account/trustPrimary", "certificate": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
       "accept": false
     }
   ]

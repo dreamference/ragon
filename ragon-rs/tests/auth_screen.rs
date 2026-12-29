@@ -358,18 +358,13 @@ fn a_password_goes_only_to_https_or_this_machine() {
 }
 
 #[test]
-fn the_tokens_are_saved_where_codex_reads_them() {
+fn the_tokens_are_saved_only_for_a_primary_that_proved_itself() {
     let home = std::env::temp_dir().join(format!("ragon-auth-screen-{}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     let tokens = screen::classify(200, &tokens_for("admin")).unwrap();
     assert_eq!(screen::role(&tokens.id_token), "admin");
-    screen::save(&home, "p1", &tokens).unwrap();
-    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(home.join("auth.json")).unwrap()).unwrap();
-    let entry = saved.get("entries").and_then(|entries| entries.as_object()).and_then(|e| e.values().next()).unwrap_or(&saved);
-    assert_eq!(entry["auth_mode"], "chatgpt");
-    assert_eq!(entry["tokens"]["refresh_token"], "r1");
-    assert_eq!(entry["tokens"]["account_id"], "u1");
-    assert_eq!(entry["tokens"]["id_token"], tokens.id_token);
+    assert!(screen::save(&home, "p1", &tokens).is_err());
+    assert!(!home.join("auth.json").exists());
     std::fs::remove_dir_all(&home).unwrap();
 }
 

@@ -22,6 +22,7 @@ from dreamference.accounts.accounts_jwt import AccountsJwt
 from dreamference.accounts.accounts_oauth import AccountsOauth
 from dreamference.accounts.accounts_service import LISTEN_HOST
 from dreamference.vllm_server.model_gate_service import ModelGateService
+from dreamference.vllm_server.model_gate_tls import LOOPBACK_NAME, ModelGateTls
 
 NODE: Final = "desktop-signin-fixture"
 MODEL_LIST: Final = "/v1/models"
@@ -132,6 +133,8 @@ async def check(app: Path, version: str, root: Path) -> bool:
         json.dumps({"node_id": NODE, "name": NODE, "accounts": True}), encoding="utf-8"
     )
     store = AccountsStore(root / "accounts.db", NODE, audit_sink=lambda _line: None)
+    # A primary without a certificate shows no identity to confirm, so nobody can sign in there.
+    tls = ModelGateTls.ensure(root / "tls", [LOOPBACK_NAME])
     signer = AccountsJwt(root / "signing-key.pem", AccountsService.issuer(NODE), NODE, NODE)
     with closing(store.db):
         store.create_user("fixture-owner", "Ee7-" + secrets.token_urlsafe(24))
@@ -145,6 +148,7 @@ async def check(app: Path, version: str, root: Path) -> bool:
                 (LISTEN_HOST, model.server_port),
                 str(root),
                 accounts=(LISTEN_HOST, accounts.server_port),
+                tls_dir=str(tls),
                 app_server_socket=str(root / "unused-app-server.sock"),
             )
             port = await gate.start()
@@ -152,7 +156,7 @@ async def check(app: Path, version: str, root: Path) -> bool:
             try:
                 env = {
                     **os.environ,
-                    "DREAMFERENCE_VLLM_HOST": f"http://{LISTEN_HOST}:{port}",
+                    "DREAMFERENCE_VLLM_HOST": f"https://{LOOPBACK_NAME}:{port}",
                     "RAGON_GATE_E7_DIR": str(creds),
                     "RAGON_GATE_NODE": NODE,
                     "RAGON_GATE_VERSION": version,

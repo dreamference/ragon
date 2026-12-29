@@ -367,7 +367,6 @@ describe("RpcClient and window/IPC bridge routes", () => {
     await recall.write("t1", 1, "# md");
     await recall.prune(["t1"]);
     await nodes.list();
-    await nodes.use("local");
     await night.list();
     await night.report("2015-10-20.md", true);
     await night.add("/repo", "task", "pytest", { bestOf: 3 });
@@ -395,6 +394,7 @@ describe("RpcClient and window/IPC bridge routes", () => {
       stderr: () => events.push("stderr"),
       protocolError: () => events.push("proto"),
       exit: () => events.push("exit"),
+      restart: () => events.push("restart"),
       link: () => events.push("link"),
       task: () => events.push("task"),
       windows: () => events.push("windows"),
@@ -408,6 +408,7 @@ describe("RpcClient and window/IPC bridge routes", () => {
       ["work://stderr", "err"],
       ["work://protocol-error", "bad"],
       ["work://exit", 0],
+      ["work://restart", null],
       ["link", {}],
       ["task://event", {}],
       ["windows", {}],
@@ -419,7 +420,7 @@ describe("RpcClient and window/IPC bridge routes", () => {
       for (const l of listeners) l({ data: { channel, payload } });
     }
     expect(events).toEqual([
-      "msg", "stderr", "proto", "exit", "link", "task", "windows",
+      "msg", "stderr", "proto", "exit", "restart", "link", "task", "windows",
       "terminals", "sync", "target", "cmd",
     ]);
     unlisten();

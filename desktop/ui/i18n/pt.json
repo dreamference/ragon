@@ -1983,6 +1983,8 @@
   "admin.nodes.pairingText.unread": "Não foi possível ler as solicitações de pareamento. Atualize as solicitações para tentar novamente.",
   "admin.nodes.pairingText.failed": "Não foi possível atualizar a solicitação de pareamento. Atualize as solicitações para ver o status.",
   "admin.nodes.authorityText.title": "Certificado do nó principal",
+  "admin.nodes.authorityText.identity": "Impressão digital deste cluster",
+  "admin.nodes.authorityText.compare": "Um computador que entra aqui pela primeira vez mostra esta impressão digital. Compare as duas.",
   "admin.nodes.authorityText.intro": "As outras ferramentas confiam no nó principal depois de receberem o certificado dele.",
   "admin.nodes.authorityText.fingerprint": "Impressão digital SHA-256 da autoridade",
   "admin.nodes.authorityText.download": "Baixar o certificado",

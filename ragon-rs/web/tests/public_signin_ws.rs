@@ -142,6 +142,10 @@ struct Work {
 /// The front over a real `Server`, served on a loopback port; `check_ms`: how often an idle socket
 /// is checked (production: `UPSTREAM_CHECK_SECS`).
 async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env {
+    build_env(tag, sessions, check_ms, None).await
+}
+
+async fn build_env(tag: &str, sessions: public_session::Config, check_ms: u64, audit: Option<PathBuf>) -> Env {
     // A macOS per-user temp directory can leave too little room for the Unix socket path.
     let base = if cfg!(unix) && std::path::Path::new("/tmp").is_dir() {
         PathBuf::from("/tmp")
@@ -310,6 +314,10 @@ async fn env(tag: &str, sessions: public_session::Config, check_ms: u64) -> Env 
     };
     svc.set_socket_check_ms(check_ms);
     let app = public_signin::router(svc.clone(), public::public_inner(server.clone(), Arc::new(SessionAuth::new(svc.clone()))));
+    let app = match audit {
+        Some(folder) => ragon_web_server::public_log::logged(app, folder, None, Default::default()),
+        None => app,
+    };
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = tcp.local_addr().unwrap().port();
     let served = app.clone();
@@ -445,6 +453,23 @@ impl Tab {
 
 fn short_lived() -> public_session::Config {
     public_session::Config { idle_secs: 100, absolute_secs: 150, ..public_session::Config::default() }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_served_browser_bridge_opens_a_socket_and_signs_out() {
+    let env = env("browser-bridge", public_session::Config::default(), 3_600_000).await;
+    let (id, _, _) = env.session("member");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = tokio::process::Command::new("node")
+        .arg(root.join("tests/bridge_page_driver.js")).arg(root.join("static/bridge.js"))
+        .args([env.port.to_string(), NAME.into(), String::new(), String::new(),
+            format!("{}={id}", public_signin::SESSION_COOKIE), "public".into()])
+        .output().await.unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["upgraded"], 1);
+    assert_eq!(report["sockets"], 1);
+    assert_eq!(report["logout"], 200);
 }
 
 /// Bug #2878: a browser drops the socket when the answer selects none of the subprotocols it offered.
@@ -739,6 +764,47 @@ async fn stop(tab: &mut Tab, env: &Env, thread: &str) {
 
 async fn refused(tab: &mut Tab, thread: &str, why: &str) {
     assert!(turn(tab, thread).await.expect(why).contains("Too many turns"), "{why}");
+}
+
+#[tokio::test]
+async fn the_public_socket_logs_permission_choices_and_refusals() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("audit");
+    let env = build_env("audit", Default::default(), 60_000, Some(folder.clone())).await;
+    let mut tab = working_tab(&env, "operator").await;
+    let write = |key: &str, value: &str| json!({"keyPath": key, "value": value, "mergeStrategy": "replace"});
+    let sandbox = write("sandbox_mode", "danger-full-access");
+    let approval = write("approval_policy", "never");
+    let choices = [
+        ("config/value/write", sandbox.clone(), vec!["full-access"]),
+        ("config/value/write", approval.clone(), vec!["never-ask"]),
+        ("thread/start", json!({"permissions": ":danger-full-access"}), vec!["full-access"]),
+        ("thread/start", json!({"sandbox": "danger-full-access", "approvalPolicy": "never"}), vec!["full-access", "never-ask"]),
+        ("thread/resume", json!({"threadId":"audit-resume","sandbox":"danger-full-access","approvalPolicy":"never"}), vec!["full-access","never-ask"]),
+        ("thread/fork", json!({"threadId":"audit-fork","permissions":":danger-full-access","approvalPolicy":"never"}), vec!["full-access","never-ask"]),
+        ("turn/start", json!({"threadId":"audit-turn","input":[], "permissions":":danger-full-access"}), vec!["full-access"]),
+        ("turn/start", json!({"threadId":"audit-policy","input":[], "sandboxPolicy":{"type":"dangerFullAccess"}, "approvalPolicy":"never"}), vec!["full-access", "never-ask"]),
+        ("config/batchWrite", json!({"edits":[sandbox, approval]}), vec!["full-access","never-ask"]),
+    ];
+    let path = std::fs::read_dir(&folder).unwrap().next().unwrap().unwrap().path();
+    let records = || std::fs::read_to_string(&path).unwrap().lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|row| row["route"] == "/ws" && row["reason"].is_string())
+        .collect::<Vec<_>>();
+    assert!(asked(&mut tab, "account/login/start", json!({})).await.is_some());
+    let refused = records();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0]["reason"], "RelayRefused");
+    assert_eq!(refused[0]["status"], 403);
+    assert_eq!(refused[0]["account"], "operator");
+    for (method, params, expected) in choices {
+        let before = records().len();
+        assert_eq!(asked(&mut tab, method, params).await, None, "{method}");
+        let after = records();
+        let new = &after[before..];
+        assert!(new.iter().all(|row| row["reason"] == "RelayAdmitted" && row["status"] == 200 && row["account"] == "operator"));
+        assert_eq!(new.iter().map(|row| row["action"].as_str().unwrap()).collect::<Vec<_>>(), expected, "{method}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1048,4 +1114,27 @@ async fn a_look_from_between_two_queued_turns_gives_nothing_back() {
     env.advance(1);
     places.idle(&look(&*places, queued));
     assert!(places.take("c", false).is_some());
+}
+
+#[tokio::test]
+async fn full_access_and_never_ask_from_the_internet_are_written_to_the_access_log() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("log");
+    let env = build_env("log", public_session::Config::default(), 60_000, Some(logs.clone())).await;
+    let mut tab = working_tab(&env, "ann").await;
+    let read = || {
+        let files = std::fs::read_dir(&logs).into_iter().flatten().flatten();
+        files.map(|file| std::fs::read_to_string(file.path()).unwrap_or_default()).collect::<String>()
+    };
+    assert_eq!(turn(&mut tab, "th-1").await, None);
+    // A side chat's own request (read-only, never asks) is nobody's choice.
+    let side = json!({ "threadId": "th-3", "input": [], "approvalPolicy": "never", "sandboxPolicy": { "type": "readOnly" } });
+    asked(&mut tab, "turn/start", side).await;
+    assert!(!read().contains(r#""action":""#), "{}", read());
+    asked(&mut tab, "turn/start", json!({ "threadId": "th-2", "input": [], "approvalPolicy": "never", "sandboxPolicy": { "type": "dangerFullAccess" } })).await;
+    let text = read();
+    let rows: Vec<Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for choice in ["full-access", "never-ask"] {
+        assert!(rows.iter().any(|row| row["route"] == "/ws" && row["account"] == "ann" && row["action"] == choice), "{choice}: {text}");
+    }
 }

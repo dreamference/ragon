@@ -280,9 +280,9 @@ irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 |
 ```
 
 Without `--role node` (or `-Role node`), the installers set up the client. `ragon` finds your node on the network by itself and
-remembers it. If several nodes answer, each session uses the one that answers first, until you pick one with
-`ragon node use <name>`; it asks before it leaves a node it remembers. `ragon node list` shows what it found. To name one yourself:
-`RAGON_NODE=<host> ragon`.
+asks once whether to trust it, with its name and fingerprint. A cluster counts as one: its primary decides which node serves you.
+If several clusters answer, you pick yours once. `ragon node list` shows what it found. On a network that blocks discovery, name
+the primary yourself: `ragon login --primary <name or address>`.
 
 On Windows, `install.ps1` installs the client into `%LOCALAPPDATA%\Programs\Ragon\bin` and
 the desktop app (`-NoApp` leaves it out), puts that folder on your `Path`, and asks once for
@@ -290,8 +290,8 @@ Administrator rights: for the sandbox the agent's commands run in, the firewall 
 `ragon` and the app hear nodes announce themselves, and an egress audit. Over SSH there is no
 desktop for that prompt; the script says so and prints the command an administrator runs instead.
 
-A client has no `ragon-admin` (that is the Linux node's tool). To see which node it uses, run `ragon node list`;
-to pick one, `ragon node use <name or address>`; to check that the model answers, `ragon exec "say hi"`.
+A client has no `ragon-admin` (that is the Linux node's tool). To see your primary and its nodes, run `ragon node list`;
+to sign in at a primary, `ragon login --primary <name or address>`; to check that the model answers, `ragon exec "say hi"`.
 
 **ripgrep is recommended.** The agent searches your code with `rg`, and `ragon doctor` warns "search
 command could not be verified" without it. Install it with `sudo apt install ripgrep` (Debian, Ubuntu),
@@ -302,12 +302,14 @@ command could not be verified" without it. Install it with `sudo apt install rip
 The installers verify every download; there is no separate key file
 among the release assets. The release key is embedded in `install.sh` and `install.ps1` and kept in
 the repository as `ragon-rs/release-signing.pub` (the line below is its key). To verify `SHA256SUMS.sig` yourself, download
-`SHA256SUMS` and `SHA256SUMS.sig` from the release, then:
+`SHA256SUMS`, `SHA256SUMS.sig` and your system's list of programs (`ragon-<target>.sha256sums`, which `SHA256SUMS` names)
+from the release, then:
 
 ```bash
 echo 'release-key namespaces="ragon-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII9boVZe01adX9jSk8Hh/GAJURmqzCznictI3meZX0/i' > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I release-key -n ragon-release -s SHA256SUMS.sig < SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
+sha256sum --ignore-missing -c ragon-*.sha256sums
 ```
 
 To remove the client, on any of them: `ragon uninstall` (it asks first; `--purge` also removes

@@ -48,8 +48,11 @@ export type FromView =
   | { type: "account/signIn"; mode: "signIn" | "create"; username: string; password: string }
   | { type: "account/replacePassword"; username: string; password: string; newPassword: string }
   | { type: "account/signOut" }
-  /** Trust the primary that replaced the remembered one: the fingerprint `account/state` named in `replaced`. */
-  | { type: "account/trustPrimary"; certificate: string }
+  /** Another primary (primary.ts): what it is, and the one sign-in moved to it. `certificate` is the fingerprint the user was shown, `replace` whether they were told that their sign-in is replaced. */
+  | { type: "account/lookPrimary"; choice: string }
+  | { type: "account/usePrimary"; choice: string; certificate: string; replace: string }
+  | { type: "account/signInAt"; choice: string; certificate: string; replace: string; mode: "signIn" | "create"; username: string; password: string }
+  | { type: "account/replacePasswordAt"; choice: string; certificate: string; replace: string; username: string; password: string; newPassword: string }
   /** Admin's own grant (admin-connection.ts): what it wants of the person, and the account's password with the `binding` it was asked under. */
   | { type: "account/adminState" }
   | { type: "account/adminSignIn"; password: string; binding: string }
@@ -182,7 +185,6 @@ export type FromView =
   | { type: "notify/test" }
   /** Settings › Node (nodes.ts): the nodes on the network, by name, and the choice of one. */
   | { type: "node/list" }
-  | { type: "node/use"; choice: string }
   /** The installer's question at the first start of a Mac or Windows node (nodes.ts), and its answer. */
   | { type: "node/install-question" }
   | { type: "node/install-kind"; kind: "first" | "join" }
@@ -289,6 +291,8 @@ export type ForView =
   | { channel: "desktop/update"; payload: string }
   | { channel: "work://protocol-error"; payload: string }
   | { channel: "work://exit"; payload: number | null }
+  /** The server was stopped for a sign-in made elsewhere: the window starts one again. */
+  | { channel: "work://restart"; payload: null }
   /** A link (`ragon://…`) or a second `ragon app` asked for something: the app window shows it. */
   | { channel: "link"; payload: WorkTarget }
   /** Quick Entry's box was asked for (quick.ts): it clears and takes the focus. */

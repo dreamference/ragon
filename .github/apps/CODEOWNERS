@@ -173,6 +173,7 @@
 /scripts/ask_conformance_admin.py              @dreamference/quality
 /scripts/advisor_stage_answers.py              @dreamference/quality
 /runs/4471.sh                                            @dreamference/quality
+/runs/5179.sh                                            @dreamference/quality
 /runs/4522.sh                                   @dreamference/quality
 /scripts/advisor_answer_record.py              @dreamference/quality
 /scripts/advisor_gate_prompts.py               @dreamference/quality
@@ -320,11 +321,14 @@
 /runs/689.sh                                    @dreamference/release
 /runs/4875.sh                                   @dreamference/release
 /runs/5137.sh                                    @dreamference/release
+/runs/5356.ps1                                   @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
 /tests/windows/install-refusals.tests.ps1  @dreamference/release
 /tests/windows/install-setup-checksum.tests.ps1  @dreamference/release
 /tests/windows/night-timer.tests.ps1              @dreamference/release
+/tests/windows/remove-node-tree.tests.ps1         @dreamference/release
+/runs/4697.ps1                                    @dreamference/release
 /tests/windows/raised-step.tests.ps1              @dreamference/quality
 /tests/windows/signed-release.ps1  @dreamference/release
 /tests/windows/public-tunnel-proof.py            @dreamference/release
@@ -553,6 +557,7 @@
 /codex-patches/0082-patch-approval-waiters.patch @dreamference/agent
 /ragon-rs/tests/direct_executor.rs @dreamference/agent
 /ragon-rs/web/src/app_session.rs                  @dreamference/web @dreamference/security
+/ragon-rs/web/src/bound_sign_in.rs                @dreamference/web @dreamference/security
 /ragon-rs/web/src/approvals.rs                    @dreamference/web @dreamference/security
 /ragon-rs/web/src/admin/runtime.rs                @dreamference/web
 /ragon-rs/web/src/admin/messages.rs               @dreamference/web
@@ -747,6 +752,8 @@
 /desktop/electron/e2e/replaced-primary.ts        @dreamference/desktop
 /ragon-rs/vectors/desktop/                       @dreamference/desktop
 /desktop/electron/src/main-router.test.ts       @dreamference/desktop
+/desktop/electron/src/signin-follow.ts          @dreamference/desktop
+/desktop/electron/src/signin-follow.test.ts     @dreamference/desktop
 /desktop/electron/src/main-startup.test.ts      @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.test.ts        @dreamference/desktop
 /desktop/ui/src/admin/CheckStatus.tsx            @dreamference/desktop
@@ -1249,6 +1256,7 @@
 /ragon-rs/tests/auth_screen.rs                    @dreamference/security
 /ragon-rs/tests/auth_commands.rs                  @dreamference/security
 /ragon-rs/tests/auth_refresh.rs                   @dreamference/security
+/ragon-rs/tests/primary_proof.rs                  @dreamference/security
 /ragon-rs/tests/fixtures/slow_lookup.py           @dreamference/agent
 /ragon-rs/tests/fixtures/slow_lookup.c            @dreamference/agent
 /ragon-rs/tests/auth_https_discovery.rs           @dreamference/security
@@ -1979,6 +1987,7 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+/runs/5280.sh                                    @dreamference/nodes
 /runs/898.sh                                      @dreamference/docs
 /runs/4761.sh @dreamference/release
 /runs/784.sh @dreamference/release
@@ -1998,6 +2007,7 @@
 /tests/test_sidecar_port_publication.py        @dreamference/nodes
 /tests/test_native_service_port_conflicts.py    @dreamference/nodes
 /runs/4770.sh @dreamference/desktop
+/runs/4923.sh @dreamference/desktop
 /runs/4836.sh @dreamference/release
 /runs/4762.sh @dreamference/quality
 /runs/4757.sh @dreamference/release
@@ -2009,9 +2019,12 @@
 /runs/4773.sh @dreamference/release
 /runs/4774.sh @dreamference/desktop
 /runs/4907.sh @dreamference/agent
+/runs/4964.sh @dreamference/agent
 /runs/5050.sh                                   @dreamference/release
 /runs/749.sh                                    @dreamference/nodes
 /runs/5073.sh                                   @dreamference/nodes
+/runs/5269.sh                                   @dreamference/nodes
+/runs/5270.sh                                   @dreamference/nodes
 /tests/test_approval_run_scope.py                @dreamference/release
 /runs/4838.sh                                   @dreamference/night-shift
 /scripts/studies/advisor_packing/                @dreamference/engine
@@ -2118,3 +2131,21 @@
 /runs/5240-amd.sh @dreamference/nodes
 /runs/852.sh @dreamference/nodes
 /runs/5240.sh @dreamference/nodes
+/tests/windows/test-signature.tests.ps1            @dreamference/release
+/tests/windows/install-signature.tests.ps1         @dreamference/release
+/runs/4711.ps1                                     @dreamference/quality
+/runs/4889.ps1                                     @dreamference/release
+/tests/windows/install-scriptblock.tests.ps1 @dreamference/release
+/runs/4724.ps1 @dreamference/release
+/runs/4725.ps1 @dreamference/nodes
+/runs/5331.ps1                                     @dreamference/release
+/runs/5333.sh                                      @dreamference/nodes
+/runs/5328.sh @dreamference/nodes
+/runs/5327.sh @dreamference/agent
+/runs/5326.sh @dreamference/agent
+/runs/5332.sh @dreamference/messengers
+/runs/5334.ps1                                     @dreamference/nodes
+/runs/4786.sh                                  @dreamference/release
+/runs/4788.sh                                  @dreamference/release
+/runs/4792.sh                                  @dreamference/release
+/ragon-rs/web/src/public_log.rs                @dreamference/web

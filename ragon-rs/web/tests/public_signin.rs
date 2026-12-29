@@ -294,14 +294,17 @@ impl Rig {
                 }),
             )
             .route("/forge/{*path}", length);
-        ragon_web_server::public_signin::router(self.svc.clone(), protected).layer(axum::middleware::from_fn(
-            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
-                let ip: IpAddr = req.headers().get("x-test-addr").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or("198.51.100.1".parse().unwrap());
-                req.extensions_mut().insert(ConnectInfo(ClientAddr(SocketAddr::new(ip, 5000))));
-                next.run(req).await
-            },
-        ))
+        with_test_addr(ragon_web_server::public_signin::router(self.svc.clone(), protected))
     }
+}
+
+/// `app` behind the client address of the `x-test-addr` header.
+fn with_test_addr(app: Router) -> Router {
+    app.layer(axum::middleware::from_fn(|mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+        let ip: IpAddr = req.headers().get("x-test-addr").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or("198.51.100.1".parse().unwrap());
+        req.extensions_mut().insert(ConnectInfo(ClientAddr(SocketAddr::new(ip, 5000))));
+        next.run(req).await
+    }))
 }
 
 struct Got {
@@ -361,7 +364,80 @@ async fn signed_in(_r: &Rig, app: &Router, user: &str) -> (String, String) {
     (got.cookie_id(), got.json()["csrf"].as_str().unwrap().to_string())
 }
 
+// Detailed refusals and protected events use independent files in the same private directory.
+fn audit_lines(folder: &std::path::Path) -> String {
+    let mut paths: Vec<_> = folder.read_dir().unwrap().map(|e| e.unwrap().path()).collect();
+    paths.sort();
+    let mut lines = String::new();
+    for path in paths {
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        lines.push_str(&std::fs::read_to_string(path).unwrap());
+    }
+    lines
+}
+
 // ---- the cookie and what the answer carries ----
+
+#[tokio::test]
+async fn the_public_log_records_signin_results_without_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("log");
+    let app = ragon_web_server::public_log::logged(rig().app(), folder.clone(), None, Default::default());
+    let refused = login(&app, "fixture-absent", GOOD).await;
+    assert_eq!(refused.status, 401);
+    let wrong = login(&app, "member", "incorrect fixture value").await;
+    assert_eq!(wrong.status, 401);
+    let ok = login(&app, "member", GOOD).await;
+    assert_eq!(ok.status, 200);
+    let refused = send(&app, post_with("/api/upload", &ok.cookie_id(), None, "")).await;
+    assert_eq!(refused.status, 403);
+    let lines = audit_lines(&folder);
+    let events: Vec<serde_json::Value> = lines.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["reason"], "UnknownAccount");
+    assert_eq!(events[0]["status"], 401);
+    assert_eq!(events[1]["reason"], "WrongPassword");
+    assert_eq!(events[2]["reason"], "Signed");
+    assert_eq!(events[2]["account"], "member");
+    assert_eq!(events[3]["account"], "member");
+    assert_eq!(events[3]["route"], "/api/upload");
+    assert_eq!(events[3]["reason"], "RequestRefused");
+    assert!(!lines.contains("incorrect fixture value"));
+    assert!(!lines.contains(GOOD));
+    assert!(!lines.contains(ok.json()["csrf"].as_str().unwrap()));
+    assert!(!lines.contains(ok.header("set-cookie").unwrap().split(';').next().unwrap().split_once('=').unwrap().1));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn the_public_log_notifies_the_monitor_on_a_new_lockout() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("log");
+    let monitor = home.path().join("monitor");
+    // The stand-in is local to this fixture; the real monitor is never invoked.
+    std::fs::write(&monitor, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$0.receipt\"\n").unwrap();
+    std::fs::set_permissions(&monitor, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = public_limits::Config { pair_failures: 1, account_failures: 1, ..Default::default() };
+    let r = rig_with(config, Default::default(), 500);
+    let app = ragon_web_server::public_log::logged(r.app(), folder.clone(), Some(monitor), Default::default());
+    assert_eq!(login(&app, "member", "incorrect fixture value").await.status, 401);
+    assert_eq!(login(&app, "member", GOOD).await.status, 401);
+    let text = audit_lines(&folder);
+    let rows: Vec<serde_json::Value> = text.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+    assert_eq!(rows.iter().filter(|row| row["lockout"] == true).count(), 1);
+    assert!(rows.iter().any(|row| row["reason"] == "Refused(Locked)"));
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        loop {
+            let receipt = std::fs::read_to_string(home.path().join("monitor.receipt")).unwrap_or_default();
+            if receipt.contains("notice-add") && receipt.contains("web public log --failures") { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }).await.unwrap();
+}
 
 #[tokio::test]
 async fn a_good_sign_in_sets_one_cookie_with_every_attribute_of_pw_29_and_leaks_no_token() {
@@ -2143,4 +2219,146 @@ async fn a_signed_in_form_that_keeps_coming_is_not_cut_at_the_body_limit() {
     tokio::time::timeout(LONG, stream.read_to_string(&mut answer)).await.expect("no answer").unwrap();
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
     page.abort();
+}
+
+// ---- what outlives the process: the revocation journal, `unlock`, the access log ----
+
+fn journal_of(dir: &std::path::Path) -> String {
+    std::fs::read_to_string(dir.join("revocations.json")).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_restart_revokes_the_refresh_tokens_of_the_sessions_it_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    {
+        let before = rig();
+        before.svc.keep_in(&store).unwrap();
+        signed_in(&before, &before.app(), "ann").await;
+        assert!(journal_of(&store).contains("refresh-secret-0"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(store.join("revocations.json")).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+    }
+    // The server is gone with its sessions; the one that replaces it owes the primary the revoke.
+    let after = rig();
+    after.svc.keep_in(&store).unwrap();
+    after.svc.drain_revocations().await;
+    assert_eq!(after.accts.revoked(), vec!["refresh-secret-0".to_string()]);
+    assert!(!journal_of(&store).contains("refresh-secret"), "{}", journal_of(&store));
+}
+
+#[tokio::test]
+async fn the_journal_keeps_a_token_until_the_primary_confirms_it_and_follows_a_renewal() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    let r = rig();
+    r.svc.keep_in(&store).unwrap();
+    let app = r.app();
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    r.accts.inner.lock().unwrap().expired.push("access-secret-0".into());
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 200);
+    let kept = journal_of(&store);
+    assert!(kept.contains("\"refresh-secret-0-renewed\"") && !kept.contains("\"refresh-secret-0\""), "{kept}");
+    r.accts.inner.lock().unwrap().revoke_failures = 1;
+    r.svc.end_all().await;
+    assert!(journal_of(&store).contains("refresh-secret-0-renewed"), "not yet confirmed");
+    assert_eq!(send(&app, get_with("/thing", &id)).await.status, 401);
+    r.advance(31);
+    r.svc.flush_revocations().await;
+    assert!(!journal_of(&store).contains("refresh-secret"));
+}
+
+#[tokio::test]
+async fn a_node_that_never_served_the_page_gets_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let r = rig();
+    r.svc.keep_in(&dir.path().join("web-public")).unwrap();
+    r.svc.drain_revocations().await;
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+}
+
+#[tokio::test]
+async fn a_second_web_server_never_takes_the_journal_of_the_one_that_serves() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    let serving = rig();
+    serving.svc.keep_in(&store).unwrap();
+    signed_in(&serving, &serving.app(), "ann").await;
+    let second = rig();
+    assert!(second.svc.keep_in(&store).is_err());
+    second.svc.drain_revocations().await;
+    assert!(second.accts.revoked().is_empty());
+}
+
+#[tokio::test]
+async fn no_session_is_given_whose_token_cannot_be_recorded() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("not-a-folder");
+    std::fs::write(&store, b"").unwrap();
+    let r = rig();
+    r.svc.keep_in(&store).unwrap();
+    let got = login(&r.app(), "ann", GOOD).await;
+    assert_eq!(got.status, 401, "{}", got.body);
+    assert_eq!(r.accts.revoked(), vec!["refresh-secret-0".to_string()]);
+}
+
+#[tokio::test]
+async fn unlock_lifts_a_lockout_at_the_next_sign_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("web-public");
+    let r = rig();
+    r.svc.keep_in(&store).unwrap();
+    let app = r.app();
+    // Wrong passwords from many addresses, so the account is what gets refused.
+    for n in 0..40 {
+        send(&app, login_req(&format!("203.0.113.{n}"), "ann", "wrong wrong wrong")).await;
+        r.advance(61);
+        if send(&app, login_req("198.51.100.7", "ann", GOOD)).await.status != 200 {
+            break;
+        }
+    }
+    for n in 100..140 {
+        send(&app, login_req(&format!("203.0.113.{n}"), "ann", "wrong wrong wrong")).await;
+    }
+    assert_ne!(send(&app, login_req("198.51.100.8", "ann", GOOD)).await.status, 200, "locked out");
+    // What `ragon-admin web public unlock Ann` leaves behind: the hash of the account key.
+    std::fs::create_dir_all(store.join("unlock")).unwrap();
+    let request = store.join("unlock").join(ragon_web_server::auth::sha256_hex("ann"));
+    std::fs::write(&request, b"").unwrap();
+    assert_eq!(send(&app, login_req("198.51.100.8", " Ann", GOOD)).await.status, 200);
+    assert!(!request.exists(), "carried out once");
+}
+
+#[tokio::test]
+async fn the_access_log_names_each_request_and_holds_no_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let logs = dir.path().join("log");
+    let r = rig();
+    r.svc.keep_in(&dir.path().join("web-public")).unwrap();
+    // The listener names the address before the log sees the request.
+    let app = with_test_addr(ragon_web_server::public_log::logged(r.app(), logs.clone(), None, Default::default()));
+    login(&app, "ann", "a-wrong-password-here").await;
+    let (id, _) = signed_in(&r, &app, "ann").await;
+    assert_eq!(send(&app, get_with("/thing?token=query-secret", &id)).await.status, 200);
+    assert_eq!(send(&app, post_with("/thing", &id, None, "")).await.status, 403);
+    // `audit_lines` also checks that every file is the owner's alone.
+    let text = audit_lines(&logs);
+    let rows: Vec<serde_json::Value> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    for (route, status, reason) in [
+        ("/auth/login", 401, serde_json::json!("WrongPassword")),
+        ("/auth/login", 200, serde_json::json!("Signed")),
+        ("other", 200, serde_json::json!(null)),
+        // Refused for the missing CSRF token: still the account's request.
+        ("other", 403, serde_json::json!("RequestRefused")),
+    ] {
+        let named = |row: &&serde_json::Value| row["route"] == route && row["status"] == status && row["reason"] == reason;
+        let row = rows.iter().find(named).unwrap_or_else(|| panic!("{route} {status}: {text}"));
+        assert_eq!((&row["account"], &row["address"]), (&serde_json::json!("ann"), &serde_json::json!("198.51.100.1")), "{text}");
+    }
+    for secret in ["a-wrong-password-here", GOOD, "query-secret", "refresh-secret", "access-secret", id.as_str()] {
+        assert!(!text.contains(secret), "{secret}");
+    }
 }

@@ -814,8 +814,8 @@ mod registered {
             log.contains(&format!("allowed: read {key}")) && log.contains(&format!("allowed: read {web_key}"))
         });
         for secret in [&key, &web_key, &pipe] {
-            let (_, said) = job(&[&standin, "read", secret]);
-            assert!(said.contains(&format!("denied: read {secret}")) && said.contains("os error 5"), "{said}");
+            let (record, said) = job(&[&standin, "read", secret]);
+            assert!(said.contains(&format!("denied: read {secret}")) && said.contains("os error 5"), "{said} {}", record.to_json());
         }
         let (_, said) = job(&[&standin, "read", &node_id]);
         assert!(said.contains("allowed: read"), "{said}");
@@ -844,8 +844,12 @@ mod registered {
         ok("git", &["clone", "-q", "--bare", &work, &path(r"own\repos\demo.git")]);
         let by_hand = Store::new(&own);
         let service = job_service::name(&setup.name);
-        let cases = [("on", "queued", "refused"), ("on", "running", "refused"), ("off", "queued", "done"), ("off", "running", "done")];
-        for (n, (level, from, status)) in cases.into_iter().enumerate() {
+        ok("icacls", &[&own, "/grant", &format!("*{}:(OI)(CI)M", ragon_supervisor::model_inbox::service_sid(&service))]);
+        // "off" lets a job begin, so only the job service and the processes it starts for its jobs, which
+        // did the jobs above, are told it (trackers #4391, #4725): not one started by hand, by an
+        // administrator or by a job's own command.
+        let cases = [("on", "queued", false), ("on", "running", false), ("off", "queued", false), ("off", "running", false), ("off", "queued", true)];
+        for (n, (level, from, by_job)) in cases.into_iter().enumerate() {
             std::fs::write(&policy, format!("ragon_airgapped = \"{level}\"\n")).unwrap();
             let id = format!("20261226-0600-{n:03x}");
             let request = Value::Object(vec![
@@ -858,12 +862,15 @@ mod registered {
             by_hand.submit(&request, &Default::default(), &ragon_supervisor::job_exec::now()).unwrap();
             by_hand.update(&id, |record| record.set("status", Value::str(from))).unwrap();
             let from_now = std::time::Instant::now();
-            let out = tool(&setup.supervisor().display().to_string(), &["server", "job", "exec", "--jobs-dir", &own, "--service", &service, &id]);
+            let program = setup.supervisor().display().to_string();
+            let exec = [program.as_str(), "server", "job", "exec", "--jobs-dir", &own, "--service", &service, &id];
+            let out = if by_job { job(&exec).1 } else { format!("{:?}", tool(exec[0], &exec[1..])) };
             println!("{from} at {level}: {:?}", from_now.elapsed());
             let record = by_hand.read(&id).unwrap();
-            assert_eq!(jobs::status_of(&record), status, "{from} at {level}: {out:?} {}", record.to_json());
+            assert_eq!(jobs::status_of(&record), "refused", "{from} at {level}: {out} {}", record.to_json());
             let note = record.get("note").and_then(Value::as_str).unwrap_or_default();
-            assert_eq!(note == job_service::not_started(), level == "on", "{note}");
+            let said = if level == "on" { job_service::not_started() } else { job_service::level_unknown("it does not know the level, or not yet this worker") };
+            assert_eq!(note, said, "{from} at {level}: {out}");
         }
         // The keeper starts the job service again, and a job that runs ends when the level changes.
         let (record, _) = job(&["whoami"]);

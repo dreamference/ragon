@@ -1,5 +1,6 @@
 """The package channels: a refused upload never fails a release, and the install check stays real."""
 
+import hashlib
 import subprocess
 import sys
 from pathlib import Path
@@ -60,7 +61,12 @@ def test_the_sums_are_checked_before_anything_is_generated_from_them(tmp_path: P
     )
     (keys / "release-signing.pub").write_bytes((tmp_path / "ours.pub").read_bytes())
     signed = tmp_path / "SHA256SUMS"
-    signed.write_text("one  ragon.gz\n", encoding="utf-8")
+    (tmp_path / "scripts").symlink_to(ROOT / "scripts")
+    program = f"{'1' * 64}  ragon-x86_64-apple-darwin.gz\n"
+    of_target = tmp_path / "ragon-x86_64-apple-darwin.sha256sums"
+    of_target.write_text(program, encoding="utf-8")
+    listed = hashlib.sha256(of_target.read_bytes()).hexdigest()
+    signed.write_text(f"{listed}  {of_target.name}\n", encoding="utf-8")
     subprocess.run(
         ["ssh-keygen", "-q", "-Y", "sign", "-f", "ours", "-n", "ragon-release", signed.name],
         cwd=tmp_path,
@@ -68,7 +74,7 @@ def test_the_sums_are_checked_before_anything_is_generated_from_them(tmp_path: P
     )
     gh = tmp_path / "gh"
     gh.write_text(
-        '#!/bin/bash\nmkdir -p "$7"\ncp SHA256SUMS SHA256SUMS.sig "$7"\n', encoding="utf-8"
+        '#!/bin/bash\nmkdir -p "$7"\ncp *SUMS *SUMS.sig *.sha256sums "$7"\n', encoding="utf-8"
     )
     gh.chmod(0o755)
 
@@ -83,5 +89,11 @@ def test_the_sums_are_checked_before_anything_is_generated_from_them(tmp_path: P
 
     assert run() == 0
     assert (tmp_path / "sums-0.9.11" / "SHA256SUMS").exists()
+    # The programs a package installs are named by their target's list alone.
+    assert program in (tmp_path / "sums-0.9.12" / "every-file").read_text(encoding="utf-8")
+    of_target.write_text(program.replace("1", "2", 1), encoding="utf-8")
+    assert run() != 0
+    of_target.write_text(program, encoding="utf-8")
+    assert run() == 0
     signed.write_text("two  ragon.gz\n", encoding="utf-8")
     assert run() != 0

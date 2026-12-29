@@ -25,11 +25,15 @@ export interface AccountState {
   apiKey: boolean;
   /** The primary's own id, which its display name does not tell apart; absent while it does not answer, and from an older launcher. */
   primaryId?: string;
+  /** The short fingerprint of the authority this machine keeps for the primary (primary.ts); absent without one, and from an older launcher. */
+  fingerprint?: string;
   /** Which API key is in use (a one-way mark of it, never the key); absent without one, and from an older launcher. */
   apiKeyId?: string;
   error: string | null;
   /** Another authority at the remembered name (ragon-rs/src/auth/pin.rs); absent from an older launcher. */
-  replaced?: { name: string; certificate: string } | null;
+  replaced?: { name: string; id: string; certificate: string } | null;
+  /** A primary was found and none is kept yet: it is shown once, with its fingerprint, before it is used. */
+  firstTrust?: { name: string; id: string; certificate: string } | null;
 }
 
 /** What the window shows of the account. */
@@ -45,13 +49,16 @@ export type AccountView =
   | { kind: "signIn" }
   /** The node could not be asked (a changed certificate, say): its words, Try again or Not now. */
   | { kind: "unreachable"; error: string }
-  /** The primary was replaced: one question, whether to trust the new one. */
-  | { kind: "replaced"; name: string; certificate: string }
+  /** The primary proves another identity than the one kept: nothing goes to it before a new sign-in. */
+  | { kind: "replaced"; name: string; id: string; certificate: string }
+  /** The first primary of this machine: its name and fingerprint are confirmed once. */
+  | { kind: "firstTrust"; name: string; id: string; certificate: string }
   | { kind: "signedIn"; user: string; role: string | null };
 
 export function accountView(state: AccountState | null): AccountView {
   if (!state) return { kind: "none" };
   if (state.replaced) return { kind: "replaced", ...state.replaced };
+  if (state.firstTrust) return { kind: "firstTrust", ...state.firstTrust };
   if (state.signedIn && state.user) return { kind: "signedIn", user: state.user, role: state.role };
   if (state.reachable && state.accounts) {
     if (state.apiKey) return { kind: "none" };
@@ -70,7 +77,7 @@ export const ACCOUNT_TOKEN_KEY = "ragon.account.token";
 export const isGate = (view: AccountView) => view.kind !== "none" && view.kind !== "signedIn";
 
 /** The face that cannot be put away: the agent answers nobody until someone signs in. */
-export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable" || view.kind === "replaced";
+export const dismissible = (view: AccountView) => view.kind === "remoteSetup" || view.kind === "unreachable" || view.kind === "passwordUnavailable" || view.kind === "replaced" || view.kind === "firstTrust";
 
 /**
  * Whether the account gate stands in front of the window (#4314): the one rule that commands (keys, menu, command menu), links
@@ -104,7 +111,7 @@ export const OTHER_ACCOUNT = "It cannot be confirmed that this window still belo
  * kind, null when an older launcher does not name it.
  */
 function whoIsIn(state: AccountState | null): { kind: string; id: string | null } | null {
-  if (!state?.reachable || state.error || state.replaced) return null;
+  if (!state?.reachable || state.error || state.replaced || state.firstTrust) return null;
   if (state.signedIn) return state.user?.trim() ? { kind: "account", id: state.user } : null;
   if (state.apiKey) return { kind: "API key", id: state.apiKeyId?.trim() ? state.apiKeyId : null };
   if (state.accounts && !state.setup) return null;
@@ -163,8 +170,6 @@ export const ENGLISH: Record<string, string> = {
   NotNowAction: "Not now",
   PasswordChangeRequired: "Choose a new password to sign in.",
   PasswordMismatch: "The passwords do not match.",
-  ReplacedAsk: "{0} was replaced or set up again: its certificate is not the one this computer remembers. Trust the new one?",
-  ReplacedTitle: "{0} was replaced",
   RetryAction: "Try again",
   SignInAction: "Sign in",
   DeviceHint: "Sign in from another device with a one-time code",
@@ -175,7 +180,19 @@ export const ENGLISH: Record<string, string> = {
   SignedInAs: "Signed in as {0} ({1})",
   SignedInOnly: "Signed in to {0}",
   SigningIn: "Signing in…",
-  TrustAction: "Trust the new one",
+  PrimaryFingerprint: "Fingerprint: {0}",
+  FirstTrustTitle: "Use {0}?",
+  FirstTrustAsk: "Compare the fingerprint with the one that {0} shows in Admin, under Nodes. You are asked this once; from then on only the machine that proves it gets your sign-in.",
+  ReplacesSignIn: "This replaces your sign-in at {0}.",
+  IdentityChangedTitle: "The identity of {0} changed",
+  IdentityChangedAsk: "This cluster's identity changed, so nothing was sent to it. Compare the new fingerprint with the one that {0} shows in Admin, under Nodes, then sign in again.",
+  SignInAgainAction: "Sign in again",
+  SignInElsewhereAction: "Sign in at another primary",
+  LookingAtPrimary: "Asking {0} who it is…",
+  NoIdentity: "{0} did not prove who it is, so you cannot sign in there.",
+  SignInInTerminal: "{0} takes no username and password here. Sign in from a terminal: {1}",
+  UnlinkedTitle: "You now use {0}",
+  UnlinkedNote: "These used your old sign-in and stopped. Set them up again to use them here:",
   WrongCredentials: "Wrong username or password.",
 };
 
@@ -252,6 +269,13 @@ export function refusalText(text: Record<string, string>, answer: { code: number
 
 /** The node's name for the titles: the primary the window signs in to, else the gate's label. */
 export const nodeName = (state: AccountState) => state.primary ?? state.node ?? "";
+
+/** The one primary, as the account menu and Settings name it: "studio · BA78-16BF-…", or the name alone. */
+export function primaryLine(state: AccountState): string | null {
+  const name = nodeName(state);
+  if (!name) return null;
+  return state.fingerprint ? `${name} · ${state.fingerprint}` : name;
+}
 
 /** The header chip's words: "Signed in as ann (admin)". */
 export function chipText(state: AccountState, view: Extract<AccountView, { kind: "signedIn" }>): string {

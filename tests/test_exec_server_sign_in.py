@@ -15,10 +15,21 @@ from pathlib import Path
 from typing import NamedTuple
 
 import pytest
+from bound_home import bind, keep
 
 from dreamference.vllm_server.model_gate_tls import CA_CERT, SERVER_CERT, SERVER_KEY, ModelGateTls
 
 PRIMARY = "fixture-primary"
+# What anyone may ask a server before it is trusted: who it is and what vouches for it.
+PUBLIC = ("/ragon/v1/info", "/ragon/v1/ca.pem")
+INFO = {
+    "node_id": PRIMARY,
+    "node_name": PRIMARY,
+    "primary_id": PRIMARY,
+    "primary_name": PRIMARY,
+    "accounts": True,
+    "follows": None,
+}
 RENEWED = "renewed-access"
 
 # Every test here starts the built program, which a release build leaves in its install folder.
@@ -27,7 +38,11 @@ pytestmark = pytest.mark.installed_binary
 
 def token(org, expires_in):
     """An unsigned token of the primary `org`; `None` is a sign-in of somebody else's service."""
-    claims = {"email": "one@example.invalid", "exp": int(time.time()) + expires_in}
+    claims = {
+        "sub": "fixture-user",
+        "email": "one@example.invalid",
+        "exp": int(time.time()) + expires_in,
+    }
     claims["https://api.openai.com/auth"] = {
         "chatgpt_plan_type": "pro",
         "chatgpt_user_id": "fixture-user",
@@ -69,7 +84,7 @@ class Server(NamedTuple):
 
 @asynccontextmanager
 async def server(folder, redirect=None, tls=True):
-    """A server that records each request, renews a token and refuses a registration."""
+    """A primary that records each request but the public ones, renews a token and registers nothing."""
     requests, context, ca = [], None, folder / CA_CERT
     if tls:
         files = ModelGateTls.ensure(folder, ["localhost"])
@@ -83,15 +98,21 @@ async def server(folder, redirect=None, tls=True):
                 line for line in head.lower().splitlines() if line.startswith("content-length:")
             ]
             body = await reader.readexactly(int(size[0].split(":")[1])) if size else b""
-            requests.append(head + body.decode())
             status, answer, extra = "404 Not Found", {"error": {"message": "no"}}, ""
-            if " /oauth/token " in head:
+            path = head.split(" ")[1]
+            credential = "\nauthorization:" in head.lower() or "\ncookie:" in head.lower()
+            if tls and path in PUBLIC and not credential:
+                status = "200 OK"
+                answer = INFO if path == PUBLIC[0] else ca.read_text()
+            else:
+                requests.append(head + body.decode())
+            if path == "/oauth/token":
                 status = "200 OK"
                 fresh = token(PRIMARY, 36000)
                 answer = {"id_token": fresh, "access_token": RENEWED, "refresh_token": "next"}
-            elif redirect:
+            elif redirect and path not in PUBLIC:
                 status, extra = "307 Temporary Redirect", f"Location: {redirect}/taken\r\n"
-            data = json.dumps(answer).encode()
+            data = (answer if isinstance(answer, str) else json.dumps(answer)).encode()
             writer.write(
                 f"HTTP/1.1 {status}\r\n{extra}Content-Type: application/json\r\n"
                 f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode()
@@ -116,15 +137,9 @@ def home(tmp_path):
     return folder
 
 
-def sign_in(home, auth):
-    (home / "auth.json").write_text(json.dumps(auth))
-
-
-def pair(home, ca, node=PRIMARY):
-    (home / "nodes" / node).mkdir(parents=True)
-    (home / "nodes" / ".names").mkdir()
-    (home / "nodes" / node / "ca.pem").write_bytes(ca.read_bytes())
-    (home / "nodes" / ".names" / "localhost.id").write_text(node)
+def sign_in(home, auth, ca=None):
+    """The account sign-in `auth` at the primary that `ca` vouches for; without one, at another."""
+    keep(home, auth, PRIMARY, ca)
 
 
 async def executor(home, remote, **environment):
@@ -163,11 +178,8 @@ def run(scenario):
 def test_the_saved_sign_in_reaches_the_paired_primary(tmp_path, home):
     async def scenario():
         async with server(tmp_path / "tls") as primary:
-            pair(home, primary.ca)
             entry = saved_entry()
-            sign_in(
-                home, {"version": 2, "active": "other", "entries": {"other": {}, PRIMARY: entry}}
-            )
+            sign_in(home, entry, primary.ca)
             output = await executor(home, primary.url)
             assert primary.paths() == ["/cloud/environment/fixture/register"], output
             assert entry["tokens"]["access_token"] in primary.text()
@@ -218,8 +230,7 @@ def test_a_server_another_authority_vouches_for_is_not_the_paired_primary(tmp_pa
     async def scenario():
         real = ModelGateTls.ensure(tmp_path / "real", ["localhost"])
         async with server(tmp_path / "tls") as impostor:
-            pair(home, real / CA_CERT)
-            sign_in(home, saved_entry())
+            sign_in(home, saved_entry(), real / CA_CERT)
             output = await executor(
                 home,
                 impostor.url,
@@ -236,8 +247,7 @@ def test_the_sign_in_is_renewed_at_the_paired_primary_only(tmp_path, home):
 
     async def scenario():
         async with server(tmp_path / "tls") as primary, server(tmp_path, tls=False) as issuer:
-            pair(home, primary.ca)
-            sign_in(home, saved_entry(expires_in=-60))
+            sign_in(home, saved_entry(expires_in=-60), primary.ca)
             output = await executor(
                 home,
                 primary.url,
@@ -252,14 +262,32 @@ def test_the_sign_in_is_renewed_at_the_paired_primary_only(tmp_path, home):
 
 @pytest.mark.parametrize("org", ["another-primary", None], ids=["ragon", "foreign"])
 def test_the_sign_in_of_another_account_is_not_sent(tmp_path, home, org):
-    """A file of the old layout has one entry, whosever it is: Codex picks it for every server."""
+    """The file holds one sign-in, whosever it is: Codex picks it for every server."""
 
     async def scenario():
         async with server(tmp_path / "tls") as primary:
-            pair(home, primary.ca)
-            sign_in(home, saved_entry(org=org))
+            sign_in(home, saved_entry(org=org), primary.ca)
             output = await executor(home, primary.url)
             assert not primary.requests, output
+
+    run(scenario)
+
+
+def test_a_file_without_a_record_of_its_primary_is_not_sent(tmp_path, home):
+    """An older Ragon wrote it: signed out until the next sign-in, and the file stays."""
+
+    async def scenario():
+        async with server(tmp_path / "tls") as primary:
+            old = {"version": 2, "active": PRIMARY, "entries": {PRIMARY: saved_entry()}}
+            for auth in (old, saved_entry()):
+                (home / "auth.json").write_text(json.dumps(auth))
+                output = await executor(home, primary.url)
+                assert not primary.requests, output
+                assert json.loads((home / "auth.json").read_text()) == auth
+                bind(home, PRIMARY, primary.ca)
+                output = await executor(home, primary.url)
+                assert not primary.requests, output
+                (home / "primary.json").unlink()
 
     run(scenario)
 
@@ -270,8 +298,7 @@ def test_a_redirect_of_the_registration_is_not_followed(tmp_path, home):
             server(tmp_path, tls=False) as elsewhere,
             server(tmp_path / "tls", redirect=elsewhere.url) as primary,
         ):
-            pair(home, primary.ca)
-            sign_in(home, saved_entry())
+            sign_in(home, saved_entry(), primary.ca)
             output = await executor(home, primary.url)
             assert primary.requests, output
             assert not elsewhere.requests, output
@@ -279,7 +306,7 @@ def test_a_redirect_of_the_registration_is_not_followed(tmp_path, home):
     run(scenario)
 
 
-def test_plain_http_on_this_machine_never_goes_through_a_proxy(tmp_path, home):
+def test_plain_http_never_gets_the_saved_sign_in_nor_a_proxy(tmp_path, home):
     async def scenario():
         async with server(tmp_path, tls=False) as proxy, server(tmp_path, tls=False) as local:
             sign_in(home, saved_entry())
@@ -291,7 +318,7 @@ def test_plain_http_on_this_machine_never_goes_through_a_proxy(tmp_path, home):
                 ALL_PROXY=proxy.url,
             )
             assert not proxy.requests, output
-            assert local.requests, output
+            assert not local.requests, output
 
     run(scenario)
 

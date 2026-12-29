@@ -18,7 +18,7 @@ fn resolve_node(codex_home: &std::path::Path, port: u16) -> Result<HubEndpoint, 
     let resolution = node::resolve(&inputs, &node::MdnsBrowser);
     let (host, id, addresses) = node_target(resolution, inputs)?;
     if id.is_empty() {
-        return Err("Choose and pair this node with `ragon node use <name>` before enabling sync".to_string());
+        return Err("sign in to your primary with `ragon login --primary <name>` before enabling sync".to_string());
     }
     let os = crate::remote_attach::Host::current().map_err(|err| err.to_string())?;
     let pin = crate::remote_attach::load_machine_pin(os, codex_home, &id).map_err(|err| err.to_string())?;
@@ -35,11 +35,11 @@ fn node_target(resolution: Resolution, inputs: node::Inputs) -> Result<(String, 
         }
         Resolution::LastAddress { node, .. } | Resolution::Overlay { node } => (node.address, node.node, Vec::new()),
         Resolution::Host(host) => {
-            let id = inputs.primary.or_else(|| inputs.remembered.map(|node| node.node)).unwrap_or_default();
+            let id = inputs.bound.or(inputs.primary).or_else(|| inputs.remembered.map(|node| node.node)).unwrap_or_default();
             (ragon_sync::cli::host_of(&host), id, Vec::new())
         }
-        Resolution::Choose { .. } | Resolution::Least { .. } => {
-            return Err("Several nodes answer on this network: choose one with `ragon node use <name>`".to_string());
+        Resolution::Choose { .. } => {
+            return Err("several nodes answer on this network: sign in to the one you use with `ragon login --primary <name>`".to_string());
         }
         Resolution::NoneFound | Resolution::Places(_) => return Err(node::none_found_message()),
         Resolution::Down(node::Down { text: message, .. }) | Resolution::Refused(message) => return Err(message),

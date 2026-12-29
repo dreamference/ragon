@@ -26,7 +26,7 @@ const APPROVALS: [&str; 2] = ["item/commandExecution/requestApproval", "item/fil
 const ELSEWHERE: [&str; 3] = ["item/permissions/requestApproval", "item/tool/requestUserInput", "mcpServer/elicitation/request"];
 
 /// A connection to a linked host's app-server, through the gate on this machine.
-pub(crate) type HostStream = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+pub(crate) type HostStream = tokio_tungstenite::WebSocketStream<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>;
 
 /// What decides whether a session on this node or on a linked host may be opened from a
 /// notification, or announced by one. Every fact is read when it is needed, never kept.
@@ -78,18 +78,18 @@ fn own_linked(answer: &Value) -> Vec<String> {
 }
 
 /// The gate on this machine and this node's sign-in to it.
-async fn gate(server: &Server) -> Result<(String, HeaderValue), String> {
-    let authority = crate::phone::cloud_primary(&server.config.state_dir, server.config.accounts_url.as_deref())
+async fn gate(server: &Server) -> Result<(crate::phone::Gate, HeaderValue), String> {
+    let gate = crate::phone::gate(server)
         .ok_or("The gate for linked computers is not on this machine.")?;
     let credential = server.primary_credential().await.map_err(|_| "This node is not signed in. Run `ragon login` on it.")?;
-    Ok((authority, credential))
+    Ok((gate, credential))
 }
 
 /// Asks the gate which of the account's hosts are linked now; `Err` when it could not be asked. A
 /// gate that refuses, or has no hosts to offer, names none.
 pub(crate) async fn linked(server: &Server) -> Result<Vec<String>, String> {
-    let (authority, credential) = gate(server).await?;
-    match crate::phone::ask_primary("GET", HOSTS_PATH, &authority, credential, None).await? {
+    let (gate, credential) = gate(server).await?;
+    match crate::phone::ask_primary("GET", HOSTS_PATH, &gate, credential, None).await? {
         (200, answer) => Ok(own_linked(&answer)),
         (400..=499, _) => Ok(Vec::new()),
         (status, _) => Err(format!("the primary answered {status}")),
@@ -106,13 +106,13 @@ pub(crate) async fn connect(server: &Server, host: &str) -> Result<HostStream, S
     if !is_linked(server, host).await {
         return Err("That computer is not linked to your account now.".into());
     }
-    let (authority, credential) = gate(server).await?;
+    let (gate, credential) = gate(server).await?;
     let failed = || "That computer could not be reached.".to_string();
-    let mut request = format!("ws://{authority}/").into_client_request().map_err(|_| failed())?;
+    let mut request = format!("wss://{}/", gate.authority()).into_client_request().map_err(|_| failed())?;
     request.headers_mut().insert(header::AUTHORIZATION, credential);
     request.headers_mut().insert(HOST_HEADER, HeaderValue::from_str(host).map_err(|_| failed())?);
     let attach = async {
-        let stream = tokio::net::TcpStream::connect(&authority).await.ok()?;
+        let stream = gate.connect().await.ok()?;
         Some(tokio_tungstenite::client_async(request, stream).await.ok()?.0)
     };
     tokio::time::timeout(std::time::Duration::from_secs(10), attach).await.ok().flatten().ok_or_else(failed)

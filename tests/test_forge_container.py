@@ -16,7 +16,14 @@ from types import SimpleNamespace
 import pytest
 
 from dreamference.forge import forge_container
-from dreamference.forge.forge_container import LABEL, ForgeContainer
+from dreamference.forge.forge_container import INSPECT_FORMAT, LABEL, ForgeContainer
+from dreamference.forge.forge_settings import ForgeSettings
+
+CONTAINER_ID = "c" * 64
+
+
+def inspect_answer(running):
+    return f"{CONTAINER_ID}\n{running}\n{ForgeSettings.data_dir()}\n"
 
 
 @pytest.fixture(autouse=True)
@@ -94,15 +101,30 @@ def test_the_image_is_pulled_only_when_missing_and_a_failed_pull_fails(docker, c
     ("answer", "running"), [((0, "true\n"), True), ((0, "false\n"), False), ((1, "true"), False)]
 )
 def test_the_container_runs_only_when_docker_says_true(docker, answer, running):
-    docker["answers"][("inspect",)] = answer
+    code, state = answer
+    docker["answers"][("inspect",)] = (code, inspect_answer(state.strip()))
     assert ForgeContainer.running() is running
 
 
-def test_forgejo_runs_inside_the_named_container(docker):
+def test_forgejo_runs_inside_the_owned_container_by_id(docker):
+    docker["answers"][("inspect",)] = (0, inspect_answer("true"))
     ForgeContainer.forgejo(["admin", "user", "list"], timeout=60)
     assert docker["calls"] == [
-        (["exec", ForgeContainer.name, "forgejo", "admin", "user", "list"], 60)
+        (["inspect", "--type", "container", "-f", INSPECT_FORMAT, ForgeContainer.name], 30),
+        (["exec", CONTAINER_ID, "forgejo", "admin", "user", "list"], 60),
     ]
+
+
+def test_a_stopped_legacy_forge_is_removed_by_id_without_force(docker):
+    docker["answers"][("inspect",)] = (0, inspect_answer("false"))
+    ForgeContainer.prepare_start()
+    assert docker["calls"][-1] == (["rm", CONTAINER_ID], 30)
+
+
+def test_an_owned_running_forge_is_stopped_by_id(docker):
+    docker["answers"][("inspect",)] = (0, inspect_answer("true"))
+    ForgeContainer.stop()
+    assert docker["calls"][-1] == (["stop", "-t", "30", CONTAINER_ID], 45)
 
 
 # -- the API
@@ -198,6 +220,7 @@ def clock(monkeypatch):
 
     monkeypatch.setattr(forge_container.time, "monotonic", lambda: state["now"])
     monkeypatch.setattr(forge_container.time, "sleep", sleep)
+    monkeypatch.setattr(ForgeContainer, "running", lambda: True)
     return state
 
 
@@ -257,13 +280,15 @@ def test_forge_service_memory_allowance_gb_is_the_cap_only_while_the_container_r
     from dreamference.forge.forge_service import ForgeService
 
     monkeypatch.setattr(forge_service, "ForgeSettings", SimpleNamespace(role=lambda: "record"))
-    docker["answers"][("inspect",)] = (0, "true\n")
+    docker["answers"][("inspect",)] = (0, inspect_answer("true"))
     assert ForgeService.memory_allowance_gb() == pytest.approx(
         forge_service.MEMORY_CAP_GIB * forge_service.GIB_IN_GB
     )
-    assert docker["calls"] == [(["inspect", "-f", "{{.State.Running}}", ForgeContainer.name], 30)]
+    assert docker["calls"] == [
+        (["inspect", "--type", "container", "-f", INSPECT_FORMAT, ForgeContainer.name], 30)
+    ]
 
-    docker["answers"][("inspect",)] = (0, "false\n")
+    docker["answers"][("inspect",)] = (0, inspect_answer("false"))
     assert ForgeService.memory_allowance_gb() == 0.0
 
 

@@ -145,7 +145,7 @@ if (process.argv[2] === "desk") process.exit(0);
 if (process.argv[2] === "airgapped") { console.log('{"level":"' + (fs.existsSync(${JSON.stringify(path.join(home, "airgapped-on"))}) ? "on" : "off") + '","tier":"default","source":"default","invalid":[]}'); process.exit(0); }
 if (process.argv[2] === "prompt") { process.stdout.write("THE ASK PROMPT"); process.exit(0); }
 // A node without accounts, as the launcher says it: the app acts only once it is confirmed who is in (tracker #4645).
-if (process.argv[2] === "login" && process.argv[3] === "status") { console.log('{"lang":"en","text":{},"reachable":true,"accounts":false,"setup":false,"local":true,"node":"stub-node","primary":"stub-node","primaryId":"stub-node-id","signedIn":false,"user":null,"role":null,"apiKey":false,"error":null}'); process.exit(0); }
+if (process.argv[2] === "login" && process.argv[3] === "status") { let kept = {}; try { kept = JSON.parse(require("fs").readFileSync(require("path").join(process.env.CODEX_HOME, "primary.json"), "utf8")); } catch {} console.log(JSON.stringify({ ...JSON.parse('{"lang":"en","text":{},"reachable":true,"accounts":false,"setup":false,"local":true,"node":"stub-node","primary":"stub-node","primaryId":"stub-node-id","signedIn":false,"user":null,"role":null,"apiKey":false,"error":null}'), ...kept })); process.exit(0); }
 // No advisor: an end at once, as the app takes a call past its limit. Reading on would hold
 // the chat's folder until then, and Windows deletes no folder a process works in (tracker #2712).
 if (process.argv[2] === "advise") process.exit(1);
@@ -206,12 +206,23 @@ if (process.argv[2] === "docs") {
   console.log("ok");
   process.exit(0);
 }
+if (process.argv[2] === "login" && process.argv[3] === "--primary") {
+  // What another primary is, and the sign-in there that takes the place of the stored one.
+  const name = process.argv[4];
+  const chosen = ${JSON.stringify(path.join(home, "node-choice"))};
+  if (process.argv.includes("--look")) console.log(JSON.stringify({ name, id: "22222222-bbbb", certificate: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", accounts: true, passwordLogin: true, setup: false, current: { name: "spark-1", id: "11111111-aaaa" }, error: null }));
+  else {
+    const form = process.argv.includes("--form-stdin") ? JSON.parse(fs.readFileSync(0, "utf8")) : null;
+    fs.writeFileSync(chosen, name);
+    console.log(JSON.stringify({ ok: true, name, username: form && form.username, role: form && "user", unlinked: ["The Slack bridge"] }));
+  }
+  process.exit(0);
+}
 if (process.argv[2] === "node") {
-  // ragon node list --json and ragon node use <name> (Settings › Node): two nodes, the chosen one remembered in a file.
+  // ragon node list --json (Settings › Node): this machine's primary, and the primary of another cluster.
   const chosen = ${JSON.stringify(path.join(home, "node-choice"))};
   const used = fs.existsSync(chosen) ? fs.readFileSync(chosen, "utf8") : "spark-1";
-  if (process.argv[3] === "use") { fs.writeFileSync(chosen, process.argv[4]); console.log("Using node " + process.argv[4] + " at http://192.168.50.106:8000/v1."); process.exit(0); }
-  const node = (name, id, model) => ({ name, id, choice: name, inUse: used === name, model, contextTokens: model ? 262144 : null, state: model ? "ready" : "stopped", version: "0.9.1", coding: true });
+  const node = (name, id, model) => ({ name, id, choice: name, inUse: used === name, otherCluster: used !== name, model, contextTokens: model ? 262144 : null, state: model ? "ready" : "stopped", version: "0.9.1", coding: true });
   console.log(JSON.stringify({ thisMachine: "client", nodes: [node("spark-1", "11111111-aaaa", "RadixArk/Qwen3.8-27B-NVFP4"), node("spark-2", "22222222-bbbb", null)], rememberedAway: null, hint: null }));
   process.exit(0);
 }

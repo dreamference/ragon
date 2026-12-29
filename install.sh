@@ -65,7 +65,7 @@
 # everything else (`apt-get full-upgrade`, firmware staged for the next boot); it never reboots,
 # and the summary says when to. With no terminal they are only listed, with the commands.
 #
-# A client has no ragon-admin: `ragon node list`, `ragon node use <address>` and `ragon exec` are its tools; ripgrep
+# A client has no ragon-admin: `ragon node list`, `ragon login --primary <address>` and `ragon exec` are its tools; ripgrep
 # is recommended (`ragon doctor` warns without it). The release key is embedded below, not a release asset.
 #
 # The desktop app comes with the client on every platform, a node with no screen included;
@@ -2084,7 +2084,7 @@ step done "Ragon $TAG installed:$INSTALLED"
 # names the command to run after it; `ragon login` says so again when it pins the CA.
 if [ "$os" = "unknown-linux-gnu" ] && [ -x "$INSTALL_DIR/bin/ragon" ]; then
     trust_later="primary's CA: after \`ragon login\`, run \`ragon node remote trust-ca\` (sudo)"
-    if [ ! -f "${CODEX_HOME:-$HOME/.ragon}/auth.json" ]; then
+    if [ ! -f "${CODEX_HOME:-$HOME/.ragon}/primary.json" ]; then
         say "ℹ️  After ragon login, run: ragon node remote trust-ca (asks for sudo), so an unmodified Codex trusts your primary"
         step available "$trust_later"
     elif [ "$(id -u)" = 0 ] || sudo -n true 2>/dev/null; then
@@ -2921,6 +2921,6 @@ if [ "$ROLE" = "node" ]; then
     fi
     if [ "$FAILED" = 0 ] && [ "$NEW_MACHINE" = 1 ] && [ "$INSTALL_KIND" = first ] && [ "$MAC_NODE" = 0 ]; then say "   $GROW_NOTE"; fi
 else
-    say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon node use <address>\`; then run \`ragon\`."
+    say "🎉 Done. \`ragon\` needs a Ragon node to talk to: start one on a GB10 or an AMD Strix Halo (or on a Mac: run this installer there with --role node), or name one with \`ragon login --primary <address>\`; then run \`ragon\`."
 fi
 exit "$FAILED"

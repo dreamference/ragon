@@ -12,8 +12,7 @@
 //!   after it is not taken for its value. The placeholder is an address in `.invalid`, which never
 //!   resolves: if it ever reached Codex, the dial would fail and nothing would be sent.
 //! * [`fill`], after the account start: the placeholder becomes the primary's session address
-//!   ([`decide`]). The launcher may use a secondary for its own model (the least loaded of
-//!   several); the session still goes to the primary the account signed in to, found as the gate
+//!   ([`decide`]). The session goes to the primary the account signed in to, found as the gate
 //!   itself, the remembered node or a node on the network with the primary's id. Its address is
 //!   the name its certificate covers (`<name>.local`, as the launcher's own HTTPS gate), and the
 //!   dial trusts only pinned CAs (`CODEX_CA_CERTIFICATE`, A6): the primary's pin, bundled with the
@@ -433,7 +432,7 @@ pub fn decide(
     match found {
         Some(address) => Ok(Target { primary: primary.to_string(), address, via_gate: false }),
         None => Err(format!(
-            "A bare --remote goes to your primary {primary}, which this client cannot find on the network (it uses the node {gate_name}): point this client at the primary with ragon node use <primary address>, then run ragon --remote again."
+            "A bare --remote goes to your primary {primary}, which this client cannot find on the network (it uses the node {gate_name}): sign in at the primary's address with ragon login --primary <primary address>, then run ragon --remote again."
         )),
     }
 }
@@ -494,7 +493,7 @@ pub fn replace(args: Vec<OsString>, address: &str) -> Result<Vec<OsString>, Stri
 /// The Ragon home and where the primary's sessions are, found and checked as [`decide`] says.
 async fn locate(host: &str) -> anyhow::Result<(PathBuf, Target)> {
     let home = crate::auth::local::ragon_home().ok_or_else(|| anyhow::anyhow!("The Ragon home cannot be found (HOME is not set)."))?;
-    let primary = crate::auth::switcher::read_state(&home).ok().and_then(|state| state.active);
+    let primary = crate::auth::store::primary(&home)?.map(|record| record.primary_id);
     // Asked under the CAs the account start trusts: the gate names itself over a verified connection.
     let client = crate::proxy::direct_client(Duration::from_secs(5))?;
     let gate = crate::reachable_gate(host.trim());
@@ -595,17 +594,17 @@ pub(crate) async fn say_place(client: &reqwest::Client, base: &str, token: &str)
 pub async fn fill(args: Vec<OsString>, bare: &Bare, host: &str) -> anyhow::Result<Vec<OsString>> {
     use crate::remote_attach::{parse_target, prepare};
     let (home, target) = locate(host).await?;
-    let bearer = crate::auth::local::current_bearer();
-    let token = token_env(bare.own_token.as_deref(), bearer.as_deref()).map_err(anyhow::Error::msg)?;
-    // The user's own token variable is theirs to fill: only the pin and the address are checked.
-    let presence = if bare.own_token.is_some() { Some("-") } else { bearer.as_deref() };
     let session = parse_target(&target.address).map_err(|refusal| anyhow::anyhow!("{refusal}"))?;
-    let plan = if session.secure {
-        Some(prepare(std::env::consts::OS, &home, &target.primary, &target.address, presence, None).map_err(|refusal| anyhow::anyhow!("{refusal}"))?)
+    let (plan, bearer) = if bare.own_token.is_some() {
+        let plan = if session.secure {
+            Some(prepare(std::env::consts::OS, &home, &target.primary, &target.address, Some("-"), None)?)
+        } else { None };
+        (plan, None)
     } else {
-        // `ws://` on this machine (`parse_target` refuses it elsewhere): no certificate to trust.
-        None
+        let (plan, bearer) = crate::remote_attach::signed_plan(&home, &target.primary, &target.address).await?;
+        (Some(plan), Some(bearer))
     };
+    let token = token_env(bare.own_token.as_deref(), bearer.as_deref()).map_err(anyhow::Error::msg)?;
     // The one line that says where the session goes (row 3b): asked at the session's address, under
     // its pin, with the token the session will present. A primary without the route only loses it.
     let own_value = bare.own_token.as_deref().and_then(|name| std::env::var(name).ok());
@@ -651,21 +650,14 @@ pub async fn reconnect(address: &str, host: &str) {
 }
 
 async fn try_reconnect(address: &str, host: &str) -> anyhow::Result<()> {
-    use crate::remote_attach::{parse_target, prepare};
     let (home, target) = locate(host).await?;
     if !is_primary_address(address, &target) {
         return Ok(());
     }
-    let bearer = crate::auth::local::current_bearer();
-    let token = token_env(None, bearer.as_deref()).map_err(anyhow::Error::msg)?;
-    let session = parse_target(&target.address).map_err(|refusal| anyhow::anyhow!("{refusal}"))?;
-    let plan = if session.secure {
-        Some(prepare(std::env::consts::OS, &home, &target.primary, &target.address, bearer.as_deref(), None).map_err(|refusal| anyhow::anyhow!("{refusal}"))?)
-    } else {
-        None
-    };
-    let ca = session_ca(plan.as_ref(), target.via_gate)?;
-    hand_over(plan.as_ref(), ca.as_deref(), token);
+    let (plan, bearer) = crate::remote_attach::signed_plan(&home, &target.primary, address).await?;
+    let token = token_env(None, Some(&bearer)).map_err(anyhow::Error::msg)?;
+    let ca = session_ca(Some(&plan), target.via_gate)?;
+    hand_over(Some(&plan), ca.as_deref(), token);
     Ok(())
 }
 
@@ -770,11 +762,11 @@ mod tests {
         let mut primary = node("fixture-id", "fixture", "::ffff:127.0.0.1");
         primary.model_port = port.parse().unwrap();
         crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &primary).unwrap();
-        std::fs::write(home.join("auth.json"), r#"{"version":2,"active":"fixture-id","entries":{}}"#).unwrap();
+        let pem = std::fs::read_to_string(home.join("machine.pem")).unwrap();
+        crate::auth::test_sign_in::sign_in(&home, "fixture-id", &pem, None);
         let pin = crate::auth::pin::path(&home, "fixture-id");
-        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
-        if case != "unpinned" {
-            std::fs::copy(home.join("machine.pem"), &pin).unwrap();
+        if case == "unpinned" {
+            std::fs::remove_file(&pin).unwrap();
         }
         let at_door = pin.with_file_name("door-ca.pem");
         if case == "intercepted" {
@@ -822,46 +814,6 @@ mod tests {
             }
         }
         assert_eq!(std::fs::read(&pin).unwrap(), std::fs::read(home.join("machine.pem")).unwrap(), "the pin stays");
-    }
-
-    /// Tracker #2475: account commands go to the node this client uses, a secondary under an authority of
-    /// its own, also after a bare `--remote` met the primary at its door.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[test]
-    fn a_slash_command_asks_the_secondary_beside_a_session_at_the_primarys_door() {
-        const NAME: &str = "remote_default::tests::a_slash_command_asks_the_secondary_beside_a_session_at_the_primarys_door";
-        if std::env::var_os("RAGON_TEST_DOOR_CASE").is_none() {
-            let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/closed_model_port.py");
-            let end = std::process::Command::new("python3").arg(&fixture).arg("secondary").arg(std::env::current_exe().unwrap()).args(["--exact", NAME, "--nocapture"]).output().unwrap();
-            assert!(end.status.success(), "{}{}", String::from_utf8_lossy(&end.stdout), String::from_utf8_lossy(&end.stderr));
-            return;
-        }
-        crate::destination::without_vpn();
-        let home = PathBuf::from(std::env::var_os("CODEX_HOME").unwrap());
-        let gate = format!("https://secondary.local:{}", std::env::var("RAGON_TEST_GATE_PORT").unwrap());
-        let mut primary = node("fixture-id", "fixture", "::ffff:127.0.0.1");
-        primary.model_port = std::env::var("RAGON_TEST_MODEL_PORT").unwrap().parse().unwrap();
-        crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &primary).unwrap();
-        let pin = crate::auth::pin::path(&home, "fixture-id");
-        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
-        std::fs::copy(home.join("machine.pem"), &pin).unwrap();
-        // SAFETY: this process runs this one test, and nothing else reads the environment now.
-        unsafe { std::env::set_var("RAGON_API_KEY", "a-key") };
-        // A session's start, in the launcher's order.
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        runtime.block_on(crate::auth::trust_pinned_ca(&gate, &home)).unwrap();
-        assert!(runtime.block_on(crate::auth::start(&gate, &home, false)).unwrap());
-        let users = || crate::auth::slash::command("users", "");
-        assert_eq!(users(), ["username=someone"], "before the remote session");
-        let (_, target) = runtime.block_on(locate(&gate)).unwrap();
-        assert_eq!(target, Target { primary: "fixture-id".into(), address: "wss://fixture.local:443/".into(), via_gate: false });
-        let plan = crate::remote_attach::prepare(std::env::consts::OS, &home, &target.primary, &target.address, Some("-"), None).unwrap();
-        let ca = session_ca(Some(&plan), target.via_gate).unwrap();
-        assert!(ca.as_ref().unwrap().ends_with(BUNDLE_FILE));
-        hand_over(Some(&plan), ca.as_deref(), None);
-        assert_eq!(users(), ["username=someone"], "beside the remote session");
-        // By its id, not only by the first authority of that file.
-        assert_eq!(crate::proxy::trust_at(&gate).and_then(|trust| trust.node).as_deref(), Some("secondary-id"));
     }
 
     #[test]
@@ -1044,7 +996,7 @@ mod tests {
         assert_eq!(target, Target { primary: "P".into(), address: "wss://spark-1.local:8000/".into(), via_gate: true });
     }
 
-    /// The launcher may use a secondary (the least loaded node); the session still goes to the
+    /// The primary may hand the model to a secondary; the session still goes to the
     /// primary, found by its id.
     #[test]
     fn a_secondary_gate_still_sends_the_session_to_the_primary() {
@@ -1063,7 +1015,7 @@ mod tests {
     #[test]
     fn no_primary_or_a_primary_not_found_refuses_and_names_the_explicit_form() {
         let missing = decide("https://spark-2.local:8000", Some("S"), "spark-2", Some("P"), |_| None).unwrap_err();
-        assert!(missing.contains("P") && missing.contains("spark-2") && missing.contains("ragon node use"), "{missing}");
+        assert!(missing.contains("P") && missing.contains("spark-2") && missing.contains("ragon login --primary"), "{missing}");
         // Something found under another id is not the primary.
         assert!(decide("https://spark-2.local:8000", Some("S"), "spark-2", Some("P"), |_| Some(node("Q", "spark-3", "10.1.2.4"))).is_err());
         assert!(decide("https://spark-1.local:8000", Some("P"), "spark-1", None, |_| None).unwrap_err().contains("ragon login"));

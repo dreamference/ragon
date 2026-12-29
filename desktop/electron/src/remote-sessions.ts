@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
-import { gateCaFrom } from "./admin-connection";
 import { pinnedHttps } from "./admin-forward";
 import { primarySocket } from "./primary-trust";
+import { authorityAt, storedSignIn, tokenClaims } from "./stored-sign-in";
 import type { Requester } from "../../shared/login";
 import type { RemoteControllerAction, RemoteHostAction, RemoteSessionEvent } from "../../shared/remote-sessions";
 import { parseToml } from "./toml";
@@ -16,6 +17,8 @@ const CLIENT_TOKEN = /^cli_[a-f0-9]{24}\.[\w-]{32,128}$/;
 export const PAIRING_CODE = /^[A-HJ-NP-Z2-9]{8}$/i;
 const THREAD = /^[a-zA-Z0-9_-]{1,128}$/;
 const TIMEOUT = 15_000;
+/** How often an open connection looks whether its sign-in is still the one stored. */
+const WATCH = 3_000;
 const LIMIT = 8 << 20;
 type Credentials = { url: string; ca: string; node: string; token: string; scope: string };
 type Device = { id: string; name: string };
@@ -40,19 +43,19 @@ export function remoteSessionsEnabled(home: string | null): boolean {
   }
 }
 
-function credentials(home: string): Credentials | null {
-  const auth = read(path.join(home, "auth.json"), JSON.parse);
-  const node = auth?.active;
-  if (auth?.version !== 2 || typeof node !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(node)) return null;
-  const token = auth.entries?.[node]?.tokens?.access_token;
-  if (typeof token !== "string" || !/^[\w-]+\.[\w-]+\.[\w-]+$/.test(token)) return null;
+function credentials(home: string, localHome: string): Credentials | null {
+  const stored = storedSignIn(home);
+  const claims = tokenClaims(stored?.bearer);
+  if (!stored?.subject || !claims || claims.sub !== stored.subject) return null;
+  const { primary, bearer, subject } = stored;
+  if ((claims["https://ragon.dev/auth"] as { org?: unknown } | undefined)?.org !== primary.id) return null;
   try {
-    const claims = JSON.parse(Buffer.from(token.split(".")[1], "base64url").toString("utf8"));
-    const url = new URL(claims.iss);
-    const ca = gateCaFrom(home, node, url);
-    if (!ca || url.protocol !== "https:" || url.pathname !== "/" || url.username || url.password || url.search || url.hash ||
-        claims["https://ragon.dev/auth"]?.org !== node || typeof claims.sub !== "string") return null;
-    return { url: url.origin, ca, node, token, scope: JSON.stringify([url.origin, node, claims.sub]) };
+    const url = new URL(String(claims.iss));
+    if (url.protocol !== "https:" || url.pathname !== "/" || url.username || url.password || url.search || url.hash) return null;
+    const ca = authorityAt(home, localHome, primary, url);
+    // A device paired under another primary, authority or account is not paired here.
+    if (!ca) return null;
+    return { url: url.origin, ca, node: primary.id, token: bearer, scope: JSON.stringify([url.origin, primary.id, primary.authority, subject]) };
   } catch {
     return null;
   }
@@ -71,6 +74,8 @@ class RemoteConnection {
   private waiting = new Map<number, (reply: unknown) => void>();
   private ready: Promise<void>;
   thread: string | null = null;
+  /** It ended because the sign-in it was opened with is no longer the one stored. */
+  replaced = false;
 
   constructor(
     private socket: WebSocket,
@@ -149,7 +154,19 @@ export class RemoteSessions {
     private allowed: () => Promise<void>,
     private emit: (window: number, event: RemoteSessionEvent) => void,
     private available: boolean,
+    private localHome = os.homedir(),
   ) {}
+
+  /** Ends the connections whose sign-in was replaced or signed out, and tells their windows. */
+  private endReplaced(): void {
+    const home = this.home();
+    const now = home ? credentials(home, this.localHome) : null;
+    for (const connection of this.connections.values()) {
+      if (now?.scope === connection.credentials.scope && now.ca === connection.credentials.ca) continue;
+      connection.replaced = true;
+      connection.close();
+    }
+  }
 
   close(window: number): void {
     this.opening.delete(window);
@@ -197,15 +214,13 @@ export class RemoteSessions {
     if (!enabled || !home) {
       throw new Error("Remote sessions are switched off");
     }
-    const auth = credentials(home);
+    this.endReplaced();
+    const auth = credentials(home, this.localHome);
     if (!auth) {
-      this.close(window);
       throw new Error("Sign in to a primary with a verified certificate to use remote sessions");
     }
-    const active = this.connections.get(window);
-    if (active && (active.credentials.scope !== auth.scope || active.credentials.ca !== auth.ca)) this.close(window);
     await this.allowed();
-    if (this.home() !== home || credentials(home)?.scope !== auth.scope || !remoteSessionsEnabled(home)) {
+    if (this.home() !== home || credentials(home, this.localHome)?.scope !== auth.scope || !remoteSessionsEnabled(home)) {
       this.close(window);
       throw new Error("Remote session settings changed");
     }
@@ -251,7 +266,7 @@ export class RemoteSessions {
         this.opening.set(window, attempt);
         // Another window action, account or switch may have overtaken this one while it waited.
         const current = () => {
-          if (this.opening.get(window) !== attempt || credentials(home)?.scope !== auth.scope || !remoteSessionsEnabled(home)) {
+          if (this.opening.get(window) !== attempt || credentials(home, this.localHome)?.scope !== auth.scope || !remoteSessionsEnabled(home)) {
             throw new Error("The remote connection changed");
           }
         };
@@ -287,12 +302,14 @@ export class RemoteSessions {
         for (const event of ["open", "close"]) ws.once(event, () => clearTimeout(upgrade));
         const connection = new RemoteConnection(ws, { id: host.server_id, name: host.name || host.server_id }, auth,
           (notification) => this.emit(window, { notification }), () => {
+            clearInterval(watch);
             if (this.connections.get(window) === connection) {
               this.connections.delete(window);
-              this.emit(window, { closed: true });
+              this.emit(window, connection.replaced ? { closed: true, replaced: true } : { closed: true });
             }
           });
         this.connections.set(window, connection);
+        const watch = setInterval(() => this.endReplaced(), WATCH);
         try {
           await connection.initialize();
           const result = await connection.request<{ data: unknown[] }>("thread/list", { limit: 50, sortKey: "updated_at" });

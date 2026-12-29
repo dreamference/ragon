@@ -103,7 +103,7 @@ class NodePrepare:
         """
         found: list[dict[str, Any]] = []
         for step in (
-            *cls._host_steps(),
+            *cls._host_steps(user),
             cls._docker_step(user),
             *cls._gpu_group_steps(user),
             cls._linger_step(user),
@@ -190,13 +190,17 @@ class NodePrepare:
     # -- the steps ------------------------------------------------------------------------------
 
     @classmethod
-    def _host_steps(cls) -> list[dict[str, Any]]:
+    def _host_steps(cls, user: str) -> list[dict[str, Any]]:
         from dreamference.vllm_server.host_safety_setup import HostSafetySetup
 
         # The sandbox check of `HostSafetySetup` runs bubblewrap from the invoking user's systemd,
         # which root does not have; this class checks the profile itself (`_sandbox_step`). Wi-Fi
         # power saving stays in: a node on Wi-Fi with it on is one clients cannot find.
-        return [step for step in HostSafetySetup.steps() if step["name"] != BUBBLEWRAP_STEP]
+        return [
+            step
+            for step in HostSafetySetup.steps(airgap_user=user)
+            if step["name"] != BUBBLEWRAP_STEP
+        ]
 
     @classmethod
     def _docker_step(cls, user: str) -> dict[str, Any] | None:

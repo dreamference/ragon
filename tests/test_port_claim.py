@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import errno
 import os
+import random
 import socket
 import subprocess
 import sys
@@ -46,12 +47,59 @@ from tests.test_advisor_link_server import (  # noqa: F401 - fixtures
 )
 from tests.test_advisor_real import box  # noqa: F401 - shared setup fixture
 from tests.test_model_gate import _quiet_start
-from tests.test_service_port_conflicts import DEADLINE, LOCAL, accepting, certificate, pair
+from tests.test_service_port_conflicts import DEADLINE, LOCAL, accepting, certificate
 
 MODEL = "qwen3.8-27b-nvfp4-dflash2"
+# Below every system's range for free ports, and so are these ports with either offset added.
+CLAIMABLE = range(20000, 22000)
 needs_proc = pytest.mark.skipif(
     not Path("/proc/net/tcp").exists(), reason="reads which process holds a port from /proc"
 )
+
+
+def unused(port):
+    """A plain bind: a port that an earlier connection still lingers on is not free for one."""
+    with socket.socket() as probe:
+        try:
+            probe.bind(("", port))
+        except OSError:
+            return False
+    return True
+
+
+def mark_if_free(port, marks):
+    """Whether the port and both ports that go with it are free; `marks` then keeps all three ours.
+
+    All three are marked: the engine port of one base is the link port of the base 200 below it.
+    """
+    with contextlib.ExitStack() as trial:
+        for offset in (0, ENGINE_PORT_OFFSET, NODE_LINK_PORT_OFFSET):
+            mark = trial.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+            try:
+                mark.bind((LOCAL, port + offset))
+            except OSError:
+                return False
+            if not unused(port + offset):
+                return False
+        marks.push(trial.pop_all())
+    return True
+
+
+@pytest.fixture
+def claim():
+    """Picks ports that the system gives to nobody, so one stays free until it is used.
+
+    UDP sockets on the numbers keep other claims off them; what is tested speaks TCP.
+    """
+    with contextlib.ExitStack() as marks:
+
+        def pick():
+            for port in random.sample(CLAIMABLE, len(CLAIMABLE)):
+                if mark_if_free(port, marks):
+                    return port
+            pytest.fail("no free port to claim")
+
+        yield pick
 
 
 def served(port, process=None):
@@ -82,11 +130,27 @@ def service(tmp_path, name, port, front):
         child.communicate()
 
 
+def test_a_live_claim_refuses_a_claim_that_shares_a_derived_port():
+    step = NODE_LINK_PORT_OFFSET - ENGINE_PORT_OFFSET
+
+    def free(port):
+        with contextlib.ExitStack() as trial:
+            return mark_if_free(port, trial)
+
+    with contextlib.ExitStack() as marks:
+        for port in random.sample(CLAIMABLE[:-step], len(CLAIMABLE) - step):
+            if free(port + step) and mark_if_free(port, marks):
+                break
+        else:
+            pytest.fail("no two bases to claim")
+        assert not mark_if_free(port + step, marks)
+
+
 @pytest.mark.parametrize("name", ["advisor-link", "gate-link"])
-def test_a_second_service_on_the_same_ports_ends_and_the_first_serves_on(tmp_path, name):
+def test_a_second_service_on_the_same_ports_ends_and_the_first_serves_on(tmp_path, claim, name):
     certificate(tmp_path)
-    with pair(NODE_LINK_PORT_OFFSET) as (one, two):
-        front, link = one.getsockname()[1], two.getsockname()[1]
+    front = claim()
+    link = front + NODE_LINK_PORT_OFFSET
     with service(tmp_path, name, link, front) as first:
         served(link, first)
         served(front, first)
@@ -98,12 +162,12 @@ def test_a_second_service_on_the_same_ports_ends_and_the_first_serves_on(tmp_pat
 
 @needs_proc
 @pytest.mark.parametrize("held", ["link", "front"])
-def test_a_second_advisor_setup_that_fails_leaves_the_running_one(box, held):  # noqa: F811
+def test_a_second_advisor_setup_that_fails_leaves_the_running_one(box, claim, held):  # noqa: F811
     one = box()
     if held == "front":
         certificate(Path.home())
-    with pair(NODE_LINK_PORT_OFFSET) as (front, link):
-        ports = front.getsockname()[1], link.getsockname()[1]
+    front = claim()
+    ports = front, front + NODE_LINK_PORT_OFFSET
     one.engine.port = ports[0]
     one.engine.start_wait_s = DEADLINE
     assert one.service.setup(0, "peer") == 0, one.lines
@@ -115,7 +179,7 @@ def test_a_second_advisor_setup_that_fails_leaves_the_running_one(box, held):  #
 
     with socket.socket() as stranger:
         stranger.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        stranger.bind((LOCAL, ports[1] if held == "link" else 0))
+        stranger.bind((LOCAL, ports[1] if held == "link" else claim()))
         stranger.listen()
         taken = stranger.getsockname()[1]
         if held == "link":  # this machine joined a cluster after the port was gone
@@ -135,14 +199,14 @@ def _weights_are_here(monkeypatch):
 
 
 @pytest.fixture
-def gate_box(monkeypatch):
+def gate_box(monkeypatch, claim):
     """A machine whose gate container is a real process on the public and the link port."""
     manager = VLLMServerManager()
     _weights_are_here(monkeypatch)
     _, events = _quiet_start(monkeypatch, manager, gate_starts=True)
     certificate(Path.home())
-    with pair(NODE_LINK_PORT_OFFSET) as (one, two):
-        port, link = one.getsockname()[1], two.getsockname()[1]
+    port = claim()
+    link = port + NODE_LINK_PORT_OFFSET
     code = (
         "import socket,sys,time\n"
         "held=[socket.create_server((sys.argv[1], int(p))) for p in sys.argv[2:]]\n"
@@ -225,14 +289,15 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
     tmp_path,
     monkeypatch,
     capsys,
+    claim,
 ):
     """The machine joins a cluster while another program holds the port: said once, tried again."""
     monkeypatch.setattr(advisor_link_server, "FOLLOW_S", 0.05)
     later = SimpleNamespace(folder=tmp_path / "joins-later")
     certificates_of(monkeypatch, later)
     front = AdvisorHttpServer(Generator(), lambda: True, 0)
-    with socket.create_server(("127.0.0.1", 0)) as stranger:
-        port = stranger.getsockname()[1]
+    port = claim()
+    with socket.create_server(("127.0.0.1", port)):
         AdvisorLinkServer.follow(front.httpd, tmp_path, port)
         later.folder = certified[OTHER].folder
         time.sleep(0.5)
@@ -244,7 +309,7 @@ def test_a_front_that_serves_goes_on_when_its_new_link_port_is_taken(
     front.httpd.server_close()
 
 
-def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypatch):
+def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypatch, claim):
     monkeypatch.setattr(model_gate_door, "LOOK_S", 0.02)
     monkeypatch.setattr(ModelGateDoor, "docker_gateways", staticmethod(lambda: {LOCAL: "net"}))
     said, bridges = [], {}
@@ -256,8 +321,8 @@ def test_a_gate_that_serves_goes_on_when_a_new_docker_network_is_taken(monkeypat
         return await asyncio.start_server(handle, *address)
 
     async def follow():
-        with socket.create_server((LOCAL, 0)) as stranger:
-            port = stranger.getsockname()[1]
+        port = claim()
+        with socket.create_server((LOCAL, port)):
             task = asyncio.create_task(
                 ModelGateDoor.follow_docker(bridges, port, handler, opener, said.append)
             )
@@ -345,11 +410,11 @@ def test_an_engine_of_another_user_is_replaced_when_its_container_shows_the_sock
 
 @needs_proc
 @needs_other_local
-def test_an_advisor_setup_sees_a_stranger_beside_its_own_front(box, monkeypatch):  # noqa: F811
+def test_an_advisor_setup_sees_a_stranger_beside_its_own_front(box, claim, monkeypatch):  # noqa: F811
     certificate(Path.home())
     engine = box().engine
-    with pair(NODE_LINK_PORT_OFFSET) as (front, link):
-        engine.port, port = front.getsockname()[1], link.getsockname()[1]
+    engine.port = claim()
+    port = engine.port + NODE_LINK_PORT_OFFSET
     monkeypatch.setattr(engine, "_pid", os.getpid)
     with socket.create_server((LOCAL, port)):
         assert engine.port_refusal(0) == ""
@@ -398,7 +463,7 @@ SERVICE = (
     ids=["another-address", "lost-after-the-look", "lost-on-the-last-look", "still-starts"],
 )
 def test_a_diffusion_start_says_what_became_of_its_service(
-    tmp_path, monkeypatch, capsys, late, delay
+    tmp_path, monkeypatch, capsys, claim, late, delay
 ):
     """The container is the real service; only a model that loads is missing."""
     run, made, log = subprocess.run, "cd" * 32, tmp_path / "log"
@@ -406,8 +471,8 @@ def test_a_diffusion_start_says_what_became_of_its_service(
     removed, children = [], []
     with contextlib.ExitStack() as held:
         stranger = held.enter_context(socket.socket())
-        stranger.bind((LOCAL if late else OTHER_LOCAL, 0))
-        port = stranger.getsockname()[1]
+        port = claim()
+        stranger.bind((LOCAL if late else OTHER_LOCAL, port))
         (stranger.close if late else stranger.listen)()
 
         def docker(command, **kwargs):

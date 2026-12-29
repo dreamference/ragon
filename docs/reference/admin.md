@@ -1964,6 +1964,15 @@ Turn the page off: stop its route and end every internet session.
 
 Arm the renewal timer for the running public page.
 
+#### `ragon-admin web public log`
+
+The newest lines of the internet page's access log.
+
+| Option | Description |
+|---|---|
+| `--failures` | Show only refused requests. |
+| `--lines` | How many of the newest lines (default: 100) |
+
 #### `ragon-admin web public status`
 
 The certificate, the setting, the timer.
@@ -1983,6 +1992,14 @@ Bar an account from the internet sign-in (PW-6); it stays valid on the LAN.
 #### `ragon-admin web public allow`
 
 Lift an account's internet bar.
+
+| Option | Description |
+|---|---|
+| `user` | The account name. |
+
+#### `ragon-admin web public unlock`
+
+Lift an account's sign-in lockout.
 
 | Option | Description |
 |---|---|

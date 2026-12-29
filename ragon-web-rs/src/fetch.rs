@@ -347,9 +347,40 @@ pub fn decode(body: &[u8], content_type: &str, is_html: bool) -> String {
     text.into_owned()
 }
 
+/// What a site's human check says, in lower case.
+const ROBOT_CHECK_PHRASES: [&str; 5] = [
+    "are you a robot",
+    "verify you are human",
+    "verifying you are human",
+    "confirm you are human",
+    "complete the captcha",
+];
+
+/// A human check is a few lines; a page longer than this that uses one of the phrases is a page
+/// about them.
+const ROBOT_CHECK_MAX_CHARS: usize = 600;
+
+/// Whether the site answered with a human check instead of the page asked for.
+pub fn is_robot_check(page: &FetchedPage) -> bool {
+    if page.text.chars().count() > ROBOT_CHECK_MAX_CHARS {
+        return false;
+    }
+    let words = format!("{} {}", page.title, page.text).to_lowercase();
+    ROBOT_CHECK_PHRASES
+        .iter()
+        .any(|phrase| words.contains(phrase))
+}
+
+/// What `ragon-fetch` and `ragon-search --read` say of a human check.
+pub const ROBOT_CHECK_NOTE: &str = "a human check, not the page: the page was not read, so it is \
+     not a source; do not cite it or list it under sources";
+
 /// The text `ragon-fetch` prints for a page.
 pub fn render_text(page: &FetchedPage, max_chars: i64) -> String {
     let mut out = String::new();
+    if is_robot_check(page) {
+        out.push_str(&format!("[{ROBOT_CHECK_NOTE}]\n\n"));
+    }
     if !page.title.is_empty() {
         out.push_str(&format!("# {}\n\n", page.title));
     }
@@ -373,6 +404,42 @@ pub fn render_text(page: &FetchedPage, max_chars: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn answered(title: &str, text: &str) -> FetchedPage {
+        FetchedPage {
+            url: "https://a.example/".to_string(),
+            final_url: "https://a.example/".to_string(),
+            status: 200,
+            content_type: "text/html".to_string(),
+            title: title.to_string(),
+            text: text.to_string(),
+            truncated: false,
+        }
+    }
+
+    #[test]
+    fn a_human_check_is_said_not_to_be_the_page() {
+        let check = answered(
+            "Are you a robot?",
+            "One more step\nPlease complete the CAPTCHA below to confirm you are human.",
+        );
+        let text = render_text(&check, 1000);
+        assert!(text.starts_with("[a human check, not the page"), "{text}");
+        assert!(text.contains("do not cite it"), "{text}");
+    }
+
+    #[test]
+    fn a_page_that_is_about_human_checks_is_read_as_a_page() {
+        let article = answered(
+            "CAPTCHA",
+            &"Sites ask visitors: are you a robot? ".repeat(40),
+        );
+        assert!(!is_robot_check(&article));
+        assert!(!is_robot_check(&answered(
+            "Robots",
+            "A short page about robots."
+        )));
+    }
     use crate::public_only::{Domains, Internet, Refused};
     use std::io::{BufRead, Write};
     use std::sync::{Arc, Mutex};

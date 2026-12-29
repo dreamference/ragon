@@ -1983,6 +1983,8 @@
   "admin.nodes.pairingText.unread": "जोड़ने के अनुरोध पढ़े नहीं जा सके। फिर से कोशिश करने के लिए अनुरोध रीफ़्रेश करें।",
   "admin.nodes.pairingText.failed": "जोड़ने का अनुरोध अपडेट नहीं हो सका। स्थिति देखने के लिए अनुरोध रीफ़्रेश करें।",
   "admin.nodes.authorityText.title": "प्राइमरी नोड का प्रमाणपत्र",
+  "admin.nodes.authorityText.identity": "इस क्लस्टर का फ़िंगरप्रिंट",
+  "admin.nodes.authorityText.compare": "यहाँ पहली बार साइन इन करने वाला कंप्यूटर यह फ़िंगरप्रिंट दिखाता है। दोनों की तुलना करें।",
   "admin.nodes.authorityText.intro": "दूसरे टूल को प्राइमरी का प्रमाणपत्र देने पर वे उस पर भरोसा करते हैं।",
   "admin.nodes.authorityText.fingerprint": "CA का SHA-256 फ़िंगरप्रिंट",
   "admin.nodes.authorityText.download": "प्रमाणपत्र डाउनलोड करें",

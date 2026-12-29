@@ -11,7 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startStub, type Stub } from "../e2e/real-stub";
 import { startPrimary, type Primary } from "../e2e/replaced-primary";
-import { accountState, runRagon, signOut, trustPrimary } from "./account";
+import { accountState, runRagon, signOut } from "./account";
+import { takePrimary } from "./primary";
 import { type DocsCollection, docsAdd, docsReindex, docsRemove, docsStatus, locate, syncKnowledge } from "./docs";
 import { knowledgeCollection, knowledgeFolder } from "./knowledge";
 import { docsIndexes, realRagonDocs, requireRealDocs, withCleanDocsHome } from "./real-ragon";
@@ -92,15 +93,15 @@ real("the account the window draws, from the real ragon login status --json", ()
 // Tracker #1108: one pin store behind the terminal, this app and the editor extension. The app-server
 // is what both windows start; the status and the answer are what their question is drawn from.
 real("a primary's certificate, from the first connect to a replaced primary", () => {
-  it.skipIf(process.platform === "win32")("is remembered silently, renewed silently, and asked about once when another primary holds the name", async () => {
+  it.skipIf(process.platform === "win32")("is confirmed once, renewed silently, and asked about once when another primary holds the name", async () => {
     const { home, env: base } = scratch();
     const at = (primary: Primary) => ({ ...base, CODEX_HOME: path.join(home, ".ragon"), LANG: "en_US.UTF-8", LANGUAGE: "en", DREAMFERENCE_VLLM_HOST: primary.url }) as NodeJS.ProcessEnv;
     const status = (primary: Primary) => accountState(RAGON, "en-US", runRagon, at(primary));
     fs.mkdirSync(path.join(home, ".ragon"));
-    const QUESTION = /Trust the new one\? \[y\/N\]/g;
-    /** `ragon login status` at a terminal (util-linux `script`), its question answered. Not spawnSync: this process serves the primary. */
+    const QUESTION = /\[y\/N\]/g;
+    /** `ragon login` at a terminal (util-linux `script`), its question answered. Not spawnSync: this process serves the primary. */
     const atTerminal = async (primary: Primary, answer: string) => {
-      const terminal = spawn("script", ["-qec", `'${RAGON}' login status`, "/dev/null"], { env: at(primary), timeout: 60_000 });
+      const terminal = spawn("script", ["-qec", `'${RAGON}' login`, "/dev/null"], { env: at(primary), timeout: 60_000 });
       let said = "";
       terminal.stdout.on("data", (chunk) => {
         const before = said.includes("[y/N]");
@@ -110,8 +111,20 @@ real("a primary's certificate, from the first connect to a replaced primary", ()
       return { code: await new Promise<number | null>((resolve) => terminal.once("close", resolve)), said };
     };
 
-    // The first connect, a second one, and one after a renewal by the same authority.
+    /** The window's answer to its question: the id and the certificate as they were shown. */
+    const take = (shown: { id: string; certificate: string }) =>
+      takePrimary(RAGON, { choice: shown.id, certificate: shown.certificate, replaces: null }, null, "en-US", undefined, at(primary));
+
+    // Nothing starts at a primary nobody confirmed. Then a connect, a second one, and one after a
+    // renewal by the same authority.
     let primary = await startPrimary(path.join(home, "first"), "t-first");
+    await expect(readConfigFromRealAppServer(RAGON, home, primary.url)).rejects.toThrow(/exited[^]*Confirm t-first/);
+    const first = (await status(primary)).firstTrust;
+    expect(first).toMatchObject({ name: "t-first", id: "t-first" });
+    expect(await take({ ...first!, certificate: "0".repeat(64) })).toMatchObject({ ok: false });
+    expect(await status(primary)).toMatchObject({ firstTrust: first });
+    expect(await take(first!)).toMatchObject({ ok: true });
+    expect(await status(primary)).toMatchObject({ reachable: true, firstTrust: null, replaced: null });
     await readConfigFromRealAppServer(RAGON, home, primary.url);
     expect(await status(primary)).toMatchObject({ reachable: true, replaced: null });
     await readConfigFromRealAppServer(RAGON, home, primary.url);
@@ -128,7 +141,7 @@ real("a primary's certificate, from the first connect to a replaced primary", ()
       await expect(readConfigFromRealAppServer(RAGON, home, primary.url)).rejects.toThrow(/exited[^]*localhost was replaced/);
       expect(Date.now() - before).toBeLessThan(30_000);
       const asked = (await status(primary)).replaced;
-      expect(asked).toMatchObject({ name: "localhost" });
+      expect(asked).toMatchObject({ name: "t-second", id: "t-second" });
 
       // The terminal asks the same, once; a no changes nothing.
       if (process.platform === "linux") {
@@ -139,8 +152,9 @@ real("a primary's certificate, from the first connect to a replaced primary", ()
       }
 
       // Another certificate than the one shown is not trusted; the one shown is, for every client.
-      expect(await trustPrimary(RAGON, "0".repeat(64), "en-US", runRagon, at(primary))).toMatchObject({ ok: false, message: expect.stringContaining("another certificate") });
-      expect(await trustPrimary(RAGON, asked!.certificate, "en-US", runRagon, at(primary))).toEqual({ ok: true, message: null });
+      expect(await take({ ...asked!, certificate: "0".repeat(64) })).toMatchObject({ ok: false });
+      expect((await status(primary)).replaced).toEqual(asked);
+      expect(await take(asked!)).toMatchObject({ ok: true });
       expect(await status(primary)).toMatchObject({ reachable: true, replaced: null });
       await readConfigFromRealAppServer(RAGON, home, primary.url);
 

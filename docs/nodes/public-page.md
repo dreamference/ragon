@@ -91,7 +91,13 @@ ragon-admin web public status        # the certificate, the setting, the timer
 ragon-admin web public renew         # what the renewal timer runs
 ragon-admin web public deny alice    # this account may not sign in from the internet
 ragon-admin web public allow alice   # lift that again
+ragon-admin web public unlock alice  # lift a lockout after too many wrong passwords
+ragon-admin web public log           # who came from the internet, and what they asked for
 ```
+
+`log` never shows records older than 30 days. On Linux and macOS, older days are deleted while the web
+server runs, also when nobody visits or the page is off, and each time you run `log`. On Windows, Ragon does not delete
+them: the files stay in `~/.local/state/dreamference/web-public` until you delete them.
 
 `renew` renews the certificate once a third of its lifetime or less is left. The timer runs it
 every six hours. If a renewal fails, the old certificate stays in use and the next run tries again.
@@ -107,6 +113,15 @@ What you are told while renewal keeps failing:
 
 `deny` ends the account's internet sessions at their next request. The account still works on your
 LAN. `allow` lets it sign in again; it does not bring back the ended sessions.
+
+`unlock` takes effect at the account's next sign-in. It does not lift the refusal of an address
+that guessed too often.
+
+`log` shows the newest 100 records (`--lines` for more, `--failures` for the refused ones only), one
+JSON object a line: time, address, kind of page, status, the account and the result of each sign-in,
+and each Full Access or "never ask" choice. Requests that repeat within a second are one record with a
+count. It never holds a password, a prompt or a reply. The node keeps it for 30 days in
+`~/.local/state/dreamference/web-public/`.
 
 ## Turn it off
 

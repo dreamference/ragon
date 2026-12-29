@@ -31,6 +31,7 @@ def run(hash_: str, answer: dict | list[dict], **settings: object) -> dict:
     known = {
         "search": "",
         "unpaired": False,
+        "public_page": False,
         "reloadable": False,
         "throw_on_storage": False,
         "receive_events": [],
@@ -42,6 +43,7 @@ def run(hash_: str, answer: dict | list[dict], **settings: object) -> dict:
     merged = {**known, **{k: v for k, v in settings.items() if v is not None}}
     options = {
         "search": merged["search"],
+        "publicPage": merged["public_page"],
         "unpaired": merged["unpaired"],
         "reloadable": merged["reloadable"],
         "throwOnStorage": merged["throw_on_storage"],
@@ -258,4 +260,11 @@ def test_ordinary_browser_tab_posts_no_safe_area_or_back_button_events() -> None
     assert record["eventPayloads"] == []
     assert record["cssVars"] == {}
     assert record["telegramBack"] == 0
+    assert record["sockets"] == 1
+
+
+def test_public_page_authenticates_the_launch_post_and_one_shared_socket() -> None:
+    record = run(LAUNCH, {"ok": True}, public_page=True, view_messages=[{"second": True}])
+    assert record["fetches"][0].get("csrf") == "fixture-value"
+    assert record["protocols"] == ["ragon-csrf.fixture-value"]
     assert record["sockets"] == 1

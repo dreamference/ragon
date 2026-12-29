@@ -7,7 +7,7 @@ import { expect, test } from "@playwright/test";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { appVersionLine, closeDriven, credentials, expectSignedInAs, launchOverCdp, packagedApp, restartDriven, welcomed, type DrivenApp } from "./debug-port";
+import { appVersionLine, closeDriven, confirmPrimary, credentials, expectSignedInAs, launchOverCdp, packagedApp, restartDriven, welcomed, type DrivenApp } from "./debug-port";
 import { homeEnv } from "./node-bin";
 
 const mode = process.env.RAGON_GATE_ADMIN_CASE;
@@ -25,7 +25,6 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
   const exe = packagedApp();
   await test.step("the app tells its version", () => expect(appVersionLine(exe)).toBe(`Ragon ${process.env.RAGON_GATE_VERSION}`));
   const env: Record<string, string> = { DREAMFERENCE_VLLM_HOST: node };
-  if (mode !== "loopback") env.RAGON_NODE = node;
   const localHome = process.env.RAGON_GATE_LOCAL_HOME;
   if (mode === "local") {
     if (!localHome) throw new Error("set RAGON_GATE_LOCAL_HOME to the disposable web server's home");
@@ -52,6 +51,7 @@ test(`packaged Admin opens the primary after ${mode}`, async ({ playwright }) =>
         fs.mkdirSync(path.join(home, tls), { recursive: true });
         fs.copyFileSync(path.join(localHome!, tls, "ca.pem"), path.join(home, tls, "ca.pem"));
       }
+      confirmPrimary(exe, node, home, env);
       if (mode === "cli") {
         const binary = process.env.RAGON_E2E_RAGON;
         if (!binary) throw new Error("set RAGON_E2E_RAGON to the candidate CLI");

@@ -5,6 +5,7 @@ import path from "node:path";
 import * as vscode from "vscode";
 import type { Run } from "../../../desktop/electron/src/account";
 import { codexHome } from "../../../desktop/electron/src/bridge";
+import { listNodes } from "../../../desktop/electron/src/nodes";
 import type { RestartPolicy } from "../../../desktop/shared/server";
 import { AUTH_FILE, AccountGate, isAccountMessage, watchFolder, type Watch } from "./account";
 import {
@@ -239,6 +240,7 @@ function attachSurface(
       env,
       stopServer: () => server.stop(),
       refresh: () => post({ channel: ACCOUNT_UPDATED_FRAME.channel, payload: { method: "account/updated", params: {} } }),
+      restart: () => post({ channel: "work://restart", payload: null }),
     },
     filter,
   );
@@ -383,6 +385,13 @@ function attachSurface(
           const found = locateRagon({ setting, env, platform });
           if (!found) return { level: "off", source: notInstalled(setting, platform, locale()).message };
           return checkAirgapped(found.path, typeof message.thread === "string" ? message.thread : null, env, workspaceFolder());
+        }
+        // The clusters on the network, for "Sign in at another primary": names only, and nothing is chosen by it.
+        case "node/list": {
+          const setting = executableSetting();
+          const found = locateRagon({ setting, env, platform });
+          if (!found) throw new Error(notInstalled(setting, platform, locale()).message);
+          return listNodes(found.path);
         }
         case "work/airgapped-default": {
           if (message.level !== "off" && message.level !== "on") {

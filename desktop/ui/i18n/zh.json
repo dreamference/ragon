@@ -1983,6 +1983,8 @@
   "admin.nodes.pairingText.unread": "无法读取配对请求。请刷新请求以重试。",
   "admin.nodes.pairingText.failed": "无法更新配对请求。请刷新请求以查看其状态。",
   "admin.nodes.authorityText.title": "主节点的证书",
+  "admin.nodes.authorityText.identity": "此集群的指纹",
+  "admin.nodes.authorityText.compare": "首次在此登录的计算机会显示这个指纹。请将两者进行比较。",
   "admin.nodes.authorityText.intro": "将主节点的证书交给其他工具后，它们才会信任主节点。",
   "admin.nodes.authorityText.fingerprint": "证书颁发机构的 SHA-256 指纹",
   "admin.nodes.authorityText.download": "下载证书",

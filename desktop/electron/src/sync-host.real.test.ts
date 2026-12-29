@@ -3,10 +3,10 @@
 // through the hub, including routing to the desktop that advertises holding for the thread.
 // The Unix release gate requires a launcher from RAGON_REAL_BIN, RAGON_BIN, or PATH.
 
-import { spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash, X509Certificate } from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -28,6 +28,7 @@ if (supportsSync && !ragon && process.env.RAGON_RELEASE_GATE === "1") {
 }
 // The one subcommand a test starts (a real `ragon web` on a scratch home); the app's own sources start none (tests/test_desktop_work.py).
 const SERVE = "serve";
+const NODE_ID = "11111111-1111-4111-8111-111111111111";
 const APPROVAL_FILE = "sync-approval.txt";
 const APPROVAL_COMMAND = `echo phone-approved-ok > ${APPROVAL_FILE}`;
 
@@ -60,14 +61,27 @@ interface MockModel {
 const sse = (events: Record<string, unknown>[]): string =>
   events.map((event) => `event: ${String(event.type)}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 
-async function startMockModel(): Promise<MockModel> {
+async function startMockModel(tls: https.ServerOptions, ca: Buffer): Promise<MockModel> {
   const requests: Record<string, unknown>[] = [];
   let seq = 0;
-  const server = http.createServer((req, res) => {
+  const server = https.createServer(tls, (req, res) => {
     const chunks: Buffer[] = [];
     req.on("data", (chunk: Buffer) => chunks.push(chunk));
     req.on("end", () => {
       const route = (req.url ?? "").split("?")[0].replace(/\/$/, "");
+      if (req.method === "GET" && route === "/ragon/v1/info") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          node_id: NODE_ID, node_name: "Sync test hub", primary_id: NODE_ID, primary_name: "Sync test hub",
+          accounts: false, follows: null,
+        }));
+        return;
+      }
+      if (req.method === "GET" && route === "/ragon/v1/ca.pem") {
+        res.writeHead(200, { "Content-Type": "application/x-pem-file" });
+        res.end(ca);
+        return;
+      }
       if (req.method === "GET" && route === "/v1/models") {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ object: "list", data: [{ id: "mock-model", object: "model", owned_by: "ragon", max_model_len: 32768 }] }));
@@ -129,7 +143,7 @@ async function startMockModel(): Promise<MockModel> {
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as net.AddressInfo;
   return {
-    url: `http://127.0.0.1:${port}`,
+    url: `https://127.0.0.1:${port}`,
     requests,
     close: () =>
       new Promise<void>((resolve) => {
@@ -137,6 +151,36 @@ async function startMockModel(): Promise<MockModel> {
         server.close(() => resolve());
       }),
   };
+}
+
+/** Give the real web server TLS while it listens only on loopback. */
+function makeHubAuthority(home: string): { ca: Buffer; tls: https.ServerOptions } {
+  const dir = path.join(home, ".local", "share", "dreamference", "tls");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(dir, "server.ext"), "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n");
+  const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
+  openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+    "-subj", "/CN=Sync test authority", "-keyout", "ca.key", "-out", "ca.pem");
+  openssl("req", "-new", "-newkey", "rsa:2048", "-nodes",
+    "-subj", "/CN=Sync test hub", "-keyout", "server.key", "-out", "server.csr");
+  openssl("x509", "-req", "-days", "1", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+    "-CAcreateserial", "-extfile", "server.ext", "-out", "server.pem");
+  return {
+    ca: fs.readFileSync(path.join(dir, "ca.pem")),
+    tls: { key: fs.readFileSync(path.join(dir, "server.key")), cert: fs.readFileSync(path.join(dir, "server.pem")) },
+  };
+}
+
+/** Recreate the primary binding and machine pin a confirmed sign-in leaves in this scratch home. */
+function bindPrimary(home: string, ca: Buffer): void {
+  const pin = path.join(home, "nodes", NODE_ID);
+  fs.mkdirSync(pin, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(pin, "ca.pem"), ca, { mode: 0o600 });
+  fs.writeFileSync(path.join(home, "primary.json"), JSON.stringify({
+    primary_id: NODE_ID,
+    primary_name: "Sync test hub",
+    authority_sha256: createHash("sha256").update(new X509Certificate(ca).raw).digest("hex"),
+  }), { mode: 0o600 });
 }
 
 describe.skipIf(!ragon)("the sync host against the real hub", () => {
@@ -201,10 +245,11 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
   }
 
   async function rig(secretForHost?: string) {
-    const mock = await startMockModel();
-    cleanups.push(() => mock.close());
     const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "ragon-sync-real-")));
     cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const { ca: hubCa, tls } = makeHubAuthority(path.join(root, "node"));
+    const mock = await startMockModel(tls, hubCa);
+    cleanups.push(() => mock.close());
     const bin = path.join(root, "bin");
     fs.mkdirSync(bin);
     const systemctlCalls = path.join(root, "systemctl-called");
@@ -213,6 +258,7 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     fs.mkdirSync(projectDir);
     const port = await freePort();
     const base = `http://127.0.0.1:${port}`;
+    const pairedHub = `https://127.0.0.1:${port}`;
     function deviceEnv(name: string): NodeJS.ProcessEnv {
       const home = path.join(root, name);
       const codexHome = path.join(home, ".ragon");
@@ -239,11 +285,12 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const nodeEnv = deviceEnv("node");
     const nodeConfig = path.join(nodeEnv.HOME!, ".config", "dreamference");
     fs.mkdirSync(nodeConfig, { recursive: true });
-    fs.writeFileSync(path.join(nodeConfig, "node-id"), "11111111-1111-4111-8111-111111111111\n");
+    fs.writeFileSync(path.join(nodeConfig, "node-id"), `${NODE_ID}\n`);
+    const runCli = (env: NodeJS.ProcessEnv, args: string[]) => spawnSync(ragon as string, args, {
+      env, cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
+    });
     const run = (env: NodeJS.ProcessEnv, ...args: string[]) => {
-      const result = spawnSync(ragon as string, args, {
-        env, cwd: root, encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"],
-      });
+      const result = runCli(env, args);
       if (result.status !== 0) {
         const reason = result.error?.name ?? result.signal ?? result.status;
         throw new Error(`ragon ${args.slice(0, 2).join(" ")} failed (${reason})`);
@@ -281,10 +328,16 @@ describe.skipIf(!ragon)("the sync host against the real hub", () => {
     const pair = (env: NodeJS.ProcessEnv, name: string) => {
       const code = run(nodeEnv, "web", "pair").match(/type this code: (\d{4} \d{4})/)?.[1];
       if (!code) throw new Error("ragon web pair did not issue a sync pairing code");
-      run(env, "sync", "enable", "--no-unit", "--port", String(port), "--name", name, "--code", code);
+      const args = ["sync", "enable", "--no-unit", "--port", String(port), "--name", name, "--code", code];
+      const unsigned = runCli(env, args);
+      expect(unsigned.status).toBe(1);
+      expect(unsigned.stderr.includes("sign in to your primary")).toBe(true);
+      expect(fs.existsSync(path.join(env.CODEX_HOME!, "sync", "device.toml"))).toBe(false);
+      bindPrimary(env.CODEX_HOME!, hubCa);
+      run(env, ...args);
       run(env, "sync", "agent", "--once");
       const config = readConfig(env);
-      if (!config || config.hub !== base) throw new Error("SyncHost could not read the CLI's pairing and agent-status files");
+      if (!config || config.hub !== pairedHub) throw new Error("SyncHost could not read the CLI's pairing and agent-status files");
       return config;
     };
     const desktopEnv = deviceEnv("desktop");

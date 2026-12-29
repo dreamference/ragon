@@ -2,7 +2,7 @@ import fs, { readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { runInNewContext } from "node:vm";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   BAD_DRIVES, BAD_NAMES, FOLDERS, GOOD_NAMES, leaningPaths, PARTS, startingPaths, threadFolders, UNCLEAR_FOLDERS, WINDOWS_PATHS, type Folder,
 } from "../test/support/path-forms";
@@ -55,6 +55,7 @@ const SIGNED_OUT = {
   apiKey: false,
   error: null,
   replaced: null,
+  firstTrust: null,
 };
 
 const SIGNED_IN_ADA = {
@@ -214,6 +215,24 @@ test("the host's missing-executable refusals follow the editor's language on eve
       { ragonReply: 3, error: text },
     ]),
   );
+});
+
+test.skipIf(process.platform === "win32")("the panel lists the clusters on the network with the launcher's own words, another one marked", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-list-"));
+  try {
+    const ragon = path.join(dir, "ragon");
+    const calls = path.join(dir, "calls");
+    const list = { thisMachine: "client", nodes: [{ name: "beta", id: "b", choice: "beta", inUse: false, otherCluster: true, state: "ready", version: "0.9.12", coding: true }] };
+    fs.writeFileSync(ragon, `#!/bin/sh\nprintf '%s\\n' "$*" >> '${calls}'\ncat <<'JSON'\n${JSON.stringify(list)}\nJSON\n`, { mode: 0o755 });
+    activate(context, { env: {}, platform: process.platform, executableSetting: () => ragon });
+    const view = openSidebarView();
+    view.webview.receive({ ragonRequest: 1, message: { type: "node/list" } });
+    await vi.waitFor(() => expect(view.webview.posted).toHaveLength(1), { timeout: 5000 });
+    expect(view.webview.posted[0]).toMatchObject({ ragonReply: 1, result: { nodes: [{ name: "beta", choice: "beta", otherCluster: true, inUse: false }] } });
+    expect(fs.readFileSync(calls, "utf8").trim().split("\n")).toEqual(["node list --json"]);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** Connects the real `media/preload.js` bridge inside a VM context to a `FakeWebview`. */
@@ -631,7 +650,8 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     status = SIGNED_IN_ADA;
     await vi.advanceTimersByTimeAsync(1000);
     expect(harness.watches).toHaveLength(2);
-    expect(events).toEqual([ACCOUNT_UPDATED_FRAME, ACCOUNT_UPDATED_FRAME]);
+    // Someone signed in where nobody was: only a new child reads the files again.
+    expect(events).toEqual([ACCOUNT_UPDATED_FRAME, { channel: "work://exit", payload: null }, { channel: "work://restart", payload: null }]);
 
     // One that works is not started twice, and a closed window tries no more.
     await vi.advanceTimersByTimeAsync(10_000);
@@ -642,6 +662,27 @@ describe("I8-W: per-window watchAuth lifecycle and dispose cleanup", () => {
     for (const sub of subscriptions) sub.dispose();
     await vi.advanceTimersByTimeAsync(10_000);
     expect(tries).toBe(last);
+  });
+
+  test("stops its child and tells the page to start another when another person signs in elsewhere", async () => {
+    vi.useFakeTimers();
+    // A folder that is there: the start makes a missing one, and the window then watches the new folder.
+    const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-ide-shared-"));
+    onTestFinished(() => fs.rmSync(codexHome, { recursive: true, force: true }));
+    let status: unknown = SIGNED_IN_ADA;
+    const harness = createHarness({ codexHome, homeExists: () => true, status: () => status });
+    activate(context, harness.options);
+    const { bridge, events } = connectPreload(openSidebarView().webview);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    await bridge.sendMessageFromView({ type: "account/state" });
+    status = { ...SIGNED_IN_ADA, user: "bob" };
+    harness.watches[0].fire("auth.json");
+    await vi.advanceTimersByTimeAsync(50);
+    expect(harness.children[0].running()).toBe(false);
+    expect(events).toEqual([{ channel: "work://exit", payload: null }, { channel: "work://restart", payload: null }]);
+    await bridge.sendMessageFromView({ type: "work/start" });
+    expect(harness.children).toHaveLength(2);
+    expect(harness.children[1].running()).toBe(true);
   });
 
   test("manages independent watchers per panel/editor-tab window over a real CODEX_HOME directory with zero leaked watchers", async () => {

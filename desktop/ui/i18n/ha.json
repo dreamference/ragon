@@ -1983,6 +1983,8 @@
   "admin.nodes.pairingText.unread": "Ba a iya karanta buƙatun haɗawa ba. Sabunta buƙatu don sake gwadawa.",
   "admin.nodes.pairingText.failed": "Ba a iya sabunta buƙatar haɗawa ba. Sabunta buƙatu don duba matsayinta.",
   "admin.nodes.authorityText.title": "Satifiket ɗin babban node",
+  "admin.nodes.authorityText.identity": "Sawun yatsa na wannan gungu",
+  "admin.nodes.authorityText.compare": "Kwamfutar da ta shiga nan a karon farko tana nuna wannan sawun yatsa. Kwatanta su biyu.",
   "admin.nodes.authorityText.intro": "Sauran kayan aiki suna amincewa da babban node bayan an ba su satifiket ɗinsa.",
   "admin.nodes.authorityText.fingerprint": "Zanen yatsa SHA-256 na CA",
   "admin.nodes.authorityText.download": "Sauke satifiket ɗin",

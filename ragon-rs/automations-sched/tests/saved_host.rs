@@ -34,7 +34,7 @@ static ENVIRONMENT: Mutex<()> = Mutex::new(());
 fn environment(home: &Path, more: &[(&str, &str)]) {
     // SAFETY: each test holds ENVIRONMENT, and nothing else in this program reads the environment now.
     unsafe {
-        for name in ["RAGON_NODE", "RAGON_SESSION_NODE", "RAGON_SAVED_VLLM_HOST", "DREAMFERENCE_VLLM_HOST", "DREAMFERENCE_CONFIG_PATH", SERVICE_FOLDER] {
+        for name in ["RAGON_SESSION_NODE", "RAGON_SAVED_VLLM_HOST", "DREAMFERENCE_VLLM_HOST", "DREAMFERENCE_CONFIG_PATH", SERVICE_FOLDER] {
             std::env::remove_var(name);
         }
         std::env::set_var("HOME", home);
@@ -169,7 +169,6 @@ fn a_scheduler_of_a_second_login_uses_the_unpaired_nodes_own_server() {
     let own = calls(&[installed]);
     assert!(own.starts_with("http://127.0.0.1:"), "it follows nobody: {own}");
     assert_eq!(calls(&[installed, ("DREAMFERENCE_VLLM_HOST", "http://192.0.2.7:9000")]), "http://192.0.2.7:9000", "typed");
-    assert_eq!(calls(&[installed, ("RAGON_NODE", "192.0.2.8")]), "http://192.0.2.8:8000", "named");
     says(r#"{"primary": "primary-id"}"#);
     assert_eq!(calls(&[installed]), PRIMARY);
 }

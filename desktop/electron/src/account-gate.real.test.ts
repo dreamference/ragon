@@ -10,6 +10,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import fs from "node:fs";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -19,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { startStub, type Stub } from "../e2e/real-stub";
 import type { AccountState } from "./account";
 import { AdminSession } from "./admin-connection";
+import { SignInFollower } from "./signin-follow";
 import { CompanyLogin } from "./company-login";
 import { accountMessage, type AccountIpc } from "./ipc-account";
 import { realRagon } from "./real-ragon";
@@ -48,19 +50,34 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
     return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   };
 
+  /** A question to the gate itself, over TLS with the node's own authority. */
+  const asked = (method: string, route: string, headers: Record<string, string>, body?: string) =>
+    new Promise<{ status: number; body: unknown }>((resolve, reject) => {
+      const ca = fs.readFileSync(path.join(home, ".local", "share", "dreamference", "tls", "ca.pem"));
+      https.request(`${gateUrl}${route}`, { method, headers, ca }, (answer) => {
+        let text = "";
+        answer.setEncoding("utf8").on("data", (chunk) => (text += chunk)).on("end", () => resolve({ status: answer.statusCode ?? 0, body: JSON.parse(text) }));
+      }).on("error", reject).end(body);
+    });
+
+  /** The yes to the window's question about the one primary it found. */
+  async function confirmed(): Promise<void> {
+    const found = (await state()).firstTrust;
+    expect(found).toMatchObject({ id: expect.any(String), certificate: expect.stringMatching(/^[0-9a-f]{64}$/) });
+    expect(await accountMessage({ type: "account/usePrimary", choice: found!.id, certificate: found!.certificate, replace: "no" }, ipc)).toMatchObject({ ok: true });
+    expect((await state()).firstTrust).toBeNull();
+  }
+
   /** Seeds an existing account and keeps its session as the independent observer. */
   async function seedAccount(): Promise<() => Promise<number>> {
-    const grant = await fetch(`${gateUrl}/ragon/v1/users`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "ann", password: PASSWORD, client_id: "codex-cli" }),
-    });
+    const grant = await asked("POST", "/ragon/v1/users", { "Content-Type": "application/json" },
+      JSON.stringify({ username: "ann", password: PASSWORD, client_id: "codex-cli" }));
     expect(grant.status).toBe(200);
-    const { access_token: token } = (await grant.json()) as { access_token: string };
+    const { access_token: token } = grant.body as { access_token: string };
     return async () => {
-      const answer = await fetch(`${gateUrl}/ragon/v1/users/me/sessions`, { headers: { Authorization: `Bearer ${token}` } });
+      const answer = await asked("GET", "/ragon/v1/users/me/sessions", { Authorization: `Bearer ${token}` });
       expect(answer.status).toBe(200);
-      const body = (await answer.json()) as unknown[] | { sessions: unknown[] };
+      const body = answer.body as unknown[] | { sessions: unknown[] };
       return (Array.isArray(body) ? body : body.sessions).length;
     };
   }
@@ -115,6 +132,7 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
       session: new AdminSession(() => codexHome, codexHome),
       companyLogin: new CompanyLogin(async () => {}),
       stopServer: () => server?.stop(),
+      follower: new SignInFollower({ server: { request: () => Promise.reject(new Error("not started")) }, home: () => codexHome, load: () => null }),
     };
   }, 120_000);
 
@@ -145,6 +163,7 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
   }, 60_000);
 
   it("creates it as the node's admin and shows it signed in", async () => {
+    await confirmed();
     await startServer();
     expect(await signIn("create")).toMatchObject({ ok: true, username: "ann", role: "admin" });
     expect(await state()).toMatchObject({ setup: false, signedIn: true, user: "ann", role: "admin", apiKey: false });
@@ -153,6 +172,7 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
 
   it("signs in as an existing admin and refuses a wrong password", async () => {
     await seedAccount();
+    await confirmed();
     await startServer();
     expect(await signIn("signIn", `${PASSWORD}-wrong`)).toMatchObject({ ok: false, code: -32001 });
     expect(await state()).toMatchObject({ signedIn: false });
@@ -163,6 +183,7 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
 
   it("signs out through the running server, here and on the node", async () => {
     const sessions = await seedAccount();
+    await confirmed();
     const started = await startServer();
     expect(await signIn("signIn")).toMatchObject({ ok: true });
     expect(await sessions()).toBe(2);
@@ -180,6 +201,7 @@ describe.skipIf(PYTHON === "" || process.platform !== "linux")("first account an
 
   it("signs out through `ragon logout` when the server is gone, here and on the node", async () => {
     const sessions = await seedAccount();
+    await confirmed();
     const started = await startServer();
     expect(await signIn("signIn")).toMatchObject({ ok: true });
     expect(await sessions()).toBe(2);

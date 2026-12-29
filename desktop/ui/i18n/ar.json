@@ -1983,6 +1983,8 @@
   "admin.nodes.pairingText.unread": "تعذّرت قراءة طلبات الإقران. حدّث الطلبات للمحاولة مرة أخرى.",
   "admin.nodes.pairingText.failed": "تعذّر تحديث طلب الإقران. حدّث الطلبات للتحقق من حالته.",
   "admin.nodes.authorityText.title": "شهادة العقدة الرئيسية",
+  "admin.nodes.authorityText.identity": "بصمة هذا العنقود",
+  "admin.nodes.authorityText.compare": "يعرض الجهاز الذي يسجّل الدخول هنا لأول مرة هذه البصمة. قارن بين الاثنتين.",
   "admin.nodes.authorityText.intro": "تثق الأدوات الأخرى بالعقدة الرئيسية بعد تزويدها بشهادتها.",
   "admin.nodes.authorityText.fingerprint": "بصمة SHA-256 لسلطة الشهادات",
   "admin.nodes.authorityText.download": "تنزيل الشهادة",

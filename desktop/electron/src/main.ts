@@ -60,13 +60,13 @@ import { insights, readPersonal, writePersonal } from "./insights";
 import { monitorChip } from "./monitor";
 import { addRepeating, addTask, dropRepeating, dropTask, listRepeating, nightStatus, readReport, readReports, readTasks, runNow, taskDetails } from "./night";
 import { applyTask, taskNote } from "./night";
-import { accountMessage, type AccountMessage, type AccountIpc } from "./ipc-account";
+import { accountMessage, companyEnded, followedAccount, type AccountMessage, type AccountIpc } from "./ipc-account";
 import { CompanyLogin } from "./company-login";
 import { ARCHIVE, nightUnread, searchArchive } from "./nightinbox";
 import { writeWorkAttachment } from "./attachments";
 import { listMemoryFiles, writeMemoryFile } from "./memoryfiles";
 import * as mcpb from "./mcpb";
-import { Nodes, installQuestion, saveInstallKind, statusText } from "./nodes";
+import { installQuestion, listNodes, saveInstallKind, statusText } from "./nodes";
 import { RemoteAwake, watchExternalPower } from "./remote-awake";
 import { SshConnections } from "./ssh-connections";
 import { isWorkingFolder, listSnapshots, requireDeskWork, snapshotsForTask, undo as deskUndo } from "./desk-undo";
@@ -186,11 +186,11 @@ export async function main(options: MainOptions): Promise<void> {
   };
   // The company-account sign-in (company-login.ts): the server's device-code login, its page in the system browser.
   const companyLogin = new CompanyLogin((url) => shell.openExternal(url));
+  let accountIpc: AccountIpc;
   const deliver = (message: ForView) => {
     if (message.channel === "work://message") {
-      // The server ended a login on its own: this process forgets it (a cancelled one is already forgotten).
-      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown; name?: unknown; threadId?: unknown } } | null;
-      if (ended?.method === "account/login/completed" && typeof ended.params?.loginId === "string") companyLogin.finished(ended.params.loginId);
+      const ended = message.payload as { method?: unknown; params?: { loginId?: unknown; success?: unknown; name?: unknown; threadId?: unknown } } | null;
+      if (ended?.method === "account/login/completed") companyEnded(accountIpc, ended.params);
       if (ended?.method === "mcpServer/oauthLogin/completed" && ended.params?.threadId == null && typeof ended.params?.name === "string") mcpSignin.finished(ended.params.name);
       // A finished turn, an approval or a question waiting: a notification, as Settings › Notifications says;
       // a click shows the thread.
@@ -664,14 +664,13 @@ export async function main(options: MainOptions): Promise<void> {
     },
   );
   /** Settings › Node: the last list the window was given, whose choices alone it may send back. */
-  const nodes = new Nodes();
   const tasks = new Tasks((event) => deliver({ channel: "task://event", payload: event }));
   const adminSession = new AdminSession(codexHome, app.getPath("home"));
   const adminForwarder = new AdminForwarder(() => adminSession.target(), undefined, (nodeId) => adminSession.caFor(nodeId));
-  const accountIpc: AccountIpc = { server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin, stopServer: () => server.stop() };
+  accountIpc = followedAccount({ server, ragon: () => findRagon(resourcesPath()), locale: () => app.getLocale(), session: adminSession, companyLogin, stopServer: () => server.stop() }, codexHome, deliver);
   const handle = createMessageHandler({
-    accountIpc, adminForwarder, adminSession, appWindows, hub, offline, openWindow, newWindow,
-    paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
+    accountIpc, adminForwarder, appWindows, hub, offline, openWindow, newWindow,
+    paintTheme, petStatus, prefs, previews, server, session, showThread, syncHost, tasks, terminals,
     send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
     quickStatus: () => quickStatus, saveWindowState: options.audit === null, renewSignIn,
     startupAudit: options.audit !== null, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake, remoteSessions,
@@ -829,7 +828,6 @@ export async function main(options: MainOptions): Promise<void> {
 interface MessageHandlerContext {
   accountIpc: AccountIpc;
   adminForwarder: AdminForwarder;
-  adminSession: Pick<AdminSession, "clear">;
   appWindows: Map<number, AppWindow>;
   hub: WindowHub;
   offline: (thread: string | null, what: string, cwd?: string | null) => Promise<void>;
@@ -839,7 +837,6 @@ interface MessageHandlerContext {
   petStatus: PetStatus;
   prefs: Prefs;
   previews: Previews;
-  nodes: Nodes;
   server: AppServer;
   session: WindowSession;
   showThread: (thread: string | null) => void;
@@ -871,8 +868,8 @@ interface MessageHandlerContext {
 
 /** The full-window IPC router. Electron's listener supplies the verified sender window. */
 export function createMessageHandler({
-  accountIpc, adminForwarder, adminSession, appWindows, hub, offline, openWindow, newWindow,
-  paintTheme, petStatus, prefs, previews, nodes, server, session, showThread, syncHost, tasks, terminals,
+  accountIpc, adminForwarder, appWindows, hub, offline, openWindow, newWindow,
+  paintTheme, petStatus, prefs, previews, server, session, showThread, syncHost, tasks, terminals,
   send, sendPet, sendTerminals, sendWindows, syncNight, syncPet, syncQuick, syncRecall,
   quickStatus, saveWindowState, renewSignIn,
   startupAudit, sshProjects, closeSshProject, sshConnections, mcpSignin, remoteAwake, remoteSessions,
@@ -1032,7 +1029,7 @@ export function createMessageHandler({
       case "node/list": {
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error(noRagon());
-        return nodes.list(ragon);
+        return listNodes(ragon);
       }
       case "node/install-question":
         return installQuestion({
@@ -1069,16 +1066,6 @@ export function createMessageHandler({
         const ragon = findRagon(resourcesPath());
         if (!ragon) throw new Error(noRagon());
         return statusText(ragon, message.kind);
-      }
-      case "node/use": {
-        const ragon = findRagon(resourcesPath());
-        if (!ragon) throw new Error(noRagon());
-        adminSession.clear();
-        try {
-          return await nodes.use(ragon, message.choice);
-        } finally {
-          adminSession.clear();
-        }
       }
       case "night/list": {
         const home = codexHome();

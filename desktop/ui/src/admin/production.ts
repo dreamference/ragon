@@ -2,7 +2,7 @@ import policyFile from "../../../../ragon-rs/web/policy.json";
 import { POLICY, adminEffective, vetAdminInputs } from "../../../shared/policy";
 import { catalogueText, type Area } from "./english";
 import { messageLogRequest } from "./pages/messageLog/messageLog";
-import { reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
+import { AUTHORITY_HEADER, named, reported, WEB_HEADER, type Authority } from "./pages/nodes/authority/authority";
 import { night as nightText } from "./pages/night/english";
 import { storageText } from "./pages/storage/english";
 import { POWER_ACTIONS, SERVER_RUNS_POWER } from "./pages/power/powerFlow";
@@ -371,6 +371,7 @@ export async function webAuthority(): Promise<Authority> {
   return {
     pem: reply.status === 200 ? await reply.text() : null,
     web: reported(reply.headers.get(WEB_HEADER)),
+    ...named(reply.headers.get(AUTHORITY_HEADER)),
   };
 }
 
@@ -500,6 +501,9 @@ function nodesFrom(answer: ObjectValue): NodeInfo[] {
     return {
       id: node.id,
       name: node.name,
+      ...(node.id === answer.primary && Array.isArray(answer.publicSignInCounts) && answer.publicSignInCounts.length === 2 &&
+          answer.publicSignInCounts.every((value) => Number.isSafeInteger(value) && value >= 0)
+        ? { publicSignInCounts: answer.publicSignInCounts as [number, number] } : {}),
       ...(typeof answer.publicCertificateWarning === "string" && answer.publicCertificateWarning.length <= 1024
         ? { publicCertificateWarning: answer.publicCertificateWarning } : {}),
       ...(typeof answer.publicPage === "string" && HOST_NAME_RE.test(answer.publicPage) ? { publicPage: answer.publicPage } : {}),
@@ -1716,7 +1720,7 @@ export async function connectAdmin(sendRaw: Send, accounts: boolean): Promise<Ad
       if (inBrowser) return webAuthority();
       const body = successful(await send({ type: "admin/public/authority" }));
       if (body.ok !== true || (body.pem !== null && typeof body.pem !== "string")) throw new Error(en.failed);
-      return { pem: body.pem, web: reported(body.web) };
+      return { pem: body.pem, web: reported(body.web), ...named(body.authority) };
     },
     async downloadBundle(node: string, jobId: string): Promise<DownloadedBundle> {
       known(node);

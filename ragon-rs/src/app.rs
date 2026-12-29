@@ -725,9 +725,7 @@ async fn primary_distribution(
     home: &Path,
     find: &PrimaryFinder,
 ) -> anyhow::Result<(reqwest::Url, Option<PathBuf>)> {
-    let primary = crate::auth::switcher::read_state(home)?
-        .active
-        .filter(|id| !id.trim().is_empty());
+    let primary = crate::auth::store::primary(home)?.map(|bound| bound.primary_id);
     let Some(primary) = primary else {
         let gate =
             gate.context("no primary is configured; connect to a primary or use --download-url")?;
@@ -749,7 +747,7 @@ async fn primary_distribution(
     let found = find(home.to_path_buf(), primary.clone()).await?;
     let found = found.with_context(|| {
         format!(
-            "your primary {primary} was not found on the network, and only it serves the desktop installer: run ragon node use <primary address>, or use --download-url"
+            "your primary {primary} was not found on the network, and only it serves the desktop installer: run ragon login --primary <primary address>, or use --download-url"
         )
     })?;
     Ok((primary_installers(&found)?, pin_at(&found)))
@@ -1330,10 +1328,7 @@ mod tests {
         /// Signs the client in to [`PRIMARY`], whose CA is `pem`.
         fn sign_in(&self, pem: &str) {
             let home = self.dir.path().join("home");
-            crate::auth::switcher::save_entry(&home, PRIMARY, serde_json::json!({})).unwrap();
-            let pin = crate::auth::pin::path(&home, PRIMARY);
-            std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
-            std::fs::write(pin, pem).unwrap();
+            crate::auth::test_sign_in::sign_in(&home, PRIMARY, pem, None);
         }
 
         fn app(&self) -> PathBuf {
@@ -1689,10 +1684,9 @@ mod tests {
             ..ragon_node_locator::Node::default()
         };
         crate::node::write_node_file(&home.join(ragon_node_locator::NODE_FILE), &primary).unwrap();
-        crate::auth::switcher::save_entry(&home, "fixture-id", serde_json::json!({})).unwrap();
+        let pem = std::fs::read_to_string(home.join("machine.pem")).unwrap();
+        crate::auth::test_sign_in::sign_in(&home, "fixture-id", &pem, None);
         let pin = crate::auth::pin::path(&home, "fixture-id");
-        std::fs::create_dir_all(pin.parent().unwrap()).unwrap();
-        std::fs::copy(home.join("machine.pem"), &pin).unwrap();
         if case == "intercepted" {
             std::fs::write(home.join("intercepted"), "").unwrap();
         }

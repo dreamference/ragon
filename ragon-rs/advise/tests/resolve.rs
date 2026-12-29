@@ -1,4 +1,4 @@
-//! ADV-N2 and ADV-N4 of specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md, and the resolution order of section 2.
+//! ADV-N2 of specs/DREAMFERENCE_RAGON_ADVISOR_NODE.md, and the resolution order of section 2.
 use ragon_advise::Level;
 use ragon_advise::resolve::*;
 use std::cell::Cell;
@@ -135,13 +135,6 @@ fn the_remembered_node_survives_the_session() {
     remember(&dir, "adv-b");
     assert_eq!(recall(&dir).as_deref(), Some("adv-b"));
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn adv_n4_the_forced_use_warning_names_the_node_and_the_reason() {
-    let text = forced_use_warning("adv-a");
-    assert!(text.starts_with("Warning: adv-a is the advisor node"), "{text}");
-    assert!(text.contains("page cache") && text.contains("queue rule"), "{text}");
 }
 
 #[test]

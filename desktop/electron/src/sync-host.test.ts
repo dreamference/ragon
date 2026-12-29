@@ -6,6 +6,7 @@
 // the back-off. Everything lives in a scratch folder; nothing connects anywhere but 127.0.0.1.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
@@ -237,6 +238,14 @@ function handle(message) {
 `);
 }
 
+/** The record of the one primary (`primary.json`): its id, the authority the person confirmed, and its machine's own. */
+function record(home: string, id: string, authority: string | Buffer, machine?: string | Buffer): void {
+  const hash = (pem: string | Buffer) => createHash("sha256").update(Buffer.from(String(pem).replace(/-----[A-Z ]+-----/g, ""), "base64")).digest("hex");
+  fs.writeFileSync(path.join(home, "primary.json"), JSON.stringify({
+    primary_id: id, primary_name: id, authority_sha256: hash(authority), machine_sha256: machine ? hash(machine) : null,
+  }));
+}
+
 interface Rig {
   dir: string;
   home: string;
@@ -345,11 +354,16 @@ describe("paired HTTPS", () => {
     const pin = path.join(r.home, "nodes", "fixture");
     fs.mkdirSync(pin, { recursive: true });
     fs.writeFileSync(path.join(pin, "ca.pem"), wrong.cert);
+    expect(readConfig(), "a kept certificate without the record of a primary").toBeNull();
+    record(r.home, "another", wrong.cert);
+    expect(readConfig(), "the hub of another primary than the one in the record").toBeNull();
+    record(r.home, "fixture", wrong.cert);
     r.host.start();
     await until(() => rejected > 0);
     expect(posts).toEqual([]);
 
     fs.writeFileSync(path.join(pin, "machine-ca.pem"), good.cert);
+    record(r.home, "fixture", wrong.cert, good.cert);
     await until(() => posts.length > 0);
     expect(posts[0]).toMatchObject({
       authorization: "Bearer s3cret", origin, host: new URL(origin).host,
@@ -917,7 +931,9 @@ describe("the sync host", () => {
     const r = await rig("pinned-public", { hostOptions: { lookup: async (name: string) => (lookups.push(name), { address: "203.0.113.9", family: 4 }) } });
     const pin = path.join(r.home, "nodes", "fixture");
     fs.mkdirSync(pin, { recursive: true });
-    fs.writeFileSync(path.join(pin, "ca.pem"), "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----");
+    const pem = "-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n";
+    fs.writeFileSync(path.join(pin, "ca.pem"), pem);
+    record(r.home, "fixture", pem);
     fs.writeFileSync(path.join(r.home, "sync", "agent-status.json"), JSON.stringify({
       hub: `https://hub.test:${new URL(r.hub.base).port}`, hub_node: "fixture", device: "dev-laptop",
     }));

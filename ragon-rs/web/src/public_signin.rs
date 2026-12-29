@@ -32,11 +32,14 @@
 //! the spec is silent on the upgrade's carrier: this is the safer reading, the socket row must echo
 //! the subprotocol). `Host` and `Origin` are checked by the listener's guard (`public.rs`).
 //!
-//! Memory only: a restart ends every session and clears every lockout.
+//! Sessions are in memory only: a restart ends every session and clears every lockout. The refresh
+//! tokens alone are kept on disk until the primary has revoked them (`public_journal.rs`, PW-30).
 
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::net::IpAddr;
+use std::path::Path as FsPath;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -73,6 +76,8 @@ use serde_json::json;
 
 use crate::auth::cookies;
 use crate::auth::same_secret;
+use crate::auth::sha256_hex;
+use crate::public_journal::Journal;
 use crate::public::ClientAddr;
 use crate::public::Place;
 use crate::public::PublicSocket;
@@ -352,6 +357,9 @@ impl Drop for Batch<'_> {
 /// is not asked again by every request.
 const REVOKE_RETRY_SECS: u64 = 30;
 
+/// The folder of pending `unlock` requests beside the journal (`PublicWebStore.request_unlock`).
+pub const UNLOCKS: &str = "unlock";
+
 /// The routes whose body is a file (§8, "Upload").
 const UPLOAD_PATHS: [&str; 3] = ["/api/upload", "/api/projects/file", "/api/transcribe"];
 
@@ -363,6 +371,10 @@ pub struct Service {
     timing: Arc<dyn Timing>,
     cfg: Config,
     in_flight: Arc<Mutex<BTreeSet<String>>>,
+    /// The tokens not yet revoked, on disk (PW-30); unset where nothing of the node is kept (tests).
+    journal: std::sync::OnceLock<Journal>,
+    /// Where `ragon-admin web public unlock` leaves its requests (PW-53).
+    unlocks: std::sync::OnceLock<PathBuf>,
     revoke_not_before: Mutex<u64>,
     /// One upstream check at a time: a refresh rotates the token, so two at once would spend it.
     upstream: tokio::sync::Mutex<()>,
@@ -612,6 +624,8 @@ impl Service {
             timing,
             cfg: cfg.validated()?,
             in_flight: Arc::new(Mutex::new(BTreeSet::new())),
+            journal: std::sync::OnceLock::new(),
+            unlocks: std::sync::OnceLock::new(),
             revoke_not_before: Mutex::new(0),
             upstream: tokio::sync::Mutex::new(()),
             sockets: Mutex::new(BTreeMap::new()),
@@ -743,6 +757,9 @@ impl Service {
             if self.accounts.revoke(tokens).await {
                 batch.held[i].1 = true;
                 lock(&self.store).confirm_revocation();
+                if let Some(journal) = self.journal.get() {
+                    journal.remove(&batch.held[i].0.refresh);
+                }
             } else {
                 *lock(&self.revoke_not_before) = self.now().saturating_add(REVOKE_RETRY_SECS);
                 break;
@@ -764,6 +781,54 @@ impl Service {
         let n = lock(&self.store).end_account(&name_key(account));
         self.flush_revocations().await;
         n
+    }
+
+    /// What the node keeps for this service: the revocation journal and the `unlock` requests in
+    /// `folder`. The tokens a server before this one left are queued for revocation. Err when the journal cannot be used: the sign-in must then not be served.
+    pub fn keep_in(&self, folder: &FsPath) -> Result<(), String> {
+        let (journal, left) = Journal::open(folder)?;
+        let left = left.into_iter().map(|refresh| Tokens { access: String::new(), refresh }).collect();
+        lock(&self.store).requeue(left);
+        let _ = self.journal.set(journal);
+        let _ = self.unlocks.set(folder.join(UNLOCKS));
+        Ok(())
+    }
+
+    /// Records a token set just issued, before anything else is done with it. False: not on disk.
+    fn keep(&self, tokens: &Tokens) -> bool {
+        match self.journal.get().map(|journal| journal.add(&tokens.refresh)) {
+            Some(Err(error)) => {
+                eprintln!("public sign-in: the revocation journal: {error}");
+                false
+            }
+            _ => true,
+        }
+    }
+
+    /// Ends every internet session and revokes its token (PW-55).
+    pub async fn end_all(&self) {
+        lock(&self.store).end_all();
+        self.flush_revocations().await;
+    }
+
+    /// For a node whose page is off: revokes what the journal of an earlier server still holds,
+    /// however long the primary takes.
+    pub async fn drain_revocations(&self) {
+        while self.journal.get().is_some_and(|journal| !journal.is_empty()) {
+            self.flush_revocations().await;
+            if self.journal.get().is_some_and(|journal| !journal.is_empty()) {
+                tokio::time::sleep(Duration::from_secs(REVOKE_RETRY_SECS)).await;
+            }
+        }
+    }
+
+    /// Carries out a pending `unlock` for `name`: the request is a file named by the key's hash.
+    fn take_unlock(&self, name: &str) {
+        if let Some(folder) = self.unlocks.get()
+            && std::fs::remove_file(folder.join(sha256_hex(&name_key(name)))).is_ok()
+        {
+            self.unlock(name);
+        }
     }
 
     /// `ragon-admin web public unlock <user>`.
@@ -817,7 +882,7 @@ impl Service {
                 // Counted like a wrong password (PW-44), except a request refused only because the
                 // same name is being checked right now: it was not a guess.
                 if why != Why::InFlight {
-                    lock(&self.limiter).record_failure(addr, name, self.now());
+                    crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 }
                 return (Reply::failure(401, None), why);
             }
@@ -833,6 +898,12 @@ impl Service {
 
         match self.accounts.grant(addr, &key, password).await {
             Grant::Granted(g) => {
+                // No session without its token on disk: nothing could revoke it after a restart.
+                if !self.keep(&g.tokens) {
+                    lock(&self.store).requeue(vec![g.tokens]);
+                    self.flush_revocations().await;
+                    return (Reply::failure(401, None), Why::RevokeBacklog);
+                }
                 let made = lock(&self.store).create(
                     NewSession { account: key.clone(), role: g.role.clone(), tokens: g.tokens, epoch: standing.epoch, must_change: g.must_change },
                     self.now(),
@@ -849,22 +920,23 @@ impl Service {
                 (Reply { status: 200, body: body.to_string(), set_cookie: Some(session_cookie(&id)), retry_after: None }, Why::Signed)
             }
             Grant::Denied => {
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 (Reply::failure(401, None), Why::WrongPassword)
             }
             Grant::Refused(tokens) => {
+                self.keep(&tokens);
                 // Revoked before the answer is padded, so its time hides under the floor like the
                 // rest of the grant (PW-44); a failed revoke stays queued and is retried.
                 lock(&self.store).requeue(vec![tokens]);
                 self.flush_revocations().await;
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 (Reply::failure(401, None), Why::WrongPassword)
             }
             // The primary did not answer. Counted like a wrong password, though it was no guess:
             // not counting it would tell a name that exists (no failures) from one that does not
             // (failures) during every outage (PW-44).
             Grant::Unavailable => {
-                lock(&self.limiter).record_failure(addr, name, self.now());
+                crate::public_log::failure(lock(&self.limiter).record_failure(addr, name, self.now()));
                 (Reply::failure(401, None), Why::Unavailable)
             }
         }
@@ -929,6 +1001,13 @@ impl Service {
                 Some(v)
             }
             Upstream::Renewed(t) => {
+                // The new token is recorded before the one it replaces is forgotten.
+                if self.keep(&t)
+                    && t.refresh != tokens.refresh
+                    && let Some(journal) = self.journal.get()
+                {
+                    journal.remove(&tokens.refresh);
+                }
                 lock(&self.store).upstream_seen(&v.key, self.now(), Some(t));
                 Some(v)
             }
@@ -985,11 +1064,17 @@ async fn login(State(svc): State<Arc<Service>>, request: Request) -> Response {
     let Some(addr) = client_addr(&request) else { return bare(StatusCode::FORBIDDEN) };
     // An address the limiter already refuses is answered before its body is read (Codex review 5).
     let refused = lock(&svc.limiter).address_refused(addr, svc.now());
-    if let Some(r) = refused {
-        return Reply::failure(r.public_status(), r.public_retry_after()).into_response();
-    }
-    let (name, password) = read_pair(request.into_body(), "username", "password").await;
-    svc.signin(addr, &name, &password).await.0.into_response()
+    let (reply, why, account) = if let Some(r) = refused {
+        (Reply::failure(r.public_status(), r.public_retry_after()), Why::Refused(r.reason), String::new())
+    } else {
+        let (name, password) = read_pair(request.into_body(), "username", "password").await;
+        svc.take_unlock(&name);
+        let (reply, why) = svc.signin(addr, &name, &password).await;
+        (reply, why, name.chars().take(64).collect())
+    };
+    let mut response = reply.into_response();
+    response.extensions_mut().insert(crate::public_log::Details { account, why: Some(format!("{why:?}")) });
+    response
 }
 
 /// Whether the request carries the session's token (PW-32).
@@ -1485,6 +1570,7 @@ async fn session_layer(State(svc): State<Arc<Service>>, request: Request, next: 
         return bare(StatusCode::UNAUTHORIZED);
     };
 
+    crate::public_log::account(&view.account);
     if view.must_change && !MUST_CHANGE_PATHS.contains(&request.uri().path()) {
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "password_change_required" }));
     }
@@ -1581,10 +1667,11 @@ async fn change_password(
     }
     let outcome = svc.accounts.change_password(addr, &view.account, &old, &new).await;
     if let Some(tokens) = outcome.leftover {
+        svc.keep(&tokens);
         lock(&svc.store).requeue(vec![tokens]);
     }
     if !outcome.changed {
-        lock(&svc.limiter).record_failure(addr, &view.account, svc.now());
+        crate::public_log::failure(lock(&svc.limiter).record_failure(addr, &view.account, svc.now()));
         svc.flush_revocations().await;
         return json_body(StatusCode::FORBIDDEN, json!({ "error": "wrong_password" }));
     }

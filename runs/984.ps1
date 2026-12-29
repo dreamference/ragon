@@ -20,11 +20,10 @@ Invoke-IssueRun '984' 'RUN-RESULT issue={0} result={1} platform={2} head={3} nee
         # Playwright launches with a fresh home. Copy only the disposable client's pairing files.
         $spec = 'e2e/node-pieces.e2e.ts'
         $original = Get-Content -LiteralPath $spec -Raw
-        $anchor = 'app = await launchOverCdp(exe, { RAGON_NODE: node }, 60_000, welcomed);'
+        $anchor = 'app = await launchOverCdp(exe, {}, 60_000, (home) => {'
         if (!$original.Contains($anchor)) { throw 'W19 fixture entry point changed' }
         $replacement = @'
-app = await launchOverCdp(exe, { RAGON_NODE: node }, 60_000, home => {
-        welcomed(home);
+app = await launchOverCdp(exe, {}, 60_000, (home) => {
         const paired = process.env.RAGON_RUN_PAIRED_HOME!;
         for (const relative of [".ragon/node.json", ".ragon/nodes", ".config/dreamference/primary-jwt.pub.pem"]) {
           const source = fixturePath.join(paired, relative);
@@ -33,7 +32,6 @@ app = await launchOverCdp(exe, { RAGON_NODE: node }, 60_000, home => {
           fixtureFs.mkdirSync(fixturePath.dirname(target), { recursive: true });
           fixtureFs.cpSync(source, target, { recursive: true, dereference: true });
         }
-      });
 '@
         $imports = @'
 import fixtureFs from "node:fs";

@@ -134,8 +134,11 @@ class HostSafetySetup:
     """Finds what `check_host_safety()` would refuse over, and applies the fixes."""
 
     @classmethod
-    def steps(cls) -> list[dict[str, Any]]:
+    def steps(cls, *, airgap_user: str | None = None) -> list[dict[str, Any]]:
         """Lists what has to change before a model may load.
+
+        Args:
+            airgap_user: The installing account when preparing a node under sudo.
 
         Returns:
             List[Dict[str, Any]]: One entry per failing check, in the order they are applied:
@@ -157,15 +160,18 @@ class HostSafetySetup:
             cls._network_retry_step(),
         ):
             if step is not None:
-                found.append(cls._without_downloads(step))
+                found.append(cls._without_downloads(step, airgap_user=airgap_user))
         return found
 
     @staticmethod
-    def _without_downloads(step: dict[str, Any]) -> dict[str, Any]:
+    def _without_downloads(
+        step: dict[str, Any], *, airgap_user: str | None = None
+    ) -> dict[str, Any]:
         """The step as it is, or, on an air-gapped node, with its package install left to the owner.
 
         Args:
             step: One step of `steps()`.
+            airgap_user: The installing account when preparing a node under sudo.
 
         Returns:
             dict[str, Any]: The same step; or, when a command installs a package and the node is
@@ -185,6 +191,7 @@ class HostSafetySetup:
             f"the package {packages}",
             f"install it from your own package mirror or media (`sudo apt-get install -y "
             f"{packages}`), then run `ragon-admin host setup` again.",
+            user=airgap_user,
         )
         if refusal is None:
             return step

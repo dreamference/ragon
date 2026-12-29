@@ -1,6 +1,6 @@
 // The start-up screen's node picker: when `ragon app-server` exits because several Ragon nodes
-// answered and none is chosen, the window lists them and the user picks one (NODE §6.3). The
-// launcher's refusal is the signal; the list and the choice go through `node/list` and `node/use`.
+// answered and none is this machine's primary, the window lists them and the user signs in at one
+// (NODE §6.3). The launcher's refusal is the signal; the list is `node/list`, the rest PrimaryDialog.tsx.
 
 import type { NodeEntry } from "./bridge";
 
@@ -42,9 +42,4 @@ export function mayLackLocalNetwork(lines: string[]): boolean {
 /** The nodes the user can pick from: those the list offers a choice for. */
 export function pickable(nodes: NodeEntry[]): NodeEntry[] {
   return nodes.filter((node) => node.choice);
-}
-
-/** The other nodes Home's location menu lists: pickable ones this window is not using, by name. */
-export function otherNodeChoices(nodes: NodeEntry[]): { name: string; choice: string }[] {
-  return pickable(nodes).filter((node) => !node.inUse).map((node) => ({ name: node.name || `node ${node.id.slice(0, 8)}`, choice: node.choice as string }));
 }

@@ -338,6 +338,163 @@ table! {
     TrustAction => [
         "Trust the new one", "Confiar no novo", "Confiar en el nuevo", "Dem neuen vertrauen", "Faire confiance au nouveau"],
     RetryAction => ["Try again", "Tentar novamente", "Reintentar", "Erneut versuchen", "Réessayer"],
+    TrustAsk => [
+        "{0} shows the fingerprint {1}. Trust it?",
+        "{0} mostra a impressão digital {1}. Confiar?",
+        "{0} muestra la huella digital {1}. ¿Confiar?",
+        "{0} zeigt den Fingerabdruck {1}. Vertrauen?",
+        "{0} présente l'empreinte {1}. Lui faire confiance ?"],
+    ReplaceSignInAsk => [
+        "This replaces your sign-in at {0}. Continue?",
+        "Isto substitui sua sessão em {0}. Continuar?",
+        "Esto reemplaza su sesión en {0}. ¿Continuar?",
+        "Das ersetzt Ihre Anmeldung bei {0}. Fortfahren?",
+        "Cela remplace votre connexion à {0}. Continuer ?"],
+    ConfirmWithFlags => [
+        "{0} shows the fingerprint {1}. To confirm, run the command again with {2}.",
+        "{0} mostra a impressão digital {1}. Para confirmar, execute o comando de novo com {2}.",
+        "{0} muestra la huella digital {1}. Para confirmar, ejecute el comando de nuevo con {2}.",
+        "{0} zeigt den Fingerabdruck {1}. Zum Bestätigen führen Sie den Befehl erneut mit {2} aus.",
+        "{0} présente l'empreinte {1}. Pour confirmer, relancez la commande avec {2}."],
+    OtherFingerprint => [
+        "{0} shows the fingerprint {1}, not the one you confirmed. Nothing was changed.",
+        "{0} mostra a impressão digital {1}, não a que você confirmou. Nada foi alterado.",
+        "{0} muestra la huella digital {1}, no la que usted confirmó. No se cambió nada.",
+        "{0} zeigt den Fingerabdruck {1}, nicht den bestätigten. Nichts wurde geändert.",
+        "{0} présente l'empreinte {1}, pas celle que vous avez confirmée. Rien n'a été modifié."],
+    OtherSignInStored => [
+        "The stored sign-in is not the one you agreed to replace. Nothing was changed.",
+        "A sessão guardada não é a que você aceitou substituir. Nada foi alterado.",
+        "La sesión guardada no es la que usted aceptó reemplazar. No se cambió nada.",
+        "Die gespeicherte Anmeldung ist nicht die, deren Ersatz Sie zugestimmt haben. Nichts wurde geändert.",
+        "La connexion enregistrée n'est pas celle que vous avez accepté de remplacer. Rien n'a été modifié."],
+    SignInToReplace => [
+        "You are signed in at {0}. Sign in at the new primary to replace that.",
+        "Você está conectado em {0}. Entre no novo primário para substituir isso.",
+        "Tiene una sesión en {0}. Inicie sesión en el nuevo primario para reemplazarla.",
+        "Sie sind bei {0} angemeldet. Melden Sie sich beim neuen Primärknoten an, um das zu ersetzen.",
+        "Vous êtes connecté à {0}. Connectez-vous au nouveau nœud principal pour remplacer cela."],
+    OtherAccount => [
+        "Another account or key is signed in at {0}. To replace it, run ragon login --replace.",
+        "Outra conta ou chave está conectada em {0}. Para substituí-la, execute ragon login --replace.",
+        "Hay otra cuenta o clave con sesión en {0}. Para reemplazarla, ejecute ragon login --replace.",
+        "Bei {0} ist ein anderes Konto oder ein anderer Schlüssel angemeldet. Zum Ersetzen führen Sie ragon login --replace aus.",
+        "Un autre compte ou une autre clé est connecté à {0}. Pour le remplacer, exécutez ragon login --replace."],
+    KeyRefused => [
+        "{0} did not accept this key ({1}). Nothing was changed.",
+        "{0} não aceitou esta chave ({1}). Nada foi alterado.",
+        "{0} no aceptó esta clave ({1}). No se cambió nada.",
+        "{0} hat diesen Schlüssel nicht angenommen ({1}). Nichts wurde geändert.",
+        "{0} n'a pas accepté cette clé ({1}). Rien n'a été modifié."],
+    PrimaryConfirmed => [
+        "This computer uses {0} ({1}).", "Este computador usa {0} ({1}).", "Este equipo usa {0} ({1}).",
+        "Dieser Computer verwendet {0} ({1}).", "Cet ordinateur utilise {0} ({1})."],
+    FormerSessionStays => [
+        "Your former session at {0} could not be ended there; it stays valid until it is ended on {0}.",
+        "Sua sessão anterior em {0} não pôde ser encerrada lá; ela continua válida até ser encerrada em {0}.",
+        "Su sesión anterior en {0} no se pudo cerrar allí; sigue siendo válida hasta que se cierre en {0}.",
+        "Ihre frühere Sitzung bei {0} konnte dort nicht beendet werden; sie bleibt gültig, bis sie auf {0} beendet wird.",
+        "Votre ancienne session à {0} n'a pas pu y être fermée ; elle reste valable jusqu'à sa fermeture sur {0}."],
+    UnlinkedList => [
+        "No longer linked: {0}.", "Não está mais vinculado: {0}.", "Ya no está vinculado: {0}.",
+        "Nicht mehr verknüpft: {0}.", "N'est plus lié : {0}."],
+    NothingChanged => [
+        "Nothing was changed.", "Nada foi alterado.", "No se cambió nada.", "Nichts wurde geändert.",
+        "Rien n'a été modifié."],
+    EnvironmentKeySet => [
+        "RAGON_API_KEY is set. Unset it to change the stored sign-in.",
+        "RAGON_API_KEY está definida. Remova-a para alterar a sessão guardada.",
+        "RAGON_API_KEY está definida. Quítela para cambiar la sesión guardada.",
+        "RAGON_API_KEY ist gesetzt. Entfernen Sie sie, um die gespeicherte Anmeldung zu ändern.",
+        "RAGON_API_KEY est définie. Supprimez-la pour changer la connexion enregistrée."],
+    DeviceCodeOpen => [
+        "Open {0} and enter {1}.", "Abra {0} e digite {1}.", "Abra {0} e introduzca {1}.",
+        "Öffnen Sie {0} und geben Sie {1} ein.", "Ouvrez {0} et saisissez {1}."],
+    OwnPrimaryOnly => [
+        "This machine is part of a cluster and signs in only at its own primary.",
+        "Esta máquina faz parte de um cluster e entra apenas no seu próprio primário.",
+        "Esta máquina forma parte de un clúster e inicia sesión solo en su propio primario.",
+        "Dieser Rechner gehört zu einem Cluster und meldet sich nur bei dessen Primärknoten an.",
+        "Cette machine fait partie d'un cluster et se connecte seulement à son propre nœud principal."],
+    // The one primary, as the desktop app and the editor say it.
+    PrimaryFingerprint => [
+        "Fingerprint: {0}",
+        "Impressão digital: {0}",
+        "Huella digital: {0}",
+        "Fingerabdruck: {0}",
+        "Empreinte : {0}"],
+    FirstTrustTitle => [
+        "Use {0}?",
+        "Usar {0}?",
+        "¿Usar {0}?",
+        "{0} verwenden?",
+        "Utiliser {0} ?"],
+    FirstTrustAsk => [
+        "Compare the fingerprint with the one that {0} shows in Admin, under Nodes. You are asked this once; from then on only the machine that proves it gets your sign-in.",
+        "Compare a impressão digital com a que {0} mostra em Admin, em Nós. Isto é perguntado uma vez; depois, só a máquina que a comprova recebe o seu acesso.",
+        "Compare la huella digital con la que {0} muestra en Admin, en Nodos. Se pregunta una sola vez; después, solo la máquina que la demuestra recibe su inicio de sesión.",
+        "Vergleichen Sie den Fingerabdruck mit dem, den {0} unter Admin bei den Knoten zeigt. Das wird einmal gefragt; danach erhält nur die Maschine, die ihn beweist, Ihre Anmeldung.",
+        "Comparez l'empreinte avec celle que {0} affiche dans Admin, sous Nœuds. La question est posée une seule fois ; ensuite, seule la machine qui la prouve reçoit votre connexion."],
+    ReplacesSignIn => [
+        "This replaces your sign-in at {0}.",
+        "Isto substitui o seu acesso em {0}.",
+        "Esto reemplaza su sesión en {0}.",
+        "Das ersetzt Ihre Anmeldung bei {0}.",
+        "Cela remplace votre connexion à {0}."],
+    IdentityChangedTitle => [
+        "The identity of {0} changed",
+        "A identidade de {0} mudou",
+        "La identidad de {0} cambió",
+        "Die Identität von {0} hat sich geändert",
+        "L'identité de {0} a changé"],
+    IdentityChangedAsk => [
+        "This cluster's identity changed, so nothing was sent to it. Compare the new fingerprint with the one that {0} shows in Admin, under Nodes, then sign in again.",
+        "A identidade deste cluster mudou, por isso nada foi enviado a ele. Compare a nova impressão digital com a que {0} mostra em Admin, em Nós, e entre novamente.",
+        "La identidad de este clúster cambió, así que no se le envió nada. Compare la nueva huella digital con la que {0} muestra en Admin, en Nodos, y vuelva a iniciar sesión.",
+        "Die Identität dieses Clusters hat sich geändert, daher wurde ihm nichts gesendet. Vergleichen Sie den neuen Fingerabdruck mit dem, den {0} unter Admin bei den Knoten zeigt, und melden Sie sich neu an.",
+        "L'identité de ce cluster a changé, donc rien ne lui a été envoyé. Comparez la nouvelle empreinte avec celle que {0} affiche dans Admin, sous Nœuds, puis reconnectez-vous."],
+    SignInAgainAction => [
+        "Sign in again",
+        "Entrar novamente",
+        "Volver a iniciar sesión",
+        "Neu anmelden",
+        "Se reconnecter"],
+    SignInElsewhereAction => [
+        "Sign in at another primary",
+        "Entrar em outro nó principal",
+        "Iniciar sesión en otro nodo principal",
+        "Bei einem anderen Hauptknoten anmelden",
+        "Se connecter à un autre nœud principal"],
+    LookingAtPrimary => [
+        "Asking {0} who it is…",
+        "Perguntando a {0} quem é…",
+        "Preguntando a {0} quién es…",
+        "{0} wird gefragt, wer es ist…",
+        "Vérification de l'identité de {0}…"],
+    NoIdentity => [
+        "{0} did not prove who it is, so you cannot sign in there.",
+        "{0} não comprovou quem é, por isso não é possível entrar ali.",
+        "{0} no demostró quién es, así que no se puede iniciar sesión allí.",
+        "{0} hat nicht bewiesen, wer es ist; eine Anmeldung dort ist nicht möglich.",
+        "{0} n'a pas prouvé son identité ; il n'est pas possible de s'y connecter."],
+    SignInInTerminal => [
+        "{0} takes no username and password here. Sign in from a terminal: {1}",
+        "{0} não aceita nome de usuário e senha aqui. Entre por um terminal: {1}",
+        "{0} no acepta aquí usuario y contraseña. Inicie sesión desde un terminal: {1}",
+        "{0} nimmt hier keinen Benutzernamen und kein Passwort an. Melden Sie sich in einem Terminal an: {1}",
+        "{0} n'accepte pas ici de nom d'utilisateur ni de mot de passe. Connectez-vous depuis un terminal : {1}"],
+    UnlinkedTitle => [
+        "You now use {0}",
+        "Agora você usa {0}",
+        "Ahora usa {0}",
+        "Sie verwenden jetzt {0}",
+        "Vous utilisez maintenant {0}"],
+    UnlinkedNote => [
+        "These used your old sign-in and stopped. Set them up again to use them here:",
+        "Estes usavam o seu acesso anterior e pararam. Configure-os de novo para usá-los aqui:",
+        "Estos usaban su sesión anterior y se detuvieron. Configúrelos de nuevo para usarlos aquí:",
+        "Diese nutzten Ihre alte Anmeldung und wurden beendet. Richten Sie sie neu ein, um sie hier zu nutzen:",
+        "Ces éléments utilisaient votre ancienne connexion et se sont arrêtés. Configurez-les de nouveau pour les utiliser ici :"],
 }
 
 /// The text of `key` in `lang`, placeholders unfilled.

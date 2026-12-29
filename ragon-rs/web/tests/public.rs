@@ -254,6 +254,60 @@ async fn the_handler_cannot_replace_the_security_headers() {
     run.stop().await;
 }
 
+#[tokio::test]
+async fn the_public_guard_retains_the_document_sandbox() {
+    use axum::body::Body;
+    use axum::http::{Request, header};
+    use tower::ServiceExt;
+
+    let policy = "sandbox; default-src 'none'";
+    let documents = Router::new().route("/document", get(move || async move {
+        ([(header::CONTENT_SECURITY_POLICY, policy)], "fixture")
+    }));
+    let app = public::public_router(PublicConfig::new(NAME, false).unwrap(), documents);
+    let response = app.oneshot(Request::get("/document").header(header::HOST, NAME).body(Body::empty()).unwrap()).await.unwrap();
+    assert!(response.status().is_success());
+    let policies = response.headers().get_all(header::CONTENT_SECURITY_POLICY);
+    assert!(policies.iter().any(|value| value.to_str().unwrap().split(';').any(|directive| directive.trim() == "sandbox")));
+}
+
+#[tokio::test]
+async fn the_public_resume_page_keeps_its_single_script_hash_policy() {
+    use axum::{body::Body, http::{Request, StatusCode, header}};
+    use ragon_web_server::server::{self, Config, Server};
+    use tower::ServiceExt;
+
+    let home = tempfile::tempdir().unwrap();
+    let mut config = Config::for_test(home.path(), home.path().join("home"), 3100);
+    config.public_names.push(NAME.to_owned());
+    let inner = server::router(Server::new(config).unwrap());
+    let callback = || Request::get("/forge/user/oauth2/ragon/callback")
+        .header(header::HOST, NAME).header(header::ACCEPT, "text/html")
+        .body(Body::empty()).unwrap();
+    let resume = inner.clone().oneshot(callback()).await.unwrap();
+    assert_eq!(resume.status(), StatusCode::UNAUTHORIZED);
+    let policy = &resume.headers()[header::CONTENT_SECURITY_POLICY];
+    assert!(policy.to_str().unwrap().contains("script-src 'sha256-"));
+
+    let front = public::public_router(PublicConfig::new(NAME, false).unwrap(), inner);
+    let response = front.oneshot(callback()).await.unwrap();
+    assert_eq!(response.status(), resume.status());
+    let policies: Vec<_> = response.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().collect();
+    assert_eq!(policies, [policy]);
+}
+
+#[tokio::test]
+async fn the_public_app_keeps_its_blob_media_and_worker_policy() {
+    use axum::{body::Body, http::{Request, header}};
+    use tower::ServiceExt;
+    let app = Router::new().route("/", get(|| async { ([(header::CONTENT_SECURITY_POLICY, ragon_web_server::server::CSP)], "fixture") }));
+    let app = public::public_router(PublicConfig::new(NAME, false).unwrap(), app);
+    let response = app.oneshot(Request::get("/").header(header::HOST, NAME).body(Body::empty()).unwrap()).await.unwrap();
+    let policies: Vec<_> = response.headers().get_all(header::CONTENT_SECURITY_POLICY).iter().collect();
+    assert_eq!(policies, [ragon_web_server::server::CSP]);
+    assert_eq!(response.headers()[header::X_FRAME_OPTIONS], "DENY");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn tls_1_2_and_1_3_both_work_and_a_wildcard_bind_is_refused() {
     let f = fixture();

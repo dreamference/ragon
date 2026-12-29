@@ -1983,6 +1983,8 @@
   "admin.nodes.pairingText.unread": "Maombi ya kuoanisha hayakuweza kusomwa. Sasisha maombi ili kujaribu tena.",
   "admin.nodes.pairingText.failed": "Ombi la kuoanisha halikuweza kusasishwa. Sasisha maombi ili kuangalia hali yake.",
   "admin.nodes.authorityText.title": "Cheti cha nodi kuu",
+  "admin.nodes.authorityText.identity": "Alama ya kidole ya kundi hili",
+  "admin.nodes.authorityText.compare": "Kompyuta inayoingia hapa kwa mara ya kwanza huonyesha alama hii ya kidole. Linganisha hizo mbili.",
   "admin.nodes.authorityText.intro": "Zana nyingine huiamini nodi kuu baada ya kupewa cheti chake.",
   "admin.nodes.authorityText.fingerprint": "Alama ya SHA-256 ya mamlaka ya vyeti",
   "admin.nodes.authorityText.download": "Pakua cheti",

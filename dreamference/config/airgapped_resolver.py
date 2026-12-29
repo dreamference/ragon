@@ -38,20 +38,53 @@ class AirgappedResolver:
         return NodeJob.node_airgap_level() != AIRGAPPED_OFF
 
     @classmethod
-    def refuse_fetch(cls, missing: str, how: str) -> str | None:
+    def refuse_fetch(cls, missing: str, how: str, *, user: str | None = None) -> str | None:
         """The sentence that says a download is not made, when this node is air-gapped.
 
         Args:
             missing: What is not on the node (for example "the Hugging Face weights of 'x'").
             how: How to bring it by hand.
+            user: The installing account when preparing a node under sudo.
 
         Returns:
             str | None: One sentence naming what is missing and how to bring it; None when the
             node is not air-gapped and the download goes ahead.
         """
-        if not cls.node_is_airgapped():
+        airgapped = (
+            cls.node_is_airgapped() if user is None else cls._level_for_user(user) != AIRGAPPED_OFF
+        )
+        if not airgapped:
             return None
         return f"This node is air-gapped, so it does not download what is missing, {missing}: {how}"
+
+    @classmethod
+    def _level_for_user(cls, user: str) -> str:
+        """Ask the installing account's launcher after dropping root credentials."""
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
+            return AIRGAPPED_ON
+
+        import pwd
+
+        from dreamference.runner.codex_branded_builder import CodexBrandedBuilder
+
+        try:
+            account = pwd.getpwnam(user)
+        except (KeyError, OSError):
+            return AIRGAPPED_ON
+        home = Path(account.pw_dir)
+        if account.pw_uid == 0 or not home.is_absolute():
+            return AIRGAPPED_ON
+
+        # Carry only the resolver's explicit overrides across the account boundary.
+        environment = {"HOME": str(home)}
+        for key in ("DREAMFERENCE_CONFIG_PATH", "DREAMFERENCE_RAGON_AIRGAPPED"):
+            if key in os.environ:
+                environment[key] = os.environ[key]
+        return cls.level(
+            environment=environment,
+            binary=CodexBrandedBuilder.executable_path(home),
+            run_as=(account.pw_uid, account.pw_gid),
+        )
 
     @classmethod
     def require_fetch(cls, missing: str, how: str) -> None:
@@ -137,6 +170,8 @@ class AirgappedResolver:
         sealed_by: int | None = None,
         environment: dict[str, str] | None = None,
         binary: str | None = None,
+        *,
+        run_as: tuple[int, int] | None = None,
     ) -> str:
         """Resolves the level in force; `on` when `ragon` cannot say.
 
@@ -147,6 +182,7 @@ class AirgappedResolver:
             environment: The environment `ragon` runs in (its `CODEX_HOME` names the session
                 files); this process's if None.
             binary: The `ragon` to ask; the built one if None.
+            run_as: UID and GID to use for the query, with no inherited supplementary groups.
 
         Returns:
             str: `off` or `on`.
@@ -160,6 +196,9 @@ class AirgappedResolver:
                 timeout=RESOLVE_TIMEOUT_SECONDS,
                 env=environment if environment is not None else dict(os.environ),
                 stdin=subprocess.DEVNULL,
+                user=run_as[0] if run_as is not None else None,
+                group=run_as[1] if run_as is not None else None,
+                extra_groups=[] if run_as is not None else None,
                 check=False,
             )
         except (OSError, ValueError, subprocess.SubprocessError):

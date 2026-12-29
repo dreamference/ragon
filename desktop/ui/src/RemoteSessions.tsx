@@ -126,7 +126,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [device, setDevice] = useState<Device | null>(null);
   const [code, setCode] = useState("");
-  const [closed, setClosed] = useState(false);
+  const [closed, setClosed] = useState<"remoteClosed" | "remoteReplaced" | null>(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   /** Counts the ended connections: a failed message goes back only into the chat it was written in. */
@@ -148,7 +148,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
         setDevice(null);
         dispatch({ type: "clear" });
         setText("");
-        setClosed(true);
+        setClosed(event.replaced ? "remoteReplaced" : "remoteClosed");
       } else {
         dispatch({ type: "notification", notification: event.notification as ServerNotification });
       }
@@ -183,7 +183,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   };
   const open = (id: string) => run(async () => {
     const result = await remoteSessions.open<{ device: Device; threads: Thread[] }>(id);
-    setClosed(false);
+    setClosed(null);
     dispatch({ type: "clear" });
     dispatch({ type: "threads", list: result.threads });
     setDevice(result.device);
@@ -218,7 +218,7 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   };
   return (
     <SettingCard title={t("controlOthers")}>
-      {closed && <p role="status">{t("remoteClosed")}</p>}
+      {closed && <p role="status">{t(closed)}</p>}
       {device ? (
         <>
           <p>{withParts(t("runningOn"), { device: <strong>{device.name}</strong> })}</p>
@@ -275,10 +275,57 @@ function OtherDevices({ notice, onClose }: { notice: (error: unknown) => void; o
   );
 }
 
+interface InternetSession {
+  handle: string;
+  current: boolean;
+  last_seen: number;
+}
+
+function InternetSessions({ notice }: { notice: (error: unknown) => void }) {
+  const { text: t } = useDesktopText();
+  const [sessions, setSessions] = useState<InternetSession[]>([]);
+  const [busy, setBusy] = useState(false);
+  const connectionError = t("remoteErrored");
+  const refresh = useCallback(async () => {
+    const response = await fetch("/auth/sessions", { cache: "no-store" });
+    if (!response.ok) throw new Error(connectionError);
+    const data: { sessions: InternetSession[] } = await response.json();
+    return data.sessions;
+  }, [connectionError]);
+  useEffect(() => {
+    let active = true;
+    void refresh().then((rows) => { if (active) setSessions(rows); }, (error) => { if (active) notice(error); });
+    return () => { active = false; };
+  }, [refresh, notice]);
+
+  async function revoke(handle: string) {
+    setBusy(true);
+    try {
+      const response = await fetch(`/auth/sessions/${encodeURIComponent(handle)}`, { method: "DELETE" });
+      if (!response.ok) throw new Error(t("remoteErrored"));
+      setSessions(await refresh());
+    } catch (error) {
+      notice(error);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <SettingCard title={t("internetSessions")}>
+    <ul>{sessions.map((session) => <li key={session.handle}>
+      <time dateTime={new Date(session.last_seen * 1000).toISOString()}>{new Date(session.last_seen * 1000).toLocaleString()}</time>{" "}
+      {session.current ? <a href="/auth/signout">{t("internetSignOut")}</a> :
+        <button type="button" disabled={busy} onClick={() => void revoke(session.handle)}>{t("revoke")}</button>}
+    </li>)}</ul>
+    {!sessions.some((session) => session.current) && <a href="/auth/signout">{t("internetSignOut")}</a>}
+  </SettingCard>;
+}
+
 /** Settings › Connections: this computer as a host, and the other computers it is paired with. */
 export function RemoteSessions(props: { notice: (error: unknown) => void; onClose: () => void }) {
   return (
     <>
+      {document.documentElement.dataset.publicSession === "1" && <InternetSessions notice={props.notice} />}
       <ThisComputer />
       <OtherDevices {...props} />
     </>

@@ -5,6 +5,7 @@
 
 import type { RemoteSessionEvent } from "../../shared/remote-sessions";
 import type { SshConnection } from "../../shared/ssh-connection";
+import type { PrimaryAnswer, PrimaryChoice, PrimaryLook } from "./primary";
 import type { AccountState, AdminSignInAnswer, AdminState, CompanyStartAnswer, FormMode, SignInAnswer } from "./account";
 import type {
   CloudCreateInput,
@@ -697,6 +698,8 @@ export interface NodeEntry {
   state: string;
   version: string;
   coding: boolean;
+  /** Its cluster is another one than the primary's: it is shown, and used only by signing in there instead. */
+  otherCluster?: boolean;
   /** Whether it can take a node in: a primary with accounts. */
   takesNodes?: boolean;
 }
@@ -712,10 +715,9 @@ export type InstallKind = "first" | "join";
 /** Whether the first start of a Mac or Windows node asks the installer's question (nodes.ts). */
 export interface InstallQuestion { ask: boolean; self: string | null; command: string | null; readId?: string }
 
-/** Settings › Node: `ragon node list --json` and `ragon node use <name>`, in the main process. */
+/** Settings › Node: `ragon node list --json`, in the main process. */
 export const nodes = {
   list: () => send<NodeList>({ type: "node/list" }),
-  use: (choice: string) => send<string>({ type: "node/use", choice }),
   installQuestion: () => send<InstallQuestion>({ type: "node/install-question" }),
   saveInstallKind: (kind: InstallKind) => send<null>({ type: "node/install-kind", kind }),
 };
@@ -1022,8 +1024,16 @@ export const account = {
   replacePassword: (username: string, password: string, newPassword: string) =>
     send<SignInAnswer>({ type: "account/replacePassword", username, password, newPassword }),
   signOut: () => send<{ ok: boolean; message: string | null }>({ type: "account/signOut" }),
-  /** Trusts the primary that replaced the remembered one; the host then stops the server, which holds the old certificate. */
-  trustPrimary: (certificate: string) => send<{ ok: boolean; message: string | null }>({ type: "account/trustPrimary", certificate }),
+  /**
+   * Another primary (primary.ts): what it is, and making it this machine's one primary with or without
+   * a sign-in there. The host then stops the server, which holds the old sign-in.
+   */
+  lookPrimary: (choice: string) => send<PrimaryLook>({ type: "account/lookPrimary", choice }),
+  usePrimary: (to: PrimaryChoice) => send<PrimaryAnswer>({ type: "account/usePrimary", ...to }),
+  signInAt: (to: PrimaryChoice, mode: FormMode, username: string, password: string) =>
+    send<PrimaryAnswer>({ type: "account/signInAt", ...to, mode, username, password }),
+  replacePasswordAt: (to: PrimaryChoice, username: string, password: string, newPassword: string) =>
+    send<PrimaryAnswer>({ type: "account/replacePasswordAt", ...to, username, password, newPassword }),
   /** What Admin lacks to open (its grant is kept in memory only), and the account's password for it. */
   adminState: () => send<AdminState>({ type: "account/adminState" }),
   adminSignIn: (password: string, binding: string) => send<AdminSignInAnswer>({ type: "account/adminSignIn", password, binding }),
@@ -1156,6 +1166,8 @@ export interface BridgeEvents {
   desktopUpdate?: (version: string) => void;
   protocolError: (line: string) => void;
   exit: (code: number | null) => void;
+  /** The server was stopped for a sign-in made in a terminal or another window: this window starts one again. */
+  restart?: () => void;
   /** The app asked for Ask or Work (its menu, a second instance, a link). */
   view?: (view: "ask" | "work") => void;
   /** A bottom-panel task's progress. */
@@ -1191,6 +1203,8 @@ export async function listenBridge(events: BridgeEvents): Promise<() => void> {
         return events.protocolError(String(data.payload));
       case "work://exit":
         return events.exit(typeof data.payload === "number" ? data.payload : null);
+      case "work://restart":
+        return events.restart?.();
       case "view":
         return events.view?.(data.payload === "ask" ? "ask" : "work");
       case "link":

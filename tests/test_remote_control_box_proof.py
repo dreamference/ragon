@@ -235,15 +235,7 @@ def _container_cmd(
 def _stage_host_homes(host_tmp: Path, ready: dict, forward_port: int) -> None:
     homes = host_tmp / "homes"
     for leg, owner in proof.LEGS.items():
-        pin = homes / f"ragon-home-{leg}" / "nodes" / proof.PRIMARY_ID
-        pin.mkdir(parents=True, exist_ok=True)
-        (pin / "ca.pem").write_text(ready["ca"], encoding="utf-8")
-        entry = {
-            "version": 2,
-            "active": proof.PRIMARY_ID,
-            "entries": {proof.PRIMARY_ID: ready["entries"][owner]},
-        }
-        (pin.parent.parent / "auth.json").write_text(json.dumps(entry), encoding="utf-8")
+        proof.signed_in_home(homes / f"ragon-home-{leg}", ready["entries"][owner], ready["ca"])
     codex_home = homes / "codex-home"
     codex_home.mkdir(parents=True, exist_ok=True)
     (codex_home / "auth.json").write_text(
@@ -279,16 +271,15 @@ def _stop_procs(procs: list[tuple[subprocess.Popen, object]]) -> None:
 def _start_staged_codex_leg(
     use_bwrap: bool,
     host_tmp: Path,
-    binaries: tuple[str, str | None],
+    binaries: tuple[str, str],
     ports: tuple[int, int],
 ) -> list[tuple[subprocess.Popen, object]]:
     ragon_bin, codex_bin = binaries
     gate_port, forward_port = ports
     view_root = "/tmp" if use_bwrap else str(host_tmp)
     ragon_view = "/tmp/bin/ragon" if use_bwrap else ragon_bin
-    codex_src = codex_bin or ragon_bin
-    codex_view = "/tmp/bin/codex" if use_bwrap else codex_src
-    binds = [(ragon_bin, "/tmp/bin/ragon"), (codex_src, "/tmp/bin/codex")]
+    codex_view = "/tmp/bin/codex" if use_bwrap else codex_bin
+    binds = [(ragon_bin, "/tmp/bin/ragon"), (codex_bin, "/tmp/bin/codex")]
     keep = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "TZ")}
     preexec = (lambda: os.umask(0o022)) if hasattr(os, "umask") and os.name != "nt" else None
 
@@ -329,8 +320,6 @@ def _start_staged_codex_leg(
         "CODEX_REFRESH_TOKEN_URL_OVERRIDE": f"http://127.0.0.1:{forward_port}/oauth/token",
         "RUST_LOG": "off",
     }
-    if codex_bin is None:
-        host_env["RAGON_UPSTREAM_TESTS"] = "1"
     rc_log = (host_tmp / "codex-host.log").open("w", encoding="utf-8")
     rc_cmd = _container_cmd(use_bwrap, host_tmp, binds, [codex_view, "remote-control"])
     rc_proc = subprocess.Popen(
@@ -408,11 +397,26 @@ def _wait_for_stand_ready(stand: subprocess.Popen, primary_tmp: Path, stand_log_
     raise AssertionError("stand did not write stand.json in time")
 
 
+def _unmodified_codex() -> str:
+    """The unmodified Codex of the first leg, or a skip (a failure where the release build asks).
+
+    A ragon cannot take its place: it reads no sign-in but the one its launcher found bound to a
+    primary. The variable of its own leaves the conformance suites on the built ragon.
+    """
+    for name in ("RAGON_BOX_PROOF_CODEX", "RAGON_CONFORM_CODEX"):
+        path = os.environ.get(name, "")
+        if path and Path(path).is_file():
+            return path
+    message = "RAGON_BOX_PROOF_CODEX / RAGON_CONFORM_CODEX names no unmodified Codex"
+    if os.environ.get("RAGON_REQUIRE_CONFORM") == "1":
+        pytest.fail(message)
+    pytest.skip(message)
+
+
 @pytest.mark.installed_binary
 def test_the_stand_and_both_real_binary_legs_pass_in_loopback_containers(tmp_path):
     ragon_bin = require_ragon_binary()
-    codex_env = os.environ.get("RAGON_CONFORM_CODEX", "")
-    codex_bin = codex_env if codex_env and Path(codex_env).is_file() else None
+    codex_bin = _unmodified_codex()
     use_bwrap = _bwrap_usable(tmp_path)
 
     primary_tmp = tmp_path / "primary-container"

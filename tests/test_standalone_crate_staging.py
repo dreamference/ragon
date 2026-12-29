@@ -17,11 +17,16 @@ import yaml
 REPO = Path(__file__).resolve().parents[1]
 CRATES = REPO / "ragon-rs"
 
-# Stands in for cargo: fails, as cargo does, when a path dependency of the manifest here is missing.
+# Stands in for cargo: fails, as cargo does, when a path dependency of the manifest here is missing, or a
+# file that a test program here takes in by its path.
 FAKE_CARGO = """
-import sys, tomllib
+import re, sys, tomllib
 from pathlib import Path
 
+for test in Path("tests").glob("*.rs"):
+    for path in re.findall(r'^#\\[path = "(.+)"\\]', test.read_text(encoding="utf-8"), re.M):
+        if not (test.parent / path).is_file():
+            sys.exit(f"couldn't find file {path} of {Path.cwd().name}/{test}")
 waiting, seen = [Path.cwd()], set()
 while waiting:
     folder = waiting.pop()

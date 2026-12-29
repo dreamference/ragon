@@ -1482,10 +1482,12 @@ class DreamferenceCLIController:
             "enable": lambda: PublicWebEnable().enable(args.name, staging=args.staging),
             "disable": lambda: PublicWebSwitch().disable(forget=args.forget),
             "status": lambda: PublicWebAdmin().status(),
+            "log": lambda: PublicWebAdmin().log(failures=args.failures, lines=args.lines),
             "renew": lambda: PublicWebAdmin().renew(),
             "schedule-renewal": lambda: PublicWebAdmin().schedule(),
             "deny": lambda: PublicWebAdmin().deny(args.user),
             "allow": lambda: PublicWebAdmin().allow(args.user),
+            "unlock": lambda: PublicWebAdmin().unlock(args.user),
             _ARG_NAME: lambda: PublicWebName.run(
                 args.name_command,
                 getattr(args, "name", None),
@@ -3973,6 +3975,15 @@ class DreamferenceCLIController:
         web_public_subparsers.add_parser(
             "schedule-renewal", help="Arm the renewal timer for the running public page"
         )
+        public_log = web_public_subparsers.add_parser(
+            "log", help="The newest lines of the internet page's access log"
+        )
+        public_log.add_argument(
+            "--failures", action="store_true", help="Show only refused requests"
+        )
+        public_log.add_argument(
+            "--lines", type=int, default=100, help="How many of the newest lines (default: 100)"
+        )
         web_public_subparsers.add_parser("status", help="The certificate, the setting, the timer")
         web_public_subparsers.add_parser(
             "renew", help="What the renewal timer runs: renew when due, send the expiry notice"
@@ -3980,6 +3991,7 @@ class DreamferenceCLIController:
         for bar, said in (
             ("deny", "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN"),
             ("allow", "Lift an account's internet bar"),
+            ("unlock", "Lift an account's sign-in lockout"),
         ):
             web_public_subparsers.add_parser(bar, help=said).add_argument(
                 "user", help="The account name"

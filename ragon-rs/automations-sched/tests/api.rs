@@ -799,6 +799,162 @@ fn discard_is_refused_while_the_index_has_an_unresolved_conflict() {
     assert!(!git_cmd(&repo, &["branch", "--list", "automation/fix-answer/run-staged-4"]).is_empty());
 }
 
+/// A finished run in a detached worktree of a project that names the submodule `sub`.
+fn run_with_submodule(run: &str) -> (Rig, TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let (rig, work, repo, wt) = managed_rig(run);
+    let upstream = work.path().join("upstream");
+    std::fs::create_dir_all(&upstream).unwrap();
+    init_repo(&upstream);
+    std::fs::write(upstream.join("sub.rs"), "one\n").unwrap();
+    git_cmd(&upstream, &["add", "-A"]);
+    git_cmd(&upstream, &["commit", "-q", "-m", "sub"]);
+    git_cmd(&repo, &["-c", "protocol.file.allow=always", "submodule", "add", "-q", upstream.to_str().unwrap(), "sub"]);
+    std::fs::write(repo.join(".gitignore"), "build/\n").unwrap();
+    git_cmd(&repo, &["add", "-A"]);
+    git_cmd(&repo, &["commit", "-q", "-m", "submodule"]);
+    git_cmd(&repo, &["worktree", "add", "-q", "--detach", wt.to_str().unwrap(), "HEAD"]);
+    let mut rec = finished(run, "fix-answer", NOW, true);
+    rec.worktree = Some(wt.to_string_lossy().into_owned());
+    rig.store.save_run(&rec).unwrap();
+    (rig, work, repo, wt)
+}
+
+/// Discard answers 409 with the folder's name, and changes nothing.
+fn assert_discard_refused(rig: &Rig, run: &str, repo: &std::path::Path, wt: &std::path::Path, folder: &str) {
+    let out = call(rig, "POST", &format!("/api/automations/runs/{run}/discard"), &[], Value::Null);
+    assert!(wt.exists(), "the worktree is gone: {:?}", out.body);
+    assert_eq!(out.status, 409, "{:?}", out.body);
+    let said = out.body["error"].as_str().unwrap();
+    assert!(said.starts_with(&format!("not discarded: {folder} ")), "{said}");
+    assert!(git_cmd(repo, &["for-each-ref", "refs/ragon/snapshots"]).is_empty(), "no snapshot of a refused discard");
+    let kept = rig.store.find_run(run).unwrap().worktree;
+    assert_eq!(kept.as_deref(), wt.to_str(), "the run keeps its worktree");
+}
+
+fn commit_in(dir: &std::path::Path) -> String {
+    std::fs::write(dir.join("work.rs"), "work\n").unwrap();
+    git_cmd(dir, &["add", "-A"]);
+    git_cmd(dir, &["commit", "-q", "-m", "work"]);
+    git_cmd(dir, &["rev-parse", "HEAD"])
+}
+
+#[test]
+fn discard_is_refused_while_a_nested_repository_holds_work() {
+    // In a folder git shows, and in one it ignores (which the snapshot leaves out without a word).
+    for (run, folder) in [("run-nested-1", "lib"), ("run-nested-2", "build/lib")] {
+        let (rig, _work, repo, wt) = run_with_submodule(run);
+        let lib = wt.join(folder);
+        std::fs::create_dir_all(&lib).unwrap();
+        init_repo(&lib);
+        let commit = commit_in(&lib);
+        std::fs::write(lib.join("draft.rs"), "draft\n").unwrap();
+        assert_discard_refused(&rig, run, &repo, &wt, folder);
+        assert_eq!(git_cmd(&lib, &["rev-parse", "HEAD"]), commit);
+        assert_eq!(std::fs::read_to_string(lib.join("draft.rs")).unwrap(), "draft\n");
+    }
+}
+
+#[test]
+fn discard_is_refused_while_a_nested_repository_has_a_commit_only_a_tag_names() {
+    let (rig, work, repo, wt) = run_with_submodule("run-nested-3");
+    let upstream = work.path().join("upstream");
+    for (folder, bare) in [("build/clone", false), ("build/mirror.git", true)] {
+        let clone = wt.join(folder);
+        let kind = if bare { "--mirror" } else { "--no-hardlinks" };
+        git_cmd(&wt, &["clone", "-q", kind, upstream.to_str().unwrap(), clone.to_str().unwrap()]);
+        let commit = git_cmd(&clone, &["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "tagged"]);
+        git_cmd(&clone, &["tag", "kept", &commit]);
+        assert_discard_refused(&rig, "run-nested-3", &repo, &wt, folder);
+        assert_eq!(git_cmd(&clone, &["rev-parse", "kept"]), commit);
+        std::fs::remove_dir_all(&clone).unwrap();
+    }
+}
+
+#[test]
+fn discard_is_refused_while_a_nested_repository_has_no_commit_yet() {
+    let (rig, _work, repo, wt) = run_with_submodule("run-nested-4");
+    let lib = wt.join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    init_repo(&lib);
+    std::fs::write(lib.join("draft.rs"), "draft\n").unwrap();
+    assert_discard_refused(&rig, "run-nested-4", &repo, &wt, "lib");
+}
+
+#[test]
+fn discard_is_refused_while_a_submodule_has_a_commit_nobody_else_has() {
+    let (rig, _work, repo, wt) = run_with_submodule("run-sub-1");
+    git_cmd(&wt, &["-c", "protocol.file.allow=always", "submodule", "update", "-q", "--init"]);
+    let sub = wt.join("sub");
+    let commit = commit_in(&sub);
+    assert_discard_refused(&rig, "run-sub-1", &repo, &wt, "sub");
+    assert_eq!(git_cmd(&sub, &["rev-parse", "HEAD"]), commit);
+
+    // Its folder emptied: the commit is now only in the git data that goes with the worktree.
+    let git_dir = std::path::PathBuf::from(git_cmd(&sub, &["rev-parse", "--absolute-git-dir"]));
+    git_cmd(&sub, &["tag", "kept"]);
+    git_cmd(&wt, &["submodule", "deinit", "-q", "-f", "sub"]);
+    git_cmd(&wt, &["reset", "-q", "--hard"]);
+    assert_discard_refused(&rig, "run-sub-1", &repo, &wt, "sub");
+    assert_eq!(git_cmd(&git_dir, &["rev-parse", "kept"]), commit);
+}
+
+#[test]
+fn discard_is_refused_while_the_folder_of_a_submodule_not_checked_out_holds_a_file() {
+    let (rig, _work, repo, wt) = run_with_submodule("run-sub-2");
+    let note = wt.join("sub").join("note.txt");
+    std::fs::write(&note, "note\n").unwrap();
+    assert_discard_refused(&rig, "run-sub-2", &repo, &wt, "sub");
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "note\n");
+}
+
+/// Linux only: the file systems of macOS and Windows have no such name.
+#[cfg(target_os = "linux")]
+#[test]
+fn discard_is_refused_while_the_folder_of_a_submodule_with_a_name_that_is_not_utf8_holds_a_file() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let (rig, _work, repo, wt) = run_with_submodule("run-sub-4");
+    let name = std::ffi::OsStr::from_bytes(b"sub\xff");
+    let mut link = format!("160000,{},", git_cmd(&wt, &["rev-parse", "HEAD:sub"])).into_bytes();
+    link.extend_from_slice(name.as_bytes());
+    let added = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(std::ffi::OsString::from_vec(link))
+        .status()
+        .unwrap();
+    assert!(added.success());
+    git_cmd(&wt, &["commit", "-q", "-m", "a submodule whose name is not UTF-8"]);
+    let note = wt.join(name).join("note.txt");
+    std::fs::create_dir_all(wt.join(name)).unwrap();
+    std::fs::write(&note, "note\n").unwrap();
+    assert_discard_refused(&rig, "run-sub-4", &repo, &wt, "sub\u{fffd}");
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "note\n");
+}
+
+#[test]
+fn discard_still_removes_a_worktree_whose_submodule_was_never_checked_out() {
+    let (rig, _work, repo, wt) = run_with_submodule("run-sub-3");
+    std::fs::write(wt.join("lib.rs"), "changed\n").unwrap();
+    std::fs::create_dir_all(wt.join("build/objects")).unwrap();
+    std::fs::write(wt.join("build/objects/a.o"), "x").unwrap();
+    // The names a bare repository has, but as ordinary files, and as folders beside an ordinary HEAD.
+    std::fs::create_dir_all(wt.join("notes")).unwrap();
+    std::fs::write(wt.join("notes/objects"), "objects\n").unwrap();
+    std::fs::write(wt.join("notes/refs"), "refs\n").unwrap();
+    for (file, text) in [("game/objects/a.txt", "a"), ("game/refs/b.txt", "b"), ("game/HEAD", "heading")] {
+        let file = wt.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let out = call(&rig, "POST", "/api/automations/runs/run-sub-3/discard", &[], Value::Null);
+    assert_eq!(out.status, 200, "{:?}", out.body);
+    assert!(!wt.exists());
+    for (file, text) in [("lib.rs", "changed"), ("notes/objects", "objects"), ("notes/refs", "refs"), ("game/HEAD", "heading")] {
+        assert_eq!(git_cmd(&repo, &["show", &format!("refs/ragon/snapshots/run-sub-3:{file}")]), text);
+    }
+}
+
 #[test]
 fn discard_keeps_a_branch_tip_that_differs_from_the_worktree_head() {
     let (rig, _work, repo, wt) = managed_rig("run-4");

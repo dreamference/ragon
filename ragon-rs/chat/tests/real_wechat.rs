@@ -114,7 +114,8 @@ async fn start(fx: &real::Fixture, stand: &Ilink) -> mpsc::UnboundedSender<ragon
     std::mem::forget(events);
     let api = IlinkApi::new(&root, TOKEN);
     let shared: SharedRef = Arc::default();
-    tokio::spawn(Renderer::new(api.clone(), home.clone(), shared.clone()).run(out_rx));
+    // Both know that the node has accounts, as in `ragon chat wechat`: an answer goes only to whom the poller admitted.
+    tokio::spawn(Renderer::new(api.clone(), home.clone(), shared.clone()).with_accounts(true).run(out_rx));
     let poller = Poller::new(api, &config, home, inbound.clone(), shared).with_accounts(true);
     tokio::spawn(poller.run());
     // The links sign in first (see real_web.rs).

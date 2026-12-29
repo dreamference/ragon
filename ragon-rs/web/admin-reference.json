@@ -19800,6 +19800,23 @@
    "action": null
   },
   {
+   "path": "web public log",
+   "help": "The newest lines of the internet page's access log",
+   "options": [
+    {
+     "name": "--failures",
+     "dest": "failures",
+     "help": "Show only refused requests"
+    },
+    {
+     "name": "--lines",
+     "dest": "lines",
+     "help": "How many of the newest lines (default: 100)"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "web public status",
    "help": "The certificate, the setting, the timer",
    "options": [],
@@ -19826,6 +19843,18 @@
   {
    "path": "web public allow",
    "help": "Lift an account's internet bar",
+   "options": [
+    {
+     "name": "user",
+     "dest": "user",
+     "help": "The account name"
+    }
+   ],
+   "action": null
+  },
+  {
+   "path": "web public unlock",
+   "help": "Lift an account's sign-in lockout",
    "options": [
     {
      "name": "user",

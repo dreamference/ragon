@@ -6,17 +6,15 @@ model, no network beyond loopback.
 """
 
 import asyncio
-import base64
 import contextlib
-import json
 import os
 import subprocess
 import sys
 import time
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from bound_home import sign_in
 from test_cloud_gate_routes import (
     GOOD,
     SPOOL_POSIX,
@@ -83,25 +81,6 @@ class Checkout:
         return [line[3:] for line in self.git("status", "--porcelain").splitlines()]
 
 
-def sign_in(codex_home: Path) -> None:
-    """The client's file-backed sign-in, with the gate's test key as its token."""
-    codex_home.mkdir(parents=True)
-    claims = {"https://api.openai.com/auth": {"chatgpt_account_id": "fixture"}}
-    payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
-    tokens = {
-        "id_token": f"eyJ0eXAiOiJKV1QifQ.{payload}.fixture",
-        "access_token": ALICE,
-        "refresh_token": "fixture",
-        "account_id": "fixture",
-    }
-    document = {
-        "auth_mode": "chatgpt",
-        "tokens": tokens,
-        "last_refresh": datetime.now(UTC).isoformat(),
-    }
-    (codex_home / "auth.json").write_text(json.dumps(document), encoding="utf-8")
-
-
 @contextlib.asynccontextmanager
 async def submitted(tmp_path, checkout, patches, *, switched_on=True, before_report=None):
     """Submit with two attempts, report `patches` for them in order; yield the client's `cloud`.
@@ -109,20 +88,21 @@ async def submitted(tmp_path, checkout, patches, *, switched_on=True, before_rep
     `before_report` is awaited with the same `cloud` while no attempt has been reported.
     """
     codex_home = tmp_path / "cli" / "codex"
-    sign_in(codex_home)
     async with cluster(tmp_path) as c:
         turn_on(c, "P", "S")
+        sign_in(codex_home, ALICE, "P", Path(c.cas["P"]))
         state = c.nodes["P"]["state"]
         (state / mgc.STORE_DIR).mkdir(mode=0o700, exist_ok=True)
         if switched_on:
             set_remote_sessions(state, True)
-        gate = f"http://127.0.0.1:{c.nodes['P']['port']}"
+        gate = f"https://localhost:{c.nodes['P']['port']}"
         env = {
             "PATH": os.environ["PATH"],
             "HOME": str(tmp_path / "cli"),
             "CODEX_HOME": str(codex_home),
             "DREAMFERENCE_VLLM_HOST": gate,
             "CODEX_CLOUD_TASKS_BASE_URL": gate + "/backend-api",
+            "SSL_CERT_FILE": c.cas["P"],
         }
 
         async def cloud(*args):

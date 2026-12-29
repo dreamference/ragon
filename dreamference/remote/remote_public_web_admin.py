@@ -1,6 +1,18 @@
 """Read certificate status and run scheduled renewal and expiry notices (PW3)."""
 
-from typing import Final
+import collections
+import contextlib
+import heapq
+import itertools
+import json
+import operator
+import os
+import re
+import stat
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any, Final
 
 from dreamference.remote.remote_public_route_error import PublicRouteError
 from dreamference.remote.remote_public_web_certificate import PublicWebCertificate
@@ -13,7 +25,20 @@ from dreamference.remote.remote_public_web_timer import PublicWebTimer
 
 EXIT_OK: Final[int] = 0
 EXIT_FAILED: Final[int] = 1
+# The web server's access log of the internet page (`public_log::FOLDER`).
+ACCESS_LOG: Final[str] = ".local/state/dreamference/web-public"
+# How many UTC days of it are kept (`public_log::KEPT_DAYS`).
+ACCESS_LOG_DAYS: Final[int] = 30
 OUTCOME_FAILED: Final[str] = "failed"
+
+DAY_SECONDS: Final = 86_400
+LOGIN_ROUTE: Final = "/auth/login"
+ERROR_STATUS: Final = 400
+REFUSAL_SUMMARY: Final = "RefusedSummary"
+LOG_NAME: Final = re.compile(
+    r"access-(0|[1-9][0-9]{0,11})(?:\.failed|(?:\.counts-(?:[01][0-9]|2[0-3]))?\.(?:older|recent))?\.jsonl"
+)
+POSIX: Final = "posix"
 
 
 class PublicWebAdmin:
@@ -42,9 +67,214 @@ class PublicWebAdmin:
             print(f"The public page is off: {error}")
             return None
 
+    @staticmethod
+    def _read_events(root: int, name: str, since: int) -> Iterator[dict[str, Any]]:
+        # Match the native writer while it appends a row or updates a repetition count.
+        import fcntl
+
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        with os.fdopen(os.open(name, flags, dir_fd=root), encoding="utf-8") as lines:
+            metadata = os.fstat(lines.fileno())
+            if (
+                not stat.S_ISREG(metadata.st_mode)
+                or metadata.st_mode & 0o077
+                or metadata.st_nlink != 1
+                or metadata.st_uid != os.geteuid()
+            ):
+                raise OSError("the access log is not a private regular file")
+            while True:
+                fcntl.flock(lines, fcntl.LOCK_SH)
+                try:
+                    line = lines.readline()
+                finally:
+                    fcntl.flock(lines, fcntl.LOCK_UN)
+                if not line:
+                    return
+                event = json.loads(line)
+                if (
+                    isinstance(event, dict)
+                    and isinstance(event.get("time"), int)
+                    and event["time"] >= since
+                ):
+                    yield event
+
+    @staticmethod
+    def _log_days(root: int | Path, since: int) -> list[tuple[int, str]]:
+        days = []
+        with os.scandir(root) as entries:
+            for entry in entries:
+                match = LOG_NAME.fullmatch(entry.name)
+                if match and (day := int(match[1])) >= since // DAY_SECONDS:
+                    days.append((day, entry.name))
+        return sorted(days)
+
+    @classmethod
+    def _ordered_events(
+        cls, root: int | Path, since: int, read: Callable[[str], Iterator[dict[str, Any]]]
+    ) -> Iterator[dict[str, Any]]:
+        # Open at most one day's segments at once.
+        for _, entries in itertools.groupby(cls._log_days(root, since), key=operator.itemgetter(0)):
+            yield from heapq.merge(
+                *(read(name) for _, name in entries), key=operator.itemgetter("time")
+            )
+
+    @classmethod
+    def _windows_events(cls, folder: Path, since: int) -> Iterator[dict[str, Any]]:
+        from dreamference.node.service_key import is_private_path
+
+        def read(name: str) -> Iterator[dict[str, Any]]:
+            path = folder / name
+            with path.open(encoding="utf-8") as lines:
+                info = os.fstat(lines.fileno())
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_nlink != 1
+                    or not os.path.samestat(info, path.lstat())
+                    or not is_private_path(path)
+                ):
+                    raise OSError("the access log is not a private regular file")
+                yield from cls._dated_events(lines, since)
+
+        yield from cls._ordered_events(folder, since, read)
+
+    @staticmethod
+    def _dated_events(lines: Iterator[str], since: int) -> Iterator[dict[str, Any]]:
+        for line in lines:
+            event = json.loads(line)
+            if (
+                isinstance(event, dict)
+                and isinstance(event.get("time"), int)
+                and event["time"] >= since
+            ):
+                yield event
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _private_folder() -> Iterator[int | Path | None]:
+        """The log's folder, open and checked before anything in it is touched; None if absent."""
+        folder = Path.home() / ACCESS_LOG
+        if os.name != POSIX:
+            from dreamference.node.service_key import is_private_path
+
+            if not folder.exists():
+                yield None
+                return
+            reparse_point = stat.FILE_ATTRIBUTE_REPARSE_POINT
+            attributes = getattr(folder.lstat(), "st_file_attributes", reparse_point)
+            if attributes & reparse_point or not is_private_path(folder):
+                raise OSError("the access log directory is not private")
+            yield folder
+            return
+        try:
+            root = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            yield None
+            return
+        try:
+            metadata = os.fstat(root)
+            if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
+                raise OSError("the access log directory is not private")
+            yield root
+        finally:
+            os.close(root)
+
+    @classmethod
+    def _events(cls, since: int) -> Iterator[dict[str, Any]]:
+        with cls._private_folder() as root:
+            yield from cls._folder_events(root, since)
+
+    @classmethod
+    def _folder_events(cls, root: int | Path | None, since: int) -> Iterator[dict[str, Any]]:
+        if root is None:
+            return
+        if isinstance(root, Path):
+            yield from cls._windows_events(root, since)
+            return
+
+        def read(name: str) -> Iterator[dict[str, Any]]:
+            try:
+                yield from cls._read_events(root, name, since)
+            except FileNotFoundError:
+                return  # Retention may have removed this day since enumeration.
+
+        yield from cls._ordered_events(root, since, read)
+
+    @staticmethod
+    def _failed(event: dict[str, Any]) -> bool:
+        return bool(
+            event.get("reason") == REFUSAL_SUMMARY or event.get("status", 0) >= ERROR_STATUS
+        )
+
+    @classmethod
+    def _remove_expired(cls, root: int | Path | None, oldest: int) -> bool:
+        """Removes the files of the days before `oldest`; False when one could not be removed.
+
+        Nothing is removed on Windows: there the checked folder is known by its path only, which may
+        name another folder by the time a file in it is removed.
+        """
+        if not isinstance(root, int):
+            return True
+        removed = True
+        for day, name in cls._log_days(root, 0):
+            if day >= oldest:
+                break
+            try:
+                os.unlink(name, dir_fd=root)
+            except FileNotFoundError:
+                continue  # The web server removed it first.
+            except OSError as error:
+                path = Path.home() / ACCESS_LOG / name
+                print(
+                    f"{path} is past its {ACCESS_LOG_DAYS} days and could not be removed: {error}"
+                )
+                removed = False
+        return removed
+
+    def log(self, *, failures: bool, lines: int) -> int:
+        """`ragon-admin web public log`: the newest records of the access log, oldest first (PW-47).
+
+        What is past its days is never shown, and removed first (not on Windows): the web server,
+        which does the same on a timer, may not have run since.
+        """
+        oldest = int(time.time()) // DAY_SECONDS - (ACCESS_LOG_DAYS - 1)
+        newest: collections.deque[str] = collections.deque(maxlen=max(lines, 0))
+        found = False
+        try:
+            with self._private_folder() as root:
+                removed = self._remove_expired(root, oldest)
+                events = self._folder_events(root, oldest * DAY_SECONDS)
+                for event in filter(self._failed, events) if failures else events:
+                    found = True
+                    newest.append(json.dumps(event, ensure_ascii=True))
+        except (OSError, ValueError, TypeError) as error:
+            print(f"Could not read the public access log: {error}")
+            return EXIT_FAILED
+        kind = "refused request" if failures else "request"
+        if newest:
+            print("\n".join(newest))
+        elif not found:
+            print(f"No {kind} from the internet has been logged.")
+        return EXIT_OK if removed else EXIT_FAILED
+
+    def _show_counts(self) -> None:
+        failed = locked = 0
+        try:
+            now = int(time.time())
+            for event in self._events(now - DAY_SECONDS):
+                if event["time"] > now:
+                    continue
+                if event.get("route") == LOGIN_ROUTE and self._failed(event):
+                    failed += int(event.get("count", 1))
+                locked += event.get("lockout") is True
+        except (OSError, ValueError, TypeError) as error:
+            print(f"Could not read the public access log: {error}")
+        else:
+            print(f"Last 24 hours: {failed} failed sign-ins, {locked} lockouts")
+
     def status(self) -> int:
         """Prints the lines of the page's certificate, "expired" first, then the setting and the timer."""
         if self.switch.close_if_airgapped():
+            self._show_counts()
             return EXIT_OK
         current = self._current()
         if current is None:
@@ -56,6 +286,7 @@ class PublicWebAdmin:
             if self.switch.closed_marker.is_file():
                 print("`/airgapped on` closed the public page.")
             print("The public page is off. `ragon-admin web public enable` turns it on.")
+            self._show_counts()
             return EXIT_OK
         name, staging = current
         report = self.certificate.report(name, staging=staging)
@@ -66,6 +297,7 @@ class PublicWebAdmin:
         print(f"route tunnel: {self.switch.tunnel.state()}")
         if PublicWebLaunchd.here():
             print(f"note: {SLEEP_NOTE}")
+        self._show_counts()
         return EXIT_OK
 
     def deny(self, user: str, store: PublicWebStore | None = None) -> int:
@@ -79,6 +311,16 @@ class PublicWebAdmin:
     def allow(self, user: str, store: PublicWebStore | None = None) -> int:
         """`ragon-admin web public allow <user>`: lifts the internet bar; ended sessions stay ended."""
         return self._bar(user, False, store or PublicWebStore())
+
+    def unlock(self, user: str, store: PublicWebStore | None = None) -> int:
+        """`ragon-admin web public unlock <user>`: lifts the sign-in lockout (PW-43, PW-53)."""
+        try:
+            key = (store or PublicWebStore()).request_unlock(user)
+        except (OSError, PublicRouteError) as error:
+            print(f"Not unlocked: {error}")
+            return EXIT_FAILED
+        print(f"{key} is unlocked at its next sign-in from the internet")
+        return EXIT_OK
 
     @staticmethod
     def _bar(user: str, barred: bool, store: PublicWebStore) -> int:

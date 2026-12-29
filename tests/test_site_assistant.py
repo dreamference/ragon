@@ -839,7 +839,8 @@ def test_a_sentence_on_the_air_gap_or_on_32_gb_comes_with_its_condition(
         if AIR_GAP.search(said):
             text = _alone(site, passage, tmp_path)
             assert "MCP servers you configured" in text, said
-            assert "sends your prompt to a node it finds" in text, said
+            assert "looks for one on your local network" in " ".join(text.split()), said
+            assert "asks before it uses it" in text, said
             seen["air"] += 1
         if SMALL.search(said):
             text = _alone(site, passage, tmp_path)

@@ -5486,6 +5486,7 @@ async fn repo_access(
             if let Err(resp) = consume_mutation_nonce(&server, &mreq, "access") {
                 return resp;
             }
+            crate::public_log::admin_action("full-access");
             server.chat_repos.grant_full_access(&mreq.record.thread);
             json_response(StatusCode::OK, json!({ "level": "full" }))
         }
@@ -10896,20 +10897,22 @@ mod tests {
         assert_eq!(st, StatusCode::BAD_REQUEST);
 
         // 5. Granted with the exact text using the SAME unconsumed nonce, and shown in /state.
-        let (st, res, body) = post_json(
-            &server,
-            &cookie,
-            "/api/repos/access",
-            json!({
-                "thread": thread,
-                "level": "full",
-                "typed": "FULL ACCESS org/widget",
-                "confirm": nonce,
-            }),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK, "{body}");
-        assert_eq!(res["level"], "full");
+        let log = s.dir.join("public-audit");
+        let router = crate::public_log::logged(server::router(server.clone()), log.clone(), None, Default::default());
+        let request = Request::post("/api/repos/access")
+            .header(header::HOST, HOST).header(header::ORIGIN, ORIGIN).header(header::COOKIE, &cookie)
+            .body(Body::from(json!({
+                "thread": thread, "level": "full", "typed": "FULL ACCESS org/widget", "confirm": nonce,
+            }).to_string())).unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["level"], "full");
+        let file = std::fs::read_dir(log).unwrap().next().unwrap().unwrap().path();
+        let entry: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(entry["route"], "/api/repos/access");
+        assert_eq!(entry["status"], 200);
+        assert_eq!(entry["action"], "full-access");
         assert!(server.chat_repos.is_full_access_granted(&thread));
 
         let (st, state_granted, body) = get_json(

@@ -1,6 +1,5 @@
 """The command line and environment a cloud task's process runs with (RS-1)."""
 
-import json
 import os
 import shutil
 import sys
@@ -11,7 +10,6 @@ from dreamference.remote import cloud_task_platform as plat
 from dreamference.remote.cloud_task_rules import (
     IMAGE,
     KEPT_ENV,
-    PLACEHOLDER,
     TASK_HOME,
     TASK_LABEL,
     WINDOWS,
@@ -95,24 +93,15 @@ class Sandbox:
             return False
         return False
 
-    def prepare(self, space: Space, token: str | None) -> None:
-        """Give the relay the task's token, and the task a placeholder for it in its own home.
+    def prepare(self, token: str | None) -> None:
+        """Give the relay the task's token; the task's own home holds no sign-in.
 
-        `ragon` asks for a sign-in when it has none. What it gets is worth nothing: everything in the
-        task's folders can be read by the task and end up in its diff.
+        Everything in the task's folders can be read by the task and end up in its diff.
 
         Raises:
-            OSError: When the file cannot be written.
             ValueError: When the worker has not started.
         """
-        if token is None:
-            return
-        folder = space.home / ".ragon"
-        folder.mkdir(mode=0o700)
-        path = folder / "auth.json"  # new, never a file or link that was there
-        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as handle:
-            json.dump({"OPENAI_API_KEY": PLACEHOLDER}, handle)
-        if self.worker is not None:
+        if token is not None and self.worker is not None:
             self.worker.sign_in(token)
 
     def runtime_environment(self, space: Space) -> dict[str, str]:

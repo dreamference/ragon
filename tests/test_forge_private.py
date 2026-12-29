@@ -8,7 +8,9 @@ mirror on a private repository, and the mirror job, pointed at a local bare stan
 sends a shared repository's branches and never the private one's.
 """
 
+import argparse
 import os
+import shlex
 import socket
 import subprocess
 import sys
@@ -16,6 +18,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import THROWAWAY_FORGE_ID
 
 from dreamference.forge import (
     ForgeAccounts,
@@ -26,6 +29,8 @@ from dreamference.forge import (
     ForgeSettings,
     forge_github_mirror,
 )
+from dreamference.forge.forge_command import ForgeCommand
+from dreamference.forge.forge_service import UNIT, ForgeService
 
 PRIVATE = {
     "full_name": "dreamference/archive-pre-rewrite",
@@ -198,7 +203,7 @@ def free_port() -> int:
 
 
 @pytest.fixture
-def throwaway_forge(tmp_path, monkeypatch):
+def throwaway_forge(monkeypatch, request):
     """A Forgejo of the pinned image on free loopback ports, removed afterwards."""
     if os.environ.get("RAGON_FORGE_CONTAINER_TESTS") != "1":
         # A release-gate run (RAGON_RELEASE_GATE=1, the forge-container workflow) must run the
@@ -213,13 +218,15 @@ def throwaway_forge(tmp_path, monkeypatch):
     monkeypatch.setattr(ForgeContainer, "network", name)
     monkeypatch.setattr(ForgeContainer, "http_port", free_port())
     monkeypatch.setattr(ForgeContainer, "ssh_port", free_port())
-    data = tmp_path / "data"
+    data = ForgeSettings.make_private_dirs()
     ForgeAppIni.write(data, "forge-test", "record")
     assert ForgeContainer.ensure_image() and ForgeContainer.ensure_network()
     argv = ForgeContainer.run_arguments(data, [])
     argv.insert(2, "-d")
     try:
-        assert subprocess.run(argv, capture_output=True, text=True, check=False).returncode == 0
+        started = subprocess.run(argv, capture_output=True, text=True, check=False)
+        assert started.returncode == 0, started.stderr
+        request.node.stash[THROWAWAY_FORGE_ID] = started.stdout.strip()
         assert ForgeContainer.wait_until_answering(120)
         ready, _ = ForgeAccounts.ensure()
         assert ready
@@ -229,6 +236,41 @@ def throwaway_forge(tmp_path, monkeypatch):
         subprocess.run(["docker", "network", "rm", name], capture_output=True, check=False)
         # The container wrote as the image's user; clear what it left before pytest's cleanup.
         subprocess.run(["chmod", "-R", "u+rwX", str(data)], capture_output=True, check=False)
+
+
+@pytest.mark.forge_container
+def test_the_running_forge_survives_a_second_accounts_service(
+    throwaway_forge, request, tmp_path, monkeypatch, capsys
+):
+    data = throwaway_forge
+    first_id = request.node.stash[THROWAWAY_FORGE_ID]
+    first_state = ForgeSettings.state()
+    marker = ForgeSettings.share_dir() / "native-fixture-marker"
+    marker.write_text("first account's state")
+    assert ForgeContainer.running()
+
+    second_home = tmp_path / "second account"
+    second_home.mkdir()
+    with monkeypatch.context() as second:
+        second.setenv("HOME", str(second_home))
+        unit = ForgeService.units()[UNIT]
+        assert "ExecStartPre=" not in unit
+        parser = argparse.ArgumentParser()
+        ForgeCommand.add_parser(parser.add_subparsers())
+        for directive, expected in (("ExecStart", 1), ("ExecStop", 0)):
+            command = next(line for line in unit.splitlines() if line.startswith(directive + "="))
+            args = parser.parse_args(shlex.split(command.split("=", 1)[1])[1:])
+            assert ForgeCommand.dispatch(args) == expected
+        assert ForgeContainer.name in capsys.readouterr().err
+        assert not ForgeContainer.running()
+
+    result = ForgeContainer.docker(
+        ["inspect", "-f", "{{.Id}} {{.State.Running}}", ForgeContainer.name]
+    )
+    assert result.stdout.strip() == f"{first_id} true"
+    assert ForgeSettings.data_dir() == data and ForgeSettings.state() == first_state
+    assert marker.read_text() == "first account's state"
+    assert ForgeContainer.api("GET", "/user", ForgeAccounts.admin_token())[0] == 200
 
 
 @pytest.mark.forge_container

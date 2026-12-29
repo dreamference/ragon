@@ -215,28 +215,28 @@ def user_env(env: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in env.items() if key not in API_KEY_VARS}
 
 
+def _document(path: Path) -> dict[str, object]:
+    try:
+        document = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return document if isinstance(document, dict) else {}
+
+
 def has_served_account(codex_home: Path) -> bool:
-    """Whether `ragon web` can resolve the account `codex_home` serves (`served-account.json` or `auth.json`)."""
-    for candidate in (codex_home / "web" / SERVED_ACCOUNT_FILE, codex_home / "auth.json"):
-        try:
-            document = json.loads(candidate.read_text())
-        except (OSError, ValueError):
-            continue
-        if candidate.name == SERVED_ACCOUNT_FILE:
-            user_id = document.get("user_id") if isinstance(document, dict) else None
-            if user_id not in (None, ""):
-                return True
-            continue
-        active = document.get("active") if isinstance(document, dict) else None
-        entries = document.get("entries") if isinstance(document, dict) else None
-        entry = (
-            entries.get(active) if isinstance(active, str) and isinstance(entries, dict) else None
-        )
-        tokens = entry.get("tokens") if isinstance(entry, dict) else None
-        account_id = tokens.get("account_id") if isinstance(tokens, dict) else None
-        if isinstance(account_id, str) and account_id:
-            return True
-    return False
+    """Whether `ragon web` can resolve the account `codex_home` serves.
+
+    It is named by `served-account.json`, or by the one plain sign-in in `auth.json` together with
+    the primary that the record beside it is bound to.
+    """
+    if _document(codex_home / "web" / SERVED_ACCOUNT_FILE).get("user_id") not in (None, ""):
+        return True
+    record, entry = _document(codex_home / "primary.json"), _document(codex_home / "auth.json")
+    if record.get("kind") != "account" or not record.get("primary_id") or "version" in entry:
+        return False
+    tokens = entry.get("tokens")
+    account_id = tokens.get("account_id") if isinstance(tokens, dict) else None
+    return isinstance(account_id, str) and bool(account_id)
 
 
 def bound_user(codex_home: Path, kind: str, identity: int) -> str | None:

@@ -10,6 +10,7 @@ import atexit
 import contextlib
 import functools
 import ipaddress
+import itertools
 import os
 import re
 import shutil
@@ -167,6 +168,45 @@ def _wake_event_loops_without_send() -> None:
 
 
 _wake_event_loops_without_send()
+
+
+@pytest.fixture
+def fresh_log_writer():
+    """The process's log writer as at a program's start; what an earlier test left in it is put back."""
+    from dreamference.config.log_sampler import LogSampler
+    from dreamference.config.setup_logging import ragon_log
+
+    fresh = {
+        "component": "",
+        "sink": None,
+        "redactor": ragon_log.redactor,
+        "limit": -1,
+        "sampler": LogSampler(),
+        "queue_drops": 0,
+        "io_drops": 0,
+        "retry_at": 0.0,
+    }
+    ragon_log.flush()
+    saved = {key: getattr(ragon_log, key) for key in fresh}
+    for key, value in fresh.items():
+        setattr(ragon_log, key, value)
+    yield ragon_log
+    ragon_log.flush()
+    active = ragon_log.sink
+    for key, value in saved.items():
+        setattr(ragon_log, key, value)
+    if active is not None and active is not saved["sink"]:
+        active.close()
+
+
+@pytest.fixture
+def log_in_file(fresh_log_writer, monkeypatch):
+    """A command logs to its file, as on a terminal, whatever started the tests; flush before looking."""
+    for name in ("JOURNAL_STREAM", "RAGON_LOG", "RAGON_LOG_SINK"):
+        monkeypatch.delenv(name, raising=False)
+    exists = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda p: str(p) != "/.dockerenv" and exists(p))
+    return fresh_log_writer
 
 
 @pytest.fixture(autouse=True)
@@ -701,6 +741,7 @@ def _refuse_real_dockerd_socket(monkeypatch):
 # name its own container, network or image pin, never the node's forge (`ragon-forge`).
 FORGE_CONTAINER_MARK: str = "forge_container"
 THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
+THROWAWAY_FORGE_ID = pytest.StashKey[str]()
 
 
 UPDATE_CONTAINER_MARK: str = "update_container"
@@ -755,7 +796,14 @@ def _throwaway_forge(request, argv) -> bool:
     words = [str(w) for w in argv]
     if any(w == "ragon-forge" or w.startswith("ragon-forge:") for w in words):
         return False
-    return any(THROWAWAY_FORGE_PREFIX in w for w in words) or words[1:2] == ["pull"]
+    return (
+        any(THROWAWAY_FORGE_PREFIX in w for w in words)
+        or words[1:2] == ["pull"]
+        or (
+            words[1:2] == ["exec"]
+            and words[2:3] == [request.node.stash.get(THROWAWAY_FORGE_ID, "")]
+        )
+    )
 
 
 # The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
@@ -4242,6 +4290,7 @@ class FakeDocker:
     def __init__(self, images=("busybox",)):
         self.images, self.up, self.calls = list(images), False, []
         self.stopped = self.mine = False
+        self.data = ""  # what is mounted as the container's data folder
         self.can_pull = True
 
     def __call__(self, *argv):
@@ -4254,16 +4303,22 @@ class FakeDocker:
         elif argv[0] == "inspect":
             if not (self.up or self.stopped):
                 code = 1
-            elif "Labels" in argv[2]:
+            elif "Labels" in (asked := argv[argv.index("-f") + 1]):
                 out = "1" if self.mine else ""
             else:
-                out = "true" if self.up else "false"
+                from dreamference.forge.forge_container import DATA_MOUNT_FORMAT
+
+                out = asked.replace("{{.Id}}", "f" * 64)
+                out = out.replace("{{.State.Running}}", "true" if self.up else "false")
+                out = out.replace(DATA_MOUNT_FORMAT, self.data)
         elif argv[0] == "pull":
             code = 0 if self.can_pull else 1
             if self.can_pull:
                 self.images.append(argv[1])
         elif argv[0] == "run":
             self.up = self.mine = True
+            mounts = [value for flag, value in itertools.pairwise(argv) if flag == "-v"]
+            self.data = next((m.rpartition(":")[0] for m in mounts if m.endswith("/gitea")), "")
         elif argv[0] == "rm":
             self.up = self.stopped = False
         return subprocess.CompletedProcess(argv, code, out, "")

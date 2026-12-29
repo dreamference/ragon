@@ -17,7 +17,6 @@ import { composePrompt } from "./ask";
 import { listSnapshots, undo } from "./desk-undo";
 import { docsAdd, docsStatus } from "./docs";
 import { addTask } from "./night";
-import { Nodes } from "./nodes";
 import { command } from "./platform";
 import { holderStandIn, nodeScript } from "./test-ragon";
 
@@ -398,14 +397,10 @@ describe("a time limit on a call through a shell", () => {
         expect(holder.started()).toHaveLength(2);
       });
 
-      it("the account, the nodes, tonight's tasks, the documents and a prompt", async () => {
-        const node = JSON.stringify({ thisMachine: "client", nodes: [{ name: "n1", choice: "n1" }] });
-        lose({ says, prints: "done\n", errors: "first\nlast\n", well: { when: "node list", prints: node } });
-        const nodes = new Nodes();
-        await nodes.list(ragon);
+      it("the account, tonight's tasks, the documents and a prompt", async () => {
+        lose({ says, prints: "done\n", errors: "first\nlast\n" });
         const printed = " It had printed: last";
         expect(await reason(runRagon(ragon, ["login"], process.env))).toBe(`${why} Look at the sign-in state.${printed}`);
-        expect(await reason(nodes.use(ragon, "n1"))).toBe(`${why} Look at which node is in use.${printed}`);
         expect(await reason(addTask(ragon, dir, "tidy up", null))).toBe(`${why} Look at the list of tasks.${printed}`);
         expect(await reason(docsAdd(ragon, dir))).toBe(`${why} Look at the folders and their state in Your documents.${printed}`);
         expect(await reason(docsStatus(ragon))).toBe(`${why} It only reads, so it changed nothing.${printed}`);
