@@ -17,6 +17,9 @@ names=(
     discard_is_refused_while_the_folder_of_a_submodule_not_checked_out_holds_a_file
     discard_still_removes_a_worktree_whose_submodule_was_never_checked_out
 )
+# The file systems of macOS have no such name.
+[[ $(uname -s) != Linux ]] ||
+    names+=(discard_is_refused_while_the_folder_of_a_submodule_with_a_name_that_is_not_utf8_holds_a_file)
 CARGO_TARGET_DIR="$fixture/target" CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-4}" \
     cargo test --manifest-path ragon-rs/automations-sched/Cargo.toml --test api -- --exact "${names[@]}" > "$log" 2>&1 ||
     { tail -n 40 "$log"; exit 1; }
