@@ -748,6 +748,9 @@ fn collect_tree(
 /// Remember the changes already present. The prompt hook handles successive turns, including
 /// those in a resumed session. SessionStart remains the fallback for launches with only that hook.
 fn remember_start(event: Event, data: &Value, session: &str, cwd: &Path, store: &Store, limit: Option<Instant>, private: &[&Path]) {
+    if data["agent_id"].is_string() {
+        return;
+    }
     let turn = data["turn_id"].as_str().filter(|turn| !turn.is_empty());
     let by = Instant::now() + START_LIMIT;
     let by = limit.map_or(by, |limit| limit.min(by));
