@@ -158,6 +158,12 @@ table! {
         "El inicio de sesión de la empresa tardó demasiado. Empiece de nuevo.",
         "Die Firmenanmeldung hat zu lange gedauert. Bitte neu beginnen.",
         "La connexion d'entreprise a pris trop de temps. Recommencez."],
+    CompanyInvalidReply => [
+        "The server's sign-in reply could not be read.",
+        "Não foi possível ler a resposta de entrada do servidor.",
+        "No se pudo leer la respuesta de inicio de sesión del servidor.",
+        "Die Anmeldeantwort des Servers konnte nicht gelesen werden.",
+        "Impossible de lire la réponse de connexion du serveur."],
     CompanyDenied => [
         "The company sign-in was refused or cancelled.",
         "A entrada pela empresa foi recusada ou cancelada.",
