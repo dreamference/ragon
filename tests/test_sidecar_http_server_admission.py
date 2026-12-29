@@ -14,13 +14,14 @@ from dreamference.chat import sidecar_http_server
 from dreamference.chat.sidecar_http_server import BUSY, BUSY_BODY, SidecarHTTPServer
 
 REQUEST = b"GET / HTTP/1.0\r\n\r\n"
+WAIT_SECONDS = 60
 
 
 def _handler(entered: threading.Event, release: threading.Event) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
             entered.set()
-            release.wait(5)
+            assert release.wait(WAIT_SECONDS), "the test never released the admitted handler"
             self.send_response(200)
             self.send_header("Content-Length", "2")
             self.end_headers()
@@ -59,7 +60,7 @@ def _read_reply(conn: socket.socket, got_data: threading.Event | None = None) ->
 
 
 def _ask(address: tuple[str, int], got_data: threading.Event | None = None) -> bytes:
-    with socket.create_connection(address, timeout=3) as conn:
+    with socket.create_connection(address, timeout=WAIT_SECONDS) as conn:
         conn.sendall(REQUEST)
         return _read_reply(conn, got_data)
 
@@ -75,24 +76,34 @@ def test_busy_reply_is_a_well_formed_503_with_matching_length():
 def test_second_connection_is_refused_while_one_is_running_then_slot_is_freed(monkeypatch):
     monkeypatch.setattr(sidecar_http_server, "ADMISSION_SECONDS", 0.05)
     entered, release = threading.Event(), threading.Event()
-    server = SidecarHTTPServer(("127.0.0.1", 0), _handler(entered, release))
+    finished = threading.Event()
+
+    class Recording(SidecarHTTPServer):
+        def process_request_thread(self, request, client_address):
+            super().process_request_thread(request, client_address)
+            finished.set()
+
+    server = Recording(("127.0.0.1", 0), _handler(entered, release))
     serving = threading.Thread(target=server.serve_forever, daemon=True)
     serving.start()
+    first: list[bytes] = []
+    asker = threading.Thread(target=lambda: first.append(_ask(server.server_address)))
+    asker.start()
     try:
-        first: list[bytes] = []
-        asker = threading.Thread(target=lambda: first.append(_ask(server.server_address)))
-        asker.start()
-        assert entered.wait(3)
+        assert entered.wait(WAIT_SECONDS)
         assert _ask(server.server_address) == BUSY
         release.set()
-        asker.join(5)
+        asker.join(WAIT_SECONDS)
         assert first and first[0].endswith(b"ok")
+        # A complete reply can arrive before worker cleanup releases the admission slot.
+        assert finished.wait(WAIT_SECONDS)
         # The admission lock was released: a later request is served, not refused.
         assert _ask(server.server_address).endswith(b"ok")
     finally:
         release.set()
         server.shutdown()
         server.server_close()
+        asker.join(WAIT_SECONDS)
         serving.join(3)
 
 
@@ -219,17 +230,18 @@ def test_a_refused_client_that_reads_late_still_gets_the_503_and_a_clean_close(m
     serving.start()
     threading.Thread(target=lambda: _ask(server.server_address), daemon=True).start()
     try:
-        assert entered.wait(3)
+        assert entered.wait(WAIT_SECONDS)
         unread.clear()
         closed.clear()
-        with socket.create_connection(server.server_address, timeout=3) as conn:
+        with socket.create_connection(server.server_address, timeout=WAIT_SECONDS) as conn:
             conn.sendall(b"POST / HTTP/1.0\r\nContent-Length: 100000\r\n\r\n" + b"x" * 100000)
-            time.sleep(0.5)  # reads late
+            conn.shutdown(socket.SHUT_WR)
+            # Read late by construction: the refusing worker has already closed its socket.
+            assert closed.wait(WAIT_SECONDS)
             raw = b""
             while chunk := conn.recv(65536):
                 raw += chunk
         assert raw == BUSY
-        assert closed.wait(3)
         assert unread == [b""], "the refused request was closed with bytes unread"
     finally:
         _stop(server, release, serving)
