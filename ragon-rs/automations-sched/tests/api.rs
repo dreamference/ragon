@@ -907,16 +907,52 @@ fn discard_is_refused_while_the_folder_of_a_submodule_not_checked_out_holds_a_fi
     assert_eq!(std::fs::read_to_string(note).unwrap(), "note\n");
 }
 
+/// Linux only: the file systems of macOS and Windows have no such name.
+#[cfg(target_os = "linux")]
+#[test]
+fn discard_is_refused_while_the_folder_of_a_submodule_with_a_name_that_is_not_utf8_holds_a_file() {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let (rig, _work, repo, wt) = run_with_submodule("run-sub-4");
+    let name = std::ffi::OsStr::from_bytes(b"sub\xff");
+    let mut link = format!("160000,{},", git_cmd(&wt, &["rev-parse", "HEAD:sub"])).into_bytes();
+    link.extend_from_slice(name.as_bytes());
+    let added = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&wt)
+        .args(["update-index", "--add", "--cacheinfo"])
+        .arg(std::ffi::OsString::from_vec(link))
+        .status()
+        .unwrap();
+    assert!(added.success());
+    git_cmd(&wt, &["commit", "-q", "-m", "a submodule whose name is not UTF-8"]);
+    let note = wt.join(name).join("note.txt");
+    std::fs::create_dir_all(wt.join(name)).unwrap();
+    std::fs::write(&note, "note\n").unwrap();
+    assert_discard_refused(&rig, "run-sub-4", &repo, &wt, "sub\u{fffd}");
+    assert_eq!(std::fs::read_to_string(note).unwrap(), "note\n");
+}
+
 #[test]
 fn discard_still_removes_a_worktree_whose_submodule_was_never_checked_out() {
     let (rig, _work, repo, wt) = run_with_submodule("run-sub-3");
     std::fs::write(wt.join("lib.rs"), "changed\n").unwrap();
     std::fs::create_dir_all(wt.join("build/objects")).unwrap();
     std::fs::write(wt.join("build/objects/a.o"), "x").unwrap();
+    // The names a bare repository has, but as ordinary files, and as folders beside an ordinary HEAD.
+    std::fs::create_dir_all(wt.join("notes")).unwrap();
+    std::fs::write(wt.join("notes/objects"), "objects\n").unwrap();
+    std::fs::write(wt.join("notes/refs"), "refs\n").unwrap();
+    for (file, text) in [("game/objects/a.txt", "a"), ("game/refs/b.txt", "b"), ("game/HEAD", "heading")] {
+        let file = wt.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
     let out = call(&rig, "POST", "/api/automations/runs/run-sub-3/discard", &[], Value::Null);
     assert_eq!(out.status, 200, "{:?}", out.body);
     assert!(!wt.exists());
-    assert_eq!(git_cmd(&repo, &["show", "refs/ragon/snapshots/run-sub-3:lib.rs"]), "changed");
+    for (file, text) in [("lib.rs", "changed"), ("notes/objects", "objects"), ("notes/refs", "refs"), ("game/HEAD", "heading")] {
+        assert_eq!(git_cmd(&repo, &["show", &format!("refs/ragon/snapshots/run-sub-3:{file}")]), text);
+    }
 }
 
 #[test]
