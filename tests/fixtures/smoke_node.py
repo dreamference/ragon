@@ -13,6 +13,7 @@ import threading
 from contextlib import closing
 
 from recorded_engine import RecordedEngine, chunks, completion
+from test_model_gate import stop_gate
 
 from dreamference.accounts import AccountsService, AccountsStore
 from dreamference.vllm_server.model_gate_service import ModelGateService
@@ -106,9 +107,7 @@ class Node:
         self.service.auth.cache.clear()
 
     def stop(self):
-        self.loop.call_soon_threadsafe(self.service.server.close)
-        self.loop.call_soon_threadsafe(self.loop.stop)
-        self.thread.join(10)
+        stop_gate(self.loop, self.thread, self.service)
         self.accounts.shutdown()
         self.accounts.server_close()
         self.engine.stop()
