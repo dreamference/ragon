@@ -219,7 +219,7 @@
   }
 
   function showSessions(data) {
-    currentSessions = list(data, "sessions");
+    currentSessions = list(data, "sessions").filter(function (s) { return !s.chat_kind; });
     fill("sessions", currentSessions.map(function (s) {
       var tr = document.createElement("tr");
       cell(tr, s.machine || "");
