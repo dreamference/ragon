@@ -611,3 +611,21 @@ def test_anonymous_install_prefers_browser_download_url_and_keeps_api_url_for_to
         "if (-not $Token -and $Asset.browser_download_url) "
         "{ $Asset.browser_download_url } else { $Asset.url }"
     ) in text
+
+
+def test_the_uninstall_knows_every_service_of_the_node() -> None:
+    """The real process list marks each service the node installs, so the uninstall does not refuse over one.
+
+    A process of the node's folder that is no known service stops the uninstall before anything is
+    removed. ragon-node-night was missing, and no Windows node with it could be removed.
+    """
+    text = INSTALL_PS1.read_text(encoding="utf-8")
+    made = set(re.findall(r'"\$NodeServiceName(-[a-z]+)"', text))
+    assert {"-jobs", "-night"} <= made
+    hook = text[text.index("            Processes = {") :]
+    names = re.search(r"\$Names = @\(([^)]*)\)", hook)
+    assert names is not None
+    assert "$NodeServiceName," in names.group(1)
+    known = set(re.findall(r'"\$NodeServiceName(-[a-z]+)"', names.group(1)))
+    assert made == known, f"unknown to the uninstall: {sorted(made - known)}"
+    assert '"RagonAdvisor"' in names.group(1)
