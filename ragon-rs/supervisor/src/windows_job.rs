@@ -9,7 +9,8 @@ use std::process::Child;
 
 use windows_sys::Win32::Foundation::{CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
-    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS, TH32CS_SNAPTHREAD, THREADENTRY32,
+    Thread32First, Thread32Next,
 };
 use windows_sys::Win32::System::IO::{CreateIoCompletionPort, GetQueuedCompletionStatus, OVERLAPPED};
 use windows_sys::Win32::System::JobObjects::{
@@ -293,6 +294,28 @@ impl Drop for Job {
     fn drop(&mut self) {
         // SAFETY: we own the handle. Closing it kills what is left in the job.
         unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// The number of the process that started `pid`. That one may have ended, and its number may be another
+/// process's by now: whoever relies on it compares when the two were created.
+pub(crate) fn parent(pid: u32) -> io::Result<u32> {
+    // SAFETY: the snapshot is closed before returning, and the entry carries its size.
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut found = None;
+        let mut more = Process32FirstW(snap, &mut entry) != 0;
+        while more && found.is_none() {
+            found = (entry.th32ProcessID == pid).then_some(entry.th32ParentProcessID);
+            more = Process32NextW(snap, &mut entry) != 0;
+        }
+        CloseHandle(snap);
+        found.ok_or_else(|| io::ErrorKind::NotFound.into())
     }
 }
 
