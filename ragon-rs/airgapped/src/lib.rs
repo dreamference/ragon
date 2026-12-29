@@ -1595,11 +1595,18 @@ struct Places {
 }
 
 impl Seen {
-    fn stayed(&self, before: &Seen) -> bool {
+    /// `places` are those of this look. The root of a disk is not moved, so its times say nothing: a look
+    /// may fall between the system's writing of one and of the other. Another disk there has another id.
+    fn stayed(&self, before: &Seen, places: &Places) -> bool {
+        // A btrfs subvolume has a disk of its own and can be renamed; the number of its root is always 256.
+        let fixed = |folder: &Path, state: &FileState| {
+            is_root(folder, state) && state.id.is_some_and(|(_, number)| number != 256)
+        };
+        let mut above = std::iter::zip(std::iter::zip(&self.above, &before.above), &places.above);
         self.files == before.files
             && self.around == before.around
             && self.above.len() == before.above.len()
-            && std::iter::zip(&self.above, &before.above).all(|(now, then)| now.stayed(then))
+            && above.all(|((now, then), folder)| now.stayed(then) || now.id == then.id && fixed(folder, now))
     }
 
     /// Whether every change from now on shows in the times: each of them is older than what its own
@@ -1653,6 +1660,7 @@ impl Open {
     fn settled(&self) -> Option<Seen> {
         let until = std::time::Instant::now() + CLOCK_WAIT;
         let (mut seen, mut places) = self.look()?;
+        let mut last = false;
         loop {
             let around = std::iter::zip(&places.around, &seen.around);
             let folders: Vec<(PathBuf, u64)> = around
@@ -1672,15 +1680,17 @@ impl Open {
             if seen.is_settled(&places, &clocks) {
                 return Some(seen);
             }
-            if std::time::Instant::now() >= until {
+            if last {
                 return None;
             }
+            // A machine that is busy can hold one look up for the whole wait: one more is made after it.
+            last = std::time::Instant::now() >= until;
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 
     pub fn still(&self) -> bool {
-        self.look().is_some_and(|(seen, _)| seen.stayed(&self.seen)) && self.is_off()
+        self.look().is_some_and(|(seen, places)| seen.stayed(&self.seen, &places)) && self.is_off()
     }
 
     /// `None` when something cannot be looked at.
