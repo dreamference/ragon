@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from conftest import THROWAWAY_FORGE_ID
 from test_forge import make_set, repositories  # noqa: F401  (a fixture)
 
 from dreamference.forge import (
@@ -503,7 +504,7 @@ def _free_port() -> int:
 
 
 @pytest.fixture
-def throwaway_forge(monkeypatch):
+def throwaway_forge(monkeypatch, request):
     """A disposable Forgejo of the pinned image on free loopback ports, removed afterwards."""
     if os.environ.get("RAGON_FORGE_CONTAINER_TESTS") != "1":
         pytest.skip("set RAGON_FORGE_CONTAINER_TESTS=1 to run the throwaway Forgejo")
@@ -522,6 +523,7 @@ def throwaway_forge(monkeypatch):
     try:
         started = subprocess.run(argv, capture_output=True, text=True, check=False)
         assert started.returncode == 0, started.stderr
+        request.node.stash[THROWAWAY_FORGE_ID] = started.stdout.strip()
         assert ForgeContainer.wait_until_answering(120)
         ready, _ = ForgeAccounts.ensure()
         assert ready
