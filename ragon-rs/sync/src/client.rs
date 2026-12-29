@@ -37,6 +37,7 @@ pub struct HubClient {
     node: Option<String>,
     secret: String,
     http: reqwest::Client,
+    pairing: Option<(std::path::PathBuf, crate::config::DeviceFile)>,
 }
 
 /// A validated destination for pairing and for the existing sync agent.
@@ -155,7 +156,24 @@ impl HubClient {
             node: endpoint.tls.as_ref().and_then(|(_, _, trust)| trust.node.clone()),
             secret: secret.to_string(),
             http: endpoint.client(Duration::from_secs(60))?,
+            pairing: None,
         })
+    }
+
+    pub(crate) fn bound_to(mut self, home: &std::path::Path, device: &crate::config::DeviceFile) -> Self {
+        self.pairing = Some((home.to_path_buf(), device.clone()));
+        self
+    }
+
+    pub(crate) fn check_pairing(&self) -> Result<(), String> {
+        if let Some((home, device)) = &self.pairing {
+            match device.is_current(home) {
+                Ok(true) => {}
+                Ok(false) => return Err("sync pairing ended".into()),
+                Err(_) => return Err("sync pairing could not be read".into()),
+            }
+        }
+        Ok(())
     }
 
     pub fn base(&self) -> &str {
@@ -171,6 +189,7 @@ impl HubClient {
     }
 
     async fn send(&self, builder: reqwest::RequestBuilder) -> Result<reqwest::Response, String> {
+        self.check_pairing()?;
         builder.send().await.map_err(|err| format!("could not reach the hub at {}: {err}", self.base))
     }
 
