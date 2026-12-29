@@ -3948,7 +3948,7 @@ class DreamferenceCLIController:
         for bar, said in (
             ("deny", "Bar an account from the internet sign-in (PW-6); it stays valid on the LAN"),
             ("allow", "Lift an account's internet bar"),
-            ("unlock", "Lift an account's sign-in lockout (PW-43)"),
+            ("unlock", "Lift an account's sign-in lockout"),
         ):
             web_public_subparsers.add_parser(bar, help=said).add_argument(
                 "user", help="The account name"

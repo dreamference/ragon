@@ -19845,7 +19845,7 @@
   },
   {
    "path": "web public unlock",
-   "help": "Lift an account's sign-in lockout (PW-43)",
+   "help": "Lift an account's sign-in lockout",
    "options": [
     {
      "name": "user",
