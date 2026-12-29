@@ -19791,6 +19791,18 @@
    "action": null
   },
   {
+   "path": "web public log",
+   "help": "Show the public access log",
+   "options": [
+    {
+     "name": "--failures",
+     "dest": "failures",
+     "help": "Show only refused requests"
+    }
+   ],
+   "action": null
+  },
+  {
    "path": "web public status",
    "help": "The certificate, the setting, the timer",
    "options": [],
