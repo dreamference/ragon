@@ -227,7 +227,7 @@ with open(answer, "w", encoding="utf-8") as out:
                         }
                         Step 'browser' {
                             Invoke-Logged 'browser.log' cargo.exe ($test + @('-p', 'ragon-browser', '--lib'))
-                            Assert-Passed 'browser.log' @()
+                            Assert-Passed 'browser.log' @('a_download_is_saved_under_the_one_home_folder')
                         }
                         Step 'launcher' {
                             Invoke-Logged 'launcher.log' cargo.exe ($test + @('-p', 'ragon-launcher', '--lib', '--', '--skip', $KnownRed))
