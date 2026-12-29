@@ -756,27 +756,59 @@ fn windows_runtime_dir_from(local_app_data: Option<std::ffi::OsString>) -> Optio
 fn runtime_dir() -> Option<PathBuf> {
     configured_runtime_dir()
         .filter(|dir| dir.is_dir())
-        .or_else(|| login_runtime_dir().filter(|dir| dir.is_dir()))
+        .or_else(|| login_runtime_dir().flatten().filter(|dir| dir.is_dir()))
 }
 
-/// Every runtime directory there is: the one [`runtime_dir`] takes, and on Linux also the login's own
-/// (`/run/user/<uid>`) where the environment names another. The login's sockets stay where they are
-/// when `XDG_RUNTIME_DIR` changes, and so do the seals written before it did (tracker #3561).
+/// The folders where seals may be, from one look at each: the one the environment names, and on Linux
+/// also the login's own (`/run/user/<uid>`). The login's sockets stay where they are when
+/// `XDG_RUNTIME_DIR` changes, and so do the seals written before it did (tracker #3561).
+#[derive(Debug, Default)]
+struct RuntimeDirs {
+    there: Vec<PathBuf>,
+    /// Nothing is there, or no folder.
+    absent: Vec<PathBuf>,
+    /// The system does not say what is there.
+    unknown: Vec<PathBuf>,
+    /// The session's own place for seals, the first of them, is there; or none is named here at all.
+    first_is_known: bool,
+}
+
+impl RuntimeDirs {
+    /// Where a socket or a seal can be. One that cannot be looked at may hold one.
+    fn possible(&self) -> impl Iterator<Item = &PathBuf> {
+        self.there.iter().chain(&self.unknown)
+    }
+}
+
 #[cfg(not(windows))]
-fn runtime_dirs() -> Vec<PathBuf> {
-    let mut dirs: Vec<PathBuf> = Vec::new();
-    for dir in [configured_runtime_dir(), login_runtime_dir()].into_iter().flatten() {
-        if dir.is_dir() && !dirs.contains(&dir) {
-            dirs.push(dir);
+fn runtime_dirs() -> RuntimeDirs {
+    let mut dirs = RuntimeDirs::default();
+    let login = login_runtime_dir();
+    let mut named: Vec<PathBuf> = configured_runtime_dir().into_iter().chain(login.iter().flatten().cloned()).collect();
+    named.dedup();
+    for (place, dir) in named.into_iter().enumerate() {
+        let found = std::fs::metadata(&dir);
+        let is_there = found.as_ref().is_ok_and(std::fs::Metadata::is_dir);
+        dirs.first_is_known |= place == 0 && is_there;
+        match found {
+            _ if is_there => dirs.there.push(dir),
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => dirs.unknown.push(dir),
+            _ => dirs.absent.push(dir),
         }
     }
+    // Only Linux has a place that is there without being named.
+    let none = dirs.there.is_empty() && dirs.absent.is_empty() && dirs.unknown.is_empty();
+    dirs.first_is_known |= none && !cfg!(target_os = "linux");
+    // A login whose folder cannot be told may hold a seal.
+    dirs.first_is_known &= login.is_some();
     dirs
 }
 
-/// Every runtime directory there is: the one of [`runtime_dir`].
+/// Every account has `LOCALAPPDATA`; where it was taken away, the seals are somewhere else.
 #[cfg(windows)]
-fn runtime_dirs() -> Vec<PathBuf> {
-    runtime_dir().into_iter().collect()
+fn runtime_dirs() -> RuntimeDirs {
+    let there: Vec<PathBuf> = runtime_dir().into_iter().collect();
+    RuntimeDirs { first_is_known: !there.is_empty(), there, ..RuntimeDirs::default() }
 }
 
 /// The folder that the environment names.
@@ -785,49 +817,23 @@ fn configured_runtime_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|dir| dir.is_absolute())
 }
 
-/// The folder that a login makes.
+/// The folder that a login makes: `Some(None)` on a system without one, `None` when the user's number is
+/// not known.
 #[cfg(not(windows))]
-fn login_runtime_dir() -> Option<PathBuf> {
+#[cfg_attr(not(target_os = "linux"), allow(clippy::unnecessary_wraps))]
+fn login_runtime_dir() -> Option<Option<PathBuf>> {
     #[cfg(target_os = "linux")]
     {
         #[cfg(test)]
         if let Some(path) = tests::LOGIN_RUNTIME.with(|value| value.borrow().clone()) {
-            return path;
+            return Some(path);
         }
         use std::os::unix::fs::MetadataExt;
         let uid = std::fs::metadata("/proc/self").ok()?.uid();
-        Some(PathBuf::from(format!("/run/user/{uid}")))
+        Some(Some(PathBuf::from(format!("/run/user/{uid}"))))
     }
     #[cfg(not(target_os = "linux"))]
-    None
-}
-
-/// What [`runtime_dir`] leaves out when it finds none.
-#[derive(Debug)]
-enum RuntimeDir {
-    There,
-    /// No place is named here: none can hold a seal.
-    Nowhere,
-    /// The environment names a place, or a login has one, that cannot be looked at. What came and went
-    /// there does not show.
-    NotKnown,
-}
-
-/// [`runtime_dir`] for who has to know what it did not find.
-#[cfg(windows)]
-fn known_runtime_dir() -> RuntimeDir {
-    // Every account has `LOCALAPPDATA`; where it was taken away, the seals are somewhere else.
-    runtime_dir().map_or(RuntimeDir::NotKnown, |_| RuntimeDir::There)
-}
-
-/// [`runtime_dir`] for who has to know what it did not find.
-#[cfg(not(windows))]
-fn known_runtime_dir() -> RuntimeDir {
-    match configured_runtime_dir().or_else(login_runtime_dir) {
-        Some(dir) if dir.is_dir() => RuntimeDir::There,
-        None if !cfg!(target_os = "linux") => RuntimeDir::Nowhere,
-        _ => RuntimeDir::NotKnown,
-    }
+    Some(None)
 }
 
 /// Where seals are kept, if there is a place for them a sandboxed command cannot write: the
@@ -855,7 +861,7 @@ pub fn sealed(ids: &[&str]) -> bool {
     let folders = runtime_dirs();
     ids.iter()
         .filter(|id| seal_file_name(id))
-        .any(|id| folders.iter().any(|dir| read_file(&dir.join(SEAL_DIR).join(id)).is_some()))
+        .any(|id| folders.possible().any(|dir| read_file(&dir.join(SEAL_DIR).join(id)).is_some()))
 }
 
 /// Whether a seal written by process `pid` holds a session at `on`. A seal's content is its
@@ -863,7 +869,7 @@ pub fn sealed(ids: &[&str]) -> bool {
 /// server whose parent is that process, can find it without knowing the thread id. Read wherever
 /// seals may be, as [`sealed`] reads them.
 pub fn sealed_by(pid: u32) -> bool {
-    runtime_dirs().iter().any(|dir| sealed_in(&dir.join(SEAL_DIR), pid))
+    runtime_dirs().possible().any(|dir| sealed_in(&dir.join(SEAL_DIR), pid))
 }
 
 /// [`sealed_by`] for the seals in `dir`.
@@ -1238,7 +1244,7 @@ fn clock_of(
     sessions: &[PathBuf],
 ) -> Option<std::time::Duration> {
     #[cfg(all(test, target_os = "linux"))]
-    if tests::SILENT_DISK.with(std::cell::Cell::get) == Some(disk) {
+    if tests::SILENT_DISK.get() == Some(disk) {
         return None;
     }
     let on_disk = folders.iter().filter(|(_, of)| *of == disk);
@@ -1308,7 +1314,13 @@ fn share_tmpfs_clock(disks: &std::collections::BTreeSet<u64>, clocks: &mut Vec<(
         return;
     };
     let shared = clocks.iter().filter(|(disk, _)| is_tmpfs(&mounts, *disk)).map(|(_, now)| *now).max();
-    if let Some(now) = shared {
+    // Without a login none of them may be this user's; every user can write this one.
+    let of_all = || {
+        let folder = Path::new("/dev/shm");
+        let disk = FileState::of(folder).ok()??.id?.0;
+        is_tmpfs(&mounts, disk).then(|| nameless(folder, disk))?
+    };
+    if let Some(now) = shared.or_else(of_all) {
         clocks.extend(silent.into_iter().filter(|disk| is_tmpfs(&mounts, *disk)).map(|disk| (disk, now)));
     }
 }
@@ -1327,13 +1339,18 @@ fn mount_table() -> Option<String> {
     Some(String::from_utf8_lossy(&table).into_owned())
 }
 
+/// The numbers of `disk` in the table, as makedev(3) packs them.
+#[cfg(target_os = "linux")]
+fn disk_numbers(disk: u64) -> String {
+    let major = ((disk >> 8) & 0xfff) | ((disk >> 32) & 0xffff_f000);
+    let minor = (disk & 0xff) | ((disk >> 12) & 0xffff_ff00);
+    format!("{major}:{minor}")
+}
+
 /// Whether every mount of `disk` in `mounts`, and there is one, is a tmpfs.
 #[cfg(target_os = "linux")]
 fn is_tmpfs(mounts: &str, disk: u64) -> bool {
-    // As makedev(3) packs them.
-    let major = ((disk >> 8) & 0xfff) | ((disk >> 32) & 0xffff_f000);
-    let minor = (disk & 0xff) | ((disk >> 12) & 0xffff_ff00);
-    let of_disk = format!("{major}:{minor}");
+    let of_disk = disk_numbers(disk);
     let mut types = mounts
         .lines()
         .filter(|line| line.split(' ').nth(2) == Some(of_disk.as_str()))
@@ -1365,7 +1382,7 @@ fn clock_folders(sessions: &[PathBuf]) -> Vec<PathBuf> {
 fn nameless(folder: &Path, disk: u64) -> Option<std::time::Duration> {
     // As the systems and disks that have none.
     #[cfg(test)]
-    if tests::NAMED_ONLY.with(std::cell::Cell::get) {
+    if tests::NAMED_ONLY.with(std::cell::Cell::get) || tests::SILENT_DISK.get() == Some(disk) {
         return None;
     }
     use std::os::unix::fs::OpenOptionsExt;
@@ -1591,27 +1608,24 @@ struct Seen {
 #[derive(Debug, Default)]
 struct Places {
     around: Vec<PathBuf>,
-    above: Vec<PathBuf>,
+    /// With whether it cannot be moved ([`cannot_move`]).
+    above: Vec<(PathBuf, bool)>,
 }
 
 impl Seen {
-    /// `places` are those of this look. The root of a disk is not moved, so its times say nothing: a look
-    /// may fall between the system's writing of one and of the other. Another disk there has another id.
+    /// `places` are those of this look. The times of a folder that cannot be moved say nothing: a look may
+    /// fall between the system's writing of one and of the other. Another disk there has another id. That
+    /// something else was mounted over it for a while does not show, here or in any folder's times.
     fn stayed(&self, before: &Seen, places: &Places) -> bool {
-        // A btrfs subvolume has a disk of its own and can be renamed; the number of its root is always 256.
-        let fixed = |folder: &Path, state: &FileState| {
-            is_root(folder, state) && state.id.is_some_and(|(_, number)| number != 256)
-        };
         let mut above = std::iter::zip(std::iter::zip(&self.above, &before.above), &places.above);
         self.files == before.files
             && self.around == before.around
             && self.above.len() == before.above.len()
-            && above.all(|((now, then), folder)| now.stayed(then) || now.id == then.id && fixed(folder, now))
+            && above.all(|((now, then), (_, fixed))| now.stayed(then) || *fixed && now.id == then.id)
     }
 
     /// Whether every change from now on shows in the times: each of them is older than what its own
-    /// disk's clock said, in `clocks`, before this look. Not of a folder above that is the root of a
-    /// disk: no system moves one.
+    /// disk's clock said, in `clocks`, before this look. Not of a folder above that cannot be moved.
     fn is_settled(&self, places: &Places, clocks: &[(u64, std::time::Duration)]) -> bool {
         let older = |state: &FileState| {
             let clock = |disk: u64| clocks.iter().find(|(of, _)| *of == disk);
@@ -1620,11 +1634,60 @@ impl Seen {
         };
         let mut above = std::iter::zip(&self.above, &places.above);
         self.files.iter().flatten().chain(&self.around).all(older)
-            && above.all(|(state, folder)| older(state) || is_root(folder, state))
+            && above.all(|(state, (_, fixed))| older(state) || *fixed)
     }
 }
 
-/// Whether `folder`, whose state is `state`, is the root of a disk.
+/// Whether no rename can put another folder in the place of `folder`, whose state is `state`: it has no name
+/// in any folder, or the system says in `mounts` that a whole disk is mounted there. That the folder above
+/// is on another disk is no proof: a plain folder of another disk can be mounted there, and a btrfs
+/// subvolume has a disk of its own. Such a one is compared by its times, as any other folder. macOS mounts
+/// no plain folders, and the top of its disks has the number 2, which a firmlink's folder has not.
+fn cannot_move(folder: &Path, state: &FileState, mounts: Option<&str>) -> bool {
+    if folder.parent().is_none() {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    if let (Some(folder), Some((disk, _)), Some(mounts)) = (folder.to_str(), state.id, mounts) {
+        let of_disk = disk_numbers(disk);
+        let mut parts = mounts.lines().filter_map(|line| {
+            let mut words = line.split(' ').skip(2);
+            let (numbers, part, place) = (words.next()?, words.next()?, words.next()?);
+            (numbers == of_disk && unescaped(place) == folder).then_some(part)
+        });
+        return parts.next() == Some("/") && parts.all(|part| part == "/");
+    }
+    #[cfg(target_os = "macos")]
+    if is_root(folder, state) && state.id.is_some_and(|(_, number)| number == 2) {
+        return true;
+    }
+    let _ = (state, mounts);
+    false
+}
+
+/// A name in the table of mounts as it is: a space, a tab, a line's end and a backslash are three octal
+/// digits there.
+#[cfg(target_os = "linux")]
+fn unescaped(name: &str) -> String {
+    let mut parts = name.split('\\');
+    let mut plain = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        match part.get(..3).and_then(|digits| u8::from_str_radix(digits, 8).ok()) {
+            Some(byte) if byte.is_ascii() => {
+                plain.push(byte.into());
+                plain.push_str(&part[3..]);
+            }
+            _ => {
+                plain.push('\\');
+                plain.push_str(part);
+            }
+        }
+    }
+    plain
+}
+
+/// Whether `folder`, whose state is `state`, is on another disk than the folder above it: where files may
+/// come and go for [`clock_of`]. No proof that it stays where it is ([`cannot_move`]).
 fn is_root(folder: &Path, state: &FileState) -> bool {
     let Some(parent) = folder.parent() else {
         return true;
@@ -1664,12 +1727,12 @@ impl Open {
         loop {
             let around = std::iter::zip(&places.around, &seen.around);
             let folders: Vec<(PathBuf, u64)> = around
-                .chain(std::iter::zip(&places.above, &seen.above))
+                .chain(std::iter::zip(places.above.iter().map(|(folder, _)| folder), &seen.above))
                 .filter_map(|(folder, state)| Some((folder.clone(), state.id?.0)))
                 .collect();
             let disks: std::collections::BTreeSet<u64> = folders.iter().map(|(_, disk)| *disk).collect();
-            // A folder above has to be older than the clock too, unless it is a root.
-            let above = std::iter::zip(&seen.above, &places.above).filter(|(state, folder)| !is_root(folder, state));
+            // A folder above has to be older than the clock too, unless it cannot be moved.
+            let above = std::iter::zip(&seen.above, &places.above).filter(|(_, (_, fixed))| !fixed);
             let watched: Vec<_> = seen.around.iter().chain(above.map(|(state, _)| state)).map(|state| state.id).collect();
             let clock = |disk| Some((disk, clock_of(disk, &folders, &watched, &self.folders)?));
             let mut clocks: Vec<_> = disks.iter().copied().filter_map(clock).collect();
@@ -1705,31 +1768,38 @@ impl Open {
                 places.around.push(folder);
             }
         }
+        #[cfg(target_os = "linux")]
+        let mounts = mount_table();
+        #[cfg(not(target_os = "linux"))]
+        let mounts: Option<String> = None;
         for folder in above {
-            seen.above.push(FileState::of(&folder).ok()??);
-            places.above.push(folder);
+            let state = FileState::of(&folder).ok()??;
+            let fixed = cannot_move(&folder, &state, mounts.as_deref());
+            seen.above.push(state);
+            places.above.push((folder, fixed));
         }
         Some((seen, places))
     }
 
     /// The files of the level, and whether the folder of each is made when it is first needed. `None`
-    /// when it is not known where one of them would be. A login's runtime directory that is missing
-    /// while the environment names another one that is there is not waited for.
+    /// when it is not known where one of them would be. A login's folder that is missing while the one
+    /// that the environment names is there is not made, but watched: the nearest folder above it that is
+    /// there shows that it came, and that it went again.
     fn files(&self) -> Option<Vec<(PathBuf, bool)>> {
-        let sessions = self.ids.iter().filter_map(|id| session_file(id));
-        let folders = match known_runtime_dir() {
-            RuntimeDir::There => runtime_dirs(),
-            RuntimeDir::Nowhere => Vec::new(),
-            RuntimeDir::NotKnown => return None,
-        };
+        let sessions = self.ids.iter().filter_map(|id| session_file(id)).map(|file| (file, true));
+        let runtime = runtime_dirs();
+        if !runtime.first_is_known || !runtime.unknown.is_empty() {
+            return None;
+        }
+        let folders: Vec<(&PathBuf, bool)> =
+            runtime.there.iter().map(|dir| (dir, true)).chain(runtime.absent.iter().map(|dir| (dir, false))).collect();
         let seals = self
             .ids
             .iter()
             .filter(|id| seal_file_name(id))
-            .flat_map(|id| folders.iter().map(move |dir| dir.join(SEAL_DIR).join(id)));
+            .flat_map(|id| folders.iter().map(move |(dir, there)| (dir.join(SEAL_DIR).join(id), *there)));
         let configs = self.folders.iter().flat_map(|folder| config_files(folder));
-        let on_demand = sessions.chain(seals).map(|file| (file, true));
-        Some(on_demand.chain(configs.map(|file| (file, false))).collect())
+        Some(sessions.chain(seals).chain(configs.map(|file| (file, false))).collect())
     }
 
     fn is_off(&self) -> bool {
@@ -1922,7 +1992,7 @@ const JOBS_DIR_VAR: &str = "RAGON_JOBS_DIR";
 pub fn host_sockets() -> Vec<PathBuf> {
     let home = home_dir();
     let mut found = host_sockets_in(Path::new("/"), None, home.as_deref());
-    for dir in runtime_dirs() {
+    for dir in runtime_dirs().possible() {
         found.extend(reachable(HOST_SOCKETS_IN_RUNTIME_DIR.iter().map(|name| dir.join(name))));
     }
     if let Some(home) = codex_home() {
