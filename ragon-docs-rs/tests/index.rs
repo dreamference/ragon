@@ -4171,3 +4171,22 @@ fn eviction_holds_the_entry_lock_while_removing() {
     assert_eq!(ragon_docs::pdf_search::evict(0, 1, &[]), 1);
     assert!(!db.exists() && !lock_path.exists());
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn extractor_refresh_keeps_unchanged_passages_searchable() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let docs = indexed_collection(&home);
+    let host = LocalHost { dir: home.join("locks"), started: Mutex::new(Vec::new()) };
+    index::run(&env(&host, &home, exe()), &docs, None, false).unwrap();
+    let conn = ragon_docs::store::open_rw(&ragon_docs::config::db_path("documents")).unwrap();
+    let mut versions = ragon_docs::extract::extractor_versions();
+    versions.insert("markdown".into(), "old".into());
+    ragon_docs::store::set_meta(&conn, "extractors", &serde_json::to_string(&versions).unwrap()).unwrap();
+    drop(conn);
+    let blocked = NoSystemd(host);
+    let result = index::run(&env(&blocked, &home, exe()), &docs, None, false).unwrap();
+    assert!(matches!(result[0].1, Outcome::Deferred(_)));
+    assert!(search_finds(&home, "Glaciers", "notes.md", "Glaciers retreat"));
+}
