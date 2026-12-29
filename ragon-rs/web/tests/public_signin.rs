@@ -294,14 +294,17 @@ impl Rig {
                 }),
             )
             .route("/forge/{*path}", length);
-        ragon_web_server::public_signin::router(self.svc.clone(), protected).layer(axum::middleware::from_fn(
-            |mut req: axum::extract::Request, next: axum::middleware::Next| async move {
-                let ip: IpAddr = req.headers().get("x-test-addr").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or("198.51.100.1".parse().unwrap());
-                req.extensions_mut().insert(ConnectInfo(ClientAddr(SocketAddr::new(ip, 5000))));
-                next.run(req).await
-            },
-        ))
+        with_test_addr(ragon_web_server::public_signin::router(self.svc.clone(), protected))
     }
+}
+
+/// `app` behind the client address of the `x-test-addr` header.
+fn with_test_addr(app: Router) -> Router {
+    app.layer(axum::middleware::from_fn(|mut req: axum::extract::Request, next: axum::middleware::Next| async move {
+        let ip: IpAddr = req.headers().get("x-test-addr").and_then(|v| v.to_str().ok()).and_then(|v| v.parse().ok()).unwrap_or("198.51.100.1".parse().unwrap());
+        req.extensions_mut().insert(ConnectInfo(ClientAddr(SocketAddr::new(ip, 5000))));
+        next.run(req).await
+    }))
 }
 
 struct Got {
@@ -2335,7 +2338,8 @@ async fn the_access_log_names_each_request_and_holds_no_secret() {
     let logs = dir.path().join("log");
     let r = rig();
     r.svc.keep_in(&dir.path().join("web-public")).unwrap();
-    let app = ragon_web_server::public_log::logged(r.app(), logs.clone(), None, Default::default());
+    // The listener names the address before the log sees the request.
+    let app = with_test_addr(ragon_web_server::public_log::logged(r.app(), logs.clone(), None, Default::default()));
     login(&app, "ann", "a-wrong-password-here").await;
     let (id, _) = signed_in(&r, &app, "ann").await;
     assert_eq!(send(&app, get_with("/thing?token=query-secret", &id)).await.status, 200);

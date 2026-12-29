@@ -775,6 +775,16 @@ async fn the_startup_front_serves_the_sign_in_and_reaches_the_app_only_through_a
     assert!(tls_raw(tls, get_with("/", Some(&cookie))).await.starts_with("HTTP/1.1 303"));
     assert!(tls_raw(tls, get_with("/api/notes", Some(&cookie))).await.starts_with("HTTP/1.1 401"));
     running.stop().await.unwrap();
+
+    // The access log names the address that the route's PROXY header gave, not the tunnel's.
+    let mut rows = Vec::new();
+    for file in std::fs::read_dir(home.0.join(ragon_web_server::public_log::FOLDER)).unwrap() {
+        let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+        rows.extend(text.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()));
+    }
+    let signed: Vec<_> = rows.iter().filter(|row| row["route"] == "/auth/login" && row["status"] == 200).collect();
+    assert_eq!(signed.len(), 1, "{rows:?}");
+    assert_eq!((&signed[0]["account"], &signed[0]["address"]), (&serde_json::json!("ann"), &serde_json::json!("203.0.113.7")));
 }
 
 trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
