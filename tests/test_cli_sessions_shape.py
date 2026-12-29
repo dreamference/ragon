@@ -6,6 +6,8 @@ import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 from dreamference.accounts import AccountsOauth, AccountsStore
 from dreamference.accounts.accounts_bindings import AccountsBindings
 
@@ -34,6 +36,7 @@ def test_sessions_answer_has_the_keys_the_cli_and_its_stub_use(tmp_path: Path) -
     assert '"bindings": [{"id": "b1"' not in stub
 
 
+@pytest.mark.skipif(os.name != "posix", reason="the terminal receipt script uses a POSIX host")
 def test_terminal_run_reports_4765_on_check_failure(tmp_path: Path) -> None:
     root = RUST.parent
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
