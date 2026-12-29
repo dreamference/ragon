@@ -148,6 +148,46 @@ def test_the_build_plan_checks_the_pin_and_applies_every_patch(tmp_path):
     assert "forgejo-windows-amd64.exe" in plan
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="build.sh is a POSIX bash release-build script")
+@pytest.mark.parametrize("cut", [2, 9])
+def test_the_build_clones_again_when_the_server_cuts_the_connection(tmp_path, cut):
+    """Tracker #5333: HTTP/2 CANCEL ended the build. A git that never answers still ends it."""
+    bin_dir, work = tmp_path / "bin", tmp_path / "w"
+    bin_dir.mkdir()
+    work.mkdir()
+    # Stand-ins: a git that fails `cut` clones and leaves a folder, and the downloads, already there.
+    fakes = {
+        "git": f"""
+[ "$1" = clone ] || {{ echo 0000; exit 0; }}
+for last; do :; done
+[ ! -e "$last" ] || {{ echo "the folder is not empty" >&2; exit 1; }}
+mkdir "$last"; echo clone >> "{tmp_path}/calls"
+[ "$(wc -l < "{tmp_path}/calls")" -gt {cut} ] || {{ echo "error: RPC failed; CANCEL (err 8)" >&2; exit 128; }}
+""",
+        "curl": 'for last; do :; done; : > "$last"',
+        "sha256sum": "exit 0",
+        "tar": "exit 0",
+        "sleep": "exit 0",
+    }
+    for name, text in fakes.items():
+        (bin_dir / name).write_text(f"#!/bin/sh\n{text}\n", encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    result = subprocess.run(
+        ["bash", str(NATIVE / "build.sh"), "windows-amd64", str(work), str(tmp_path / "o")],
+        env={**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+        timeout=60,
+    )
+    assert result.returncode == 1, result.stderr
+    assert len((tmp_path / "calls").read_text(encoding="utf-8").splitlines()) == 3
+    # A clone that came through goes on to the check of its commit, which this git does not pass.
+    assert ("the pin says" in result.stderr) == (cut < 3)
+    assert ("could not be cloned" in result.stderr) == (cut >= 3)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason="forge/native/build.sh is a POSIX bash release-build script"
 )
