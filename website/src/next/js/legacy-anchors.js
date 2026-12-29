@@ -10,6 +10,6 @@
   };
   var hash = window.location.hash;
   if (Object.prototype.hasOwnProperty.call(MAP, hash)) {
-    window.location.replace("/docs/get-started/installation/" + MAP[hash]);
+    window.location.replace("/docs/get-started/installation/" + (window.location.search || "") + MAP[hash]);
   }
 })();

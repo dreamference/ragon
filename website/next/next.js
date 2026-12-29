@@ -72,7 +72,8 @@
     }
   });
   var path = window.location.pathname;
-  if (ROOT.test(path)) {
+  // An old install link is legacy-anchors.js's to forward: one navigation, not two.
+  if (ROOT.test(path) && !/^#install(-linux-node|-linux-client|-macos|-windows)?$/.test(window.location.hash || "")) {
     var saved = "";
     try { saved = window.localStorage.getItem("lang") || ""; } catch (e) {}
     var prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
@@ -120,7 +121,7 @@
   };
   var hash = window.location.hash;
   if (Object.prototype.hasOwnProperty.call(MAP, hash)) {
-    window.location.replace("/docs/get-started/installation/" + MAP[hash]);
+    window.location.replace("/docs/get-started/installation/" + (window.location.search || "") + MAP[hash]);
   }
 })();
 /* All samples are local to this page. Both network views show the same session setting. */
