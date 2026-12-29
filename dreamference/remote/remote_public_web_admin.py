@@ -1,6 +1,7 @@
 """Read certificate status and run scheduled renewal and expiry notices (PW3)."""
 
 import collections
+import contextlib
 import heapq
 import itertools
 import json
@@ -121,13 +122,6 @@ class PublicWebAdmin:
     def _windows_events(cls, folder: Path, since: int) -> Iterator[dict[str, Any]]:
         from dreamference.node.service_key import is_private_path
 
-        if not folder.exists():
-            return
-        reparse_point = stat.FILE_ATTRIBUTE_REPARSE_POINT
-        attributes = getattr(folder.lstat(), "st_file_attributes", reparse_point)
-        if attributes & reparse_point or not is_private_path(folder):
-            raise OSError("the access log directory is not private")
-
         def read(name: str) -> Iterator[dict[str, Any]]:
             path = folder / name
             with path.open(encoding="utf-8") as lines:
@@ -154,30 +148,56 @@ class PublicWebAdmin:
             ):
                 yield event
 
-    @classmethod
-    def _events(cls, since: int = 0) -> Iterator[dict[str, Any]]:
+    @staticmethod
+    @contextlib.contextmanager
+    def _private_folder() -> Iterator[int | Path | None]:
+        """The log's folder, open and checked before anything in it is touched; None if absent."""
         folder = Path.home() / ACCESS_LOG
         if os.name != POSIX:
-            yield from cls._windows_events(folder, since)
+            from dreamference.node.service_key import is_private_path
+
+            if not folder.exists():
+                yield None
+                return
+            reparse_point = stat.FILE_ATTRIBUTE_REPARSE_POINT
+            attributes = getattr(folder.lstat(), "st_file_attributes", reparse_point)
+            if attributes & reparse_point or not is_private_path(folder):
+                raise OSError("the access log directory is not private")
+            yield folder
             return
         try:
             root = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         except FileNotFoundError:
+            yield None
             return
         try:
             metadata = os.fstat(root)
             if metadata.st_uid != os.geteuid() or metadata.st_mode & 0o077:
                 raise OSError("the access log directory is not private")
-
-            def read(name: str) -> Iterator[dict[str, Any]]:
-                try:
-                    yield from cls._read_events(root, name, since)
-                except FileNotFoundError:
-                    return  # Retention may have removed this day since enumeration.
-
-            yield from cls._ordered_events(root, since, read)
+            yield root
         finally:
             os.close(root)
+
+    @classmethod
+    def _events(cls, since: int) -> Iterator[dict[str, Any]]:
+        with cls._private_folder() as root:
+            yield from cls._folder_events(root, since)
+
+    @classmethod
+    def _folder_events(cls, root: int | Path | None, since: int) -> Iterator[dict[str, Any]]:
+        if root is None:
+            return
+        if isinstance(root, Path):
+            yield from cls._windows_events(root, since)
+            return
+
+        def read(name: str) -> Iterator[dict[str, Any]]:
+            try:
+                yield from cls._read_events(root, name, since)
+            except FileNotFoundError:
+                return  # Retention may have removed this day since enumeration.
+
+        yield from cls._ordered_events(root, since, read)
 
     @staticmethod
     def _failed(event: dict[str, Any]) -> bool:
@@ -186,19 +206,23 @@ class PublicWebAdmin:
         )
 
     @classmethod
-    def _remove_expired(cls, oldest: int) -> bool:
+    def _remove_expired(cls, root: int | Path | None, oldest: int) -> bool:
         """Removes the files of the days before `oldest`; False when one could not be removed."""
-        folder = Path.home() / ACCESS_LOG
-        if folder.is_symlink() or not folder.is_dir():
-            return True  # `_events` says what is wrong with it.
+        if root is None:
+            return True
         removed = True
-        for day, name in cls._log_days(folder, 0):
+        for day, name in cls._log_days(root, 0):
             if day >= oldest:
                 break
-            path = folder / name
             try:
-                path.unlink(missing_ok=True)
+                if isinstance(root, Path):
+                    (root / name).unlink()
+                else:
+                    os.unlink(name, dir_fd=root)
+            except FileNotFoundError:
+                continue  # The web server removed it first.
             except OSError as error:
+                path = Path.home() / ACCESS_LOG / name
                 print(
                     f"{path} is past its {ACCESS_LOG_DAYS} days and could not be removed: {error}"
                 )
@@ -212,17 +236,23 @@ class PublicWebAdmin:
         same on a timer, may not have run since.
         """
         oldest = int(time.time()) // DAY_SECONDS - (ACCESS_LOG_DAYS - 1)
-        newest: collections.deque[str] = collections.deque(maxlen=max(lines, 1))
+        newest: collections.deque[str] = collections.deque(maxlen=max(lines, 0))
+        found = False
         try:
-            removed = self._remove_expired(oldest)
-            for event in self._events(oldest * DAY_SECONDS):
-                if not failures or self._failed(event):
+            with self._private_folder() as root:
+                removed = self._remove_expired(root, oldest)
+                events = self._folder_events(root, oldest * DAY_SECONDS)
+                for event in filter(self._failed, events) if failures else events:
+                    found = True
                     newest.append(json.dumps(event, ensure_ascii=True))
         except (OSError, ValueError, TypeError) as error:
             print(f"Could not read the public access log: {error}")
             return EXIT_FAILED
         kind = "refused request" if failures else "request"
-        print("\n".join(newest) or f"No {kind} from the internet has been logged.")
+        if newest:
+            print("\n".join(newest))
+        elif not found:
+            print(f"No {kind} from the internet has been logged.")
         return EXIT_OK if removed else EXIT_FAILED
 
     def _show_counts(self) -> None:
