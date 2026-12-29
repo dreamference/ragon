@@ -1066,13 +1066,13 @@ async fn a_sign_in_under_way_when_the_air_gap_turns_on_leaves_no_session() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_page_closed_by_its_own_failure_ends_its_sessions() {
+async fn a_taken_tls_port_leaves_the_page_and_its_sessions() {
     let home = Home::new();
     home.settings(&enabled(true));
     let accounts = Revoked::default();
     let seen = accounts.seen.clone();
     let service = service_at(&home, accounts, &Arc::new(AtomicU64::new(1_000_000)));
-    // The TLS port is somebody else's: the page closes when its certificate comes.
+    // The TLS port is somebody else's: the page stays up and tries again when its certificate comes.
     let taken = std::net::TcpListener::bind(loopback()).unwrap();
     let running = public_wiring::start_on(&home.0, Front::signin(service.clone(), axum::Router::new()), taken.local_addr().unwrap(), loopback(), Arc::new(|| false), Duration::from_millis(50), Duration::from_millis(25))
         .await
@@ -1086,9 +1086,10 @@ async fn a_page_closed_by_its_own_failure_ends_its_sessions() {
     let record = home.0.join(public_wiring::STORE).join("names.json");
     std::fs::write(&record, format!(r#"{{"own":"{NAME}","project":null}}"#)).unwrap();
     std::fs::set_permissions(&record, std::fs::Permissions::from_mode(0o600)).unwrap();
-    tokio::time::timeout(Duration::from_secs(10), running.closed()).await.expect("closed");
-    until_revoked(&seen, "refresh-token-1").await;
-    drop(running);
+    assert!(tokio::time::timeout(Duration::from_millis(500), running.closed()).await.is_err(), "the page stays up");
+    assert_eq!(service.sessions().len(), 1);
+    assert!(seen.lock().unwrap().is_empty(), "the session stands");
+    running.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
