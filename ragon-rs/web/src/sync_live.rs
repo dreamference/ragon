@@ -942,6 +942,28 @@ mod tests {
     }
 
     #[test]
+    fn a_receipt_from_before_restart_cannot_complete_a_new_send() {
+        let dir = scratch("command-restart");
+        let laptop = device("lap", auth::Scope::Control, true);
+        let phone = device("ph", auth::Scope::Control, false);
+        let live = Live::new(dir.clone());
+        live.host_post(&laptop, post(vec![], &[T]), &owners, &title);
+        let old = live.command(&phone, send_ask(Some(T), Some("first")), "lap").unwrap();
+        assert_eq!(live.host_post(&laptop, post(vec![], &[T]), &owners, &title)[0].id, old.id);
+        drop(live);
+
+        let live = Live::new(dir);
+        let new = live.command(&phone, send_ask(Some(T), Some("second")), "lap").unwrap();
+        let mut retry = post(vec![], &[T]);
+        retry.acks.push(Ack { id: old.id, ok: true, ..Ack::default() });
+        let delivered = live.host_post(&laptop, retry, &owners, &title);
+        assert_eq!(delivered.len(), 1, "an older receipt swallowed the new message");
+        assert_eq!(delivered[0].id, new.id);
+        assert_ne!(old.id, new.id);
+        assert_eq!(live.command_state(new.id).unwrap().state, "delivered");
+    }
+
+    #[test]
     fn an_approval_for_a_host_that_went_away_is_not_delivered_when_it_comes_back() {
         let live = Live::new(scratch("vanished"));
         let laptop = device("lap", auth::Scope::Control, true);
