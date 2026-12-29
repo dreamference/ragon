@@ -4311,3 +4311,30 @@ fn refused_rebuild_preserves_existing_passages() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("deferred: memory"));
     check();
 }
+
+#[test]
+fn over_cap_scan_only_removes_deleted_documents() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, docs, host) = one_note();
+    let mut env = env(&host, &home, exe());
+    index::run(&env, &docs, None, false).unwrap();
+    let db = ragon_docs::config::db_path("documents");
+    let conn = ragon_docs::store::open_ro(&db).unwrap().unwrap();
+    let counts = || {
+        conn.query_row(
+            "SELECT (SELECT count(*) FROM documents), (SELECT count(*) FROM chunks)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(counts(), (1, 1));
+    env.settings.max_index_gb = 0.000001;
+    std::fs::remove_file(home.join("Documents/note.md")).unwrap();
+    std::fs::write(home.join("Documents/new.md"), "different").unwrap();
+    assert!(matches!(
+        index::run(&env, &docs, Some("documents"), false).unwrap()[0].1,
+        Outcome::Deferred(_)
+    ));
+    assert_eq!(counts(), (0, 0));
+}
