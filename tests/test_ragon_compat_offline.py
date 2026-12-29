@@ -271,15 +271,51 @@ def test_an_offline_tool_server_does_not_run_where_only_the_check_was_confined(a
     ran, tools = account / "ran", account / "tools"
     server = {"command": "/bin/sh", "args": ["-c", f"echo ran >> '{ran}'"]}
     compat, start = _approved_server(account, server)
-    # Says what a process space of its own would say, and confines nothing.
-    _program(
-        tools, "bwrap", 'case "$*" in *readlink*) echo "pid:[1]"; exit 0;; esac\n' + UNCONFINED
-    )
+    # Says what spaces of its own would say, and confines nothing.
+    answer = 'case "$*" in *--spaces) printf "net:[1]\\npid:[1]\\n"; exit 0;; esac\n'
+    _program(tools, "bwrap", answer + UNCONFINED)
     offline = compat(*start, "--offline", path=f"{tools}:/usr/bin:/bin")
     assert offline.returncode == 1 and "MCP server probe: not started" in offline.stderr, (
         offline.stdout + offline.stderr
     )
     assert not ran.exists(), "the server ran unconfined"
+
+
+@ON_LINUX
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_an_offline_tool_server_starts_where_only_bwrap_is_on_the_path(account):
+    """The check of bwrap needs no other program: a small PATH without readlink refused every server."""
+    _need_ragon()
+    ran, tools = account / "ran", account / "tools"
+    server = {"command": "/bin/sh", "args": ["-c", f"echo ran >> '{ran}'"]}
+    compat, start = _approved_server(account, server)
+    _program(tools, "bwrap", 'exec /usr/bin/bwrap "$@"')
+    if compat(*start, "--offline").returncode != 0:
+        _nothing_shown("bwrap gives no process space")
+    ran.unlink()
+    offline = compat(*start, "--offline", path=str(tools))
+    assert offline.returncode == 0 and ran.exists(), offline.stdout + offline.stderr
+
+
+@ON_LINUX
+@pytest.mark.installed_binary
+@built_here(RAGON)
+def test_an_offline_tool_server_is_refused_where_bwrap_never_answers(account):
+    _need_ragon()
+    ran, tools = account / "ran", account / "tools"
+    server = {"command": "/bin/sh", "args": ["-c", f"echo ran >> '{ran}'"]}
+    _, start = _approved_server(account, server)
+    # What it starts holds its output open as well.
+    _program(tools, "bwrap", f"/bin/sleep 315.{os.getpid()} & exec /bin/sleep 315.{os.getpid()}")
+    home = str(account / "home")
+    env = {"PATH": str(tools), "HOME": home, "CODEX_HOME": home}
+    argv, errors = [RAGON, "compat", *start, "--offline"], account / "errors"
+    with _own_group(argv, errors, cwd=account / "work", env=env) as session:
+        assert _within(30, lambda: _has_ended(session)), "the start waits for bwrap without an end"
+        said = errors.read_text(encoding="utf-8")
+    assert "MCP server probe: not started" in said and "did not answer" in said, said
+    assert not ran.exists(), "the refused server ran"
 
 
 def _running(word):
