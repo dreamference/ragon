@@ -31,7 +31,8 @@ pub const OUTPUT_BUDGET_BYTES: usize = 24_000;
 /// filled from the page's body, not from its navigation.
 const FETCH_CHARS: i64 = 20_000;
 
-/// One read result: the search result, and the page or why it could not be read.
+/// One read result: the search result, and the page or why it could not be read. `number` is 0
+/// for a page that answered with a human check: it was not read, so it is not a source.
 #[derive(Debug, Serialize, PartialEq)]
 pub struct ReadSource {
     pub number: usize,
@@ -160,15 +161,25 @@ pub fn read(
             .collect()
     });
     let share = page_share(picked.len());
+    let mut number = 0;
     let sources = picked
         .into_iter()
         .zip(fetched)
-        .enumerate()
-        .map(|(index, (result, page))| match page {
+        .map(|(result, page)| match page {
+            Ok(page) if fetch::is_robot_check(&page) => ReadSource {
+                number: 0,
+                result,
+                final_url: Some(page.final_url),
+                page_title: None,
+                text: None,
+                truncated: false,
+                error: Some(fetch::ROBOT_CHECK_NOTE.to_string()),
+            },
             Ok(page) => {
                 let kept = take_bytes(&page.text, share);
+                number += 1;
                 ReadSource {
-                    number: index + 1,
+                    number,
                     truncated: page.truncated || kept.len() < page.text.len(),
                     final_url: Some(page.final_url),
                     page_title: Some(page.title),
@@ -177,15 +188,18 @@ pub fn read(
                     result,
                 }
             }
-            Err(error) => ReadSource {
-                number: index + 1,
-                result,
-                final_url: None,
-                page_title: None,
-                text: None,
-                truncated: false,
-                error: Some(error),
-            },
+            Err(error) => {
+                number += 1;
+                ReadSource {
+                    number,
+                    result,
+                    final_url: None,
+                    page_title: None,
+                    text: None,
+                    truncated: false,
+                    error: Some(error),
+                }
+            }
         })
         .collect();
     ReadPayload {
@@ -232,8 +246,21 @@ pub fn render_text(payload: &ReadPayload) -> String {
         out.push_str("No results to read.\n");
         return out;
     }
+    let (read, checked): (Vec<_>, Vec<_>) =
+        payload.sources.iter().partition(|source| source.number > 0);
+    for source in &checked {
+        out.push_str(&format!(
+            "Not read: {} ({})\n",
+            neutralize(&one_line(&source.result.url)),
+            fetch::ROBOT_CHECK_NOTE
+        ));
+    }
+    if read.is_empty() {
+        out.push_str("No results to read.\n");
+        return out;
+    }
     out.push_str("Sources:\n");
-    for source in &payload.sources {
+    for source in &read {
         out.push_str(&format!(
             "[{}] {} — {}\n",
             source.number,
@@ -241,7 +268,7 @@ pub fn render_text(payload: &ReadPayload) -> String {
             neutralize(&one_line(&source.result.url))
         ));
     }
-    for source in &payload.sources {
+    for source in &read {
         out.push('\n');
         let url = attribute(source.final_url.as_deref().unwrap_or(&source.result.url));
         out.push_str(&format!(
@@ -379,6 +406,35 @@ mod tests {
             read.sources[0].text.as_deref(),
             Some("text of https://one.example/")
         );
+    }
+
+    #[test]
+    fn a_human_check_is_not_numbered_as_a_source() {
+        let read = read(
+            found(vec![
+                result("Pier", "https://pier.example/", "Lifeboat station."),
+                result("Times", "https://times.example/", "Launch time."),
+            ]),
+            3,
+            &|url: &str, _| {
+                let text = if url.contains("pier") {
+                    "One more step\nPlease complete the CAPTCHA below to confirm you are human."
+                } else {
+                    "The lifeboat launches within eight minutes."
+                };
+                Ok(page(url, "", text))
+            },
+        );
+        let text = render_text(&read);
+        assert!(
+            text.contains("Sources:\n[1] Times — https://times.example/\n\n<untrusted"),
+            "{text}"
+        );
+        assert!(
+            text.starts_with("Not read: https://pier.example/ ("),
+            "{text}"
+        );
+        assert!(!text.contains("Please complete"), "{text}");
     }
 
     #[test]

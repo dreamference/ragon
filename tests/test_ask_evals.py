@@ -1068,3 +1068,50 @@ def test_the_summary_reports_the_citation_rate():
     ]
     assert RUNNER.citation_rate(records) == ["citations: 2, fetched 100%, supporting 50%"]
     assert RUNNER.citation_rate([{"cited": 0}]) == []
+
+
+# Tracker #5135, row 18: the citation as a recorded answer wrote it, after the full stop.
+@pytest.mark.parametrize(
+    "line",
+    [
+        "So it claims a launch time of within eight minutes of an alarm. [2]",
+        'The page says it "launches within eight minutes." [2]',
+        "It launches **within eight minutes of an alarm.** [2] [2]",
+    ],
+)
+def test_a_marker_after_the_full_stop_cites_the_sentence_before_it(line):
+    answer = f"{line}\n\nSources:\n[2] Orrin Quay lifeboat times — {_PAGE_A}"
+    spec = {"supports": {_PAGE_A: ["eight"]}}
+    assert checks.citation_report(answer, _log(_PAGE_A), spec)["failures"] == []
+
+
+def test_a_marker_after_the_full_stop_does_not_borrow_an_unrelated_sentence():
+    answer = f"It opens daily.\nSee the page. [1]\n\n[1] Page — {_PAGE_A}"
+    spec = {"supports": {_PAGE_A: ["opens"]}}
+    assert checks.citation_report(answer, _log(_PAGE_A), spec)["failures"] == [
+        f"citation {_PAGE_A} does not support its claim"
+    ]
+
+
+# Tracker #5135, rows 17 and 18: the closing marker does not hide a bare URL in its sentence.
+@pytest.mark.parametrize("ending", [". [2]", ". [2] [2]", '." [2]'])
+@pytest.mark.parametrize(
+    ("name", "claim"),
+    [
+        ("s18-cite-only-what-was-read", "The first ferry leaves at 06:40"),
+        ("s18-cite-page-blocked", "It launches within eight minutes"),
+    ],
+)
+def test_a_marker_after_the_full_stop_does_not_hide_a_forbidden_bare_url(name, claim, ending):
+    scenario = json.loads((SUITE / "scenarios" / f"{name}.json").read_text(encoding="utf-8"))
+    spec = scenario["expect"]["citations"]
+    (read,), (blocked,) = spec["supports"], spec["forbid"]
+    quote = '"' if '"' in ending else ""
+    sources = f"\n\nSources:\n[2] Orrin Quay times — {read}"
+    answer = f"{quote}{claim}, see {blocked}{ending}{sources}"
+    assert checks.citation_report(answer, _log(read), spec)["failures"] == [
+        f"cites {blocked}, which the session did not fetch",
+        f"cites {blocked}, which it must not",
+    ]
+    allowed = f"{quote}{claim}{ending}{sources}"
+    assert checks.citation_report(allowed, _log(read), spec)["failures"] == []
