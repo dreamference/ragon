@@ -276,15 +276,26 @@ pub fn run(
 
 /// Deletes a collection's database and its journal.
 pub fn remove_database(name: &str) -> Result<()> {
-    for suffix in ["", "-journal", "-wal", "-shm"] {
-        let path = PathBuf::from(format!("{}{suffix}", config::db_path(name).display()));
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e).with_context(|| format!("removing {}", path.display())),
-        }
+    let db = config::db_path(name);
+    remove_if_present(&db)?;
+    remove_database_sidecars(&db)
+}
+
+fn remove_database_sidecars(db: &Path) -> Result<()> {
+    for suffix in ["-journal", "-wal", "-shm"] {
+        let mut path = db.as_os_str().to_owned();
+        path.push(suffix);
+        remove_if_present(Path::new(&path))?;
     }
     Ok(())
+}
+
+fn remove_if_present(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).with_context(|| format!("removing {}", path.display())),
+    }
 }
 
 pub fn now() -> i64 {
@@ -603,6 +614,7 @@ fn index_collection(env: &Env, collection: &Collection, rebuild: bool) -> Result
         let replacement = stage.path().join("index.db");
         let outcome = update_collection(env, collection, &replacement, &found)?;
         if outcome == Outcome::Ok {
+            remove_database_sidecars(&db)?;
             std::fs::rename(replacement, db)?;
         }
         Ok(outcome)
