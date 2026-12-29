@@ -74,6 +74,7 @@ pub fn bwrap_args(spec: &Spec) -> Vec<String> {
             "/usr/bin",
             "/usr/lib",
             "/usr/lib64",
+            "/usr/libexec",
             "/usr/include",
             "/usr/share",
             "/etc/alternatives",
