@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=20
+# est_minutes=20 needs=none platform=linux,spark,mac scope=shared kit=none
 # Requires the checkout's pinned codex source, Node 24, Python dev extras and Rust.
 set -eu
 cd "$(dirname "$0")/.."
@@ -23,7 +23,7 @@ if [[ -n ${RAGON_AUTH_TEST_DIR:-} ]]; then
         for file in "$RAGON_AUTH_TEST_DIR/$target"-*; do
             [[ -f $file && -x $file ]] && bins+=("$file")
         done
-        [[ ${#bins[@]} -eq 1 ]]
+        [[ ${#bins[@]} -eq 1 ]] || exit 1
         "${bins[0]}"
     done
     exit 0

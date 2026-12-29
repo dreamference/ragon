@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=6
+# est_minutes=6 needs=none platform=linux,spark,mac scope=shared kit=none
 # Requires Node 24, npm and the Python development dependencies.
 set -eu
 cd "$(dirname "$0")/.."
@@ -13,6 +13,7 @@ finish() {
     [[ $result == PASS ]] || exit 1
 }
 trap finish EXIT
+node --experimental-transform-types -e 0
 python3 -m pytest -q tests/test_company_login_window.py
 for package in ui electron; do
     ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm ci --prefix "desktop/$package" --no-audit --no-fund
