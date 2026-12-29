@@ -178,6 +178,10 @@ pub fn run(args: &[String], airgapped: Option<AirgapReader>) -> i32 {
         "cancel" => done(store.cancel(&id, &job_exec::now()), &id, "has already finished"),
         "exec" => match sandbox_of(&opts) {
             Ok(sandbox) => {
+                #[cfg(windows)]
+                if let Some(Err(e)) = opts.service.as_deref().map(crate::windows_service::allow_identify) {
+                    eprintln!("cannot let the node's service identify this job: {e}");
+                }
                 let mut permit = job_service::Permit::new(level_of(opts.service.clone(), airgapped));
                 job_exec::execute(&store, &id, &sandbox, &mut permit)
             }

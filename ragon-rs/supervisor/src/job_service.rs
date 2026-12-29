@@ -395,13 +395,23 @@ mod windows {
     /// The worker services that this process can end now ([`Manager::identified`]), for the level's pipe.
     static KNOWN: Mutex<BTreeMap<String, (u32, u64)>> = Mutex::new(BTreeMap::new());
 
-    /// Whether the worker that runs as `service` now is the one that the keeper identified.
+    /// Whether the worker that runs as `service` now is the one that the keeper identified, and the caller
+    /// is it or the process it started for a job, which asks for itself (tracker #4725). What a job's own
+    /// command starts is neither.
     fn is_known(service: &str, caller: &named_pipe::Caller<'_>, manager: &impl Manager) -> bool {
         let known = KNOWN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(service).copied();
         let Some((pid, created)) = known else { return false };
-        caller.process().is_ok_and(|client| client == pid)
+        let started = |client| Installed.created(client).and_then(|birth| Ok(started_by((pid, created), crate::windows_job::parent(client)?, birth)));
+        caller.process().is_ok_and(|client| client == pid || started(client).unwrap_or(false))
             && manager.process(service).is_ok_and(|now| now == Some(pid))
             && Installed.created(pid).is_ok_and(|birth| birth == created)
+    }
+
+    /// Whether a process created at `birth` by the process number `parent` was started by `worker` (its
+    /// number and creation time). Windows uses a number again: what was there before the worker was
+    /// started by an earlier process of that number.
+    fn started_by(worker: (u32, u64), parent: u32, birth: u64) -> bool {
+        parent == worker.0 && birth >= worker.1
     }
 
     /// The service manager of this machine.
@@ -670,6 +680,15 @@ mod windows {
         }
         drop(sibling.stdin.take());
         sibling.wait().unwrap();
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_process_from_before_the_worker_was_not_started_by_it() {
+        let worker = (7, 100);
+        for (parent, birth, expected) in [(7, 100, true), (7, 101, true), (7, 99, false), (8, 101, false)] {
+            assert_eq!(started_by(worker, parent, birth), expected, "{parent} {birth}");
+        }
     }
 
     /// [`hold_with`] on the installed job service of `service`, which is told the level when it asks.
