@@ -1,5 +1,8 @@
 """`ragon sessions` reads the shape the accounts service really answers (ragon-rs/src/auth/commands.rs)."""
 
+import os
+import platform
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,3 +32,23 @@ def test_sessions_answer_has_the_keys_the_cli_and_its_stub_use(tmp_path: Path) -
         assert f'"{key}"' in commands, key
     assert '"client_id": "ragon-cli"' in stub and '"last_use": null' in stub and '"id": 7' in stub
     assert '"bindings": [{"id": "b1"' not in stub
+
+
+def test_terminal_run_reports_4765_on_check_failure(tmp_path: Path) -> None:
+    root = RUST.parent
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    python = tmp_path / "python3"
+    python.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    python.chmod(0o755)
+    run = subprocess.run(
+        [root / "runs/4765.sh"],
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"},
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert run.returncode == 1
+    assert run.stdout.splitlines()[-1] == (
+        f"RUN-RESULT issue=4765 result=FAIL platform={platform.system()}-{platform.machine()} "
+        f"head={head} needs=none"
+    )
