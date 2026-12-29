@@ -2808,10 +2808,14 @@ pub(crate) fn strip_build_commit(version: &str) -> &str {
 /// How long an installed launcher has to say its version. The caller holds the destination lock meanwhile.
 const VERSION_ANSWER: Duration = Duration::from_secs(20);
 
+/// How much of a short answer is read. A program that writes on loses its reader.
+const ANSWER_BYTES: u64 = 64 * 1024;
+
 /// What `command` prints until it ends, or `None` when it has not ended after `limit`: then it is stopped, with
 /// what it started where the system can tell. Nothing here waits longer, also not for a program that cannot be
-/// stopped, or for one that it left behind with its output open (tracker #2704).
-fn output_within(command: &mut std::process::Command, limit: Duration) -> std::io::Result<Option<std::process::Output>> {
+/// stopped, or for one that it left behind with its output open (tracker #2704). No more than
+/// [`ANSWER_BYTES`] of each stream are kept.
+pub(crate) fn output_within(command: &mut std::process::Command, limit: Duration) -> std::io::Result<Option<std::process::Output>> {
     use std::process::Stdio;
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(command, 0);
@@ -2820,7 +2824,7 @@ fn output_within(command: &mut std::process::Command, limit: Duration) -> std::i
         let (send, receive) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut bytes = Vec::new();
-            let _ = pipe.map(|mut pipe| pipe.read_to_end(&mut bytes));
+            let _ = pipe.map(|pipe| pipe.take(ANSWER_BYTES).read_to_end(&mut bytes));
             let _ = send.send(bytes);
         });
         receive
