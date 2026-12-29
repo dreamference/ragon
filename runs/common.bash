@@ -269,7 +269,7 @@ run_pytest() {
     shift
     export PYTHONPATH="$PWD"
     "${RUN_PYTHON:-python3}" -m pytest -q -p no:cacheprovider --basetemp="$fixture/pytest" \
-        --junitxml="$RUN_EVIDENCE/pytest.xml" "$@" 2>&1 | tee "$RUN_EVIDENCE/pytest.log"
+        --junitxml="$RUN_EVIDENCE/pytest.xml" "$@" 2>&1 | tee "$RUN_EVIDENCE/pytest.log" || return 1
     "${RUN_PYTHON:-python3}" - "$RUN_EVIDENCE/pytest.xml" "$expected" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
