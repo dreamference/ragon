@@ -220,7 +220,9 @@ class SweBenchCommand:
             default="multilingual",
             help="A dataset with a task repository (default multilingual)",
         )
-        build.add_argument("--instances", default=None, help="Comma-separated instance ids")
+        build.add_argument(
+            "--instances", type=cls._instance_argument, help="Comma-separated instance ids"
+        )
         build.add_argument("--subset", default=None, help="A file of instance ids, one per line")
         build.add_argument(
             "--languages",
@@ -317,7 +319,9 @@ class SweBenchCommand:
             help="Also check which instances grade correctly here (pulls their images)",
         )
         setup.add_argument(
-            "--instances", default=None, help="With --validate: comma-separated instance ids"
+            "--instances",
+            type=cls._instance_argument,
+            help="With --validate: comma-separated instance ids",
         )
         setup.add_argument(
             "--limit",
@@ -355,7 +359,9 @@ class SweBenchCommand:
             default="verified",
             help="verified (default), lite, full, or a HuggingFace id",
         )
-        run.add_argument("--instances", default=None, help="Comma-separated instance ids")
+        run.add_argument(
+            "--instances", type=cls._instance_argument, help="Comma-separated instance ids"
+        )
         run.add_argument("--subset", default=None, help="A file of instance ids, one per line")
         run.add_argument(
             "--limit",
@@ -691,6 +697,13 @@ class SweBenchCommand:
     @classmethod
     def _ids(cls, text: str | None) -> list[str] | None:
         return [part.strip() for part in text.split(",") if part.strip()] if text else None
+
+    @classmethod
+    def _instance_argument(cls, text: str) -> str:
+        """Reject an explicit instance argument containing no IDs."""
+        if not cls._ids(text):
+            raise argparse.ArgumentTypeError("supply at least one instance ID")
+        return text
 
     # -- setup ---------------------------------------------------------------------------------
 
