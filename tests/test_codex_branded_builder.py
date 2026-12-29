@@ -2992,6 +2992,7 @@ def test_ragon_sandbox_leaves_the_terminal_rule_out_only_where_macos_lacks_the_n
     assert not shown["new"].stderr and not shown["other"].stderr
 
 
+@pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 def test_missing_bubblewrap_gives_no_bundled_copy_warning_and_approval_names_ragon(
     tmp_path, monkeypatch
 ):
