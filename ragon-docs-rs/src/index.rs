@@ -588,28 +588,38 @@ fn index_collection(env: &Env, collection: &Collection, rebuild: bool) -> Result
             collection.root.display()
         )));
     }
+    let found = discover::walk(collection, &env.user_home, env.settings.ocr);
     if rebuild {
+        if !found.unavailable.is_empty() {
+            return Ok(Outcome::Failed(
+                "part of the collection is inaccessible".into(),
+            ));
+        }
         let parent = db
             .parent()
             .context("collection database has no directory")?;
         store::create_private_dir(parent)?;
         let stage = tempfile::tempdir_in(parent)?;
         let replacement = stage.path().join("index.db");
-        let outcome = update_collection(env, collection, &replacement)?;
+        let outcome = update_collection(env, collection, &replacement, &found)?;
         if outcome == Outcome::Ok {
             std::fs::rename(replacement, db)?;
         }
         Ok(outcome)
     } else {
-        update_collection(env, collection, &db)
+        update_collection(env, collection, &db, &found)
     }
 }
 
-fn update_collection(env: &Env, collection: &Collection, db: &Path) -> Result<Outcome> {
+fn update_collection(
+    env: &Env,
+    collection: &Collection,
+    db: &Path,
+    found: &discover::Discovery,
+) -> Result<Outcome> {
     let mut conn = store::open_rw(db)?;
     // A kind whose extractor changed is read again; nothing else is (§7.5).
     store::mark_stale_extractors(&conn, &crate::extract::extractor_versions())?;
-    let found = discover::walk(collection, &env.user_home, env.settings.ocr);
     let scan = scan(&mut conn, &found.candidates, &found.unavailable)?;
     store::set_meta(
         &conn,
