@@ -395,21 +395,7 @@ fn process_alive(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, GetLastError, STILL_ACTIVE};
-        use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-
-        // SAFETY: the handle is checked before use and closed once; the code is a local of this call.
-        unsafe {
-            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if handle == 0 {
-                return GetLastError() == ERROR_ACCESS_DENIED;
-            }
-            // An ended process can be opened while its parent holds it: its exit code tells.
-            let mut code = 0u32;
-            let read = GetExitCodeProcess(handle, &mut code);
-            CloseHandle(handle);
-            read == 0 || code == STILL_ACTIVE as u32
-        }
+        ragon_supervisor::process::is_running(pid)
     }
 }
 
