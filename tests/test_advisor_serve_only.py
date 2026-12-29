@@ -90,6 +90,8 @@ SERVER, OTHER_PORT = "dreamference-vllm-8000", "dreamference-vllm-8011"
 GATE, DIFFUSION = "dreamference-gate-8000", "dreamference-diffusion-8001"
 SERVER_START = "server start --port 8000"
 CONFIG = Mock(vllm_host="http://127.0.0.1:1")
+# The real unit, read at import: conftest replaces both methods in every test.
+REAL_GUARD = {name: PsiGuardUnit.__dict__[name] for name in ("start", "stop")}
 
 
 class ForgeUnits:
@@ -1063,7 +1065,11 @@ def test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts(box, mo
             active.unlink(missing_ok=True)
         return True
 
+    # Its unit file is in the test's home and its systemctl is the one above. Without the real stop
+    # nothing could take the guard away, and this test would pass on a stop that does.
     monkeypatch.setattr(PsiGuardUnit, "_systemctl", staticmethod(systemctl))
+    for name, method in REAL_GUARD.items():
+        monkeypatch.setattr(PsiGuardUnit, name, method)
 
     def start():
         def wait_after_arming():
