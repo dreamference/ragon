@@ -2034,7 +2034,7 @@ try {
             Processes = {
                 $All = @(Get-CimInstance Win32_Process)
                 $Services = @{}
-                $Names = @($NodeServiceName, "$NodeServiceName-jobs", "RagonAdvisor", "ragon-public-web")
+                $Names = @($NodeServiceName, "$NodeServiceName-jobs", "$NodeServiceName-night", "RagonAdvisor", "ragon-public-web")
                 foreach ($Service in @(Get-CimInstance Win32_Service -Filter "ProcessId>0")) { if ($Names -contains $Service.Name) { $Services[[int]$Service.ProcessId] = $true } }
                 foreach ($Process in $All) {
                     @{
