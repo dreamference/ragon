@@ -2079,6 +2079,58 @@ fn an_edit_in_a_submodule_that_was_changed_before_is_reviewed() {
     assert_eq!(asked(&stub), 1);
 }
 
+/// Start with an inherited tracked edit and a gitfile, as in a checked-out submodule.
+fn session_with_dirty_submodule(b: &Box_) -> PathBuf {
+    git(&b.dir, &["init", "--quiet"]);
+    let inner = b.dir.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    git(&inner, &["init", "--quiet", "--separate-git-dir", "../.git/inner"]);
+    std::fs::write(inner.join("part"), "base").unwrap();
+    git(&inner, &["add", "part"]);
+    commit(&inner, "base");
+    git(&b.dir, &["-c", "advice.addEmbeddedRepo=false", "add", "inner"]);
+    commit(&b.dir, "gitlink");
+    std::fs::write(inner.join("part"), "inherited").unwrap();
+    session_starts(b, "startup");
+    inner
+}
+
+#[test]
+fn a_changed_gitlink_with_an_empty_inner_list_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let inner = session_with_dirty_submodule(&b);
+    git(&inner, &["add", "part"]);
+    commit(&inner, "record the change");
+    // Even when every timestamp predates the cutoff, the empty inner diff cannot date the gitlink.
+    read_only_turn_ends(&b, written(&b.dir.join(".git/inner/logs/HEAD")) + 60);
+    assert_eq!(asked(&stub), 1);
+}
+
+#[test]
+fn a_moved_submodule_head_with_an_old_inner_edit_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let inner = session_with_dirty_submodule(&b);
+    // The fallback compares whole seconds. Leave the inherited edit in an earlier second.
+    std::thread::sleep(Duration::from_millis(1100));
+    git(&inner, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "--allow-empty", "-m", "move head"]);
+    read_only_turn_ends(&b, written(&b.dir.join(".git/inner/logs/HEAD")));
+    assert_eq!(asked(&stub), 1);
+}
+
+#[test]
+fn a_new_untracked_submodule_file_beside_an_old_edit_is_reviewed() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    let inner = session_with_dirty_submodule(&b);
+    std::thread::sleep(Duration::from_millis(1100));
+    let new_file = inner.join("new");
+    std::fs::write(&new_file, "session work").unwrap();
+    read_only_turn_ends(&b, written(&new_file));
+    assert_eq!(asked(&stub), 1);
+}
+
 /// The start of a session waits two seconds for git at most. What git did not say then is not taken as inherited.
 #[cfg(target_os = "linux")]
 #[test]
