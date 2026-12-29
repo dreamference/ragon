@@ -12,6 +12,9 @@ if [[ -n ${PYTHON:-} ]]; then
 else
     prepare_run_python || exit 1
 fi
+# The files write beside their sources, and the staged source is read-only: run in a copy.
+copy_source . || exit 1
+cd "$fixture/source" || exit 1
 
 # The machine's docker: a recording one, first on PATH and outside pytest's folders. Nothing may call it.
 asked=$RUN_EVIDENCE/machine-docker.log
