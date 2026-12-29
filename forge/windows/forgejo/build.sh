@@ -37,16 +37,26 @@ fetch() {  # fetch <url> <file> <sha256>
     curl -fsSL "$1" -o "$2"
     echo "$3  $2" | sha256sum -c --quiet -
 }
+clone() {  # A connection that the server cuts (HTTP/2 CANCEL) ends git: three tries, each from nothing.
+    local try
+    for try in 1 2 3; do
+        step rm -rf "$work/src"
+        step git clone --quiet --depth 1 -c advice.detachedHead=false --branch "$FORGE_TAG" "$FORGE_REPO" "$work/src" && return
+        [[ "$try" == 3 ]] || { echo "::warning::cloning $FORGE_REPO failed (try $try of 3)" >&2; sleep "$((try * ${CLONE_WAIT:-10}))"; }
+    done
+    echo "::error::$FORGE_REPO could not be cloned" >&2
+    return 1
+}
 step mkdir -p "$work" "$out"
 gotar="$work/go$GO_VERSION.linux-$host.tar.gz"
 zigtar="$work/zig-$zhost-linux-$ZIG_VERSION.tar.xz"
 fetch "https://go.dev/dl/${gotar##*/}" "$gotar" "$go_sum"
 fetch "https://ziglang.org/download/$ZIG_VERSION/${zigtar##*/}" "$zigtar" "$zig_sum"
-step rm -rf "$work/go" "$work/zig" "$work/src"
+step rm -rf "$work/go" "$work/zig"
 step tar -xzf "$gotar" -C "$work"
 step mkdir -p "$work/zig"
 step tar -xJf "$zigtar" -C "$work/zig" --strip-components=1
-step git clone --quiet --depth 1 -c advice.detachedHead=false --branch "$FORGE_TAG" "$FORGE_REPO" "$work/src"
+clone
 if [[ "${DRY_RUN:-0}" == "1" ]]; then
     echo "+ check HEAD of $work/src is $FORGE_COMMIT"
 else
