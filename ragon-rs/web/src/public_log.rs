@@ -2,6 +2,7 @@
 //! Request bodies, query strings, cookies, and authorization headers never enter the writer.
 //! Old days go on a timer ([`keep_expiring`]), with or without traffic, when a day's file is opened,
 //! and whenever `ragon-admin web public log` runs (`remote_public_web_admin.py`, the same names and days).
+//! On Windows they stay: there a file can be removed only by its path, not in the folder that was checked.
 
 use axum::{
     Router,
@@ -349,6 +350,7 @@ struct Writer {
     counts: Arc<Counts>,
 }
 
+#[cfg(unix)]
 fn expired(name: &str, today: u64) -> bool {
     let Some(stem) = name
         .strip_prefix("access-")
@@ -388,10 +390,11 @@ impl LogDirectory {
     }
 
     /// The folder as it is, once every expired file is gone; Err is the last that could not be removed.
+    /// Nothing is removed on Windows.
     fn existing(folder: &std::path::Path, day: u64) -> io::Result<Self> {
-        let mut result = Ok(());
         #[cfg(unix)]
         {
+            let mut result = Ok(());
             use rustix::fs::{AtFlags, Dir, Mode, OFlags, open, unlinkat};
             use std::os::unix::fs::MetadataExt;
             let dir: fs::File = open(
@@ -418,21 +421,9 @@ impl LogDirectory {
         }
         #[cfg(windows)]
         {
-            let dir = crate::public_cert::InputDirectory::open(folder)?;
-            for entry in folder.read_dir()? {
-                let entry = entry?;
-                if entry.file_name().to_str().is_some_and(|n| expired(n, day))
-                    && entry.file_type()?.is_file()
-                {
-                    if let Err(e) = fs::remove_file(entry.path()) {
-                        if e.kind() != io::ErrorKind::NotFound {
-                            result = Err(e);
-                        }
-                    }
-                }
-            }
-            result.map(|()| Self {
-                _dir: dir,
+            let _ = day;
+            Ok(Self {
+                _dir: crate::public_cert::InputDirectory::open(folder)?,
                 path: folder.to_owned(),
             })
         }
@@ -496,7 +487,8 @@ impl LogDirectory {
 }
 
 /// Removes the days past [`KEPT_DAYS`] at once and again every `every`, for as long as the process runs:
-/// nobody has to visit the page, and it may be off. A node without the folder gets none.
+/// nobody has to visit the page, and it may be off. A node without the folder gets none. On Windows
+/// nothing is removed.
 pub async fn keep_expiring(folder: PathBuf, every: std::time::Duration) {
     let mut said = None;
     loop {

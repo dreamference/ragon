@@ -207,18 +207,19 @@ class PublicWebAdmin:
 
     @classmethod
     def _remove_expired(cls, root: int | Path | None, oldest: int) -> bool:
-        """Removes the files of the days before `oldest`; False when one could not be removed."""
-        if root is None:
+        """Removes the files of the days before `oldest`; False when one could not be removed.
+
+        Nothing is removed on Windows: there the checked folder is known by its path only, which may
+        name another folder by the time a file in it is removed.
+        """
+        if not isinstance(root, int):
             return True
         removed = True
         for day, name in cls._log_days(root, 0):
             if day >= oldest:
                 break
             try:
-                if isinstance(root, Path):
-                    (root / name).unlink()
-                else:
-                    os.unlink(name, dir_fd=root)
+                os.unlink(name, dir_fd=root)
             except FileNotFoundError:
                 continue  # The web server removed it first.
             except OSError as error:
@@ -232,8 +233,8 @@ class PublicWebAdmin:
     def log(self, *, failures: bool, lines: int) -> int:
         """`ragon-admin web public log`: the newest records of the access log, oldest first (PW-47).
 
-        What is past its days is removed first and never shown: the web server, which does the
-        same on a timer, may not have run since.
+        What is past its days is never shown, and removed first (not on Windows): the web server,
+        which does the same on a timer, may not have run since.
         """
         oldest = int(time.time()) // DAY_SECONDS - (ACCESS_LOG_DAYS - 1)
         newest: collections.deque[str] = collections.deque(maxlen=max(lines, 0))
