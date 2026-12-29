@@ -35,6 +35,7 @@ use std::path::PathBuf;
 use std::process::Output;
 use std::process::Stdio;
 
+use ragon_safegit::nested::nested_repository;
 use serde_json::Value;
 use serde_json::json;
 
@@ -392,11 +393,13 @@ pub fn prune(codex_home: &Path, dir: &Path) -> usize {
     kept
 }
 
-/// Whether everything in the checkout is its base or what was last applied.
+/// Whether everything in the checkout is its base or what was last applied, and no other repository
+/// is in it: git does not show the work in one that it ignores, or in a submodule.
 fn holds_nothing(session: &Session) -> bool {
     let Ok(tree) = current_tree(&session.checkout) else { return false };
     let base_tree = git_text(&session.checkout, &["rev-parse", &format!("{}^{{tree}}", session.base)]);
-    base_tree.as_deref() == Some(tree.as_str()) || session.applied.as_deref() == Some(tree.as_str())
+    (base_tree.as_deref() == Some(tree.as_str()) || session.applied.as_deref() == Some(tree.as_str()))
+        && matches!(nested_repository(&session.checkout, &tree), Ok(None))
 }
 
 /// Removes a session's worktree, its branch and its folder.
@@ -698,10 +701,28 @@ pub fn apply_between(into: &Path, from: &str, to: &str, branch: &str) -> Result<
 
 /// Drops a session's changes, keeping a snapshot commit under `refs/ragon/snapshots/<id>`.
 /// From inside the running session the worktree goes back to its base (the session's folder must
-/// stay); otherwise the worktree, its branch and its folder are removed.
+/// stay); otherwise the worktree, its branch and its folder are removed, unless another git
+/// repository is in it.
 fn discard(session: &Session, in_session: bool) -> (Vec<String>, i32) {
     if !in_session && session.in_use_elsewhere() {
         return (vec![format!("Session {} is still running (pid {}): discard it from that session, with /worktree discard.", session.id, session.pid)], 1);
+    }
+    // Before anything is written: a snapshot holds another repository only as a commit id.
+    if !in_session && session.checkout.is_dir() {
+        let tree = current_tree(&session.checkout);
+        match nested_repository(&session.checkout, tree.as_deref().unwrap_or("HEAD")) {
+            Ok(None) => {}
+            Ok(Some((folder, place))) => {
+                return (
+                    vec![format!(
+                        "Not discarded: {folder} is a git repository of its own, and a snapshot cannot keep its files and commits. Move {} elsewhere, or delete it, then discard the session again.",
+                        place.display()
+                    )],
+                    1,
+                );
+            }
+            Err(err) => return (vec![format!("Not discarded: could not look for other git repositories in {} ({err}).", session.checkout.display())], 1),
+        }
     }
     let mut lines = Vec::new();
     if session.checkout.is_dir() {

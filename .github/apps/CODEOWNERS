@@ -1886,6 +1886,7 @@
 /dreamference/remote/stored_float.py @dreamference/nodes @dreamference/security
 /dreamference/remote/stored_json.py @dreamference/nodes @dreamference/security
 /ragon-rs/delegate/tests/programs.rs  @dreamference/agent
+/ragon-rs/safegit/src/nested.rs    @dreamference/agent
 /ragon-rs/safegit/src/programs.rs  @dreamference/agent
 /ragon-rs/safegit/tests/programs.rs  @dreamference/agent
 /scripts/windows_drafter_result.py @dreamference/quality
