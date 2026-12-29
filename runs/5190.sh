@@ -16,5 +16,5 @@ ragon=$RUN_KIT/bin/ragon
 [[ -x $ragon ]] || ragon=$RUN_KIT/ragon
 [[ -x $ragon ]] || { printf 'No ragon in RUN_KIT\n' >&2; exit 1; }
 source "$RUN_REPO/runs/apart.bash"
-"${apart[@]}" "$RUN_PYTHON" "$RUN_REPO/runs/5190.py" "$fixture" "$ragon" 2>&1 | tee "$RUN_EVIDENCE/pairing.log"
+"$RUN_PYTHON" "$RUN_REPO/runs/5190.py" "$fixture" "$ragon" "${apart[@]}" 2>&1 | tee "$RUN_EVIDENCE/pairing.log"
 finish_run

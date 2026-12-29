@@ -1,7 +1,11 @@
-"""Pairs a Mac with a Mac by `ragon node pair`, both ways (runs/5190.sh)."""
+"""Pairs a Mac with a Mac by `ragon node pair`, both ways (runs/5190.sh).
+
+Usage: 5190.py FIXTURE RAGON APART... (`apart` of runs/apart.bash)
+"""
 
 import getpass
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -20,9 +24,13 @@ PAIRED = "Paired with"
 LOGIN = """command -v ragon ragon-admin >&2 && { echo "the PATH of ssh leads to a ragon: $PATH" >&2; exit 99; }
 exec /bin/zsh -c "$(printf %s "$SSH_ORIGINAL_COMMAND" | sed 's#INSTALLED/#PREFIX/#g')"
 """
-fixture, ragon = Path(sys.argv[1]), sys.argv[2]
-if os.path.exists("/Library/Application Support/Ragon/.config/dreamference/node-id"):
-    sys.exit("The id of this Mac's node can be read, and both sides would have it: run this by runs/5190.sh")
+fixture, ragon, apart = Path(sys.argv[1]), sys.argv[2], sys.argv[3:]
+# sshd cannot start inside a sandbox, so each command of its sessions goes into `apart` by itself:
+# the account's shell, zsh, reads this file of the fixture's home before any of them.
+ZSHENV = f'[[ -n $APART ]] || APART=1 exec {shlex.join(apart)} /bin/zsh -c "$ZSH_EXECUTION_STRING"\n'
+NODE_ID = "/Library/Application Support/Ragon/.config/dreamference/node-id"
+if not subprocess.run([*apart, "test", "-r", NODE_ID], check=False).returncode:
+    sys.exit("The id of this Mac's node can be read, and both sides would have it")
 bare = {"PATH": f"{fixture}/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": f"{fixture}"}
 person = key(fixture / "person")
 # The person's own ssh settings stay out of it; the first login is by the key in the agent.
@@ -66,6 +74,7 @@ try:
             (mac / folder).mkdir(parents=True)
         shutil.copy2(ragon, mac / "prefix/bin/ragon")
         (mac / "account/.config/dreamference/node-id").write_text(node)
+        (mac / "account/.zshenv").write_text(ZSHENV)
         (mac / "login").write_text(
             LOGIN.replace("INSTALLED", INSTALLED).replace("PREFIX", f"{mac}/prefix")
         )
@@ -80,7 +89,7 @@ try:
     for here, there in (("a", "b"), ("b", "a")):
         home = fixture / here / "account"
         done = run(
-            [f"{fixture / here}/prefix/bin/ragon", "node", "pair", f"{getpass.getuser()}@127.0.0.1", f"{ports[there]}"],
+            [*apart, f"{fixture / here}/prefix/bin/ragon", "node", "pair", f"{getpass.getuser()}@127.0.0.1", f"{ports[there]}"],
             env={**bare, "HOME": f"{home}"},
         )  # fmt: skip
         said = done.stdout + done.stderr
