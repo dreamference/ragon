@@ -332,31 +332,29 @@ fn kill_group(leader: u32) -> io::Result<()> {
 #[cfg(windows)]
 pub fn is_running(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
-    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    // SAFETY: the handle is checked before use and closed once; the exit code is written into a
-    // local the call owns for its duration.
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+    // SAFETY: the handle is checked before use and closed once; the wait returns at once.
     unsafe {
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
         if handle == 0 {
             return still_runs(Err(GetLastError()));
         }
-        let mut code = 0u32;
-        let ok = GetExitCodeProcess(handle, &mut code) != 0;
+        let waited = WaitForSingleObject(handle, 0);
         CloseHandle(handle);
-        still_runs(Ok(ok.then_some(code)))
+        still_runs(Ok(waited))
     }
 }
 
-/// What Windows' answer about a process says: its exit code, `None` when that could not be read, or
-/// the error with which it was not opened.
+/// What Windows' answer about a process says: that of a wait of no length for its end, or the error with which it was
+/// not opened. Its exit code says less: a process can end with the code that stands for one that has not ended.
 #[cfg(any(windows, test))]
-fn still_runs(answer: Result<Option<u32>, u32>) -> bool {
-    /// `STILL_ACTIVE`: the exit code of a process that has not ended.
-    const RUNNING: u32 = 259;
+fn still_runs(answer: Result<u32, u32>) -> bool {
+    /// `WAIT_OBJECT_0`: it has ended.
+    const ENDED: u32 = 0;
     /// `ERROR_ACCESS_DENIED`: it is there, and belongs to another account or a service.
     const ACCESS_DENIED: u32 = 5;
     match answer {
-        Ok(code) => code.is_none_or(|code| code == RUNNING),
+        Ok(waited) => waited != ENDED,
         Err(error) => error == ACCESS_DENIED,
     }
 }
@@ -535,11 +533,13 @@ mod liveness_tests {
         const NO_SUCH_PROCESS: u32 = 87;
         assert!(still_runs(Err(ACCESS_DENIED)));
         assert!(!still_runs(Err(NO_SUCH_PROCESS)));
-        assert!(still_runs(Ok(Some(259))));
+        const WAIT_TIMEOUT: u32 = 258;
+        const WAIT_FAILED: u32 = u32::MAX;
+        assert!(still_runs(Ok(WAIT_TIMEOUT)));
+        // Not known to have ended.
+        assert!(still_runs(Ok(WAIT_FAILED)));
         // An ended process can be opened for as long as somebody holds it.
-        assert!(!still_runs(Ok(Some(0))));
-        assert!(!still_runs(Ok(Some(1))));
-        assert!(still_runs(Ok(None)));
+        assert!(!still_runs(Ok(0)));
     }
 
     /// Any number can be an exit code, also the one that Windows gives for a process that has not ended. As long as
