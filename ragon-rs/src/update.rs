@@ -5029,6 +5029,34 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// #4942: an answer is whole, or it is an error: the start of a longer one can say what the whole does not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_answer_over_the_limit_is_an_error_and_not_its_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = install_scratch("long-answer");
+        let path = dir.join("ragon");
+        let [out, err] = ["out", "err"].map(|name| dir.join(name));
+        std::fs::write(&path, format!("#!/bin/sh\ncat '{}'\ncat '{}' >&2\n", out.display(), err.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ask = |stdout: &str, stderr: &str| {
+            std::fs::write(&out, stdout).unwrap();
+            std::fs::write(&err, stderr).unwrap();
+            installed_launcher_version(&dir, "ragon")
+        };
+        let limit = ANSWER_BYTES as usize;
+        let whole = format!("{:limit$}", "ragon 0.9.11");
+        assert_eq!(whole.len(), limit);
+        assert_eq!(ask(&whole, &whole).expect("both answers are as long as they may be"), "0.9.11");
+        // One byte more, and it is no version any more.
+        let longer = format!("{whole}x");
+        for (stdout, stderr) in [(&longer, &whole), (&whole, &longer)] {
+            let error = format!("{:#}", ask(stdout, stderr).expect_err("the start of an answer was taken for all of it"));
+            assert!(error.contains("ragon --version") && error.contains("longer than 65536 bytes"), "{error}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn same_version_install_with_every_sibling_but_the_monitor_is_not_current() {
