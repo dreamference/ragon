@@ -88,8 +88,9 @@ try:
     step("the person's key is in an agent", added.returncode == 0, added.stderr)
     for here, there in (("a", "b"), ("b", "a")):
         home = fixture / here / "account"
+        pair = [f"{fixture / here}/prefix/bin/ragon", "node", "pair"]
         done = run(
-            [*apart, f"{fixture / here}/prefix/bin/ragon", "node", "pair", f"{getpass.getuser()}@127.0.0.1", f"{ports[there]}"],
+            [*apart, *pair, f"{getpass.getuser()}@127.0.0.1", f"{ports[there]}"],
             env={**bare, "HOME": f"{home}"},
         )  # fmt: skip
         said = done.stdout + done.stderr
