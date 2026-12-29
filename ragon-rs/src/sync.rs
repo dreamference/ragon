@@ -92,6 +92,26 @@ mod tests {
     }
 
     #[test]
+    fn sync_accepts_a_discovered_dual_stack_hub() {
+        let private = IpAddr::V4(std::net::Ipv4Addr::new(192, 168, 50, 10));
+        let global = IpAddr::V6(std::net::Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 10));
+        let found = Resolution::Found {
+            advert: node::Advert {
+                node: node::Node { address: private.to_string(), node: "fixture".into(), ..Default::default() },
+                dns_host: "fixture.local.".into(),
+                addresses: node::usable_addresses(&[global, private]).iter().map(IpAddr::to_string).collect(),
+                ..Default::default()
+            },
+            remember: false,
+            note: None,
+        };
+        let (host, id, addresses) = node_target(found, node::Inputs::default()).unwrap();
+        let endpoint = HubEndpoint::remote(&host, 3100, &addresses, &id, b"")
+            .expect("sync should reach the discovered node over its private IPv4 address");
+        assert_eq!(endpoint.base(), "https://fixture.local:3100");
+    }
+
+    #[test]
     fn no_single_node_is_an_error() {
         assert!(node_target(Resolution::NoneFound, node::Inputs::default()).is_err());
         assert!(node_target(Resolution::Choose { adverts: Vec::new(), gone: None }, node::Inputs::default()).is_err());
