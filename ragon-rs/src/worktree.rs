@@ -144,6 +144,8 @@ pub struct Session {
     pub created: String,
     /// The tree last applied to the source, so a second `apply` brings only what is new.
     pub applied: Option<String>,
+    /// The commit the checkout was at when that tree was applied. Not in the records of earlier versions.
+    pub applied_commit: Option<String>,
 }
 
 impl Session {
@@ -160,6 +162,7 @@ impl Session {
             pid: record["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).unwrap_or(0),
             created: text("created").unwrap_or_default(),
             applied: text("applied"),
+            applied_commit: text("applied_commit"),
         })
     }
 
@@ -174,6 +177,7 @@ impl Session {
             "pid": self.pid,
             "created": self.created,
             "applied": self.applied,
+            "applied_commit": self.applied_commit,
         });
         let path = self.home.join(RECORD);
         let staging = self.home.join(format!(".{RECORD}.{}.tmp", std::process::id()));
@@ -366,6 +370,7 @@ fn create(codex_home: &Path, dir: &Path) -> Result<(Session, PathBuf, bool), Str
         pid: std::process::id(),
         created: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false),
         applied: None,
+        applied_commit: None,
     };
     session.write().map_err(|err| format!("the session record could not be written ({err})"))?;
     let dirty = git_text(&source, &["status", "--porcelain"]).is_some_and(|status| !status.is_empty());
@@ -462,7 +467,8 @@ fn left_without_folder(session: &Session) -> Option<HeldBy> {
     };
     commits.retain(|(_, commit)| {
         let tree = git_text(&session.source, &["rev-parse", "--verify", "--quiet", &format!("{commit}^{{tree}}")]);
-        tree.is_none() || tree != session.applied
+        // The tree alone does not tell: commits after the apply that undo each other have it too.
+        tree.is_none() || tree != session.applied || session.applied_commit.as_ref() != Some(commit)
     });
     if commits.is_empty() {
         return None;
@@ -801,6 +807,8 @@ fn current_tree(checkout: &Path) -> Result<String, String> {
 }
 
 fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
+    // Before the tree: a commit made in between is then not taken for applied.
+    let commit = git_text(&session.checkout, &["rev-parse", "--verify", "--quiet", "HEAD"]);
     let tree = match current_tree(&session.checkout) {
         Ok(tree) => tree,
         Err(err) => return (vec![err], 1),
@@ -808,6 +816,10 @@ fn apply_session(mut session: Session, into: &Path) -> (Vec<String>, i32) {
     let from = session.applied.clone().unwrap_or_else(|| session.base.clone());
     match apply_between(into, &from, &tree, &session.branch) {
         Ok(lines) => {
+            // With nothing new, commits made since the last apply were not applied.
+            if git_text(&session.checkout, &["rev-parse", &format!("{from}^{{tree}}")]).as_ref() != Some(&tree) {
+                session.applied_commit = commit;
+            }
             session.applied = Some(tree);
             let mut lines = lines;
             if let Err(err) = session.write() {
