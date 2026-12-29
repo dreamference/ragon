@@ -740,6 +740,53 @@ fn office_files_pages_mail_and_tables_are_indexed_searched_and_read() {
 }
 
 #[test]
+#[ignore = "bug #4854"]
+fn whole_sheet_read_requires_exact_name() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home) = scratch_home();
+    let main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+    let rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    let workbook = format!(
+        r#"<workbook xmlns="{main}" xmlns:r="{rel}"><sheets><sheet name="Budget" sheetId="1" r:id="rId1"/><sheet name="Budget Forecast" sheetId="2" r:id="rId2"/></sheets></workbook>"#
+    );
+    let rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="{rel}/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#
+    );
+    let sheet = |marker: &str| {
+        format!(
+            r#"<worksheet xmlns="{main}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>{marker}</t></is></c></row></sheetData></worksheet>"#
+        )
+    };
+    let root_rels = format!(
+        r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="{rel}/officeDocument" Target="xl/workbook.xml"/></Relationships>"#
+    );
+    let workbook = zip_of(&[
+        ("_rels/.rels", &root_rels),
+        ("xl/workbook.xml", &workbook),
+        ("xl/_rels/workbook.xml.rels", &rels),
+        ("xl/worksheets/sheet1.xml", &sheet("approvedsubtotal")),
+        ("xl/worksheets/sheet2.xml", &sheet("projectedsubtotal")),
+    ]);
+    indexed_collections(&home, &[("finance", &[("budget.xlsx", workbook)])]);
+
+    for (name, marker, other) in [
+        ("Budget", "approvedsubtotal", "projectedsubtotal"),
+        ("Budget Forecast", "projectedsubtotal", "approvedsubtotal"),
+    ] {
+        let locator = format!("sheet {name}");
+        let read = docs_cli(&home, &["read", "finance:1", "--at", &locator], &[]);
+        assert!(
+            read.contains(marker),
+            "{locator} omitted its own row: {read}"
+        );
+        assert!(
+            !read.contains(other),
+            "{locator} included another sheet: {read}"
+        );
+    }
+}
+
+#[test]
 fn spreadsheets_and_presentations_are_indexed_and_read_in_their_own_parts() {
     let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
     let (_dir, home) = scratch_home();
