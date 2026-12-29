@@ -9,8 +9,8 @@ import statistics
 from collections.abc import Collection
 from typing import Any, Final
 
-from dreamference.swe_bench.swe_bench_form import FORM_KEY, UNKNOWN, SweBenchForm
 from dreamference.swe_bench.swe_bench_evaluator import DROP_TEST_HUNKS, SweBenchEvaluator
+from dreamference.swe_bench.swe_bench_form import FORM_KEY, UNKNOWN, SweBenchForm
 from dreamference.swe_bench.swe_bench_patch_filter import SweBenchPatchFilter
 from dreamference.swe_bench.swe_bench_run_store import SweBenchRunStore
 
