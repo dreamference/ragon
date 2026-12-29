@@ -196,6 +196,32 @@ mod tests {
     }
 
     #[test]
+    fn append_waits_for_the_queue_lock() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_queue(dir.path()).unwrap();
+        let queue = dir.path();
+        std::thread::scope(|scope| {
+            let (started, ready) = channel();
+            let (finished, result) = channel();
+            scope.spawn(move || {
+                started.send(()).unwrap();
+                finished.send(append(queue, &Request::All)).unwrap();
+            });
+            ready.recv().unwrap();
+            let early = result.recv_timeout(Duration::from_secs(1));
+            drop(lock);
+            assert!(matches!(early, Err(RecvTimeoutError::Timeout)));
+            result
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+        });
+        assert_eq!(drain(queue), [Request::All]);
+    }
+
+    #[test]
     fn only_fixed_words_and_valid_names_count() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
