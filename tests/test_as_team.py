@@ -1310,18 +1310,21 @@ def test_flush_runs_the_refresh_step_first_at_any_hour(
 
 DOCS_BOT = "dreamference-docs[bot]"
 DOCS_BOT_EMAIL = f"42+{DOCS_BOT}@users.noreply.github.com"
+RBRB_REFRESH_AT = datetime(2026, 12, 19, 21, 30, tzinfo=UTC)
 
 
 def _committing(name: str = DOCS_BOT, email: str = DOCS_BOT_EMAIL, times: int = 1) -> str:
     """A stand-in refresh script: commits in the data checkout it is given, as the real one would."""
     return (
-        "import subprocess, sys\n"
+        "import os, subprocess, sys\n"
         "data = sys.argv[sys.argv.index('--data-dir') + 1]\n"
+        f"date = {RBRB_REFRESH_AT.isoformat()!r}\n"
+        "env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)\n"
         f"for n in range({times}):\n"
         "    with open(data + '/point.txt', 'a', encoding='utf-8') as f: f.write('x')\n"
         "    subprocess.run(['git', '-C', data, 'add', 'point.txt'], check=True)\n"
         f"    subprocess.run(['git', '-C', data, '-c', 'user.name={name}', '-c', 'user.email={email}',"
-        " 'commit', '-q', '-m', 'docs: RBRB 2026-W51 so far'], check=True)\n"
+        " 'commit', '-q', '-m', 'docs: RBRB 2026-W51 so far'], check=True, env=env)\n"
     )
 
 
@@ -1344,12 +1347,12 @@ class RbrbSetting:
         self.add_data("first data", "2026-01-01T00:00:00+0000")
         self.published = git(self.origin, "rev-parse", "main")
 
-    def add_data(self, message: str, date: str | None = None) -> None:
+    def add_data(self, message: str, date: str) -> None:
         """Publish one commit in the RBRB repository, as another machine would."""
         other = self.rbrb.parent / f"other-{len(list(self.rbrb.parent.iterdir()))}"
         git(self.rbrb.parent, "clone", "-q", str(self.rbrb), str(other))
         git(other, "checkout", "-q", "-B", "main")
-        env = {**os.environ, **({"GIT_COMMITTER_DATE": date} if date else {})}
+        env = dict(os.environ, GIT_AUTHOR_DATE=date, GIT_COMMITTER_DATE=date)
         who = ["-c", "user.name=someone", "-c", "user.email=someone@example.com"]
         subprocess.run(
             ["git", *who, "commit", "-q", "--allow-empty", "-m", message],
@@ -1360,8 +1363,8 @@ class RbrbSetting:
         git(other, "push", "-q", "origin", "main")
 
     def refresh(self, hour: int = 21, minute: int = 30) -> None:
-        """One flush's refresh step, today at this time (a commit made now is dated today)."""
-        at = datetime.now(UTC).replace(hour=hour, minute=minute)
+        """One flush's refresh step on the fixture's UTC day."""
+        at = RBRB_REFRESH_AT.replace(hour=hour, minute=minute)
         as_team.refresh_rbrb(self.repo, self.data, str(self.rbrb), now=lambda: at)
 
     def commits(self) -> int:
@@ -1405,7 +1408,7 @@ def test_a_closed_week_s_commit_is_the_day_s_commit_too(
     tmp_path: Path, repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     setting = RbrbSetting(tmp_path, repo, _committing())
-    setting.add_data("docs: RBRB for 2026-W50")
+    setting.add_data("docs: RBRB for 2026-W50", RBRB_REFRESH_AT.isoformat())
     setting.refresh()
     assert "skipped" in capsys.readouterr().out
     assert setting.commits() == 2

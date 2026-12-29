@@ -56,8 +56,12 @@ def test_an_image_that_cannot_be_pulled_is_recorded_as_an_error_with_an_empty_pr
     assert "the image could not be pulled" in capsys.readouterr().out
 
 
-def test_the_default_name_takes_the_next_free_letter():
-    today = datetime.now().strftime("%Y-%m-%d")
+def test_the_default_name_takes_the_next_free_letter(monkeypatch):
+    now = datetime(2026, 5, 31, 23, 59)
+    monkeypatch.setattr(
+        "dreamference.swe_bench.swe_bench_runner.datetime", SimpleNamespace(now=lambda: now)
+    )
+    today = now.strftime("%Y-%m-%d")
     assert SweBenchRunner.default_name() == f"{today}-a"
     SweBenchRunStore(f"{today}-a").write_manifest({"name": f"{today}-a"})
     assert SweBenchRunner.default_name() == f"{today}-b"

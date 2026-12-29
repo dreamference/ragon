@@ -18,8 +18,9 @@ def test_fleet_log_path_uses_node_id_and_keeps_output_in_an_artefact(tmp_path: P
     )
     result.elapsed_s = 1.25  # type: ignore[attr-defined]
     session._log(["/usr/bin/ssh", "secret-host", "ls"], result)
-    session.name_log(f"{datetime.date.today().isoformat()}-node-abc")
-    log = tmp_path / f"{datetime.date.today().isoformat()}-node-abc.log"
+    day = datetime.date.today().isoformat()
+    session.name_log(f"{day}-node-abc")
+    log = tmp_path / f"{day}-node-abc.log"
     assert session.log_path == log
     assert "secret-host" not in log.name
     text = log.read_text(encoding="utf-8")
