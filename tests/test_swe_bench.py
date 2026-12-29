@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import types
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
@@ -1859,6 +1859,35 @@ def test_a_run_resumed_with_another_model_or_build_is_refused(bench, monkeypatch
     assert "one configuration" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(("before", "after"), [(1, 2), (2, 3)])
+def test_resume_refuses_changed_benchmark_form(bench, monkeypatch, capsys, before, after):
+    monkeypatch.setattr(
+        FakeHost, "parallelism", classmethod(lambda cls, limit, pool, context: limit)
+    )
+    monkeypatch.setattr(
+        SweBenchRunner,
+        "until_time",
+        classmethod(lambda cls, until: datetime.now(UTC) - timedelta(minutes=1) if until else None),
+    )
+    bench["settings"] = SweBenchSettings({"task_timeout": "60s", "max_parallel": before})
+    assert run(bench, instances=["acme__widget-1", "acme__widget-2"], until="07:00") == 0
+    store = SweBenchRunStore("r1")
+    manifest = store.manifest_path.read_bytes()
+    assert store.manifest()["parallelism"] == before
+    assert store.finished() == []
+    capsys.readouterr()
+    started = len([call for call in bench["docker"].calls if call[0] == "run"])
+
+    bench["settings"] = SweBenchSettings({"task_timeout": "60s", "max_parallel": after})
+    assert run(bench) == 1, f"resume accepted a change in parallelism from {before} to {after}"
+    message = capsys.readouterr().out.lower()
+    assert "--name" in message
+    assert ("standard" if before == 1 else f"parallel {before}") in message
+    assert f"parallel {after}" in message
+    assert store.manifest_path.read_bytes() == manifest
+    assert len([call for call in bench["docker"].calls if call[0] == "run"]) == started
+
+
 def test_a_models_own_parallelism_cap_lowers_max_parallel_and_nothing_else_does():
     # Flash-Next leaves about 15 GiB free while serving: one task container at a time,
     # whatever `[swe_bench] max_parallel` says. Production has no cap of its own.
@@ -2211,6 +2240,46 @@ def test_until_stops_new_starts_and_the_run_resumes_later(bench, monkeypatch):
 
 
 # -- the manifest and reports ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("parallelism", "form"), [(1, "standard"), (3, "parallel 3")])
+def test_grading_records_benchmark_form(bench, monkeypatch, parallelism, form):
+    monkeypatch.setattr(
+        FakeHost, "parallelism", classmethod(lambda cls, limit, pool, context: limit)
+    )
+    bench["settings"] = SweBenchSettings({"task_timeout": "60s", "max_parallel": parallelism})
+    assert run(bench, instances=["acme__widget-1"], evaluate=True) == 0
+    store = SweBenchRunStore("r1")
+    assert store.manifest()["parallelism"] == parallelism
+    record = json.loads((store.grading_dir(1) / "grading.json").read_text(encoding="utf-8"))
+    assert record["results"]["acme__widget-1"]["resolved"]
+    assert record.get("benchmark_form") == form, "grading.json must name the benchmark form"
+
+
+@pytest.mark.parametrize(
+    ("legacy_metadata", "form"),
+    [
+        pytest.param({"parallelism": 1}, "standard", id="standard"),
+        pytest.param({"parallelism": 3}, "parallel 3", id="parallel"),
+        pytest.param({}, "unknown", id="missing"),
+        pytest.param({"parallelism": 0}, "unknown", id="zero"),
+        pytest.param({"parallelism": "2"}, "unknown", id="string"),
+        pytest.param({"parallelism": True}, "unknown", id="boolean"),
+    ],
+)
+def test_report_names_benchmark_form_from_legacy_manifest(legacy_metadata, form):
+    store = SweBenchRunStore("legacy")
+    instance = "acme__widget-1"
+    store.write_manifest({"instances": [instance], **legacy_metadata})
+    path = store.grading_dir(1) / "grading.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"results": {instance: {"resolved": True}}}), encoding="utf-8")
+
+    summary = SweBenchReport.summary(store)
+    assert summary.get("benchmark_form") == form, "the summary must classify the legacy run"
+    report = SweBenchReport.write(store)
+    assert report == (store.directory / "report.md").read_text(encoding="utf-8")
+    assert any(line.split() == ["Benchmark", "form", *form.split()] for line in report.splitlines())
 
 
 def test_the_manifest_records_what_was_measured(bench):
@@ -4477,6 +4546,17 @@ def test_paused_gate_restores_the_local_open_session_blocker(
     assert hold.paused() and not hold.priority()
     expected = (local, "") if ignore_sessions else (None, "a Ragon session is open")
     assert SweBenchRunner._open_lane([local], "/opt/none/ragon", [], {}, settings, hold) == expected
+
+
+@pytest.mark.parametrize(("parallelism", "form"), [(1, "standard"), (3, "parallel 3")])
+def test_gate_hold_text_names_benchmark_form(hold, parallelism, form):
+    from dreamference.vllm_server.model_gate_service import ModelGateService
+
+    hold.label = "quality gate"
+    hold.update(["acme__widget-1"], parallelism)
+    message = ModelGateService.message(FakeGate.written[-1])
+    assert "quality gate" in message
+    assert form in message, "the live hold refusal must name the benchmark form"
 
 
 def test_the_gate_is_the_runs_only_when_it_holds_the_runs_own_record(hold):
