@@ -9,6 +9,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import venv
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -1191,8 +1192,14 @@ class Build:
         self.key.write_text(program_key() + "\n")
         self.register()
 
-    def register(self, names: tuple[str, ...] = CONTRACTS, options: str = "") -> None:
-        python = Path(sys.executable).as_posix()
+    def register(
+        self,
+        names: tuple[str, ...] = CONTRACTS,
+        options: str = "",
+        *,
+        interpreter: Path | None = None,
+    ) -> None:
+        python = (interpreter or Path(sys.executable)).as_posix()
         # The name it is called by when the machine has none: such a case stops before CTest (needs_ctest).
         cmake = Path(shutil.which("cmake") or "cmake").as_posix()
         (self.build / "server/CTestTestfile.cmake").write_text(
@@ -1621,6 +1628,28 @@ def test_a_hand_run_with_another_program_does_not_start(
         built.key.write_text(key)
     assert error in built.run()[0]
     assert not (built.build / "attempt").exists() and not built.records.exists()
+
+
+@needs_ctest
+@pytest.mark.xfail(
+    strict=True, reason="bug #4458: hand run starts without pytest in contract Python"
+)
+def test_hand_run_refuses_contract_python_without_pytest_before_running(tmp_path: Path) -> None:
+    built = Build(tmp_path, CONTRACT)
+    interpreter_dir = tmp_path / "contract-python"
+    venv.EnvBuilder().create(interpreter_dir)
+    interpreter = interpreter_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    built.register(interpreter=interpreter)
+    inventory = subprocess.check_output(
+        ["ctest", "--show-only=json-v1"], cwd=built.build / "server"
+    )
+    (built.build / "registered.json").write_bytes(inventory)
+
+    problems = built.run()
+
+    assert not (built.build / "attempt").exists(), problems
+    assert not built.records.exists()
+    assert any("pytest" in problem for problem in problems), problems
 
 
 @needs_ctest
