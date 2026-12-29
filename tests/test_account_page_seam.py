@@ -323,3 +323,23 @@ def test_the_page_sends_the_password_a_signal_pairing_code_needs(oauth, users): 
     # Another chat never carries the password along.
     other = run_page(answers, "telegram", "pair-phone", values={"pair-password": ALICE_PW})
     assert [s["body"] for s in other["sent"] if s["method"] == "POST"] == [{"kind": "telegram"}]
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_revoke_all_lists_only_sign_ins():
+    binding = {"id": "binding-ab", "chat_kind": "telegram", "chat_identity": "sample"}
+    page = run_page(
+        {
+            "GET " + V1: {"username": "sample", "role": "user"},
+            "GET " + V1 + "/sessions": {
+                "sessions": [{"id": 1, "machine": "laptop", "current": True}, binding]
+            },
+            "GET " + V1 + "/bindings": {"bindings": [binding]},
+        },
+        "telegram",
+        click="revoke-all",
+    )
+    assert [row[0] for row in page["sessions"]] == ["laptop"]
+    assert len(page["revokeList"]) == 1 and "laptop" in page["revokeList"][0]
+    assert "1 active session" in page["revokeSummary"]
+    assert len(page["bindings"]) == 1

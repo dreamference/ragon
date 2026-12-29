@@ -1439,7 +1439,7 @@ def test_session_list_includes_bindings_revocable_only_by_the_owner(oauth, store
     code = oauth.bindings.create_code(uid, "telegram")["code"]
     bound = oauth.bindings.redeem(code, "telegram", "sample-chat")
     rows = call(oauth, "GET", path, owner)[2]["sessions"]
-    binding, = [row for row in rows if row.get("chat_kind") == "telegram"]
+    (binding,) = [row for row in rows if row.get("chat_kind") == "telegram"]
     assert binding["chat_identity"] == "sample-chat"
     assert bound["key"] not in json.dumps(rows)
     target = f"{path}/{binding['id']}"

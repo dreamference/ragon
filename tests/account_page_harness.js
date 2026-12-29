@@ -70,5 +70,6 @@ process.stdin.on("end", async () => {
   }
   delete store["ragon.session.leaving"]; // the note of the last sign-out click
   const rows = (id) => byId(id).children.map((tr) => tr.children.map((td) => td.textContent));
-  console.log(JSON.stringify({ bindings: rows("bindings"), keys: rows("keys"), disabled: byId("keys").children.map((tr) => !!tr.children.slice(-1)[0].children[0].disabled), sent, code: byId("pairing-code").textContent, newPasswordRowHidden: byId("new-password-row").hidden, removed, reloads, stored: store, status: byId("status").textContent, statusClass: byId("status").className }));
+  console.log(JSON.stringify({ sessions: rows("sessions"), revokeList: byId("revoke-all-list").children.map((li) => li.textContent),
+    revokeSummary: byId("revoke-all-summary").textContent, bindings: rows("bindings"), keys: rows("keys"), disabled: byId("keys").children.map((tr) => !!tr.children.slice(-1)[0].children[0].disabled), sent, code: byId("pairing-code").textContent, newPasswordRowHidden: byId("new-password-row").hidden, removed, reloads, stored: store, status: byId("status").textContent, statusClass: byId("status").className }));
 });
