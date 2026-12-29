@@ -152,6 +152,27 @@ def test_starting_a_second_accounts_forge_preserves_the_first(monkeypatch, tmp_p
     assert ForgeContainer.name in capsys.readouterr().err
 
 
+def test_stop_upgrades_an_installed_name_only_forge_unit(monkeypatch):
+    folder = ForgeService.unit_dir()
+    folder.mkdir(parents=True)
+    path = folder / UNIT
+    path.write_text(f"[Service]\nExecStop=/usr/bin/docker stop -t 30 {ForgeContainer.name}\n")
+    calls = []
+
+    def systemctl(*arguments):
+        assert "forge run --stop" in path.read_text()
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0)
+
+    monkeypatch.setattr(ForgeService, "systemctl", systemctl)
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", lambda: "owned by another account")
+    monkeypatch.setattr(
+        ForgeService, "advertise", lambda role: pytest.fail("removed a foreign advert")
+    )
+    ForgeService.stop_units()
+    assert calls == [("daemon-reload",), ("disable", "--now", UNIT, *TIMERS)]
+
+
 # -- a setup that finishes
 
 
@@ -165,6 +186,7 @@ def finished_setup(monkeypatch):
     monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
     monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", lambda: "")
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-a"))
     monkeypatch.setattr(ForgeBind, "advertised_addresses", classmethod(lambda cls: []))

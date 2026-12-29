@@ -113,7 +113,8 @@ class Lan:
         if self.docker_error:
             return subprocess.CompletedProcess(argv, 1, "", self.docker_error)
         if self.here in self.running:
-            return subprocess.CompletedProcess(argv, 0, "true\n", "")
+            container = f"{'f' * 64}\ntrue\n{ForgeSettings.data_dir()}\n"
+            return subprocess.CompletedProcess(argv, 0, container, "")
         return subprocess.CompletedProcess(argv, 1, "", "Error: No such object: ragon-forge")
 
     def api(self, method, path, body=None):
@@ -164,7 +165,9 @@ class Lan:
             check=False,
             env={
                 **os.environ,
-                "DOCKER_SAYS": "" if self.docker_error else str(runs).lower(),
+                "DOCKER_SAYS": ""
+                if self.docker_error
+                else f"{str(runs).lower()} {ForgeSettings.data_dir()}",
                 "UNIT_SAYS": "active" if runs else "inactive",
             },
         ).stdout
