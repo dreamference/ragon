@@ -302,12 +302,14 @@ command could not be verified" without it. Install it with `sudo apt install rip
 The installers verify every download; there is no separate key file
 among the release assets. The release key is embedded in `install.sh` and `install.ps1` and kept in
 the repository as `ragon-rs/release-signing.pub` (the line below is its key). To verify `SHA256SUMS.sig` yourself, download
-`SHA256SUMS` and `SHA256SUMS.sig` from the release, then:
+`SHA256SUMS`, `SHA256SUMS.sig` and your system's list of programs (`ragon-<target>.sha256sums`, which `SHA256SUMS` names)
+from the release, then:
 
 ```bash
 echo 'release-key namespaces="ragon-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAII9boVZe01adX9jSk8Hh/GAJURmqzCznictI3meZX0/i' > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I release-key -n ragon-release -s SHA256SUMS.sig < SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
+sha256sum --ignore-missing -c ragon-*.sha256sums
 ```
 
 To remove the client, on any of them: `ragon uninstall` (it asks first; `--purge` also removes
