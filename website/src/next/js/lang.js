@@ -17,14 +17,15 @@
     }
   });
   var path = window.location.pathname;
-  // An old install link is legacy-anchors.js's to forward: one navigation, not two.
-  if (ROOT.test(path) && !/^#install(-linux-node|-linux-client|-macos|-windows)?$/.test(window.location.hash || "")) {
+  if (ROOT.test(path)) {
     var saved = "";
     try { saved = window.localStorage.getItem("lang") || ""; } catch (e) {}
     var prefs = navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || ""];
     var tags = (saved ? [saved] : []).concat(prefs);
     var tail = (window.location.search || "") + (window.location.hash || "");
-    for (var i = 0; i < tags.length; i++) {
+    // An old install link is legacy-anchors.js's to forward: one navigation, not two.
+    var legacy = /^#install(-linux-node|-linux-client|-macos|-windows)?$/.test(window.location.hash || "");
+    for (var i = 0; !legacy && i < tags.length; i++) {
       var primary = String(tags[i]).replace("_", "-").split("-")[0].toLowerCase();
       if (primary && offered["/next/" + primary + "/"] === true) {
         window.location.replace("/next/" + primary + "/" + tail);
