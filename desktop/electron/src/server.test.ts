@@ -1,6 +1,5 @@
 // The app-server's process as AppServer runs it, against a stand-in `ragon` (test-ragon.ts).
 
-import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import os from "node:os";
@@ -254,7 +253,6 @@ setTimeout(() => {}, 3000);
       standIn,
       [
         "#!/bin/sh",
-        '[ "$1" = warm ] && exit 0',
         // The folder from "$0", never written into the script: a temporary path may hold a quote.
         'd=$(dirname "$0")',
         "(",
@@ -266,9 +264,6 @@ setTimeout(() => {}, 3000);
       ].join("\n") + "\n",
       { mode: 0o755 },
     );
-    // macOS holds back the first run of a newly written file: under the whole suite, 2 to 3 s, more
-    // than the wait below. That one run is paid for here.
-    execFileSync(standIn, ["warm"]);
     process.env.RAGON_BIN = standIn;
     const delivered: ForView[] = [];
     const server = new AppServer(null, {
@@ -280,9 +275,7 @@ setTimeout(() => {}, 3000);
     });
     try {
       server.start();
-      for (let i = 0; i < 100 && delivered.length < 3; i++) {
-        await new Promise((resolve) => setTimeout(resolve, 20));
-      }
+      await vi.waitFor(() => expect(delivered.length).toBeGreaterThanOrEqual(3), { timeout: 15_000 });
       const exitIndex = delivered.findIndex((m) => m.channel === "work://exit" && m.payload === 1);
       const stderrIndex = delivered.findIndex((m) => m.channel === "work://stderr" && m.payload === "launcher crash detail");
       const msgIndex = delivered.findIndex(
@@ -295,7 +288,7 @@ setTimeout(() => {}, 3000);
       await server.stop();
       fs.rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 20_000);
 
   it("refuses PATH and local install fallbacks when bundledOnly is enabled and resources/ragon is missing", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ragon-server-bundled-only-"));

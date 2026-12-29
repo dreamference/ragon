@@ -206,15 +206,20 @@ describe("Settings in the chosen language", () => {
   });
 
   it.each(quickProblems)("the Quick Entry problem '%s' is said in that language", async (code, problem) => {
-    vi.mocked(bridge.quickStatus).mockResolvedValue({ on: true, registered: false, shortcut: code === "keys" ? "K" : "Alt+K", problem, code });
+    const quickStatus = vi.mocked(bridge.quickStatus);
+    let read = quickStatus.mock.settledResults.length;
+    quickStatus.mockResolvedValue({ on: true, registered: false, shortcut: code === "keys" ? "K" : "Alt+K", problem, code });
     try {
-      // The page asks a moment after it opens, when the main process has taken the settings in.
-      const asked = () => act(async () => { await new Promise((done) => setTimeout(done, 300)); });
+      // Each locale remounts the page and makes its own request.
+      const asked = () => act(async () => {
+        await vi.waitFor(() => expect(quickStatus.mock.settledResults[read]?.type).toBe("fulfilled"), { timeout: 10_000 });
+        read += 1;
+      });
       expect(await noEnglishLeft("general", { prefs: { ...DEFAULT_PREFS, quickEntry: true } }, asked)).toContain(problem);
     } finally {
       vi.mocked(bridge.quickStatus).mockResolvedValue({ on: true, registered: true, shortcut: "Alt+Space", problem: null, code: null });
     }
-  });
+  }, 25_000);
 
   it("a node's state and the hint about the network are said in that language", async () => {
     const before = await bridge.nodes.list();
