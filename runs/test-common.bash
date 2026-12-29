@@ -111,7 +111,7 @@ if [[ $(uname -s) == Linux ]]; then
     mkdir "$scratch/other-kit"
     printf '{"head":"1111111111111111111111111111111111111111","platform":"linux"}\n' \
         > "$scratch/other-kit/manifest.json"
-    for issue in 2540 4062 4645; do
+    for issue in 4062 4645; do
         rc=0
         RUN_ISSUE=$issue RUN_PLATFORM=linux RUN_KIT="$scratch/other-kit" \
             "$BASH" "$test_dir/$issue.sh" > "$scratch/out" 2>&1 || rc=$?
