@@ -1,7 +1,9 @@
-"""The 1.0 gate's verdict script: pass, fail, unions of reports and mismatched sets."""
+"""Benchmark verdicts, paired inputs, and the form checks shared by the comparison CLIs."""
 
 import importlib.util
 import json
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -18,7 +20,10 @@ def write(path: Path, resolved: set[str], ids=IDS) -> Path:
     """A grading record over `ids`."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
-        json.dumps({"results": {i: {"resolved": i in resolved} for i in ids}}), encoding="utf-8"
+        json.dumps(
+            {"benchmark_form": "standard", "results": {i: {"resolved": i in resolved} for i in ids}}
+        ),
+        encoding="utf-8",
     )
     return path
 
@@ -142,3 +147,179 @@ def test_a_short_or_malformed_candidate_commit_is_an_error_before_any_grading(
     missing = tmp_path / "absent.json"  # never read: the commit check comes first
     assert run(tmp_path, missing, missing, "--candidate-commit", bad) == verdict.ERROR
     assert "full 40-digit commit id" in capsys.readouterr().err
+
+
+def _form_report(root, ids, *, manifest=None, grading=None):
+    root.mkdir(parents=True)
+    if manifest is not None:
+        (root / "manifest.json").write_text(
+            json.dumps({"instances": ids, **manifest}), encoding="utf-8"
+        )
+    path = root / "eval" / "1" / "grading.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps({"results": {i: {"resolved": True} for i in ids}, **(grading or {})}),
+        encoding="utf-8",
+    )
+    return path
+
+
+def _verdict_cli(tmp_path, baseline, candidate, *flags):
+    return subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPT),
+            "--slice",
+            str(slice_file(tmp_path)),
+            "--baseline",
+            *map(str, baseline),
+            "--candidate",
+            *map(str, candidate),
+            *flags,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("mixed_side", ["neither", "baseline", "candidate", "both"])
+def test_verdict_refuses_mixed_forms(tmp_path, mixed_side):
+    standard = _form_report(tmp_path / "single", IDS, grading={"benchmark_form": "standard"})
+    parallel = _form_report(tmp_path / "double", IDS, manifest={"parallelism": 2})
+    baseline = [standard, parallel] if mixed_side in ("baseline", "both") else [standard]
+    candidate = [standard, parallel] if mixed_side in ("candidate", "both") else [parallel]
+    # The candidate finishes with the standard report so a last-report-only check misses the mix.
+    if mixed_side == "candidate":
+        candidate.reverse()
+    result = _verdict_cli(tmp_path, baseline, candidate)
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert all(
+        word in result.stderr.lower() for word in ("standard", "parallel 2", "--allow-mixed-forms")
+    )
+
+
+@pytest.mark.parametrize(
+    ("manifest", "grading"),
+    [
+        pytest.param({}, {}, id="missing"),
+        pytest.param({"parallelism": 0}, {}, id="zero"),
+        pytest.param({"parallelism": "2"}, {}, id="string"),
+        pytest.param({"parallelism": True}, {}, id="boolean"),
+        pytest.param({}, {"benchmark_form": "parallel 0"}, id="bad-label"),
+    ],
+)
+def test_verdict_refuses_an_unknown_form(tmp_path, manifest, grading):
+    standard = _form_report(tmp_path / "single", IDS, grading={"benchmark_form": "standard"})
+    unknown = _form_report(tmp_path / "unknown", IDS, manifest=manifest, grading=grading)
+    result = _verdict_cli(tmp_path, [standard], [unknown])
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "benchmark form" in result.stderr.lower()
+    assert "unknown" in result.stderr.lower()
+
+
+def test_verdict_receipt_names_explicit_and_legacy_forms(tmp_path):
+    explicit = _form_report(tmp_path / "explicit", IDS, grading={"benchmark_form": "parallel 3"})
+    legacy = _form_report(tmp_path / "legacy", IDS, manifest={"parallelism": 3})
+    result = _verdict_cli(tmp_path, [explicit], [legacy], "--json")
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    assert receipt["passed"] is True
+    assert receipt.get("baseline_forms") == ["parallel 3"], "receipt must label the baseline"
+    assert receipt.get("candidate_forms") == ["parallel 3"], "receipt must label the legacy run"
+
+
+def test_verdict_marks_an_allowed_mixed_form_comparison(tmp_path):
+    standard = _form_report(tmp_path / "single", IDS, grading={"benchmark_form": "standard"})
+    parallel = _form_report(tmp_path / "double", IDS, manifest={"parallelism": 2})
+    result = _verdict_cli(tmp_path, [standard], [parallel], "--allow-mixed-forms")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.startswith("PASS")
+    assert all(word in result.stdout.lower() for word in ("mixed", "standard", "parallel 2"))
+    result = _verdict_cli(tmp_path, [standard], [parallel], "--allow-mixed-forms", "--json")
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads(result.stdout)
+    assert receipt["passed"] is True
+    assert receipt["baseline_forms"] == ["standard"]
+    assert receipt["candidate_forms"] == ["parallel 2"]
+
+
+@pytest.fixture
+def compare_inputs(tmp_path):
+    experiments = tmp_path / "experiments"
+    verified = [f"repo__r-{n}" for n in range(500)]
+    for name, solved in [("first", verified[:325]), ("second", verified[140:])]:
+        directory = experiments / "evaluation" / "verified" / name
+        directory.mkdir(parents=True)
+        details = {i: {"resolved": i in solved} for i in verified}
+        (directory / "per_instance_details.json").write_text(json.dumps(details), encoding="utf-8")
+    ids = [verified[0], verified[1], verified[-1]]
+    subset = tmp_path / "subset.txt"
+    subset.write_text("\n".join(ids) + "\n", encoding="utf-8")
+    for name, count in (("single", 1), ("double", 2), ("triple", 3), ("unknown", 0)):
+        _form_report(tmp_path / name, ids, manifest={"parallelism": count})
+    return [
+        sys.executable,
+        str(SCRIPT.with_name("swe_bench_compare.py")),
+        "--experiments",
+        str(experiments),
+        "--runs-dir",
+        str(tmp_path),
+        "--subset",
+        str(subset),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "forms"),
+    [
+        ("single", "double", ("standard", "parallel 2")),
+        ("double", "triple", ("parallel 2", "parallel 3")),
+    ],
+)
+def test_compare_refuses_a_mixed_form_comparison(compare_inputs, first, second, forms):
+    result = subprocess.run(
+        [*compare_inputs, "--run", first, "--run", second],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2, f"compare accepted {forms}: {result.stderr}"
+    assert all(form in result.stderr.lower() for form in (*forms, "--allow-mixed-forms"))
+    assert "### Local runs" not in result.stdout
+
+
+def test_compare_refuses_an_unknown_form(compare_inputs):
+    result = subprocess.run(
+        [*compare_inputs, "--run", "unknown", "--run", "single"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 2, f"compare accepted unknown benchmark form: {result.stderr}"
+    assert "benchmark form" in result.stderr.lower()
+    assert "unknown" in result.stderr.lower()
+
+
+def test_compare_marks_an_allowed_mixed_form_comparison(compare_inputs, tmp_path):
+    summary = tmp_path / "comparison.json"
+    result = subprocess.run(
+        [
+            *compare_inputs,
+            "--run",
+            "single",
+            "--run",
+            "double",
+            "--allow-mixed-forms",
+            "--json",
+            str(summary),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert all(word in result.stdout.lower() for word in ("mixed", "standard", "parallel 2"))
+    runs = json.loads(summary.read_text(encoding="utf-8"))[0]["runs"]
+    assert runs["single"]["benchmark_form"] == "standard"
+    assert runs["double"]["benchmark_form"] == "parallel 2"
