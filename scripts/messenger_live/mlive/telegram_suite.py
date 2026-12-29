@@ -21,6 +21,7 @@ from .tdlib import TdClient, TdError
 MARK: Final = "[ragon test]"
 ANSWER_TIMEOUT: Final = 300.0
 QUIET: Final = 15.0
+REPLY_CHARS: Final = 250  # how much of a reply a failed check quotes
 STREAM_WINDOW: Final = 45.0
 GATE_BUSY: Final = ("SWE-bench", "model gate")
 SERVICE: Final = (
@@ -432,6 +433,8 @@ class TelegramSuite:
     ) -> Result:
         """Records one check (`ok` None means "observed")."""
         status = "observed" if ok is None else ("pass" if ok else "fail")
+        if status == "fail":
+            detail += self.first_reply(began)
         return self.run.add(
             Result(
                 "telegram",
@@ -444,6 +447,17 @@ class TelegramSuite:
                 data,
             )
         )
+
+    def first_reply(self, began: float) -> str:
+        """What the bot first replied since `began`, to end a failed check's detail ("" for nothing).
+
+        A fixed sentence of the bridge, sent in place of the model's answer, is then read in the report.
+        """
+        for message in self.tracker.bot_messages(None, began):
+            text = " ".join(message.text.split())
+            if text and not text.startswith("Heard:"):
+                return f"; first reply: {text[:REPLY_CHARS]!r}"
+        return ""
 
     def session_for(self, question: str) -> sessions.Session | None:
         """The scratch thread whose user messages include `question`."""
