@@ -2,9 +2,10 @@
 
 
 class SshExitError(RuntimeError):
-    """Carries the code: 2 is a node's refusal of a request it does not know, 255 ssh's own failure."""
+    """Carries what `NodeRefusal` reads; the code 255 is ssh's own failure."""
 
-    def __init__(self, code: int) -> None:
-        """Args: code: ssh's exit status."""
+    def __init__(self, code: int, stderr: str = "") -> None:
+        """Args: code: ssh's exit status. stderr: what came on standard error."""
         super().__init__(f"SSH exited with status {code}")
         self.code = code
+        self.stderr = stderr

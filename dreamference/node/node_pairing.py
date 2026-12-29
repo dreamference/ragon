@@ -43,6 +43,7 @@ from dreamference.node.key_accounts import (
     KeyAccounts,
 )
 from dreamference.node.node_browser import NodeBrowser
+from dreamference.node.node_refusal import NodeRefusal
 from dreamference.node.node_settings import PAIRING_ID
 
 if TYPE_CHECKING:
@@ -60,7 +61,6 @@ CHANGED: Final[str] = (
     "for its id. Try again."
 )
 START_CHECK_TIMEOUT: Final[int] = 10  # per node, in the check at the service's start
-FORCED_COMMAND_REFUSAL_EXIT: Final[int] = 2
 KEY_NAME: Final[str] = "ragon-node_ed25519"
 WINDOWS_EXECUTABLE_SUFFIX: Final[str] = ".exe"
 
@@ -1974,14 +1974,9 @@ class NodePairing:
             return False
         # A shell command that would succeed with an unrestricted key must be refused by serve-job.
         denied = cls.run(record, "true", known_hosts=known_hosts, timeout=STEP_TIMEOUT)
-        return denied.returncode == FORCED_COMMAND_REFUSAL_EXIT and any(
-            line.startswith(
-                (
-                    "ragon-admin node serve-job: this key may only ask for Ragon node operations ",
-                    "ragon node serve-job: this key may only ask for Ragon node operations ",
-                )
-            )
-            for line in denied.stderr.splitlines()
+        # The words are needed with either exit code: some shells end with 2 as well.
+        return NodeRefusal.said(denied.stderr) and NodeRefusal.answered(
+            denied.returncode, denied.stderr
         )
 
     @staticmethod

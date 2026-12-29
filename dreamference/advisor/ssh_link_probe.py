@@ -12,7 +12,8 @@ from dreamference.advisor.pair import REQUEST, AdvisorPair
 from dreamference.advisor.pair_refused_error import PairRefusedError
 from dreamference.advisor.ssh_exit_error import SshExitError
 from dreamference.advisor.ssh_reply import SshReply
-from dreamference.node.node_pairing import FORCED_COMMAND_REFUSAL_EXIT, NodePairing
+from dreamference.node.node_pairing import NodePairing
+from dreamference.node.node_refusal import NodeRefusal
 
 PROBE_BYTES: Final[int] = 64 * 1024 * 1024
 ROUNDS: Final[int] = 3
@@ -71,7 +72,7 @@ class SshLinkProbe:
             rtt = min(self._connect_s(address) for _ in range(ROUNDS))
             elapsed, size = self._stream(argv, f"{PROBE_REQUEST} {PROBE_BYTES}")
         except (RuntimeError, OSError, subprocess.SubprocessError) as error:
-            if isinstance(error, SshExitError) and error.code == FORCED_COMMAND_REFUSAL_EXIT:
+            if isinstance(error, SshExitError) and NodeRefusal.answered(error.code, error.stderr):
                 raise PairRefusedError(NativeNode.refusal(peer)) from error
             raise RuntimeError(f"the link to {peer} could not be measured: {error}") from error
         mbit_s = size * 8 / 1e6 / max(elapsed, 1e-6)

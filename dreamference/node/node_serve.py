@@ -38,6 +38,7 @@ from dreamference.node.node_pairing import (
     WIPE_TOKEN_PREFIX,
     NodePairing,
 )
+from dreamference.node.node_refusal import ADMIN_REFUSES, REFUSED_EXIT
 from dreamference.node.node_settings import NodeSettings
 from dreamference.node.old_way_nodes import FOLLOWS
 from dreamference.node.secondary_pairing_record import SecondaryPairingRecord
@@ -59,7 +60,7 @@ POWER_OPERATION: Final[str] = "power-plug"
 MODEL_KEY: Final[re.Pattern] = re.compile(r"[a-z0-9][a-z0-9._-]{1,80}")
 
 REFUSAL: Final[str] = (
-    "ragon-admin node serve-job: this key may only ask for Ragon node operations "
+    f"{ADMIN_REFUSES}"
     "(info, status, monitor-status, start, stop, set-model <key>, first-model <key>, model-receive <key>, "
     "adapter-receive, certificate-read, certificate-install, "
     "cluster-leave, unpair, wipe <token>, jobs, night tasks and the forge's)."
@@ -861,7 +862,7 @@ class NodeServe:
             if request == UNPAIR_OPERATION:
                 return 0 if cls.unauthorize(key_tag) else 1
             _say(REFUSAL, stream=sys.stderr)
-            return 2
+            return REFUSED_EXIT
         try:
             words = shlex.split(request or "")
         except ValueError:
@@ -877,7 +878,7 @@ class NodeServe:
             code = cls.advisor_operation(operation, arguments, key_tag)
         if code is None:
             _say(REFUSAL, stream=sys.stderr)
-            return 2
+            return REFUSED_EXIT
         return code
 
     @classmethod
@@ -1103,7 +1104,7 @@ class NodeServe:
         if code is not None:
             return code
         _say(REFUSAL, stream=sys.stderr)
-        return 2
+        return REFUSED_EXIT
 
     @classmethod
     def job_submit(cls, encoded: str) -> int:

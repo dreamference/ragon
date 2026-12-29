@@ -42,7 +42,7 @@ class SshReply:
             try:
                 assert child.stdout is not None and child.stderr is not None
                 output = readers.submit(cls._read, child.stdout, limit, "stdout", keep)
-                diagnostics = readers.submit(cls._read, child.stderr, STDERR_LIMIT, "stderr", False)
+                diagnostics = readers.submit(cls._read, child.stderr, STDERR_LIMIT, "stderr", True)
                 completed, pending = wait(
                     (output, diagnostics), max(0, deadline - time.monotonic()), FIRST_EXCEPTION
                 )
@@ -52,7 +52,7 @@ class SshReply:
                     raise subprocess.TimeoutExpired(argv[:1], timeout)
                 code = child.wait(timeout=max(0, deadline - time.monotonic()))
                 if code:
-                    raise SshExitError(code)
+                    raise SshExitError(code, diagnostics.result()[1].decode(errors="replace"))
                 return output.result()
             finally:
                 if child.poll() is None:
