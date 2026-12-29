@@ -1069,6 +1069,8 @@ describe("projects on a bare model server without accounts (#4683)", () => {
   it("saves an edited project (#4683)", async () => {
     account = BARE;
     projects.push({ ...PROJECT });
+    // The dialog lists the project's knowledge files.
+    answers["project/knowledge-list"] = () => [];
     await open();
     await projectMenu();
     await click(labelled("Edit project…"));
