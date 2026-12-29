@@ -2123,6 +2123,9 @@ mod tests {
         #[cfg(target_os = "linux")]
         pub(super) static MOUNT_TABLE: std::cell::RefCell<Option<String>> =
             const { std::cell::RefCell::new(None) };
+        /// The folder that this test mounts, with a disk beside it, in the home it makes (`in_a_home_of_its_own`).
+        #[cfg(target_os = "linux")]
+        static MOUNTED: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
         /// A folder, and what a look at it finds in this test instead of what is there (`FileState::read`).
         #[cfg(target_os = "linux")]
         static SEEN_AS: std::cell::RefCell<Option<(PathBuf, FileState)>> = const { std::cell::RefCell::new(None) };
@@ -2280,7 +2283,17 @@ mod tests {
         let test = module_path!()
             .split_once("::")
             .map_or(probe.to_string(), |(_, path)| format!("{path}::{probe}"));
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+        let program = std::env::current_exe().unwrap();
+        let mut command = std::process::Command::new(&program);
+        #[cfg(target_os = "linux")]
+        if let Some(source) = MOUNTED.take() {
+            let at = ["folder", "disk"].map(|name| home.join(name));
+            at.iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+            command = std::process::Command::new("bwrap");
+            command.args(["--dev-bind", "/", "/", "--die-with-parent", "--bind"]).arg(source).arg(&at[0]);
+            command.arg("--tmpfs").arg(&at[1]).arg("--").arg(&program);
+        }
+        let output = command
             .args([test.as_str(), "--exact", "--nocapture", "--test-threads=1"])
             .current_dir(home.join("work"))
             .env("HOME", &home)
@@ -2410,6 +2423,41 @@ mod tests {
                 assert!(!ordinary.still());
                 LOGIN_RUNTIME.set(Some(None));
                 assert!(look().is_none(), "unknown login directory");
+            }
+            #[cfg(target_os = "linux")]
+            "login-unreadable" => {
+                // It is there and cannot be looked at, for any user: whether a seal is in it is not known.
+                let login = home.join("login");
+                std::os::unix::fs::symlink(&login, &login).unwrap();
+                LOGIN_RUNTIME.set(Some(Some(login.clone())));
+                let look = || Open::now(&[id], &[&home.join("work")]);
+                assert!(look().is_none(), "a login's folder that cannot be looked at");
+                assert!(sealed(&[id]), "a seal there may hold the session");
+                remove_file(&login).unwrap();
+                assert!(look().is_some(), "now it is known that there is none");
+            }
+            #[cfg(target_os = "linux")]
+            "login-comes" => {
+                // There at neither look, while the environment names another folder that is.
+                let logins = home.join("logins");
+                let login = logins.join("login");
+                create_dir_all(&logins).unwrap();
+                LOGIN_RUNTIME.set(Some(Some(login.clone())));
+                let open = now();
+                tick();
+                assert!(open.still(), "nothing happened");
+                let seals = login.join(SEAL_DIR);
+                create_dir_all(&seals).unwrap();
+                write(seals.join(id), "1").unwrap();
+                assert!(!open.still(), "sealed since");
+                std::fs::remove_dir_all(&login).unwrap();
+                assert!(!open.still(), "it was sealed in between, and nothing is left of it");
+            }
+            #[cfg(target_os = "linux")]
+            "no-login" => {
+                // No user has this number: the folder of the logins is root's, on a disk that takes no file.
+                LOGIN_RUNTIME.set(Some(Some(PathBuf::from("/run/user/4294967294"))));
+                assert!(Open::now(&[id], &[&home.join("work")]).is_some(), "a session without a login");
             }
             #[cfg(target_os = "linux")]
             "both-runtimes" => {
@@ -2710,6 +2758,25 @@ mod tests {
         in_a_home_of_its_own("hidden_change_probe", "both-runtimes");
     }
 
+    /// #4942: a login's folder that could not be looked at was taken for one that is not there.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_login_folder_that_cannot_be_looked_at_is_never_open() {
+        in_a_home_of_its_own("hidden_change_probe", "login-unreadable");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_login_folder_that_came_and_went_in_between_ends_open() {
+        in_a_home_of_its_own("hidden_change_probe", "login-comes");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_without_a_login_is_open() {
+        in_a_home_of_its_own("hidden_change_probe", "no-login");
+    }
+
     #[test]
     #[ignore = "set RAGON_TEST_SECOND_DISK to a writable directory on a second volume with a protected root"]
     fn writable_workspace_on_a_volume_with_a_protected_root() {
@@ -2785,6 +2852,22 @@ mod tests {
         in_a_home_of_its_own("hidden_change_probe", "ordinary");
     }
 
+    /// The numbers of `disk` in the table of mounts.
+    #[cfg(target_os = "linux")]
+    fn numbers(disk: u64) -> String {
+        let major = ((disk >> 8) & 0xfff) | ((disk >> 32) & 0xffff_f000);
+        let minor = (disk & 0xff) | ((disk >> 12) & 0xffff_ff00);
+        format!("{major}:{minor}")
+    }
+
+    /// What is mounted on this machine, without `disks`: a test says that itself.
+    #[cfg(target_os = "linux")]
+    fn mounts_without(disks: &[u64]) -> String {
+        let table = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        let of_these = |line: &str| disks.iter().any(|disk| line.split(' ').nth(2) == Some(numbers(*disk).as_str()));
+        table.lines().filter(|line| !of_these(line)).map(|line| format!("{line}\n")).collect()
+    }
+
     /// Run by the test below in a child process, as [`user_policy_probe`] is: the session works on a
     /// disk where no file can be made, and what is mounted is said for the test.
     #[cfg(target_os = "linux")]
@@ -2803,12 +2886,11 @@ mod tests {
         let (silent, own) = (disk(&work), disk(&home));
         assert_ne!(silent, own, "the test needs a second disk");
         let line = |disk: u64, kind: &str| {
-            let major = ((disk >> 8) & 0xfff) | ((disk >> 32) & 0xffff_f000);
-            let minor = (disk & 0xff) | ((disk >> 12) & 0xffff_ff00);
-            format!("36 35 {major}:{minor} / /a\\040place rw,nosuid shared:5 - {kind} name rw\n")
+            format!("36 35 {} / /a\\040place rw,nosuid shared:5 - {kind} name rw\n", numbers(disk))
         };
+        let others = mounts_without(&[silent, own]);
         let look = |mounts: String| {
-            MOUNT_TABLE.set(Some(mounts));
+            MOUNT_TABLE.set(Some(mounts + &others));
             std::thread::sleep(std::time::Duration::from_millis(20));
             Open::now(&["thread-of-no-session"], &[&work])
         };
@@ -2853,7 +2935,7 @@ mod tests {
         }
         LOGIN_RUNTIME.set(Some(None));
         let root = Path::new("/dev/shm");
-        let top = root.join(format!("ragon-disk-root-{}", std::process::id()));
+        let top = root.join(format!("ragon disk-root-{}", std::process::id()));
         let work = top.join("work");
         std::fs::create_dir_all(&work).unwrap();
         // Others use this disk too: what the test finds at its root is the same at each look.
@@ -2864,6 +2946,25 @@ mod tests {
             changed: state.changed + std::time::Duration::from_nanos(1),
             ..state.clone()
         };
+        if std::env::var("RAGON_AIRGAPPED_PROBE_CASE").unwrap() == "mounted" {
+            // Real mounts (the test below): a folder of this disk, and a disk of its own.
+            std::fs::remove_dir_all(&top).unwrap();
+            let home = std::env::current_dir().unwrap().parent().unwrap().to_path_buf();
+            for (name, stays) in [("folder", false), ("disk", true)] {
+                let mount = home.join(name);
+                let work = mount.join("work");
+                std::fs::create_dir_all(&work).unwrap();
+                let state = FileState::of(&mount).unwrap().unwrap();
+                assert_ne!(state.id.unwrap().0, FileState::of(&home).unwrap().unwrap().id.unwrap().0);
+                found(&mount, &state);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                let open = Open::now(&["thread-of-no-session"], &[&work]).expect("nothing here is air-gapped");
+                found(&mount, &between(&state));
+                assert_eq!(open.still(), stays, "{name}");
+            }
+            println!("user policy probe done");
+            return;
+        }
         // Whether a session stays open for which `folder` was `before` and is `now`.
         let stayed = |folder: &Path, before: &FileState, now: &FileState| {
             found(folder, before);
@@ -2879,17 +2980,45 @@ mod tests {
         let other_disk = stayed(root, &at_root, &numbered(&at_root, disk + 1, number));
         let other_folder = stayed(root, &at_root, &numbered(&at_root, disk, number + 1));
         let folder_stayed = stayed(&top, &at_top, &between(&at_top));
-        // The root of a btrfs subvolume has a disk of its own too, and can be renamed.
-        let subvolume = numbered(&at_root, disk, 256);
-        let subvolume_stayed = stayed(root, &subvolume, &between(&subvolume));
+        // What the system says is mounted at a folder: `part` of a disk, "/" for all of it.
+        let mounted = |part: &str, folder: &str| {
+            format!("36 35 {} {part} {folder} rw,nosuid shared:5 - tmpfs name rw\n", numbers(disk))
+        };
+        let others = mounts_without(&[disk]);
+        let at = root.to_str().unwrap();
+        let top_name = top.to_str().unwrap().replace(' ', "\\040");
+        // Another disk than the one above is no proof: a plain folder can be mounted, and the root of a
+        // btrfs subvolume has a disk of its own and can be renamed.
+        let plain = mounted("/a/folder", at);
+        let tables = [
+            ("a plain folder is mounted there", plain.clone(), root, &at_root, false),
+            ("a subvolume is mounted there", mounted("/@home", at), root, &at_root, false),
+            ("nothing is mounted there", String::new(), root, &at_root, false),
+            ("nobody can say which it is", mounted("/", at) + &plain, root, &at_root, false),
+            ("a whole disk is mounted there", mounted("/", at), root, &at_root, true),
+            ("the same, with a space in its name", mounted("/", &top_name), top.as_path(), &at_top, true),
+        ];
+        let mut wrong = Vec::new();
+        for (what, table, folder, state, stays) in tables {
+            MOUNT_TABLE.set(Some(table + &others));
+            if stayed(folder, state, &between(state)) != stays {
+                wrong.push(format!("{what}: still"));
+            }
+            // The first look: a change that is not older than the clock may have a second one behind it.
+            let later = state.changed + std::time::Duration::from_secs(86_400);
+            found(folder, &FileState { changed: later, ..state.clone() });
+            if Open::now(&["thread-of-no-session"], &[&work]).is_some() != stays {
+                wrong.push(format!("{what}: now"));
+            }
+        }
 
         SEEN_AS.set(None);
         std::fs::remove_dir_all(&top).unwrap();
         assert!(!other_disk, "another disk is mounted there");
         assert!(!other_folder, "another folder is there");
         assert!(!folder_stayed, "a plain folder was moved");
-        assert!(!subvolume_stayed, "a subvolume was moved");
         assert!(root_stayed, "no system moves the root of a disk");
+        assert!(wrong.is_empty(), "{wrong:?}");
         println!("user policy probe done");
     }
 
@@ -2898,6 +3027,20 @@ mod tests {
     #[test]
     fn a_disk_root_that_is_looked_at_during_a_change_leaves_open() {
         in_a_home_of_its_own("disk_root_probe", "disk-root");
+    }
+
+    /// #4942: the same with real mounts, which `bwrap` makes: a plain folder of another disk can be renamed
+    /// where it comes from.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "needs bwrap, and a system that lets it mount"]
+    fn a_plain_folder_mounted_from_another_disk_is_no_root() {
+        let source = Path::new("/dev/shm").join(format!("ragon-mounted-{}", std::process::id()));
+        std::fs::create_dir_all(&source).unwrap();
+        MOUNTED.set(Some(source.clone()));
+        let done = std::panic::catch_unwind(|| in_a_home_of_its_own("disk_root_probe", "mounted"));
+        std::fs::remove_dir_all(&source).unwrap();
+        done.unwrap();
     }
 
     /// #2622: the same where every file has a name, as on macOS and Windows.
