@@ -767,7 +767,12 @@ async fn persist(writer: Arc<Mutex<Writer>>, event: Event) {
     .flatten();
     if let Some(monitor) = notice {
         tokio::spawn(async move {
-            let mut command = tokio::process::Command::new(monitor);
+            let start = ragon_safegit::programs::given(&monitor).and_then(|start| start.into_program());
+            let Ok(start) = start else {
+                eprintln!("public sign-in notice could not be delivered");
+                return;
+            };
+            let mut command = tokio::process::Command::from(start);
             command.args(["notice-add", "--text", "Public sign-in failures triggered a lockout or address limit. See ragon-admin web public log --failures."])
                 .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).kill_on_drop(true);
             if !matches!(tokio::time::timeout(std::time::Duration::from_secs(10), command.status()).await, Ok(Ok(status)) if status.success())
