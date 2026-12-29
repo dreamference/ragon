@@ -13,7 +13,7 @@ from dreamference.hardware.model_matrix_registry import (
 from dreamference.hardware.registry_export import SCHEMA_VERSION, RegistryExport
 
 # What a DGX Spark's launch has instead of the shared recipe's values; the export must not have them.
-SPARK = {"kv_pages": False, "flat_sessions": 3, "flat_batch": 3, "structured_output": False}
+SPARK = {"kv_pages": False, "flat_sessions": 3, "flat_batch": 3}
 
 
 def test_the_fixture_is_the_export():

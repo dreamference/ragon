@@ -140,7 +140,7 @@ def test_the_registry_resolves_one_recipe_key_to_an_image_per_platform(monkeypat
         **own,
         "docker_image": QWEN38_RAGON_IMAGE,
     }
-    assert set(gb10) - set(amd) == {"structured_output"} and set(amd) <= set(gb10)
+    assert gb10.keys() == amd.keys()
     assert amd["kv_pages"] is True and (amd["flat_sessions"], amd["flat_batch"]) == (4, 4)
     assert "platform_overrides" not in gb10
     with pytest.raises(ValueError, match="no ragon-serve image"):
@@ -164,12 +164,11 @@ def test_the_old_gb10_flag_is_still_read_and_the_platforms_are_a_set():
 
 
 def test_the_launch_command_has_the_device_args_and_no_gpus_flag_on_strix(monkeypatch):
-    # Paged on both: a DGX Spark starts flat by default, and tells the engine about its grammars.
+    # Compare the same paged layout on both devices.
     monkeypatch.setenv("DREAMFERENCE_RAGON_PAGING", "1")
     monkeypatch.setenv(PLATFORM_ENV, PLATFORM_GB10)
+    monkeypatch.delenv("RAGON_STRUCTURED", raising=False)
     gb10 = VLLMServerManager().build_launch_command(model=DEFAULT_MODEL_ALIAS, engine=ENGINE_RAGON)
-    grammars = gb10.index("RAGON_STRUCTURED=0")
-    del gb10[grammars - 1 : grammars + 1]
     gb10_prefix, gb10_server = split_at_image(gb10, QWEN38_RAGON_IMAGE)
     at = gb10_prefix.index("--gpus")
     assert gb10_prefix[at : at + 2] == ["--gpus", "all"]
