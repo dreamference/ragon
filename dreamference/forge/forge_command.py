@@ -150,7 +150,10 @@ class ForgeCommand:
             choices=("sync",),
             help="sync: hand the record's plan to every paired node",
         )
-        commands.add_parser("run", help="(The forge's unit) run the container in the foreground")
+        run = commands.add_parser(
+            "run", help="(The forge's unit) run the container in the foreground"
+        )
+        run.add_argument("--stop", action="store_true", help=argparse.SUPPRESS)
         commands.add_parser(
             "tick", help="(The forge's timer) storage budget, hooks, GitHub and node mirrors"
         )
@@ -269,17 +272,19 @@ class ForgeCommand:
 
     @classmethod
     def run_run(cls, args: argparse.Namespace) -> int:
-        """Run the container in the foreground, as the forge's unit does.
-
-        Args:
-            args: The parsed arguments (unused).
-
-        Returns:
-            int: The exit code.
-        """
+        """Run or stop the container on behalf of the forge's unit."""
+        from dreamference.forge.forge_container import ForgeContainer
         from dreamference.forge.forge_service import ForgeService
+        from dreamference.forge.forge_state_error import ForgeStateError
 
-        return ForgeService.run()
+        if not getattr(args, "stop", False):
+            return ForgeService.run()
+        try:
+            ForgeContainer.stop()
+        except ForgeStateError as error:
+            print(f"❌ {error}", file=sys.stderr)
+            return 1
+        return 0
 
     @classmethod
     def run_tick(cls, args: argparse.Namespace) -> int:

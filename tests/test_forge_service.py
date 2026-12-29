@@ -4,6 +4,7 @@ systemd, docker, the network browse and `exec` are stand-ins; the state file liv
 own HOME.
 """
 
+import shlex
 import subprocess
 from types import SimpleNamespace
 
@@ -77,6 +78,7 @@ def test_a_forge_with_no_record_node_resolves_no_address_and_browses_nothing(mon
 @pytest.fixture
 def container(monkeypatch):
     state = {"network": True, "image": True, "exec": []}
+    monkeypatch.setattr(ForgeContainer, "prepare_start", lambda: None)
     monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: state["network"]))
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: state["image"]))
     monkeypatch.setattr(
@@ -101,6 +103,76 @@ def test_the_unit_becomes_the_container(container):
     assert container["exec"] == [("docker", ["docker", "run", "forge"])]
 
 
+def test_starting_a_second_accounts_forge_preserves_the_first(monkeypatch, tmp_path, capsys):
+    first_home = tmp_path / "first"
+    second_home = tmp_path / "second"
+    monkeypatch.setenv("HOME", str(first_home))
+    first_data = ForgeSettings.make_private_dirs()
+    database = first_data / "forgejo.db"
+    database.write_bytes(b"first account's database")
+    first = ("a" * 64, first_data)
+    containers = {ForgeContainer.name: first}
+
+    def docker(argv, **kwargs):
+        container = containers.get(argv[-1])
+        if argv[0] == "inspect":
+            if container is None:
+                return subprocess.CompletedProcess(argv, 1, "", "No such container")
+            container_id, data = container
+            return subprocess.CompletedProcess(argv, 0, f"{container_id}\ntrue\n{data}\n", "")
+        if argv[0] == "rm":
+            containers.pop(argv[-1], None)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def launch(program, argv):
+        name = argv[argv.index("--name") + 1]
+        containers[name] = ("b" * 64, ForgeSettings.data_dir())
+
+    monkeypatch.setenv("HOME", str(second_home))
+    monkeypatch.setattr(ForgeContainer, "docker", docker)
+    monkeypatch.setattr(ForgeContainer, "ensure_network", lambda: True)
+    monkeypatch.setattr(ForgeContainer, "ensure_image", lambda: True)
+    monkeypatch.setattr(
+        ForgeService,
+        "run_arguments",
+        lambda: ForgeContainer.run_arguments(ForgeSettings.data_dir(), []),
+    )
+    monkeypatch.setattr(forge_service.os, "execvp", launch)
+
+    unit = dict(
+        line.split("=", 1) for line in ForgeService.units()[UNIT].splitlines() if "=" in line
+    )
+    if "ExecStartPre" in unit:
+        docker(shlex.split(unit["ExecStartPre"])[1:])
+    assert shlex.split(unit["ExecStart"])[-2:] == ["forge", "run"]
+    assert ForgeService.run() == 1
+
+    assert containers[ForgeContainer.name] == first
+    assert database.read_bytes() == b"first account's database"
+    assert ForgeContainer.name in capsys.readouterr().err
+
+
+def test_stop_upgrades_an_installed_name_only_forge_unit(monkeypatch):
+    folder = ForgeService.unit_dir()
+    folder.mkdir(parents=True)
+    path = folder / UNIT
+    path.write_text(f"[Service]\nExecStop=/usr/bin/docker stop -t 30 {ForgeContainer.name}\n")
+    calls = []
+
+    def systemctl(*arguments):
+        assert "forge run --stop" in path.read_text()
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, 0)
+
+    monkeypatch.setattr(ForgeService, "systemctl", systemctl)
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", lambda: "owned by another account")
+    monkeypatch.setattr(
+        ForgeService, "advertise", lambda role: pytest.fail("removed a foreign advert")
+    )
+    ForgeService.stop_units()
+    assert calls == [("daemon-reload",), ("disable", "--now", UNIT, *TIMERS)]
+
+
 # -- a setup that finishes
 
 
@@ -114,6 +186,7 @@ def finished_setup(monkeypatch):
     monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: True))
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
     monkeypatch.setattr(ForgeContainer, "running", classmethod(lambda cls: True))
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", lambda: "")
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))
     monkeypatch.setattr(ForgeService, "host_name", classmethod(lambda cls: "node-a"))
     monkeypatch.setattr(ForgeBind, "advertised_addresses", classmethod(lambda cls: []))

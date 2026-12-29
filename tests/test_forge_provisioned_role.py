@@ -49,6 +49,7 @@ def machines(monkeypatch, tmp_path):
     monkeypatch.setattr(
         ForgeContainer, "stopped", classmethod(lambda cls: lan["here"] not in lan["up"])
     )
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", lambda: "")
     monkeypatch.setattr(ForgeContainer, "fetch_refusal", classmethod(lambda cls: ""))
     monkeypatch.setattr(ForgeContainer, "wait_until_answering", classmethod(lambda cls, s=0: True))
     monkeypatch.setattr(ForgeService, "install_units", classmethod(lambda cls: None))

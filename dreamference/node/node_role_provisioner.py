@@ -25,7 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Final
 
 from dreamference.node.fleet_model_plan import FleetModelPlan
-from dreamference.node.fleet_probe import FleetProbe
+from dreamference.node.fleet_probe import FORGE_RUNNING_COMMAND, FleetProbe
 from dreamference.node.fleet_session import (
     AUTHORIZED_KEYS_ENDS_IN_NEWLINE,
     REMOTE_ADMIN,
@@ -487,9 +487,7 @@ class NodeRoleProvisioner:
         forge = NodeForgeRecord(self.provisioner)
         if forge.has_no_forge(host):
             return True
-        running = session.run(
-            FleetSession.with_docker_group("docker ps --format '{{.Names}}' | grep -qx ragon-forge")
-        )
+        running = session.run(FleetSession.with_docker_group(FORGE_RUNNING_COMMAND))
         if running.returncode != 0 and not forge.is_off(host):
             from dreamference.forge.forge_service import ForgeService
 

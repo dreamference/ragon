@@ -21,7 +21,6 @@ itself. Otherwise the role is decided at the first setup: a node that finds a fo
 
 import json
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -131,7 +130,6 @@ class ForgeService:
             dict[str, str]: Each unit file's name and text.
         """
         admin = cls.admin_executable()
-        docker = shutil.which("docker") or "/usr/bin/docker"
         trigger = ForgeSettings.data_dir() / "ragon" / "pushed"
 
         def oneshot(description: str, command: str) -> str:
@@ -144,10 +142,8 @@ class ForgeService:
         return {
             UNIT: (
                 "[Unit]\nDescription=Ragon forge (Forgejo)\nAfter=network-online.target\n\n"
-                "[Service]\n"
-                + UnitLogDirectives.block("forge")
-                + f"ExecStartPre=-{docker} rm -f {ForgeContainer.name}\nExecStart={admin} forge run\n"
-                f"ExecStop={docker} stop -t 30 {ForgeContainer.name}\nRestart=on-failure\nRestartSec=30\n\n"
+                "[Service]\n" + UnitLogDirectives.block("forge") + f"ExecStart={admin} forge run\n"
+                f"ExecStop={admin} forge run --stop\nRestart=on-failure\nRestartSec=30\n\n"
                 "[Install]\nWantedBy=default.target\n"
             ),
             "ragon-forge-tick.service": oneshot("Ragon forge: budget, hooks, mirrors", "tick"),
@@ -219,6 +215,22 @@ class ForgeService:
         for name, text in cls.units().items():
             (folder / name).write_text(text)
         cls.systemctl("daemon-reload")
+
+    @classmethod
+    def _refresh_legacy_unit(cls) -> None:
+        """Replace an installed name-only Docker unit before using it again."""
+        path = cls.unit_dir() / UNIT
+        try:
+            previous = path.read_text()
+        except FileNotFoundError:
+            return
+        legacy_start = f" rm -f {ForgeContainer.name}\n"
+        legacy_stop = f" stop -t 30 {ForgeContainer.name}\n"
+        if legacy_start in previous or legacy_stop in previous:
+            path.write_text(cls.units()[UNIT])
+            if cls.systemctl("daemon-reload").returncode != 0:
+                path.write_text(previous)
+                raise OSError("systemd did not reload the forge unit")
 
     @classmethod
     def host_name(cls) -> str:
@@ -640,6 +652,11 @@ class ForgeService:
         if not state.get("role") and state.get("told_record"):
             print(f"❌ This node's forge waits: {WAITS}.", file=sys.stderr)
             return 1
+        try:
+            ForgeContainer.prepare_start()
+        except ForgeStateError as error:
+            print(f"❌ {error}", file=sys.stderr)
+            return 1
         if not ForgeContainer.ensure_network() or not ForgeContainer.ensure_image():
             print("❌ Docker could not prepare the forge's network or image.", file=sys.stderr)
             return 1
@@ -656,6 +673,10 @@ class ForgeService:
             bool: Whether the unit restarted.
         """
         with ForgeSettings.state_lock():
+            try:
+                cls._refresh_legacy_unit()
+            except OSError:
+                return False
             return cls.systemctl("restart", UNIT).returncode == 0
 
     @classmethod
@@ -818,7 +839,14 @@ class ForgeService:
     @classmethod
     def _started(cls, role: str) -> bool:
         """Start the forge in its role and wait until it answers; `last_failure` says why not."""
+        try:
+            cls._refresh_legacy_unit()
+        except OSError as error:
+            return cls._not_published(str(error))
         cls.install_units()
+        refusal = ForgeContainer.foreign_refusal()
+        if refusal:
+            return cls._not_published(refusal)
         started = cls._start_as(role)
         if started is None:
             return cls._not_published(ROLE_CHANGED)
@@ -898,8 +926,10 @@ class ForgeService:
             OSError: systemd did not stop it.
         """
         with ForgeSettings.state_lock():
+            cls._refresh_legacy_unit()
             stopped = cls.systemctl("disable", "--now", UNIT, *TIMERS)
-            cls.advertise(None)
+            if not ForgeContainer.foreign_refusal():
+                cls.advertise(None)
         if stopped.returncode != 0:
             reason = (stopped.stderr or "").strip()[-300:]
             raise OSError(f"systemd did not stop the forge: {reason}")
@@ -918,6 +948,10 @@ class ForgeService:
             return
         with ForgeSettings.state_lock():
             role = ForgeSettings.role()
+            cls._refresh_legacy_unit()
+            refusal = ForgeContainer.foreign_refusal()
+            if refusal:
+                raise OSError(refusal)
             started = cls.systemctl("enable", "--now", UNIT, *TIMERS)
             if started.returncode != 0:
                 reason = (started.stderr or "").strip()[-300:]
@@ -981,7 +1015,7 @@ class ForgeService:
         if ForgeSettings.role() is None:
             return 0.0
         try:
-            return MEMORY_CAP_GIB * GIB_IN_GB if ForgeContainer.running() else 0.0
+            return MEMORY_CAP_GIB * GIB_IN_GB if ForgeContainer.host_running() else 0.0
         except (OSError, subprocess.SubprocessError):
             return 0.0
 
