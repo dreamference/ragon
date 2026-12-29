@@ -93,7 +93,7 @@ jobs:
             grep -v '^#' release-key-transition.pub | awk 'NF {print "ragon-release " $1 " " $2}' >> ../trusted
           fi
           ssh-keygen -Y verify -f ../trusted -I ragon-release -n ragon-release -s SHA256SUMS.sig < SHA256SUMS
-          sha256sum -c --strict SHA256SUMS
+          sha256sum -c --strict SHA256SUMS ragon-*.sha256sums
       - name: Write and sign the new SHA256SUMS
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -133,4 +133,4 @@ jobs:
           mkdir new && cd new
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
           ssh-keygen -Y verify -f ../trusted -I ragon-release -n ragon-release -s SHA256SUMS.sig < SHA256SUMS
-          sha256sum -c --strict SHA256SUMS
+          sha256sum -c --strict SHA256SUMS ragon-*.sha256sums

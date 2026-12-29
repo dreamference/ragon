@@ -24,6 +24,8 @@ import re
 import sys
 from pathlib import Path
 
+import promotion_checksums
+
 # The pre-release labels a release version may carry (0.9.9-rc.1, the weekly 0.9.11-beta.1) and
 # their PEP 440 spelling.
 _PRE_RELEASE = re.compile(r"-(rc|beta)\.(\d+)$")
@@ -104,8 +106,9 @@ def integrity_problems(files: list[Path], extra: list[Path]) -> list[str]:
     """Problems with the files themselves, not their names.
 
     Every file of ``--files`` and ``--extra`` must exist and be non-empty. When a ``SHA256SUMS`` is
-    among the extras, every file of ``--files`` must be listed in it under its name with its real
-    SHA-256, and no listed name may lack a file (the sums file is read as ``sha256sum`` writes it).
+    among the extras, every file of ``--files`` must be listed in it, or in a target's list that it
+    names, under its name with its real SHA-256, and no listed name may lack a file (the sums file is
+    read as ``sha256sum`` writes it).
     """
     problems = [f"{p} does not exist" for p in extra if not p.is_file()]
     problems += [
@@ -114,8 +117,13 @@ def integrity_problems(files: list[Path], extra: list[Path]) -> list[str]:
     sums_file = next((p for p in extra if p.name == "SHA256SUMS" and p.is_file()), None)
     if sums_file is None:
         return problems
+    sums = sums_file.read_text(encoding="utf-8")
+    try:
+        sums = promotion_checksums.full(files, sums)
+    except ValueError as error:
+        problems.append(str(error))
     listed: dict[str, set[str]] = {}
-    for line in sums_file.read_text(encoding="utf-8").splitlines():
+    for line in sums.splitlines():
         digest, _, name = line.strip().partition(" ")
         if digest and name:
             listed.setdefault(name.strip().lstrip("*"), set()).add(digest)
