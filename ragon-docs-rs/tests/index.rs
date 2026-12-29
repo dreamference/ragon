@@ -4174,3 +4174,81 @@ fn extractor_refresh_keeps_unchanged_passages_searchable() {
         "Glaciers retreat"
     ));
 }
+
+#[test]
+#[cfg(unix)]
+fn inaccessible_folder_and_root_keep_ids_until_recovery() {
+    use std::os::unix::fs::PermissionsExt;
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, docs, host) = one_note();
+    let env = env(&host, &home, exe());
+    let root = home.join("Documents");
+    let folder = root.join("sub");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::rename(root.join("note.md"), folder.join("note.md")).unwrap();
+    let run = || index::run(&env, &docs, Some("documents"), false).unwrap();
+    run();
+    let row = || {
+        let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+            .unwrap()
+            .unwrap();
+        conn.query_row("SELECT id,(SELECT count(*) FROM chunks WHERE doc_id=d.id) FROM documents d WHERE path='sub/note.md'", [], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))).unwrap()
+    };
+    let (id, chunks) = row();
+    assert!(chunks > 0);
+    let permissions = folder.metadata().unwrap().permissions();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0)).unwrap();
+    assert!(std::fs::read_dir(&folder).is_err());
+    run();
+    std::fs::set_permissions(&folder, permissions).unwrap();
+    assert_eq!(row(), (id, 0));
+    run();
+    assert_eq!(row(), (id, chunks));
+    let away = home.join("away");
+    std::fs::rename(&root, &away).unwrap();
+    assert!(matches!(run()[0].1, Outcome::Failed(_)));
+    assert_eq!(row(), (id, 0));
+    std::fs::rename(away, root).unwrap();
+    run();
+    assert_eq!(row(), (id, chunks));
+}
+
+#[test]
+fn worker_io_failure_is_retried_without_a_file_change() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (dir, home, docs, host) = one_note();
+    let env = env(&host, &home, exe());
+    index::run(&env, &docs, None, false).unwrap();
+    let db = ragon_docs::config::db_path("documents");
+    let conn = ragon_docs::store::open_ro(&db).unwrap().unwrap();
+    let id: i64 = conn
+        .query_row("SELECT id FROM documents WHERE path='note.md'", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    let jobs = dir.path().join("jobs");
+    let events = dir.path().join("events");
+    let job = ragon_docs::extract::Job {
+        id,
+        path: dir.path().join("gone.md"),
+        kind: ragon_docs::discover::Kind::Markdown,
+        max_pages: None,
+    };
+    std::fs::write(&jobs, serde_json::to_vec(&job).unwrap()).unwrap();
+    ragon_docs::extract::worker(&jobs, &events, dir.path()).unwrap();
+    index::index_worker(
+        "documents",
+        &db,
+        &events,
+        &HashEmbedder { dim: 64 },
+        &ragon_docs::chunk::Words,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let row = || {
+        conn.query_row("SELECT status,(SELECT count(*) FROM chunks WHERE doc_id=d.id) FROM documents d WHERE id=?", [id], |r| Ok((r.get::<_,String>(0)?, r.get::<_,i64>(1)?))).unwrap()
+    };
+    assert_eq!(row(), ("unreadable".into(), 0));
+    index::run(&env, &docs, None, false).unwrap();
+    assert_eq!(row(), ("ok".into(), 1));
+}
