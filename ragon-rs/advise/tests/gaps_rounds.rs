@@ -108,7 +108,7 @@ fn a_blank_remembered_file_is_none_and_the_hook_timeout_rounds_up_to_whole_minut
     assert!(minutes(211).contains("up to 4 min"), "any started minute counts");
     assert!(minutes(10).contains("up to 1 min"), "never less than a minute (and no underflow below 30 s)");
     let entries = hook_registration(resolved.as_ref(), Level::Verdict, "/opt/ragon", 210);
-    assert_eq!(entries.len(), 3);
+    assert_eq!(entries.len(), 4);
     assert_eq!(entries[1]["command"], "/opt/ragon advise --hook Stop");
 }
 
