@@ -4933,6 +4933,31 @@ def test_a_job_whose_unit_was_ended_keeps_its_files(job_node, monkeypatch):
     assert "without a result" in record["note"] and str(tree) in record["note"]
 
 
+@pytest.mark.xfail(strict=True, reason="bug #5220: node fetch is silent for a job without files")
+def test_fetch_reports_that_a_finished_job_changed_no_files(tmp_path, monkeypatch, capsys):
+    from dreamference.node import NodeJobSender, NodePairing
+
+    job_id = "20151002-1200-abc"
+    record = paired_record()
+    NodeJobSender._remember(job_id, record, str(tmp_path), "repo")
+    monkeypatch.setattr(NodePairing, "find", staticmethod(lambda *a, **kw: record))
+    calls = []
+
+    def answer(node, request):
+        calls.append(request)
+        row = {"id": job_id, "status": "done", "out_files": 0}
+        return subprocess.CompletedProcess(
+            [], 0, json.dumps(row) if request == "job-list" else "", ""
+        )
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(answer))
+
+    assert NodeJobSender.fetch(job_id) == 0
+    assert calls == ["job-list", f"job-fetched {job_id}"]
+    message = capsys.readouterr().out.lower()
+    assert "no files" in message or "no result branch" in message
+
+
 @pytest.mark.parametrize("failure", ["branch", "short", "truncated", "none"])
 def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys, failure):
     import io
