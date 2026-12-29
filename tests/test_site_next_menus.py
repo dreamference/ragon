@@ -276,6 +276,19 @@ def _node_binary() -> str:
     return os.path.realpath(found)
 
 
+def _menu_hrefs(page: Path) -> list[str]:
+    """Return the links of the page's language menu only: other links also carry ``hreflang``."""
+    menus = re.findall(
+        r'<div class="[^"]*\btop-lang-list\b[^"]*"[^>]*>(.*?)</div>',
+        page.read_text(encoding="utf-8"),
+        re.DOTALL,
+    )
+    assert len(menus) == 1, page
+    hrefs = re.findall(r'<a href="([^"]+)"[^>]*hreflang=', menus[0])
+    assert len(hrefs) == 20, page
+    return hrefs
+
+
 def test_root_redirect_keeps_anchor_and_chosen_language(tmp_path: Path) -> None:
     """Tracker #4881: root redirect keeps query + fragment, honours chosen language, tolerates blocked storage."""
     spec = importlib.util.spec_from_file_location(
@@ -285,16 +298,6 @@ def test_root_redirect_keeps_anchor_and_chosen_language(tmp_path: Path) -> None:
     builder_mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder_mod)
     builder_mod.WebsiteBuilder.build_front(tmp_path)
-
-    hrefs_root = re.findall(
-        r'<a href="([^"]+)"[^>]*hreflang=',
-        (WEBSITE / "index.html").read_text(encoding="utf-8"),
-    )
-    hrefs_privacy = re.findall(
-        r'<a href="([^"]+)"[^>]*hreflang=',
-        (WEBSITE / "de" / "privacy" / "index.html").read_text(encoding="utf-8"),
-    )
-    assert len(hrefs_root) == 20 and len(hrefs_privacy) == 20
 
     driver = tmp_path / "run_next.js"
     driver.write_text(
@@ -386,11 +389,13 @@ const privPage = runPage({ pathname: "/en/privacy/", languages: ["en-US"], stora
 privPage.links.find((l) => l.getAttribute("href") === "/fr/privacy/").click();
 out.afterPrivacyChoice = runPage({ pathname: "/", search: "?from=nav", hash: "#companies", languages: ["en-US"], storage: subShared }).replaced;
 
-// 4. Blocked storage (throwing getter and throwing methods) does not break redirect, clicks or keyboard menu.
-const blockedGetter = runPage({ pathname: "/", hash: "#benchmarks", languages: ["de-DE"], blockStorage: "getter" });
-blockedGetter.links[0].click();
-blockedGetter.listeners.get("keydown")({ key: "ArrowDown", target: blockedGetter.summary, preventDefault() {} });
-out.blockedGetter = { replaced: blockedGetter.replaced, open: blockedGetter.menu.open, focused: blockedGetter.getFocused() };
+// 4. Blocked storage (throwing getter and throwing methods) does not break the redirect, clicks or the keyboard menu.
+// The root leaves at once, so the menu is used on the page it lands on.
+out.blockedGetter = runPage({ pathname: "/", hash: "#benchmarks", languages: ["de-DE"], blockStorage: "getter" }).replaced;
+const landed = runPage({ pathname: "/de/", languages: ["de-DE"], blockStorage: "getter" });
+landed.links[0].click();
+landed.listeners.get("keydown")({ key: "ArrowDown", target: landed.summary, preventDefault() {} });
+out.blockedMenu = { replaced: landed.replaced, open: landed.menu.open, focused: landed.getFocused() };
 
 const blockedMethods = runPage({ pathname: "/", search: "?q=1", hash: "#fit", languages: ["ja-JP"], blockStorage: "methods" });
 blockedMethods.links[0].click();
@@ -402,7 +407,11 @@ process.stdout.write(JSON.stringify(out));
     )
 
     node = _node_binary()
-    for script_path in (WEBSITE / "next" / "next.js", tmp_path / "next" / "next.js"):
+    # The committed script with the committed pages, the built script with the built pages.
+    for site in (WEBSITE, tmp_path):
+        script_path = site / "next" / "next.js"
+        hrefs_root = _menu_hrefs(site / "index.html")
+        hrefs_privacy = _menu_hrefs(site / "de" / "privacy" / "index.html")
         ran = subprocess.run(
             [node, str(driver), str(script_path), json.dumps(hrefs_root), json.dumps(hrefs_privacy)],
             capture_output=True,
@@ -417,8 +426,9 @@ process.stdout.write(JSON.stringify(out));
         assert res["storedAfterEnClick"] == "en", script_path
         assert res["logoAfterEnChoice"] == ["/en/#features"], script_path
         assert res["afterPrivacyChoice"] == ["/fr/?from=nav#companies"], script_path
-        assert res["blockedGetter"] == {
-            "replaced": ["/de/#benchmarks"],
+        assert res["blockedGetter"] == ["/de/#benchmarks"], script_path
+        assert res["blockedMenu"] == {
+            "replaced": [],
             "open": True,
             "focused": hrefs_root[0],
         }, script_path
