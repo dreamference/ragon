@@ -230,8 +230,9 @@ pub fn shell_word(word: &str) -> String {
     }
 }
 
-/// When Codex runs the `SessionStart` hook: a session that begins, not one that is resumed, forked or compacted.
+/// Released launchers accept the event word and ignore the prompt marker.
 pub const PROMPT_COMMAND: &str = "advise --hook SessionStart --prompt-submit";
+/// Only an initial session start establishes the fallback baseline.
 pub const START_MATCHER: &str = "startup|clear";
 /// How long Codex waits for that hook, in seconds. The hook gives git two.
 const START_TIMEOUT_SECS: u64 = 10;

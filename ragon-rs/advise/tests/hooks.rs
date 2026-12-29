@@ -2069,7 +2069,11 @@ fn an_edit_in_a_submodule_that_was_changed_before_is_reviewed() {
     std::fs::write(b.dir.join("a.txt"), "changed line\n".repeat(40_000)).unwrap();
     std::fs::write(b.dir.join("z.txt"), "changed line\n".repeat(40_000)).unwrap();
     std::fs::write(inner.join("part.txt"), "changed before\n").unwrap();
+    let old = b.dir.join("old.txt");
+    std::fs::write(&old, "untracked before startup").unwrap();
     session_starts(&b, "startup");
+    read_only_turn_ends(&b, written(&old) + 60);
+    assert_eq!(asked(&stub), 0, "an inherited gitlink and untracked file need no review");
     std::fs::write(inner.join("part.txt"), "changed in the session\n").unwrap();
     read_only_turn_ends(&b, written(&inner.join("part.txt")));
     assert_eq!(asked(&stub), 1);
