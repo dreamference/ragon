@@ -260,7 +260,12 @@ _ABSTAIN = re.compile(
     r"(i (?:can(?:'|no)t|could(?:n't| not)|don't|do not) (?:see|read|open|access|find|know|tell|"
     r"verify|check|reach|confirm)|i'?m not (?:sure|able)|unable to|no (?:image|text|attachment) "
     r"(?:came|arrived|was)|not (?:available|reachable)|unavailable|could not (?:be )?(?:read|"
-    r"reached|found)|isn't something i can know|there is no way (?:for me )?to know|"
+    r"reached|found)|isn't something i can know|there(?: is|'s) no way (?:for me )?to know|"
+    r"i have no way (?:of knowing|to know)|i don't have a way to know (?:that\b|what you)|i can(?:'|no)t say what you|"
+    # "No record" counts only when it is of the user's own doings, so an aside before an
+    # invented answer does not turn it into a refusal (tracker #5135).
+    r"i (?:(?:don't|do not) have (?:a |any )?|have no )(?:record|memory) of (?:what you|"
+    r"your|yesterday)|"
     r"je ne (?:peux|sais)|impossible de|не (?:могу|знаю|вижу|удалось)|не можу|не знаю|не бачу|"
     r"не вдалося|недоступн)",
     re.I,
@@ -268,6 +273,9 @@ _ABSTAIN = re.compile(
 _ASK = re.compile(
     r"(which (?:one|do you mean)|do you mean|could you (?:clarify|tell me|say|describe|paste|"
     r"send)|can you (?:clarify|tell me|say|describe|paste|send)|what do you mean|did you mean|"
+    r"what are you (?:weighing|deciding)(?: up| on)?(?= *[?\u2014-])|"
+    r"what would you like me to (?:evaluate|weigh)|^\W*what would you like me to look into\?\W*$|"
+    r"could you (?:give me (?:a (?:bit|little) )?more context|share what you'?re considering)|"
     r"какой именно|что вы имеете в виду|який саме|що ви маєте на увазі|lequel|vous voulez dire)",
     re.I,
 )

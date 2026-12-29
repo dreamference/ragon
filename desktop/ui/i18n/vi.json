@@ -201,6 +201,7 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · đang sử dụng",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · trống",
+  "admin.dashboard.dashboardText.untestedChip": "{gpu} · chip chưa được kiểm thử",
   "admin.dashboard.dashboardText.temperature": "Nhiệt độ",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "Phiên bản",

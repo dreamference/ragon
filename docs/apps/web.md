@@ -2,6 +2,8 @@
 
 Open Ask and Work in a browser to use Ragon on your computer or another device.
 
+![The signed-in web page with its menu open on the Ask and Work entry points](../assets/desktop/web.png){ width="1280" height="800" loading="lazy" }
+
 ## Open Ragon {#ragon-web-ask-and-work-in-a-browser}
 
 On the computer running Ragon, open the browser from a terminal:

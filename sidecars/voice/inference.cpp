@@ -12,6 +12,7 @@
 #endif
 
 #include "ggml-backend.h"
+#include "gpu_driver.hpp"
 #include "gpu_marker.hpp"
 
 namespace {
@@ -84,6 +85,13 @@ Inference::Inference(const std::filesystem::path &modules, const std::string &pa
         try {
             auto vulkan = ggml_backend_load((modules / VULKAN_MODULE).u8string().c_str());
             int device = admitted_device(vulkan, gpu_device);
+            const auto driver = gpu_driver::installed();
+            if (device >= 0 && gpu_driver::covers(gpu_device, driver)) {
+                const bool refused = gpu_driver::refuses(gpu_device, driver);
+                std::cerr << "Voice: AMD driver " << (driver.amd_version.empty() ? "unreadable" : driver.amd_version)
+                          << (refused ? " is not known to transcribe on Vulkan; using CPU\n" : "\n");
+                if (refused) device = -1;
+            }
 #ifdef _WIN32
             // Windows only: a fresh fault marker for this device keeps the voice on CPU.
             marker = gpu_marker::path(data_dir);

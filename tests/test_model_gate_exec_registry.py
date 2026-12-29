@@ -386,6 +386,7 @@ def registration(base):
     return ("--remote", base, "--environment-id", ENVIRONMENT, "--remote-transport", "noise")
 
 
+@pytest.mark.installed_binary
 def test_pinned_executor_reads_remote_fixture_and_reconnects(tmp_path, monkeypatch):
     async def scenario():
         async with (
@@ -414,6 +415,7 @@ async def separate_executor(case):
         yield executor, url
 
 
+@pytest.mark.installed_binary
 def test_forward_registers_a_running_executor_until_the_forwarder_exits(tmp_path, monkeypatch):
     async def scenario():
         async with (
@@ -439,14 +441,20 @@ def test_forward_registers_a_running_executor_until_the_forwarder_exits(tmp_path
             await writer.wait_closed()
             identity = ("same-account", ENVIRONMENT)
             request = {"harness_public_key": public_key("client")}
+            registry = case.gate.exec_registry
+            # Inside the reconnect window a client is told to retry (#2420), after it: not found.
             with pytest.raises(RelayError) as refused:
-                case.gate.exec_registry.operation(identity, "connect", request, "wss://localhost")
-            # The registration outlives its link: the client tries again, as after a cut (#2420).
+                registry.operation(identity, "connect", request, "wss://localhost")
             assert (refused.value.status, refused.value.code) == (409, "environment_offline")
+            registry.entries[identity].deadline = 0.0
+            with pytest.raises(RelayError) as refused:
+                registry.operation(identity, "connect", request, "wss://localhost")
+            assert refused.value.status == 404
 
     asyncio.run(asyncio.wait_for(scenario(), 55))
 
 
+@pytest.mark.installed_binary
 @pytest.mark.parametrize("enabled", [None, False], ids=["default", "explicit"])
 def test_forward_registers_nothing_with_the_switch_off(tmp_path, monkeypatch, enabled):
     async def scenario():

@@ -6,6 +6,7 @@
 #   scripts/build_ragon_serve_image.sh COMMIT [BINARY]
 #   scripts/build_ragon_serve_image.sh --check-image IMAGE     (the anonymity check alone, on any image)
 #   scripts/build_ragon_serve_image.sh --platform hip COMMIT [BINARY]   (AMD Strix Halo on Linux, below)
+#   scripts/build_ragon_serve_image.sh --advisor-program COMMIT   (the DGX Spark advisor's program, below)
 #
 # COMMIT is the full ragon-engine commit. Without BINARY, the Release binary is built from a `git
 # archive` of ENGINE_REPO at COMMIT with this recipe (cmake Release with Ninja, `ninja
@@ -87,6 +88,15 @@
 # give the same ragon-serve bytes (its sha256 is the image's ai.dreamference.ragon-serve.sha256
 # label); at two WORK paths they differ in the HIP compilation-unit ids (__hip_cuid_*), which clang
 # hashes from each source file's path, so reproduce a build at its WORK.
+#
+# --advisor-program: ragon-glm53-pair, which runs on a DGX Spark itself and not in a container, as
+# the file a release carries (WORK/ragon-glm53-pair-aarch64-unknown-linux-gnu.gz). The source, flags and
+# mapped paths are the CUDA image's. A node needs neither the CUDA toolkit nor developer packages, so the
+# CUDA runtime, PCRE2 and ICU are linked in statically, there is no RUNPATH, and the build fails on a
+# library outside Ubuntu 24.04's base system. The driver's libcuda.so.1 is loaded at run time. The
+# program gets the image's anonymity check. The last two lines printed are the SHA-256 sums for
+# .github/release-advisor-spark.json; nvcc names its symbols anew in every build, so the pinned file is the
+# one that is staged, not a second build.
 set -euo pipefail
 ENGINE_REPO=${ENGINE_REPO:-$HOME/ragon-engine}
 DEPS=${DEPS:-/opt/ragon-deps}
@@ -97,6 +107,12 @@ if [ "${1:-}" = "--platform" ]; then
     PLATFORM=${2:?usage: build_ragon_serve_image.sh --platform cuda|hip ...}
     shift 2
 fi
+ADVISOR=
+if [ "${1:-}" = "--advisor-program" ]; then
+    [ "$PLATFORM" = cuda ] || { echo "--advisor-program is for --platform cuda" >&2; exit 2; }
+    ADVISOR=1
+    shift
+fi
 case "$PLATFORM" in
     cuda) DOCKERDIR=$HERE/docker/ragon-serve; BASE_ARG=CUDA_BASE; IMAGE=${IMAGE:-ghcr.io/dreamference/ragon-serve} ;;
     hip) DOCKERDIR=$HERE/docker/ragon-serve-hip; BASE_ARG=UBUNTU_BASE; IMAGE=${IMAGE:-ghcr.io/dreamference/ragon-serve-hip} ;;
@@ -105,6 +121,16 @@ esac
 BASE=$(sed -n "s/^ARG $BASE_ARG=//p" "$DOCKERDIR/Dockerfile")
 ROCM=${ROCM:-}
 
+# One PCRE, case-insensitive: the denylist's entries (Python-style regular expressions) and the
+# login and home names of this machine, each as a whole word as tests/test_anonymity.py matches
+# them (no letter or digit directly before or after), then the internal machine names and /home/
+# anywhere.
+identity_pattern() {
+    { { grep -v '^[[:space:]]*#' "$DENYLIST" | grep -v '^[[:space:]]*$'; id -un; basename "$HOME"; } \
+        | sed 's/.*/(?<![A-Za-z0-9])(?:&)(?![A-Za-z0-9])/'
+        printf '%s\n' gx10 /home/; } | paste -sd'|'
+}
+
 # The anonymity check: every file of IMAGE's filesystem and its configuration, `strings -a`, against
 # the patterns above. Returns non-zero on a hit outside third-party content. SCAN is a scratch
 # directory (removed afterwards).
@@ -112,13 +138,7 @@ check_image() {
     local image=$1 scan=$2 pat files hits=0 third=0 f n rc src
     [ -s "$DENYLIST" ] || { echo "anonymity check: the denylist $DENYLIST is missing" >&2; return 1; }
     rm -rf "$scan"; mkdir -p "$scan/image" "$scan/base"
-    # One PCRE, case-insensitive: the denylist's entries (Python-style regular expressions) and the
-    # login and home names of this machine, each as a whole word as tests/test_anonymity.py matches
-    # them (no letter or digit directly before or after), then the internal machine names and /home/
-    # anywhere.
-    pat=$( { { grep -v '^[[:space:]]*#' "$DENYLIST" | grep -v '^[[:space:]]*$'; id -un; basename "$HOME"; } \
-             | sed 's/.*/(?<![A-Za-z0-9])(?:&)(?![A-Za-z0-9])/'
-             printf '%s\n' gx10 /home/; } | paste -sd'|')
+    pat=$(identity_pattern)
     # A pattern grep cannot compile would make every count fail, which must not read as clean.
     rc=0; printf 'probe\n' | grep -q -i -P -e "$pat" || rc=$?
     [ "$rc" -le 1 ] || { echo "anonymity check: the patterns do not compile" >&2; return 1; }
@@ -273,7 +293,9 @@ if [ "$PLATFORM" = hip ]; then
     exit 0
 fi
 
-if [ -z "$BINARY" ]; then
+# The CUDA engine's source at COMMIT, configured in the build directory $1 with the cmake arguments after it.
+configure_cuda() {
+    local build=$1; shift
     if [ ! -d "$WORK/src" ]; then
         git -C "$ENGINE_REPO" fetch -q origin || true
         mkdir -p "$WORK/src"
@@ -285,11 +307,47 @@ if [ -z "$BINARY" ]; then
     MAPS="-ffile-prefix-map=$WORK/src=/build -fdebug-prefix-map=$WORK/src=/build -ffile-prefix-map=$DEPS=/deps -fdebug-prefix-map=$DEPS=/deps"
     require_xgrammar
     log "configure $COMMIT"
-    cmake -S "$WORK/src" -B "$WORK/src/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    cmake -S "$WORK/src" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
         -DRAGON_PROXYGEN_PREFIX="$DEPS/proxygen" \
         -DRAGON_GRAMMAR=ON -DRAGON_XGRAMMAR_PREFIX="$XGRAMMAR" \
         -DRAGON_FBCODE_CMAKE="$DEPS/src/proxygen/build/fbcode_builder/CMake" \
-        -DCMAKE_CXX_FLAGS="$MAPS" -DCMAKE_CUDA_FLAGS="-Xcompiler=${MAPS// /,}"
+        -DCMAKE_CXX_FLAGS="$MAPS" -DCMAKE_CUDA_FLAGS="-Xcompiler=${MAPS// /,}" "$@"
+}
+
+if [ -n "$ADVISOR" ]; then
+    name=ragon-glm53-pair
+    build=$WORK/src/build-advisor
+    libs=/usr/lib/aarch64-linux-gnu
+    cudart=$(readlink -f /usr/local/cuda)/targets/sbsa-linux/lib/libcudart_static.a
+    for lib in "$cudart" "$libs/libicuuc.a" "$libs/libicudata.a" "$libs/libpcre2-8.a"; do
+        [ -f "$lib" ] || { log "no static library $lib"; exit 1; }
+    done
+    configure_cuda "$build" -DCMAKE_SKIP_RPATH=ON -DCUDA_cudart_LIBRARY="$cudart" \
+        -DICU_UC_LIBRARY_RELEASE="$libs/libicuuc.a" -DCMAKE_CXX_STANDARD_LIBRARIES="$libs/libicudata.a" \
+        -Dpkgcfg_lib_PCRE2_pcre2-8="$libs/libpcre2-8.a" >&2
+    log "build $name"
+    nice -n 19 ninja -C "$build" -j 4 "$name" >&2
+    dynamic=$(readelf -d "$build/$name")
+    ! grep -q -E 'RPATH|RUNPATH' <<< "$dynamic" || { log "$name has a RUNPATH"; exit 1; }
+    extra=$(sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' <<< "$dynamic" | grep -v -x -E \
+        'lib(ssl|crypto)\.so\.3|libstdc\+\+\.so\.6|libgcc_s\.so\.1|lib[cm]\.so\.6|ld-linux-aarch64\.so\.1' || true)
+    [ -z "$extra" ] || { log "$name needs libraries a node may lack: $extra"; exit 1; }
+    usage=$(CUDA_VISIBLE_DEVICES='' "$build/$name" --help 2>&1 || true)
+    [[ "$usage" == "usage: $name"* ]] || { log "$name does not run: $usage"; exit 1; }
+    [ -s "$DENYLIST" ] || { log "anonymity check: the denylist $DENYLIST is missing"; exit 1; }
+    rc=0
+    hits=$(strings -a "$build/$name" | grep -c -i -P -e "$(identity_pattern)") || rc=$?
+    [ "$rc" = 1 ] || { log "anonymity check of $name: ${hits:-no} hits, grep exit $rc: not publishable"; exit 1; }
+    out=$WORK/$name-aarch64-unknown-linux-gnu.gz
+    gzip -9 -n < "$build/$name" > "$out"
+    log "built $out (commit $COMMIT)"
+    echo "file_sha256 $(sha256sum "$out" | cut -d' ' -f1)"
+    echo "program_sha256 $(sha256sum "$build/$name" | cut -d' ' -f1)"
+    exit 0
+fi
+
+if [ -z "$BINARY" ]; then
+    configure_cuda "$WORK/src/build"
     log "build"
     nice -n 19 ninja -C "$WORK/src/build" -j 4 ragon-serve
     BINARY=$WORK/src/build/ragon-serve

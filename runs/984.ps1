@@ -1,4 +1,4 @@
-# est_minutes=12 needs=screen,two-nodes,model platform=windows scope=platform-specific
+# est_minutes=12 needs=screen,two-nodes,model platform=windows scope=platform-specific tools=npm.cmd
 # covers: W19 packaged node-pieces against a serving Windows node with a disposable gate account.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 # Without the serving node, its paired client and the account there is nothing to judge: no receipt.

@@ -94,7 +94,7 @@ pub fn render_with(
             vec![
                 ("PROTOCOL", s("http")),
                 ("DOMAIN", domain.clone()),
-                ("ROOT_URL", format!("http://{domain}:{WEB_PORT}{WEB_PATH}")),
+                ("ROOT_URL", format!("https://{domain}:{WEB_PORT}{WEB_PATH}")),
                 // Reachable on the LAN as on Linux (C2's declared ports); the firewall rules for the
                 // program allow the Private and Domain profiles only.
                 ("HTTP_ADDR", s("0.0.0.0")),
@@ -298,7 +298,7 @@ mod tests {
         assert_eq!(ini["database.PATH"], "C:/ProgramData/Ragon/forge/data/data/forgejo.db");
         assert_eq!(ini["server.HTTP_PORT"], "3200");
         assert_eq!(ini["server.SSH_LISTEN_PORT"], "2222");
-        assert_eq!(ini["server.ROOT_URL"], "http://winnode.local:3100/forge/");
+        assert_eq!(ini["server.ROOT_URL"], "https://winnode.local:3100/forge/");
         assert_eq!(ini["repository.SCRIPT_TYPE"], "sh");
         assert_eq!(ini["git.config.core.autocrlf"], "false");
     }

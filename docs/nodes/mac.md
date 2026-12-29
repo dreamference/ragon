@@ -20,9 +20,9 @@ Then run `ragon` on another computer on your network; it finds the Mac. To use a
 
 | Item | Requirement |
 | --- | --- |
-| Chip | **M5 Max** or **M5 Pro** for full speed. **M3** or **M4** with at least 48 GB also works, slower ([Older Macs](#slower-mode)). M1 and M2 Macs can only be clients |
+| Chip | **M5 Max** or **M5 Pro** for full speed. **M2**, **M3** and **M4** with at least 48 GB are **untested**: the installer says so and asks you to confirm ([Untested chips](#untested-chips)). M1 Macs can only be clients |
 | Memory | **64 GB** (entry tier) or **128 GB** (full tier) |
-| 48 GB Macs (M3 or later) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
+| 48 GB Macs (M2 or later; M2, M3 and M4 are untested) | Work as an entry node, with a warning from the fit check and the installer: the model fits, but there is little room for a long conversation |
 | macOS | 27.2 or newer |
 | Macs below 36 GB | The installer and `ragon server` start with a clear warning: expect one short conversation at a time, and refused requests while other apps use memory |
 
@@ -44,7 +44,7 @@ It checks the chip, macOS version, memory, FileVault and Remote Login, then asks
 
 At its end it says which power settings a node needs (no sleep on mains power, a start after a power cut, waking for the network), what they are now, and asks once. It writes the old values down and changes them only after you type `yes`; `ragon uninstall --node` puts them back, except one that you changed since. An installation that nobody watches changes none of them unless you add `--host-setup`. To do it later, run `sudo /usr/local/lib/ragon/bin/ragon server setup`, or add `--plan` to only see the report; `--restore` puts the old values back while the node stays.
 
-[Node pairing](connect.md#pairing-by-request) is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer uses Python 3.11 or newer on your PATH to read this setting. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions. With Remote Login on, it then offers to ask an existing primary to pair with this Mac; `ragon node request` does the same later ([A Mac or Windows node](connect.md#pairing-request-mac-windows)).
+[Node pairing](connect.md#pairing-by-request) is off by default. To try it, set `node_pairing_v2 = true` under `[features]` in `~/.config/dreamference/config.toml`. The installer reads this setting with the `python3` on your PATH. If that Python is older than 3.11, write the setting exactly as shown, on a line of its own under `[features]`. On an interactive Mac node install, it can ask to start macOS Remote Login (SSH) using the Mac's existing account permissions. With Remote Login on, it then offers to ask an existing primary to pair with this Mac; `ragon node request` does the same later ([A Mac or Windows node](connect.md#pairing-request-mac-windows)).
 
 If you enabled Remote Login through the installer, run `bash install.sh --role node --undo-remote-login` from the Mac's local terminal to restore it to off. Run it as your own user, without `sudo`; it asks for the administrator password itself. You can also use **System Settings > General > Sharing > Remote Login**, including when macOS denies the installer permission to change the setting.
 
@@ -72,9 +72,16 @@ How fast it is: [Mac node speed](mac-speed.md).
 - **Sign-in.** See [On your local network](#on-your-local-network).
 - **Other node services.** Model sync, Night Shift and the private Git server do not run on a Mac node. Web search, image search and speech-to-text do ([sidecars](mac-sidecars.md)).
 
+## Untested chips: M2, M3 and M4 {#untested-chips}
+
+M2, M3 and M4 with at least 48 GB can be nodes, but these chips are **untested**: the model has yet to be run on them, so a node may be slow, give wrong answers or not start.
+
+- The installer asks once, `Install the node on this untested chip? [y/N]`, and installs nothing without a yes. With no terminal to ask on it refuses, unless you add `--accept-untested-chip`.
+- Afterwards `ragon server status` prints a line such as `chip: Apple M4 Pro (untested chip)`, and the Admin dashboard shows `untested chip` beside the GPU.
+
 ## Older Macs {#slower-mode}
 
-A Mac node needs an Apple M3 or later chip: the engine does not start on M1 or M2. On M3 and M4 the engine runs its slower path, because those chips lack the matrix units its fast path uses (this has not been measured): the same model and the same weights, with answers coming more slowly than on an M5. On that class the context is capped at 64K tokens (the largest size that keeps the whole timing table within its bar; 128K is not offered there), and Ragon labels such a node **Older-Mac mode**.
+A Mac node needs an Apple M2 or later chip. M1 can be a client. On M2, M3 and M4 the installer selects **Older-Mac mode**, which caps context at 64K tokens by default.
 
 The node runs in one of four modes, set when it is installed:
 
@@ -99,7 +106,7 @@ What you see:
 - **`ragon`** on any computer that uses the node prints, when a session starts: `Older-Mac mode: the node's Mac is older Apple silicon, so conversations are limited to 64K tokens of context and answers come more slowly than on an M5.` (the cap is the engine's reported `max_model_len`, else `context_length`, in its `/model_info`; in the `slower` mode the line continues ", and it serves one conversation at a time (a second one waits for the first)."). The label comes from what the node's engine reports it runs (`gpu_path` `fallback` in its `/model_info`), never from the chip's name, so an engine that does not report it shows no label.
 - **`ragon web` and the desktop app** show the same label beside the node's name ("Older-Mac mode: 64K context", with ", one conversation at a time" in the `slower` modes; the full sentence on hover), from the file the launcher leaves once it has asked the node (the app reads it after the server has answered, and drops the last start's label first); nothing is shown on a node that does not report it.
 
-No quality figure is claimed for M3 and M4 Macs.
+No speed or quality figure is claimed for M2, M3 and M4 Macs.
 
 ## Troubleshooting {#troubleshooting}
 

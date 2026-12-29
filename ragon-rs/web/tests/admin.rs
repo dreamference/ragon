@@ -1981,7 +1981,7 @@ async fn forge_status_projects_selected_node_link_and_refuses_unauthorized_or_un
     member_desktop.origin = Some("app://-");
     let (status, member_body) = send(&env, &member_desktop).await;
     assert_eq!(status, StatusCode::OK, "{member_body}");
-    assert_eq!(json_of(&member_body)["result"]["fields"]["adminUrl"], json!("http://attic.local:3100/forge/"));
+    assert_eq!(json_of(&member_body)["result"]["fields"]["adminUrl"], json!("https://attic.local:3100/forge/"));
 
     // Scoped admin API key gets status metadata without an interactive Forge link.
     let key_req = Spec::post("run", run_body(N2, "forge.status", json!({}), 3)).as_token("rgn-forge-key");
@@ -6217,7 +6217,7 @@ async fn with_message_log_off_the_route_is_a_path_that_does_not_exist() {
 /// Ana's account holds `count` uploads for the stand-in's feedback route, newest first.
 fn uploads(env: &Env, count: usize) {
     let entries: Vec<Value> = (0..count)
-        .map(|n| json!({ "id": format!("{n:016x}"), "time": 1000 - n, "user_id": "u3", "username": "cy", "text": format!("upload {n}") }))
+        .map(|n| json!({ "id": format!("{n:016x}"), "time": 10_000 - n, "user_id": "u3", "username": "cy", "text": format!("upload {n}") }))
         .collect();
     env.users.lock().unwrap().get_mut(ANA).unwrap()["feedback"] = Value::Array(entries);
 }

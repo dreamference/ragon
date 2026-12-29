@@ -6,6 +6,7 @@ listed, not run, and evidence files stand in for the engine's gate runs.
 """
 
 import http.server
+import json
 import os
 import re
 import subprocess
@@ -238,6 +239,21 @@ def test_g8_and_g17_are_planned_not_exempted(tmp_path: Path, stand_in: str, stag
     assert "not in 0.9" not in text
 
 
+def test_short_stage_lists_every_required_mac_row(tmp_path: Path, stand_in: str) -> None:
+    """Mac short keeps the full gate's row plan, with only the owner-approved deferrals."""
+    _, full, _ = _gate(tmp_path, "--dry-run", "--stage", "full", "--engine-url", stand_in)
+    code, short, report = _gate(tmp_path, "--dry-run", "--stage", "short", "--engine-url", stand_in)
+
+    assert code == 0, report
+    assert list(short) == ALL_CHECKS
+    for row in ALL_CHECKS[:18]:
+        assert short[row][0] == full[row][0] == "dry", short[row]
+    assert "kill and restart listed" in short["G16"][1]
+    assert "power cut deferred to 0.9.13 (#5250)" in short["G16"][1]
+    for row in ("G19", "G20"):
+        assert short[row] == ("deferred", "0.9.13 (#5250)")
+
+
 def test_a_real_run_runs_the_egress_audit_and_fails_without_it(tmp_path: Path) -> None:
     """A real run on a Mac calls `ragon audit egress`; the stubbed audit exits 1, so G17 fails."""
     env = _mac_stand_ins(tmp_path, "137438953472", "root")
@@ -402,7 +418,10 @@ def test_real_run_g1_fails_a_node_not_healthy_within_the_limit(tmp_path: Path) -
     assert "memory=" not in detail
 
 
-def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(tmp_path: Path, stand_in: str) -> None:
+@pytest.mark.parametrize("stage", ["preview", "full", "short"])
+def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(
+    tmp_path: Path, stand_in: str, stage: str
+) -> None:
     """G16 kills the engine, waits for it to be gone, and passes only once another pid serves."""
     spawn = ["sh", "-c", "sleep 300 > /dev/null 2>&1 & echo $!"]  # reparented, so reaped on kill
     old = subprocess.run(spawn, capture_output=True, text=True, check=True).stdout.strip()
@@ -417,14 +436,48 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(tmp_path: Path, stan
         )
         pid_cmd.chmod(0o755)
         evidence = tmp_path / "evidence"
-        evidence.mkdir()
-        (evidence / "G16.env").write_text("power_cut_back=1\nfilevault=Off\n", encoding="utf-8")
+        trial = evidence / os.environ["NODE_GATE_RUN_ID"] / "Darwin"
+        trial.mkdir(parents=True)
+        now = int(time.time())
+        records = [
+            {
+                "event": "start",
+                "run": os.environ["NODE_GATE_RUN_ID"],
+                "candidate": os.environ["NODE_GATE_CANDIDATE"],
+                "platform": "Darwin",
+                "row": "G16",
+                "at": now - 20,
+            },
+            {"event": "power-cut", "at": now - 15, "boot_id": "before", "relay": "off"},
+            {
+                "event": "boot",
+                "at": now,
+                "boot_id": "after",
+                "filevault": "Off",
+                "auto_login": True,
+                "console_session": True,
+                "unlocks": 0,
+                "models": ["test"],
+                "status": 200,
+            },
+            {"event": "finish", "at": now, "count": 2, "exit": 0},
+        ]
+        if stage != "short":
+            (trial / "G16.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
         env = _mac_stand_ins(tmp_path, "137438953472", "root", boottime=_boottime(46))
+        commands = tmp_path / "platform-bin"
+        commands.mkdir()
+        (commands / "uname").symlink_to(env["UNAME"])
+        env.update(
+            NODE_GATE_TRIAL_SINCE=str(now - 20),
+            NODE_GATE_RESULTS=str(evidence),
+            PATH=f"{commands}:/usr/bin:/bin",
+        )
         env["ENGINE_PID_CMD"] = str(pid_cmd)
         _, rows, _ = _gate(
             tmp_path,
             "--stage",
-            "preview",
+            stage,
             "--engine-url",
             stand_in,
             "--evidence",
@@ -434,10 +487,21 @@ def test_real_run_g16_needs_a_new_engine_pid_after_the_kill(tmp_path: Path, stan
         status, detail = rows["G16"]
         assert status == "pass", detail
         assert f"pid={old}->{new}" in detail
+        if stage == "short":
+            assert "power cut deferred to 0.9.13 (#5250)" in detail
         assert subprocess.run(["kill", "-0", old], capture_output=True).returncode != 0
     finally:
         for pid in (old, new):
             subprocess.run(["kill", "-9", pid], capture_output=True)
+
+
+def test_short_stage_requires_mac_engine_kill(tmp_path: Path, stand_in: str) -> None:
+    """A healthy endpoint without an engine PID cannot pass even with the power cut deferred."""
+    env = _mac_stand_ins(tmp_path, "137438953472", "root")
+    code, rows, _ = _gate(tmp_path, "--stage", "short", "--engine-url", stand_in, env_extra=env)
+    assert code == 1
+    assert rows["G16"][0] == "fail"
+    assert "no engine pid" in rows["G16"][1]
 
 
 def test_a_failing_client_fails_the_run(tmp_path: Path, stand_in: str) -> None:

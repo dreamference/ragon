@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=10 needs=model platform=spark kit=none
+# est_minutes=10 needs=model platform=spark kit=none tools=python3.11
 # covers: CA13 on a DGX Spark: every Claude field against the gate of this commit with the box's own model, the switch off and on.
 # Not covered: Linux with an AMD or RTX card, the Mac and Windows; each needs its own run with a model served there.
 set -euo pipefail

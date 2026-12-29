@@ -166,6 +166,7 @@
       "node.features": "local",
    "node.enable": "local",
    "node.fetch": [
+    "job-list",
     "git-upload-pack",
     "job-out",
     "job-fetched"
@@ -216,6 +217,7 @@
    "node.run": [
     "git-receive-pack",
     "job-submit",
+    "job-list",
     "git-upload-pack",
     "job-out",
     "job-fetched"
@@ -1034,11 +1036,11 @@
    "dreamference/node/move_primary.py::MovePrimary.Wire.carry": 1,
    "dreamference/node/node_adapter_sync.py::NodeAdapterSync.send": 1,
    "dreamference/node/node_admin_runtime.py::NodeAdminRuntime.resolve": 1,
-   "dreamference/node/node_job_sender.py::NodeJobSender.run": 2,
+   "dreamference/node/node_job_sender.py::NodeJobSender.run": 1,
    "dreamference/node/node_job_sender.py::NodeJobSender.jobs": 1,
    "dreamference/node/node_job_sender.py::NodeJobSender.logs": 1,
    "dreamference/node/node_job_sender.py::NodeJobSender.cancel": 1,
-   "dreamference/node/node_job_sender.py::NodeJobSender.fetch": 1,
+   "dreamference/node/node_job_sender.py::NodeJobSender._receive": 2,
    "dreamference/node/node_job_sender.py::NodeJobSender._ask": 1,
    "dreamference/node/node_job_sender.py::NodeJobSender._fetch_out": 1,
    "dreamference/node/node_lanes.py::NodeLanes.info": 1,

@@ -78,3 +78,42 @@ Owner rulings of 2026-12-01:
   goes into the weekly report; a release no longer waits for it. The measured gates decide the date.
 - **Release candidates run three nights**, counted from the night after the gates are met (it was five
   to seven). A candidate that fails a gate does not count that night.
+
+## Promoting 0.9.12
+
+Dispatch **Build the 0.9.12 candidate** at the commit intended for release. Its applications
+show `0.9.12+g<short commit>`. Package names and update channels keep the release number.
+The Mac engine, Spark advisor program and Windows engine zip come from their engine lane's
+staged files. Put the pinned Windows zip in the draft `engine-stage-windows-0.9.12`.
+The engine registry keeps the two manifests under their engine commit's short name.
+
+The candidate run checks the asset inventory, writes SHA256SUMS, creates a draft named
+`candidate-0.9.12-<short commit>` and downloads it again. Keep its full commit and SHA256SUMS
+digest with the platform proof receipts. Run installation and packaging checks on the files
+downloaded from that draft. Check About and CLI version on each platform. Compare the engine
+and model digests against the measured trial before carrying its results forward. Run the
+short installed-build spot check on each platform and repeat proofs affected by later changes.
+A failed platform holds the entire promotion.
+
+For a rehearsal, use a private rehearsal repository. Set its `RELEASE_0912_PROVEN_HEAD` and
+`RELEASE_0912_PROVEN_SUMS` to the independently recorded values, then dispatch **Promote the
+0.9.12 candidate** at that commit with the rehearsal input enabled. The hosted verifier reads
+the draft back. Keep the run URL, candidate SHA and checksum digest in the release receipt.
+
+Once all final proofs pass, record their head and manifest digest in the production repository's
+variables of the same names. The regular Release dispatch for 0.9.12 calls promotion, which
+checks both values and the draft on a hosted runner in the protected release environment. The
+existing Ed25519 key signs the manifest in a separate file. Attestation covers each file, the
+manifest and its signature. Publication changes the draft tag to v0.9.12. The workflow compares
+the published downloads and assigns the version tag to the two pinned registry manifests.
+If a run stops, rerun it on the approved commit. It verifies an attached signature before
+continuing and checks the published downloads again before retrying registry aliases. An
+attestation reservation in the draft notes prevents a second public log entry. If a reserved
+attestation cannot be verified, inspect the hosted run before recovery. Never clear a
+reservation unless the attestation step provably never started.
+
+The 0.9.12 promotion publishes GitHub release assets and the two registry aliases. Homebrew,
+Scoop, Open VSX, Visual Studio Marketplace and JetBrains publication are separate channel
+operations. WinGet can use the Release workflow's existing refresh input after publication.
+Use the approved downloads for channel updates. Marketplace operations that require a
+new signed package need a separately approved artifact.

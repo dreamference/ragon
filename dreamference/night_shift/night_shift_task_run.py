@@ -123,6 +123,8 @@ class NightShiftTaskRun:
     # The memory and CPU cap around each `ragon exec` and test run. Tests switch it off: nothing in
     # the suite may create a real systemd scope.
     USE_SCOPE: bool = True
+    # What the sandbox of the command being started reads, open here until it has started.
+    sandbox_descriptors: tuple[int, ...] = ()
 
     # Whether the test run goes through `ragon sandbox`. Tests switch it off unless they supply a
     # stand-in for `ragon`: nothing in the suite may run the installed binary or bubblewrap.
@@ -995,19 +997,26 @@ class NightShiftTaskRun:
         if prompt:
             env[PROMPT_ENV] = prompt
         env.update(extra_env or {})
-        if self.remote:
-            command = self.remote_sandbox(command, extra_env or {})
         limit = self.deadline if timeout is None else min(self.deadline, time.time() + timeout)
         with Path(output).open("ab" if append else "wb") as sink:
-            process = subprocess.Popen(
-                prefix + command,
-                cwd=cwd,
-                env=env,
-                stdin=subprocess.DEVNULL,
-                stdout=sink,
-                stderr=subprocess.STDOUT,
-                start_new_session=True,
-            )
+            inherited: tuple[int, ...] = ()
+            try:
+                if self.remote:
+                    command = self.remote_sandbox(command, extra_env or {})
+                    inherited = self.sandbox_descriptors
+                process = subprocess.Popen(
+                    prefix + command,
+                    cwd=cwd,
+                    env=env,
+                    stdin=subprocess.DEVNULL,
+                    stdout=sink,
+                    stderr=subprocess.STDOUT,
+                    start_new_session=True,
+                    pass_fds=inherited,
+                )
+            finally:
+                for descriptor in inherited:
+                    os.close(descriptor)
             self.current_unit = unit if self.USE_SCOPE else None
             try:
                 while True:
@@ -1062,7 +1071,8 @@ class NightShiftTaskRun:
             extra_env: Variables set for this command only.
 
         Returns:
-            List[str]: The bubblewrap command line.
+            List[str]: The bubblewrap command line. `sandbox_descriptors` has the
+            descriptors it reads.
         """
         from dreamference.node.node_job import NodeJob
 
@@ -1091,6 +1101,7 @@ class NightShiftTaskRun:
             variables[AIRGAPPED_ENV] = self.airgapped
         variables.update(extra_env)
         # The host's network namespace: `ragon` reaches this node's model server on loopback.
+        descriptors: list[int] = []
         argv = NodeJob.sandbox_command(
             self.worktree,
             command,
@@ -1099,7 +1110,9 @@ class NightShiftTaskRun:
             writable=[str(self.home)],
             readable=[binaries],
             environment=variables,
+            descriptors=descriptors,
         )
+        self.sandbox_descriptors = tuple(descriptors)
         return [
             os.path.realpath(self.ragon_bin) if word == self.ragon_bin else word for word in argv
         ]

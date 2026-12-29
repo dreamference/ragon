@@ -2,6 +2,8 @@
 
 Use Ask for a quick answer, a question about a file or an image search without opening a project.
 
+![An answered question in Ask, with the composer's attachment and microphone buttons below](../assets/desktop/ask.png){ width="1280" height="800" loading="lazy" }
+
 1. Open the [desktop app](desktop/use.md) or [Web UI](web.md), sign in and choose **Ask**.
 2. Select **New question** and type a question. Try “What should I check before sending a spreadsheet to a client?”
 3. Press **Enter** to send. Open any source link in the answer to check it.

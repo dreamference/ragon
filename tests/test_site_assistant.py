@@ -1481,8 +1481,8 @@ def test_a_translation_with_other_figures_is_not_shown(monkeypatch: pytest.Monke
 def test_telugu_hardware_quote(title: str, is_range: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     builder = retrieval.site_builder(ROOT).WebsiteBuilder
     strings = builder.next_strings
-    english = "M3 or later with 48 GB or more; by hand on M5 from 32 GB"
-    telugu = "M3 లేదా కొత్తది, 48 GB+; M5: 32 GB+ చేత్తో"
+    english = "M2 or later with 48 GB or more; by hand on M5 from 32 GB"
+    telugu = "M2 లేదా కొత్తది, 48 GB+; M5: 32 GB+ చేత్తో"
     if is_range:
         english = "Reduce memory from 32 GB down to 16 GB"
         telugu = "32 GB+ నుంచి 16 GBకి తగ్గించండి"

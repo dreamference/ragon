@@ -150,7 +150,8 @@ def _container_script(version: str, target: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", target):
         raise RuntimeError(f"Invalid target triple: {target!r}")
     clean_version = version.removeprefix("v")
-    expected = shlex.quote(f"ragon {clean_version}")
+    display_version = os.environ.get("RAGON_DISPLAY_VERSION") or clean_version
+    expected = shlex.quote(f"ragon {display_version}")
     expected_tag = shlex.quote(f"v{clean_version}")
     return (
         "set -euo pipefail\n"

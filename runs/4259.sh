@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=3 needs=none platform=linux,spark scope=shared kit=none
+# est_minutes=3 needs=none platform=linux,spark scope=shared kit=none tools=python3.11
 # covers: The real remote hooks command in a private home: two state files that disagree are never reported closed, and a retry asks again.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

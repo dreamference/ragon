@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=8 needs=none platform=linux scope=shared kit=none
+# est_minutes=8 needs=none platform=linux scope=shared kit=none tools=cargo,python3.11
 # covers: the model gate, the services beside it, the node's doors, the public page and the watchdog end when a port is taken, and leave what runs alone.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

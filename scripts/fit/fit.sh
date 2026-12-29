@@ -22,8 +22,8 @@ FIT_TABLE='
 "families": [
 {"id": "nvidia-gb10", "match": {"os": "linux", "gpu_pci": "10de:2e12", "gpu_name": "GB10"}, "engine": true},
 {"id": "apple-m5", "match": {"os": "macos", "cpu_brand_re": "^Apple M([5-9]|[1-9][0-9])"}, "engine": true, "min_os": "27.2", "speed": "full", "warn_memory_gb": 48},
-{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[34]"}, "engine": true, "min_os": "27.2", "speed": "slower", "min_memory_gb": 48, "warn_memory_gb": 48},
-{"id": "apple-m1-m2", "match": {"os": "macos", "cpu_brand_re": "^Apple M[12]"}, "engine": false, "reason": "needs_m3"},
+{"id": "apple-silicon", "match": {"os": "macos", "cpu_brand_re": "^Apple M[234]"}, "engine": true, "min_os": "27.2", "speed": "slower", "untested": true, "min_memory_gb": 48, "warn_memory_gb": 48},
+{"id": "apple-m1", "match": {"os": "macos", "cpu_brand_re": "^Apple M1"}, "engine": false, "reason": "needs_m2"},
 {"id": "amd-gfx1151", "match": {"cpu_brand_re": "Ryzen AI Max\\+? 395"}, "engine": true}
 ],
 "rows": [
@@ -187,6 +187,8 @@ load_table() {
 # A Mac of a family's warn_memory_gb is a node with this warning; install.sh prints the same words
 # (a test keeps them equal).
 MAC_TIGHT_WARNING="This Mac has 48 GB of memory: the model fits, but there is little room for a long conversation."
+# install.sh says the same for an M2, M3 or M4 (a test keeps the two equal).
+MAC_UNTESTED_NOTE="Untested chip: Ragon's model server has not been tested on M2, M3 and M4 Macs (M5 is tested). It may be slow, give wrong answers or not start."
 
 # -- the rule -----------------------------------------------------------------------------
 
@@ -266,7 +268,7 @@ find_row() { # the row for this family and nominal memory; sets ROW
 }
 
 decide() { # sets TIER, REASON, and ROW
-    TIER=client; REASON=; ROW=; SPEED=; MEM_FLOOR=; TIGHT=0
+    TIER=client; REASON=; ROW=; SPEED=; UNTESTED=; MEM_FLOOR=; TIGHT=0
     mem_tier=client
     if [ "$MEM_GB" -gt 0 ]; then mem_tier=$(tier_for_gb "$MEM_GB"); fi
     family_of
@@ -281,7 +283,7 @@ decide() { # sets TIER, REASON, and ROW
         REASON=fc.client_chip
         case "$(jstr reason "$FAM")" in
             chip_generation) REASON=fc.client_chip_generation ;;
-            needs_m3)        REASON=fc.client_chip_m3 ;; # Apple M1 and M2: the engine does not start there
+            needs_m2)        REASON=fc.client_chip_m2 ;; # Apple M1 is client only
         esac
         return 0
     fi
@@ -326,6 +328,7 @@ decide() { # sets TIER, REASON, and ROW
     fi
     TIER=$mem_tier
     REASON=fc.$mem_tier
+    UNTESTED=$(jbool untested "$FAM")
     if [ "$TIGHT" = 1 ]; then REASON=fc.entry_48; fi
     find_row
 }
@@ -348,6 +351,7 @@ print_json() {
     printf ' "expect": {"read_tps": %s, "write_tps": %s,\n' "$(json_cell "$E_READ")" "$(json_cell "$E_WRITE")"
     printf '            "first_token_2k_s": %s, "conversations": %s},\n' "$(json_cell "$E_FIRST")" "$(json_cell "$E_CONV")"
     if [ "$TIER" != client ] && [ -n "$SPEED" ]; then printf ' "speed": "%s",\n' "$SPEED"; fi
+    if [ "$UNTESTED" = true ]; then printf ' "untested": true,\n'; fi
     if [ -n "$WARNING" ]; then printf ' "warning": "%s",\n' "$WARNING"; fi
     printf ' "next_key": "%s", "disk_short_gb": %s}\n' "$NEXT_KEY" "$DISK_SHORT"
 }
@@ -361,7 +365,7 @@ sentence() {
         fc.full)  echo "$noun runs Ragon as a full node." ;;
         fc.entry|fc.entry_48)
             if [ "$SPEED" = slower ]; then
-                echo "$noun runs Ragon as an entry node, at the slower speed of this chip, with fewer conversations at once."
+                echo "$noun runs Ragon as an entry node, using the older Apple silicon mode."
             else
                 echo "$noun runs Ragon as an entry node: the same speed per conversation as the 128 GB model, with fewer conversations at once."
             fi ;;
@@ -381,7 +385,7 @@ sentence() {
             if [ "$MEM_TIER" = entry ]; then after="After an update it runs Ragon as an entry node."; fi
             if [ "$TIGHT" = 1 ]; then after="After an update it runs Ragon as an entry node, with little room for a long conversation."; fi
             echo "The Mac engine needs macOS ${MIN_OS} or later; $have. $after" ;;
-        fc.client_chip_m3) echo "A Mac node needs an Apple M3 or later chip; $noun_l can use Ragon as a client of a node." ;;
+        fc.client_chip_m2) echo "A Mac node needs an Apple M2 or later chip; $noun_l can use Ragon as a client of a node." ;;
         fc.client_chip_generation) echo "Ragon has not yet been checked on this chip generation ($CHIP); for now it can use Ragon as a client of a node." ;;
         *) echo "Ragon's model server does not run on this chip yet; $noun_l can use Ragon as a client of a node." ;;
     esac
@@ -410,8 +414,8 @@ print_text() {
     if [ "$OS" = macos ] && [ "$REASON" = fc.client_memory ] && [ -z "$MEM_FLOOR" ] && [ "$MEM_GB" -ge 32 ]; then
         printf '  This Mac can still be installed as a node by hand (install.sh --role node), for one short conversation at a time.\n\n'
     fi
-    if [ "$TIER" != client ] && [ "$SPEED" = slower ]; then
-        printf '  Supported, slower: M5 runs at full speed; M3 and M4 with enough memory are supported, slower (expected, not proven).\n\n'
+    if [ "$UNTESTED" = true ]; then
+        printf '  %s The installer asks you to confirm it.\n\n' "$MAC_UNTESTED_NOTE"
     fi
     if [ "$TIER" != client ]; then
         date=$(jstr date "$ROW")

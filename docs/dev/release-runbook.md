@@ -21,6 +21,13 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   ([release-notes.md](release-notes.md)). The release-note job fails without them.
 - The engine pins (`.github/release-engine-macos.json`, `.github/release-engine-windows.json`) name the
   version being drafted.
+- The Windows release runner holds the checkpoint the Windows pin's `check_model_dir` names (the default
+  model, readable by the runner's account), with its GPU free: the engine job serves one completion from
+  the packed zip (`scripts/ci/windows_engine_zip_check.py`) and fails without it.
+- The Windows pin moves at the cut: the release stages the engine built from its frozen engine line and changes
+  the pin's version, commit, `input_dir` and hashes together. That engine must contain ragon-engine `b0b78b91`:
+  the engine of 0.9.11 (`7014eb5d`) counts host memory instead of the GPU's own under the runner's service
+  account and refuses the model, so the completion fails and nothing is uploaded, in a dry run too.
 - The commit's `.github/workflows` equals the default branch's: GitHub refuses the run's token a release on
   any other commit (HTTP 403, the last job). The first job compares them
   (`scripts/release_workflow_files.py`); the repository variable `RELEASE_WORKFLOW_CHECK` is `off`,
@@ -34,16 +41,43 @@ macOS runner could not build the Mac engine. A draft run a day earlier finds bot
   one build of the pinned engine commit and staged in the pin's `input_dir`. Without that program no Windows
   node can set the Advisor up, so the job `engine` fails. Only a dry run (a `-dev.` version) that still
   packages the engine of a release before 0.9.12 gets a warning instead.
+- `.github/release-advisor-spark.json` pins the DGX Spark advisor's program, built from the pinned engine
+  commit ([below](#the-dgx-spark-advisors-program)). A full release whose engine commit has no staged
+  program stops in the job `advisor-program`, before any build. A pre-release goes out without it, with a
+  warning.
 - A node setup on a fresh Linux account passes on the draft: a new user on a GB10 node (no `~/.cache`,
   no earlier Ragon), the draft's own `install.sh` and assets with the node role, no `chown` or any other
   hand fix, and it ends with the node serving (`/v1/models` answers through the model gate). A step done
   by hand is a failure. 0.9.10 shipped without this row and every new node user's first `server start`
   failed: Docker had created `~/.cache/dreamference` as root for a bind mount.
 
+## The DGX Spark advisor's program
+
+`ragon-glm53-pair` needs a CUDA toolkit to build, so it is built on a DGX Spark of ours and staged, like the
+Mac engine. It is made again only when the engine commit changes.
+
+1. On a DGX Spark whose GPU nobody needs to give up (the build uses the CPU only), from a checkout of this
+   repository: `scripts/build_ragon_serve_image.sh --advisor-program <engine commit>`. The CUDA runtime, ICU
+   and PCRE2 are linked into the program; the script fails when it still needs a library that a node may
+   lack. It prints both SHA-256 sums.
+2. Two builds of one commit are not byte for byte the same (the CUDA compiler names symbols anew), so the
+   pin names one file: write the commit, the two sums, the staged release's name
+   (`engine-stage-spark-<version>`) and the machine's kind into `.github/release-advisor-spark.json`.
+3. `python3 scripts/advisor_spark_stage.py check <file>` must pass. Then the file goes into a **draft** release
+   with that name, together with the other staged files of the release.
+
+The job `advisor-program` fetches the file from the draft and checks both sums. The release job checks the
+merged file against the pin again, stops a full release that lacks it, and adds it to
+`ragon-aarch64-unknown-linux-gnu.sha256sums`, which the installer and `ragon update` read. A draft, a file or a
+sum that is not as pinned stops the release with one line.
+
 ## The order, counted back from the planned tag
 
 1. **Every change that goes into the release is on main** before the steps below start. A change that lands
    later either waits for the next release or starts the rehearsal again.
+   The engine pins land in this step. For 0.9.12, PR 2004 (the Windows engine job's check that the packed
+   engine answers) lands together with the 0.9.12 Windows engine pin or after it, never before: with the
+   engine of 0.9.11 still pinned, every release dry run fails at that check.
 2. **The English notes are final**, then the 19 translations: Ragon rows first (one `ragon exec` row per
    language, the same prompt as the release-note job), the small model only for a row that Ragon cannot
    do. Each file passes `scripts/release_notes.py --check-row`, the folder passes `--check-bundle`, and a

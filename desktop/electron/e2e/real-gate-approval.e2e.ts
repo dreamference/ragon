@@ -160,7 +160,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     await expect(card.getByRole("button", { name: "Deny", exact: true })).toBeVisible();
 
     // Switched off in Settings, the waiting card loses Deny; switched on again, it gains it back.
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     const toggle = page.getByRole("checkbox", { name: /Offer Deny on command approvals/ });
     await expect(toggle).toBeChecked();
     await toggle.uncheck();
@@ -168,7 +168,7 @@ test.describe("Work command approval and Read only against the real ragon app-se
     await page.getByRole("button", { name: "Back to the app" }).click();
     await expect(card.getByRole("button", { name: "Allow once", exact: true })).toBeVisible();
     await expect(card.getByRole("button", { name: "Deny", exact: true })).toHaveCount(0);
-    await page.keyboard.press("Control+,");
+    await page.keyboard.press("ControlOrMeta+,");
     await toggle.check();
     await expect(toggle).toBeChecked();
     await page.getByRole("button", { name: "Back to the app" }).click();
@@ -214,7 +214,11 @@ test.describe("Work command approval and Read only against the real ragon app-se
     const distinct = [...new Set(outputs.map((item) => JSON.stringify(item.output)))];
     expect(distinct, "the output of the emitted shell call call-1").toHaveLength(1);
     const outputText = distinct[0];
-    expect(outputText, "the shell ran under the sandbox and its write was rejected").toMatch(/Process exited with code 1[\s\S]*Read-only file system/);
+    // What the sandbox of the system says about a refused write: Seatbelt on macOS, a read-only mount on Linux.
+    const writeRefused = process.platform === "darwin"
+      ? /Process exited with code 1[\s\S]*operation not permitted: readonly\.txt/
+      : /Process exited with code 1[\s\S]*Read-only file system/;
+    expect(outputText, "the shell ran under the sandbox and its write was rejected").toMatch(writeRefused);
     expect(outputText, "not a tool-invocation error").not.toMatch(/unsupported call|failed to parse|unknown tool|invalid arguments|respond to the model/i);
   });
 });

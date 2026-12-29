@@ -434,8 +434,8 @@ pub const REFUSAL: &str = "ragon server: this key may only ask for Ragon node op
 (job-submit, job-list, job-logs, job-fetched, job-cancel, and git's push and fetch of jobs/<name>.git).";
 
 /// The keys `job-list` shows of each record, as the Linux node's `serve-job job-list`.
-const LISTED: [&str; 10] =
-    ["id", "status", "command", "branch", "submitted", "finished", "exit_code", "note", "fetched", "out_files"];
+const LISTED: [&str; 11] =
+    ["id", "status", "command", "branch", "submitted", "finished", "exit_code", "note", "fetched", "out_files", "result_unsaved"];
 
 /// Carries out a job operation as the sender asks for it over SSH (`NodeJobSender`; the Linux
 /// node's `ragon-admin node serve-job`), so the sender talks to a Windows node unchanged:

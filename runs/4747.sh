@@ -1,5 +1,5 @@
 #!/bin/bash
-# est_minutes=1 needs=none platform=linux scope=shared kit=none
+# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=python3.11
 # The Linux installer and session planner see a made-up /sys and /proc.
 # For each carve-out they must agree on the tier, and every node must start at least one session.
 set -euo pipefail

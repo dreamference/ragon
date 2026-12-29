@@ -1251,6 +1251,8 @@ class NodeServe:
                 "out_files",
             )
         }
+        if record.get("result_unsaved"):
+            listed["result_unsaved"] = True
         listed["prune_after"] = NodeJob.prune_after(record)
         return listed
 

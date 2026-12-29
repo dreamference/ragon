@@ -24,6 +24,7 @@ from dreamference.advisor.mac_processes import MACOS, PS, MacProcesses
 from dreamference.advisor.pair_settings import OFFERED as WEIGHTS_OFFERED
 from dreamference.advisor.pair_settings import OLD_PROGRAM as NO_EIGHT_BIT
 from dreamference.advisor.pair_settings import WEIGHTS, PairSettings
+from dreamference.advisor.released_program import ReleasedProgram
 from dreamference.advisor.stage_hello import StageHello
 from dreamference.advisor.stage_log import NO_MEMORY, StageLog
 from dreamference.advisor.stage_record import StageRecord
@@ -109,14 +110,16 @@ class ProcessAdvisorEngine:
 
     @property
     def binary(self) -> str:
-        """The stage program."""
-        return self._binary or self.layout.program
+        """The stage program; "" when the version of Ragon in use has none."""
+        if self._binary or not self.layout.released:
+            return self._binary or self.layout.program
+        return ReleasedProgram.path(self.layout.program)
 
     def unavailable(self) -> str:
         """Why this box has no engine to run, or "" when the stage program is installed."""
         if shutil.which(self.binary):
             return ""
-        return f"its engine program ({self.binary}) is not installed"
+        return f"its engine program ({self._binary or self.layout.program}) is not installed"
 
     def cannot_draft(self, model_dir: Path | None, half: int) -> str:
         """Why this box cannot draft, or ""; without `model_dir` only the program is asked."""

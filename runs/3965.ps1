@@ -1,4 +1,4 @@
-# est_minutes=5 needs=none platform=windows scope=platform-specific kit=none
+# est_minutes=5 needs=none platform=windows scope=platform-specific kit=none tools=npm.cmd
 # covers: Windows VS Code title bar binds its offered answer to the waiting request in the active editor group. Mac is separate.
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 Invoke-IssueRun '3965' 'RUN-RESULT issue={0} result={1} platform={2} head={3} needs=none' {

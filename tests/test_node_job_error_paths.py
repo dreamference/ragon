@@ -50,7 +50,7 @@ def _commit_record() -> dict:
 
 
 @pytest.mark.parametrize("failing_step", ["add", "commit"])
-def test_a_failed_commit_step_leaves_a_note_and_no_branch(monkeypatch, tmp_path, failing_step):
+def test_a_failed_commit_step_reports_the_git_error(monkeypatch, tmp_path, failing_step):
     def fake_git(cls, arguments):
         if "status" in arguments:
             return subprocess.CompletedProcess(arguments, 0, " M f\n", "")
@@ -61,8 +61,8 @@ def test_a_failed_commit_step_leaves_a_note_and_no_branch(monkeypatch, tmp_path,
 
     monkeypatch.setattr(NodeJob, "_git", classmethod(fake_git))
     record = _commit_record()
-    assert NodeJob._commit(record, tmp_path, tmp_path / "admin") is None
-    assert record["note"].startswith("git ") and "boom" in record["note"]
+    with pytest.raises(RuntimeError, match=f"git {failing_step} failed: boom"):
+        NodeJob._commit(record, tmp_path, tmp_path / "admin")
 
 
 def test_follow_reads_the_log_and_reports_the_note_of_a_failed_job(monkeypatch, tmp_path, capsys):

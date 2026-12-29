@@ -273,6 +273,237 @@ describe("managed worktrees", () => {
       expect(run(ignored, "for-each-ref") + run(ignored, "status", "--porcelain")).toBe(before);
     }, 45_000);
 
+    /** A commit made here that only a tag made here names, and no HEAD log that tells of it. */
+    const tagOnly = (ignored: string, ...options: string[]) => {
+      commitIn(ignored);
+      run(ignored, "tag", ...options, "kept");
+      run(ignored, "reset", "-q", "--hard", "HEAD~1");
+      run(ignored, "reflog", "expire", "--expire=now", "--all");
+    };
+    const noBranch = (ignored: string) => { run(ignored, "switch", "-q", "--detach"); run(ignored, "branch", "-q", "-D", "main"); };
+    it.each([
+      ["expired", (ignored: string) => tagOnly(ignored)],
+      ["expired, and the tag is annotated", (ignored: string) => tagOnly(ignored, "-a", "-m", "kept")],
+      ["off", (ignored: string) => {
+        run(ignored, "config", "core.logAllRefUpdates", "false");
+        fs.rmSync(path.join(ignored, ".git", "logs"), { recursive: true });
+        tagOnly(ignored);
+      }],
+      ["expired, and git gc packed the clone", (ignored: string) => { tagOnly(ignored); run(ignored, "gc", "-q", "--prune=now"); }],
+      ["expired, and git gc packed the clone while it had no branch", (ignored: string) => { noBranch(ignored); tagOnly(ignored); run(ignored, "gc", "-q", "--prune=now"); }],
+      ["expired, and its remote's HEAD was set again after such a git gc", (ignored: string) => {
+        noBranch(ignored);
+        tagOnly(ignored);
+        run(ignored, "gc", "-q", "--prune=now");
+        run(ignored, "remote", "set-head", "origin", "--delete");
+        run(ignored, "remote", "set-head", "origin", "main");
+      }],
+      // git gc leaves objects/info/packs behind; these leave less, and set-head makes the clone look younger than its packed tags.
+      ["expired, and its tags and objects were packed one by one", (ignored: string) => {
+        tagOnly(ignored);
+        run(ignored, "repack", "-a", "-d", "-n", "-q");
+        run(ignored, "pack-refs", "--all");
+        run(ignored, "remote", "set-head", "origin", "--delete");
+        run(ignored, "remote", "set-head", "origin", "main");
+      }],
+      ["expired, and only its tags were packed", (ignored: string) => {
+        tagOnly(ignored);
+        run(ignored, "pack-refs");
+        run(ignored, "remote", "set-head", "origin", "--delete");
+        run(ignored, "remote", "set-head", "origin", "main");
+      }],
+    ])("are not removed while only a tag made in an ignored clone names a commit and its HEAD log is %s", async (_state, work) => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      work(ignored);
+      await expect(worktree.remove(source, checkout, root, "thread-1")).rejects.toThrow(/build\/lib is a git repository of its own/);
+      expect(run(ignored, "log", "-1", "--format=%s", "kept")).toBe("work");
+    }, 45_000);
+
+    it.each(["branch", "detached", "equal times", "restored times", "two remotes"])(
+      "keeps a unique tag after default pack-refs and set-head (%s)", async (mode) => {
+        const { source, root, checkout, ignored } = await ignoredClone();
+        if (mode === "detached") noBranch(ignored);
+        tagOnly(ignored);
+        const oid = run(ignored, "rev-parse", "kept");
+        run(ignored, "repack", "-a", "-d", "-n");
+        run(ignored, "pack-refs");
+        run(ignored, "remote", "set-head", "origin", "main");
+        if (mode === "two remotes") {
+          run(ignored, "remote", "add", "other", run(ignored, "remote", "get-url", "origin"));
+          run(ignored, "fetch", "other");
+          run(ignored, "remote", "set-head", "other", "main");
+        }
+        if (mode.endsWith("times")) {
+          fs.utimesSync(path.join(ignored, ".git", "packed-refs"), 100, 100);
+          fs.utimesSync(path.join(ignored, ".git", "refs/remotes/origin/HEAD"), 100, mode === "equal times" ? 100 : 200);
+        }
+        await expect(worktree.remove(source, checkout, root, "thread")).rejects.toThrow();
+        expect(run(ignored, "rev-parse", "kept")).toBe(oid);
+      }, 45_000);
+
+    it.each(["refs/tags/kept", "refs/heads/side", "refs/stash", "refs/custom/kept"])(
+      "keeps a bare mirror's unique commit at %s", async (ref) => {
+        const { source, root, checkout, ignored } = await ignoredClone();
+        const url = run(ignored, "remote", "get-url", "origin");
+        fs.rmSync(ignored, { recursive: true });
+        run(checkout, "clone", "-q", "--mirror", url, ignored);
+        const oid = run(ignored, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unique");
+        run(ignored, "update-ref", ref, oid);
+        await expect(worktree.remove(source, checkout, root, "thread")).rejects.toThrow();
+        expect(run(ignored, "rev-parse", ref)).toBe(oid);
+      }, 45_000);
+
+    it.each(["HEAD", "refs/worktree/private", "refs/bisect/private", "refs/rewritten/private"])(
+      "keeps an unshared commit at the managed worktree's %s", async (ref) => {
+        const { source, root, checkout } = await nested(null);
+        const oid = run(checkout, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "unique");
+        run(checkout, "update-ref", ref, oid);
+        await expect(worktree.remove(source, checkout, root, null)).rejects.toThrow();
+        expect(run(checkout, "rev-parse", ref)).toBe(oid);
+        run(source, "tag", "retained", oid);
+        expect(await worktree.remove(source, checkout, root, null)).toBeNull();
+        expect(run(source, "rev-parse", "retained")).toBe(oid);
+      }, 45_000);
+
+    it.each(["ORIG_HEAD", "FETCH_HEAD"])("keeps a commit named only in %s", async (ref) => {
+      const { source, root, checkout } = await nested(null);
+      const oid = run(checkout, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "private work");
+      if (ref === "ORIG_HEAD") {
+        run(checkout, "reset", "--hard", oid);
+        run(checkout, "reset", "--hard", "HEAD~1");
+        expect(run(checkout, "rev-parse", ref)).toBe(oid);
+      } else {
+        run(source, "tag", "temporary", oid);
+        run(checkout, "fetch", "--no-tags", source, "refs/heads/main", "refs/tags/temporary");
+        run(source, "tag", "-d", "temporary");
+        const fetched = fs.readFileSync(path.join(run(checkout, "rev-parse", "--absolute-git-dir"), ref), "utf8");
+        expect(fetched.split("\n")[1]).toContain(oid);
+      }
+      await expect(worktree.remove(source, checkout, root, null)).rejects.toThrow();
+      expect(run(checkout, "cat-file", "-t", oid)).toBe("commit");
+      run(source, "tag", "retained", oid);
+      expect(await worktree.remove(source, checkout, root, null)).toBeNull();
+      expect(run(source, "rev-parse", "retained")).toBe(oid);
+    }, 45_000);
+
+    it("keeps the named snapshot and its commit when a thread removes a second checkout", async () => {
+      const { source, root, checkout } = await nested(null);
+      fs.writeFileSync(path.join(checkout, "first.txt"), "first");
+      const first = await worktree.remove(source, checkout, root, "thread");
+      expect(run(source, "rev-parse", "refs/ragon/snapshots/thread")).toBe(first);
+      const next = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
+      fs.writeFileSync(path.join(next.root, "second.txt"), "second");
+      const second = await worktree.remove(source, next.root, root, "thread");
+      expect(run(source, "rev-parse", "refs/ragon/snapshots/thread")).toBe(first);
+      expect(run(source, "for-each-ref", "--format=%(objectname)", "refs/ragon/snapshots").split("\n")).toContain(second);
+    }, 45_000);
+
+    it("removes a clean checkout without deleting any shared ref", async () => {
+      const { source, root, checkout } = await nested(null);
+      run(checkout, "switch", "-q", "-c", "retain-branch");
+      run(checkout, "tag", "retain-tag");
+      run(checkout, "update-ref", "refs/custom/retain", "HEAD");
+      const refs = run(source, "show-ref");
+      expect(await worktree.remove(source, checkout, root, "thread")).toBeNull();
+      expect(fs.existsSync(checkout)).toBe(false);
+      expect(run(source, "show-ref")).toBe(refs);
+    }, 45_000);
+
+    it("keeps a deinitialised submodule's private tag in the worktree metadata", async () => {
+      const { source, root, checkout, lib } = await nested("tip");
+      const gitDir = run(lib, "rev-parse", "--absolute-git-dir");
+      const oid = run(lib, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "saved");
+      run(lib, "tag", "kept", oid);
+      run(checkout, "submodule", "deinit", "-f", "lib");
+      await expect(worktree.remove(source, checkout, root, "thread")).rejects.toThrow();
+      expect(run(source, "--git-dir", gitDir, "rev-parse", "kept")).toBe(oid);
+    }, 45_000);
+
+    it("keeps a clone whose only upstream is also inside the removal", async () => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      commitIn(ignored);
+      const mirror = path.join(checkout, "build", "mirror");
+      run(checkout, "clone", "--mirror", ignored, mirror);
+      run(ignored, "remote", "set-url", "origin", mirror);
+      run(ignored, "fetch", "origin");
+      const oid = run(ignored, "rev-parse", "HEAD");
+      await expect(worktree.remove(source, checkout, root, "thread")).rejects.toThrow();
+      expect(run(ignored, "rev-parse", "HEAD")).toBe(oid);
+    }, 45_000);
+
+    it.each(["local path", "reference", "shared", "single branch", "mirror", "deleted alias"])(
+      "removes a clean %s clone whose tag-only release survives upstream", async (mode) => {
+        const { source, root, checkout, ignored } = await ignoredClone();
+        const upstream = path.join(path.dirname(source), "lib");
+        const url = pathToFileURL(upstream).href;
+        if (mode === "deleted alias") {
+          run(upstream, "tag", "alias", "v0");
+          run(ignored, "fetch", "--tags");
+          run(ignored, "tag", "-d", "v0");
+        } else {
+          fs.rmSync(ignored, { recursive: true });
+          run(upstream, "branch", "release", "main");
+          const args: Record<string, string[]> = {
+            "local path": [upstream], reference: ["--reference", upstream, url], shared: ["--shared", upstream],
+            "single branch": ["--single-branch", "-b", "release", url], mirror: ["--mirror", url],
+          };
+          run(checkout, "clone", "-q", ...args[mode], ignored);
+        }
+        const oid = run(upstream, "rev-parse", "v0");
+        expect(await worktree.remove(source, checkout, root, "thread")).toBeNull();
+        expect(fs.existsSync(ignored)).toBe(false);
+        expect(run(upstream, "rev-parse", "v0")).toBe(oid);
+      }, 45_000);
+
+    it("refuses when the upstream's objects are stored inside the checkout", async (context) => {
+      skipWithoutLinks(context);
+      const { source, root, checkout } = await ignoredClone();
+      const upstream = path.join(path.dirname(source), "lib");
+      const objects = path.join(upstream, ".git", "objects");
+      const moved = path.join(checkout, "build", "upstream-objects");
+      fs.renameSync(objects, moved);
+      fs.symlinkSync(moved, objects, "junction");
+      await expect(worktree.remove(source, checkout, root, "thread")).rejects.toThrow();
+      expect(run(upstream, "rev-parse", "v0^{tree}")).toMatch(/^[a-f0-9]+$/);
+    }, 45_000);
+
+    it("refuses a stale remote-tracking ref even without a snapshot name", async () => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      commitIn(ignored);
+      const oid = run(ignored, "rev-parse", "HEAD");
+      run(ignored, "update-ref", "refs/remotes/origin/main", oid);
+      await expect(worktree.remove(source, checkout, root, null)).rejects.toThrow();
+      expect(run(ignored, "rev-parse", "HEAD")).toBe(oid);
+    }, 45_000);
+
+    it.each([
+      ["was once at a release only a tag of its remote names", (ignored: string) => { run(ignored, "switch", "-q", "--detach", "v0"); run(ignored, "switch", "-q", "main"); }],
+      ["is at such a release", (ignored: string) => run(ignored, "switch", "-q", "--detach", "v0")],
+    ])("are removed when a clean clone in an ignored folder %s", async (_state, visit) => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      visit(ignored);
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(fs.existsSync(checkout)).toBe(false);
+    }, 45_000);
+
+    // Upstream still retains both releases.
+    it.each([
+      ["git gc packed the clone", (ignored: string) => run(ignored, "gc", "-q")],
+      ["the tag was fetched after the clone was made", (ignored: string) => {
+        const upstream = path.join(ignored, "..", "..", "..", "upstream");
+        run(path.dirname(ignored), "clone", "-q", run(ignored, "remote", "get-url", "origin"), upstream);
+        run(upstream, "commit", "-q", "--allow-empty", "-m", "later release");
+        run(upstream, "tag", "v2");
+        run(upstream, "push", "-q", "origin", "v2");
+        run(ignored, "fetch", "-q", "--tags");
+      }],
+    ])("are removed when upstream still has the tagged release and %s", async (_state, change) => {
+      const { source, root, checkout, ignored } = await ignoredClone();
+      change(ignored);
+      expect(await worktree.remove(source, checkout, root, "thread-1")).toBeNull();
+      expect(fs.existsSync(ignored)).toBe(false);
+    }, 45_000);
+
     it("are removed when a clone in an ignored folder is clean and every commit is on its remote", async () => {
       const { source, root, checkout, ignored } = await ignoredClone();
       expect(run(ignored, "tag", "--no-merged", "origin/main")).toBe("v0");

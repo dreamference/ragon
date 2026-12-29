@@ -2271,3 +2271,44 @@ async fn bug_3729_a_question_needs_its_whole_option_list() {
         assert_eq!(rig.answered().await, [(json!(4), json!({ "answers": {} }))]);
     }
 }
+
+/// Tracker #425: another link signing in (the owner's after a restart, a user's first message) does
+/// not cut off a running answer to an unnamed member; losing the answers-only link does.
+#[tokio::test]
+async fn only_the_loss_of_the_answers_link_cuts_off_an_unnamed_members_answer() {
+    let (mut rig, _, _) = rig_answers("cut-off");
+    rig.allow(&["42"]);
+    rig.say("99", true, "what is this").await;
+    rig.hub.on_event(json!({ "method": ragon_chat::agent::CONNECTED })).await;
+    assert_eq!(rig.notices(), Vec::<String>::new(), "another link's sign-in cuts nothing off");
+    rig.finish("an1", "It is a box.").await;
+    let shown = rig.shown();
+    assert!(shown.iter().any(|out| matches!(out, Outbound::Message { chat, markdown } if chat == GROUP && markdown.contains("It is a box."))), "{shown:?}");
+
+    rig.say("99", true, "and this").await;
+    rig.hub.on_event(json!({ "method": "ragon/answers-lost" })).await;
+    assert_eq!(rig.notices(), vec!["That answer was cut off; ask again.".to_string()]);
+}
+
+/// Feeds the hub the event a link sends when its connection is made.
+async fn link_connected(rig: &mut Rig, params: Value) {
+    rig.hub.on_event(json!({ "method": ragon_chat::agent::CONNECTED, "params": params })).await;
+}
+
+/// Tracker #425: another link's connection leaves the node's own link alone. Its threads stay
+/// subscribed and its running turn is not recovered; its own connection does both.
+#[tokio::test]
+async fn a_connection_resumes_and_recovers_only_that_links_threads() {
+    let mut rig = rig("conn-scope", false);
+    rig.allow(&["42"]);
+    rig.say("42", true, "build it").await;
+    rig.finish("th1", "done").await;
+    link_connected(&mut rig, json!({ "key": "key-bob" })).await;
+    rig.say("42", true, "again").await;
+    assert!(rig.params("thread/resume").is_empty(), "the subscription stands");
+    link_connected(&mut rig, json!({ "key": "key-bob" })).await;
+    assert!(rig.params("thread/resume").is_empty() && rig.params("thread/turns/list").is_empty(), "a healthy link's turn is not recovered");
+    link_connected(&mut rig, json!({ "link": "own" })).await;
+    assert_eq!(rig.params("thread/resume"), vec![json!({ "threadId": "th1" })]);
+    assert_eq!(rig.params("thread/turns/list").len(), 1);
+}

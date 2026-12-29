@@ -1,12 +1,12 @@
 #!/bin/bash
 # Run script for tracker #4522 (work package advisor/other: #3899, #3980 to #3985, #3988, #3990, #4182, #4240).
-# est_minutes=7 needs=none platform=linux scope=shared kit=none
+# est_minutes=7 needs=none platform=linux scope=shared kit=none tools=python3.11
 # The answer gate of the three Macs and the quality kit of the packed pair, each against stand-in stages:
 # no model, no GPU, no network. It does not show that a folder on a real Mac holds the published file.
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash" || exit 1
 start_run 4522 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
-prepare_run_python tokenizers || exit 1
+prepare_run_python "tokenizers<0.24" || exit 1
 # The tests write over the files they copy, and the runner's checkout is read only.
 copy_source . || exit 1
 cd "$fixture/source"

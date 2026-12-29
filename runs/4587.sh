@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
-# est_minutes=1 needs=none platform=linux scope=shared kit=none
+# est_minutes=1 needs=none platform=linux scope=shared kit=none tools=pytest,python3.11
 set -eu
-cd "${RUN_REPO:-$(dirname "$0")/..}"
+repo=${RUN_REPO:-$(dirname "$0")/..}
+source "$repo/runs/common.bash" || exit 1
+check_run_tools "$0" || exit 1
+cd "$repo"
 gate=tests/test_release_build_built_ragon_gate.py
 result=FAIL
 fixture=$(mktemp -d)

@@ -25,8 +25,8 @@ def test_advisor_page_is_listed_and_is_not_thin() -> None:
     assert len(page.split()) >= 250
 
 
-def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None:
-    """The page states what the build does: no engine program, who a session asks and when, what is sent."""
+def test_advisor_page_says_how_setup_gets_its_program_and_what_is_sent() -> None:
+    """The page says where the engine program comes from, whom a session asks and when, what is sent."""
     page = (REPO / "docs" / "terminal" / "advisor.md").read_text(encoding="utf-8")
     engine = (REPO / "dreamference" / "cli" / "advisor_command.py").read_text(encoding="utf-8")
     launcher = "".join(
@@ -36,17 +36,22 @@ def test_advisor_page_says_setup_is_not_in_this_build_and_what_is_sent() -> None
     ask = (REPO / "ragon-rs" / "advise" / "src" / "hook.rs").read_text(encoding="utf-8")
     gate = (REPO / "ragon-rs" / "advise" / "src" / "gate.rs").read_text(encoding="utf-8")
 
-    # When a release brings the engine program, or the automatic consultations change, the page has to say so.
+    # When the way the engine program is installed, or the automatic consultations change, the page has to say so.
     assert "ProcessAdvisorEngine(" in engine
-    assert "`ragon-glm53-pair`, and releases do not include it yet" in page
+    assert 'ADVISOR="ragon-glm53-pair"' in (REPO / "install.sh").read_text(encoding="utf-8")
+    assert "the installer puts it on every DGX Spark node, and on no other machine" in page
+    assert "gets the program at the second `ragon update`" in page
     assert "advise::register(&codex_home" in launcher
     assert 'value("RAGON_ADVISOR_LEVEL", "level")' in launcher and "0 if failures >= 3" in gate
     assert "session_advisor(&env, &recorded)" in launcher  # the recorded setup decides
     assert 'git_diff(cwd, "HEAD", env.deadline)' in ask and 'let mut args = vec!["diff"];' in ask
     assert "ragon_safegit::read_by(cwd, &args, " in ask
 
-    assert "DGX Spark setup awaits the engine program" in page
-    assert "ragon-admin advisor setup --half" not in page
+    for old in ("awaits the engine program", "do not include it yet", "cannot set it up yet"):
+        assert old not in page
+    assert "`ragon-glm53-pair`, of the installed release. It is never looked for on the PATH" in dev
+    for half in (0, 1):
+        assert f"ragon-admin advisor setup --half {half} --peer " in page
     assert "do not ask the advisor on their own" not in page
     assert "## When a session asks on its own" in page
     assert "[advisor]\nlevel = " in page and "from the next session on" in page

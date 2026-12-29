@@ -188,7 +188,9 @@ impl<S: Spawner> Runner<S> {
         let now = job_exec::now();
         let mut repo_slug = None;
         let _ = self.store.update(&done.id, |r| {
-            repo_slug = r.get("repo").and_then(Value::as_str).map(String::from);
+            if !jobs::result_unsaved(r) {
+                repo_slug = r.get("repo").and_then(Value::as_str).map(String::from);
+            }
             if let Some(peak) = peak {
                 r.set("peak_memory_bytes", Value::num(peak as f64));
             }
@@ -214,9 +216,10 @@ impl<S: Spawner> Runner<S> {
             }
         });
         // A killed job leaves its worktree; remove it as exec would have.
-        if let (Ok(dir), Some(slug)) = (self.store.job_dir(&done.id), repo_slug) {
+        if let Ok(dir) = self.store.job_dir(&done.id) {
             let tree = dir.join(TREE_DIR);
-            if tree.exists()
+            if let Some(slug) = repo_slug
+                && tree.exists()
                 && let Ok(repo) = self.store.repo_path(&slug)
             {
                 job_exec::remove_tree(&repo, &tree);

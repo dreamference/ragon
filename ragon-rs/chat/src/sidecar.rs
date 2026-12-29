@@ -683,6 +683,7 @@ async fn start_session(
         None,
     )
     .desk_work;
+    let groups_allowed = settings.messenger_groups;
     let mut hub = Hub::new(
         settings,
         agent,
@@ -750,6 +751,7 @@ async fn start_session(
         ragon: web_ragon,
         key: None,
     };
+    let (hub, answers_task) = crate::cli::answer_unnamed_members(hub, groups_allowed, web_state, &events_tx);
     let link_task = tokio::spawn(crate::agent::run_link(target, commands, events_tx));
     tokio::spawn(async move {
         tokio::select! {
@@ -757,6 +759,9 @@ async fn start_session(
             _ = stop_hub_rx => {}
         }
         link_task.abort();
+        if let Some(task) = answers_task {
+            task.abort();
+        }
     });
 
     ActiveSession {

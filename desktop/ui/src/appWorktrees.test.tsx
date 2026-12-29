@@ -48,6 +48,7 @@ let dir: string;
 let repo: string;
 let checkouts: string;
 let requests: Request[];
+let storedPrefs: Record<string, unknown>;
 let started: { id: string; cwd: string }[];
 /** The server's named projects, and what the folder picker answers. */
 let projects: unknown[];
@@ -83,6 +84,7 @@ beforeEach(async () => {
   run(repo, "add", ".");
   run(repo, "commit", "-q", "-m", "first");
   requests = [];
+  storedPrefs = {};
   started = [];
   projects = [];
   picked = path.join(dir, "elsewhere");
@@ -142,6 +144,8 @@ async function open(keep: number, beforeStart: () => () => Promise<void> = () =>
     }
   };
   installMain(null, async (message) => {
+    if (message.type === "prefs/read") return { ...storedPrefs };
+    if (message.type === "prefs/write") return Object.assign(storedPrefs, message.values);
     if (message.type === "work/start") return { served_model: "test-model", started: true, ask_root: path.join(dir, "ask") };
     if (message.type === "work/target") return { cwd: launchedFor };
     if (message.type === "env/list") return { found: [], problems: [] };
@@ -4491,6 +4495,7 @@ describe("worktrees", { timeout: 120_000 }, () => {
         fs.rmSync(repo, { recursive: true, force: true });
       }
       await archived(id);
+      await until(() => sent.some((message) => message.type === "worktree/remove" && message.checkout === own), "Archive attempts removal of the linked checkout");
       await until(() => !host.querySelector(`[data-thread-id="${id}"]`), `${id} leaves the sidebar`);
       expect(fs.existsSync(path.join(own, "a.txt"))).toBe(true);
     },

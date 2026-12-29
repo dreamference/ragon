@@ -1,25 +1,36 @@
 # Advisor
 
-!!! warning "DGX Spark setup awaits the engine program"
-    Setup on DGX Spark needs the advisor's engine program, `ragon-glm53-pair`, and releases do not include it yet. Without it, `ragon-admin advisor setup` says that the Advisor is not available on this box and changes nothing.
-
-The advisor is a second, larger model that you can ask for advice when a task is stuck. It is planned to run on two nodes of your own, with one half of the model on each. Nothing about your sessions changes while no advisor exists.
+The advisor is a second, larger model that you can ask for advice when a task is stuck. It runs on two nodes of your own, with one half of the model on each. Nothing about your sessions changes until you set one up.
 
 ## Where it runs
 
 | Machines | In Ragon 0.9.12 |
 | --- | --- |
-| Two DGX Spark | This page describes it. |
+| Two DGX Spark | Yes: see [Set it up on two DGX Spark](#set-up). |
 | Three Macs | Preview: see [Advisor on three Macs](advisor-three-macs.md). |
 | Windows | Not yet. The advisor for Windows comes in Ragon 0.9.13. Until then `ragon-admin advisor` on a Windows node says so and changes nothing. |
 
-## What it will need on DGX Spark
+## What it needs on DGX Spark
 
 - Two DGX Spark-class nodes on the same network, [paired with each other](../nodes/connect.md).
 - About 204 GB of free disk space on each node. Each node keeps all of the model's files, because every file holds parts of both halves.
 - A fast network link between the two nodes.
 
 While an advisor is set up, it may use nearly all of each node's memory, and those machines serve the advisor only: the normal model server, search, image search, speech-to-text, mail, the code forge and the desktop session are off there until you remove the advisor.
+
+## Set it up on two DGX Spark {#set-up}
+
+The advisor's engine program, `ragon-glm53-pair`, comes with the release: the installer puts it on every DGX Spark node, and on no other machine. Run setup on both nodes, with the name of the other one:
+
+```bash
+ragon-admin advisor setup --half 0 --peer spark-2   # on the first node
+ragon-admin advisor setup --half 1 --peer spark-1   # on the second node
+```
+
+Each command downloads the model, checks it and starts its half. `ragon-admin advisor status` then says whether the two answer.
+
+- **A node updated from Ragon 0.9.11** gets the program at the second `ragon update`, because the updater of 0.9.11 does not know it yet, or at once from [the installer](../get-started/installation.md#updating-a-release). Until then, setup says that the Advisor is not available on this box and changes nothing.
+- **After an update that brings another build of the program**, run setup again on both nodes: the two halves must run the same one. `ragon-admin advisor status` tells you when that is needed.
 
 ## Ask for advice
 
@@ -33,7 +44,7 @@ To see which advisor node is found and at what level, run `ragon advise --status
 
 ## When a session asks on its own
 
-Sessions ask the advisor on their own only after it is set up on the machine they run on, or on a pair of machines in the cluster of the primary they use. This release cannot set it up yet, so for now a consultation happens only when you ask for it.
+Sessions ask the advisor on their own only after it is set up on the machine they run on, or on a pair of machines in the cluster of the primary they use. Until then a consultation happens only when you ask for it.
 
 Once it is set up, a line at the start of each new session on that machine names the advisor. A session never waits for a search of the network when it starts. An advisor that you set up while a session is open is asked from the next session on. A session asks it at two moments:
 

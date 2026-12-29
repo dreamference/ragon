@@ -2331,14 +2331,44 @@ def test_a_repository_config_cannot_loosen_the_user_level_airgap_of_a_node_job(
     assert NodeJob.node_airgap_level() == "on"
 
 
-def test_the_sandbox_writes_only_the_worktree_hides_the_home_folder_and_the_gpu(tmp_path):
+def _program(folder):
+    """An executable file named `bwrap` in the folder; it is only ever looked up, never run."""
+    folder.mkdir(parents=True, exist_ok=True)
+    program = folder / "bwrap"
+    program.write_text("#!/bin/sh\n", encoding="utf-8")
+    program.chmod(0o755)
+    return program
+
+
+@pytest.mark.parametrize("ahead", ["rel", "", "."])
+def test_the_sandbox_program_comes_only_from_an_absolute_path_entry(tmp_path, monkeypatch, ahead):
     from dreamference.node import NodeJob
 
+    _program(tmp_path / "rel")
+    _program(tmp_path)
+    installed = _program(tmp_path / "custom")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", f"{ahead}{os.pathsep}{installed.parent}")
+    assert NodeJob.sandbox_command(tmp_path / "tree", ["true"], False, "j")[2] == str(installed)
+    # No absolute entry holds it: the system's own, never the relative one.
+    monkeypatch.setenv("PATH", ahead)
+    assert NodeJob.sandbox_command(tmp_path / "tree", ["true"], False, "j")[2] == "/usr/bin/bwrap"
+
+
+def test_the_sandbox_writes_only_the_worktree_hides_the_home_folder_and_the_gpu(
+    tmp_path, monkeypatch
+):
+    from dreamference.node import NodeJob
+
+    program = _program(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
     tree = tmp_path / "jobs" / "20151002-1200-abc" / "tree"
     argv = NodeJob.sandbox_command(
         tree, ["python3", "train.py"], network=True, job_id="20151002-1200-abc"
     )
-    assert argv[0] == "bwrap" and argv[-3:] == ["--", "python3", "train.py"]
+    # bubblewrap itself starts with no variables: it is process 1 of the job.
+    assert argv[:3] == ["/usr/bin/env", "-i", str(program)]
+    assert argv[-3:] == ["--", "python3", "train.py"]
     # Its own session (no reaching the terminal it was started from), process and IPC namespaces.
     assert {"--new-session", "--unshare-pid", "--unshare-ipc"} <= set(argv)
     # One read-write bind, and it is the worktree; the system is read-only.
@@ -4413,20 +4443,25 @@ def test_job_sender_run_handles_dirty_tree_unreachable_node_push_failure_drop_an
 
     # 4. Successful job-submit with --out fetches branch, fetches out files, and marks job-fetched.
     calls = []
-    monkeypatch.setattr(
-        NodePairing,
-        "run",
-        classmethod(
-            lambda cls, rec, req, capture=True, input_text=None: (
-                calls.append(req) or subprocess.CompletedProcess([], 0, "", "")
-            )
-        ),
-    )
+    job_id = "20151002-1200-abc"
+    monkeypatch.setattr(NodeJobSender, "new_id", staticmethod(lambda: job_id))
+
+    def answer(node, req, capture=True):
+        calls.append(req)
+        row = {"id": job_id, "status": "done", "branch": f"job/{job_id}", "out_files": 1}
+        return subprocess.CompletedProcess([], 0, json.dumps(row) if req == "job-list" else "", "")
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(answer))
     monkeypatch.setattr(NodeJobSender, "_fetch_branch", classmethod(lambda cls, jid, **kw: True))
     monkeypatch.setattr(NodeJobSender, "_fetch_out", classmethod(lambda cls, jid, **kw: True))
     assert NodeJobSender.run("spark-2", ["true"], cwd=str(repo), out="ckpt") == 0
     assert any(req.startswith("job-submit ") for req in calls)
     assert any(req.startswith("job-fetched ") for req in calls)
+    calls.clear()
+    monkeypatch.setattr(NodeJobSender, "_fetch_out", classmethod(lambda cls, jid, **kw: False))
+    assert NodeJobSender.run("spark-2", ["true"], cwd=str(repo), out="ckpt") != 0
+    assert not any(req.startswith("job-fetched ") for req in calls)
+    assert f"node fetch {job_id}" in capsys.readouterr().out
     assert SafeGit is not None
 
 
@@ -4500,7 +4535,15 @@ def test_job_sender_jobs_logs_cancel_and_fetch_branches(tmp_path, monkeypatch, c
         "run",
         classmethod(
             lambda cls, rec, req, capture=True, input_text=None: (
-                sent_reqs.append(req) or subprocess.CompletedProcess([], 0, "", "")
+                sent_reqs.append(req)
+                or subprocess.CompletedProcess(
+                    [],
+                    0,
+                    json.dumps(
+                        {"id": job_id, "status": "done", "branch": f"job/{job_id}", "out_files": 0}
+                    ),
+                    "",
+                )
             )
         ),
     )
@@ -4805,3 +4848,121 @@ def test_a_secondary_says_its_web_ui_is_the_primarys(machine):
             "This node is not the primary: Ragon's web UI is on the primary node, node-7c1e0c7a; "
             "this node only sends browsers there."
         )
+
+
+@pytest.mark.parametrize("failure", ["add", "status", "out"])
+def test_failed_result_save_keeps_the_job_files(job_node, monkeypatch, failure):
+    from dreamference.node import NodeJob
+
+    script = "echo result > result.txt"
+    if failure == "add":
+        script += "; git init -q nested"
+    if failure == "status":
+        git = NodeJob._git
+
+        def fail_status(args):
+            if "status" in args:
+                return subprocess.CompletedProcess(args, 1, "", "status unavailable")
+            return git(args)
+
+        monkeypatch.setattr(NodeJob, "_git", staticmethod(fail_status))
+    if failure == "out":
+
+        def fail_out(*args):
+            raise OSError("output storage unavailable")
+
+        monkeypatch.setattr(NodeJob, "_keep_out", staticmethod(fail_out))
+    job = NodeJob.submit(
+        job_request(commit=job_node["commit"], command=["sh", "-c", script], out="artifacts"), "/x"
+    )
+    job_id = job["id"]
+    code = NodeJob.execute(job_id)
+    record = NodeJob.read(job_id)
+    tree = NodeJob.job_dir(job_id) / "tree"
+    assert code != 0 and record["status"] == "failed"
+    assert str(tree) in record["note"]
+    assert (tree / "result.txt").read_text().strip() == "result"
+    assert not NodeJob.mark_fetched(job_id)
+    assert not NodeJob.read(job_id).get("fetched")
+
+
+@pytest.mark.parametrize("failure", ["branch", "short", "truncated", "none"])
+def test_fetch_acknowledges_only_complete_results(tmp_path, monkeypatch, capsys, failure):
+    import io
+    import tarfile
+
+    from dreamference.node import NodeJobSender, NodePairing
+
+    job_id = "20151002-1200-abc"
+    record = paired_record()
+    NodeJobSender._remember(job_id, record, str(tmp_path), "repo")
+    monkeypatch.setattr(NodePairing, "find", staticmethod(lambda *a, **kw: record))
+    calls = []
+    row = {"id": job_id, "status": "done", "branch": f"job/{job_id}", "out_files": 2}
+
+    def answer(node, request):
+        calls.append(request)
+        return subprocess.CompletedProcess(
+            [], 0, json.dumps(row) if request == "job-list" else "", ""
+        )
+
+    monkeypatch.setattr(NodePairing, "run", staticmethod(answer))
+    monkeypatch.setattr(
+        NodeJobSender, "_fetch_branch", staticmethod(lambda *a, **kw: failure != "branch")
+    )
+    stream = tmp_path / "out.tar"
+    with tarfile.open(stream, "w") as archive:
+        for i in range(1 if failure == "short" else 2):
+            info = tarfile.TarInfo(f"file-{i}")
+            info.size = 1
+            archive.addfile(info, io.BytesIO(b"x"))
+    if failure == "truncated":
+        stream.write_bytes(stream.read_bytes()[:1536])
+    monkeypatch.setattr(
+        NodePairing,
+        "ssh_command",
+        staticmethod(
+            lambda *args: [
+                sys.executable,
+                "-c",
+                "import pathlib,sys;sys.stdout.buffer.write(pathlib.Path(sys.argv[1]).read_bytes())",
+                str(stream),
+            ]
+        ),
+    )
+    code = NodeJobSender.fetch(job_id)
+    assert calls.count(f"job-fetched {job_id}") == int(failure == "none")
+    assert (code == 0) == (failure == "none")
+    if failure != "none":
+        assert f"node fetch {job_id}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("layout", ["normalized", "link-first"])
+def test_received_file_count_uses_final_extracted_names(tmp_path, monkeypatch, layout):
+    import io
+    import tarfile
+
+    from dreamference.node import NodeJobSender
+
+    target = tmp_path / "received"
+    stream = io.BytesIO()
+    with tarfile.open(fileobj=stream, mode="w") as archive:
+        if layout == "link-first":
+            link = tarfile.TarInfo("latest")
+            link.type = tarfile.SYMTYPE
+            link.linkname = "model"
+            archive.addfile(link)
+        member = tarfile.TarInfo("/model" if layout == "normalized" else "model")
+        member.size = 1
+        archive.addfile(member, io.BytesIO(b"x"))
+    stream.seek(0)
+    is_file = Path.is_file
+
+    def inside_fixture(path):
+        assert path.is_relative_to(target), "file count must use the extraction destination"
+        return is_file(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "is_file", inside_fixture)
+        assert NodeJobSender._read_out(stream, target) == (2 if layout == "link-first" else 1)
+    assert (target / "model").read_bytes() == b"x"

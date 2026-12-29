@@ -201,6 +201,7 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · kullanımda",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · boşta",
+  "admin.dashboard.dashboardText.untestedChip": "{gpu} · test edilmemiş çip",
   "admin.dashboard.dashboardText.temperature": "Sıcaklık",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "Sürüm",

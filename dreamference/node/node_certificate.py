@@ -105,6 +105,10 @@ class NodeCertificate:
         for pause in RETRY_AFTER_PAIRING_S if fresh else ():
             if not problem:
                 break
+            sys.stdout.write(
+                f"Asking {record['name']} for its cluster certificate again in {pause} s.\n"
+            )
+            sys.stdout.flush()
             time.sleep(pause)
             problem = cls.ensure(record)
         if problem:

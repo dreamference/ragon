@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux scope=shared kit=none
+# est_minutes=2 needs=none platform=linux scope=shared kit=none tools=python3.11
 # covers: an advisor start whose front or cluster port is taken ends with the port's name and leaves a running advisor alone.
 set -euo pipefail
 [[ -n ${RUN_REPO:-} ]] || exit 1

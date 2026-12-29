@@ -41,6 +41,7 @@ from typing import Any, BinaryIO, Final
 from dreamference.bash_not_found_error import BashNotFoundError
 from dreamference.config.file_lock import FileLock
 from dreamference.git_bash import GitBash
+from dreamference.node.service_key import KEY_VARIABLE
 from dreamference.runner.safe_git import SafeGit
 
 GIT_DIR_FLAG: Final[str] = "--git-dir"
@@ -586,8 +587,14 @@ class NodeJob:
         writable: Sequence[str] = (),
         readable: Sequence[str] = (),
         environment: dict[str, str] | None = None,
+        descriptors: list[int] | None = None,
     ) -> list[str]:
         """The bubblewrap command line a job's command runs under.
+
+        Every user of the machine can read a process's arguments, and systemd logs a scope's. So a
+        key among the variables is not one of them: bubblewrap reads it from a file held in memory
+        (`--args`), which it closes before the command starts. Not from a pipe: nobody reads until
+        the process runs, so a key larger than the pipe holds would block here for ever.
 
         Args:
             tree: The job's worktree, writable.
@@ -597,14 +604,27 @@ class NodeJob:
             writable: Other folders bound read-write (the environment while setup builds it).
             readable: Folders bound read-only (a built environment, the node's allowed data).
             environment: Variables set on top of the fixed ones (`RAGON_ENV`, a longer `PATH`).
+            descriptors: Gets the open file that the process must inherit (`pass_fds`) and the
+                caller closes once it has started. One command line starts one process.
 
         Returns:
             List[str]: The argv. Every tmpfs comes before the binds, because bubblewrap hides
             a bind made under a later tmpfs.
+
+        Raises:
+            ValueError: A key is to be set, and the caller takes no descriptor.
         """
         home = str(Path("~").expanduser())
+        # bubblewrap stays process 1 of the job with the environment it was started with, which
+        # `--clearenv` leaves alone. It gets none, and so its full path: from the PATH entries
+        # that are absolute, because an empty or relative one would let this process's working
+        # directory choose the program that sandboxes the job.
+        folders = os.environ.get("PATH", os.defpath).split(os.pathsep)
+        search = os.pathsep.join(folder for folder in folders if Path(folder).is_absolute())
         argv = [
-            "bwrap",
+            "/usr/bin/env",
+            "-i",
+            shutil.which("bwrap", path=search) or "/usr/bin/bwrap",
             "--die-with-parent",
             "--new-session",
             "--unshare-pid",
@@ -644,8 +664,23 @@ class NodeJob:
             "ROCR_VISIBLE_DEVICES": "",
         }
         variables.update(environment or {})
+        secret = variables.pop(KEY_VARIABLE, None)
         for key, value in variables.items():
             argv += ["--setenv", key, value]
+        if secret is not None:
+            if descriptors is None or not secret.isprintable() or not hasattr(os, "memfd_create"):
+                raise ValueError(f"{KEY_VARIABLE} cannot be handed to the sandbox safely")
+            block = b"\0".join([b"--setenv", KEY_VARIABLE.encode(), secret.encode(), b""])
+            held = os.memfd_create("sandbox-args")
+            try:
+                with os.fdopen(held, "wb", closefd=False) as file:
+                    file.write(block)
+                os.lseek(held, 0, os.SEEK_SET)
+            except BaseException:
+                os.close(held)
+                raise
+            descriptors.append(held)
+            argv += ["--args", str(held)]
         return [*argv, "--chdir", str(tree), "--", *command]
 
     @classmethod
@@ -677,6 +712,7 @@ class NodeJob:
         )
         cls.write(record)
         code = 1
+        saving_result = False
         try:
             added = cls._git(
                 ["--git-dir", str(repo), "worktree", "add", "--detach", str(tree), record["commit"]]
@@ -705,7 +741,9 @@ class NodeJob:
                         tree, command, network, job_id, readable=readable, environment=variables
                     )
 
-                code = cls._run(sandboxed(command), sink, tree)
+                argv = sandboxed(command)
+                saving_result = True
+                code = cls._run(argv, sink, tree)
                 record["exit_code"] = code
                 if code == 0 and test:
                     sink.write(f"\n--- test: {record['test']}\n".encode())
@@ -720,20 +758,37 @@ class NodeJob:
             if record.get("out"):
                 record["out_files"] = cls._keep_out(record, tree, directory)
             record["branch"] = cls._commit(record, tree, admin)
+            saving_result = False
             return code
         except Exception as error:  # A runner bug must not leave the job `running` forever.
             why = "not started" if isinstance(error, BashNotFoundError) else "job runner error"
             record["note"] = f"{why}: {error}"
-            return 1
+            code = 1
+            return code
         finally:
+            cls._finish(record, repo, tree, code, started, saving_result)
+
+    @classmethod
+    def _finish(
+        cls,
+        record: dict[str, Any],
+        repo: Path,
+        tree: Path,
+        code: int,
+        started: float,
+        saving_result: bool,
+    ) -> None:
+        """Keep an unsaved worktree for recovery until the job expires."""
+        current = cls.read(record["id"]) or {}
+        cancelled = current.get("status") == STATUS_CANCELLED
+        if saving_result and not cancelled:
+            record["result_unsaved"] = True
+            record["note"] += f"; result could not be saved. Job files remain on the node in {tree}"
+        else:
             cls._remove_tree(repo, tree)
-            current = cls.read(job_id) or {}
-            if current.get("status") == STATUS_CANCELLED:
-                record["status"] = "cancelled"
-            else:
-                record["status"] = "done" if code == 0 else "failed"
-            record.update(finished=cls.now(), wall_s=int(time.time() - started))
-            cls.write(record)
+        record["status"] = STATUS_CANCELLED if cancelled else ("failed" if code else STATUS_DONE)
+        record.update(finished=cls.now(), wall_s=int(time.time() - started))
+        cls.write(record)
 
     @classmethod
     def _remove_tree(cls, repo: Path, tree: Path) -> None:
@@ -982,7 +1037,7 @@ class NodeJob:
             bool: True when the job is finished and is now marked.
         """
         record = cls.reconcile(job_id)
-        if record is None or record.get("status") not in FINAL_STATUSES:
+        if not record or record.get("status") not in FINAL_STATUSES or record.get("result_unsaved"):
             return False
         record.setdefault("fetched", cls.now())
         cls.write(record)
@@ -1066,7 +1121,9 @@ class NodeJob:
         location = ["--git-dir", str(admin), "--work-tree", str(tree)]
         location += ["-c", "core.hooksPath=/dev/null"]
         status = cls._git([*location, "status", "--porcelain"])
-        if status.returncode != 0 or not status.stdout.strip():
+        if status.returncode != 0:
+            raise RuntimeError(f"git status failed: {status.stderr.strip()[-200:]}")
+        if not status.stdout.strip():
             return None
         branch = f"job/{record['id']}"
         identity = [
@@ -1083,8 +1140,7 @@ class NodeJob:
         ):
             result = cls._git([*location, *arguments])
             if result.returncode != 0:
-                record["note"] = f"git {step} failed: {result.stderr.strip()[-200:]}"
-                return None
+                raise RuntimeError(f"git {step} failed: {result.stderr.strip()[-200:]}")
         return branch
 
     @classmethod

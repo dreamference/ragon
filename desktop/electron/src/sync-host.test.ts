@@ -5,8 +5,10 @@
 // through the policy as a window's would, that the host's own answers never reach a window, and
 // the back-off. Everything lives in a scratch folder; nothing connects anywhere but 127.0.0.1.
 
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -298,6 +300,64 @@ async function rig(tag: string, options: { capabilities?: Record<string, unknown
 const offered = (hub: Hub) => hub.posts.some((post) => (post.body.models ?? []).length > 0);
 const methods = (rig: Rig) => rig.received().map((message) => message.method ?? "answer");
 
+describe("paired HTTPS", () => {
+  it("posts only after verifying the named hub against its paired machine CA", async () => {
+    const lookedUp: string[] = [];
+    const r = await rig("paired-https", { hostOptions: {
+      lookup: async (name) => {
+        lookedUp.push(name);
+        return { address: "127.0.0.1", family: 4 };
+      },
+      configMs: 25,
+    } });
+    const openssl = (name: string) => {
+      const config = path.join(r.dir, "certificate.cnf");
+      const key = path.join(r.dir, `${name}.key`);
+      const cert = path.join(r.dir, `${name}.pem`);
+      fs.writeFileSync(config, "[req]\ndistinguished_name=dn\n[dn]\n[extensions]\nsubjectAltName=DNS:fixture.local\n");
+      execFileSync("openssl", [
+        "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+        "-subj", "/CN=fixture.local", "-config", config, "-extensions", "extensions",
+        "-keyout", key, "-out", cert,
+      ], { stdio: "ignore" });
+      return { key: fs.readFileSync(key), cert: fs.readFileSync(cert) };
+    };
+    const good = openssl("paired");
+    const wrong = openssl("wrong");
+    const posts: http.IncomingHttpHeaders[] = [];
+    let rejected = 0;
+    const hub = https.createServer(good, (req, res) => {
+      posts.push(req.headers);
+      req.resume();
+      res.end('{"commands":[]}');
+    });
+    hub.on("tlsClientError", () => rejected++);
+    await new Promise<void>((resolve) => hub.listen(0, "127.0.0.1", resolve));
+    cleanups.push(() => { hub.closeAllConnections(); hub.close(); });
+
+    const address = hub.address();
+    if (address === null || typeof address === "string") throw new Error("no TLS port");
+    const origin = `https://fixture.local:${address.port}`;
+    fs.writeFileSync(path.join(r.home, "sync", "agent-status.json"), JSON.stringify({
+      hub: origin, hub_node: "fixture", device: "dev-laptop",
+    }));
+    expect(readConfig()).toBeNull();
+    const pin = path.join(r.home, "nodes", "fixture");
+    fs.mkdirSync(pin, { recursive: true });
+    fs.writeFileSync(path.join(pin, "ca.pem"), wrong.cert);
+    r.host.start();
+    await until(() => rejected > 0);
+    expect(posts).toEqual([]);
+
+    fs.writeFileSync(path.join(pin, "machine-ca.pem"), good.cert);
+    await until(() => posts.length > 0);
+    expect(posts[0]).toMatchObject({
+      authorization: "Bearer s3cret", origin, host: new URL(origin).host,
+    });
+    expect(lookedUp).toEqual(["fixture.local"]);
+  });
+});
+
 describe("what the host reads", () => {
   it("needs a pairing and a hub the agent found, and never runs in the audit's session", () => {
     const dir = scratch("config");
@@ -309,8 +369,8 @@ describe("what the host reads", () => {
     expect(readConfig(env)).toBeNull();
     fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "" }));
     expect(readConfig(env)).toBeNull();
-    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://192.168.50.105:3100" }));
-    expect(readConfig(env)).toEqual({ device: "dev-1", secret: "abc", hub: "http://192.168.50.105:3100", exclude: [] });
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3101" }));
+    expect(readConfig(env)).toEqual({ device: "dev-1", secret: "abc", hub: "http://127.0.0.1:3101", exclude: [] });
     expect(readConfig({ ...env, RAGON_APP_AUDIT: "45" })).toBeNull();
     fs.mkdirSync(path.join(dir, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(dir, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private", "/home/user/work", "relative"]\n`);
@@ -322,7 +382,7 @@ describe("what the host reads", () => {
     const home = path.join(dir, "codex-home");
     fs.mkdirSync(path.join(home, "sync"), { recursive: true });
     fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
-    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://192.168.50.105:3100" }));
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3101" }));
     const profile = path.join(dir, "profile");
     fs.mkdirSync(path.join(profile, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(profile, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
@@ -335,7 +395,7 @@ describe("what the host reads", () => {
     const home = path.join(dir, "codex-home");
     fs.mkdirSync(path.join(home, "sync"), { recursive: true });
     fs.writeFileSync(path.join(home, "sync", "device.toml"), `device = "dev-1"\nsecret = "abc"\n`);
-    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://hub.example:3100" }));
+    fs.writeFileSync(path.join(home, "sync", "agent-status.json"), JSON.stringify({ hub: "http://127.0.0.1:3101" }));
     const [profile, shell] = [path.join(dir, "profile"), path.join(dir, "shell-home")];
     fs.mkdirSync(path.join(shell, ".config", "dreamference"), { recursive: true });
     fs.writeFileSync(path.join(shell, ".config", "dreamference", "config.toml"), `[sync]\nexclude = ["~/private"]\n`);
@@ -344,13 +404,15 @@ describe("what the host reads", () => {
     expect(readConfig({ ...env, USERPROFILE: undefined }, "win32")?.exclude).toEqual([path.join(shell, "private")]);
   });
 
-  it("takes a hub only on the user's own network, over plain http", () => {
-    expect(hubBase("http://192.168.50.105:3100")).toBe("http://192.168.50.105:3100");
+  it("allows cleartext only on loopback and HTTPS only on the user's own network", () => {
+    expect(hubBase("http://192.168.50.105:3100")).toBeNull();
     expect(hubBase("http://127.0.0.1:3101/")).toBe("http://127.0.0.1:3101");
-    expect(hubBase("http://[fd12::1]:3100")).toBe("http://[fd12::1]:3100");
-    expect(hubBase("http://node.local:3100")).toBe("http://node.local:3100");
+    expect(hubBase("http://[fd12::1]:3100")).toBeNull();
+    expect(hubBase("http://node.local:3100")).toBeNull();
     expect(hubBase("http://203.0.113.1:3100")).toBeNull();
-    expect(hubBase("https://192.168.50.105:3100")).toBeNull();
+    expect(hubBase("https://192.168.50.105:3100")).toBe("https://192.168.50.105:3100");
+    expect(hubBase("https://node.local:3100")).toBe("https://node.local:3100");
+    expect(hubBase("https://203.0.113.1:3100")).toBeNull();
     expect(hubBase("file:///etc/passwd")).toBeNull();
     expect(hubBase("")).toBeNull();
     for (const ip of ["127.0.0.1", "10.1.2.3", "172.16.0.9", "192.168.50.105", "169.254.1.1", "100.64.0.1", "::1", "fd12::1", "fe80::1", "::ffff:192.168.50.2"]) expect(privateIp(ip), ip).toBe(true);
@@ -850,26 +912,15 @@ describe("the sync host", () => {
     expect(sent()).toBe(1);
   });
 
-  // A hub given by name: the name is looked up once a session, so a rebind cannot send the secret elsewhere.
-  it("looks a hub's name up once and posts to that address, under the hub's own name", async () => {
-    const lookups: string[] = [];
-    const lookup = async (name: string) => {
-      lookups.push(name);
-      return { address: lookups.length === 1 ? new URL(r.hub.base).hostname : "203.0.113.9", family: 4 };
-    };
-    const r = await rig("pinned", { hostOptions: { lookup } });
-    const named = `http://hub.test:${new URL(r.hub.base).port}`;
-    fs.writeFileSync(path.join(r.home, "sync", "agent-status.json"), JSON.stringify({ hub: named, device: "dev-laptop", pending: 0 }));
-    r.host.start();
-    await until(() => r.hub.posts.length >= 3);
-    expect(lookups).toEqual(["hub.test"]);
-    expect(r.hub.posts.map((post) => post.headers.host)).toEqual(r.hub.posts.map(() => new URL(named).host));
-  });
-
   it("posts nothing to a hub whose name is looked up outside the user's network", async () => {
     const lookups: string[] = [];
     const r = await rig("pinned-public", { hostOptions: { lookup: async (name: string) => (lookups.push(name), { address: "203.0.113.9", family: 4 }) } });
-    fs.writeFileSync(path.join(r.home, "sync", "agent-status.json"), JSON.stringify({ hub: `http://hub.test:${new URL(r.hub.base).port}`, device: "dev-laptop", pending: 0 }));
+    const pin = path.join(r.home, "nodes", "fixture");
+    fs.mkdirSync(pin, { recursive: true });
+    fs.writeFileSync(path.join(pin, "ca.pem"), "-----BEGIN CERTIFICATE-----\nfixture\n-----END CERTIFICATE-----");
+    fs.writeFileSync(path.join(r.home, "sync", "agent-status.json"), JSON.stringify({
+      hub: `https://hub.test:${new URL(r.hub.base).port}`, hub_node: "fixture", device: "dev-laptop",
+    }));
     r.host.start();
     await until(() => lookups.length > 0);
     await pause(300);

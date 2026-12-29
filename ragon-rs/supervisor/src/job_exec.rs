@@ -205,19 +205,17 @@ pub fn remove_tree(repo: &Path, tree: &Path) {
 }
 
 /// Commits what the job changed on `job/<id>`, git pointed at the administrative folder and never
-/// at the worktree's `.git` (which the job could have replaced). None when nothing changed or a
-/// step failed (the note says which).
-pub fn commit(record: &mut Value, tree: &Path, admin: &Path) -> Option<String> {
+/// at the worktree's `.git` (which the job could have replaced). A clean tree has no result branch.
+fn commit(record: &Value, tree: &Path, admin: &Path) -> Result<Option<String>, String> {
     let (a, t) = (path_str(admin), path_str(tree));
     let location = ["--git-dir", a.as_str(), "--work-tree", t.as_str()];
     let run = |rest: &[&str]| git(&[&location[..], rest].concat());
     let status = run(&["status", "--porcelain"]);
     if status.code != 0 {
-        record.set("note", Value::str(format!("git status failed: {}", tail(&status.stderr, 200))));
-        return None;
+        return Err(format!("git status failed: {}", tail(&status.stderr, 200)));
     }
     if status.stdout.trim().is_empty() {
-        return None;
+        return Ok(None);
     }
     let id = jobs::id_of(record).to_string();
     let branch = format!("job/{id}");
@@ -240,11 +238,10 @@ pub fn commit(record: &mut Value, tree: &Path, admin: &Path) -> Option<String> {
     for (step, args) in steps {
         let out = run(&args);
         if out.code != 0 {
-            record.set("note", Value::str(format!("git {step} failed: {}", tail(&out.stderr, 200))));
-            return None;
+            return Err(format!("git {step} failed: {}", tail(&out.stderr, 200)));
         }
     }
-    Some(branch)
+    Ok(Some(branch))
 }
 
 /// What ended a command.
@@ -541,7 +538,9 @@ pub fn execute(store: &Store, id: &str, sandbox: &Sandbox, permit: &mut Permit) 
     };
     let cut = record.get("airgapped").and_then(Value::as_str) == Some("on");
     let code = steps(&mut record, &repo, &tree, &log, &stop_file, sandbox, (!cut).then_some(permit));
-    remove_tree(&repo, &tree);
+    if !jobs::result_unsaved(&record) {
+        remove_tree(&repo, &tree);
+    }
     finish(store, id, &mut record, code, started);
     code
 }
@@ -646,9 +645,17 @@ fn steps(record: &mut Value, repo: &Path, tree: &Path, log: &File, stop_file: &P
             Err(note) => return stopped(record, note),
         }
     }
-    let branch = commit(record, tree, &admin);
-    record.set("branch", Value::opt_str(branch));
-    code
+    match commit(record, tree, &admin) {
+        Ok(branch) => {
+            record.set("branch", Value::opt_str(branch));
+            code
+        }
+        Err(why) => {
+            record.set("result_unsaved", Value::Bool(true));
+            record.set("note", Value::str(format!("{why}; the job's files are kept on the node in {}", path_str(tree))));
+            if code == 0 { 1 } else { code }
+        }
+    }
 }
 
 fn stopped(record: &mut Value, note: String) -> i32 {
@@ -937,6 +944,58 @@ mod tests {
         assert!(sink.ends_with(b"third\n"));
         assert!(copy_output(&store, "not-an-id", 0, &mut sink).is_err());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn unsaved_result_survives_runner_cleanup() {
+        use crate::job_runner::{InProcessSpawner, Runner};
+
+        let root = std::env::temp_dir().join(format!("rsj-unsaved-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let work = root.join("work");
+        let store = Store::new(root.join("jobs"));
+        let repo = store.repo_path("demo").unwrap();
+        std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
+        let checked = |args: &[&str]| {
+            let out = git(args);
+            assert_eq!(out.code, 0, "{}", out.stderr);
+            out.stdout.trim().to_owned()
+        };
+        let work = path_str(&work);
+        checked(&["init", "-q", &work]);
+        checked(&["-C", &work, "-c", "user.name=Tests", "-c", "user.email=tests@example.invalid",
+            "commit", "-q", "--allow-empty", "-m", "fixture"]);
+        let commit = checked(&["-C", &work, "rev-parse", "HEAD"]);
+        checked(&["clone", "-q", "--bare", &work, &path_str(&repo)]);
+        let id = "20261227-0000-001";
+        let request = crate::json::parse(&format!(r#"{{"id":"{id}","repo":"demo","commit":"{commit}",
+            "setup":"git init -q sub","command":["git","config","--file","result.txt","result.value","saved"],"memory":"1G","airgapped":"off"}}"#)).unwrap();
+        store.submit(&request, &Default::default(), &now()).unwrap();
+        let spawner = InProcessSpawner {
+            store: store.clone(),
+            sandbox: Sandbox::None,
+            permit: std::sync::Arc::new(|| Permit::new(Some(Box::new(|| Ok(false))))),
+        };
+        let mut runner = Runner::new(store.clone(), spawner, Vec::new(), Sandbox::None);
+        runner.level = Some(Box::new(|| Ok(false)));
+        runner.tick();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !runner.active_ids().is_empty() {
+            assert!(Instant::now() < deadline, "job did not finish");
+            std::thread::sleep(Duration::from_millis(25));
+            runner.tick();
+        }
+        let record = store.read(id).unwrap();
+        assert_eq!(record.get("exit_code").and_then(Value::as_u64), Some(0), "{record:?}");
+        assert_eq!(jobs::status_of(&record), "failed", "{record:?}");
+        let tree = store.job_dir(id).unwrap().join(TREE_DIR);
+        let note = record.get("note").and_then(Value::as_str).unwrap();
+        assert!(note.contains("git add failed") && note.contains(&path_str(&tree)), "{note}");
+        assert!(std::fs::read_to_string(tree.join("result.txt")).unwrap().contains("saved"));
+        assert_ne!(result_code(&record), 0);
+        assert!(!store.mark_fetched(id, &now()).unwrap());
+        assert_eq!(crate::job_cli::list_entry(&record).get("result_unsaved"), Some(&Value::Bool(true)));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

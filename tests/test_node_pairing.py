@@ -3710,7 +3710,13 @@ class PushTerminal:
 
         self.screen = ""
         self.master, terminal = pty.openpty()
-        code = "from dreamference.cli import main; raise SystemExit(main())"
+        # The stand-in secondary never answers the certificate request, so a fresh push asks again
+        # after RETRY_AFTER_PAIRING_S (100 s of silence, past PUSH_TIMEOUT_S). The asking stays; the
+        # waiting does not (its own tests are in tests/test_cluster_upgrade.py).
+        code = (
+            "from dreamference.node import node_certificate as c; c.RETRY_AFTER_PAIRING_S = (0, 0, 0); "
+            "from dreamference.cli import main; raise SystemExit(main())"
+        )
         # `setsid --ctty` gives it the controlling terminal ssh reads the password from; it execs,
         # so the process id is the command's.
         self.process = subprocess.Popen(

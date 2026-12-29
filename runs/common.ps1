@@ -4,6 +4,30 @@ $ErrorActionPreference = 'Stop'
 # Capture native failures ourselves so diagnostics reach the evidence log.
 $PSNativeCommandUseErrorActionPreference = $false
 
+function Get-MissingRunTools([string]$ScriptPath) {
+    $tools = @()
+    foreach ($line in Get-Content -LiteralPath $ScriptPath) {
+        if ($line -match '^\s*$') { continue }
+        if ($line -notmatch '^\s*#') { break }
+        $comment = $line -creplace '^\s*#', ''
+        if ($comment -cmatch '(?:^|\s)tools=(\S+)') { $tools = $Matches[1] -split ',' }
+    }
+    $python = if ($env:RUN_PYTHON) { $env:RUN_PYTHON } else { 'python3' }
+    foreach ($tool in $tools) {
+        if ($tool -cin @('pytest', 'python3.11')) {
+            if (!(Get-Command -Name $python -CommandType Application -ErrorAction SilentlyContinue)) {
+                $tool
+                continue
+            }
+            $check = if ($tool -ceq 'pytest') { 'import pytest' } else { 'import sys; sys.exit(sys.version_info < (3, 11))' }
+            & $python -c $check 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { $tool }
+        } elseif (!(Get-Command -Name $tool -CommandType Application -ErrorAction SilentlyContinue)) {
+            $tool
+        }
+    }
+}
+
 function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) {
     $fixture = $null
     $result = 'FAIL'
@@ -19,6 +43,11 @@ function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) 
         if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64' -or
             [Environment]::OSVersion.Platform -ne 'Win32NT') {
             throw 'This proof requires Windows x64'
+        }
+        $missing = @(Get-MissingRunTools $MyInvocation.ScriptName)
+        if ($missing.Count) {
+            Write-Output ("TOOLS-MISSING " + ($missing -join ' '))
+            exit 75
         }
         $source = (Resolve-Path -LiteralPath $env:RUN_REPO).Path
         $evidence = (New-Item -ItemType Directory -Force -Path $env:RUN_EVIDENCE).FullName
@@ -47,11 +76,16 @@ function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) 
             }
         }
         if ($fixture) {
-            try {
-                Remove-Item -LiteralPath $fixture -Recurse -Force
-            } catch {
-                $result = 'FAIL'
-                Write-Host "Fixture cleanup failed: $_"
+            # A program that has just ended can hold its folder for some seconds more.
+            for ($attempt = 1; Test-Path -LiteralPath $fixture; $attempt++) {
+                try {
+                    Remove-Item -LiteralPath $fixture -Recurse -Force
+                } catch {
+                    if ($attempt -lt 15) { Start-Sleep -Seconds 1; continue }
+                    $result = 'FAIL'
+                    Write-Host "Fixture cleanup failed: $_"
+                    break
+                }
             }
         }
     }
@@ -61,7 +95,18 @@ function Invoke-IssueRun([string]$Issue, [string]$Receipt, [scriptblock]$Proof) 
 
 function Invoke-Logged([string]$Log, [string]$Command, [string[]]$Arguments) {
     $logPath = Join-Path $evidence $Log
-    & $Command @Arguments 2>&1 | ForEach-Object { "$_" } | Set-Content -Encoding utf8 -Path $logPath
+    # A command that is not there fails here, not on the exit status of the call before it.
+    [void](Get-Command -Name $Command -ErrorAction Stop)
+    # Windows PowerShell 5.1 under 'Stop' ends a redirected native command at its first stderr line,
+    # a mere warning too. The exit status alone says whether the command failed.
+    $preference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Command @Arguments 2>&1 | ForEach-Object { "$_" } |
+            Set-Content -Encoding utf8 -Path $logPath -ErrorAction Stop
+    } finally {
+        $ErrorActionPreference = $preference
+    }
     if ($LASTEXITCODE -ne 0) {
         Get-Content -LiteralPath $logPath -Tail 30 | Out-Host
         throw "$Command exited $LASTEXITCODE (see $Log)"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=2 needs=none platform=linux
+# est_minutes=2 needs=none platform=linux tools=npm
 set -euo pipefail
 source "${RUN_REPO:?}/runs/common.bash"
 start_run 4645 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1

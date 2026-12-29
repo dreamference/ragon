@@ -1200,7 +1200,7 @@ def test_on_linux_a_build_without_the_automations_cli_is_not_current(tmp_path, m
 def test_the_delegate_binary_is_installed_beside_ragon_and_linked_onto_path():
     script = (Path(__file__).resolve().parent.parent / "install.sh").read_text(encoding="utf-8")
     assert "ragon-signal ragon-delegate" in script
-    assert "codex-code-mode-host|ragon-signal) ;;" in script
+    assert "codex-code-mode-host|ragon-signal|ragon-glm53-pair) ;;" in script
     assert Path(builder_module.DELEGATE_PATH_LINK).as_posix().endswith("/.local/bin/ragon-delegate")
 
 

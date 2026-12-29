@@ -1,0 +1,96 @@
+name: Build the 0.9.12 candidate
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: candidate-0.9.12-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  identity:
+    runs-on: ubuntu-latest
+    outputs:
+      display: ${{ steps.identity.outputs.display }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require workflows from the default branch
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: python3 scripts/release_workflow_files.py --default-branch "$DEFAULT_BRANCH" --mode live
+      - name: Require final engine pins and release notes
+        id: identity
+        run: |
+          echo "display=0.9.12+g${GITHUB_SHA:0:12}" >> "$GITHUB_OUTPUT"
+          engine="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
+          for pin in .github/release-engine-{macos,windows}.json; do
+            jq -e --arg engine "$engine" '.version == "0.9.12" and .engine_commit == $engine' "$pin" > /dev/null
+          done
+          jq -e --arg engine "$engine" '.engine_commit == $engine' .github/release-advisor-spark.json >/dev/null
+          jq -e --arg engine "$engine" '.model.engines.ragon.engine_commit == $engine' ragon-rs/vectors/model-registry.json >/dev/null
+          python3 scripts/release_notes.py --version 0.9.12 >/dev/null
+  build:
+    needs: identity
+    uses: ./.github/workflows/release-build.yml
+    with:
+      version: 0.9.12
+      display_version: ${{ needs.identity.outputs.display }}
+      windows_x64_runner: github
+      macos_runner: github
+      build_ide_extension: true
+      sign: false
+      check_no_codex_signin: true
+      check_airgapped_sandbox_network: true
+      check_sandbox_host_sockets: true
+      audit_egress: true
+
+  suites:
+    needs: [identity, build]
+    uses: ./.github/workflows/release-check-suites.yml
+    with:
+      version: ${{ needs.identity.outputs.display }}
+
+  stage:
+    needs: [build, suites]
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          path: builds
+          pattern: '!{release-note-row-*,plugins-mirror-egress,windows-sidecars-part-*}'
+      - name: Collect and verify the proven engine packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 scripts/mac_engine_stage.py fetch --version 0.9.12 --repo "$GITHUB_REPOSITORY" --out builds/mac-engine
+          python3 scripts/advisor_spark_stage.py fetch --repo "$GITHUB_REPOSITORY" --out builds/spark-advisor
+          mkdir builds/windows-engine
+          cd builds/windows-engine
+          name=ragon-engine-0.9.12-windows-gfx1151.zip
+          gh release download engine-stage-windows-0.9.12 -R "$GITHUB_REPOSITORY" -p "$name"
+          digest=$(jq -er .proven_zip_sha256 ../../.github/release-engine-windows.json)
+          printf '%s  %s\n' "$digest" "$name" > ragon-engine-windows-gfx1151.sha256sums
+          sha256sum --strict -c ragon-engine-windows-gfx1151.sha256sums
+      - name: Seal the release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/stage_candidate.sh
+      - name: Check the staged downloads against the local manifest
+        env:
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE_SHA: ${{ github.sha }}
+        run: |
+          export PROVEN_SUMS=$(sha256sum SHA256SUMS | cut -d' ' -f1)
+          bash scripts/verify_promotion.sh draft downloaded
+          printf 'Candidate head %s, SHA256SUMS %s\n' "$GITHUB_SHA" "$PROVEN_SUMS" >> "$GITHUB_STEP_SUMMARY"

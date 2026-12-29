@@ -2,6 +2,8 @@
 
 Install Ragon to get the desktop app and terminal client together.
 
+![The first launch of the desktop app, asking how you want to start](../../assets/desktop/install.png){ width="1280" height="800" loading="lazy" }
+
 ## Install and open Ragon {#install-and-run}
 
 On Linux or macOS, paste this into a terminal:

@@ -22,15 +22,15 @@ ANSWER_LIMIT_S = 30
 class InstalledVersion:
     """Asks `ragon-rescue` which program to start in place of this one."""
 
-    def __init__(self, state: Path = STATE, rescue: Path = RESCUE) -> None:
+    def __init__(self, state: Path | None = None, rescue: Path | None = None) -> None:
         """Takes the folders of the set-up.
 
         Args:
-            state (Path): The folder of the update record.
-            rescue (Path): `ragon-rescue`, beside the kept versions.
+            state (Path | None): The folder of the update record; the product's when None.
+            rescue (Path | None): `ragon-rescue`, beside the kept versions; the product's when None.
         """
-        self.state = state
-        self.rescue = rescue
+        self.state = state or STATE
+        self.rescue = rescue or RESCUE
 
     def hand_over(self) -> None:
         """Starts the installed version in place of this program; returns when this one is it.
@@ -39,11 +39,7 @@ class InstalledVersion:
             SystemExit: With 1 and one line, when no version may start now.
         """
         typed = Path(sys.argv[0])
-        if (
-            sys.platform != LINUX
-            or typed.name != PROGRAM
-            or not (self.state / "record.json").exists()
-        ):
+        if sys.platform != LINUX or typed.name != PROGRAM or not self._keeps_two():
             return
         # The current folder can be gone, so it is read only for a relative path (tracker #1650).
         # Links are left to ragon-rescue.
@@ -61,6 +57,26 @@ class InstalledVersion:
                 file=sys.stderr,
             )
             sys.exit(1)
+
+    def _keeps_two(self) -> bool:
+        return (self.state / "record.json").exists()
+
+    def program(self, old: Path) -> Path:
+        """The installed version's program for the one at the old path `old`, which need not exist.
+
+        Args:
+            old (Path): Where the installer puts the program.
+
+        Returns:
+            Path: `old` itself where update rollback was never set up.
+
+        Raises:
+            ValueError: If the version in use does not have it, or no version may start now.
+            OSError: If `ragon-rescue` cannot be run.
+        """
+        if sys.platform != LINUX or not self._keeps_two():
+            return old
+        return Path(self._ask(old)[-1])  # an interpreter may stand before it
 
     def _ask(self, own: Path) -> list[str]:
         """Asks for the command line that starts the installed version of `own`.

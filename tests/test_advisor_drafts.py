@@ -126,7 +126,7 @@ def stage_command(box: AdvisorBox, drafts: bool = False) -> list[str]:
     """The stage command of a half as it was before the switch existed, or with the link of drafts."""
     link, half0 = str(box.ports["link"] + drafts), box.half == 0
     return [
-        "ragon-glm53-pair", "--ckpt", str(box.root / "model"), "--stage", str(box.half),
+        str(box.program), "--ckpt", str(box.root / "model"), "--stage", str(box.half),
         "--layers", "0-23" if half0 else "24-44",
         *(["--peer", f"localhost:{link}"] if half0 else ["--listen", link]),
         "--link-key", str(box.root / "link.key"), "--link-peers", str(box.root / "link.peers"),

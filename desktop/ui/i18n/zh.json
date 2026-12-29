@@ -201,6 +201,7 @@
   "admin.dashboard.dashboardText.gpu": "GPU",
   "admin.dashboard.dashboardText.gpuValue": "{name} · 使用中",
   "admin.dashboard.dashboardText.gpuValue.2": "{name} · 空闲",
+  "admin.dashboard.dashboardText.untestedChip": "{gpu} · 未经测试的芯片",
   "admin.dashboard.dashboardText.temperature": "温度",
   "admin.dashboard.dashboardText.temperatureValue": "{temp} °C",
   "admin.dashboard.dashboardText.version": "版本",

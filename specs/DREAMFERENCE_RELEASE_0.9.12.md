@@ -19,6 +19,10 @@ final; the release job makes `en.md` from this file.
 - **Your personal browser stays untouched on a node.** Even when you work directly on a node with a screen, browser sessions on a machine with a `node-id` file now always use Ragon's clean browser instead of attaching to your own browser.
 - **Scheduled task results go to a paired phone only when you turn them on for that task.** Phone reports from automations are now off by default after updating; add `bridge = true` at the top of `~/.ragon/ragon-automations/<id>/ragon.toml` (`ragon automations list` shows the id) for each task that should send results to your phone.
 
+### Known issues
+
+- **The advisor on two DGX Spark reads long questions slowly.** It now holds its weights at 8 bits, which writes faster but reads a question about 1.8 times more slowly than 16 bits: 206 s against 116 s for 40,000 tokens (two DGX Spark, medians of ten questions; [all numbers](../docs/dev/advisor.md)). The next release fixes it. If you mostly ask long questions, set `advisor_8bit_weights = false` under `[features]` in the Dreamference config on both machines and run `ragon-admin advisor setup` again on both.
+
 ---
 
 Release checklist: the steps in `docs/dev/release-runbook.md`.

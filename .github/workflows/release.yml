@@ -141,8 +141,21 @@ env:
   TAG: v${{ inputs.version }}
 
 jobs:
+  promote:
+    if: inputs.version == '0.9.12' && !inputs.winget_refresh && !inputs.prerelease
+    permissions:
+      contents: write
+      packages: write
+      attestations: write
+      id-token: write
+    uses: ./.github/workflows/release-promote.yml
+    secrets:
+      RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+    with:
+      rehearsal: ${{ inputs.draft }}
+
   validate:
-    if: ${{ !inputs.winget_refresh }}
+    if: ${{ !inputs.winget_refresh && inputs.version != '0.9.12' }}
     runs-on: ubuntu-latest
     outputs:
       skip_release_notes: ${{ steps.release-notes.outputs.skip_release_notes }}
@@ -208,7 +221,13 @@ jobs:
           BUILD_MAC_PREVIEW: ${{ inputs.build_mac_preview }}
           BUILD_DESK: ${{ inputs.build_desk }}
           BUILD_WINDOWS: ${{ inputs.build_windows }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          RAGON_RUNNER: ${{ inputs.ragon_runner }}
         run: |
+          if [[ "$PRERELEASE" != true && "$RAGON_RUNNER" != *-arm ]]; then
+            echo "::error::A full release needs the arm64 ragon_runner: the DGX Spark advisor's program goes with its client"
+            exit 1
+          fi
           if [[ "$RUN_TESTS" != true || "$BUILD_RAGON" != true || "$BUILD_DESKTOP" != true ]]; then
             echo "::error::Releases require the Python tests, Ragon build, desktop build and node suites"
             exit 1
@@ -343,10 +362,54 @@ jobs:
           path: staged/desktop-mac-x64/*
           if-no-files-found: ignore
 
+  # The DGX Spark advisor's program, built on our own DGX Spark (scripts/advisor_spark_stage.py):
+  # fetched from the draft release its pin names before any build starts, so a missing or wrong file
+  # stops the release in a minute. It reads the draft and nothing else, as mac-clients does.
+  advisor-program:
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          sparse-checkout: |
+            .github/release-advisor-spark.json
+            scripts/advisor_spark_stage.py
+            scripts/mac_engine_stage.py
+          sparse-checkout-cone-mode: false
+      - name: Staged for this engine commit
+        id: decide
+        # It goes with the arm64 Linux client, whose list of sums names it.
+        if: ${{ inputs.build_ragon && endsWith(inputs.ragon_runner, '-arm') }}
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          engine="$(git ls-tree HEAD ragon-engine | awk '{print $3}')"
+          flags=()
+          [[ "$PRERELEASE" == "true" ]] && flags+=(--prerelease)
+          decision="$(python3 scripts/advisor_spark_stage.py decide --engine "$engine" "${flags[@]}")"
+          echo "$decision" >> "$GITHUB_OUTPUT"
+          if [[ "$decision" != "staged=true" ]]; then
+            echo "::warning::No DGX Spark advisor program is staged for ragon-engine $engine: this pre-release goes out without it."
+          fi
+      - name: Fetch and check the program
+        if: ${{ steps.decide.outputs.staged == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/advisor_spark_stage.py fetch --repo "$GITHUB_REPOSITORY" --out staged
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ steps.decide.outputs.staged == 'true' }}
+        with:
+          name: advisor-program-spark
+          path: staged/*
+          if-no-files-found: error
+
   # Every build and test, for every platform: release-build.yml, which release-dry-run.yml runs
   # nightly on main as well, so what a release builds has been built and tested the night before.
   build:
-    needs: [validate, mac-clients]
+    needs: [validate, mac-clients, advisor-program]
     # The called workflow declares actions: read (mac-preview.yml reads artifacts); a caller must
     # grant at least what it asks. Read-only, like every job here but `release`.
     permissions:
@@ -390,7 +453,7 @@ jobs:
       version: ${{ inputs.version }}
 
   release:
-    needs: [validate, build, mac-clients, suites]
+    needs: [validate, build, mac-clients, advisor-program, suites]
     permissions:
       contents: write
       # Build provenance: the OIDC token Sigstore certifies, and the right to store the attestation.
@@ -418,6 +481,8 @@ jobs:
             scripts/release_notes.py
             specs/DREAMFERENCE_RELEASE_${{ inputs.version }}.md
             .github/release-engine-macos.json
+            .github/release-advisor-spark.json
+            scripts/advisor_spark_stage.py
             scripts/mac_engine_stage.py
           sparse-checkout-cone-mode: false
           path: source
@@ -465,7 +530,7 @@ jobs:
           fi
           python3 source/scripts/mac_engine_stage.py --pin source/.github/release-engine-macos.json \
             fetch --version "$VERSION" --repo "$GITHUB_REPOSITORY" --out artifacts/ragon-engine-macos-arm64
-          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("commit=" + p["engine_commit"][:8]); print("minos=" + p["minos"])' \
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print("commit=" + p["engine_commit"][:8]); print("minos=" + p["minos"]); print("built_on=" + p["built_on"])' \
             source/.github/release-engine-macos.json >> "$GITHUB_OUTPUT"
       # Every build's own checksum file (ragon-<target>.sha256sums and the like, written where the
       # build ran, the self-hosted Windows runner among them) checked against the files downloaded
@@ -510,6 +575,23 @@ jobs:
             fi
             rm -f -- "$fragment"
           done
+      # The DGX Spark advisor's program joins the list too: install.sh and `ragon update` take a program
+      # only when its target's list names it. Several jobs' files are merged here, so it is checked against
+      # its pin once more. No input lets a full release go out without it.
+      - name: Check the DGX Spark advisor's program and add it to its target's sums
+        env:
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          program=ragon-glm53-pair-aarch64-unknown-linux-gnu.gz
+          sums=artifacts/ragon-aarch64-unknown-linux-gnu.sha256sums
+          if [[ ! -f "artifacts/$program" ]]; then
+            [[ "$PRERELEASE" != "true" ]] || exit 0
+            echo "::error::$program is not among the built files: without it no DGX Spark can set the advisor up"
+            exit 1
+          fi
+          python3 source/scripts/advisor_spark_stage.py check "artifacts/$program"
+          test -f "$sums"
+          (cd artifacts && sha256sum "$program") >> "$sums"
       - name: Write and sign SHA256SUMS
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -580,6 +662,12 @@ jobs:
           fi
           flags=()
           [[ "${{ inputs.allow_fewer_assets }}" == "true" ]] && flags+=(--allow-fewer)
+          # Only a pre-release may go out without the DGX Spark advisor's program (checked before the sums).
+          advisor=ragon-glm53-pair-aarch64-unknown-linux-gnu.gz
+          if [[ "$PRERELEASE" == "true" && ! -f "artifacts/$advisor" ]]; then
+            awk -v name="$advisor" '$0 != name' previous-assets.txt > expected-assets.txt
+            mv expected-assets.txt previous-assets.txt
+          fi
           # The node engines are new in 0.9.10, so the previous release does not name them.
           # A pre-release built without Windows (the weekly Linux and Mac one) expects none of the
           # previous release's Windows assets and no Windows engine; everything else is checked.
@@ -647,6 +735,7 @@ jobs:
           MAC_ENGINE_STAGED: ${{ steps.mac_stage.outputs.staged }}
           MAC_ENGINE_COMMIT: ${{ steps.mac_stage.outputs.commit }}
           MAC_ENGINE_MINOS: ${{ steps.mac_stage.outputs.minos }}
+          MAC_ENGINE_BUILT_ON: ${{ steps.mac_stage.outputs.built_on }}
           # true when some Mac clients or dmgs are the files staged from our own Mac (job mac-clients).
           MAC_CLIENTS_STAGED: ${{ needs.mac-clients.outputs.staged }}
           MAC_CLIENTS_MINOS: ${{ needs.mac-clients.outputs.minos }}
@@ -695,7 +784,7 @@ jobs:
             {
               echo "### Mac engine build record"
               echo
-              echo "The macOS engine was built on our own Mac (Apple M5) from ragon-engine ${MAC_ENGINE_COMMIT}, not on a GitHub runner. \`ragon-engine-macos-arm64-${VERSION}.tar.gz\` is the tarball staged from that build and checked against .github/release-engine-macos.json before it was listed in SHA256SUMS; it needs macOS ${MAC_ENGINE_MINOS} or later."
+              echo "The macOS engine was built from ragon-engine ${MAC_ENGINE_COMMIT} on ${MAC_ENGINE_BUILT_ON}. \`ragon-engine-macos-arm64-${VERSION}.tar.gz\` is the tarball staged from that build and checked against .github/release-engine-macos.json before it was listed in SHA256SUMS; it needs macOS ${MAC_ENGINE_MINOS} or later."
               echo
             } >> notes.md
           fi
@@ -705,6 +794,16 @@ jobs:
               echo "### Mac clients build record"
               echo
               echo "The macOS clients or desktop app files that .github/release-clients-macos.json lists were built on our own Mac (Apple M5), not on a GitHub runner, and checked against that file before they were listed in SHA256SUMS; minimum macOS: ${MAC_CLIENTS_MINOS}."
+              echo
+            } >> notes.md
+          fi
+          # The DGX Spark advisor program's build record: it is always the staged one.
+          if [[ -f artifacts/ragon-glm53-pair-aarch64-unknown-linux-gnu.gz ]]; then
+            engine="$(jq -er .engine_commit source/.github/release-advisor-spark.json)"
+            {
+              echo "### DGX Spark advisor program build record"
+              echo
+              echo "\`ragon-glm53-pair\` was built on our own DGX Spark from ragon-engine $engine, not on a GitHub runner, and checked against .github/release-advisor-spark.json before it was listed in SHA256SUMS."
               echo
             } >> notes.md
           fi

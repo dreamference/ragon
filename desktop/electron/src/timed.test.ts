@@ -26,15 +26,17 @@ import { holderStandIn, nodeScript } from "./test-ragon";
 // One started ahead and not yet told its order is ended where a test changes or refuses the holder: the next call starts its own.
 const holder = vi.hoisted(() => {
   const plain = (script: string) => script;
-  const started: { at: number; ended: number; told: boolean; child: { kill(): boolean } }[] = [];
+  const started: { at: number; ended: number; told: boolean; child: import("node:child_process").ChildProcess }[] = [];
   let [change, refuse] = [plain, false];
   const unused = () => { for (const one of started) if (!one.told) one.child.kill(); };
   return {
     plain, files: [] as string[], built: [] as string[], started,
     /** What is done with the built holder just before it is run for the first time, and the holders that keep it. */
-    first: undefined as ((file: string) => void) | undefined, keepers: [] as { kill(): boolean; exitCode: number | null; signalCode: string | null }[],
+    first: undefined as ((file: string) => void) | undefined, keepers: [] as import("node:child_process").ChildProcess[],
     /** What hangs: the PowerShell that builds the holder, or the holder that is to keep it; and those that build one. */
-    hang: "" as "" | "build" | "keep", builders: [] as { exitCode: number | null; signalCode: string | null }[],
+    hang: "" as "" | "build" | "keep",
+    /** How many ms later than it is told to the PowerShell that builds the holder may end. */
+    late: 0, builders: [] as import("node:child_process").ChildProcess[],
     get change() { return change; },
     set change(to: (script: string) => string) { change = to; unused(); },
     get refuse() { return refuse; },
@@ -57,6 +59,15 @@ vi.mock("node:child_process", async (original) => {
     const child = real.spawn(file, args?.map?.((arg) => (arg.includes("RagonLeader") ? holder.change(arg) : arg)) ?? args, options);
     if (keeps) holder.keepers.push(child);
     if (builds) holder.builders.push(child);
+    if (builds && holder.late) {
+      const [stay, late] = [(child.stdio as unknown as import("node:stream").Writable[])[6], holder.late];
+      const end = stay.end.bind(stay) as () => typeof stay;
+      stay.end = (() => {
+        const timer = setTimeout(end, late);
+        child.once("exit", () => clearTimeout(timer));
+        return stay;
+      }) as typeof stay.end;
+    }
     if (ahead && child.stdin) {
       const one = { at: Date.now(), ended: 0, told: false, child };
       holder.started.push(one);
@@ -68,7 +79,7 @@ vi.mock("node:child_process", async (original) => {
   };
   return { ...real, spawn: start, default: { ...real, spawn: start } };
 });
-afterEach(() => { holder.change = holder.plain; holder.refuse = false; holder.first = undefined; holder.hang = ""; });
+afterEach(() => { holder.change = holder.plain; holder.refuse = false; holder.first = undefined; holder.hang = ""; holder.late = 0; });
 
 const ROOT = path.join(__dirname, "..", "..", "..");
 
@@ -109,6 +120,58 @@ const gone = async (pid: number) => {
   for (let i = 0; i < 250 && running(pid); i++) await new Promise((resolve) => setTimeout(resolve, 20));
   return !running(pid);
 };
+/** Whether `one` has ended, waiting up to `limit` ms for it. */
+const ended = async (one: { exitCode: number | null; signalCode: string | null }, limit = 40_000) => {
+  for (const end = Date.now() + limit; Date.now() < end && one.exitCode === null && one.signalCode === null; ) await new Promise((resolve) => setTimeout(resolve, 100));
+  return one.exitCode !== null || one.signalCode !== null;
+};
+/** Removes `folder` once `users`, who hold it, have ended. Those that have not in `limit` ms are ended here, and seen to
+ *  close within `closing` ms; where one is not, this fails and the folder stays. */
+const removeOnceEnded = async (folder: string, users: import("node:child_process").ChildProcess[], limit = 40_000, closing = 10_000) => {
+  await Promise.all(users.map((one) => ended(one, limit)));
+  const left = users.filter((one) => one.exitCode === null && one.signalCode === null);
+  const open = (await Promise.all(left.map((one) => new Promise<number | undefined>((resolve) => {
+    const late = setTimeout(() => resolve(one.pid ?? 0), closing);
+    one.once("close", () => { clearTimeout(late); resolve(undefined); });
+    one.kill("SIGKILL");
+    // It closes only once our ends of its pipes are closed too.
+    for (const pipe of one.stdio) pipe?.destroy();
+  })))).filter((pid) => pid !== undefined);
+  if (open.length) throw new Error(`still running after it was ended (pid ${open.join(", ")}); ${folder} was not removed`);
+  fs.rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+};
+
+describe("the removal of a folder that processes of a test hold", () => {
+  const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), "ragon-held-"));
+
+  it("ends one that outlasts the wait for it, and sees it closed before the folder goes", async () => {
+    const dir = folder();
+    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { cwd: dir, stdio: "pipe", windowsHide: true });
+    let closed = false;
+    child.once("close", () => { closed = true; });
+    try {
+      await removeOnceEnded(dir, [child], 200);
+      expect(closed).toBe(true);
+      expect(fs.existsSync(dir)).toBe(false);
+    } finally {
+      child.kill("SIGKILL");
+      await ended(child);
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 });
+    }
+  });
+
+  it("fails, and leaves the folder, where one cannot be seen to close", async () => {
+    const dir = folder();
+    // Stands for a process that the system does not end.
+    const stuck = { pid: 4711, exitCode: null, signalCode: null, stdio: [], kill: () => false, once: () => stuck } as unknown as import("node:child_process").ChildProcess;
+    try {
+      await expect(removeOnceEnded(dir, [stuck], 100, 100)).rejects.toThrow(/4711.*not removed/);
+      expect(fs.existsSync(dir)).toBe(true);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("a time limit on a call through a shell", () => {
   const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
@@ -906,7 +969,9 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
     const shared = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "ragon-shared-temp-"));
     execFileSync(`${process.env.SystemRoot}\\System32\\icacls.exe`, [shared, "/grant", "*S-1-1-0:(OI)(CI)F"]);
     for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, shared);
-    const keepers = holder.keepers.length;
+    const [builders, keepers, started] = [holder.builders.length, holder.keepers.length, holder.started.length];
+    // On a fast computer it is still there as the test ends (#5079); on every one with this.
+    holder.late = 5_000;
     try {
       const file = await anew();
       expect(path.dirname(path.dirname(file))).toBe(shared);
@@ -917,6 +982,32 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
       vi.unstubAllEnvs();
       for (const one of holder.keepers.slice(keepers)) one.kill();
       for (const one of holder.started) if (!one.told) one.child.kill();
+      // The PowerShell that built it holds the folder too, until its pipe is closed: a timer of Node's does that, and none
+      // runs while `rmSync` waits between its tries (#5079). So each of them is seen to end first.
+      const users = [...holder.builders.slice(builders), ...holder.keepers.slice(keepers), ...holder.started.slice(started).map((one) => one.child)];
+      await removeOnceEnded(shared, users);
+    }
+  }, 120_000);
+
+  it("removes its folder although the builder outlasts the wait for it", async () => {
+    const shared = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), "ragon-shared-temp-"));
+    for (const name of ["TEMP", "TMP"]) vi.stubEnv(name, shared);
+    const [builders, keepers, started] = [holder.builders.length, holder.keepers.length, holder.started.length];
+    // Longer than the test may take: the builder is still there whenever the wait below ends.
+    holder.late = 600_000;
+    const users = () => [...holder.builders.slice(builders), ...holder.keepers.slice(keepers), ...holder.started.slice(started).map((one) => one.child)];
+    try {
+      await anew();
+      const builder = holder.builders[builders];
+      expect([builder.exitCode, builder.signalCode]).toEqual([null, null]);
+      // Nothing is ended here: the product ends the builder as soon as a keeper is gone, and it would not outlast the wait.
+      await removeOnceEnded(shared, users(), 1_000);
+      expect(await ended(builder, 0)).toBe(true);
+      expect(fs.existsSync(shared)).toBe(false);
+    } finally {
+      vi.unstubAllEnvs();
+      for (const one of users()) one.kill();
+      await Promise.all(users().map((one) => ended(one)));
       fs.rmSync(shared, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     }
   }, 120_000);
@@ -951,10 +1042,6 @@ describe.runIf(process.platform === "win32")("the holder built ahead (#4181)", (
     vi.resetModules();
     const fresh = await import("../../shared/server");
     await new Promise<void>((resolve, reject) => fresh.execTimed(whoami, [], { timeout: 60_000, shell: false }, (error) => (error ? reject(error) : resolve())));
-  };
-  const ended = async (one: { exitCode: number | null; signalCode: string | null }) => {
-    for (const end = Date.now() + 40_000; Date.now() < end && one.exitCode === null && one.signalCode === null; ) await new Promise((resolve) => setTimeout(resolve, 100));
-    return one.exitCode !== null || one.signalCode !== null;
   };
 
   it.each(["build", "keep"] as const)("ends a holder's start that hangs (%s), and the call is held all the same", async (what) => {

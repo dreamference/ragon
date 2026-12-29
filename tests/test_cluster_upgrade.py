@@ -441,11 +441,11 @@ def test_only_a_primary_takes_nodes_in(network, capsys):
     assert "Only a primary" in capsys.readouterr().out
 
 
-def pair_with_an_unanswered_read(cluster, monkeypatch, misses):
+def pair_with_an_unanswered_read(cluster, monkeypatch, capsys, misses):
     """Pairs the node while its first `misses` certificate reads get no answer.
 
-    Returns the pauses after_pairing asked for, its certificate reads, and a function that makes
-    the node answer again. The clock replaced is that of node_certificate alone.
+    Returns the pauses, the output visible before each pause, the certificate reads, and a
+    function that makes the node answer again. Only the certificate module's clock is replaced.
     """
     from dreamference.node import node_certificate
 
@@ -465,16 +465,24 @@ def pair_with_an_unanswered_read(cluster, monkeypatch, misses):
         return real_run(rec, operation, *args, **kwargs)
 
     pauses: list[float] = []
+    messages: list[str] = []
+
+    def sleep(pause):
+        messages.append(capsys.readouterr().out)
+        pauses.append(pause)
+
     monkeypatch.setattr(NodePairing, "run", classmethod(run))
-    clock = SimpleNamespace(sleep=pauses.append, time=time.time)
+    clock = SimpleNamespace(sleep=sleep, time=time.time)
     monkeypatch.setattr(node_certificate, "time", clock)
     NodeCertificate.after_pairing(record)
-    return pauses, reads, lambda: silent.__setitem__(0, False)
+    return pauses, messages, reads, lambda: silent.__setitem__(0, False)
 
 
-def test_a_node_that_misses_the_first_certificate_request_is_asked_again(cluster, monkeypatch):
+def test_a_node_that_misses_the_first_certificate_request_is_asked_again(
+    cluster, monkeypatch, capsys
+):
     """Bug #4633: a paired node that did not answer once kept answering everybody for a day."""
-    pauses, reads, _ = pair_with_an_unanswered_read(cluster, monkeypatch, misses=1)
+    pauses, _, reads, _ = pair_with_an_unanswered_read(cluster, monkeypatch, capsys, misses=1)
     assert len(reads) == 2, "asked again once"
     assert len(pauses) == 1 and 0 < pauses[0] <= 300, "within minutes"
     assert certified(cluster[NODE]) and not certified(cluster[OTHER])
@@ -484,9 +492,14 @@ def test_a_node_that_stays_silent_is_asked_four_times_and_left_to_the_daily_run(
     cluster, monkeypatch, capsys
 ):
     """Bug #4633: the retries end, the pairing returns, and the renewal still certifies the node."""
-    pauses, reads, answer_again = pair_with_an_unanswered_read(cluster, monkeypatch, misses=99)
+    pauses, messages, reads, answer_again = pair_with_an_unanswered_read(
+        cluster, monkeypatch, capsys, misses=99
+    )
     assert len(reads) == 4
     assert pauses == [10, 30, 60]
+    name = cluster[NODE].record["name"]
+    for pause, output in zip(pauses, messages, strict=True):
+        assert f"Asking {name} for its cluster certificate again in {pause} s." in output
     assert "is paired but has no cluster certificate" in capsys.readouterr().out
     assert not certified(cluster[NODE])
     answer_again()

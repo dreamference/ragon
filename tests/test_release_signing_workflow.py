@@ -142,7 +142,11 @@ def test_the_release_job_alone_holds_the_key_and_the_attestation_rights():
     }
     assert workflow()["permissions"] == {"contents": "read"}
     for name, job in jobs.items():
-        if name != "release":
+        if name == "promote":
+            assert job["uses"] == "./.github/workflows/release-promote.yml"
+            assert "steps" not in job
+            assert job["secrets"] == {"RELEASE_SIGNING_KEY": "${{ secrets.RELEASE_SIGNING_KEY }}"}
+        elif name != "release":
             assert not {"id-token", "attestations"} & set(job.get("permissions") or {}), name
     build = (WORKFLOWS / "release-build.yml").read_text(encoding="utf-8")
     assert "id-token" not in build and "attestations:" not in build

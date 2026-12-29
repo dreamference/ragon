@@ -75,6 +75,11 @@ function fixAnchor(actionId: string, nodeId: string) {
     : {};
 }
 
+function gpuText({ name, inUse, untested }: NodeCardData["gpu"]): string {
+  const said = t.gpuValue(name, inUse);
+  return untested ? t.untestedChip(said) : said;
+}
+
 function nodeFieldStrings(card: NodeCardData) {
   const offline = card.status === "offline" || !card.up;
   const statusText = card.status === "loading" || card.status === "slow" ? t.slowNode : card.up ? t.up : t.down;
@@ -85,7 +90,7 @@ function nodeFieldStrings(card: NodeCardData) {
     model: offline && card.model === null ? t.unavailableValue : (card.model ?? t.noModel),
     sessions: offline ? t.unavailableValue : String(card.sessions),
     memory: offline && card.memory.totalGb === 0 ? t.unavailableValue : t.memoryValue(card.memory.usedGb, card.memory.totalGb),
-    gpu: offline && card.gpu.name === null ? t.unavailableValue : t.gpuValue(card.gpu.name, card.gpu.inUse),
+    gpu: offline && card.gpu.name === null ? t.unavailableValue : gpuText(card.gpu),
     temperature: offline && card.temperatureC === null ? t.unavailableValue : t.temperatureValue(card.temperatureC),
     version: offline && card.version === "—" ? t.unavailableValue : isolated(card.version),
     backup: offline && card.lastBackup.state === "none" && card.lastBackup.when === null

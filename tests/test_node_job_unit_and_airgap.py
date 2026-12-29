@@ -9,6 +9,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Final
@@ -16,12 +17,23 @@ from typing import Any, Final
 import pytest
 
 from dreamference.config import DreamferenceConfig
-from dreamference.night_shift import NightShiftHost, NightShiftQueue
+from dreamference.night_shift import NightShiftHost, NightShiftQueue, NightShiftSettings
+from dreamference.night_shift.night_shift_task_run import NightShiftTaskRun
 from dreamference.node import node_job
 from dreamference.node.node_job import MAX_TASKS, NodeJob
 
 PROBE_BANNER: Final[bytes] = b"synthetic-node-peer\n"
 REPO_NAME: Final[str] = "calc-0123456789"
+# Set only in the process that starts a sandbox, never a real value.
+OUTSIDE_NAME: Final[str] = "RAGON_TEST_OUTSIDE"
+OUTSIDE_VALUE: Final[str] = "made-up-5227"
+# What the command has of it, then how often process 1 has it and the size of all it has. No value is
+# printed: a failure must not put this machine's environment in a log. A read error prints no number.
+VARIABLES_SCRIPT: Final[str] = (
+    f'echo "own=${{{OUTSIDE_NAME}-unset}}"; '
+    f'echo "found=$(grep -c {OUTSIDE_NAME} /proc/1/environ) size=$(wc -c < /proc/1/environ)"'
+)
+NO_VARIABLES: Final[str] = "own=unset\nfound=0 size=0\n"
 PROBE_SCRIPT: Final[str] = """
 import errno
 import json
@@ -400,6 +412,49 @@ Path("mount-probe.json").write_text(
     }
     assert not (ro_dir / "disposable-probe.txt").exists()
     assert (rw_dir / "disposable-probe.txt").read_text(encoding="utf-8") == "rw-ok"
+
+
+def test_process_one_of_a_job_has_no_variables_of_its_starter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_bwrap_netns()
+    monkeypatch.setenv(OUTSIDE_NAME, OUTSIDE_VALUE)
+    tree = tmp_path / "tree"
+    tree.mkdir()
+    argv = NodeJob.sandbox_command(tree, ["sh", "-c", VARIABLES_SCRIPT], False, "20261228-1700-aa1")
+    log = tmp_path / "output.log"
+    with log.open("wb") as sink:
+        assert NodeJob._run(argv, sink, tree) == 0
+    assert log.read_text(encoding="utf-8") == NO_VARIABLES
+
+
+def test_process_one_of_a_task_from_another_machine_has_no_variables_of_its_starter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _require_bwrap_netns()
+    monkeypatch.setattr(NightShiftTaskRun, "USE_SCOPE", False)
+    monkeypatch.setenv(OUTSIDE_NAME, OUTSIDE_VALUE)
+    binaries = tmp_path / "bin"
+    binaries.mkdir()
+    task = {
+        "id": "20261228-1700-aa2",
+        "repo": str(tmp_path / "repo"),
+        "base": "a" * 40,
+        "task": "x",
+        "remote": {"sender": "1111", "sender_name": "spark-1"},
+    }
+    run = NightShiftTaskRun(
+        tmp_path / "night",
+        task,
+        NightShiftSettings({}),
+        str(binaries / "ragon"),
+        time.time() + 60,
+    )
+    run.worktree.mkdir(parents=True)
+    log = tmp_path / "output.log"
+    command = ["sh", "-c", VARIABLES_SCRIPT]
+    assert run._run_capped(command, run.worktree, log, timeout=30) == 0
+    assert log.read_text(encoding="utf-8") == NO_VARIABLES
 
 
 def test_a_job_that_waited_while_the_node_was_set_airgapped_gets_no_network(

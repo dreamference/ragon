@@ -1075,8 +1075,8 @@ pub struct Hub {
     node_pair_request: Option<NodePairRequest>,
     /// 2-second cache of `/api/repos/current` per chat key, refreshed on Switched / RepoOff notices.
     current_repo_cache: HashMap<String, (Instant, Option<RepoName>)>,
-    /// Threads this connection is subscribed to (started or resumed since it was made).
-    subscribed: HashSet<String>,
+    /// Threads started or resumed since their link's connection was made, each with that link.
+    subscribed: HashMap<String, LinkId>,
     /// Threads that ask only what MCP servers ask, for the browser's sake (`phone_browser.rs`).
     asks_only_mcp: HashSet<String>,
     airgap: Box<dyn Fn() -> bool + Send>,
@@ -1327,7 +1327,7 @@ impl Hub {
             node_pair_prompts: HashMap::new(),
             node_pair_request: None,
             current_repo_cache: HashMap::new(),
-            subscribed: HashSet::new(),
+            subscribed: HashMap::new(),
             asks_only_mcp: HashSet::new(),
             airgap,
             airgapped,
@@ -1453,6 +1453,11 @@ impl Hub {
 
     /// The link of the chat that owns `thread`.
     fn agent_for_thread(&self, thread: &str) -> AgentHandle {
+        // A stranger's thread belongs to no chat's account and its own link may only run it: what the
+        // hub asks about it (its air-gap level) goes over the node's own link, which the group rides on.
+        if self.answers_threads.contains(thread) {
+            return self.agent.clone();
+        }
         let chat = self.threads.chats.iter().find(|(_, c)| c.current.as_deref() == Some(thread) || c.recent.iter().any(|t| t.id == thread)).map(|(key, _)| key.clone());
         match chat {
             Some(chat) => self.agent_for(&chat),
@@ -2028,7 +2033,6 @@ impl Hub {
             }
         };
         let Some(thread) = started.pointer("/thread/id").and_then(Value::as_str).map(str::to_string) else { return false };
-        self.subscribed.insert(thread.clone());
         self.answers_threads.insert(thread.clone());
         self.start_turn(chat, to, &thread, text_input(text)).await;
         if let Some(turn) = self.turns.get_mut(&thread) {
@@ -2053,12 +2057,12 @@ impl Hub {
     /// never continued.
     async fn ensure_group_thread(&mut self, chat: &str, name: &str, folder: Option<&str>) -> Result<String, String> {
         if let Some(thread) = self.current(chat).filter(|thread| self.thread_folder(chat, thread) == folder) {
-            if self.subscribed.contains(&thread) {
+            if self.is_subscribed(&thread, &self.agent) {
                 return Ok(thread);
             }
             match self.agent.request("thread/resume", json!({ "threadId": thread })).await {
                 Ok(opened) => {
-                    self.follows(&thread, &opened);
+                    self.follows(&thread, &self.agent.clone(), &opened);
                     return Ok(thread);
                 }
                 // Its checkout was removed: a new thread starts in the one the folder names now.
@@ -2075,7 +2079,7 @@ impl Hub {
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
-        self.follows(&thread, &started);
+        self.follows(&thread, &self.agent.clone(), &started);
         let name = thread_name(name);
         let _ = self.agent.request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         self.threads.started(chat, ThreadRef { id: thread.clone(), name, folder: folder.map(str::to_string) }, self.config.max_threads);
@@ -2346,9 +2350,14 @@ impl Hub {
         self.notice(chat, format!("New thread{since}; /use 2 to go back."));
     }
 
-    /// This bridge gets `thread`'s events from now on; `opened` is the answer that says so.
-    fn follows(&mut self, thread: &str, opened: &Value) {
-        self.subscribed.insert(thread.to_string());
+    /// Whether `link`, as it is connected now, sends this bridge `thread`'s events.
+    fn is_subscribed(&self, thread: &str, link: &AgentHandle) -> bool {
+        self.subscribed.get(thread).is_some_and(|on| on.is(link))
+    }
+
+    /// This bridge gets `thread`'s events over `link` from now on; `opened` is the answer that says so.
+    fn follows(&mut self, thread: &str, link: &AgentHandle, opened: &Value) {
+        self.subscribed.insert(thread.to_string(), link.id());
         if ragon_web_server::phone_browser::asks_only_mcp(opened) {
             self.asks_only_mcp.insert(thread.to_string());
         } else {
@@ -2358,9 +2367,10 @@ impl Hub {
 
     async fn ensure_thread(&mut self, chat: &str, first: &str) -> Result<String, String> {
         if let Some(thread) = self.current(chat) {
-            if !self.subscribed.contains(&thread) {
-                let opened = self.agent_for(chat).request("thread/resume", json!({ "threadId": thread })).await?;
-                self.follows(&thread, &opened);
+            let link = self.agent_for(chat);
+            if !self.is_subscribed(&thread, &link) {
+                let opened = link.request("thread/resume", json!({ "threadId": thread })).await?;
+                self.follows(&thread, &link, &opened);
             }
             return Ok(thread);
         }
@@ -2370,7 +2380,7 @@ impl Hub {
             other => other?,
         };
         let thread = started.pointer("/thread/id").and_then(Value::as_str).ok_or("thread/start named no thread")?.to_string();
-        self.follows(&thread, &started);
+        self.follows(&thread, &self.agent_for(chat), &started);
         let name = thread_name(first);
         let _ = self.agent_for(chat).request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         if topic_of(chat).is_some() {
@@ -2595,7 +2605,7 @@ impl Hub {
                 return;
             }
         };
-        self.subscribed.insert(thread.clone());
+        self.subscribed.insert(thread.clone(), self.agent_for(chat).id());
         let name = thread_name(task);
         let _ = self.agent_for(chat).request("thread/name/set", json!({ "threadId": thread, "name": name })).await;
         if topic_of(chat).is_some() {
@@ -2758,7 +2768,11 @@ impl Hub {
         let method = event.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
         let params = event.get("params").cloned().unwrap_or(Value::Null);
         if method == CONNECTED {
-            self.reconnected().await;
+            self.reconnected(&params).await;
+            return;
+        }
+        if method == crate::agent::ANSWERS_LOST {
+            self.answers_lost();
             return;
         }
         if method == crate::agent::FORBIDDEN_EVENT {
@@ -3827,23 +3841,46 @@ impl Hub {
         }
     }
 
-    /// A new connection: subscriptions are gone. Resubscribe to running turns and deliver any
-    /// that ended while the bridge was away.
-    async fn reconnected(&mut self) {
-        self.subscribed.clear();
-        // A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+    /// A stranger's turn does not outlive its connection: its link cannot resume or read a thread back.
+    fn answers_lost(&mut self) {
         for thread in std::mem::take(&mut self.answers_threads) {
             if let Some(turn) = self.turns.remove(&thread) {
                 self.send(Outbound::TurnEnded { chat: turn.to.clone() });
                 self.notice(&turn.to, "That answer was cut off; ask again.");
             }
         }
-        let running: Vec<String> = self.turns.keys().cloned().collect();
-        for thread in running {
+    }
+
+    /// The link a connection event names; `None` for an event that names none (a scripted stand-in's),
+    /// which stands for every link.
+    fn connected_link(&self, params: &Value) -> Option<AgentHandle> {
+        if let Some(key) = params.get("key").and_then(Value::as_str) {
+            // A link that is closed or was never opened here holds nothing.
+            let agents = self.agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            return Some(agents.get(key).cloned().unwrap_or_else(|| AgentHandle::channel().0));
+        }
+        params.get("link").map(|_| self.agent.clone())
+    }
+
+    /// A new connection of one link: its subscriptions are gone. Resubscribe to its running turns and
+    /// deliver any that ended while the bridge was away. Other links' threads are left alone: another
+    /// user's link connects at their first message.
+    async fn reconnected(&mut self, params: &Value) {
+        let link = self.connected_link(params);
+        let touched = |on: &LinkId| link.as_ref().is_none_or(|link| on.is(link));
+        self.subscribed.retain(|_, on| !touched(on));
+        // Answers-only turns run on their own link, which says itself when it is lost.
+        let running: Vec<(String, LinkId)> = self.turns.iter().filter(|(thread, _)| !self.answers_threads.contains(*thread)).map(|(thread, turn)| (thread.clone(), turn.link.clone())).collect();
+        for (thread, on) in running {
             // Each thread on its chat's own link: the owner's link resumes only the owner's chats.
             let agent = self.agent_for_thread(&thread);
+            // This link's turn, or one whose link is closed and whose chat is on this one now.
+            let moved_here = on.handle().is_none() && link.as_ref().is_some_and(|link| link.id().is(&agent));
+            if !touched(&on) && !moved_here {
+                continue;
+            }
             if let Ok(opened) = agent.request("thread/resume", json!({ "threadId": thread })).await {
-                self.follows(&thread, &opened);
+                self.follows(&thread, &agent, &opened);
                 // Its questions now come over this link.
                 if let Some(turn) = self.turns.get_mut(&thread) {
                     turn.link = agent.id();
@@ -4710,6 +4747,70 @@ impl Hub {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link that starts threads named `{prefix}N` and takes every turn but one that says `boom`.
+    fn scripted_link(prefix: &'static str) -> AgentHandle {
+        let (link, mut commands) = AgentHandle::channel();
+        tokio::spawn(async move {
+            let mut threads = 0;
+            while let Some(command) = commands.recv().await {
+                match command {
+                    crate::agent::AgentCommand::Request { method, params, reply, .. } => {
+                        let _ = reply.send(match method.as_str() {
+                            "thread/start" => {
+                                threads += 1;
+                                Ok(json!({ "thread": { "id": format!("{prefix}{threads}") } }))
+                            }
+                            "turn/start" if params["input"][0]["text"] == "boom" => Err("the model is down".to_string()),
+                            "turn/start" => Ok(json!({ "turn": { "id": "tu1" } })),
+                            _ => Ok(json!({})),
+                        });
+                    }
+                    crate::agent::AgentCommand::Web { reply, .. } => {
+                        let _ = reply.send(Ok(json!({ "level": "off" })));
+                    }
+                    _ => {}
+                }
+            }
+        });
+        link
+    }
+
+    /// Tracker #425: a one-shot answer to an unnamed group member leaves no subscription behind,
+    /// whether it is answered, fails to start or is cut off; the group's own one stands.
+    #[tokio::test]
+    async fn bug_425_an_answers_only_turn_leaves_no_subscription() {
+        let dir = std::env::temp_dir().join(format!("ragon-chat-hub-425-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let group = "telegram:-100";
+        assert!(Groups::apply(&dir, &crate::groups::Change::Allow { chat: group, name: "Project room" }).unwrap());
+        assert!(Groups::apply(&dir, &crate::groups::Change::AddMember { chat: group, user: "42" }).unwrap());
+        let mut config = HubConfig::new(dir.clone());
+        config.messenger_groups = true;
+        let mut hub = Hub::new(config, scripted_link("th"), Box::new(|| false)).with_answers_link(scripted_link("an"));
+        let say = |sender: &str, text: &str| Inbound::Group { chat: group.into(), sender: sender.into(), tagged: true, text: text.into() };
+        let subscribed = |hub: &Hub| hub.subscribed.keys().cloned().collect::<Vec<_>>();
+        let done = |thread: &str| json!({ "method": "turn/completed", "params": { "threadId": thread, "turn": { "id": "tu1", "status": "completed", "items": [] } } });
+
+        hub.on_inbound(say("42", "build it")).await;
+        hub.on_event(done("th1")).await;
+        assert_eq!(subscribed(&hub), ["th1"], "a member's subscription is retained");
+
+        hub.on_inbound(say("99", "what is this")).await;
+        assert!(hub.answers_threads.contains("an1") && hub.turns.contains_key("an1"), "the answer is running");
+        hub.on_event(done("an1")).await;
+        assert!(hub.answers_threads.is_empty() && hub.turns.is_empty());
+        assert_eq!(subscribed(&hub), ["th1"], "an answered question retains no subscription");
+
+        hub.on_inbound(say("99", "boom")).await;
+        assert_eq!(subscribed(&hub), ["th1"], "a question that failed to start retains no subscription");
+
+        hub.on_inbound(say("99", "and this")).await;
+        hub.on_event(json!({ "method": crate::agent::ANSWERS_LOST })).await;
+        assert!(hub.answers_threads.is_empty() && hub.turns.is_empty());
+        assert_eq!(subscribed(&hub), ["th1"], "a cut off answer retains no subscription");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn bug_3729_the_browsers_question_shows_what_can_not_be_seen() {

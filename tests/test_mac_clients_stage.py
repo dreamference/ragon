@@ -270,7 +270,7 @@ def test_the_mac_clients_job_stages_before_the_build_and_uploads_the_hosted_arti
         )
     }
     # The build waits for the staged artifacts and builds only what was not staged.
-    assert jobs["build"]["needs"] == ["validate", "mac-clients"]
+    assert jobs["build"]["needs"] == ["validate", "mac-clients", "advisor-program"]
     assert jobs["build"]["with"]["client_targets"] == "${{ needs.mac-clients.outputs.targets }}"
     assert jobs["build"]["with"]["dmg_arches"] == "${{ needs.mac-clients.outputs.arches }}"
     assert release[True]["workflow_dispatch"]["inputs"]["mac_clients"]["options"] == [

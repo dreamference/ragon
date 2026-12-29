@@ -526,7 +526,7 @@ mod tests {
         assert_eq!(unit, "ragon-index-test");
         assert_eq!(*cap, 4 << 30);
         assert_eq!(&argv[..4], ["choom", "-n", "1000", "--"]);
-        assert!(argv.contains(&"bwrap".to_string()) && argv.contains(&"--unshare-net".to_string()));
+        assert!(argv.contains(&sandbox::bwrap()) && argv.contains(&"--unshare-net".to_string()));
         assert!(host.slice_max.lock().unwrap().is_some());
     }
 
@@ -858,7 +858,9 @@ mod tests {
         let argv = scope_argv(&plan.runs[0], &dir.path().join("peak file"));
         let pos = |a: &str| argv.iter().position(|x| x == a).unwrap();
         assert_eq!(&argv[..3], ["choom", "-n", "1000"]);
-        assert!(pos("choom") < pos("nice") && pos("nice") < pos("bwrap"));
+        assert!(pos("choom") < pos("nice") && pos("nice") < pos("/usr/bin/env"));
+        let env = pos("/usr/bin/env");
+        assert_eq!(argv[env + 1..env + 3], ["-i".to_string(), sandbox::bwrap()]);
         assert!(argv.contains(&"--unshare-net".to_string()), "{argv:?}");
         let n = argv.len();
         assert_eq!(&argv[n - 4..n - 1], ["--", "/bin/sh", "-c"]);

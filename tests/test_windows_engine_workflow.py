@@ -23,7 +23,9 @@ ROOT = Path(__file__).resolve().parent.parent
 PIN = ROOT / ".github" / "release-engine-windows.json"
 PACKAGER = ROOT / "scripts" / "package_windows_engine.ps1"
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
-SIGNED_OFF_EXE = "9d0c9e5434b96bfae67c0de71e659a8ad06001d0103ead449f0bb260a0ae4a6e"
+SIGNED_OFF_EXE = "8afc9e6bc73034df23102ca2b00511de509cec94718d6785c05d2985d5ba56c5"
+# The engine of 0.9.11 refuses the model under the release runner's service account (tracker #2400).
+REFUSED_ENGINE = "7014eb5d68c24d7551055a6594c162b21624be55"
 
 
 def job() -> dict:
@@ -59,6 +61,52 @@ def test_the_engine_can_be_packed_on_another_self_hosted_box_while_x64_builds_on
         assert "windows_engine_runner: ${{ inputs.windows_engine_runner }}" in text, name
 
 
+def test_manual_engine_proof_uses_the_pin_and_runs_only_the_engine():
+    workflow = yaml.safe_load(
+        (ROOT / ".github" / "workflows" / "windows.yml").read_text(encoding="utf-8")
+    )
+    triggers = workflow[True]  # PyYAML's YAML 1.1 loader reads the key "on" as True.
+    assert set(triggers) == {"push", "workflow_dispatch", "workflow_call"}
+    assert triggers["push"]["branches"] == ["windows/**"]
+    assert triggers["workflow_dispatch"]["inputs"]["engine_proof"] == {
+        "description": "Check only the pinned Windows node engine",
+        "type": "boolean",
+        "default": False,
+    }
+    assert "engine_proof" not in triggers["workflow_call"]["inputs"]
+
+    jobs = workflow["jobs"]
+    engine = jobs["engine"]
+    assert "inputs.version != '' || inputs.engine_proof" in engine["if"]
+    assert not engine.get("needs")
+    for name in ("tools", "ragon", "checks", "sidecars", "supervisor-drills", "fit-check"):
+        assert "!inputs.engine_proof" in jobs[name]["if"], name
+    assert jobs["desktop"]["needs"] == "ragon"
+    assert "if" not in jobs["desktop"]
+
+    resolver = next(step for step in engine["steps"] if step.get("id") == "engine-version")
+    assert resolver["if"] == "${{ inputs.engine_proof }}"
+    assert "Get-Content -Raw .github/release-engine-windows.json" in resolver["run"]
+    assert '"version=$($pin.version)" >> $env:GITHUB_OUTPUT' in resolver["run"]
+    for name in ("Package the signed-off engine", "The zip serves a completion"):
+        step = next(step for step in engine["steps"] if step.get("name") == name)
+        assert step["env"]["RAGON_VERSION"] == (
+            "${{ inputs.version || steps.engine-version.outputs.version }}"
+        )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux hosted receipt fixtures")
+def test_hosted_windows_engine_proof_receipts():
+    done = subprocess.run(
+        ["bash", str(ROOT / "runs" / "test-ci-result.bash")],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_the_zip_is_named_as_install_ps1_and_node_update_expect():
     assert "ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip" in script()
     upload = step("actions/upload-artifact@")
@@ -76,6 +124,29 @@ def test_the_packager_runs_on_the_staged_files_alone_and_starts_the_exe():
     assert ".github/release-engine-windows.json" in checkout
 
 
+def test_the_zip_that_ships_must_serve_a_completion_before_it_is_uploaded():
+    steps = job()["steps"]
+    names = [s.get("name") or s.get("uses", "").partition("@")[0] for s in steps]
+    serves = names.index("The zip serves a completion")
+    assert names.index("Package the signed-off engine") < serves
+    assert names.index("actions/setup-python") < serves < names.index("actions/upload-artifact")
+    check = steps[serves]
+    assert "if" not in check and "continue-on-error" not in check
+    assert check["working-directory"] == "engine-pin"
+    assert (
+        "python scripts/ci/windows_engine_zip_check.py "
+        '"dist/ragon-engine-$($env:RAGON_VERSION)-windows-gfx1151.zip" $pin.check_model_dir'
+    ) in check["run"]
+    assert check["run"].rstrip().endswith("exit $LASTEXITCODE")
+    sparse = step("actions/checkout@")["with"]["sparse-checkout"].split()
+    assert "scripts/ci/windows_engine_zip_check.py" in sparse
+    # The check ends a hung server itself, before the runner ends the job.
+    source = (ROOT / "scripts" / "ci" / "windows_engine_zip_check.py").read_text(encoding="utf-8")
+    limit = re.search(r"^LIMIT_S: Final\[float\] = ([\d.]+)$", source, re.M)
+    assert limit is not None
+    assert float(limit.group(1)) / 60 + 10 < job()["timeout-minutes"]
+
+
 def test_the_staged_files_and_the_zip_are_checked_against_the_pin():
     text = script()
     assert "which the pin does not name" in text
@@ -85,16 +156,57 @@ def test_the_staged_files_and_the_zip_are_checked_against_the_pin():
 
 def test_the_pin_names_the_signed_off_exe_and_its_dll_closure():
     pin = json.loads(PIN.read_text(encoding="utf-8"))
-    assert set(pin) == {"version", "engine_commit", "input_dir", "proven_zip_sha256", "files"}
+    assert set(pin) == {
+        "version",
+        "engine_commit",
+        "input_dir",
+        "check_model_dir",
+        "proven_zip_sha256",
+        "files",
+    }
     assert re.fullmatch(r"[0-9a-f]{40}", pin["engine_commit"])
     assert HEX64.match(pin["proven_zip_sha256"])
     files = pin["files"]
     assert files["ragon-serve.exe"] == SIGNED_OFF_EXE
-    assert len([name for name in files if name.lower().endswith(".dll")]) == 15
+    assert len([name for name in files if name.lower().endswith(".dll")]) == 18
     assert all(HEX64.match(value) for value in files.values())
     # A tracked path: no user profile and no host name.
     assert re.fullmatch(r"C:\\ragon-release\\engine-[0-9a-f]{12}", pin["input_dir"])
     assert pin["input_dir"].endswith(pin["engine_commit"][:12])
+    assert re.fullmatch(r"C:\\ragon-release\\[\w.-]+", pin["check_model_dir"])
+
+
+def check_the_pinned_engine_can_answer(path: Path) -> None:
+    """Fail for a pin file of a release from 0.9.12 on that still names the engine of 0.9.11.
+
+    A commit id has no order, so only that engine is refused by name; any other is judged by its answer.
+    """
+    pin = json.loads(path.read_text(encoding="utf-8"))
+    release = tuple(int(part) for part in pin["version"].split("."))
+    assert release < (0, 9, 12) or pin["engine_commit"] != REFUSED_ENGINE, "a refused engine"
+
+
+def pin_copy(folder: Path, version: str, engine_commit: str) -> Path:
+    """Write the checked-in pin file with another release and engine into a folder."""
+    pin = json.loads(PIN.read_text(encoding="utf-8"))
+    pin.update(version=version, engine_commit=engine_commit)
+    copy = folder / PIN.name
+    copy.write_text(json.dumps(pin, indent=2), encoding="utf-8")
+    return copy
+
+
+def test_the_pin_does_not_carry_the_refused_engine_into_a_new_release(tmp_path):
+    check_the_pinned_engine_can_answer(PIN)
+    # The same reading must refuse a bad file, or the line above proves nothing.
+    with pytest.raises(AssertionError, match="a refused engine"):
+        check_the_pinned_engine_can_answer(pin_copy(tmp_path, "0.9.12", REFUSED_ENGINE))
+
+
+@pytest.mark.parametrize("version", ["0.9.12", "0.9.12.1", "0.10.0"])
+def test_a_new_release_with_the_refused_engine_is_refused(version, tmp_path):
+    with pytest.raises(AssertionError, match="a refused engine"):
+        check_the_pinned_engine_can_answer(pin_copy(tmp_path, version, REFUSED_ENGINE))
+    check_the_pinned_engine_can_answer(pin_copy(tmp_path, version, "a" * 40))
 
 
 def test_the_packager_fails_on_a_missing_dll_and_a_loader_error():
@@ -163,7 +275,8 @@ def supervisor_drills() -> dict:
 def check_the_supervisor_drills(drills: dict) -> None:
     """Fail unless one step of the job runs each Windows drill that needs an administrator."""
     # The self-hosted runner is no administrator, so never the runner a variable names.
-    assert drills["runs-on"] == "windows-latest" and "if" not in drills
+    assert drills["runs-on"] == "windows-latest"
+    assert drills["if"] == "${{ !inputs.engine_proof }}"
     # Found by the test program it runs: other steps come before and after it (tracker #4246).
     steps = [s for s in drills["steps"] if re.search(r"--test drills\b", s.get("run", ""))]
     assert len(steps) == 1, "one step runs the supervisor drills"
@@ -187,7 +300,8 @@ def test_the_supervisor_drills_run_as_an_administrator_and_exist():
 
 
 @pytest.mark.parametrize(
-    "broken", ["one drill gone", "no such step", "other runner", "step skipped", "no count"]
+    "broken",
+    ["one drill gone", "no such step", "other runner", "job skipped", "step skipped", "no count"],
 )
 def test_supervisor_drills_that_do_not_all_run_are_refused(broken):
     """Tracker #4246: finding the step by what it runs lets nothing through that was red before."""
@@ -201,6 +315,8 @@ def test_supervisor_drills_that_do_not_all_run_are_refused(broken):
         drills["steps"].remove(step)
     elif broken == "other runner":
         drills["runs-on"] = "${{ vars.WINDOWS_RUNNER }}"
+    elif broken == "job skipped":
+        drills["if"] = "false"
     elif broken == "step skipped":
         step["if"] = "false"
     else:

@@ -46,6 +46,11 @@
 /docs/assets/bird.svg                           @dreamference/docs
 /docs/assets/first-task-request.png             @dreamference/docs
 /docs/assets/first-task-review.png              @dreamference/docs
+/docs/assets/desktop/ask.png                      @dreamference/docs
+/docs/assets/desktop/web.png                      @dreamference/docs
+/docs/assets/desktop/admin.png                    @dreamference/docs
+/docs/assets/desktop/install.png                  @dreamference/docs
+/docs/assets/desktop/use.png                      @dreamference/docs
 /docs/overrides/brand.py                        @dreamference/docs
 /docs/overrides/main.html                       @dreamference/docs
 /docs/overrides/partials/header.html            @dreamference/docs
@@ -132,6 +137,8 @@
 /tests/test_gate_settings.py                     @dreamference/nodes
 /tests/fixtures/fit/amd-gfx1151-linux-64/       @dreamference/quality
 /tests/fixtures/fit/amd-gfx1151-linux-auto2/    @dreamference/quality
+/tests/fixtures/fit/m2ultra-128-macos27/       @dreamference/quality
+/tests/fixtures/fit/m2ultra-192-macos27/       @dreamference/quality
 /tests/fixtures/fit/m3-16-macos27/              @dreamference/quality
 /tests/fixtures/fit/m3max-48-macos27/           @dreamference/quality
 /tests/fixtures/fit/m3max-64-macos27/           @dreamference/quality
@@ -165,6 +172,7 @@
 /tests/ask_conformance_stage_a.py                @dreamference/quality
 /scripts/ask_conformance_admin.py              @dreamference/quality
 /scripts/advisor_stage_answers.py              @dreamference/quality
+/runs/4471.sh                                            @dreamference/quality
 /runs/4522.sh                                   @dreamference/quality
 /scripts/advisor_answer_record.py              @dreamference/quality
 /scripts/advisor_gate_prompts.py               @dreamference/quality
@@ -282,6 +290,7 @@
 /codex-tests/                                   @dreamference/agent
 /codex-tests/prompt_history.py                    @dreamference/agent
 /codex-tests/patches/0028-tests-patch-approval-waiters.patch @dreamference/agent
+/codex-tests/patches/0029-tests-update-rollback-time-limits.patch @dreamference/release
 /claude-plugin/                                 @dreamference/agent
 /.claude-plugin/                                @dreamference/agent
 /dreamference/runner/                           @dreamference/agent
@@ -300,13 +309,17 @@
 /.github/CODEOWNERS                             @dreamference/quality
 /.github/pull_request_template.md               @dreamference/docs
 /.github/ISSUE_TEMPLATE/                        @dreamference/docs
+/.github/release-advisor-spark.json              @dreamference/release
 /.github/release-engine-macos.json               @dreamference/release
+/tests/test_release_engine_pins.py                @dreamference/release
 /.github/release-clients-macos.json              @dreamference/release
 /.github/release-plugins-mirror.json             @dreamference/release
 /install.sh                                     @dreamference/release
 /runs/376.sh                                    @dreamference/release
 /runs/376.ps1                                   @dreamference/release
+/runs/689.sh                                    @dreamference/release
 /runs/4875.sh                                   @dreamference/release
+/runs/5137.sh                                    @dreamference/release
 /install.ps1                                    @dreamference/release
 /tests/windows/install-fit.tests.ps1             @dreamference/release
 /tests/windows/install-refusals.tests.ps1  @dreamference/release
@@ -364,6 +377,7 @@
 /tests/test_ci_path_selection.py               @dreamference/release
 /tests/test_ci_rust_test_coverage.py          @dreamference/release
 /runs/4498.sh                                 @dreamference/release
+/runs/5115.sh                                 @dreamference/quality
 /tests/test_workflow_concurrency.py            @dreamference/release
 /tests/test_unrun_tests_workflow.py           @dreamference/release
 /tests/test_folder_drills_count.py            @dreamference/quality
@@ -387,11 +401,14 @@
 /tests/test_windows_signing_workflow.py          @dreamference/release
 /tests/test_package_channels_workflow.py         @dreamference/release
 /scripts/package_windows_engine.ps1             @dreamference/release
+/scripts/ci/windows_engine_zip_check.py         @dreamference/release
+/tests/test_windows_engine_zip_check.py         @dreamference/release
 /scripts/plugin_mirror.py                       @dreamference/release
 /scripts/plugin_mirror_proof.sh                 @dreamference/release
 /scripts/plugin_mirror_proof.py                 @dreamference/release
 /tests/test_plugin_mirror.py                    @dreamference/release
 /tests/test_plugin_mirror_proof.py             @dreamference/release
+/scripts/advisor_spark_stage.py                 @dreamference/release
 /scripts/mac_engine_stage.py                    @dreamference/release
 /scripts/mac_clients_stage.py                   @dreamference/release
 /scripts/release_benchmark.py                   @dreamference/release
@@ -554,6 +571,9 @@
 /sidecars/voice/checks/Cargo.toml               @dreamference/web
 /sidecars/voice/checks/admission.rs             @dreamference/web
 /sidecars/voice/checks/tests/placement.rs        @dreamference/web
+/sidecars/voice/gpu_driver.cpp                       @dreamference/web
+/sidecars/voice/gpu_driver.hpp                       @dreamference/web
+/tests/test_voice_gpu_driver.py                      @dreamference/web
 /sidecars/voice/gpu_marker.hpp                       @dreamference/web
 /sidecars/voice/gpu_marker_test.cpp                  @dreamference/web
 /tests/test_voice_gpu_marker.py                      @dreamference/web
@@ -1061,6 +1081,8 @@
 /scripts/web_signin_release_check.py          @dreamference/nodes @dreamference/security
 /tests/test_web_signin_release_check.py       @dreamference/nodes @dreamference/security
 /scripts/web_signin_browser_run.py            @dreamference/nodes @dreamference/security
+/scripts/docs_pictures_node.py                    @dreamference/docs
+/tests/test_docs_pictures_node.py                 @dreamference/docs
 /scripts/desktop_signin_release_check.py      @dreamference/release @dreamference/desktop
 /tests/test_desktop_signin_release_check.py   @dreamference/release @dreamference/desktop
 /scripts/placement_box_proof.py                  @dreamference/nodes
@@ -1073,6 +1095,7 @@
 /forge/windows/                                 @dreamference/nodes @dreamference/security
 /tests/test_forge_native.py                      @dreamference/nodes
 /tests/test_forge_provisioned_role.py              @dreamference/nodes
+/runs/4079.sh                                     @dreamference/nodes
 /tests/test_node_provision_forge_record.py         @dreamference/nodes
 /tests/fixtures/released_forge_commands.json        @dreamference/nodes
 /tests/fixtures/released_forge_driver.py            @dreamference/nodes
@@ -1956,11 +1979,13 @@
 /runs/3347.sh @dreamference/quality
 
 /runs/ @dreamference/release
+/runs/898.sh                                      @dreamference/docs
 /runs/4761.sh @dreamference/release
 /runs/784.sh @dreamference/release
 /runs/1285.sh @dreamference/release
 /runs/4131.sh @dreamference/release
 /runs/4259.sh @dreamference/release
+/runs/425.sh @dreamference/release
 /runs/984.ps1 @dreamference/release
 
 /runs/test-common.bash @dreamference/release
@@ -1985,6 +2010,8 @@
 /runs/4774.sh @dreamference/desktop
 /runs/4907.sh @dreamference/agent
 /runs/5050.sh                                   @dreamference/release
+/runs/749.sh                                    @dreamference/nodes
+/runs/5073.sh                                   @dreamference/nodes
 /tests/test_approval_run_scope.py                @dreamference/release
 /runs/4838.sh                                   @dreamference/night-shift
 /scripts/studies/advisor_packing/                @dreamference/engine
@@ -1993,8 +2020,10 @@
 /runs/1016.sh @dreamference/release
 /runs/945.sh @dreamference/release
 /runs/4700.sh @dreamference/release
+/runs/5136.sh @dreamference/release
 /runs/920.sh @dreamference/nodes
 /runs/4253.sh @dreamference/nodes
+/runs/463.sh                                     @dreamference/web
 /runs/900.sh @dreamference/release
 /runs/900.ps1 @dreamference/release
 /runs/4587.sh                                            @dreamference/quality
@@ -2020,3 +2049,72 @@
 /tests/test_removed_runners.py @dreamference/quality
 /runs/5069.sh                                    @dreamference/quality
 /runs/5126.sh @dreamference/quality
+/runs/5086.sh                                    @dreamference/release
+/runs/5227.sh @dreamference/nodes
+/runs/4744.sh @dreamference/nodes
+/runs/4746.sh @dreamference/nodes
+/scripts/promotion_checksums.py @dreamference/release
+/tests/test_promotion_checksums.py @dreamference/release
+/.github/workflows/release-candidate.yml @dreamference/release @dreamference/security
+/.github/workflows/release-promote.yml @dreamference/release @dreamference/security
+/scripts/promote_engine_tags.sh @dreamference/release @dreamference/security
+/scripts/verify_promotion.sh @dreamference/release @dreamference/security
+/scripts/stage_candidate.sh @dreamference/release
+/tests/test_release_promotion.py @dreamference/release
+/runs/5088.sh @dreamference/release
+/runs/381.sh                                   @dreamference/quality
+/runs/4987.sh                                  @dreamference/quality
+/tests/test_night_shift_sandbox_start.py       @dreamference/quality
+/runs/5226.sh                                  @dreamference/quality
+/ragon-rs/tests/primary_credential.rs            @dreamference/security
+/runs/5076.sh                                   @dreamference/security
+/runs/5076.ps1                                  @dreamference/security
+/runs/5076.py                                   @dreamference/security
+/ragon-rs/primary-store/                         @dreamference/security
+/ragon-rs/src/auth/login.rs                     @dreamference/security
+/ragon-rs/src/auth/prove.rs                     @dreamference/security
+/ragon-rs/primary-store/src/lib.rs                     @dreamference/security
+/codex-patches/0041-ragon-bound-sign-in.patch    @dreamference/security @dreamference/agent
+/dreamference/node/primary_sign_in.py            @dreamference/security @dreamference/nodes
+/dreamference/node/proven_local_primary.py       @dreamference/security @dreamference/nodes
+/tests/test_night_shift_sandbox_start.py       @dreamference/quality
+/runs/5226.sh                                  @dreamference/quality
+/runs/5089.sh @dreamference/release
+/tests/test_node_gate_probes_long.py @dreamference/nodes
+/scripts/node_gate_probes/G15.sh @dreamference/nodes
+/scripts/node_gate_probes/G16.sh @dreamference/nodes
+/scripts/node_gate_probes/G19.sh @dreamference/nodes
+/scripts/node_gate_probes/G20.sh @dreamference/nodes
+/scripts/node_gate_probes/long_run.py @dreamference/nodes
+/scripts/node_gate_probes/long_night.py @dreamference/nodes
+/runs/5240-long.sh @dreamference/nodes
+/scripts/node_gate_probes/long_records.py @dreamference/nodes
+/scripts/node_gate_probes/long_amd_linux.py @dreamference/nodes
+/scripts/node_gate_probes/long_mac.py @dreamference/nodes
+/scripts/node_gate_probes/long_trials.md @dreamference/nodes
+/scripts/node_gate_probes/long_gate4.py @dreamference/nodes
+/tests/test_node_gate_probes_mac.py             @dreamference/nodes
+/scripts/node_gate_probes/G4-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/G5-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/G6-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/G8-mac.sh             @dreamference/nodes
+/scripts/node_gate_probes/mac_measurements.py  @dreamference/nodes
+/runs/5240-mac.sh                              @dreamference/nodes
+/tests/test_node_gate_probes_amd.py @dreamference/nodes
+/scripts/node_gate_probes/G3.sh @dreamference/nodes
+/scripts/node_gate_probes/G4.sh @dreamference/nodes
+/scripts/node_gate_probes/G5.sh @dreamference/nodes
+/scripts/node_gate_probes/G6.sh @dreamference/nodes
+/scripts/node_gate_probes/G7.sh @dreamference/nodes
+/scripts/node_gate_probes/G8.sh @dreamference/nodes
+/scripts/node_gate_probes/G9.sh @dreamference/nodes
+/scripts/node_gate_probes/G10.sh @dreamference/nodes
+/scripts/node_gate_probes/G11.sh @dreamference/nodes
+/scripts/node_gate_probes/G13.sh @dreamference/nodes
+/scripts/node_gate_probes/G14.sh @dreamference/nodes
+/scripts/node_gate_probes/G18.sh @dreamference/nodes
+/scripts/node_gate_probes/amd_probe.py @dreamference/nodes
+/scripts/node_gate_probes/amd-inputs.md @dreamference/nodes
+/runs/5240-amd.sh @dreamference/nodes
+/runs/852.sh @dreamference/nodes
+/runs/5240.sh @dreamference/nodes

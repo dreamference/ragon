@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 from unittest.mock import patch
 
 import pytest
@@ -48,6 +49,24 @@ def test_every_skipped_package_and_target_exists_in_the_pinned_codex():
         assert pathlib.Path(
             os.fspath(pathlib.Path(packages[entry["package"]], "tests", f"{entry['test']}.rs"))
         ).is_file()
+
+
+def test_every_ragon_test_program_with_a_main_of_its_own_answers_nextests_listing():
+    """One that runs its tests when asked for their names ends the run for the whole workspace (#5089)."""
+    crates = pathlib.Path(CODEX_SUBMODULE_DIR).parent / "ragon-rs"
+    found, silent = 0, []
+    for manifest in [crates / "Cargo.toml", *crates.glob("*/Cargo.toml")]:
+        for target in tomllib.loads(manifest.read_text(encoding="utf-8")).get("test", []):
+            # The run turns on no optional feature, so a target that needs one is never listed.
+            if target.get("harness", True) or target.get("required-features"):
+                continue
+            found += 1
+            path = manifest.parent / target.get("path", f"tests/{target['name']}.rs")
+            source = path.read_text(encoding="utf-8")
+            if "own_main::run(" not in source and '"--list"' not in source:
+                silent.append(str(path.relative_to(crates)))
+    assert found
+    assert not silent, f"use tests/support/own_main.rs in {silent}"
 
 
 def test_a_skip_without_a_reason_is_refused(tmp_path):
@@ -116,6 +135,32 @@ def test_the_tests_see_an_empty_home_and_no_model_server(tmp_path):
     assert "RUST_BACKTRACE" not in environment and environment["RUST_LIB_BACKTRACE"] == "0"
     assert environment["PATH"].startswith("/tools")
     assert environment["RUSTY_V8_ARCHIVE"] == "a"
+
+
+def test_a_run_started_over_ssh_hides_the_login_from_the_tests(tmp_path):
+    # Debian's bash skips BASH_ENV when SSH_CLIENT is set and SHLVL is below 2: three shell snapshot
+    # tests of codex-core failed on a run that `ssh host ragon-admin ...` had started (#5089).
+    login = {
+        "SSH_CLIENT": "192.0.2.1 50000 22",
+        "SSH2_CLIENT": "192.0.2.1 50000 22",
+        "SSH_CONNECTION": "192.0.2.1 50000 192.0.2.2 22",
+        "SSH_TTY": "/dev/pts/0",
+    }
+    startup = tmp_path / "startup.sh"
+    startup.write_text("export STARTED=yes\n", encoding="utf-8")
+    with patch.dict(os.environ, login):
+        environment = CodexTestRunner.environment({}, "/tools", 6, str(tmp_path))
+    assert not login.keys() & environment.keys()
+    if sys.platform == "linux":
+        shell = subprocess.run(
+            ["/bin/bash", "-c", "echo ${STARTED-no}"],
+            env={**environment, "SHLVL": "0", "BASH_ENV": str(startup)},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert shell.stdout == "yes\n"
 
 
 def test_the_tests_start_on_the_base_whatever_the_users_default_adapter(tmp_path):

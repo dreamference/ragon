@@ -163,6 +163,8 @@ gh attestation verify ragon-aarch64-unknown-linux-gnu.gz -R dreamference/ragon \
     --signer-workflow dreamference/ragon/.github/workflows/release.yml
 ```
 
+For v0.9.12, use `--signer-workflow dreamference/ragon/.github/workflows/release-promote.yml` when verifying provenance.
+
 ## 7. Unsigned releases
 
 Every release is signed, and no client has a branch for an unsigned one. `ragon update` refuses an

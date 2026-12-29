@@ -10,6 +10,7 @@ use axum::Router;
 use axum::extract::Path;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::IntoResponse;
 use axum::routing::post;
 use ragon_chat::hub::Inbound;
 use ragon_chat::hub::Outbound;
@@ -3197,5 +3198,72 @@ async fn bug_3729_more_choices_than_telegram_has_buttons_are_not_offered_in_part
         Renderer::new(api).with_hub(&hub).render(Outbound::Approval { chat: "telegram:111".into(), id: "ab".into(), text: "Which?".into(), options }).await;
         assert_eq!(stand.bodies("sendMessage").len(), usize::from(offered), "{count}");
         assert_eq!(inbound.try_recv().ok(), (!offered).then(|| Inbound::NotShown { chat: "telegram:111".into(), approval: "ab".into() }), "{count}");
+    }
+}
+
+/// A Bot API whose replies never end by themselves: 64 MiB in pieces, counting what was taken.
+/// `declared` says a length at the start instead.
+async fn endless_api(declared: bool) -> (TelegramApi, Arc<std::sync::atomic::AtomicUsize>) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let served = Arc::new(AtomicUsize::new(0));
+    let count = served.clone();
+    let app = Router::new().fallback(move |uri: axum::http::Uri| {
+        let count = count.clone();
+        async move {
+            // `getFile` answers, so that the file itself is what never ends.
+            if uri.path().ends_with("/getFile") {
+                return ([("x-stand-in", "1")], axum::body::Body::from(r#"{"ok":true,"result":{"file_path":"a/b"}}"#)).into_response();
+            }
+            use futures::StreamExt;
+            let pieces = futures::stream::iter(0..64).map(move |_| {
+                count.fetch_add(1 << 20, Ordering::SeqCst);
+                Ok::<_, std::io::Error>(vec![b' '; 1 << 20])
+            });
+            let mut response = axum::body::Body::from_stream(pieces).into_response();
+            if declared {
+                response.headers_mut().insert("content-length", (64u64 << 20).to_string().parse().unwrap());
+            }
+            response
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (TelegramApi::new(&root, TOKEN), served)
+}
+
+/// Tracker #425: no reply of the Bot API is read without a limit.
+#[tokio::test]
+async fn an_endless_bot_api_reply_is_refused_at_the_size_limit() {
+    use std::sync::atomic::Ordering;
+    // What the two sides' buffers may hold past the limit.
+    const SLACK: usize = 8 << 20;
+    for declared in [false, true] {
+        for what in ["getUpdates", "getMe", "sendDocument", "download"] {
+            let (api, served) = endless_api(declared).await;
+            let refused = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                match what {
+                    "sendDocument" => api.send_document(1, None, "a.txt", b"a").await.map(|_| ()),
+                    "download" => api.download("f").await.map(|_| ()),
+                    method => api.call(method, json!({})).await.map(|_| ()),
+                }
+            })
+            .await
+            .expect("the read did not stop")
+            .expect_err("an endless reply was taken");
+            let taken = served.load(Ordering::SeqCst);
+            let limit = if what == "download" { 20 << 20 } else { 16 << 20 };
+            assert!(taken <= limit + SLACK, "{what}, declared={declared}: {taken} bytes were taken");
+            assert!(refused.description.contains("larger"), "{what}, declared={declared}: {}", refused.description);
+        }
+    }
+}
+
+/// Telegram hands out at most 100 updates at once; a longer batch is not Telegram's.
+#[tokio::test]
+async fn a_batch_of_more_than_a_hundred_updates_is_refused() {
+    for (count, taken) in [(100, true), (101, false)] {
+        let (_stand, api) = stand_in(Arc::new(move |_, _, _| ok(json!((0..count).map(|id| json!({ "update_id": id })).collect::<Vec<_>>())))).await;
+        assert_eq!(api.call("getUpdates", json!({})).await.is_ok(), taken, "{count} updates");
     }
 }

@@ -585,6 +585,7 @@ export async function main(options: MainOptions): Promise<void> {
     }
   };
 
+  app.setAboutPanelOptions({ applicationVersion: releaseVersion(app.getVersion(), resourcesPath()) });
   installMenu(actions);
   app.on("will-quit", () => session.flush());
   // `.vite/build/../../icons`: inside the asar when packaged, the project's folder otherwise.

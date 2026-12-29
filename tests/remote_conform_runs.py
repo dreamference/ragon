@@ -7,9 +7,10 @@ token and `gated` runs it against the same app-server on a Unix socket behind th
 """
 
 import json
+import shutil
 import socket
 
-from remote_conform import MockModel, Rpc, app_server, free_port, write_config
+from remote_conform import MockModel, Rpc, app_server, free_port, short_socket_dir, write_config
 from test_model_gate_session_ws import GOOD, with_gate
 
 from dreamference.vllm_server.model_gate_exec_registry import FEATURE_FILE
@@ -76,8 +77,7 @@ async def gated(  # noqa: PLR0913 - one option for each thing a scenario can var
     if remote_sessions is not None:
         set_remote_sessions(home, tmp_path / "gate" / "state", remote_sessions)
     # Ragon's app-server wants a private parent folder for its socket (0700), as Codex's daemon does.
-    sock_dir = tmp_path / "s"
-    sock_dir.mkdir(mode=0o700, exist_ok=True)
+    sock_dir = short_socket_dir()
     sock = sock_dir / "g.sock"
     (tmp_path / "gate").mkdir(exist_ok=True)
     clients: list[Rpc] = []
@@ -103,6 +103,7 @@ async def gated(  # noqa: PLR0913 - one option for each thing a scenario can var
         ):
             return await with_gate(tmp_path / "gate", body, app_socket=str(sock))
     finally:
+        shutil.rmtree(sock_dir, ignore_errors=True)
         for rpc in clients:
             await rpc.close()
         await model.stop()

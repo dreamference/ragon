@@ -122,6 +122,8 @@ const buttons = CALLS.map(call => ({
 const form = {disabled: true, querySelectorAll: () => buttons};
 globalThis.document = {getElementById: element, querySelector: () => form};
 globalThis.location = {protocol: "https:", origin: "https://node.invalid"};
+// A browser has `crypto` on an HTTPS page; Node below 19 gives a module no such global.
+if (!globalThis.crypto) globalThis.crypto = (await import("node:crypto")).webcrypto;
 const sent = [];
 globalThis.fetch = async (path, options) => {
   if (path.endsWith("/openapi.json")) {

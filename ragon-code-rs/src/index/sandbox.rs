@@ -33,11 +33,23 @@ pub struct Spec {
     pub argv: Vec<String>,
 }
 
-/// The bwrap command line for a spec.
+/// bwrap's full path: it is started without a `PATH`.
+pub fn bwrap() -> String {
+    ragon_safegit::programs::find("bwrap").map_or_else(
+        |_| "/usr/bin/bwrap".to_string(),
+        |path| path.to_string_lossy().into_owned(),
+    )
+}
+
+/// The bwrap command line for a spec. bwrap stays process 1 of the run with the environment it was
+/// started with, which `--clearenv` leaves alone: `env -i` gives it none.
 pub fn bwrap_args(spec: &Spec) -> Vec<String> {
     let s = |p: &Path| p.to_string_lossy().into_owned();
+    let bwrap = bwrap();
     let mut args: Vec<String> = [
-        "bwrap",
+        "/usr/bin/env",
+        "-i",
+        &bwrap,
         "--die-with-parent",
         "--new-session",
         "--unshare-net",
@@ -291,6 +303,62 @@ mod tests {
         assert!(
             unexpected_writable(&args, &s).is_empty(),
             "--bind after `--` and writable_outside_scratch are allowed"
+        );
+    }
+
+    /// In a real sandbox: process 1 is bubblewrap itself, and keeps what it was started with.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_one_has_no_variables_of_the_starter() {
+        use std::process::Command;
+        let works = Command::new("bwrap")
+            .args([
+                "--unshare-net",
+                "--unshare-pid",
+                "--ro-bind",
+                "/",
+                "/",
+                "--proc",
+                "/proc",
+                "true",
+            ])
+            .output()
+            .is_ok_and(|out| out.status.success());
+        if !works {
+            assert!(
+                std::env::var_os("RAGON_REQUIRE_BWRAP").is_none(),
+                "bubblewrap does not work here, and RAGON_REQUIRE_BWRAP is set"
+            );
+            eprintln!("skipped: bubblewrap does not work here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let scratch = dir.path().join("scratch");
+        let home = dir.path().join("home");
+        for folder in [&scratch, &home] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        // Counts only: a failure must not put this machine's environment in a log.
+        let script = "echo \"own=${RAGON_TEST_OUTSIDE-unset}\"; \
+                      echo \"found=$(grep -c RAGON_TEST_OUTSIDE /proc/1/environ) \
+                      size=$(wc -c < /proc/1/environ)\"";
+        let args = bwrap_args(&Spec {
+            home,
+            scratch: scratch.clone(),
+            env: vec![("PATH".into(), "/usr/bin:/bin".into())],
+            cwd: scratch,
+            argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+            ..Spec::default()
+        });
+        let out = Command::new(&args[0])
+            .args(&args[1..])
+            .env("RAGON_TEST_OUTSIDE", "made-up-5227")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "own=unset\nfound=0 size=0\n"
         );
     }
 }

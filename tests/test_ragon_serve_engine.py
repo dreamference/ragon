@@ -91,6 +91,7 @@ def test_the_image_is_pinned_by_digest_and_the_engine_commit_is_a_full_hash():
         "paging-switch",
         "fair-pairing",
         "lora-adapters",
+        "telemetry",
     ]
     # The owner's ruling of 2026-11-29 (0.9.10): the recipe turns paging on, ten sessions, batch 8.
     assert recipe["kv_pages"] is True
