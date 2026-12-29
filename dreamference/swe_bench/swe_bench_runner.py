@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Final, Optional
 from urllib.parse import urlparse
 
+from dreamference.swe_bench.swe_bench_form import SweBenchForm
 from dreamference.config.ports import DEFAULT_MODEL_PORT
 from dreamference.night_shift.background_quiet_hours import BackgroundQuietHours
 from dreamference.night_shift.night_shift_host import NightShiftHost
@@ -996,6 +997,14 @@ class SweBenchRunner:
             _say(
                 f"❌ Run {store.name} was started with another ragon build or model "
                 f"({manifest.get('served_model')}); a run measures one configuration. Use a new --name."
+            )
+            return None
+        had = SweBenchForm.of({}, manifest)
+        now = SweBenchForm.label(parallel)
+        if had != now:
+            _say(
+                f"❌ Run {store.name} was started as `{had}` and would resume as `{now}`; "
+                "a run has one benchmark form. Use a new --name."
             )
             return None
         return manifest
