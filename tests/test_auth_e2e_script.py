@@ -950,6 +950,7 @@ def test_e9b_opens_ragon_web_on_the_node_over_https() -> None:
     assert default.group(1) == "https://${node}.local:3100"
     for path in (SCRIPT, HELPER, *sorted(e2e.glob("gate-*.e2e.ts"))):
         clear = re.findall(
-            r"http://(?!localhost\b|127\.0\.0\.1\b)[^\s\"'`]*:3100", path.read_text(encoding="utf-8")
+            r"http://(?!localhost\b|127\.0\.0\.1\b)[^\s\"'`]*:3100",
+            path.read_text(encoding="utf-8"),
         )
         assert clear == [], path.name
