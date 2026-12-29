@@ -159,11 +159,11 @@ function makeHubAuthority(home: string): { ca: Buffer; tls: https.ServerOptions 
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   fs.writeFileSync(path.join(dir, "server.ext"), "subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n");
   const openssl = (...args: string[]) => execFileSync("openssl", args, { cwd: dir, stdio: "ignore" });
-  openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
+  openssl("req", "-x509", "-sha256", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=Sync test authority", "-keyout", "ca.key", "-out", "ca.pem");
   openssl("req", "-new", "-newkey", "rsa:2048", "-nodes",
     "-subj", "/CN=Sync test hub", "-keyout", "server.key", "-out", "server.csr");
-  openssl("x509", "-req", "-days", "1", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
+  openssl("x509", "-req", "-sha256", "-days", "1", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key",
     "-CAcreateserial", "-extfile", "server.ext", "-out", "server.pem");
   return {
     ca: fs.readFileSync(path.join(dir, "ca.pem")),
