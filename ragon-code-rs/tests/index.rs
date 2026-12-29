@@ -634,6 +634,16 @@ fn rust_sandbox_reads_sibling_crates_without_exposing_the_parent() {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!root.join("core/new-file").exists());
+
+    // A build script needs the compiler driver, its helpers and the linker.
+    run.spec.argv[2] =
+        "printf 'int main(void) { return 0; }' | cc -x c - -o /tmp/probe && /tmp/probe".into();
+    let output = run_sandboxed(&run.spec);
+    assert!(
+        output.status.success(),
+        "compile and link: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The sandbox command itself, with a hostile shell script and no indexer: the repository stays
