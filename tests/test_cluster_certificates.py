@@ -131,6 +131,19 @@ def primary(authority, tmp_path, monkeypatch):
     return calls
 
 
+def _empty_docker(folder: Path) -> Path:
+    """A folder with a `docker` that has no containers."""
+    program = folder / "docker"
+    if not program.exists():
+        folder.mkdir(exist_ok=True)
+        program.write_text(
+            '#!/bin/sh\ncase "$1" in ps|images) exit 0 ;; esac\n'
+            "echo 'Error: No such object' >&2\nexit 1\n"
+        )
+        program.chmod(0o755)
+    return folder
+
+
 class Node:
     """A node of its own: a home folder, and processes that run in it."""
 
@@ -194,7 +207,14 @@ class Node:
 
     def environment(self):
         service = {"RAGON_NODE_SERVICE": str(self.kept)} if self.keeper else {}
-        return {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO), **service}
+        env = {**os.environ, "HOME": str(self.home), "PYTHONPATH": str(REPO), **service}
+        # The guard of tests/conftest.py does not reach the node's own process, so its PATH does:
+        # an empty docker, unless the test put a stand-in of its own first (tracker #4470).
+        own = self.home.parent.resolve()
+        found = shutil.which("docker", path=env["PATH"])
+        if not found or not Path(found).resolve().is_relative_to(own):
+            env["PATH"] = f"{_empty_docker(own / 'empty-docker')}{os.pathsep}{env['PATH']}"
+        return env
 
     def serve(self, operation, input_text=None):
         if self.program:
