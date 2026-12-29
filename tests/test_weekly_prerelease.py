@@ -84,7 +84,7 @@ def _verdict(tmp_path, passed=True, commit=HEAD):
     ids = [f"repo__issue-{n}" for n in range(3)]
     (tmp_path / "slice.txt").write_text("\n".join(ids) + "\n", encoding="utf-8")
     for run, resolved in (("baseline", True), ("candidate", passed)):
-        report = {"results": {i: {"resolved": resolved} for i in ids}}
+        report = {"benchmark_form": "standard", "results": {i: {"resolved": resolved} for i in ids}}
         (tmp_path / f"{run}.json").write_text(json.dumps(report), encoding="utf-8")
     command = [
         sys.executable,
