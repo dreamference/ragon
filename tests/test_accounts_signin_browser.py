@@ -37,6 +37,8 @@ from tests.test_accounts_page_browser import (  # noqa: F401 - the gate and the 
 )
 
 DRIVER = Path(__file__).with_name("signin_page_driver.js")
+# The web server's start: reached only when it never answers, and then it fails by name.
+START_TIMEOUT_S = 30.0
 
 
 def _start(tmp_path, users):
@@ -76,15 +78,34 @@ def _start(tmp_path, users):
         stderr=subprocess.DEVNULL,
     )
     base = f"http://127.0.0.1:{port}"
-    deadline = time.time() + 30
-    while time.time() < deadline:
+    # Waits for the event, the web server's answer, not for a time, on the monotonic clock: a step
+    # of the wall clock ended a `time.time()` deadline with nothing listening, and the stack was
+    # handed on as if it were up. A web server that exited (another process took the port between
+    # `_free_port()` and its bind) is named at once, not polled for the rest of the 30 s.
+    deadline = time.monotonic() + START_TIMEOUT_S
+    answered = False
+    while not answered and web.poll() is None and time.monotonic() < deadline:
         try:
             urllib.request.urlopen(base + "/signin", timeout=2)
-            break
+            answered = True
         except urllib.error.HTTPError:
-            break
+            answered = True
         except OSError:
             time.sleep(0.3)
+
+    def give_up(reason):
+        """Ends what was started, then fails: a stack without its web server is none to test."""
+        if web.poll() is None:
+            web.terminate()
+        web.wait(timeout=20)
+        service.shutdown()
+        pytest.fail(reason)
+
+    if web.poll() is not None:
+        give_up(
+            f"ragon web serve exited with code {web.returncode} before the stack was up on {base}"
+        )
+    assert answered, f"ragon web serve did not answer {base}/signin within {START_TIMEOUT_S:.0f} s"
     return {"store": store, "oauth": oauth, "accounts": accounts_url, "base": base}, web, service
 
 
