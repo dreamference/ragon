@@ -4252,3 +4252,36 @@ fn worker_io_failure_is_retried_without_a_file_change() {
     index::run(&env, &docs, None, false).unwrap();
     assert_eq!(row(), ("ok".into(), 1));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+fn copy_becomes_searchable_when_its_original_changes() {
+    let _turn = TURN.lock().unwrap_or_else(|p| p.into_inner());
+    let (_dir, home, docs, host) = one_note();
+    let env = env(&host, &home, exe());
+    let folder = home.join("Documents");
+    std::fs::copy(folder.join("note.md"), folder.join("note (1).md")).unwrap();
+    let run = || index::run(&env, &docs, None, false).unwrap();
+    run();
+    let conn = ragon_docs::store::open_ro(&ragon_docs::config::db_path("documents"))
+        .unwrap()
+        .unwrap();
+    let status = || {
+        conn.query_row(
+            "SELECT status FROM documents WHERE path='note (1).md'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(status(), "duplicate");
+    std::fs::write(folder.join("note.md"), "A different passage").unwrap();
+    run();
+    assert_eq!(status(), "ok");
+    assert!(search_finds(
+        &home,
+        "kettle",
+        "note (1).md",
+        "kettle is blue"
+    ));
+}
