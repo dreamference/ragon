@@ -1889,9 +1889,10 @@ function Expand-Checked([string]$From, [string]$Wanted, [string]$To) {
 }
 
 # Holds a file open until the downloads are removed, so nobody can write it between its check and its use.
-$Held = @()
+# One list that is added to: as a script block (the line with arguments above) this script is not $script:.
+$Held = New-Object System.Collections.ArrayList
 function Lock-File([string]$Path) {
-    $script:Held += [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    [void]$Held.Add([IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read))
 }
 
 try {
