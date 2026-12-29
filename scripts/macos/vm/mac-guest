@@ -1,0 +1,344 @@
+#!/bin/bash
+# mac-guest: throwaway macOS guests on our own Macs, for clean install, update and uninstall runs of Ragon
+# during development (bash 3.2, BSD tools, no administrator rights, no Apple account).
+#
+#   mac-guest create [--ipsw FILE]   make the golden guest, once (30 to 60 minutes; nothing else may run)
+#   mac-guest start NAME             clone the golden guest as NAME, or start a stopped NAME again; prints its address
+#   mac-guest ssh NAME [COMMAND...]  a shell or a command in the guest
+#   mac-guest put NAME FILE... DIR   copy files into the guest
+#   mac-guest get NAME FILE DIR      copy a file out of the guest
+#   mac-guest stop NAME              shut the guest down, keep its disk
+#   mac-guest wipe NAME              shut the guest down and delete it (NAME may be `golden`)
+#   mac-guest list                   the guests, their state, and how many run on this Mac
+#
+# The limits below are the owner's and are kept here, not left to the caller:
+# - At most TWO macOS guests run on a Mac, whoever started them: every start counts the Virtualization
+#   processes of the whole machine under one lock and is refused with exit 75 at two. A Linux guest of
+#   another tool counts too, because the process does not say what it runs.
+# - A guest is reached from its own Mac only: NAT network, no bridge, no VNC server, no shared folder. Sign-in
+#   is by a key made here for the guests alone; the golden guest is thrown away when it takes a password.
+#   One exception, in `create` alone: Lume boots the new guest a few times, each under a minute, with a VNC
+#   server on the Mac's network behind a random password. It has no switch for that, will not go on without the
+#   server, and a sandbox profile that spares localhost lets the network in too (tried on macOS 27.0).
+# - Nothing of the host goes in but that public key and what `put` copies. Never copy a secret in.
+#
+# The tool is Lume (MIT licence, https://github.com/trycua/cua), over Apple's Virtualization framework, pinned
+# by checksum below. Its installer and its background service are not used, and its telemetry is off. The system
+# image comes from Apple's own server. The guest's one account is Lume's preset, `lume` with the password
+# `lume`: it protects nothing, and signs in by itself so that a desktop session exists.
+#
+# A guest runs under a shared mac-hold that lives as long as the guest's own process, so a speed measurement refuses it, and it refuses a speed measurement.
+# Exit codes: 0 ok, 1 failed, 2 usage, 75 refused or busy.
+#
+# Settings: MAC_GUEST_DIR (state, default ~/.mac-guest), MAC_GUEST_CPU (4), MAC_GUEST_MEMORY (8GB), MAC_GUEST_DISK
+# (60GB), MAC_GUEST_WAIT (seconds until sign-in, 300).
+# For tests: MAC_GUEST_LOCK, MAC_GUEST_HOLD_BIN.
+set -u
+
+LUME_VERSION=0.11.7
+LUME_SHA256=75cc61c57d6969c8b5cf442cc2c8de05602e247012b36fc4fd66bede5d243e7b
+LIMIT=2
+
+D=${MAC_GUEST_DIR:-$HOME/.mac-guest}
+VMS=$D/vms
+LOCK=${MAC_GUEST_LOCK:-/tmp/mac-guest.lock}
+HOLD=${MAC_GUEST_HOLD_BIN:-$HOME/bin/mac-hold}
+WAIT=${MAC_GUEST_WAIT:-300}
+KEY=$D/ssh/id
+SELF=$(cd "$(dirname "$0")" && pwd)/$(basename "$0")
+SSH_OPTS=(-F /dev/null -i "$KEY" -o IdentitiesOnly=yes -o IdentityAgent=none -o ForwardAgent=no
+  -o UserKnownHostsFile="$D/ssh/known_hosts" -o GlobalKnownHostsFile=/dev/null -o HostKeyAlias=mac-guest
+  -o ConnectTimeout=5 -o LogLevel=ERROR)
+export LUME_TELEMETRY_ENABLED=0 LUME_UPDATE_CHECK=0
+
+say() { echo "mac-guest: $*" >&2; }
+die() { say "$*"; exit 1; }
+usage() { say "$*"; exit 2; }
+refuse() { say "$*"; exit 75; }
+
+lume() { "$D/lume-$LUME_VERSION/lume" "$@"; }
+
+check_name() {
+  case ${1:-} in
+    '' | -* | *[!a-z0-9-]*) usage "a guest's name is lower-case letters, digits and dashes" ;;
+  esac
+}
+known() { [ -d "$D/guests/$1" ] || die "no guest $1 made by this tool (mac-guest list)"; }
+
+# How many guests run on this Mac, by any tool and any user. A list that cannot be read is an error, never 0.
+count_guests() {
+  local all
+  all=$(ps -axo command=) && [ -n "$all" ] || return 1
+  printf '%s\n' "$all" | grep -cE '^/[^ ]*/com\.apple\.Virtualization\.VirtualMachine\.xpc/Contents/MacOS/' || true
+}
+
+# The lume process of a guest: ours by the pid and start time written when we started it.
+started() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' '; }
+own_pid() {
+  local pid was
+  pid=$(sed -n 1p "$D/guests/$1/pid" 2>/dev/null)
+  was=$(sed -n 2p "$D/guests/$1/pid" 2>/dev/null)
+  [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && [ "$(started "$pid")" = "$was" ] && echo "$pid"
+}
+
+address() { lume get "$1" --format json --storage "$VMS" 2>/dev/null |
+  sed -n 's/.*"ipAddress"[ ]*:[ ]*"\([0-9.]*\)".*/\1/p' | head -1; }
+
+# take_hold NAME PID: a shared hold that ends with PID. The minutes (a week) are only its upper bound: a hold that
+# ran out beside a living guest would let a speed measurement start. Prints the hold's id.
+take_hold() {
+  [ -x "$HOLD" ] || die "$HOLD is missing: a guest runs only on a Mac whose lanes share it with mac-hold"
+  "$HOLD" hold shared "mac-guest-$1" 10080 --pid "$2" --note "macOS test guest" ||
+    refuse "this Mac is held for a measurement (mac-hold status)"
+}
+drop_hold() { "$HOLD" release "mac-guest-$1" >/dev/null 2>&1; }
+
+# Start the disk NAME and wait until its Virtualization process is there, so that the next start counts it.
+# Runs under the lock.
+boot() {
+  local name=$1 before=$2 now i=0
+  mkdir -p "$D/guests/$name"
+  # --vnc disabled: Lume otherwise opens a VNC server on every start.
+  nohup "$D/lume-$LUME_VERSION/lume" run "$name" --storage "$VMS" --display none --vnc disabled \
+    --network nat </dev/null >"$D/guests/$name/log" 2>&1 &
+  local pid=$!
+  { echo "$pid"; started "$pid"; } >"$D/guests/$name/pid"
+  while [ $i -lt 120 ]; do
+    now=$(count_guests) || now=0
+    [ "$now" -gt "$before" ] && return 0
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.5
+    i=$((i + 1))
+  done
+  halt "$name"
+  tail -3 "$D/guests/$name/log" >&2
+  return 1
+}
+
+halt() {
+  local name=$1 pid i=0
+  pid=$(own_pid "$name") || return 0
+  lume stop "$name" --storage "$VMS" --timeout 60 >/dev/null 2>&1
+  while [ -n "$(own_pid "$name")" ]; do
+    [ $i -eq 20 ] && kill "$pid" 2>/dev/null
+    [ $i -ge 60 ] && return 1
+    sleep 0.5
+    i=$((i + 1))
+  done
+  rm -f "$D/guests/$name/pid"
+}
+
+wait_ssh() {
+  local name=$1 end ip
+  end=$(($(date +%s) + WAIT))
+  while [ "$(date +%s)" -lt "$end" ]; do
+    [ -n "$(own_pid "$name")" ] || { say "guest $name ended while it started"; return 1; }
+    ip=$(address "$name")
+    if [ -n "$ip" ] && ssh "${SSH_OPTS[@]}" -o StrictHostKeyChecking=yes -o BatchMode=yes "lume@$ip" true \
+      </dev/null 2>/dev/null; then
+      echo "$ip"
+      return 0
+    fi
+    sleep 1
+  done
+  say "guest $name did not take a sign-in within $WAIT s"
+  return 1
+}
+
+install_tool() {
+  local dir=$D/lume-$LUME_VERSION file=$D/lume.tar.gz
+  [ -x "$dir/lume" ] && return 0
+  curl -fsSL -o "$file" \
+    "https://github.com/trycua/cua/releases/download/lume-v$LUME_VERSION/lume-$LUME_VERSION-darwin-arm64.tar.gz" ||
+    die "cannot download Lume"
+  [ "$(shasum -a 256 "$file" | cut -d' ' -f1)" = "$LUME_SHA256" ] || die "Lume's checksum is wrong; nothing was unpacked"
+  rm -rf "$dir.new"
+  mkdir -p "$dir.new"
+  tar -xzf "$file" -C "$dir.new" && mv "$dir.new" "$dir" || die "cannot unpack Lume"
+  rm -f "$file"
+}
+
+fetch_image() {
+  local url file
+  url=$(lume ipsw | grep -Eo 'https://[^ ]+\.ipsw' | tail -1)
+  case $url in
+    https://updates.cdn-apple.com/*) ;;
+    *) die "the system image is not on Apple's server: ${url:-no address}" ;;
+  esac
+  file=$D/images/$(basename "$url")
+  mkdir -p "$D/images"
+  if [ ! -f "$file" ]; then
+    say "fetching $url"
+    curl -fL --retry 3 -C - -sS -o "$file.part" "$url" && mv "$file.part" "$file" || die "cannot fetch the system image"
+    { echo "$url"; shasum -a 256 "$file" | cut -d' ' -f1; } >"$file.source"
+  fi
+  echo "$file"
+}
+
+# with_password IP OPTIONS... COMMAND: sign in to the golden guest with the preset's password, not our key.
+with_password() {
+  local ip=$1
+  shift
+  SSH_ASKPASS_REQUIRE=force SSH_ASKPASS="$D/ssh/askpass" ssh "${SSH_OPTS[@]}" -o PubkeyAuthentication=no \
+    -o PreferredAuthentications=password,keyboard-interactive -o NumberOfPasswordPrompts=1 "${@:1:$#-1}" \
+    "lume@$ip" "${!#}" 2>>"$D/guests/golden/create.log"
+}
+
+# In the golden guest, once: our key, no password sign-in over ssh, no updates that would change it under a run.
+prepare_golden() {
+  local ip end
+  end=$(($(date +%s) + WAIT))
+  # The preset's password works until the lines below; `lume ssh` is not used, it quotes a command as one word.
+  until ip=$(address golden) && [ -n "$ip" ] &&
+    with_password "$ip" -o StrictHostKeyChecking=accept-new "mkdir -p -m 700 .ssh && cat > .ssh/authorized_keys && chmod 600 .ssh/authorized_keys" \
+      <"$KEY.pub"; do
+    [ "$(date +%s)" -lt "$end" ] || { say "the golden guest did not take a sign-in"; return 1; }
+    sleep 2
+  done
+  ssh "${SSH_OPTS[@]}" -o StrictHostKeyChecking=yes -o BatchMode=yes "lume@$ip" /bin/bash -s <<'GUEST' ||
+set -e
+root() { echo lume | sudo -S -p '' "$@"; }
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /tmp/000-mac-guest.conf
+root install -m 644 -o root -g wheel /tmp/000-mac-guest.conf /etc/ssh/sshd_config.d/000-mac-guest.conf
+rm /tmp/000-mac-guest.conf
+root /usr/sbin/sshd -t
+for key in AutomaticCheckEnabled AutomaticDownload AutomaticallyInstallMacOSUpdates; do
+  root defaults write /Library/Preferences/com.apple.SoftwareUpdate $key -bool false
+done
+sync
+GUEST
+    { say "cannot set up the golden guest"; return 1; }
+  # Refused is what we want: a sign-in without our key must fail.
+  if with_password "$ip" -o StrictHostKeyChecking=yes true </dev/null; then
+    say "the golden guest still takes a password"
+    return 1
+  fi
+}
+
+create_locked() {
+  local image=$1 count
+  [ ! -d "$VMS/golden" ] || die "there is a golden guest already (mac-guest wipe golden)"
+  count=$(count_guests) || die "cannot read the process list, so nothing is started"
+  [ "$count" -eq 0 ] || refuse "$count guests run on this Mac; the golden guest is made alone"
+  mkdir -p "$VMS" "$D/guests" "$D/ssh" && chmod 700 "$D" "$D/ssh" || die "cannot write to $D"
+  take_hold golden $$ >/dev/null
+  trap 'drop_golden' EXIT
+  install_tool
+  [ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N '' -C mac-guest -f "$KEY" || die "cannot make the guests' key"
+  printf '#!/bin/sh\necho lume\n' >"$D/ssh/askpass" && chmod 700 "$D/ssh/askpass"
+  [ -n "$image" ] || image=$(fetch_image) || exit 1
+  mkdir -p "$D/guests/golden"
+  rm -f "$D/ssh/known_hosts"
+  local log=$D/guests/golden/create.log try
+  lume create golden --os macOS --ipsw "$image" --storage "$VMS" --network nat --cpu "${MAC_GUEST_CPU:-4}" \
+    --memory "${MAC_GUEST_MEMORY:-8GB}" --disk-size "${MAC_GUEST_DISK:-60GB}" >"$log" 2>&1 </dev/null ||
+    { tail -5 "$log" >&2; die "Lume could not install macOS"; }
+  # Lume's own check of the finished guest fails now and then (a password prompt in the text it compares), and
+  # `create --unattended` then deletes the guest. The set-up alone keeps it and may run again.
+  for try in 1 2 3; do
+    lume setup golden --unattended tahoe --storage "$VMS" >>"$log" 2>&1 </dev/null && break
+    say "set-up try $try failed: $(tail -1 "$log")"
+    [ "$try" -lt 3 ] || die "Lume could not set up the golden guest ($log)"
+  done
+  boot golden 0 || die "the golden guest did not start"
+  prepare_golden || exit 1
+  halt golden || die "the golden guest did not stop"
+  trap - EXIT
+  drop_hold golden
+  echo "golden guest ready"
+}
+drop_golden() {
+  halt golden
+  lume delete golden --force --storage "$VMS" >/dev/null 2>&1
+  rm -rf "${VMS:?}/golden" "${D:?}/guests/golden/pid"
+  drop_hold golden
+}
+
+start_locked() {
+  local name=$1 count made= first
+  [ -d "$VMS/golden" ] || die "no golden guest on this Mac (mac-guest create)"
+  [ -z "$(own_pid "$name")" ] || die "$name runs already"
+  count=$(count_guests) || die "cannot read the process list, so nothing is started"
+  [ "$count" -lt "$LIMIT" ] || refuse "$count guests run on this Mac and $LIMIT is the limit; $name was not started"
+  first=$(take_hold "$name" $$) || exit $?
+  if [ ! -d "$VMS/$name" ]; then
+    made=1
+    mkdir -p "$D/guests/$name"
+    lume clone golden "$name" --source-storage "$VMS" --dest-storage "$VMS" >"$D/guests/$name/clone.log" 2>&1 ||
+      { cat "$D/guests/$name/clone.log" >&2; remove "$name"; die "cannot clone the golden guest"; }
+  fi
+  if ! boot "$name" "$count"; then
+    if [ -n "$made" ]; then remove "$name"; else drop_hold "$name"; fi
+    die "$name did not start"
+  fi
+  # From here the hold is the guest's: it ends when the guest does, however that happens.
+  take_hold "$name" "$(own_pid "$name")" >/dev/null
+  "$HOLD" release "$first" >/dev/null 2>&1
+}
+
+remove() {
+  lume delete "$1" --force --storage "$VMS" >/dev/null 2>&1
+  rm -rf "${VMS:?}/$1" "${D:?}/guests/$1"
+  drop_hold "$1"
+}
+
+cmd=${1:-}
+[ $# -gt 0 ] && shift
+[ "$(uname)" = Darwin ] || die "guests run on a Mac only"
+case $cmd in
+  create)
+    image=
+    [ "${1:-}" = --ipsw ] && { image=${2:-}; [ -f "$image" ] || usage "--ipsw needs a file"; }
+    exec lockf -k -t 5 "$LOCK" "$SELF" __create "$image"
+    ;;
+  start)
+    check_name "${1:-}"
+    [ "$1" != golden ] || usage "the golden guest is only cloned, never run"
+    lockf -k -t 120 "$LOCK" "$SELF" __start "$1" || exit $?
+    wait_ssh "$1" || die "$1 is left as it is: mac-guest wipe $1"
+    ;;
+  ssh | put | get)
+    check_name "${1:-}"
+    name=$1
+    shift
+    known "$name"
+    ip=$(address "$name")
+    [ -n "$ip" ] || die "$name has no address; is it running?"
+    SSH_OPTS+=(-o StrictHostKeyChecking=yes -o BatchMode=yes)
+    case $cmd in
+      ssh) exec ssh "${SSH_OPTS[@]}" "lume@$ip" "$@" ;;
+      put)
+        [ $# -ge 2 ] || usage "put NAME FILE... DIR"
+        exec scp -q "${SSH_OPTS[@]}" -r "${@:1:$#-1}" "lume@$ip:${!#}"
+        ;;
+      get)
+        [ $# -eq 2 ] || usage "get NAME FILE DIR"
+        exec scp -q "${SSH_OPTS[@]}" -r "lume@$ip:$1" "$2"
+        ;;
+    esac
+    ;;
+  stop)
+    check_name "${1:-}"
+    known "$1"
+    halt "$1" || die "$1 did not stop"
+    drop_hold "$1"
+    ;;
+  wipe)
+    check_name "${1:-}"
+    known "$1"
+    halt "$1" || die "$1 did not stop, so nothing was deleted"
+    remove "$1"
+    ;;
+  list)
+    for dir in "$VMS"/*/; do
+      [ -d "$dir" ] || continue
+      name=$(basename "$dir")
+      if [ -n "$(own_pid "$name")" ]; then echo "$name running $(address "$name")"; else echo "$name stopped"; fi
+    done
+    count=$(count_guests) || die "cannot read the process list"
+    echo "running on this Mac: $count of $LIMIT"
+    ;;
+  __create) create_locked "$1" ;;
+  __start) start_locked "$1" ;;
+  *) usage "create | start | ssh | put | get | stop | wipe | list (the head of this file says how)" ;;
+esac

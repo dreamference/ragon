@@ -157,6 +157,14 @@ Some of the launcher's tests are `#[ignore]` because they need a real machine: t
 
 A new ignored test of the join's proofs is added to the list there; `tests/test_box_proofs.py` fails until it is.
 
+## A clean Mac in a guest
+
+`scripts/macos/vm/mac-guest` keeps throwaway macOS guests on our own Macs, for install, update and uninstall runs during development, so these runs need no whole Mac. `create` makes one golden guest per Mac, `start NAME` clones it, `ssh`, `put` and `get` reach it, and `wipe NAME` deletes it. `scripts/macos/vm/clean-install-cycle.sh KIT NODE` is one whole client run.
+
+- The script refuses a third running guest on a Mac with exit 75, whoever started the other two, and any guest beside a timing hold of `mac-hold`. A guest is reached from its own Mac only; the one exception is `create`, while Lume's VNC server with a random password is open to the Mac's network. These limits are the owner's: do not go round the script.
+- Put no secret and no Apple account into a guest.
+- A guest has no node's GPU engine and sees no node announcements: name the node by its address.
+
 ## A failing test for an open bug
 
 A failing test for a bug is written first, by a different job than the fix, and lands on the release line at once, marked expected-to-fail with the bug number. It fails for the reported reason, not any error. Add one line `<issue number> <repo path>::<test name>` to `tests/known_bugs.txt` (the name is the function, `Class::function` in a Python class, or the TypeScript title); the fix removes the mark and the line together. The mark forms:
