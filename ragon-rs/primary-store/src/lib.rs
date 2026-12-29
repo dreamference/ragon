@@ -551,9 +551,11 @@ fn publish(
     Ok(())
 }
 
-/// Only the upstream test build and its test runner use the original Codex storage.
+/// Only the upstream test build and its test runner use the original Codex storage. A release build
+/// never does, also when the switch is set where it is compiled and where it runs.
 pub fn upstream_test_store() -> bool {
-    option_env!("RAGON_UPSTREAM_TESTS") == Some("1")
+    cfg!(debug_assertions)
+        && option_env!("RAGON_UPSTREAM_TESTS") == Some("1")
         && std::env::var("RAGON_UPSTREAM_TESTS").as_deref() == Ok("1")
 }
 
