@@ -1,4 +1,4 @@
-"""An instance whose container cannot be made ready is recorded as an error, with an empty patch."""
+"""An instance whose container cannot be made ready is recorded as an error, without a prediction."""
 
 import pytest
 
@@ -32,16 +32,16 @@ def failed_preparation(bench, monkeypatch, which):
         ("PREPARE_SCRIPT", "preparing /testbed failed (5)"),
     ],
 )
-def test_a_testbed_that_cannot_be_scrubbed_or_prepared_ends_in_error_with_no_patch(
+def test_a_testbed_that_cannot_be_scrubbed_or_prepared_ends_in_error_without_a_prediction(
     bench, monkeypatch, script, words
 ):
     state, predictions = failed_preparation(bench, monkeypatch, script)
     assert state["status"] == "error"
     assert any(words in note and "tree: broken" in note for note in state["notes"])
-    assert [p["model_patch"] for p in predictions] == [""]
+    assert predictions == []
 
 
-def test_a_runner_bug_ends_the_instance_in_error_and_still_removes_its_container(
+def test_a_pre_agent_runner_error_leaves_no_prediction_and_removes_the_container(
     bench, monkeypatch
 ):
     def broken(self, state):
@@ -53,7 +53,7 @@ def test_a_runner_bug_ends_the_instance_in_error_and_still_removes_its_container
     state = store.state(INSTANCE)
     assert state["status"] == "error"
     assert "runner error: bug in the runner" in state["notes"]
-    assert [p["model_patch"] for p in store.predictions()] == [""]
+    assert store.predictions() == []
     assert any(call[:2] == ["rm", "-f"] for call in bench["docker"].calls)
 
 
@@ -79,5 +79,5 @@ def test_a_container_that_does_not_start_ends_in_error_before_any_script_runs(be
     state = store.state(INSTANCE)
     assert state["status"] == "error"
     assert "docker run failed: no space" in state["notes"]
-    assert [p["model_patch"] for p in store.predictions()] == [""]
+    assert store.predictions() == []
     assert not any(call[0] == "exec" for call in bench["docker"].calls)

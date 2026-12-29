@@ -35,7 +35,7 @@ def test_a_run_naming_an_instance_the_dataset_lacks_is_refused_before_any_contai
     assert not any(call[0] == "run" for call in bench["docker"].calls)
 
 
-def test_an_image_that_cannot_be_pulled_is_recorded_as_an_error_with_an_empty_prediction(
+def test_an_image_that_cannot_be_pulled_is_recorded_as_an_error_without_a_prediction(
     monkeypatch, capsys
 ):
     store = SweBenchRunStore("2020-10-05-a")
@@ -52,7 +52,7 @@ def test_an_image_that_cannot_be_pulled_is_recorded_as_an_error_with_an_empty_pr
     SweBenchRunner._run_one(instance)
     assert started == []
     assert store.state("a__a-1")["status"] == "error"
-    assert [(p["instance_id"], p["model_patch"]) for p in store.predictions()] == [("a__a-1", "")]
+    assert store.predictions() == []
     assert "the image could not be pulled" in capsys.readouterr().out
 
 
