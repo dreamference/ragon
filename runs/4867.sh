@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # est_minutes=25 needs=none platform=linux scope=shared kit=none
-# covers: service bind and publication advice, a long node leave reason, and the memory guard between launches
+# covers: service bind and publication advice, web port retry, image search settings, node leave, and the memory guard
 set -euo pipefail
-[[ -n ${RUN_REPO:-} ]] || exit 1
-source "$RUN_REPO/runs/common.bash" || exit 1
-start_run 4867 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+fail() { exit 1; }
+[[ -n ${RUN_REPO:-} ]] || fail
+source "$RUN_REPO/runs/common.bash" || fail
+start_run 4867 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || fail
 
 copy_source ragon-rs contracts dreamference sidecars/voice
 rm "$fixture/source/ragon-rs/Cargo.toml"
@@ -31,6 +32,10 @@ RUST
     cd "$fixture/source/ragon-rs"
     cargo build --manifest-path remote-node/Cargo.toml --example cluster_node
     cargo build --manifest-path web/Cargo.toml --example sidecar_conformance
+    cargo test --manifest-path web/Cargo.toml --test primary_only \
+        a_single_node_retries_when_its_port_is_taken -- --exact \
+        2>&1 | tee "$RUN_EVIDENCE/web-retry.log"
+    expect_cargo_pass "$RUN_EVIDENCE/web-retry.log" a_single_node_retries_when_its_port_is_taken || fail
     cargo build --manifest-path chat/Cargo.toml --example service_ports --bin ragon-kakao-relay
     cargo build --manifest-path watchdog/Cargo.toml --bin ragon-primary-watchdog
     cargo build --manifest-path names/Cargo.toml --bin ragon-names-service
@@ -61,10 +66,10 @@ export RAGON_SIGNAL_BINARY="$built/ragon-signal" RAGON_IMAGE_SEARCH_BINARY="$bui
 export RAGON_KAKAO_RELAY_BINARY="$built/ragon-kakao-relay" RAGON_VOICE_BINARY="$fixture/voice/bin/ragon-voice"
 export RAGON_PRIMARY_WATCHDOG_BINARY="$built/ragon-primary-watchdog"
 
-use_empty_docker || exit 1
-prepare_run_python || exit 1
+use_empty_docker || fail
+prepare_run_python || fail
 cd "$RUN_REPO"
-run_pytest 49 \
+run_pytest 51 \
     tests/test_service_port_conflicts.py::test_occupied_service_port \
     tests/test_service_port_conflicts.py::test_occupied_second_port \
     tests/test_service_port_conflicts.py::test_auto_port_exhaustion \
@@ -78,6 +83,7 @@ run_pytest 49 \
     tests/test_native_service_port_conflicts.py::test_native_doors_unwind_together \
     tests/test_native_service_port_conflicts.py::test_watchdog_with_occupied_status_port \
     tests/test_native_service_port_conflicts.py::test_web_startup_with_occupied_public_http \
+    tests/test_image_search_service.py::test_serve_reads_the_secret_file_and_binds_the_configured_host \
     tests/test_node_leave.py::test_a_leave_that_stops_halfway_is_repeated \
     tests/test_advisor_serve_only.py::test_a_stop_leaves_the_guard_of_a_server_that_another_command_starts
 finish_run
