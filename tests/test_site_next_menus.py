@@ -377,6 +377,9 @@ out.anchorAndQuery = runPage({ pathname: "/", search: "?ref=docs", hash: "#bench
 out.indexAnchor = runPage({ pathname: "/index.html", hash: "#fit", languages: ["de-DE", "en-US"] }).replaced;
 // 2. Old install anchor redirect after lang.js still reaches the install docs page.
 out.legacyInstall = runPage({ pathname: "/en/", hash: "#install-macos", languages: ["en-US"] }).replaced;
+// An old install link on the root is one navigation to the docs, with the incoming query.
+out.rootLegacy = runPage({ pathname: "/", search: "?ref=docs", hash: "#install-macos", languages: ["en-US"] }).replaced;
+out.rootInstall = runPage({ pathname: "/index.html", hash: "#install", languages: ["de-DE"] }).replaced;
 // 3. Picked language wins over browser preference (both front page and subpage language switchers).
 const shared = {};
 const dePage = runPage({ pathname: "/de/", languages: ["de-DE"], storage: shared });
@@ -423,6 +426,10 @@ process.stdout.write(JSON.stringify(out));
         assert res["anchorAndQuery"] == ["/en/?ref=docs#benchmarks"], script_path
         assert res["indexAnchor"] == ["/de/#fit"], script_path
         assert res["legacyInstall"] == ["/docs/get-started/installation/#install-macos"], script_path
+        assert res["rootLegacy"] == [
+            "/docs/get-started/installation/?ref=docs#install-macos"
+        ], script_path
+        assert res["rootInstall"] == ["/docs/get-started/installation/"], script_path
         assert res["storedAfterEnClick"] == "en", script_path
         assert res["logoAfterEnChoice"] == ["/en/#features"], script_path
         assert res["afterPrivacyChoice"] == ["/fr/?from=nav#companies"], script_path
