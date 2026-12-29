@@ -39,7 +39,7 @@ when this machine cannot find it.";
 
 /// A 404 for the route itself, not for a code or a host: a primary with remote control off (the
 /// default), a secondary, and a gate without these routes all answer so.
-const NOT_SERVED: &str = "Remote control through the node is not available at that address: it is switched off there (the default), or the address is not the primary's. To switch it on, set remote_sessions = true under [features] in the primary's agent configuration (~/.ragon/config.toml), then restart its server (ragon server stop and ragon server start).";
+const NOT_SERVED: &str = "Remote control through the node is not available at that address: it is switched off there (the default), or the address is not the primary's. If it is off on the primary, set remote_sessions = true under [features] in the primary's agent configuration ($CODEX_HOME/config.toml if its server is started with CODEX_HOME set, else ~/.ragon/config.toml), then restart its server there (ragon-admin server stop and then ragon-admin server start).";
 
 /// What the command line asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
