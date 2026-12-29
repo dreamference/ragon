@@ -94,7 +94,8 @@ check_3561() {
 check_3563() {
     python_tests home-sockets test_sandbox_host_sockets.py \
         test_the_sockets_of_the_ragon_home_are_listed_where_their_owners_keep_them \
-        test_sandboxed_command_refuses_host_control_sockets_only_at_airgapped_on
+        'test_sandboxed_command_refuses_host_control_sockets_only_at_airgapped_on[False]' \
+        'test_sandboxed_command_refuses_host_control_sockets_only_at_airgapped_on[True]'
 }
 
 # #3750: an offline tool server is alone, or it is not started.
