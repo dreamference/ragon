@@ -153,7 +153,7 @@ What belongs to the system or to others (Docker, Avahi, the graphics driver) is 
 
 - **S2.1.** A node MUST have exactly one Ragon service, and every running Ragon process that is not a user's belongs to it. Test: `ragon-rs/supervisor/tests/service_one.rs::every_part_belongs_to_the_one_service`.
 - **S2.2.** The supervisor MUST start, watch, limit, restart and stop every part, itself or through that part's helper definition, and no part starts another part. Test: `ragon-rs/supervisor/tests/service_children.rs::only_the_supervisor_starts_a_part`.
-- **S2.3.** When the supervisor stops or dies, every part MUST be gone within 60 seconds, 30 of them for running answers (S8.9); when the supervisor was killed, within 30. Test: `ragon-rs/supervisor/tests/service_children.rs::a_killed_supervisor_leaves_no_part`.
+- **S2.3.** When the supervisor is stopped, every part MUST be gone within 60 seconds, 30 of them for running answers (S8.9); when it dies or is killed, within 30. Test: `ragon-rs/supervisor/tests/service_children.rs::a_killed_supervisor_leaves_no_part`.
 - **S2.4.** A part that fails MUST NOT stop another part, except one that names it as needed (§2.3). Test: `ragon-rs/supervisor/tests/service_children.rs::one_failed_part_leaves_the_others`.
 - **S2.14.** A helper definition MUST be on the release's list and leave no process running unless the service or an administrator has asked for one. Test: `ragon-rs/supervisor/tests/service_one.rs::a_helper_runs_nothing_by_itself`.
 - **S2.15.** A supervisor that is stopped as a whole, or whose main loop has not moved for 60 seconds, MUST be ended and started again on each of the three systems. Test: `ragon-rs/supervisor/tests/service_one.rs::a_stopped_supervisor_is_ended_and_started_again`.
@@ -267,14 +267,14 @@ Remote access     ready     connected
 | ask for a job as a paired user (§6) | become that user, or root |
 | | read a home, a repository, a keychain; use `sudo` |
 
-- **S3.4.** The rights MUST be set by the system's own means, and a check at every start compares what is in force with this table. A right too many stops the start with one sentence; the one exception is a home that was made later (below). Test: `tests/test_ragon_service_account.py::test_a_right_too_many_stops_the_start`.
+- **S3.4.** The rights MUST be set by the system's own means, and a check at every start compares what is in force with this table. A right too many stops the start with one sentence. Test: `tests/test_ragon_service_account.py::test_a_right_too_many_stops_the_start`.
 - **S3.5.** Once a setup, an update or an uninstall has ended, no process of Ragon MUST stay running as root or as the system account of Windows. Test: `tests/test_ragon_service_account.py::test_no_ragon_process_stays_as_root`.
 
 How it is done on Linux: `NoNewPrivileges=yes`, so nothing the service starts can gain rights through a `setuid` program such as `sudo` [D25]; `ProtectHome=yes`, so `/home`, `/root` and `/run/user` are "inaccessible and empty" for it [D25]; `ProtectSystem=strict`, which makes the rest read-only, with the folders of §4 as the only writable ones; `CapabilityBoundingSet=` empty. `ProtectHome` knows only these three folders. So setup reads every account's home from the system's list of accounts and names each one that lies elsewhere in `InaccessiblePaths=`.
 
 On the Mac and on Windows nothing is built on the rights that a home has by default; they differ from machine to machine. Setup puts one entry on each home folder of the machine that refuses the service account, and writes it into its record (S8.2), so that uninstall takes it away. It closes everything below, because the way there goes through that folder **(guess for both systems, measured in step N1)**. The parts of the Mac run besides under Seatbelt profiles that deny every home by its real path; the supervisor itself does not, because a program in one profile cannot start another in a second one **(guess)**.
 
-A home that is made later has no such entry until an administrator runs one `ragon-admin` command. The next start of the service finds the home and names that command in the status. It does not stop, because no start waits for a person (S11.21); this is the one exception to S3.4. Until the command has run, every part is still kept out by its own profile or token, and only the supervisor, which takes no path from a request, lacks its second barrier. The status says that S1.2 is not met for that home. An open file that a person's own process hands over (S12.10) is the only thing of a home that the service ever gets.
+The OS must deny the supervisor and each part access to newly created homes from creation, including while the service is running. N1 fails on a platform until this works unattended. The tests are those of S1.2 and S1.5 (§16.3); how it can be done on each system is question Q12. An open file that a person's own process hands over (S12.10) is the only thing of a home that the service ever gets.
 
 On a Windows machine that belongs to a domain, the service shows itself on the network as the computer [D27]. A share that lets the computer in would let the service in; setup says so there, and a part without an outward row (§9) opens no share.
 
@@ -959,7 +959,7 @@ One model is spread over three Macs, one stage each. There is no root process an
 | Account | `_ragon`, that of the installed node; setup makes it where it is missing | the same |
 | Program | the stage program itself; on the first Mac its front, which starts the stage for a question | the same |
 | The Mac's model server | setup unloads the job `ai.dreamference.ragon-node` and records that; `remove` loads it again | the role decides (S13.10) |
-| Rules that hold | all of §13 except S13.10 to S13.12 and S13.18 | all of §13 except S13.17 and S13.19 |
+| Rules that hold | rules delivered by this step or earlier, except S13.10 to S13.12 and S13.18 | rules delivered by this step or earlier, except S13.17 and S13.19 |
 
 The first form is A1 word for word, and it is what the measurement [M4] proposes. The second follows from B2, the later answer. The step that ends the first form is **N1**, whichever release E2 comes in. If E2 slips and N1 is in before it, the first form is never built and the stage is a child from its first day (question Q10).
 
@@ -1251,8 +1251,8 @@ The rows stand in the order of building. **Needs** names the steps whose work th
 |---|---|---|---|---|---|---|---|
 | **First: the Mac advisor** | | | | | | | |
 | E1 | What §13.2 and §10.4 leave open, above all the released stage program as a boot job with a long stream, and a long prompt with nobody signed in | none | #5437 | 0.9.12 or 0.9.13 | S13.3 | Two Macs, one on macOS 27.3.1 and one with automatic sign-in switched off: at least 17 connections for each state, one state with nobody signed in for ten minutes, the list of sessions recorded all the while | job files that the script writes and takes away |
-| E2 | The stage's own system job, pairing by a compared code, the choice of the link, the weights of a stage | E1 | #5437; the pairing code is shared with N4 | 0.9.12 if proven in time, else 0.9.13 | S13.17, S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers on the temporary port 7611 | none |
-| E3 | Status over the stage link; removal, with a comparison like that of S8.17 for what E2 makes | E2 | #5437 | as E2 | S13.41 | Status during an answer: the same tokens. After `remove`: no job, key, listener or file of the stage is left, and the node's job runs again | the comparison covers the stage only, by the install record that the Mac has today; N1 widens it to the machine |
+| E2 | The stage's own system job before N1, the supervisor's stage child from N1 on (§13.1); pairing by a compared code, the choice of the link, the weights of a stage | E1 | #5437; the pairing code is shared with N4 | 0.9.12 if proven in time, else 0.9.13 | S13.17 before N1, S13.12 from N1 on; S13.21 | Three Macs with Remote Login off are set up by three commands; after a restart of all three, nobody signed in, the chain answers on the temporary port 7611. Before N1, test the standalone job and restore the node job on removal. From N1, test the supervisor's stage child, remove the role and verify the node service keeps running. Use the existing stage transport until E8. | none |
+| E3 | Status over the stage link; removal, with a comparison like that of S8.17 for what E2 makes | E2 | #5437 | as E2 | S13.41 | Status during an answer: the same tokens. After `remove`: no job, key, listener or file of the stage is left. Before N1, test the standalone job and restore the node job on removal. From N1, test the supervisor's stage child, remove the role and verify the node service keeps running. Use the existing stage transport until E8. | the comparison covers the stage only, by the install record that the Mac has today; N1 widens it to the machine |
 | **0.9.13** | | | | | | | |
 | N1 | The account, folders, keys, logs, `parts.json`, the supervisor on Linux and its watcher on all three systems, one status; setup, control and uninstall of a clean machine (§8.1, §8.2, §8.5); the air gap's level (S9.2, S9.3, S9.8); the advisor stages that exist by then on Macs and Windows nodes become children | none; for the part on a Mac's stage E2, if it is in | #5439; the stages #5437 | 0.9.13 | S2.1 | One of each system: set up on a clean machine, restarted, nobody signed in, the status answers; a killed part comes back; a stopped supervisor is ended and comes back; uninstalled, also after a half-made setup, and the comparison is empty. A Mac with the own job of E2: updated, one stage runs, as a child | a small test program as the part; on Linux no model |
 | E4 | The ledger, the watch and the order at boot | N1 | #5441 | 0.9.13 | S11.2 | One of each: a load past the budget is refused, a forced shortage ends the large child only | a test program that takes memory on command is the large child; the same proof runs with the real engines in E6 and E7 |
@@ -1299,7 +1299,7 @@ The first count of all ports of a node is N12's, because only then the last old 
 | Ports 7611 to 7614 and 18930 | the engine link before it enters by the door | E10 |
 | The switch `[features] ragon_service` | on Linux the service is not yet for everybody | N12 |
 
-- **S16.2.** A step MUST NOT land while a port, a job or a path that this table gives to it is still there, or while it opens one that the table does not name. Test: `tests/test_ragon_service_gate.py::test_each_step_ends_what_the_table_gives_it`.
+- **S16.2.** A step MUST NOT land while a port, a job or a path that this table gives to it is still there, or opens a network listener other than the configured door, the discovery exception of S16.1, or a temporary listener allowed at that step. Test: `tests/test_ragon_service_gate.py::test_each_step_ends_what_the_table_gives_it`.
 
 ### 16.3 Cases in which a test has to be red
 
@@ -1307,9 +1307,9 @@ A test that only sees the good case proves little. These rules need more than on
 
 | Rule | Red when |
 |---|---|
-| S1.2, S1.5, S2.8 | one identity gets in: the supervisor, or a single part; by a home's path, a link, a home in an unusual place, a second mount |
+| S1.2, S1.5, S2.8 | one identity gets in: the supervisor, or a single part; by a home's path, a link, a home in an unusual place, a second mount, a home created after the service has started |
 | S2.2 | a part is not limited, or not restarted, or not stopped, or was started by another part |
-| S2.3 | a killed supervisor leaves a program, or a container; a stop cuts a running answer before 30 seconds; a stop takes longer than 60 |
+| S2.3 | a killed supervisor leaves a program, or a container; a stop cuts a running answer before 30 seconds; a stop takes longer than 60. After supervisor death, fail if any part, including an indirect container, remains at the 30-second deadline. |
 | S2.6 | the service account can change the program; the definition; a folder above either |
 | S5.30, S6.8, S6.17 | a second person, a second peer or a newly bound account reads a job; sees it in the list; cancels it. Both jobs run at the same time |
 | S6.5 | one limit is missing: memory, time, number of processes |
@@ -1351,6 +1351,7 @@ None of them reopens an answer. Each has a default that holds until the owner an
 9. **Q9. Programs that send no key.** From the network they are served until 1.0 today. With one checked door (B12) they are refused as soon as step N2 is in. *Default:* refused, with one sentence that names `ragon login` and the API keys. On the node itself the paths that hold nothing of a person stay open without a sign-in before 1.0 (S5.30). Two kinds of caller can never carry Ragon's sign-in, Matrix apps and the servers of messengers; the door passes them to their one bridge, which checks them (S5.24).
 10. **Q10. The stage's own job, or a child of the supervisor.** A1 says that the stage itself is the system service; B2, the later answer, says that one supervisor starts every part. *Default:* both, one after the other. In 0.9.12, if it is proven in time, the stage has a system job of its own; from the supervisor's step N1 on it is the supervisor's child, and the update changes that without a new setup (§13.1). If the stage slips to 0.9.13 and N1 is in first, it is a child from the start.
 11. **Q11. Paired peers with the air gap on.** An earlier answer (FRONTDOOR R50) let traffic inside the cluster go on; B14 says that the service then opens nothing outward. *Default:* B14 as it is written: no connection to a peer, so a primary answers with its own model and a split advisor rests; the announcement on the local link stays. If the owner wants the cluster to go on, one line of `egress.json` and S9.6 and S9.8 change.
+12. **Q12. A home that is made while the service runs.** It has to be closed to the service from its creation, with no person involved (§3.2, S1.2). Not shown yet: on the Mac and on Windows, that an entry on the folder in which homes are made passes to a new home and stays there; on all three, how a new home outside the usual folders is closed, which on Linux `ProtectHome` does not cover. What if a system cannot do it? *Default:* the rule stands without an exception. N1 measures it on each system and does not land on one where it fails; the finding comes back to the owner.
 
 ## Sources
 
