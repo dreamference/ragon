@@ -284,9 +284,9 @@ describe("Ask folders", () => {
     fs.writeFileSync(path.join(root, "outside"), "D:\\Other\\question");
     expect(() => writeUpload(root, { ...upload, thread: "outside" })).toThrow(/not one/);
     const { isDirectAskChild } = await import("./ask");
-    const windowsRoot = "C:\\Users\\Example\\.ragon\\ask";
-    expect(isDirectAskChild(windowsRoot, "c:\\users\\example\\.RAGON\\Ask\\q-1", path.win32)).toBe(true);
-    expect(isDirectAskChild(windowsRoot, "C:\\Users\\Example\\.ragon\\ask-old\\q-1", path.win32)).toBe(false);
+    const windowsRoot = "C:\\Users\\User\\.ragon\\ask";
+    expect(isDirectAskChild(windowsRoot, "c:\\users\\user\\.RAGON\\Ask\\q-1", path.win32)).toBe(true);
+    expect(isDirectAskChild(windowsRoot, "C:\\Users\\User\\.ragon\\ask-old\\q-1", path.win32)).toBe(false);
   });
 
   it("take attachments within the caps, under safe names, never over a file", () => {
