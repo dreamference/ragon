@@ -4,5 +4,5 @@ diff --git a/codex-rs/cli/src/debug_sandbox.rs b/codex-rs/cli/src/debug_sandbox.
 @@ -421,3 +421,3 @@
                  [flag, policy, ..] if flag.as_str() == "-p" => {
 -                    policy.push_str("\n(deny file-ioctl (ioctl-command TIOCSTI))");
-+                    policy.push_str(ragon_launcher::seatbelt_rule::terminal_input());
++                    policy.push_str(ragon_launcher::seatbelt_rule::terminal_rule()?);
                  }
