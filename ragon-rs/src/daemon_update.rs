@@ -257,7 +257,8 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
     if home.join("packages").canonicalize().is_ok_and(|packages| ragon.starts_with(packages)) {
         bail!("run this with the installed ragon, not with the daemon's own copy");
     }
-    let ragon = as_named(&ragon, |path| path.canonicalize());
+    // What the answer, the script's PATH and the restarted daemon, which tells the name it was started by, call it.
+    let named = as_named(&ragon, |path| path.canonicalize());
     let host = crate::node::resolve_host(false).await?;
     let primary = auth::commands::connect(&host, home).await?;
     if auth::plain_to_another_machine(&primary.gate) {
@@ -267,12 +268,12 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
         bail!("{} hands out no updates: they are switched off there. Nothing was changed.", primary.primary_name());
     };
     let before = version_of(&ragon);
-    run_script(&script, home, &ragon)?;
+    run_script(&script, home, &named)?;
     let installed = version_of(&ragon);
 
     let selected = package_selected(home);
     let answer = |status: &str, running: Option<String>, message: String| {
-        json!({ "status": status, "managedCodexPath": ragon, "installedVersion": installed, "runningVersion": running, "message": message })
+        json!({ "status": status, "managedCodexPath": named, "installedVersion": installed, "runningVersion": running, "message": message })
     };
     let changed = |changed: bool| if changed { "updated" } else { "noUpdate" };
     let daemon = daemon(home).await;
@@ -304,7 +305,7 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
             if selected {
                 drop_selection(home).await?;
             }
-            let running = restart(&ragon).context("ragon is updated, but the daemon did not restart; `ragon app-server daemon restart` tries again")?;
+            let running = restart(&named).context("ragon is updated, but the daemon did not restart; `ragon app-server daemon restart` tries again")?;
             Ok(answer(changed(true), running, "The daemon was restarted and runs the installed ragon.".into()))
         }
     }
@@ -333,26 +334,39 @@ fn elevated() -> std::io::Result<bool> {
     if read == 0 { Err(std::io::Error::last_os_error()) } else { Ok(elevation.TokenIsElevated != 0) }
 }
 
-/// The installed `ragon` as the answer, the script's PATH and the restart name it.
-fn as_named(ragon: &Path, _resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> PathBuf {
-    crate::uninstall::strip_verbatim(ragon)
+/// The installed `ragon` as other programs know it: without the prefix of a resolved path on Windows, where that name
+/// leads to the same file; `resolve` says where a name leads.
+fn as_named(ragon: &Path, resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> PathBuf {
+    let plain = crate::uninstall::strip_verbatim(ragon);
+    if resolve(&plain).is_ok_and(|found| found == ragon) { plain } else { ragon.to_path_buf() }
 }
 
-/// A version the daemon gave, as `ragon --version` shows it: Cargo's stamp of a patch release
-/// (`0.9.8+1`, a candidate's `0.9.9-rc.1+2`) is the release `0.9.8.1` (`0.9.9.2-rc.1`).
+/// A version the daemon gave, as a build from source shows its own.
 fn as_shown(version: &str) -> String {
-    let Some((release, fourth)) = version.split_once('+').filter(|(_, fourth)| fourth.parse::<u64>().is_ok()) else {
-        return version.to_string();
-    };
-    match release.split_once('-') {
-        Some((release, candidate)) => format!("{release}.{fourth}-{candidate}"),
-        None => format!("{release}.{fourth}"),
-    }
+    crate::update::release_form(version).unwrap_or_else(|| version.to_string())
 }
 
-/// Whether the daemon's version is the installed one.
+/// A patch release's numbers, its candidate and its fourth number, in Cargo's stamp (`0.9.8+1`, `0.9.9-rc.1+2`) or in
+/// the release's own form (`0.9.8.1`, `0.9.9.2-rc.1`); `None` for any other version.
+fn patch_release(version: &str) -> Option<(&str, &str, u64)> {
+    let (rest, stamp) = version.split_once('+').map_or((version, None), |(rest, stamp)| (rest, Some(stamp)));
+    let (numbers, candidate) = rest.split_once('-').unwrap_or((rest, ""));
+    let (release, fourth) = match stamp {
+        Some(stamp) => (numbers, stamp),
+        None => {
+            let (third, _) = numbers.match_indices('.').nth(2)?;
+            (&numbers[..third], &numbers[third + 1..])
+        }
+    };
+    Some((release, candidate, fourth.parse().ok()?))
+}
+
+/// Whether the daemon's version is the installed one. The daemon gives Cargo's stamp, the installed program the release
+/// it was built as: the two spell a patch release differently.
 fn same_release(running: &str, installed: Option<&str>) -> bool {
-    installed == Some(running)
+    installed.is_some_and(|installed| {
+        installed == running || patch_release(installed).is_some_and(|release| patch_release(running) == Some(release))
+    })
 }
 
 /// The last word of `ragon --version`.
