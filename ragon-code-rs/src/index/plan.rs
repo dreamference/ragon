@@ -2060,6 +2060,62 @@ mod tests {
     }
 
     #[test]
+    fn linked_worktree_submodule_copy_can_read_its_git_directory() {
+        let (_source_dir, source) = make_repo(&[("src/lib.rs", "pub fn example() {}")]);
+        let (dir, main) = make_repo(&[("README", "superproject")]);
+        git(
+            &main.root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "add",
+                source.root.to_str().unwrap(),
+                "vendor",
+            ],
+        );
+        git(&main.root, &["commit", "-qm", "add vendor"]);
+        let root = dir.path().join("linked");
+        git(
+            &main.root,
+            &["worktree", "add", "--detach", root.to_str().unwrap()],
+        );
+        git(
+            &root,
+            &[
+                "-c",
+                "protocol.file.allow=always",
+                "submodule",
+                "update",
+                "--init",
+            ],
+        );
+        let repo = Repo { root, ..main };
+        let tools = Tools {
+            rust_analyzer: Some(("rust-analyzer".into(), "/usr/lib".into(), "/usr/bin".into())),
+            ..fake_tools(dir.path())
+        };
+        let run = run_for(
+            &repo,
+            &tools,
+            Target {
+                submodule: "vendor".into(),
+                ..Target::new(Kind::Executing, "rust-analyzer", "vendor")
+            },
+        );
+        let dirs = git_dirs(&repo.root.join("vendor"));
+        assert!(!dirs.is_empty());
+        for dir in dirs {
+            let real = dir.canonicalize().unwrap();
+            assert!(real.starts_with(repo.main_root.join(".git").canonicalize().unwrap()));
+            assert!(
+                run.spec.read_only.contains(&real),
+                "missing git directory {real:?}"
+            );
+        }
+    }
+
+    #[test]
     fn rust_in_a_submodule_is_indexed_from_a_copy_and_in_the_superproject_in_place() {
         let (dir, repo) = make_repo(&[
             ("own/Cargo.toml", "[package]\nname = \"own\"\n"),
