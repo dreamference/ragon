@@ -22,6 +22,8 @@ fail() { echo "FAIL: $*" >&2; exit 1; }
 
 fixture=$(mktemp -d) || fail "no temporary folder"
 git -C "$repo" archive "$head" desktop ragon-rs | tar -xmf - -C "$fixture" || fail "the head could not be unpacked"
+# Without the workspace manifest above it the web crate is its own workspace (as in runs/426.sh).
+rm -f "$fixture/ragon-rs/Cargo.toml"
 
 # vitest DIR FILE [NAME-FILTER]
 ui() {
