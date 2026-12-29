@@ -1,8 +1,9 @@
-"""The QA scripts accept the published `--version` line of a four-part release.
+"""The QA scripts accept the published `--version` line of a release.
 
 v0.9.8.1 was published printing Cargo's stamp, `ragon 0.9.8+1`, so the macOS, Linux and Windows
 QA failed a release that installed and updated correctly. Until every published release prints
-its own number, a check for `0.9.8.1` also accepts `0.9.8+1`, and nothing looser.
+its own number, a check for `0.9.8.1` also accepts `0.9.8+1`. Promoted candidates
+keep their build suffix, such as `ragon 0.9.12+g0123456789ab`.
 """
 
 import os
@@ -13,10 +14,13 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_node_gate_probes_amd import pairing, run_probe, update
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = [ROOT / "scripts" / "qa" / "macos_qa.sh", ROOT / "scripts" / "qa" / "desktop_linux_qa.sh"]
 WINDOWS = ROOT / ".github" / "workflows" / "windows-qa.yml"
+PACKAGE_CHANNELS = WINDOWS.with_name("package-channels.yml")
+CANDIDATE_LINE = "ragon 0.9.12+g0123456789ab"
 
 # `ragon --version | tail -1` of the published v0.9.8.1 binary and of a build that prints the release.
 PUBLISHED = "ragon 0.9.8+1"
@@ -27,6 +31,10 @@ ACCEPTED = [
     (FIXED, "0.9.8.1"),
     ("ragon 0.9.8", "0.9.8"),
     ("ragon 0.10.0", "0.10.0"),
+    ("ragon 0.9.12", "0.9.12"),
+    (CANDIDATE_LINE, "0.9.12"),
+    ("ragon 0.9.12.1+g0123456789ab", "0.9.12.1"),
+    ("ragon 0.9.12+1+g0123456789ab", "0.9.12.1"),
 ]
 REFUSED = [
     ("ragon 0.9.8", "0.9.8.1"),
@@ -36,6 +44,14 @@ REFUSED = [
     ("ragon 10.9.8+1", "0.9.8.1"),
     ("ragon 0.9.8+1 extra", "0.9.8.1"),
     ("ragon 0x9x8+1", "0.9.8.1"),
+    ("ragon 0.9.13+g0123456789ab", "0.9.12"),
+    ("ragon 0.9.12+g0123456789a", "0.9.12"),
+    ("ragon 0.9.12+g0123456789abc", "0.9.12"),
+    ("ragon 0.9.12+g0123456789az", "0.9.12"),
+    ("ragon 0.9.12+x0123456789ab", "0.9.12"),
+    ("ragon 0.9.12+g0123456789ab extra", "0.9.12"),
+    (CANDIDATE_LINE, "0.9.12.1"),
+    ("ragon 0.9.12+2+g0123456789ab", "0.9.12.1"),
     ("", "0.9.8.1"),
     ("absent", "0.9.8.1"),
 ]
@@ -63,13 +79,13 @@ def shows(script: Path, line: str, want: str) -> bool:
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 @pytest.mark.parametrize(("line", "want"), ACCEPTED)
 def test_the_release_and_its_published_form_pass(script, line, want):
-    assert shows(script, line, want)
+    assert shows(script, line, want), f"{script.name} rejected {line!r} for release {want}"
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
 @pytest.mark.parametrize(("line", "want"), REFUSED)
 def test_another_version_fails(script, line, want):
-    assert not shows(script, line, want)
+    assert not shows(script, line, want), f"{script.name} accepted {line!r} for release {want}"
 
 
 @pytest.mark.parametrize("script", SCRIPTS, ids=lambda p: p.name)
@@ -115,7 +131,63 @@ def test_the_windows_rule_in_powershell(line, want, expected, tmp_path):
     run = subprocess.run(
         ["pwsh", "-NoProfile", "-File", str(script)], capture_output=True, text=True, env=env
     )
-    assert run.stdout.strip() == ("yes" if expected else "no")
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == ("yes" if expected else "no"), (
+        f"Test-Version returned {run.stdout.strip()!r} for {line!r}, release {want}"
+    )
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the Homebrew check runs in Bash")
+def test_homebrew_accepts_the_promoted_candidate():
+    workflow = PACKAGE_CHANNELS.read_text(encoding="utf-8")
+    check = re.search(r'^ {12}installed="[^\n]*\n(.*?)^ {10}done$', workflow, re.M | re.S)
+    assert check, "could not find the Homebrew version check"
+    run = subprocess.run(
+        ["bash", "-ec", 'installed="$1"; version="$2"\n' + check[1], "_", CANDIDATE_LINE, "0.9.12"],
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, f"Homebrew rejected {CANDIDATE_LINE!r}: {run.stdout}{run.stderr}"
+
+
+@pytest.mark.skipif(shutil.which("pwsh") is None, reason="PowerShell is not installed here")
+def test_scoop_accepts_the_promoted_candidate(tmp_path):
+    workflow = PACKAGE_CHANNELS.read_text(encoding="utf-8")
+    check = re.search(r"^ {12}\$installed = [^\n]*\n(.*?)^ {10}\}$", workflow, re.M | re.S)
+    assert check, "could not find the Scoop version check"
+    script = tmp_path / "scoop-version.ps1"
+    script.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        "$installed = $env:QA_LINE\n"
+        "$version = '0.9.12'\n" + check[1],
+        encoding="utf-8",
+    )
+    run = subprocess.run(
+        ["pwsh", "-NoProfile", "-File", str(script)],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "QA_LINE": CANDIDATE_LINE},
+    )
+    assert run.returncode == 0, run.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the AMD node gate runs POSIX probes")
+@pytest.mark.parametrize("row", ["G3", "G18"])
+def test_amd_probe_accepts_the_promoted_candidate(tmp_path, row):
+    if row == "G3":
+        artifacts = {**pairing(False), "node.version": CANDIDATE_LINE + "\n"}
+    else:
+        artifacts = {
+            **update(False),
+            "updated.version": CANDIDATE_LINE + "\n",
+            "after-failure.version": CANDIDATE_LINE + "\n",
+            "failed-update.log": (
+                "Error: Ragon 0.9.13 was not installed, and version 0.9.12 is back: "
+                "it failed its health check\n"
+            ),
+        }
+    run = run_probe(tmp_path, row, artifacts, candidate="0.9.12")
+    assert run.returncode == 0, run.stderr
 
 
 # The releases page from 11-26 on: the 0.9.9 candidates sit above the latest release, 0.9.8.1.
