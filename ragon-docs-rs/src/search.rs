@@ -20,7 +20,7 @@ use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::collections::Collection;
-use crate::embed::{Embed, QUERY_PREFIX, from_blob};
+use crate::embed::{from_blob, Embed, QUERY_PREFIX};
 use crate::store::{self, is_cjk};
 
 /// RRF's k.
@@ -505,8 +505,9 @@ fn allowed_docs(conn: &Connection, filters: &Filters) -> Result<Option<HashSet<i
         .kind
         .as_ref()
         .map(|k| k.trim_start_matches('.').to_lowercase());
-    let mut stmt =
-        conn.prepare("SELECT id, path, kind, mtime_ns FROM documents WHERE status IN ('ok', 'refreshing')")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, path, kind, mtime_ns FROM documents WHERE status IN ('ok', 'refreshing')",
+    )?;
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -770,12 +771,10 @@ mod tests {
         let query = "Replacing punctured tires";
         let filters = Filters::default();
         let weight = crate::config::Settings::default().bm25_weight;
-        assert!(
-            searcher
-                .search(query, 1, &filters, None, weight)?
-                .hits
-                .is_empty()
-        );
+        assert!(searcher
+            .search(query, 1, &filters, None, weight)?
+            .hits
+            .is_empty());
         let answer = searcher.search(query, 1, &filters, Some(&embedder), weight)?;
         let hit = answer.hits.first().expect("expected a semantic match");
         assert_eq!((hit.rel.as_str(), hit.page), ("manual-b.pdf", Some(2)));

@@ -844,7 +844,12 @@ mod tests {
                 status("c.pdf"),
                 status("d.txt")
             ),
-            ("ok".into(), "refreshing".into(), "pending".into(), "ok".into())
+            (
+                "ok".into(),
+                "refreshing".into(),
+                "pending".into(),
+                "ok".into()
+            )
         );
     }
 }

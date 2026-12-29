@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
-use rusqlite::{Connection, params};
+use anyhow::{bail, Context, Result};
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 use crate::collections::Collection;
@@ -400,7 +400,9 @@ pub fn scan(
             Some((_, _, _, _, status)) if status == "unreadable" => {
                 discover::sniff(&candidate.abs, candidate.kind)
             }
-            Some((_, _, _, _, status)) if matches!(status.as_str(), "ok" | "pending" | "refreshing") => {
+            Some((_, _, _, _, status))
+                if matches!(status.as_str(), "ok" | "pending" | "refreshing") =>
+            {
                 std::fs::File::open(&candidate.abs)
                     .map(|_| ())
                     .map_err(|_| "unreadable")
