@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Exercise four actual guests on an already reserved Spark. Keep evidence in OUTPUT."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import subprocess
+import uuid
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    tool = Path(__file__).with_name("virt-spark")
+    batch = "check-" + uuid.uuid4().hex[:12]
+    print(f"batch={batch}", flush=True)
+
+    def invoke(*args):
+        return subprocess.check_output([tool, batch, *map(str, args)], text=True)
+
+    dirty = args.output / "dirty.sh"
+    dirty.write_text("test ! -e /root/virt-spark-marker\n"
+                     "touch /root/virt-spark-marker\ncat /etc/machine-id > receipt\n")
+    clean = args.output / "clean.sh"
+    clean.write_text("test ! -e /root/virt-spark-marker\n"
+                     "test \"$(uname -m)\" = aarch64\n"
+                     "test \"$(systemd-detect-virt --vm)\" = kvm\n"
+                     "cat /etc/machine-id > receipt\n")
+
+    def verify(slot):
+        invoke("snapshot", slot)
+        before = args.output / f"before-{slot}"
+        invoke("run-row", slot, dirty, before)
+        reset = invoke("reset", slot)
+        after = args.output / f"after-{slot}"
+        invoke("run-row", slot, clean, after)
+        if before.read_bytes() != after.read_bytes():
+            raise ValueError(f"Reset replaced guest identity in slot {slot}")
+        return {"slot": slot, "machine_id": after.read_text().strip(), "reset": reset.strip()}
+
+    try:
+        (args.output / "create.log").write_text(invoke("create", 4))
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            rows = list(pool.map(verify, range(1, 5)))
+        if len({r["machine_id"] for r in rows}) != 4:
+            raise ValueError("Guest machine IDs are not unique")
+        (args.output / "result.json").write_text(json.dumps(rows, indent=2) + "\n")
+    finally:
+        # A failed create may have created only the first few slots.
+        errors = []
+        for slot in range(1, 5):
+            name = f"spark-proof-{batch}-{slot}"
+            instances = json.loads(subprocess.check_output(
+                ["/snap/bin/lxc", "--project", "default", "query", "local:/1.0/instances"]))
+            if "/1.0/instances/" + name in instances:
+                result = subprocess.run([tool, batch, "remove", str(slot)])
+                if result.returncode:
+                    errors.append(name)
+        if errors:
+            raise RuntimeError(f"Cleanup pending for {errors}")
+
+
+if __name__ == "__main__":
+    main()
