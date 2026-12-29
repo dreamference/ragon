@@ -655,8 +655,21 @@ def test_a_node_leaves_only_for_the_primary_it_follows(paired):
     assert ask(good).returncode == 0
 
 
-def test_a_leave_that_stops_halfway_is_repeated(paired, tmp_path, monkeypatch):
+@pytest.mark.parametrize("warning", [False, True], ids=["plain", "ssh-warning"])
+def test_a_leave_that_stops_halfway_is_repeated(paired, tmp_path, monkeypatch, warning):
     """Even a long failure reason tells what happened before the next retry."""
+    if warning:
+        send = NodePairing.run
+
+        def run_with_warning(record, request, **kwargs):
+            result = send(record, request, **kwargs)
+            if request == "cluster-leave" and result.returncode:
+                notice = "Warning: " + "SSH negotiation warning. " * 10
+                result.stderr = f"{notice}\n{result.stderr}\n  \n"
+            return result
+
+        monkeypatch.setattr(NodePairing, "run", staticmethod(run_with_warning))
+
     node = paired[NODE]
     long_home = tmp_path / ("long-directory-" * 14) / "node"
     long_home.parent.mkdir()
