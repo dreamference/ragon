@@ -2162,3 +2162,25 @@ fn a_turn_excludes_inherited_files_and_reviews_a_later_edit() {
         assert!(!packet.contains(inherited), "{inherited} was inherited");
     }
 }
+
+fn turn_event(b: &Box_, event: Event, turn: &str, agent: Option<&str>, lines: &[String]) {
+    let path = b.dir.join("rollout.jsonl");
+    std::fs::write(&path, lines.join("\n")).unwrap();
+    let input = json!({"session_id":"s1", "turn_id":turn, "agent_id":agent, "cwd":b.dir, "transcript_path":path});
+    run_hook(event, &input.to_string(), &b.env, &|_, _| String::new());
+}
+
+#[test]
+fn a_child_prompt_leaves_the_parent_review_pending() {
+    let stub = Stub::start(Mode::Normal, vec![]);
+    let b = session_box(&stub);
+    inherited_changes(&b.dir);
+    turn_event(&b, Event::UserPromptSubmit, "parent", None, &[]);
+    std::fs::write(b.dir.join("parser.py"), "parent edit").unwrap();
+    turn_event(&b, Event::UserPromptSubmit, "child", Some("reader"), &[]);
+    turn_event(&b, Event::Stop, "parent", None, &[user("edit"), assistant("Done.")]);
+    let requests = stub.requests();
+    let packet = requests.iter().find(|r| r.path == "/v1/chat/completions").unwrap();
+    assert!(packet.body.contains("parent edit"));
+    assert!(!packet.body.contains("edited before the session"));
+}
