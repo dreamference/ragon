@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# est_minutes=15 needs=none platform=linux scope=shared
+# est_minutes=15 needs=none platform=spark,linux scope=shared kit=none
 set -eu
 
+issue=${1:-4852}
 head=${RUN_HEAD:-unknown}
 platform=${RUN_PLATFORM:-linux}
 work=
@@ -9,7 +10,7 @@ receipt() {
     local rc=$? result=PASS
     if [[ -n "$work" ]]; then rm -rf -- "$work" || rc=1; fi
     if [[ "$rc" -ne 0 ]]; then result=FAIL; fi
-    printf 'RUN-RESULT issue=4852 result=%s platform=%s head=%s needs=none\n' "$result" "$platform" "$head"
+    printf 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none\n' "$issue" "$result" "$platform" "$head"
     if [[ "$rc" -ne 0 ]]; then exit 1; fi
 }
 trap receipt EXIT
@@ -34,9 +35,21 @@ named() {
     fi
 }
 
-named --lib requests::tests::drain_keeps_concurrent_rebuild
-named --test=index another_session_takes_over_indexing
-named --test=index unreadable_documents_drop_stale_text_and_retry
-named --lib search::tests::filtered_keyword_hit_below_cutoff
-named --test=index whole_sheet_read_requires_exact_name
+case "$issue" in
+    4851) named --test=index copy_becomes_searchable_when_its_original_changes ;;
+    4852)
+        named --test=index unreadable_documents_drop_stale_text_and_retry
+        named --test=index extractor_refresh_keeps_unchanged_passages_searchable
+        named --test=index inaccessible_folder_and_root_keep_ids_until_recovery
+        named --test=index worker_io_failure_is_retried_without_a_file_change ;;
+    4853) named --test=index refused_rebuild_preserves_existing_passages ;;
+    4854) named --test=index whole_sheet_read_requires_exact_name ;;
+    4855) named --test=index another_session_takes_over_indexing ;;
+    4856) named --lib search::tests::filtered_keyword_hit_below_cutoff ;;
+    4857)
+        named --lib requests::tests::drain_keeps_concurrent_rebuild
+        named --lib requests::tests::append_waits_for_the_queue_lock ;;
+    4858) named --test=index over_cap_scan_only_removes_deleted_documents ;;
+    *) exit 1 ;;
+esac
 exit "$status"
