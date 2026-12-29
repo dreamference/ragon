@@ -823,6 +823,8 @@ async fn ask_browser_download_requires_the_owner_and_a_file_in_that_question() {
     std::fs::create_dir(folder.join("output")).unwrap();
     std::fs::write(folder.join("output/report.zip"), "file bytes").unwrap();
     std::fs::write(other.join("other.txt"), "outside the question").unwrap();
+    // One link only, so that nothing but the refusal to follow the folder link keeps it in.
+    std::fs::write(other.join("single.txt"), "outside the question").unwrap();
     std::fs::hard_link(other.join("other.txt"), folder.join("linked.txt")).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&other, folder.join("elsewhere")).unwrap();
@@ -840,11 +842,17 @@ async fn ask_browser_download_requires_the_owner_and_a_file_in_that_question() {
     assert_eq!(headers[header::CONTENT_DISPOSITION], "attachment; filename=\"report.zip\"; filename*=UTF-8''report.zip");
     assert_eq!(body, "file bytes");
     assert_eq!(call(&server, get(download, bridge)).await.0, StatusCode::FORBIDDEN);
-    for name in ["other.txt", "linked.txt", "elsewhere/other.txt", "%2Foutput%2Freport.zip", "output%2F..%2Fother.txt", "C%3Aother.txt"] {
+    for name in ["other.txt", "linked.txt", "elsewhere/single.txt", "%2Foutput%2Freport.zip", "output%2F..%2Fother.txt", "C%3Aother.txt"] {
         let uri = format!("/api/ask/download?thread=question&name={name}");
         assert_eq!(call(&server, get(&uri, &owner)).await.0, StatusCode::NOT_FOUND, "{name}");
     }
     assert_eq!(call(&server, get("/api/ask/download?thread=other&name=output%2Freport.zip", &owner)).await.0, StatusCode::NOT_FOUND);
+    // SAFETY: the other tests here accept either level.
+    unsafe { std::env::set_var(ragon_airgapped::ENV_VAR, "on") };
+    let (status, _, body) = call(&server, get(download, &owner)).await;
+    unsafe { std::env::remove_var(ragon_airgapped::ENV_VAR) };
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("air gap"), "{body}");
 }
 
 /// `/api/ask/file` sends no file over 100 MB (tracker #3086): a sparse file one byte over the cap is
