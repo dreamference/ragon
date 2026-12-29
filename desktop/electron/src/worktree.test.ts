@@ -3,8 +3,9 @@
 // changes and `.worktreeinclude`, snapshot before removal and Restore, Create branch here, hand-off
 // both ways, environments read from .codex/ and .ragon/ and written to .ragon/ only, and a
 // task's output. Each repository lives in a temporary folder with no global git configuration.
-import { execFileSync, spawnSync } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn, spawnSync } from "node:child_process";
 import crypto, { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import { Prefs } from "./prefs";
@@ -21,6 +22,7 @@ import { samePath } from "./platform";
 import { Tasks, type TaskEvent } from "./tasks";
 import * as userFs from "./userfs";
 import * as worktree from "./worktree";
+import * as worktreeUse from "./worktree-use";
 import { skipWithoutLinks } from "./symlink-support";
 import { nodeScript } from "./test-ragon";
 import { fixtureGitArgs } from "./test-git";
@@ -1825,7 +1827,44 @@ describe("a worktree with a session at work", () => {
   const rollout = (home: string, folder = "sessions/2026/12/28") =>
     path.join(home, folder, `rollout-2026-12-28T00-00-00-${id}.jsonl`);
 
-  /** A worktree and an agent home holding an open thread with these rollout lines. */
+  // The same calls as the agent's `File::try_lock`: flock(2) of the whole file on Linux and macOS, and a lock of the whole range on Windows.
+  const HOLDER = process.platform === "win32"
+    ? ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+      "$f = [IO.File]::Open($env:RAGON_TEST_LOCK, 'Open', 'ReadWrite', 'ReadWrite, Delete'); $f.Lock(0, [long]::MaxValue); " +
+      "[Console]::Out.WriteLine('LOCKED'); [void][Console]::In.ReadLine()"]
+    : ["python3", "-c", "import fcntl, os, sys\nfd = os.open(os.environ['RAGON_TEST_LOCK'], os.O_RDWR)\n" +
+      "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\nprint('LOCKED', flush=True)\nsys.stdin.read()"];
+  const holders: ChildProcess[] = [];
+
+  /** Another process that holds the thread's writer lock, as an open session does, until it is ended. */
+  async function hold(home: string): Promise<void> {
+    const holder = spawn(HOLDER[0], HOLDER.slice(1), {
+      env: { ...process.env, RAGON_TEST_LOCK: path.join(home, "thread-writer-locks", `${id}.lock`) }, stdio: ["pipe", "pipe", "inherit"],
+    });
+    holders.push(holder);
+    await new Promise<void>((resolve, reject) => {
+      holder.once("error", reject);
+      holder.once("exit", (code) => reject(new Error(`the lock holder ended (${code})`)));
+      holder.stdout!.once("data", (chunk: Buffer) => (String(chunk).includes("LOCKED") ? resolve() : reject(new Error(String(chunk)))));
+    });
+  }
+
+  /** Ends the holders without a goodbye: the lock files stay behind, as after a crash. */
+  async function crash(): Promise<void> {
+    for (const holder of holders.splice(0)) {
+      if (holder.pid === undefined || holder.exitCode !== null || holder.signalCode !== null) continue;
+      const ended = once(holder, "exit");
+      holder.kill("SIGKILL");
+      await ended;
+    }
+  }
+
+  afterEach(async () => {
+    worktreeUse.setOpenThreads?.(null);
+    await crash();
+  });
+
+  /** A worktree and an agent home with a thread open in another process, and these rollout lines. */
   async function session(lines: (cwd: string) => string[] | null, folder = "sessions/2026/12/28") {
     const { source, root } = repo();
     const made = await worktree.create({ sourceCwd: source, base: null, withChanges: false, worktreeRoot: root });
@@ -1838,6 +1877,7 @@ describe("a worktree with a session at work", () => {
       fs.mkdirSync(path.join(home, folder), { recursive: true });
       fs.writeFileSync(rollout(home, folder), `${written.join("\n")}\n`);
     }
+    await hold(home);
     return { source, root, made, home };
   }
 
@@ -1920,5 +1960,70 @@ describe("a worktree with a session at work", () => {
     await expect(worktree.remove(nowhere.source, nowhere.made.root, nowhere.root, "thread-1", nowhere.home)).rejects.toThrow("cannot tell");
     await expect(worktree.remove(nowhere.source, nowhere.made.root, nowhere.root, "thread-1", null)).rejects.toThrow("cannot tell");
     expect(fs.existsSync(nowhere.made.root)).toBe(true);
+  });
+
+  it.each([
+    ["has a turn running there", "has a turn running", (cwd: string) => [line("session_meta", { id, cwd }), event("task_started")]],
+    ["has no rollout", "cannot tell", () => null],
+    ["has an unreadable rollout", "cannot tell", (cwd: string) => [line("session_meta", { id, cwd }), '{"type":"event_msg","payload":{"type":"task_sta']],
+    ["has a rollout without a folder", "cannot tell", () => [event("task_started")]],
+  ] as const)("is kept while a live session %s, and removed after that session crashed", async (_state, reason, lines) => {
+    const { source, root, made, home } = await session(lines);
+    await expect(worktree.remove(source, made.root, root, "thread-1", home)).rejects.toThrow(reason);
+    expect(fs.existsSync(path.join(made.root, "src", "main.py"))).toBe(true);
+    await crash();
+    expect(fs.existsSync(path.join(home, "thread-writer-locks", `${id}.lock`))).toBe(true);
+    await worktree.remove(source, made.root, root, "thread-1", home);
+    expect(fs.existsSync(made.root)).toBe(false);
+  });
+
+  it("is removed beside an idle new thread that is open elsewhere and has no rollout yet", async () => {
+    const { source, root, made, home } = await session(() => null);
+    const asked: string[] = [];
+    worktreeUse.setOpenThreads?.(async (thread) => {
+      asked.push(thread);
+      return source;
+    });
+    await worktree.remove(source, made.root, root, "thread-1", home);
+    expect(fs.existsSync(made.root)).toBe(false);
+    expect(new Set(asked)).toEqual(new Set([id]));
+  });
+
+  it.each([
+    ["open in it", "has not written its session yet", (cwd: string) => async () => path.join(cwd, "src")],
+    ["the app does not know", "has no readable rollout", () => async () => null],
+    ["the app cannot ask about", "has no readable rollout", () => () => Promise.reject(new Error("the agent's server is not running"))],
+  ] as const)("is kept for a thread without a rollout that is %s", async (_whose, reason, lookup) => {
+    const { source, root, made, home } = await session(() => null);
+    worktreeUse.setOpenThreads?.(lookup(made.root));
+    await expect(worktree.remove(source, made.root, root, "thread-1", home)).rejects.toThrow(reason);
+    expect(fs.existsSync(path.join(made.root, "src", "main.py"))).toBe(true);
+  });
+
+  // A reverted thread goes on in a new file, `rollout-<time>-<thread>_<segment>.jsonl`, and leaves the old one as it was.
+  const running = (cwd: string) => [line("session_meta", { id, cwd }), event("task_started")];
+  const idle = (cwd: string) => [...running(cwd), event("task_complete")];
+  const segment = (home: string, time: string, ending = ".jsonl") =>
+    path.join(path.dirname(rollout(home)), `rollout-2026-12-28T${time}-${id}_01a2b6d4-0000-7000-8000-000000000001${ending}`);
+
+  it.each(["01-00-00", "00-00-00"])("is kept while the newest segment of a reverted thread has a turn running (%s)", async (time) => {
+    const { source, root, made, home } = await session(idle);
+    fs.writeFileSync(segment(home, time), `${running(made.root).join("\n")}\n`);
+    await expect(worktree.remove(source, made.root, root, "thread-1", home)).rejects.toThrow("has a turn running");
+    expect(fs.existsSync(path.join(made.root, "src", "main.py"))).toBe(true);
+  });
+
+  it("is removed when the newest segment of a reverted thread is idle, whatever the old one ended in", async () => {
+    const { source, root, made, home } = await session(running);
+    fs.writeFileSync(segment(home, "01-00-00"), `${idle(made.root).join("\n")}\n`);
+    await worktree.remove(source, made.root, root, "thread-1", home);
+    expect(fs.existsSync(made.root)).toBe(false);
+  });
+
+  it("is kept when the newest segment of an open thread is compressed", async () => {
+    const { source, root, made, home } = await session(idle);
+    fs.writeFileSync(segment(home, "01-00-00", ".jsonl.zst"), "compressed");
+    await expect(worktree.remove(source, made.root, root, "thread-1", home)).rejects.toThrow("cannot tell");
+    expect(fs.existsSync(made.root)).toBe(true);
   });
 });

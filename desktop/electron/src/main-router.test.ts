@@ -1545,6 +1545,33 @@ it("automations/request asks the installed ragon for the machine's requirements 
     expect.objectContaining({ env: expect.objectContaining({ CODEX_HOME: f.agent }) }), expect.any(Function));
 });
 
+// The lock itself is tried by a helper on Linux only; worktree.test.ts holds real locks on every system.
+it.skipIf(process.platform !== "linux")("worktree/remove asks the app's own server where an open thread without a rollout works (#5155)", async () => {
+  const f = fixture();
+  const [message, outcome] = await cases["worktree/remove"](f);
+  const open = "01a2b6d3-acab-7263-8e05-c3bc9d4fa286";
+  const locks = path.join(f.agent, "thread-writer-locks");
+  fs.mkdirSync(locks, { recursive: true });
+  for (const name of [".coordination.lock", `${open}.lock`]) fs.writeFileSync(path.join(locks, name), "");
+  // Each check first takes the coordination lock, which is free, and then finds the writer's lock held.
+  let tries = 0;
+  desktop.spawn.mockImplementation(() => {
+    const child = new EventEmitter();
+    const code = tries++ % 2 ? 75 : 0;
+    setImmediate(() => child.emit("exit", code));
+    return child;
+  });
+  const { checkout } = message as { checkout: string };
+  const asked = vi.spyOn(f.server, "request").mockResolvedValue({ result: { thread: { cwd: checkout } } });
+  const remove = () => f.handle({ type: "worktree/remove", ...message } as FromView, f.own);
+  await expect(remove()).rejects.toThrow("has not written its session yet");
+  expect(asked).toHaveBeenCalledWith("thread/read", { threadId: open, includeTurns: false });
+  expect(fs.existsSync(checkout)).toBe(true);
+  asked.mockResolvedValue({ result: { thread: { cwd: f.home } } });
+  await expect(remove()).resolves.toBeNull();
+  if ("check" in outcome) outcome.check?.();
+});
+
 it("open/editor starts the editor the message names, not the first one found", async () => {
   const f = fixture();
   // A second editor on the fixture's PATH, behind `code` where the app lists them.
