@@ -34,7 +34,7 @@ KV_PAGES_FLAG: Final[str] = "--kv-pages"
 KV_POOL_MB_FLAG: Final[str] = "--kv-pool-mb"
 
 # Paging and fair pairing are per-launch switches. A recipe says `kv_pages` / `fair_pairing`
-# (booleans; paging on in the ragon recipe since 0.9.10), and a night arm overrides either
+# (booleans; paging on in the ragon recipe since 0.9.10, off on a DGX Spark), and a night arm overrides either
 # with the environment (`DREAMFERENCE_RAGON_PAGING=0|1`, `DREAMFERENCE_RAGON_FAIR_PAIRING=0|1`) so one
 # image serves every arm. The flags go in explicitly, the default value too, so `docker inspect` names
 # the arm. `--no-kv-pages` exists on an engine with the "paging-switch" feature (the page pool became
@@ -48,6 +48,11 @@ NO_KV_PAGES_FLAG: Final[str] = "--no-kv-pages"
 FAIR_PAIRING_FLAG: Final[str] = "--fair-pairing"
 PAGING_ENV: Final[str] = "DREAMFERENCE_RAGON_PAGING"
 FAIR_PAIRING_ENV: Final[str] = "DREAMFERENCE_RAGON_FAIR_PAIRING"
+
+# The engine's own variable for the grammars of structured output, read inside the container, where
+# only "0" turns them off. A recipe that says `structured_output` has it written into its container,
+# and the same variable around `server start` wins; any other recipe leaves the engine its default.
+STRUCTURED_ENV: Final[str] = "RAGON_STRUCTURED"
 
 # ragon-serve's switch for image input (`--vision on|off`, on by default), which an engine with
 # the "kv-pages" feature takes and an older one exits 2 on. A recipe with `vision: True` says
@@ -114,6 +119,47 @@ class RagonServeLaunchBuilder:
             return env == SWITCH_ON
         value = recipe.get(key)
         return value if isinstance(value, bool) else default
+
+    @classmethod
+    def with_grammar_switch(cls, recipe: dict[str, Any]) -> dict[str, Any]:
+        """Settles the engine's grammar variable in the recipe's `env`, once.
+
+        The variable around `server start` wins, then the recipe's own `env`, then its
+        `structured_output`. A value goes in as it is: the engine alone reads it.
+
+        Args:
+            recipe: The model's launch recipe (`engine: ragon`).
+
+        Returns:
+            dict[str, Any]: A copy with the variable, or the recipe itself when it says no
+                `structured_output`.
+        """
+        on = recipe.get("structured_output")
+        if not isinstance(on, bool):
+            return recipe
+        env = {STRUCTURED_ENV: SWITCH_ON if on else SWITCH_OFF, **(recipe.get("env") or {})}
+        env[STRUCTURED_ENV] = os.environ.get(STRUCTURED_ENV, env[STRUCTURED_ENV])
+        return {**recipe, "env": env}
+
+    @classmethod
+    def sessions_and_batch(cls, recipe: dict[str, Any]) -> tuple[int | None, int | None]:
+        """Resolves the sessions and the batch of the layout this launch gets.
+
+        Paged, the recipe's own; flat, its `flat_sessions` and `flat_batch`, never more than its own,
+        so that a session cut still applies.
+
+        Args:
+            recipe: The model's launch recipe (`engine: ragon`).
+
+        Returns:
+            tuple[int | None, int | None]: Sessions and batch; None where the recipe names none.
+        """
+        sessions, batch = recipe.get("sessions"), recipe.get("batch")
+        flat = recipe.get("flat_sessions")
+        if sessions and flat and not cls.switch(recipe, "kv_pages", PAGING_ENV, True):
+            sessions = min(int(sessions), int(flat))
+            batch = min(int(batch or sessions), int(recipe.get("flat_batch") or sessions), sessions)
+        return sessions, batch
 
     @classmethod
     def server_args(
@@ -210,9 +256,7 @@ class RagonServeLaunchBuilder:
         The sessions and the batch are the recipe's, paged or flat; given both and the context, the
         engine sizes nothing and refuses a start it cannot hold. Paging is a per-launch switch, and
         the layout follows the switch as resolved: paged, the recipe's pool size (`kv_pool_mb`) goes
-        in as `--kv-pool-mb`; flat, it never does (the engine refuses it beside `--no-kv-pages`), and
-        a paged recipe turned flat by DREAMFERENCE_RAGON_PAGING=0 takes its `flat_sessions` and
-        `flat_batch` (never more than the recipe's own, so a session cut still applies).
+        in as `--kv-pool-mb`; flat, it never does (the engine refuses it beside `--no-kv-pages`).
 
         Args:
             recipe: The model's launch recipe, its `engine_features` naming "kv-pages".
@@ -222,11 +266,7 @@ class RagonServeLaunchBuilder:
         """
         features = recipe.get("engine_features") or []
         paged = cls.switch(recipe, "kv_pages", PAGING_ENV, True)
-        sessions = recipe.get("sessions")
-        batch = recipe.get("batch")
-        if not paged and sessions and recipe.get("flat_sessions"):
-            sessions = min(int(sessions), int(recipe["flat_sessions"]))
-            batch = min(int(batch or sessions), int(recipe.get("flat_batch") or sessions), sessions)
+        sessions, batch = cls.sessions_and_batch(recipe)
         args: list[str] = []
         if sessions:
             args.extend(["--sessions", str(sessions)])
