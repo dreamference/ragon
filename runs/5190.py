@@ -21,8 +21,8 @@ LOGIN = """command -v ragon ragon-admin >&2 && { echo "the PATH of ssh leads to 
 exec /bin/zsh -c "$(printf %s "$SSH_ORIGINAL_COMMAND" | sed 's#INSTALLED/#PREFIX/#g')"
 """
 fixture, ragon = Path(sys.argv[1]), sys.argv[2]
-if Path("/Library/Application Support/Ragon/node/.config/dreamference/node-id").exists():
-    sys.exit("This Mac has a node, whose id both sides would have; run this on a Mac without one")
+if os.path.exists("/Library/Application Support/Ragon/.config/dreamference/node-id"):
+    sys.exit("The id of this Mac's node can be read, and both sides would have it: run this by runs/5190.sh")
 bare = {"PATH": f"{fixture}/bin:/usr/bin:/bin:/usr/sbin:/sbin", "TMPDIR": f"{fixture}"}
 person = key(fixture / "person")
 # The person's own ssh settings stay out of it; the first login is by the key in the agent.
