@@ -39,6 +39,7 @@ from dreamference.node.node_identity import NodeIdentity
 from dreamference.node.node_monitor_service import NodeMonitorService
 from dreamference.node.node_pairing import NodePairing
 from dreamference.node.node_pool_timer import NodePoolTimer
+from dreamference.node.node_serve import REFUSAL
 from dreamference.node.node_settings import NodeSettings
 from dreamference.vllm_server import model_gate
 from dreamference.vllm_server.host_root_helper import CLUSTER_CA_DIR, STATE_DIR, HostRootHelper
@@ -962,6 +963,33 @@ def test_a_detached_node_deletes_its_certificate_and_may_be_added_again(nodes):
     assert (node.folder / "trust.pem").read_bytes() == trust
     assert node.certify() == ""
     assert (node.folder / "node.pem").exists()
+
+
+@pytest.mark.parametrize(
+    ("stderr", "withdrawn"),
+    [
+        pytest.param(REFUSAL + "\n", True, id="refusal"),
+        pytest.param("Could not write certificate files.\n", False, id="unrelated-error"),
+        pytest.param("", False, id="no-stderr"),
+    ],
+)
+def test_certificate_withdraw_distinguishes_powershell_refusal_from_failure(
+    primary, monkeypatch, stderr, withdrawn
+):
+    requests = []
+
+    def ssh(cls, record, request, *, input_text, **kwargs):
+        requests.append(request)
+        payload = json.loads(input_text)
+        assert payload["certificate"] == payload["trust"] == ""
+        return answer(1, err=stderr)
+
+    monkeypatch.setattr(NodeCertificate, "signed", lambda *_: "fixture-token")
+    monkeypatch.setattr(NodePairing, "run", classmethod(ssh))
+    result = NodeCertificate.withdraw({"node": NODE, "name": "fixture-node"})
+
+    assert requests == ["certificate-install"]
+    assert result is withdrawn, "an older node that refuses the operation has no certificate"
 
 
 def test_a_pairing_the_node_asked_for_answers_its_request(nodes, monkeypatch):

@@ -627,6 +627,27 @@ def test_node_push_leaves_no_unverified_record_and_can_retry(push_recording, fai
     assert len(push_recording.authorized.read_text().splitlines()) == 1
 
 
+def test_node_push_accepts_forced_command_refusal_with_powershell_exit(
+    push_recording, monkeypatch, capsys
+):
+    locked = push_recording.locked
+    refusals = []
+
+    def powershell(command, argv, kwargs=None):
+        reply = locked(command, argv, kwargs)
+        if command == "true":
+            assert reply.returncode == 2 and reply.stderr
+            refusals.append(reply.stderr)
+            reply.returncode = 1
+        return reply
+
+    monkeypatch.setattr(push_recording, "locked", powershell)
+    paired = NodePairing.push(PUSH_HOST, PUSH_USER, PUSH_PORT, None)
+    assert refusals, "the push must reach the remote forced-command probe"
+    assert paired, capsys.readouterr().out
+    assert NodePairing.is_member(NODE)
+
+
 def _named_push(said: str) -> tuple[str, str, int, Path | None]:
     """The push that a message names, as the command line reads it."""
     from dreamference.cli.dreamference_cli_controller import DreamferenceCLIController
