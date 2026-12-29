@@ -31,7 +31,7 @@ no model memory requirement for the client because the node runs the model. See 
 ## Check how much memory you have
 
 - **macOS** — Choose **About This Mac** from the Apple menu and look for **Memory**, or run `sh ./fit.sh` ([Will it run on your machine?](will-it-run.md)).
-- **Windows** — Open **Task Manager**, choose **Performance**, then **Memory**, or run `powershell -ExecutionPolicy Bypass -File .\fit.ps1`.
+- **Windows** — Open **Task Manager**, choose **Performance**, then **Memory**, or in PowerShell download the fit check with `irm https://github.com/dreamference/ragon/releases/latest/download/fit.ps1 -OutFile fit.ps1` and run it from the same folder with `powershell -ExecutionPolicy Bypass -File .\fit.ps1`.
 - **Linux** — Run `free -g` and read the `total` column on the `Mem:` row. On an AMD Ryzen AI Max machine,
 `free -g` leaves out the memory reserved for the GPU: see [Linux on AMD Ryzen AI Max](../nodes/amd-linux.md#check-the-memory).
 

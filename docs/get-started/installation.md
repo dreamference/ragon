@@ -125,9 +125,12 @@ ragon-admin node user rekey-bridges --dry-run   # only list the bindings
 ragon-admin node user rekey-bridges
 ```
 
-If a line says that a bridge's unit did not start again, the new key is already in place; start it with the `sudo systemctl start <unit>` the line names. If `ragon-admin` is still the old release and has no `rekey-bridges`, rerun the Linux node installer in [Updating a release](#updating-a-release) (`curl -fsSL https://github.com/dreamference/ragon/releases/latest/download/install.sh | bash -s -- --role node`), then check the bridge connection below. A second run says that no binding holds a key from 0.9.9.2. Phones and threads are not touched.
+If a line says that a bridge's unit did not start again, the new key is already in place; start it with the `sudo systemctl start <unit>` the line names. If `ragon-admin` is still the old release and has no `rekey-bridges`, rerun the Linux node installer in [Updating a release](#updating-a-release), then check the bridge connection below. A second run says that no binding holds a key from 0.9.9.2. Phones and threads are not touched.
 
-Check: `ragon signal status` shows the bridge running and connected, and a message to Note to Self gets an answer.
+Check each bridge that you have bound:
+
+- Signal: `ragon signal status` shows the bridge running and connected, and a message to Note to Self gets an answer.
+- Telegram: `ragon chat status` shows the bridge running, and a short question to your paired Telegram bot gets an answer.
 
 ## Install from a checkout
 

@@ -53,7 +53,12 @@ ragon server setup          # says what this PC needs, asks once and sets it; ne
 ragon server setup --plan   # only says what would change
 ```
 
-An installation that nobody watches changes nothing and does not restart. Add `-HostSetup` to `install.ps1 -Role node` to allow all of it.
+An installation that nobody watches changes nothing and does not restart. To allow all of it, run the installer with `-HostSetup` in an elevated PowerShell:
+
+```powershell
+irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -HostSetup
+```
 
 ## Graphics memory and page file for the Advisor {#advisor-memory}
 
@@ -67,7 +72,14 @@ The old values are in `Ragon-Node-Settings\memory.json` in the Program Files fol
 
 ## Uninstall puts the settings back {#settings-back}
 
-`install.ps1 -Role node -Uninstall` puts back what the set-up changed: the networks' marks, the firewall rules, the scheduled task, and last the graphics memory and the page file. A value that you changed since stays as it is, and the uninstall says so. The graphics memory needs a restart, so that part has its own question, or add `-HostSetup` to the command to allow it. If you say no, the old values stay in `Ragon-Node-Settings`, together with the program that can put them back later; the uninstall prints the command.
+To uninstall the node, run in an elevated PowerShell:
+
+```powershell
+irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -Uninstall
+```
+
+The uninstall puts back what the set-up changed: the networks' marks, the firewall rules, the scheduled task, and last the graphics memory and the page file. A value that you changed since stays as it is, and the uninstall says so. The graphics memory needs a restart, so that part has its own question, or add `-HostSetup` to the command to allow it. If you say no, the old values stay in `Ragon-Node-Settings`, together with the program that can put them back later; the uninstall prints the command.
 
 To put everything back without uninstalling, run `ragon server setup --restore` in PowerShell as administrator. With `--plan` it only says what would go back.
 
@@ -78,6 +90,7 @@ Node pairing is off by default. To try it, set `node_pairing_v2 = true` under `[
 To undo it, open an elevated PowerShell at the PC itself, not over SSH, and run:
 
 ```powershell
+irm https://github.com/dreamference/ragon/releases/latest/download/install.ps1 -OutFile install.ps1
 powershell -ExecutionPolicy Bypass -File .\install.ps1 -Role node -UndoSsh
 ```
 

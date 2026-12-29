@@ -36,7 +36,7 @@ Next, follow [Your first coding task](first-task.md) to make a small change and 
 
     ---
 
-    Run `fit.sh` or `fit.ps1` (or read [System requirements](system-requirements.md)) to see if your machine is a full node, an entry node or client only.
+    Download and run the offline fit check as that page says (or read [System requirements](system-requirements.md)) to see if your machine is a full node, an entry node or client only.
 
 -   **[Install Ragon on a node](installation.md)**
 
