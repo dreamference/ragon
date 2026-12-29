@@ -826,8 +826,16 @@ fn written_since(began: Option<&str>, cwd: &Path, head: &str, deadline: Option<I
         let path = top.join(name);
         if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_dir()) {
             // A dirty gitlink may keep the same outer patch across edits.
-            let Some(paths) = git_output(&path, &["diff", "--name-only", "-z", "HEAD"], deadline) else { return true };
-            return paths.split(|b| *b == 0).filter(|p| !p.is_empty())
+            let Some(log) = git_output(&path, &["rev-parse", "--git-path", "logs/HEAD"], deadline) else { return true };
+            let Ok(log) = std::str::from_utf8(&log) else { return true };
+            if recent(&path.join(log.trim_end_matches(['\r', '\n'])), began) {
+                return true;
+            }
+            let Some(tracked) = git_output(&path, &["diff", "--name-only", "-z", "HEAD"], deadline) else { return true };
+            let Some(untracked) = git_output(&path, &["ls-files", "--others", "--exclude-standard", "-z"], deadline) else { return true };
+            // A changed gitlink without inner paths has no file timestamp to compare.
+            return (tracked.is_empty() && untracked.is_empty()) || [tracked, untracked].iter()
+                .flat_map(|paths| paths.split(|b| *b == 0)).filter(|p| !p.is_empty())
                 .any(|p| std::str::from_utf8(p).map_or(true, |p| recent(&path.join(p), began)));
         }
         recent(&path, began)
