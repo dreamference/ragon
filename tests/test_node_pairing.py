@@ -2366,32 +2366,81 @@ def _build_sshd_rootfs(host_key_dir, password_hash: str) -> bytes:
     return buf.getvalue()
 
 
-def _sshd_ro_mounts() -> list[str]:
-    import sys
-    from pathlib import Path
+def _interpreter_prefix(executable: Path) -> Path:
+    return (
+        executable.parent.parent
+        if executable.parent.name in ("bin", "Scripts")
+        else executable.parent
+    )
 
+
+def _executable_chain_roots(executable: Path) -> set[Path]:
+    roots: set[Path] = set()
+    current = Path(os.path.normpath(executable))
+    seen: set[Path] = set()
+    for _ in range(40):
+        if current in seen:
+            break
+        seen.add(current)
+        prefix = _interpreter_prefix(current)
+        roots.update((prefix, prefix.resolve()))
+        if not current.is_symlink():
+            break
+        target = current.readlink()
+        joined = target if target.is_absolute() else current.parent / target
+        current = Path(os.path.normpath(joined))
+    return roots
+
+
+def _pyvenv_home_roots(prefixes: tuple[Path, ...]) -> set[Path]:
+    roots: set[Path] = set()
+    for prefix in prefixes:
+        cfg = prefix / "pyvenv.cfg"
+        if not cfg.is_file():
+            continue
+        for line in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and key.strip() == "home" and value.strip():
+                home_dir = Path(os.path.normpath(value.strip()))
+                root = home_dir.parent if home_dir.name in ("bin", "Scripts") else home_dir
+                roots.update((root, root.resolve()))
+    return roots
+
+
+def _sshd_ro_mounts() -> list[str]:
     mounted: list[Path] = [Path("/usr")]
     args = ["-v", "/usr:/usr:ro"]
+    top_symlinks: set[Path] = set()
     for top in ("bin", "sbin", "lib", "lib64"):
         host_top = Path(f"/{top}")
-        if host_top.is_dir() and not host_top.is_symlink():
+        if host_top.is_symlink():
+            top_symlinks.add(host_top)
+        elif host_top.is_dir():
             mounted.append(host_top)
             args.extend(["-v", f"/{top}:/{top}:ro"])
+    prefixes = (Path(sys.prefix), Path(sys.prefix).resolve())
     candidates = {
         REPO_ROOT,
         REPO_ROOT.resolve(),
-        Path(sys.prefix),
-        Path(sys.prefix).resolve(),
+        *prefixes,
         Path(sys.base_prefix),
         Path(sys.base_prefix).resolve(),
-        Path(sys.executable).resolve().parent.parent,
+        *_executable_chain_roots(Path(sys.executable)),
+        *_pyvenv_home_roots(prefixes),
     }
     extra_dirs = sorted(
-        (folder for folder in candidates if folder.is_dir() and not folder.is_symlink()),
+        (
+            folder
+            for folder in candidates
+            if folder.is_dir()
+            and folder not in top_symlinks
+            and folder != Path("/")
+            and folder.resolve() != Path("/")
+        ),
         key=lambda item: len(item.parts),
     )
     for folder in extra_dirs:
-        if folder == Path("/") or any(folder.is_relative_to(parent) for parent in mounted):
+        if any(folder.is_relative_to(parent) for parent in mounted):
             continue
         mounted.append(folder)
         text = str(folder)
@@ -3366,6 +3415,48 @@ def test_real_sshd_container_teardown_removes_resources_when_earlier_step_raises
         next(gen)
     assert ["docker", "rm", "-f", info["container"]] in fixture_docker_calls
     assert ["docker", "rmi", "-f", f"{info['container']}:latest"] in fixture_docker_calls
+
+
+@pytest.mark.skipif(os.name != "posix", reason="sshd container ro mounts target POSIX paths")
+def test_sshd_ro_mounts_includes_symlinked_interpreter_prefixes(tmp_path, monkeypatch):
+    import conftest
+
+    real_runtime = (tmp_path / "runtimes" / "cpython-3.11.18").resolve()
+    (real_runtime / "bin").mkdir(parents=True)
+    real_python = real_runtime / "bin" / "python3.11"
+    real_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    real_python.chmod(0o755)
+    minor_alias = real_runtime.parent / "cpython-3.11"
+    minor_alias.symlink_to(real_runtime)
+
+    venv_dir = (tmp_path / "uv-venv").resolve()
+    (venv_dir / "bin").mkdir(parents=True)
+    (venv_dir / "bin" / "python").symlink_to(minor_alias / "bin" / "python3.11")
+    (venv_dir / "bin" / "python3").symlink_to("python")
+    (venv_dir / "pyvenv.cfg").write_text(f"home = {minor_alias / 'bin'}\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "executable", str(venv_dir / "bin" / "python3"))
+    monkeypatch.setattr(sys, "prefix", str(venv_dir))
+    monkeypatch.setattr(sys, "base_prefix", str(real_runtime))
+
+    specs = set(_sshd_ro_mounts()[1::2])
+    assert f"{venv_dir}:{venv_dir}:ro" in specs
+    assert f"{minor_alias}:{minor_alias}:ro" in specs
+    assert f"{real_runtime}:{real_runtime}:ro" in specs
+    assert all(conftest._validate_sshd_ro_mount_spec(spec) for spec in specs)
+
+    copies_venv = (tmp_path / "copies-venv").resolve()
+    (copies_venv / "bin").mkdir(parents=True)
+    copied_python = copies_venv / "bin" / "python3"
+    copied_python.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    copied_python.chmod(0o755)
+    (copies_venv / "pyvenv.cfg").write_text(f"home = {minor_alias / 'bin'}\n", encoding="utf-8")
+
+    monkeypatch.setattr(sys, "executable", str(copied_python))
+    monkeypatch.setattr(sys, "prefix", str(copies_venv))
+    copies_specs = set(_sshd_ro_mounts()[1::2])
+    assert f"{copies_venv}:{copies_venv}:ro" in copies_specs
+    assert f"{minor_alias}:{minor_alias}:ro" in copies_specs
 
 
 def test_release_build_workflow_requires_sshd_container_tests():
