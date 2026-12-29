@@ -9,19 +9,21 @@ the owner saw by hand.
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Final
 
-from . import checks, sessions, voice
+from . import checks, paths, sessions, voice
 from .report import Result, Run
 from .tdlib import TdClient, TdError
 
 MARK: Final = "[ragon test]"
 ANSWER_TIMEOUT: Final = 300.0
 QUIET: Final = 15.0
-REPLY_CHARS: Final = 250  # how much of a reply a failed check quotes
+# The whole replies of failed checks, for the owner of the box: never in the reports folder.
+REPLIES_FILE: Final = "first-replies.txt"
 STREAM_WINDOW: Final = 45.0
 GATE_BUSY: Final = ("SWE-bench", "model gate")
 SERVICE: Final = (
@@ -420,6 +422,9 @@ class TelegramSuite:
         self.cache = cache
         self.run = run
         self.started = time.time()
+        self.replies: list[str] = []
+        self.replies_path = paths.telegram_dir() / REPLIES_FILE
+        self.replies_path.unlink(missing_ok=True)  # the last run's
 
     def result(
         self,
@@ -434,7 +439,7 @@ class TelegramSuite:
         """Records one check (`ok` None means "observed")."""
         status = "observed" if ok is None else ("pass" if ok else "fail")
         if status == "fail":
-            detail += self.first_reply(began)
+            detail += self.first_reply(check, began)
         return self.run.add(
             Result(
                 "telegram",
@@ -448,16 +453,30 @@ class TelegramSuite:
             )
         )
 
-    def first_reply(self, began: float) -> str:
+    def first_reply(self, check: str, began: float) -> str:
         """What the bot first replied since `began`, to end a failed check's detail ("" for nothing).
 
-        A fixed sentence of the bridge, sent in place of the model's answer, is then read in the report.
+        A fixed sentence of the bridge, sent in place of the model's answer, is then named in the
+        report; the sentence itself goes only to the replies file.
         """
         for message in self.tracker.bot_messages(None, began):
-            text = " ".join(message.text.split())
-            if text and not text.startswith("Heard:"):
-                return f"; first reply: {text[:REPLY_CHARS]!r}"
+            if message.text.strip() and not message.text.startswith("Heard:"):
+                label = checks.reply_label(message.text)
+                return f"; first reply: {label}; {self.keep_reply(check, message.text)}"
         return ""
+
+    def keep_reply(self, check: str, text: str) -> str:
+        """Writes the run's kept replies, readable by this user only; says whether that worked."""
+        self.replies.append(f"== {check}\n{text}\n")
+        try:
+            paths.private_dir(self.replies_path.parent)
+            self.replies_path.unlink(missing_ok=True)
+            fd = os.open(self.replies_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as out:
+                out.write("".join(self.replies))
+        except OSError:
+            return "the whole reply could not be kept"
+        return f"the whole reply is in {REPLIES_FILE} in the harness's Telegram state folder"
 
     def session_for(self, question: str) -> sessions.Session | None:
         """The scratch thread whose user messages include `question`."""
