@@ -696,9 +696,9 @@ def _no_model_server_of_this_machine(monkeypatch):
 def _refuse_real_docker(monkeypatch, request):
     # A test that reached the retired web chat's Gmail start ran `docker rm -f dreamference-gmail`
     # and `docker run` for real, replacing the live Gmail sidecar with one mounting a pytest temp
-    # folder and a test secret: Gmail search answered "unauthorised" until it was recreated
-    # . Every real docker command from a test now fails that test;
-    # tests that exercise docker paths mock subprocess themselves, which replaces this guard.
+    # folder and a test secret: Gmail search answered "unauthorised" until it was recreated.
+    # A real docker command that changes something fails the test, and one that only reads is
+    # answered as an empty docker would; a test that mocks subprocess replaces this guard.
     import subprocess
 
     def guarded(original):
@@ -784,43 +784,69 @@ def _refuse_real_docker(monkeypatch, request):
 # leave and Advisor link tests asked for the machine's search container, so their result was the
 # machine's (tracker #4470). Such a command is never run; the test sees a docker with nothing in it.
 REAL_WHICH = shutil.which
-SYSTEM_TMP: Path = Path(tempfile.gettempdir()).resolve()
+
+
+def _holds_containers(request) -> bool:
+    """Whether the test has a container mark and its opt-in: a mark alone owns no docker."""
+    opt_ins = {
+        FORGE_CONTAINER_MARK: "RAGON_FORGE_CONTAINER_TESTS",
+        UPDATE_CONTAINER_MARK: "RAGON_E2E_NODE_IMAGE",
+        MATRIX_CONTAINER_MARK: "RAGON_MATRIX_LIVE",
+        KEYCLOAK_CONTAINER_MARK: "RAGON_KEYCLOAK_CONTAINER_TESTS",
+        NIGHT_SYSTEMD_CONTAINER_MARK: NIGHT_SYSTEMD_CONTAINER_ENV,
+        SSHD_CONTAINER_MARK: SSHD_CONTAINER_ENV,
+        REMOTE_CONTAINER_MARK: REMOTE_CONTAINER_ENV,
+        OVERLAY_CONTAINER_MARK: OVERLAY_LIVE_ENV,
+    }
+    return any(
+        request.node.get_closest_marker(mark) and os.environ.get(env) not in (None, "", "0")
+        for mark, env in opt_ins.items()
+    )
+
+
+def _docker_of_the_test(request, path: str) -> bool:
+    """Whether `path` is below this run's own temporary folder, not merely the system's."""
+    return (
+        Path(path)
+        .resolve()
+        .is_relative_to(request.config._tmp_path_factory.getbasetemp().resolve())
+    )
 
 
 def _reads_the_machines_docker(request, program, argv, env: Mapping[str, str] | None) -> bool:
     """A `docker` command of a test that has no container of its own, and no stand-in for docker."""
-    if Path(str(program)).name not in ("docker", "docker.exe"):
+    if Path(str(program)).name not in ("docker", "docker.exe") or _holds_containers(request):
         return False
-    marks = (
-        FORGE_CONTAINER_MARK,
-        UPDATE_CONTAINER_MARK,
-        MATRIX_CONTAINER_MARK,
-        KEYCLOAK_CONTAINER_MARK,
-        NIGHT_SYSTEMD_CONTAINER_MARK,
-        SSHD_CONTAINER_MARK,
-        REMOTE_CONTAINER_MARK,
-        OVERLAY_CONTAINER_MARK,
-    )
-    if any(request.node.get_closest_marker(mark) for mark in marks):
-        return False
-    own = (SYSTEM_TMP, request.config._tmp_path_factory.getbasetemp().resolve())
-
-    def of_the_test(path: str) -> bool:
-        return any(Path(path).resolve().is_relative_to(folder) for folder in own)
-
     path = (os.environ if env is None else env).get("PATH", os.defpath)
     found = REAL_WHICH(str(program), path=path)
     if found:
-        return not of_the_test(found)
+        return not _docker_of_the_test(request, found)
     # No docker found: a PATH made of the test's own folders means that the test wants it missing.
-    return not all(of_the_test(entry) for entry in path.split(os.pathsep) if entry)
+    # An empty PATH says nothing of the kind.
+    entries = [entry for entry in path.split(os.pathsep) if entry]
+    return not (entries and all(_docker_of_the_test(request, entry) for entry in entries))
+
+
+def _with_stand_in_path(request, args, kwargs, argv, env):
+    """The call with the test's own `docker` by path: Windows looks for a bare name on the
+    parent's PATH, and never for a batch file."""
+    found = REAL_WHICH("docker", path=(os.environ if env is None else env).get("PATH", ""))
+    if not found or not _docker_of_the_test(request, found):
+        return args, kwargs
+    named = [found, *argv[1:]]
+    if args:
+        return (named, *args[1:]), kwargs
+    return args, {**kwargs, "args": named}
 
 
 def _without_docker(request, program, argv, args: tuple, kwargs: dict) -> tuple[tuple, dict]:
     """A read of this machine's docker is given a program that answers as an empty docker."""
     import subprocess
 
-    if not _reads_the_machines_docker(request, program, argv, kwargs.get("env")):
+    env = kwargs.get("env")
+    if not _reads_the_machines_docker(request, program, argv, env):
+        if sys.platform == "win32" and program == "docker" and isinstance(argv, (list, tuple)):
+            return _with_stand_in_path(request, args, kwargs, argv, env)
         return args, kwargs
     words = [str(w) for w in argv] if isinstance(argv, (list, tuple)) else str(argv).split()
     verbs = [word for word in words[1:] if not word.startswith("-")][:2]
