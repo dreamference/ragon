@@ -2943,10 +2943,10 @@ def _snapshots_that_tell_codex(workspace: Path) -> list[str]:
 @pytest.mark.skipif(not SUBMODULE_PRESENT, reason="codex submodule not checked out")
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in sandbox-exec is a shell script")
 @pytest.mark.skipif(not RUSTC_WORKS, reason="no Rust compiler")
-def test_ragon_sandbox_leaves_the_terminal_rule_out_only_where_macos_lacks_the_name(tmp_path):
-    # Tracker #1037: macOS 12.3 has no TIOCSTI in its sandbox language, so the one rule made
-    # `ragon sandbox` refuse every command there. The profile that Codex's code generates is built
-    # here from the export's own lines, against stand-ins for an old and a new `sandbox-exec`.
+def test_ragon_sandbox_starts_nothing_where_macos_cannot_guard_the_terminal(tmp_path):
+    # Tracker #1037: macOS 12.3 has no TIOCSTI in its sandbox language. Without that rule a command could
+    # type into the user's shell, so `ragon sandbox` says so and starts nothing there. Codex's own lines
+    # up to the start of the command are built here, against stand-ins for an old and a new `sandbox-exec`.
     export = tmp_path / "src"
     assert CodexBrandedBuilder.prepare_source(str(export))
     source = (export / "codex-rs" / "cli" / "src" / "debug_sandbox.rs").read_text(encoding="utf-8")
@@ -2967,8 +2967,9 @@ def test_ragon_sandbox_leaves_the_terminal_rule_out_only_where_macos_lacks_the_n
     main = tmp_path / "main.rs"
     main.write_text(
         f"pub mod ragon_launcher {{ {module} }}\n"
-        'fn main() { let mut args = vec!["-p".to_string(), "(version 1)".to_string()];\n'
-        f'{block}\nprintln!("{{}}", args[1]); }}\n',
+        "fn main() -> Result<(), Box<dyn std::error::Error>> {\n"
+        'let mut args = vec!["-p".to_string(), "(version 1)".to_string()];\n'
+        f'{block}\nprintln!("started with {{}}", args[1]); Ok(()) }}\n',
         encoding="utf-8",
     )
     program = tmp_path / "profile"
@@ -2983,12 +2984,13 @@ def test_ragon_sandbox_leaves_the_terminal_rule_out_only_where_macos_lacks_the_n
     for name, body in answers.items():
         standin.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
         standin.chmod(0o755)
-        shown[name] = subprocess.run([str(program)], capture_output=True, text=True, check=True)
-    denied = "(version 1)\n(deny file-ioctl (ioctl-command TIOCSTI))"
+        shown[name] = subprocess.run([str(program)], capture_output=True, text=True, check=False)
+    denied = "started with (version 1)\n(deny file-ioctl (ioctl-command TIOCSTI))"
     assert shown["new"].stdout.strip() == denied
     assert shown["other"].stdout.strip() == denied, "an unclear answer keeps the rule"
-    assert shown["old"].stdout.strip() == "(version 1)"
-    assert "terminal" in shown["old"].stderr, "the missing protection is said"
+    assert shown["old"].stdout == "", "the command would start with nothing to guard the terminal"
+    assert shown["old"].returncode != 0
+    assert "terminal" in shown["old"].stderr, "the reason is said"
     assert not shown["new"].stderr and not shown["other"].stderr
 
 
