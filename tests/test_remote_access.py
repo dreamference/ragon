@@ -28,6 +28,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import Future, ThreadPoolExecutor
 
 import pytest
 from cryptography import x509
@@ -984,12 +985,6 @@ def test_only_the_lan_may_enrol_never_the_overlay(address, allowed):
     assert RemoteEnrolment.lan_address(address) is allowed
 
 
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 def _post(port, body):
     request = urllib.request.Request(
         f"https://127.0.0.1:{port}/ragon/enrol", data=json.dumps(body).encode(), method="POST"
@@ -1004,64 +999,59 @@ def _post(port, body):
         return error.code, json.loads(error.read())
 
 
-def test_the_listener_serves_one_client_then_stops():
-    port = _free_port()
-    tls, _ = RemoteEnrolment.pairing_tls()
-    outcome = {}
-    thread = threading.Thread(
-        target=lambda: outcome.update(
-            result=RemoteEnrolment.serve(
+@pytest.fixture
+def pairing_listener(monkeypatch):
+    ready = Future()
+
+    class ListeningServer(RemoteEnrolment._ProtectedPairingServer):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            ready.set_result(self.server_address[1])
+
+    monkeypatch.setattr(RemoteEnrolment, "_ProtectedPairingServer", ListeningServer)
+
+    @contextlib.contextmanager
+    def listen(make_bundle):
+        tls, _ = RemoteEnrolment.pairing_tls()
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            outcome = pool.submit(
+                RemoteEnrolment.serve,
                 "12345678",
-                lambda client: {"setup_key": "K"},
-                port=port,
+                make_bundle,
+                port=0,
                 minutes=1,
                 host="127.0.0.1",
                 tls=tls,
             )
-        )
-    )
-    thread.start()
-    time.sleep(0.3)
-    status, body = _post(port, {"nonce": "1" * 32, "proof": "0" * 64})
-    assert status == 401 and body["attempts_left"] == 9
-    nonce = "2" * 32
-    status, body = _post(
-        port,
-        {
-            "nonce": nonce,
-            "proof": RemoteEnrolment.client_proof("12345678", nonce),
-            "client": "laptop",
-        },
-    )
-    assert status == 200 and body["mac"] == RemoteEnrolment.server_mac(
-        "12345678", nonce, body["bundle"]
-    )
-    thread.join(5)
-    assert outcome["result"] == "enrolled:laptop"
+            yield ready.result(timeout=30), outcome
+
+    return listen
 
 
-def test_ten_wrong_proofs_withdraw_the_code():
-    port = _free_port()
-    tls, _ = RemoteEnrolment.pairing_tls()
-    outcome = {}
-    thread = threading.Thread(
-        target=lambda: outcome.update(
-            result=RemoteEnrolment.serve(
-                "12345678",
-                lambda client: pytest.fail("minted"),
-                port=port,
-                minutes=1,
-                host="127.0.0.1",
-                tls=tls,
-            )
+def test_the_listener_serves_one_client_then_stops(pairing_listener):
+    with pairing_listener(lambda client: {"setup_key": "K"}) as (port, outcome):
+        status, body = _post(port, {"nonce": "1" * 32, "proof": "0" * 64})
+        assert status == 401 and body["attempts_left"] == 9
+        nonce = "2" * 32
+        status, body = _post(
+            port,
+            {
+                "nonce": nonce,
+                "proof": RemoteEnrolment.client_proof("12345678", nonce),
+                "client": "laptop",
+            },
         )
-    )
-    thread.start()
-    time.sleep(0.3)
-    for _ in range(10):
-        _post(port, {"nonce": "1" * 32, "proof": "0" * 64})
-    thread.join(5)
-    assert outcome["result"] == "withdrawn"
+        assert status == 200 and body["mac"] == RemoteEnrolment.server_mac(
+            "12345678", nonce, body["bundle"]
+        )
+        assert outcome.result(timeout=30) == "enrolled:laptop"
+
+
+def test_ten_wrong_proofs_withdraw_the_code(pairing_listener):
+    with pairing_listener(lambda client: pytest.fail("minted")) as (port, outcome):
+        for _ in range(10):
+            _post(port, {"nonce": "1" * 32, "proof": "0" * 64})
+        assert outcome.result(timeout=30) == "withdrawn"
 
 
 # -- the commands -----------------------------------------------------------------------------------
@@ -1891,7 +1881,10 @@ def test_a_handshake_tells_the_node_from_a_stranger_and_from_nothing(tmp_path):
         == "answered"
     )
     assert RemoteBox._handshake("127.0.0.1", _one_connection_server(), BOX, ca) == "closed"
-    assert RemoteBox._handshake("127.0.0.1", _free_port(), BOX, ca, timeout=2) == "unreachable"
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+        assert RemoteBox._handshake("127.0.0.1", port, BOX, ca, timeout=2) == "unreachable"
 
 
 def test_status_of_a_box_only_setup_names_the_missing_half(monkeypatch, capsys):

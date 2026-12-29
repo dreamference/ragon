@@ -12,6 +12,8 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -97,12 +99,7 @@ def test_the_stand_and_one_legs_controller_pass_against_a_scripted_host(tmp_path
     )
     try:
         ready_file = tmp_path / "stand.json"
-        for _ in range(300):
-            if ready_file.exists() and ready_file.stat().st_size:
-                break
-            assert stand.poll() is None, stand.stderr.read()
-            asyncio.run(asyncio.sleep(0.1))
-        ready = json.loads(ready_file.read_text())
+        ready = _wait_for_stand_ready(stand, ready_file, stand.stderr.read)
         if sys.platform != "win32":  # Windows has no POSIX mode bits.
             assert oct(ready_file.stat().st_mode & 0o777) == "0o600"
         ca = tmp_path / "ca.pem"
@@ -387,14 +384,19 @@ def _assert_leg_passes(
         _stop_procs(procs)
 
 
-def _wait_for_stand_ready(stand: subprocess.Popen, primary_tmp: Path, stand_log_path: Path) -> dict:
-    ready_file = primary_tmp / "work" / "stand.json"
-    for _ in range(300):
-        if ready_file.exists() and ready_file.stat().st_size:
+def _wait_for_stand_ready(
+    stand: subprocess.Popen, ready_file: Path, diagnostic: Callable[[], str | bytes]
+) -> dict:
+    deadline = time.monotonic() + 30
+    while True:
+        try:
             return json.loads(ready_file.read_text(encoding="utf-8"))
-        assert stand.poll() is None, stand_log_path.read_text(encoding="utf-8")
-        asyncio.run(asyncio.sleep(0.1))
-    raise AssertionError("stand did not write stand.json in time")
+        except (FileNotFoundError, json.JSONDecodeError) as error:
+            # The stand creates the file before writing its complete readiness record.
+            assert stand.poll() is None, diagnostic()
+            if time.monotonic() >= deadline:
+                raise AssertionError("stand did not write a complete stand.json in time") from error
+            time.sleep(0.1)
 
 
 def _unmodified_codex() -> str:
@@ -457,7 +459,11 @@ def test_the_stand_and_both_real_binary_legs_pass_in_loopback_containers(tmp_pat
         stderr=subprocess.STDOUT,
     )
     try:
-        ready = _wait_for_stand_ready(stand, primary_tmp, stand_log_path)
+        ready = _wait_for_stand_ready(
+            stand,
+            primary_tmp / "work" / "stand.json",
+            lambda: stand_log_path.read_text(encoding="utf-8"),
+        )
         if use_bwrap:
             isolated = subprocess.run(
                 _container_cmd(
