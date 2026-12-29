@@ -440,4 +440,3 @@ process.stdout.write(JSON.stringify(out));
             "focused": hrefs_root[0],
         }, script_path
         assert res["blockedMethods"] == ["/ja/?q=1#fit"], script_path
-
