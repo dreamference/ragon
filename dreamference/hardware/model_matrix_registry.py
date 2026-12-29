@@ -461,8 +461,9 @@ ENGINE_RAGON: Final[str] = "ragon"
 # pool is the engine's default since P4e, so the launch says `--no-kv-pages` (an alias of `--kv-flat`) and
 # `--fair-pairing 0`. The image's binary was built from that commit under neutral paths with the grammar
 # library (-DRAGON_GRAMMAR=ON, scripts/build_ragon_serve_image.sh), so structured output (response_format,
-# tool_choice, parallel_tool_calls) is enforced by default; RAGON_STRUCTURED=0 in the container turns
-# it off. scripts/pin_ragon_serve_image.py rewrites this, the features and the image digest together.
+# tool_choice, parallel_tool_calls) is enforced unless the container has RAGON_STRUCTURED=0, which a
+# DGX Spark's has by default (QWEN38_RAGON_GB10_LAUNCH).
+# scripts/pin_ragon_serve_image.py rewrites this, the features and the image digest together.
 QWEN38_RAGON_ENGINE_COMMIT: Final[str] = "242c6dde6bea2b5109533d5bc8df8a0d813cb55c"
 
 # What the engine at that commit has that an asset or a launch may depend on, so the runtime asks
@@ -494,7 +495,8 @@ ENGINE_FEATURE_ADAPTERS: Final[str] = "lora-adapters"
 # image that is started (QWEN38_RAGON_IMAGE_TAKES_TELEMETRY), not of the recipe.
 ENGINE_FEATURE_TELEMETRY: Final[str] = "telemetry"
 
-# Whether the recipe turns the KV page pool on: THE PAGED SWITCH. On since 0.9.10 (the owner's
+# Whether the recipe turns the KV page pool on: THE PAGED SWITCH. A DGX Spark starts flat all the
+# same (QWEN38_RAGON_GB10_LAUNCH below). On since 0.9.10 (the owner's
 # ruling of 2026-11-29, "paged-10"): ten sessions, a batch of eight, each at
 # QWEN38_RAGON_FLAT_CONTEXT, in a page pool of QWEN38_RAGON_KV_POOL_MB. Gated on a 39-task SWE-bench
 # round (27/39, as flat production), identical output against flat (100/100 streams, logprobs
@@ -534,6 +536,18 @@ QWEN38_RAGON_FLAT_CONTEXT: Final[int] = 196608
 # positions) plans ~93.9 GB and needs ~115 GB MemAvailable, which the boxes do not have; without a
 # size the engine fills the pool to its reserve (~55.6 GB), which the check refuses too.
 QWEN38_RAGON_KV_POOL_MB: Final[int] = 32768
+
+# What a DGX Spark's launch has instead of the recipe's own values: flat, three sessions, a batch of
+# three, no grammars. Three and not QWEN38_RAGON_FLAT_SESSIONS, because the four of the flat layout
+# did not fit beside the reserve on any DGX Spark in eight starts, and every one was cut to three. The
+# paged layout stays in the recipe, so DREAMFERENCE_RAGON_PAGING=1 gives the ten paged sessions and
+# RAGON_STRUCTURED=1 the grammars, each for one launch.
+QWEN38_RAGON_GB10_LAUNCH: Final[dict[str, Any]] = {
+    "kv_pages": False,
+    "flat_sessions": 3,
+    "flat_batch": 3,
+    "structured_output": False,
+}
 
 
 def qwen38_ragon_layout(kv_pages: bool) -> dict[str, Any]:
@@ -688,6 +702,8 @@ QWEN38_RAGON_RECIPE: Final[dict[str, Any]] = {
     # programmatic dependent launch. Tree verification and the megakernel stages are the engine's
     # defaults at QWEN38_RAGON_ENGINE_COMMIT.
     "extra_args": ["--graphs", "--pdl"],
+    # What differs per platform (`ModelMatrixRegistry.for_platform`); the keys below are every other's.
+    "platform_overrides": {PLATFORM_GB10: QWEN38_RAGON_GB10_LAUNCH},
     # The conversations at once (QWEN38_RAGON_SESSIONS/BATCH), on an engine that has the KV page pool
     # ("kv-pages" in `engine_features`). `kv_pages` on (paged-10): the launch gives
     # `--sessions 10 --batch 8 --kv-pages --kv-pool-mb 32768`; off (the way back), `--sessions 4
@@ -702,8 +718,8 @@ QWEN38_RAGON_RECIPE: Final[dict[str, Any]] = {
     # would be sized after them, about 1.6 GB smaller).
     # False turns the tower off again (the state where `server start` names `--engine sglang`).
     "vision": True,
-    # The per-launch switches (RagonServeLaunchBuilder.switch): the KV page pool (on, above) and fair
-    # pairing (off); a benchmark arm overrides either with
+    # The per-launch switches (RagonServeLaunchBuilder.switch): the KV page pool (on, above; off on a
+    # DGX Spark) and fair pairing (off); a benchmark arm overrides either with
     # DREAMFERENCE_RAGON_PAGING / DREAMFERENCE_RAGON_FAIR_PAIRING (0 or 1). Both act only on an engine
     # whose `engine_features` has "kv-pages" (and "paging-switch" for `--no-kv-pages`, "fair-pairing"
     # for `--fair-pairing`). DREAMFERENCE_RAGON_PAGING=0 on the paged recipe launches its flat layout
@@ -752,9 +768,11 @@ class ModelMatrixRegistry:
             compatible_gb10=True,
             compatible_platforms=frozenset({PLATFORM_GB10, PLATFORM_STRIX_HALO_LINUX}),
             notes=(
-                "Served by ragon-engine's ragon-serve since 0.9.0 (QWEN38_RAGON_RECIPE, ten sessions "
-                "in a KV page pool since 0.9.10), with SGLang one flag away (`server start --engine sglang`), "
-                "the fallback for LoRA adapters. Not vLLM, because "
+                "Served by ragon-engine's ragon-serve since 0.9.0 (QWEN38_RAGON_RECIPE). A DGX Spark "
+                "starts flat with three sessions and no grammars; around `server start`, "
+                "DREAMFERENCE_RAGON_PAGING=1 gives ten sessions in a KV page pool, every other "
+                "platform's default, and RAGON_STRUCTURED=1 the grammars. SGLang is one flag "
+                "away (`server start --engine sglang`), the fallback for LoRA adapters. Not vLLM, because "
                 "the speed is in the drafter: DFlash2 is a block-diffusion drafter vLLM supports "
                 "only through an unmerged pull request. The measurements below are SGLang's.\n\n"
                 "Measured here: image input works, four ragon tasks at once finish, and ~38.7 GB of "
@@ -776,7 +794,7 @@ class ModelMatrixRegistry:
             ),
             hf_repo_id="RadixArk/Qwen3.8-27B-NVFP4",
             # The default engine's recipe and the other's (QWEN38_DEFAULT_ENGINE): ragon-serve by
-            # default, with ten sessions in the KV page pool (the owner's decisions),
+            # default, with ten sessions in the KV page pool, or on a DGX Spark three flat ones,
             # and SGLang the rollback and the fallback for LoRA adapters.
             launch_overrides=_QWEN38_LAUNCH_OVERRIDES,
             engine_recipes=_QWEN38_ENGINE_RECIPES,
@@ -1073,27 +1091,42 @@ class ModelMatrixRegistry:
         Raises:
             ValueError: When the model has no recipe for that engine.
         """
-        if not model_key:
-            return {}
-        spec = cls.get_spec(model_key)
+        return cls.for_platform(cls.shared_recipe(model_key, engine))
+
+    @classmethod
+    def shared_recipe(cls, model_key: str, engine: str | None = None) -> dict[str, Any]:
+        """Retrieves the recipe as every platform shares it, its `platform_overrides` not applied.
+
+        Args:
+            model_key: As for `get_launch_overrides`.
+            engine: As for `get_launch_overrides`.
+
+        Returns:
+            dict[str, Any]: Copy of the recipe, safe for the caller to mutate.
+
+        Raises:
+            ValueError: When the model has no recipe for that engine.
+        """
+        spec = cls.get_spec(model_key) if model_key else None
         if not spec:
             return {}
         if not engine or engine.lower() == cls.engine_of(spec.launch_overrides):
-            return cls.for_platform(copy.deepcopy(dict(spec.launch_overrides)))
+            return copy.deepcopy(dict(spec.launch_overrides))
         recipe = spec.engine_recipes.get(engine.lower())
         if recipe is None:
             raise ValueError(
                 f"{model_key} has no recipe for the engine '{engine}'; its engines: "
                 f"{', '.join(cls.engines(model_key))}."
             )
-        return cls.for_platform(copy.deepcopy(dict(recipe)))
+        return copy.deepcopy(dict(recipe))
 
     @classmethod
     def for_platform(cls, recipe: dict[str, Any], platform: str | None = None) -> dict[str, Any]:
-        """Resolves a recipe's per-platform `images` into its `docker_image`.
+        """Resolves a recipe's per-platform `platform_overrides` and `images`.
 
-        A recipe without `images` (every other engine's) and the GB10 are returned unchanged:
-        `docker_image` is the GB10's image and is never renamed.
+        The platform's overrides replace the recipe's own values, and the key itself goes. A recipe
+        without `images` (every other engine's) and the GB10 keep their `docker_image`: it is the
+        GB10's image and is never renamed.
 
         Args:
             recipe: A copy of a launch recipe, changed in place.
@@ -1104,6 +1137,7 @@ class ModelMatrixRegistry:
         """
         images = recipe.get("images")
         platform = platform or current_platform()
+        recipe.update(recipe.pop("platform_overrides", {}).get(platform, {}))
         if images and platform != PLATFORM_GB10:
             recipe["docker_image"] = image_for_platform(images, platform)
         return recipe
