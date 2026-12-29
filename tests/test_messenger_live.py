@@ -1051,28 +1051,118 @@ def test_service_key_never_fools_login_status_or_skips_writing_auth_json(tmp_pat
     assert pairing.is_bound(codex_home, "telegram", 42, "tester")
 
 
-@pytest.mark.parametrize("ok", [False, True])
-def test_a_failed_check_reports_the_text_of_the_first_reply(tmp_path, ok):
-    """Bug #5397: six days of red checks, and no report said what the bridge had replied."""
+def _failing_suite(run, tmp_path, *texts):
+    """A Telegram suite whose bot has sent `texts` since `began`, and that `began`."""
     began = time.monotonic()
-    replies = [
-        SimpleNamespace(text="an older answer", at=began - 1),
-        SimpleNamespace(text="Heard: the question", at=began + 1),
-        SimpleNamespace(text="Ragon is not reachable right now:\nwhy " + "x" * 600, at=began + 2),
-        SimpleNamespace(text="a later line", at=began + 3),
-    ]
-    suite = telegram_suite.TelegramSuite.__new__(telegram_suite.TelegramSuite)
-    suite.run = report.Run()
+    suite = telegram_suite.TelegramSuite(
+        SimpleNamespace(listeners=[]), 1, 2, tmp_path, tmp_path, run
+    )
+    replies = [SimpleNamespace(text="an older answer", at=began - 1)]
+    replies += [SimpleNamespace(text=text, at=began + 1) for text in texts]
     suite.tracker = SimpleNamespace(
         bot_messages=lambda topic, after: [m for m in replies if m.at >= after]
     )
+    return suite, began
+
+
+@pytest.mark.parametrize("ok", [False, True])
+def test_a_failed_check_names_the_first_reply(tmp_path, monkeypatch, ok):
+    """Bug #5397: six days of red checks, and no report said what the bridge had replied."""
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: tmp_path / "state")
+    whole = "Ragon is not reachable right now:\nrequest timed out " + "x" * 600
+    suite, began = _failing_suite(report.Run(), tmp_path, "Heard: the question", whole, "later")
 
     detail = suite.result("voice note", "bridge", ok, began, "the answer does not say Paris").detail
 
     if ok:
         assert detail == "the answer does not say Paris"
+        assert not (tmp_path / "state").exists()
     else:
         assert detail.startswith(
-            "the answer does not say Paris; first reply: 'Ragon is not reachable right now: why x"
+            "the answer does not say Paris; first reply: not reachable (timed out); "
         )
-        assert len(detail) < 400
+        assert "x" * 20 not in detail
+        kept = tmp_path / "state" / "first-replies.txt"
+        assert whole in kept.read_text()
+        assert kept.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize(
+    ("reply", "label"),
+    [
+        ("Ragon is not reachable right now: Connection refused (os error 111)", "(refused)"),
+        ("Ragon is not reachable right now: not signed in", "(not signed in)"),
+        ("Ragon is not reachable right now: no model is served", "(no model)"),
+        ("Ragon is not reachable right now: HTTP status 503 from x", "(HTTP 503)"),
+        ("Ragon is not reachable right now: something else 4242", ""),
+    ],
+)
+def test_a_bridge_sentence_is_labelled_by_the_kind_of_its_error(reply, label):
+    assert checks.reply_label(reply) == f"not reachable {label}".strip()
+
+
+def test_any_other_reply_is_only_counted():
+    other = "Your account's sessions do not run on this machine."
+    assert checks.reply_label(other) == "another account"
+    assert checks.reply_label("Paris, timed out") == "unknown notice of 16 characters"
+
+
+# Made up: a token, a key, a pairing code and an account name, none of them real.
+MARKERS = ("1234567:AAmadeUpToken", "sk-made-up-key-0001", "PAIR-7Q9Z-MADE", "made-up-account")
+
+
+@pytest.mark.parametrize(
+    "opening",
+    ["Ragon is not reachable right now: refused for", "Hello", ""],
+)
+def test_no_secret_of_a_reply_leaves_in_a_report_the_console_or_the_notice(
+    tmp_path, monkeypatch, capsys, opening
+):
+    live_run = _load_suite_run()
+    state = tmp_path / "state"
+    notices: list[list[str]] = []
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: state)
+    monkeypatch.setattr(live_run.paths, "cache_dir", lambda: tmp_path / "cache")
+    monkeypatch.setattr(live_run, "tested_build", lambda cache: {})
+    monkeypatch.setattr(live_run.gate, "update_marker", lambda *args: live_run.MARKER_KEPT)
+    monkeypatch.setattr(live_run, "NOTIFY", tmp_path)
+    monkeypatch.setattr(live_run.subprocess, "run", lambda argv, **kw: notices.append(argv))
+    whole = " ".join((opening, *MARKERS)).strip()
+
+    def failing(run, *args):
+        suite, began = _failing_suite(run, tmp_path, whole)
+        suite.result("voice note", "bridge", False, began, "no answer")
+
+    monkeypatch.setattr(live_run, "run_telegram", failing)
+
+    assert live_run.run_suite("telegram", False, False, True, False) == 1
+
+    reports = tmp_path / "cache" / "reports"
+    outputs = {
+        "json": (reports / "latest.json").read_text(),
+        "markdown": (reports / "latest.md").read_text(),
+        "console": capsys.readouterr().out,
+        "notification": " ".join(notices[0][1:]),
+    }
+    for where, text in outputs.items():
+        for marker in MARKERS:
+            assert marker not in text, where
+    assert whole in (state / "first-replies.txt").read_text()
+    assert not any("first-replies" in p.name for p in reports.iterdir())
+
+
+def test_the_kept_replies_are_of_this_run_only(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    monkeypatch.setattr("mlive.paths.telegram_dir", lambda: state)
+    suite, began = _failing_suite(report.Run(), tmp_path, "the last run's")
+    suite.result("voice note", "bridge", False, began, "no answer")
+    (state / "first-replies.txt").chmod(0o644)
+
+    suite, began = _failing_suite(report.Run(), tmp_path, "this run's")
+    assert not (state / "first-replies.txt").exists()
+    suite.result("voice note", "bridge", False, began, "no answer")
+    suite.result("/night add", "bridge", False, began, "no answer")
+
+    kept = state / "first-replies.txt"
+    assert kept.read_text() == "== voice note\nthis run's\n== /night add\nthis run's\n"
+    assert kept.stat().st_mode & 0o777 == 0o600
