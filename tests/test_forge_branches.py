@@ -177,6 +177,7 @@ def forge_setup(monkeypatch):
 
     monkeypatch.setattr(ForgeSettings, "enabled", classmethod(lambda cls: state["enabled"]))
     monkeypatch.setattr(ForgeContainer, "ensure_image", classmethod(lambda cls: state["image"]))
+    monkeypatch.setattr(ForgeContainer, "foreign_refusal", lambda: "")
     monkeypatch.setattr(ForgeContainer, "ensure_network", classmethod(lambda cls: state["network"]))
     monkeypatch.setattr(
         ForgeContainer, "wait_until_answering", classmethod(lambda cls, _t: state["answering"])
