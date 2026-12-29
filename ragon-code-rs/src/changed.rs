@@ -390,6 +390,30 @@ mod tests {
     }
 
     #[test]
+    fn a_stamped_child_of_a_replaced_directory_is_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = test_repo(dir.path(), false);
+        std::fs::create_dir(repo.abs("pkg")).unwrap();
+        let child = "pkg/a.py";
+        std::fs::write(repo.abs(child), "value = 1").unwrap();
+        let stamps = HashMap::from([(child.to_string(), FileStamp::of(&repo.abs(child)).unwrap())]);
+        std::fs::remove_dir_all(repo.abs("pkg")).unwrap();
+        std::fs::write(repo.abs("pkg"), "replacement").unwrap();
+
+        let cs = layer_changes(
+            &repo,
+            &mut GitView::new(&repo),
+            None,
+            &[],
+            &stamps,
+            None,
+            &|_| false,
+        );
+        assert!(cs.deleted.contains(child));
+        assert!(!cs.changed.contains(child));
+    }
+
+    #[test]
     fn stat_layer_changes_detects_modified_deleted_scoped_and_excluded_files() {
         let dir = tempfile::tempdir().unwrap();
         let repo = test_repo(dir.path(), false);
