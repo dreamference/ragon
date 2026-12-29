@@ -592,6 +592,65 @@ mod tests {
         assert_eq!(resolve_hub(&device, &environment).await.unwrap().base(), "http://127.0.0.1:3101");
     }
 
+    #[tokio::test]
+    async fn live_host_rechecks_the_pairing_before_each_poll() {
+        let home = std::env::temp_dir().join(format!("sync-live-pairing-{}", ragon_web_server::auth::random_hex(8)));
+        let device = DeviceFile { device: "fixture".into(), name: "node".into(), secret: "first".into(), port: 0, local: true };
+        let environment = Environment {
+            codex_home: home.clone(), home: home.clone(), ragon: home.join("ragon"), is_node: true,
+            resolve_node: Arc::new(|_| Err("unused".into())),
+        };
+        device.save(&home).unwrap();
+        let hub = resolve_hub(&device, &environment).await.unwrap();
+        let (host, _events) = crate::live::Host::new(&home);
+        // Port zero has no listener. An unchanged pairing reaches the transport check.
+        let poll = || host.wait_for_commands(&hub, 0);
+        assert!(poll().await.unwrap_err().contains("could not reach the hub"));
+        let path = config::device_path(&home);
+        std::fs::write(&path, "broken = [").unwrap();
+        assert!(poll().await.unwrap_err().contains("pairing"));
+        device.save(&home).unwrap();
+        assert!(poll().await.unwrap_err().contains("could not reach the hub"));
+        DeviceFile { secret: "second".into(), ..device.clone() }.save(&home).unwrap();
+        assert!(poll().await.unwrap_err().contains("pairing"));
+        std::fs::remove_file(path).unwrap();
+        assert!(poll().await.unwrap_err().contains("pairing"));
+        std::fs::remove_dir_all(home).unwrap();
+    }
+
+    #[tokio::test]
+    async fn agent_rechecks_its_pairing_each_cycle() {
+        for replace in [false, true] {
+            let home = std::env::temp_dir().join(format!("sync-agent-pairing-{}", ragon_web_server::auth::random_hex(8)));
+            let device = DeviceFile { device: "fixture".into(), name: "node".into(), secret: "first".into(), port: 0, local: true };
+            device.save(&home).unwrap();
+            let environment = Environment {
+                codex_home: home.clone(), home: home.clone(), ragon: home.join("ragon"), is_node: true,
+                resolve_node: Arc::new(|_| Err("unused".into())),
+            };
+            let task = tokio::spawn(async move { run_agent(&environment, false).await });
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                while !agent::status_path(&home).exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }).await.unwrap();
+            let path = config::device_path(&home);
+            std::fs::write(&path, "broken = [").unwrap();
+            tokio::time::sleep(agent::INTERVAL * 2).await;
+            assert!(!task.is_finished());
+            device.save(&home).unwrap();
+            tokio::time::sleep(agent::INTERVAL * 2).await;
+            assert!(!task.is_finished());
+            if replace {
+                DeviceFile { secret: "second".into(), ..device }.save(&home).unwrap();
+            } else {
+                std::fs::remove_file(path).unwrap();
+            }
+            assert_eq!(tokio::time::timeout(agent::INTERVAL * 3, task).await.unwrap().unwrap(), 0);
+            std::fs::remove_dir_all(home).unwrap();
+        }
+    }
+
     #[test]
     fn the_node_tiers_give_a_url_and_sync_takes_its_host() {
         assert_eq!(host_of("http://192.168.50.105:8000/v1"), "192.168.50.105");
