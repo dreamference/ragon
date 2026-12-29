@@ -17,6 +17,7 @@
 //! One window stays: a name added between the read and the run. Callers that have a sandbox use it
 //! too; this is the layer for the ones that do not.
 
+pub mod nested;
 pub mod programs;
 
 use std::ffi::OsString;
