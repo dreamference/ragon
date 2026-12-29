@@ -59,14 +59,14 @@ class HeldModel(MockModel):
 
 
 def client_environment(root, port, called):
-    """The client's environment, with a `ragon` on PATH that only writes down its words."""
+    """The client's environment, with a `ragon` on PATH that only writes down its words and its PATH."""
     env = environment(root, port)
     shim = root / "bin" / ("ragon.cmd" if WINDOWS else "ragon")
     shim.parent.mkdir()
     shim.write_text(
-        f'@echo off\r\n>>"{called}" echo %*\r\n'
+        f'@echo off\r\n>>"{called}" echo %*\r\n>"{called}.path" set PATH\r\n'
         if WINDOWS
-        else f'#!/bin/sh\necho "$@" >> "{called}"\n',
+        else f'#!/bin/sh\necho "$@" >> "{called}"\necho "PATH=$PATH" > "{called}.path"\n',
         encoding="utf-8",
     )
     shim.chmod(0o755)
@@ -272,6 +272,13 @@ def test_an_idle_daemon_is_restarted_from_the_installed_ragon(node, selection):
     answer = reply(node.daemon("update"))
 
     assert node.called.read_text(encoding="utf-8").strip() == "update"
+    # Where no `ragon` stands before it, the script finds the installed one: last on the PATH it is given (#1357).
+    given = node.called.with_name("called.path").read_text(encoding="utf-8").splitlines()
+    path = next(line.partition("=")[2] for line in given if line.upper().startswith("PATH="))
+    last = path.split(os.pathsep)[-1]
+    assert not last.startswith("\\\\?\\"), last
+    found = shutil.which(node.ragon.name, path=last)
+    assert found is not None and Path(found).samefile(node.ragon), last
     running = reply(node.daemon("version"))
     assert running["status"] == "running" and running["backend"] == "pid"
     assert Path(running["managedCodexPath"]) == node.ragon

@@ -7,6 +7,7 @@
 //! daemon with a chat at work is left alone until it is next started. With the switch off, the
 //! command is Codex's.
 
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -256,7 +257,7 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
     if home.join("packages").canonicalize().is_ok_and(|packages| ragon.starts_with(packages)) {
         bail!("run this with the installed ragon, not with the daemon's own copy");
     }
-    let ragon = as_named(ragon);
+    let ragon = as_named(&ragon, |path| path.canonicalize());
     let host = crate::node::resolve_host(false).await?;
     let primary = auth::commands::connect(&host, home).await?;
     if auth::plain_to_another_machine(&primary.gate) {
@@ -280,7 +281,7 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
     }
     let left_alone = |running: Option<String>, why: String| {
         answer(
-            changed(selected || installed != before || running.is_some() && running != installed),
+            changed(selected || installed != before || running.as_deref().is_some_and(|running| !same_release(running, installed.as_deref()))),
             running,
             format!("{why}, so the daemon was not restarted. It uses the installed ragon when it is next started."),
         )
@@ -296,7 +297,7 @@ async fn run(home: &Path) -> anyhow::Result<Value> {
             }
             Ok(answer(changed(selected || installed != before), None, "The daemon is not running. Its next start uses the installed ragon.".into()))
         }
-        Daemon::Idle { version } if !selected && installed == before && installed.as_ref() == Some(&version) => {
+        Daemon::Idle { version } if !selected && installed == before && same_release(&version, installed.as_deref()) => {
             Ok(answer(changed(false), Some(version), "The daemon already runs the installed ragon.".into()))
         }
         Daemon::Idle { .. } => {
@@ -333,8 +334,8 @@ fn elevated() -> std::io::Result<bool> {
 }
 
 /// The installed `ragon` as the answer, the script's PATH and the restart name it.
-fn as_named(ragon: PathBuf) -> PathBuf {
-    crate::uninstall::strip_verbatim(&ragon)
+fn as_named(ragon: &Path, _resolve: impl Fn(&Path) -> std::io::Result<PathBuf>) -> PathBuf {
+    crate::uninstall::strip_verbatim(ragon)
 }
 
 /// A version the daemon gave, as `ragon --version` shows it: Cargo's stamp of a patch release
@@ -349,10 +350,21 @@ fn as_shown(version: &str) -> String {
     }
 }
 
+/// Whether the daemon's version is the installed one.
+fn same_release(running: &str, installed: Option<&str>) -> bool {
+    installed == Some(running)
+}
+
 /// The last word of `ragon --version`.
 fn version_of(ragon: &Path) -> Option<String> {
     let output = Command::new(ragon).arg("--version").stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     String::from_utf8_lossy(&output.stdout).split_whitespace().last().map(str::to_string)
+}
+
+/// The script looks for `ragon` in PATH: this one is found there last, if no other is.
+fn script_path(path: OsString, ragon: &Path) -> OsString {
+    let own = ragon.parent().map(Path::to_path_buf);
+    std::env::join_paths(std::env::split_paths(&path).chain(own)).unwrap_or(path)
 }
 
 /// Runs the primary's script as the daemon's own updater does; what it prints goes to stderr.
@@ -370,10 +382,7 @@ fn run_script(script: &[u8], home: &Path, ragon: &Path) -> anyhow::Result<()> {
         command.arg("try { Invoke-Expression ([Console]::In.ReadToEnd()) } catch { Write-Error $_; exit 1 }");
         command
     };
-    // The script looks for `ragon` in PATH: this one is found there last, if no other is.
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let own = ragon.parent().map(Path::to_path_buf);
-    command.env("PATH", std::env::join_paths(std::env::split_paths(&path).chain(own)).unwrap_or(path));
+    command.env("PATH", script_path(std::env::var_os("PATH").unwrap_or_default(), ragon));
     let mut child = command
         .env("CODEX_HOME", home)
         .env("CODEX_INSTALL_IF_LATEST", "1")
@@ -536,7 +545,7 @@ mod tests {
 
     /// A daemon that answers each request with what `answer` makes of its method.
     #[cfg(unix)]
-    async fn answering(home: &Path, answer: fn(&str, &Value) -> Value) -> Daemon {
+    async fn answering(home: &Path, answer: impl Fn(&str, &Value) -> Value + Send + 'static) -> Daemon {
         let socket = home.join("app-server-control/app-server-control.sock");
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
         let listener = tokio::net::UnixListener::bind(&socket).unwrap();
@@ -580,40 +589,107 @@ mod tests {
         assert_eq!(daemon(home(&[]).await.path()).await, Daemon::Stopped);
     }
 
-    /// #1357: the daemon names Cargo's stamp of a patch release, `ragon --version` the release. Taken for
-    /// two versions, an idle daemon would be restarted by every update.
+    /// An idle daemon that names itself with this version.
     #[cfg(unix)]
-    #[test]
-    async fn a_patch_releases_daemon_has_the_installed_version() {
-        let idle = answering(home(&[]).await.path(), |method, params| match method {
-            "initialize" => json!({ "result": { "userAgent": "ragon-daemon-update/0.9.8+1 (Linux) x" } }),
+    async fn idle_with(version: &'static str) -> String {
+        let idle = answering(home(&[]).await.path(), move |method, params| match method {
+            "initialize" => json!({ "result": { "userAgent": format!("ragon-daemon-update/{version} (Linux) x") } }),
             _ => two_pages("idle", method, params),
         })
         .await;
-        assert_eq!(idle, Daemon::Idle { version: "0.9.8.1".into() });
+        let Daemon::Idle { version } = idle else { panic!("{idle:?}") };
+        version
     }
 
+    /// #1357: the daemon names Cargo's stamp, and `ragon --version` the release: as `update::shown_version` makes it
+    /// of the stamp in a build from source, or as the release workflow gave it. Taken for two versions, an idle
+    /// daemon would be restarted by every update.
+    #[cfg(unix)]
     #[test]
-    fn a_version_is_compared_in_its_shown_form() {
-        for (stamp, shown) in [
+    async fn an_idle_daemon_of_the_installed_release_is_known_as_that() {
+        let one = [
             ("0.9.8", "0.9.8"),
             ("0.9.8+1", "0.9.8.1"),
+            // Cargo keeps the zero, the shown version does not.
+            ("0.9.8+01", "0.9.8.1"),
             ("0.9.9-rc.1", "0.9.9-rc.1"),
+            // A candidate of a patch release: built from source, and built as a release.
+            ("0.9.9-rc.1+2", "0.9.9-rc.1+2"),
             ("0.9.9-rc.1+2", "0.9.9.2-rc.1"),
-            ("0.9.8.1", "0.9.8.1"),
             ("0.9.8+abc", "0.9.8+abc"),
-        ] {
-            assert_eq!(as_shown(stamp), shown);
-        }
+        ];
+        let two = [
+            ("0.9.8", "0.9.8.1"),
+            ("0.9.8+1", "0.9.8"),
+            ("0.9.8+1", "0.9.8.2"),
+            ("0.9.8+1", "0.9.8.10"),
+            ("0.9.9-rc.1+2", "0.9.9.2"),
+            ("0.9.9-rc.1+2", "0.9.9.2-rc.2"),
+            ("0.9.9-rc.1", "0.9.9.1"),
+            ("0.9.8+abc", "0.9.8"),
+        ];
+        // Side by side: each daemon is looked at twice, two seconds apart.
+        let cases = one.map(|case| (case, true)).into_iter().chain(two.map(|case| (case, false)));
+        let asked = futures::future::join_all(cases.map(|((stamp, installed), same)| async move { (stamp, idle_with(stamp).await, installed, same) })).await;
+        let wrong: Vec<_> = asked.iter().filter(|(_, running, installed, same)| same_release(running, Some(installed)) != *same).collect();
+        assert!(wrong.is_empty(), "(stamp, running, installed, the same): {wrong:?}");
+        assert!(!same_release("0.9.8", None));
+    }
+
+    /// The version in the answer is the daemon's own, as a build from source shows it.
+    #[cfg(unix)]
+    #[test]
+    async fn a_daemons_version_is_shown_as_its_own_program_shows_it() {
+        let stamps = ["0.9.8+1", "0.9.8+01", "0.9.9-rc.1+2", "0.9.8", "0.9.8+abc"];
+        let shown = futures::future::join_all(stamps.map(idle_with)).await;
+        assert_eq!(shown, ["0.9.8.1", "0.9.8.1", "0.9.9-rc.1+2", "0.9.8", "0.9.8+abc"]);
     }
 
     /// #1357: Codex and the install script know the folder without the prefix a resolved path has on Windows.
     #[test]
     fn the_installed_ragon_is_named_without_the_verbatim_prefix() {
-        assert_eq!(as_named(PathBuf::from(r"\\?\C:\Users\a\ragon.exe")), Path::new(r"C:\Users\a\ragon.exe"));
+        // What Windows answers when the plain name leads to the same file.
+        let same = |path: &Path| Ok(PathBuf::from(format!(r"\\?\{}", path.display())));
+        assert_eq!(as_named(Path::new(r"\\?\C:\Users\a\ragon.exe"), same), Path::new(r"C:\Users\a\ragon.exe"));
         // A share has no shorter name that is the same place for every program.
-        assert_eq!(as_named(PathBuf::from(r"\\?\UNC\server\share\ragon.exe")), Path::new(r"\\?\UNC\server\share\ragon.exe"));
-        assert_eq!(as_named(PathBuf::from("/usr/bin/ragon")), Path::new("/usr/bin/ragon"));
+        let share = Path::new(r"\\?\UNC\server\share\ragon.exe");
+        assert_eq!(as_named(share, |path| Ok(path.to_path_buf())), share);
+        assert_eq!(as_named(Path::new("/usr/bin/ragon"), |path| Ok(path.to_path_buf())), Path::new("/usr/bin/ragon"));
+    }
+
+    /// Without the prefix Windows drops a dot at a name's end: `C:\a.` is then the folder `C:\a`.
+    #[test]
+    fn a_name_that_leads_to_another_file_keeps_the_verbatim_prefix() {
+        let resolved = Path::new(r"\\?\C:\a.\ragon.exe");
+        assert_eq!(as_named(resolved, |_| Ok(PathBuf::from(r"\\?\C:\a\ragon.exe"))), resolved);
+        assert_eq!(as_named(resolved, |_| Err(ErrorKind::NotFound.into())), resolved);
+    }
+
+    /// The same on a real disk: the program that is asked, and the folder the script gets, are the installed ones.
+    #[cfg(windows)]
+    #[test]
+    fn a_ragon_in_a_folder_only_a_verbatim_path_can_name_is_still_reached() {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().canonicalize().unwrap();
+        for name in ["plain", "dotted."] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            let ragon = root.join(name).join("ragon.exe");
+            std::fs::write(&ragon, name).unwrap();
+            let named = as_named(&ragon.canonicalize().unwrap(), |path| path.canonicalize());
+            assert_eq!(std::fs::read_to_string(&named).unwrap(), name);
+            assert_eq!(named.to_string_lossy().starts_with(r"\\?\"), name == "dotted.");
+            let path = script_path(r"C:\Windows".into(), &named);
+            let last = std::env::split_paths(&path).last().unwrap();
+            assert_eq!(std::fs::read_to_string(last.join("ragon.exe")).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn the_script_finds_the_installed_ragon_last_on_its_path() {
+        let folder = std::env::temp_dir();
+        let path = std::env::join_paths([folder.join("first"), folder.join("second")]).unwrap();
+        let found: Vec<_> = std::env::split_paths(&script_path(path, &folder.join("own").join("ragon"))).collect();
+        assert_eq!(found, [folder.join("first"), folder.join("second"), folder.join("own")]);
     }
 
     #[cfg(unix)]
