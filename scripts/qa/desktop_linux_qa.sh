@@ -55,9 +55,12 @@ since() { echo $(($(date +%s) - $1)); }
 log() { echo "== $*"; }
 # shows_version LINE VERSION: whether `ragon --version`'s LINE names VERSION. A four-part release
 # (0.9.8.1) built before the launcher printed it as such shows Cargo's stamp, `ragon 0.9.8+1`.
+# A promoted candidate keeps its build suffix: `+g` and 12 hex digits.
 shows_version() {
-    [[ "$1" == *" $2" ]] && return 0
-    [[ "$2" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.([0-9]+)$ ]] && [[ "$1" == *" ${BASH_REMATCH[1]}+${BASH_REMATCH[2]}" ]]
+    local line="$1"
+    [[ "$line" =~ \+g[0-9a-f]{12}$ ]] && line="${line%+g*}"
+    [[ "$line" == *" $2" ]] && return 0
+    [[ "$2" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.([0-9]+)$ ]] && [[ "$line" == *" ${BASH_REMATCH[1]}+${BASH_REMATCH[2]}" ]]
 }
 
 # The latest release, from the web page's redirect rather than the API: unauthenticated API calls
