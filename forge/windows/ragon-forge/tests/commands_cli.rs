@@ -157,8 +157,34 @@ fn secure_leaves_the_root_to_system_administrators_and_the_account() {
     for folder in ["data", "secrets", "dumps"] {
         assert!(root.join(folder).is_dir(), "{folder}: {text}");
     }
-    let saved = dir.path().join("acl");
-    let out = Command::new("icacls").arg(&root).arg("/save").arg(&saved).output().unwrap();
+    let (flags, who) = access(&root);
+    assert!(flags.contains('P'), "the root still inherits: {flags}");
+    assert_eq!(who, ["BA", "LS", "SY"]);
+}
+
+/// The list of a folder that has one already (tracker #5334).
+#[cfg(windows)]
+#[test]
+fn secure_writes_the_same_list_on_a_folder_that_had_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("forge");
+    std::fs::create_dir_all(root.join("secrets")).unwrap();
+    let out = Command::new("icacls").arg(&root).args(["/grant", "*S-1-5-32-546:(OI)(CI)F"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(access(&root).1.contains(&"BG".to_string()));
+
+    let (code, text) = forge(&["secure", "--account", "*S-1-5-19"], &root, dir.path());
+    assert_eq!(code, 0, "{text}");
+    for folder in [root.clone(), root.join("secrets"), root.join("data")] {
+        assert_eq!(access(&folder).1, ["BA", "LS", "SY"], "{}", folder.display());
+    }
+}
+
+/// The flags of the folder's access list and whom it names, in order.
+#[cfg(windows)]
+fn access(folder: &Path) -> (String, Vec<String>) {
+    let saved = tempfile::NamedTempFile::new().unwrap().into_temp_path();
+    let out = Command::new("icacls").arg(folder).arg("/save").arg(&saved).output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     // UTF-16: the folder's name, then its list as SDDL, `D:<flags>(type;flags;rights;;;who)...`.
     let bytes = std::fs::read(&saved).unwrap();
@@ -166,8 +192,8 @@ fn secure_leaves_the_root_to_system_administrators_and_the_account() {
     let sddl = String::from_utf16_lossy(&wide);
     let list = sddl.lines().find(|l| l.starts_with("D:")).unwrap_or_else(|| panic!("{sddl}"));
     let (flags, entries) = list[2..].split_once('(').unwrap_or_else(|| panic!("{sddl}"));
-    assert!(flags.contains('P'), "the root still inherits: {list}");
-    let mut who: Vec<&str> = entries.split(")(").map(|e| e.trim_end_matches(')').rsplit(';').next().unwrap()).collect();
+    let mut who: Vec<String> =
+        entries.split(")(").map(|e| e.trim_end_matches(')').rsplit(';').next().unwrap().to_string()).collect();
     who.sort_unstable();
-    assert_eq!(who, ["BA", "LS", "SY"], "{list}");
+    (flags.to_string(), who)
 }
