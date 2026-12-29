@@ -721,10 +721,7 @@ fn node_beside(
     remembered: Option<Node>,
 ) -> Option<Node> {
     // It follows a primary, and nothing here says which: neither loopback nor another node will do.
-    if primary == Some("")
-        && session != Some(SESSION_OWN)
-        && session_node_from(session).is_none()
-    {
+    if primary == Some("") && session != Some(SESSION_OWN) && session_node_from(session).is_none() {
         return Some(nowhere(
             String::new(),
             "primary, not known here: the file that names it is missing, damaged or cannot be read; restart the node's service, or pair this machine again".to_string(),
@@ -2841,7 +2838,8 @@ mod tests {
                 address: "192.0.2.3".into(),
                 ..Node::default()
             };
-            node_beside(None, is_node, primary.as_deref(), Some(remembered)).map(|node| node.address)
+            node_beside(None, is_node, primary.as_deref(), Some(remembered))
+                .map(|node| node.address)
         };
         assert_eq!(role(false, None), (false, None), "a client");
         assert_eq!(leads(role(false, None)).as_deref(), Some("192.0.2.3"));
