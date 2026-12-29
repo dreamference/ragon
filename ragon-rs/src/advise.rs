@@ -1288,7 +1288,7 @@ mod tests {
         assert_eq!(hook["timeout"].as_integer(), Some(10));
         assert!(hook.get("statusMessage").is_none(), "{on}");
         assert!(on.contains("user_prompt_submit:0:0"), "{on}");
-        assert_eq!(on.matches("trusted_hash").count(), 4, "{on}");
+        assert_eq!(on.matches("trusted_hash").count(), 5, "{on}");
         assert_eq!(with_advisor_hooks(&on, config, exe, &entries(), true, false).unwrap(), on);
         assert_eq!(with_advisor_hooks(&on, config, exe, &[], true, false).unwrap().trim_end(), before.trim_end());
     }
