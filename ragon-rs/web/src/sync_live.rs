@@ -381,6 +381,25 @@ impl Live {
         .await;
     }
 
+    /// Reserve the id on disk before a host can receive it. Completed and online
+    /// commands do not appear in queue.json, but their host can still retry an ack.
+    fn reserve_command_id(&self, inner: &mut Inner) -> Result<u64, Refused> {
+        let path = self.queue_file.with_file_name("command-id");
+        let unavailable = || Refused::Offline("could not reserve a live command id".into());
+        let last = match std::fs::read_to_string(&path) {
+            Ok(text) => text.trim().parse::<u64>().map_err(|_| unavailable())?,
+            // Separate new ids from old installations' small sequential numbers.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => now_secs().saturating_mul(1000),
+            Err(_) => return Err(unavailable()),
+        };
+        // Web clients carry the id as a JavaScript number.
+        let id = last.max(inner.next_command).checked_add(1)
+            .filter(|id| *id < (1u64 << 53)).ok_or_else(unavailable)?;
+        auth::write_private(&path, &id.to_string()).map_err(|_| unavailable())?;
+        inner.next_command = id;
+        Ok(id)
+    }
+
     fn save_queue(&self, inner: &Inner) {
         let waiting: Vec<&Command> = inner.commands.iter().filter(|command| command.state == "waiting").collect();
         if waiting.is_empty() && !self.queue_file.exists() {
@@ -701,9 +720,9 @@ impl Live {
         } else {
             return Err(Refused::Offline("the device is offline: only a message waits for it".to_string()));
         };
-        inner.next_command += 1;
+        let id = self.reserve_command_id(&mut inner)?;
         let command = Command {
-            id: inner.next_command,
+            id,
             kind: ask.kind,
             device: owner.to_string(),
             thread: ask.thread,
