@@ -775,7 +775,7 @@ pub fn exact_run(
                 let mut sources = vec![repo.root.clone()];
                 let roots = [
                     repo.root.canonicalize(),
-                    repo.main_root.join(".git").canonicalize(),
+                    repo.main_root.canonicalize().map(|root| root.join(".git")),
                 ];
                 sources.extend(
                     git_dirs(&submodule_dir)
