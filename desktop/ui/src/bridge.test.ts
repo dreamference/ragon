@@ -67,13 +67,17 @@ describe("the time a turn was held", () => {
 
   it("counts from the request, over the load of a thread it waits for", async () => {
     const sent: (number | undefined)[] = [];
-    const client = new RpcClient({ send: async (_message, waited) => void sent.push(waited) });
+    const client = new RpcClient({
+      send: async (message, waited) => {
+        sent.push(waited);
+        client.receive({ id: (message as { id: number }).id, result: {} });
+      },
+    });
     client.beforeRequest = () => new Promise((resolve) => setTimeout(resolve, 60));
-    void client.request("turn/start", {} as never);
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await client.request("turn/start", {} as never);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toBeGreaterThanOrEqual(55);
-  });
+  }, 15_000);
 });
 
 describe("the app's host", () => {
