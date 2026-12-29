@@ -1,27 +1,21 @@
 #!/usr/bin/env bash
-# Tracker #4882 (and #4883): every documented run of a downloaded .ps1 script in docs/ and
-# README.md passes `powershell -ExecutionPolicy Bypass -File`, `will-it-run.md` has no raw `<p>`
-# backticks, and the 0.9.9.2 bridge-key recovery section on `installation.md` points Linux nodes
-# to the release installer rather than `ragon update`.
-# est_minutes=1
-# needs=none
-set -u
-root=$(cd "$(dirname "$0")/.." && pwd)
-python=${PYTHON:-$root/.venv/bin/python}
-[ -x "$python" ] || python=python3
-work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/home"
-head=${RUN_HEAD:-$(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown)}
-
-result=FAIL
-if env -u DREAMFERENCE_VLLM_HOST HOME="$work/home" PYTHONDONTWRITEBYTECODE=1 \
-    "$python" -m pytest -q -p no:cacheprovider \
-    "$root/tests/test_docs_first_steps.py" \
-    "$root/tests/test_docs_updating_page.py" \
-    "$root/tests/test_docs_internal_links.py" </dev/null; then
-    result=PASS
+# Tracker #4882: every documented run of a downloaded .ps1 names the policy, the script and its source.
+# A source check on Linux: it reads the pages and the code and runs no installer.
+# est_minutes=3 needs=none platform=linux scope=platform-specific kit=none
+set -euo pipefail
+source "${RUN_REPO:?}/runs/common.bash" || exit 1
+start_run 4882 'RUN-RESULT issue=%s result=%s platform=%s head=%s needs=none' || exit 1
+# No .venv is needed: these tests want pytest and Markdown only, not the package and not conftest.py.
+python=${PYTHON:-python3}
+if ! "$python" -c 'import markdown, pytest' 2>/dev/null; then
+    python3 -m venv "$fixture/venv" || exit 1
+    "$fixture/venv/bin/pip" install -q pytest Markdown || exit 1
+    python=$fixture/venv/bin/python
 fi
-
-echo "RUN-RESULT issue=4882 result=$result platform=$(uname -s)-$(uname -m) head=$head needs=none"
-[ "$result" = PASS ]
+mkdir "$fixture/home" || exit 1
+cd "$RUN_REPO" || exit 1
+env HOME="$fixture/home" PYTHONDONTWRITEBYTECODE=1 "$python" -m pytest -q -p no:cacheprovider --noconftest \
+    tests/test_docs_first_steps.py \
+    tests/test_docs_internal_links.py \
+    </dev/null || exit 1
+finish_run
