@@ -14,6 +14,7 @@ import ast
 import hashlib
 import json
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -474,6 +475,36 @@ def ps_function(name: str) -> str:
     text = script()
     start = text.index(f"function {name}(")
     return text[start : text.index("\n}\n", start)]
+
+
+@pytest.mark.xfail(strict=True, reason="bug #5455: PowerShell expands brackets in checksum paths")
+def test_reads_release_checksums_under_a_literal_bracketed_temp_path(tmp_path: Path) -> None:
+    pwsh = shutil.which("pwsh") or shutil.which("powershell")
+    if pwsh is None:
+        pytest.skip("PowerShell is required to exercise the installer's checksum reader")
+
+    work = tmp_path / "Temp[QA]"
+    work.mkdir()
+    sums = work / "SHA256SUMS"
+    expected = hashlib.sha256(b"release asset").hexdigest()
+    sums.write_text(f"{expected}  ragon.zip\n", encoding="ascii")
+    harness = tmp_path / "read-sums.ps1"
+    harness.write_text(
+        "param([string]$Sums)\n"
+        '$ErrorActionPreference = "Stop"\n'
+        + ps_function("Read-Sums")
+        + '\n}\n(Read-Sums $Sums)["ragon.zip"]\n',
+        encoding="utf-8",
+    )
+    result = subprocess.run(
+        [pwsh, "-NoProfile", "-NonInteractive", "-File", str(harness), str(sums)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
 
 
 def test_signing_is_required_from_the_cut_over_on_and_for_a_tag_that_is_not_a_version():
