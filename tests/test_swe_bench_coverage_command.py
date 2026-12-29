@@ -40,7 +40,7 @@ def test_eval_without_enough_free_memory_grades_nothing(monkeypatch, capsys):
     def never(*args, **kwargs):
         raise AssertionError("must not grade")
 
-    monkeypatch.setattr(SweBenchEvaluator, "grade", classmethod(never))
+    monkeypatch.setattr(SweBenchEvaluator, "grade_with_status", classmethod(never))
     assert SweBenchCommand.evaluate(store.name) == 1
     out = capsys.readouterr().out
     assert "Not graded" in out and "1 GiB of memory is available" in out

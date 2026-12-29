@@ -650,7 +650,7 @@ def test_start_refuses_an_installed_ragon_without_the_guards(tmp_path, arm, vari
     assert not (tmp_path / "run7").exists()
 
 
-def best_of_night(tmp_path, arms="default", best_of="3", first_round_pending=False):
+def best_of_night(tmp_path, arms="default", best_of="3", pending_through=0):
     """The night's `run` step with BEST_OF set; returns (exit status, recorded calls, D)."""
     if sys.platform == "win32":
         pytest.skip(
@@ -662,9 +662,9 @@ def best_of_night(tmp_path, arms="default", best_of="3", first_round_pending=Fal
         f'#!/bin/bash\nshift 2\necho "$*" >> "{calls}"\n'
         + (
             f'if [[ $* == "swe-bench report n11-default-1" ]] && '
-            f'[[ $(grep -c "^swe-bench run .*--name n11-default-1 " "{calls}") == 1 ]]; then\n'
+            f'[[ $(grep -c "^swe-bench run .*--name n11-default-1 " "{calls}") -le {pending_through} ]]; then\n'
             '    echo "INCOMPLETE          1 not run yet, 0 run but not graded yet"\nfi\n'
-            if first_round_pending
+            if pending_through
             else ""
         ),
         encoding="utf-8",
@@ -674,9 +674,15 @@ def best_of_night(tmp_path, arms="default", best_of="3", first_round_pending=Fal
     task_list.write_text("# two tasks\nacme__widget-1\nacme__widget-2\n", encoding="utf-8")
     folder = tmp_path / "run11"
     folder.mkdir()
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    df = bindir / "df"
+    df.write_text("#!/bin/bash\necho 500G\n", encoding="utf-8")
+    df.chmod(0o755)
     env = {
         **os.environ,
         "WT": ROOT,
+        "PATH": f"{bindir}:{os.environ['PATH']}",
         "PY": str(fake),
         "LIST": str(task_list),
         "D": str(folder),
@@ -728,7 +734,7 @@ def test_best_of_three_runs_the_arm_three_times_then_chooser_v1_and_the_report(t
 
 
 def test_best_of_resumes_the_same_incomplete_attempt_before_running_the_next(tmp_path):
-    status, recorded, folder = best_of_night(tmp_path, first_round_pending=True)
+    status, recorded, folder = best_of_night(tmp_path, pending_through=1)
     assert status == 0 and (folder / "done").exists()
     assert [r.split("--name ")[1].split()[0] for r in runs(recorded)] == [
         "n11-default-1",
@@ -736,6 +742,13 @@ def test_best_of_resumes_the_same_incomplete_attempt_before_running_the_next(tmp
         "n11-default-2",
         "n11-default-3",
     ]
+
+
+def test_best_of_stops_after_two_resumes_if_a_round_is_still_incomplete(tmp_path):
+    status, recorded, folder = best_of_night(tmp_path, pending_through=3)
+    assert status == 1 and (folder / "failed").exists() and not (folder / "done").exists()
+    assert [r.split("--name ")[1].split()[0] for r in runs(recorded)] == ["n11-default-1"] * 3
+    assert not any("--seed 20151013" in line for line in recorded)
 
 
 def test_best_of_takes_exactly_one_arm(tmp_path):
