@@ -225,11 +225,11 @@ def test_engine_refuses_without_link_files_or_peer(tmp_path: Path, root: Path) -
 
 
 @needs_proc
-def test_engine_lifecycle_survives_a_new_object(root: Path) -> None:
+def test_engine_lifecycle_survives_a_new_object(root: Path, claim) -> None:
     spawn = Spawner()
     try:
         first = ProcessAdvisorEngine(root, lambda: "h", spawn=spawn)
-        first.link_port = _free_port()
+        first.link_port = claim()
         first.load(Path("/m"), 1)
         again = ProcessAdvisorEngine(root, lambda: "h")  # a later command: only the pid file
         assert not again.healthy()
@@ -282,7 +282,7 @@ def test_a_pack_listed_without_sizes_still_needs_its_space(tmp_path: Path) -> No
 
 
 @needs_proc
-def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> None:
+def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path, claim) -> None:
     root = tmp_path / "fresh"  # no link files: setup must create them
 
     class Probe:
@@ -298,7 +298,7 @@ def test_fresh_pair_remove_and_setup_again_keeps_the_model(tmp_path: Path) -> No
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: "h", binary=sys.executable, spawn=spawn)
-    engine.link_port = _free_port()
+    engine.link_port = claim()
     engine.peer_ready = lambda: True
     lines: list[str] = []
     service = AdvisorService(
@@ -505,7 +505,7 @@ def test_the_default_environment_carries_the_build_pin_and_rejects_other_manifes
 
 @needs_proc
 def test_setup_from_a_normally_paired_state_supplies_the_engine_its_link_files(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, claim
 ) -> None:
     """Only a pairing key and a pairing answer exist: setup must make `link.key`/`link.peers`."""
     from dreamference.node.node_pairing import NodePairing
@@ -531,7 +531,7 @@ def test_setup_from_a_normally_paired_state_supplies_the_engine_its_link_files(
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: PEER_HOST, binary=sys.executable, spawn=spawn)
-    engine.port = _free_port()
+    engine.port = claim()
     env = AdvisorEnv(
         root, engine, source, Host(), Probe(), keys, ModelStore.manifest_digest(source.manifest())
     )
@@ -727,7 +727,7 @@ def _unpair_with_retries(monkeypatch, root: Path, spawn: Spawner, record: Path, 
 @needs_proc
 @pytest.mark.parametrize("incoming", [False, True])
 def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
-    monkeypatch, tmp_path, incoming
+    monkeypatch, tmp_path, incoming, claim
 ) -> None:
     from dreamference.cli.advisor_command import AdvisorCommand
     from dreamference.node.node_pairing import NodePairing
@@ -741,7 +741,7 @@ def test_unpair_after_setup_stops_only_the_stage_for_that_peer(
     source = HuggingFaceSource("r/m", fake_get)
     spawn = Spawner()
     engine = ProcessAdvisorEngine(root, lambda: None, binary=sys.executable, spawn=spawn)
-    engine.link_port = _free_port()
+    engine.link_port = claim()
     env = AdvisorEnv(
         root,
         engine,
@@ -978,6 +978,7 @@ def test_a_running_process_without_the_http_path_is_not_healthy(root: Path) -> N
 
 
 def _free_port() -> int:
+    """Pick a probe target for the test whose process deliberately never binds it."""
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         return s.getsockname()[1]
@@ -1025,7 +1026,7 @@ def _chat(url: str, content: str = "hi") -> tuple[int, dict]:
 
 @needs_proc
 def test_combined_setup_serves_http_end_to_end(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim
 ) -> None:
     """Setup, link files, endpoint, one answer, a lost peer and remove, on one fresh half-0 box.
 
@@ -1058,7 +1059,7 @@ def test_combined_setup_serves_http_end_to_end(
     keys = Keys(tmp_path)
     peer = StagePeer(keys)
     engine = ProcessAdvisorEngine(root, lambda: "localhost", binary=str(stage), spawn=spawn)
-    engine.port, engine.link_port = _free_port(), peer.port
+    engine.port, engine.link_port = claim(), peer.port
     service = AdvisorService(
         AdvisorEnv(
             root,
@@ -1171,7 +1172,7 @@ def _both_halves(url: str) -> Response:
 class Box:
     """One half-0 box: the real service, engine and front; the stage program and the peer are fixtures."""
 
-    def __init__(self, folder: Path, stage: str) -> None:
+    def __init__(self, folder: Path, stage: str, port: int) -> None:
         self.root = folder / "advisor"
         self.host, self.keys, self.lines = Desktop(), Keys(folder), []
         self.peer = StagePeer(self.keys)
@@ -1179,7 +1180,7 @@ class Box:
         self.engine = ProcessAdvisorEngine(
             self.root, lambda: self.peer_address, binary=str(_stage(folder / "stage", stage))
         )
-        self.engine.port, self.engine.link_port = _free_port(), self.peer.port
+        self.engine.port, self.engine.link_port = port, self.peer.port
         source = HuggingFaceSource("r/m", _both_halves)
         pin = ModelStore.manifest_digest(source.manifest())
         env = AdvisorEnv(self.root, self.engine, source, self.host, GoodLink(), self.keys, pin)
@@ -1192,7 +1193,7 @@ class Box:
 
 
 @pytest.fixture
-def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, claim):
     """Makes a `Box`; whatever it still runs at the end is killed."""
     # The front is started as `python -m`: it finds the package from the checkout.
     monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parent.parent))
@@ -1202,7 +1203,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     made: list[Box] = []
 
     def make(stage: str = "") -> Box:
-        made.append(Box(tmp_path, stage))
+        made.append(Box(tmp_path, stage, claim(derived=True)))
         return made[-1]
 
     yield make
