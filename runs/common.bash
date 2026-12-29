@@ -343,14 +343,36 @@ prepare_linux_desktop_runtime() {
     fi
 }
 
+# Chromium needs its setuid helper or an unprivileged user namespace. AppArmor's
+# restriction binds a binary without a profile, as in the fixture, even where
+# unshare has one, so read it before trying the namespace. Root has no sandbox.
+linux_sandbox_works() {
+    local helper=$1
+    local restrict=${RUN_APPARMOR_RESTRICT:-/proc/sys/kernel/apparmor_restrict_unprivileged_userns}
+    local works=1
+    if [[ $(id -u) != 0 ]]; then
+        if [[ -u $helper && $(stat -c '%u' "$helper" 2>/dev/null) == 0 ]]; then
+            works=0
+        elif [[ ! -r $restrict || $(<"$restrict") != 1 ]] &&
+             unshare --user --map-root-user true 2>/dev/null; then
+            works=0
+        fi
+    fi
+    if ((works == 0)); then
+        printf 'Chromium sandbox: on (%s)\n' "$helper"
+    else
+        printf 'Chromium sandbox: off, --no-sandbox (%s)\n' "$helper"
+    fi
+    return "$works"
+}
+
 prepare_linux_desktop() {
     export RAGON_GATE_APP
     RAGON_GATE_APP=$(linux_app)
     prepare_linux_desktop_runtime "$RAGON_GATE_APP"
     local helper
     helper="$(dirname "$RAGON_GATE_APP")/chrome-sandbox"
-    if [[ -z ${RAGON_E2E_APP_ARGS:-} &&
-          ( ! -u $helper || $(stat -c '%u' "$helper" 2>/dev/null) != 0 ) ]]; then
+    if [[ -z ${RAGON_E2E_APP_ARGS:-} ]] && ! linux_sandbox_works "$helper"; then
         export RAGON_E2E_APP_ARGS="--no-sandbox"
     fi
     cd "$fixture/source/desktop/electron"
@@ -363,8 +385,7 @@ prepare_scripted_desktop() {
     local helper="$PWD/node_modules/electron/dist/chrome-sandbox"
     if [[ $(uname -s) == Linux ]]; then
         prepare_linux_desktop_runtime "$electron_bin"
-        if [[ -z ${RAGON_E2E_ELECTRON:-} &&
-              ( ! -u $helper || $(stat -c '%u' "$helper" 2>/dev/null) != 0 ) ]]; then
+        if [[ -z ${RAGON_E2E_ELECTRON:-} ]] && ! linux_sandbox_works "$helper"; then
             printf '#!/bin/sh\nexec "%s" --no-sandbox "$@"\n' "$electron_bin" > "$fixture/electron-nosandbox"
             chmod +x "$fixture/electron-nosandbox"
             export RAGON_E2E_ELECTRON="$fixture/electron-nosandbox"
