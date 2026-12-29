@@ -74,6 +74,7 @@ CHECKOUT = os.path.realpath(os.fspath(Path(Path(__file__).parent, os.pardir)))
 import dreamference.cli.dreamference_cli_controller  # noqa: E402,F401 - imports every subsystem
 import dreamference.mcp_server  # noqa: E402,F401
 from dreamference.chat.google_service import GoogleService  # noqa: E402
+from tests.port_claims import claim  # noqa: E402,F401 - shared pytest fixture
 
 # `server start` starts the Google service on a node, and `google start` creates its container.
 REAL_GOOGLE_SERVICE_START = GoogleService.start
