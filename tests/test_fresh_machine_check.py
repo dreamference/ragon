@@ -139,6 +139,7 @@ ANSWER_TIMEOUT_S = 30
 
 def test_the_stand_in_model_really_answers_models_and_a_chat():
     import json
+    import threading
     import urllib.request
 
     # The stand-in holds its port from the moment the port is chosen and is listening by the time
@@ -153,7 +154,11 @@ def test_the_stand_in_model_really_answers_models_and_a_chat():
         text=True,
     )
     try:
+        # A stand-in that neither binds nor ends would leave the read below waiting for good.
+        watchdog = threading.Timer(ANSWER_TIMEOUT_S, server.kill)
+        watchdog.start()
         port_line = server.stdout.readline()
+        watchdog.cancel()
         if not port_line.strip():  # it died before it bound: say why
             server.kill()
             server.wait()
