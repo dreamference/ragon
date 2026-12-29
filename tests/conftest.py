@@ -740,6 +740,7 @@ def _refuse_real_dockerd_socket(monkeypatch):
 # name its own container, network or image pin, never the node's forge (`ragon-forge`).
 FORGE_CONTAINER_MARK: str = "forge_container"
 THROWAWAY_FORGE_PREFIX: str = "ragon-forge-test-"
+THROWAWAY_FORGE_ID = pytest.StashKey[str]()
 
 
 UPDATE_CONTAINER_MARK: str = "update_container"
@@ -794,7 +795,14 @@ def _throwaway_forge(request, argv) -> bool:
     words = [str(w) for w in argv]
     if any(w == "ragon-forge" or w.startswith("ragon-forge:") for w in words):
         return False
-    return any(THROWAWAY_FORGE_PREFIX in w for w in words) or words[1:2] == ["pull"]
+    return (
+        any(THROWAWAY_FORGE_PREFIX in w for w in words)
+        or words[1:2] == ["pull"]
+        or (
+            words[1:2] == ["exec"]
+            and words[2:3] == [request.node.stash.get(THROWAWAY_FORGE_ID, "")]
+        )
+    )
 
 
 # The throwaway Keycloak of tests/test_accounts_enterprise_keycloak.py: a test marked
