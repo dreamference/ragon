@@ -18,6 +18,7 @@ from dreamference.node.node_pairing import NodePairing
 
 _FLAG_ON: Final[str] = "1"
 _COLON: Final[str] = ":"
+_STATUS: Final[str] = "status"
 
 
 class NodeRemote:
@@ -141,7 +142,11 @@ class NodeRemote:
         Returns:
             int: The node's exit code; 1 when the node is not paired.
         """
-        record: dict[str, Any] | None = NodePairing.find(name)
+        record = (
+            NodePairing.find(name, advertised=True)
+            if request == _STATUS
+            else NodePairing.find(name)
+        )
         if record is None:
             sys.stdout.write(
                 f"❌ {name} is not a paired node. Pair once with: ragon-admin node add {name}\n"
@@ -170,7 +175,7 @@ class NodeRemote:
     @classmethod
     def status(cls, name: str) -> int:
         """Shows that node's `ragon-admin status`."""
-        return cls.request(name, "status")
+        return cls.request(name, _STATUS)
 
     @classmethod
     def set_model(cls, name: str, model_key: str) -> int:

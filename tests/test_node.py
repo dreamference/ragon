@@ -1836,6 +1836,66 @@ def test_managing_a_node_needs_the_pairing_and_sends_one_operation(monkeypatch, 
     ]
 
 
+@pytest.mark.parametrize("duplicate", [False, True])
+def test_status_accepts_the_listed_name_of_a_node_pushed_by_address(monkeypatch, capsys, duplicate):
+    from dreamference.night_shift import NightShiftHost
+    from dreamference.node import NodePairing, NodeRemote
+
+    advertised = []
+    for node_id, address in [
+        ("2222-bbbb", "pairing-endpoint.invalid"),
+        ("3333-cccc", "other.invalid"),
+    ]:
+        if advertised and not duplicate:
+            break
+        NodePairing._save(
+            {
+                "node": node_id,
+                "name": address,
+                "address": address,
+                "address_fixed": True,
+                "paired_by_push": True,
+            }
+        )
+        advertised.append(
+            {
+                "node": node_id,
+                "name": "listed-node",
+                "address": address,
+                "port": "8000",
+                "main": "1",
+            }
+        )
+    monkeypatch.setattr(NodeBrowser, "browse", lambda: list(reversed(advertised)))
+    monkeypatch.setattr(NodeBrowser, "browse_service", lambda service: [])
+    monkeypatch.setattr(NightShiftHost, "served_model", lambda host: None)
+    sent = []
+
+    def run(record, request, capture=True):
+        if request == "status":
+            sent.append((record["node"], record["address"]))
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(NodePairing, "run", run)
+    lines = NodeRemote.list_lines()
+    assert len(lines) == len(advertised)
+    assert all(line.startswith("listed-node  ") and line.endswith("(paired)") for line in lines)
+
+    endpoint = ("2222-bbbb", "pairing-endpoint.invalid")
+    assert NodeRemote.status(endpoint[1]) == 0
+    assert sent == [endpoint]
+
+    if duplicate:
+        assert NodeRemote.status("listed-node") == 1
+        assert sent == [endpoint]
+        error = capsys.readouterr().err
+        assert "listed-node fits 2 nodes" in error
+        assert error.index("3333-cccc") < error.index("2222-bbbb")
+    else:
+        assert NodeRemote.status("listed-node") == 0
+        assert sent == [endpoint, endpoint]
+
+
 def test_pairing_checks_that_the_machine_that_answered_is_the_advertised_node(monkeypatch, capsys):
     from dreamference.node import NodePairing
 
