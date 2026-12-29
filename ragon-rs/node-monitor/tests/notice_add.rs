@@ -67,6 +67,11 @@ fn the_store_is_in_the_one_home_folder() {
     let (first, second) = if cfg!(windows) { ("USERPROFILE", "HOME") } else { ("HOME", "USERPROFILE") };
     for case in [Some("first"), Some(""), None] {
         let root = tempfile::tempdir().unwrap();
+        // The monitor makes the store's folder, not this command.
+        for home in ["first", "second"] {
+            let store = root.path().join(home).join(ragon_node_monitor::store::DB_PATH);
+            std::fs::create_dir_all(store.parent().unwrap()).unwrap();
+        }
         let mut command = Command::new(env!("CARGO_BIN_EXE_ragon-node-monitor"));
         command.args(["notice-add", "--text", "t"]).env_remove(first).env(second, root.path().join("second"));
         match case {
