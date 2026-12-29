@@ -16,6 +16,7 @@
 //! why; `server start` stops these scopes before a model load, and the run is retried later.
 
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::io::{BufRead, Seek};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -315,25 +316,13 @@ pub fn scan(
     let known = store::documents(conn)?;
     let mut out = Scan::default();
     let tx = conn.transaction()?;
+    out.removed = prune_missing(&tx, &known, found, unavailable)?;
     let mut on_disk: HashMap<&str, &discover::Candidate> =
         found.iter().map(|c| (c.rel.as_str(), c)).collect();
     // Discovery stores display paths lossily. A usable file owns its key if a malformed name
     // maps to the same spelling.
     for candidate in found.iter().filter(|c| c.abs.to_str().is_some()) {
         on_disk.insert(candidate.rel.as_str(), candidate);
-    }
-    for (path, row) in &known {
-        if !on_disk.contains_key(path.as_str()) {
-            if unavailable
-                .iter()
-                .any(|prefix| Path::new(path).starts_with(prefix))
-            {
-                clear_with_status(&tx, row.id, "unreadable")?;
-            } else {
-                store::delete_document(&tx, row.id)?;
-                out.removed += 1;
-            }
-        }
     }
     // Register canonical files after validating them in this scan.
     let mut by_hash: HashMap<String, i64> = HashMap::new();
@@ -485,6 +474,30 @@ pub fn scan(
     Ok(out)
 }
 
+fn prune_missing(
+    tx: &Connection,
+    known: &HashMap<String, store::DocRow>,
+    found: &[discover::Candidate],
+    unavailable: &[PathBuf],
+) -> Result<usize> {
+    let on_disk: HashSet<_> = found.iter().map(|c| c.rel.as_str()).collect();
+    let mut removed = 0;
+    for (path, row) in known {
+        if !on_disk.contains(path.as_str()) {
+            if unavailable
+                .iter()
+                .any(|prefix| Path::new(path).starts_with(prefix))
+            {
+                clear_with_status(tx, row.id, "unreadable")?;
+            } else {
+                store::delete_document(tx, row.id)?;
+                removed += 1;
+            }
+        }
+    }
+    Ok(removed)
+}
+
 /// `x (1).pdf`, `x(2).md`, `x - Copy.txt`, `Copy of x.pdf`.
 fn looks_like_a_copy(rel: &str) -> bool {
     let name = Path::new(rel)
@@ -538,6 +551,21 @@ fn index_collection(env: &Env, collection: &Collection, rebuild: bool) -> Result
         .map(|m| m.len() as f64 / (1u64 << 30) as f64)
         .unwrap_or(0.0);
     if size_gb > env.settings.max_index_gb {
+        if !rebuild && collection.root.is_dir() {
+            let found = discover::walk(collection, &env.user_home, env.settings.ocr);
+            let mut conn = store::open_rw(&db)?;
+            let tx = conn.transaction()?;
+            let removed = prune_missing(
+                &tx,
+                &store::documents(&tx)?,
+                &found.candidates,
+                &found.unavailable,
+            )?;
+            tx.commit()?;
+            if removed > 0 {
+                conn.execute_batch("VACUUM")?;
+            }
+        }
         return Ok(Outcome::Deferred(format!(
             "the index is {size_gb:.1} GB, over docs_max_index_gb ({})",
             env.settings.max_index_gb
