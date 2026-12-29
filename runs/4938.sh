@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# est_minutes=45
+# est_minutes=45 needs=none platform=linux scope=platform-specific kit=none
 # The programs from an ordinary Windows account, as far as a Linux host can show it: one home folder, a
 # process that may not be opened, an app that could not be looked for, the versions of a patch release,
 # skill links without the right to make them, copies that are whole or absent. The Windows half is
@@ -22,7 +22,7 @@ finish() {
 }
 trap finish EXIT
 cd "$(dirname "$0")/.."
-platform=$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)
+[[ $(uname -s) == Linux && ${RUN_PLATFORM:-linux} == linux ]]
 head=$(git rev-parse HEAD)
 work=${WORK_DIR:-$(mktemp -d)}
 

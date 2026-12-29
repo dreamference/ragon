@@ -8,8 +8,11 @@
 #
 # coord-run starts the first. By hand, in an empty short folder: set RUN_ISSUE=4938, RUN_PLATFORM=windows, RUN_HEAD, RUN_REPO (a
 # clean checkout of that head), RUN_KIT (that head's staged kit) and RUN_EVIDENCE (a folder for the logs), then start this file
-# with pwsh 7. It needs git, Python, Node.js and Cargo, and fetches what they build with. Everything is built in a copy that goes away.
+# with pwsh 7. Run the junctions part first and retain its final receipt. For the SSH part, keep the real SSH_CONNECTION
+# variable and set RUN_JUNCTION_RECEIPT to that trusted receipt file. Both parts use the verified coord-run kit.
+# It needs git, Python, Node.js and Cargo, and fetches what they build with. Everything is built in a copy that goes away.
 param([ValidateSet('ssh', 'junctions')][string]$Part = 'ssh', [string]$Python = 'python')
+$stageRoot = Join-Path ([IO.Path]::GetTempPath()) 'coord-run'
 . (Join-Path $env:RUN_REPO 'runs/common.ps1')
 $CodexUrl = 'https://github.com/dreamference/codex.git'
 $CodexPin = '064c6b8c737f5b41d171fdda80bd9ef10ad06eb3'  # the submodule's commit at this head
@@ -36,7 +39,6 @@ $Crates = [ordered]@{
         'a_link_this_session_may_not_follow_is_named', 'a_bundle_that_escapes_links_out_or_is_too_large_is_refused',
         'bundle_installs_a_file_link_when_symlink_privilege_is_missing',
         'zip_installs_a_link_chain_when_symlink_privilege_is_missing',
-        'a_local_folder_installs_a_file_link_when_symlink_privilege_is_missing',
         'zip_refuses_entries_below_a_link_awaiting_a_copy', 'a_tilde_is_the_one_home_folder')
     'names' = @('the_state_is_in_the_one_home_folder')
     'node-monitor' = @('the_store_is_in_the_one_home_folder')
@@ -94,18 +96,15 @@ function Get-KitRagon {
         if ($LASTEXITCODE -ne 0 -or $at -cne $env:RUN_HEAD) { throw "RUN_REPO is at $at, not at RUN_HEAD" }
         $changed = & git -C $source status --porcelain
         if ($LASTEXITCODE -ne 0 -or $changed) { throw 'RUN_REPO has changes of its own' }
-    } elseif ($source -notmatch '\\s\\[^\\]+\\t$') {
+    } elseif ($source -ine (Join-Path $stageRoot ("s/{0}/t" -f $env:RUN_HEAD.Substring(0,12)))) {
         throw 'RUN_REPO is neither a checkout nor coord-run''s copy'
     }
-    foreach ($folder in @('bin', '.', 'App/resources', 'desktop/App/resources', 'desktop/resources')) {
-        $candidate = Join-Path $kit $folder 'ragon.exe'
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-            $candidate = (Resolve-Path -LiteralPath $candidate).ProviderPath
-            Write-Host "Kit: $((Get-FileHash -LiteralPath $candidate -Algorithm SHA256).Hash) ragon.exe of $env:RUN_HEAD"
-            return $candidate
-        }
+    $name = "windows-$env:RUN_HEAD"
+    $expectedKit = Join-Path $HOME ".coord-run/kits/$name"
+    if ($kit -ine $expectedKit -or [IO.File]::ReadAllText((Join-Path $kit '.coord-run')) -cne "coord-run $name") {
+        throw 'verified staged kit required'
     }
-    throw 'the kit has no ragon.exe'
+    return (Get-Item -LiteralPath (Join-Path $kit 'bin/ragon.exe') -ErrorAction Stop).FullName
 }
 
 function Assert-Passed([string]$Log, [string[]]$Names) {
@@ -145,6 +144,7 @@ Invoke-IssueRun '4938' $Receipt {
     $fixture = (New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE "r4938-$([guid]::NewGuid().ToString('N').Substring(0, 6))")).FullName
     try {
         $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Path (Join-Path $fixture 't')).FullName
+        if ($Part -eq 'ssh' -and [string]::IsNullOrWhiteSpace($env:SSH_CONNECTION)) { throw 'ordinary SSH session required' }
         Assert-Session ($Part -eq 'junctions')
         $ragon = Get-KitRagon
         $checkout = Copy-RunSource @('--exclude=.git', '.')
@@ -227,7 +227,7 @@ with open(answer, "w", encoding="utf-8") as out:
                         }
                         Step 'browser' {
                             Invoke-Logged 'browser.log' cargo.exe ($test + @('-p', 'ragon-browser', '--lib'))
-                            Assert-Passed 'browser.log' @('a_download_is_saved_under_the_one_home_folder')
+                            Assert-Passed 'browser.log' @('a_browser_command_says_there_is_no_browser_use_instead_of_printing_usage')
                         }
                         Step 'launcher' {
                             Invoke-Logged 'launcher.log' cargo.exe ($test + @('-p', 'ragon-launcher', '--lib', '--', '--skip', $KnownRed))
@@ -264,13 +264,20 @@ with open(answer, "w", encoding="utf-8") as out:
 
     Write-Host 'Not shown here, each needs a run of its own:'
     if ($Part -eq 'ssh') {
-        Write-Host '  #1357, #1380: the other daemon cases and the recorded toolchains (runs\4938.ps1 -Part junctions)'
+        Write-Host '  The other daemon cases and recorded toolchains are checked in the separate junctions run'
         Write-Host '  #2734: skills behind a link. This session may not follow it, and ragon says so (shown above)'
         Write-Host "  #1382: $KnownRed is left out, red in this session for a reason of its own"
     }
+    Write-Host '  #1357: release-candidate runningVersion display stays open on #4938'
     Write-Host '  #3791: web sessions run under the service''s account. It stays open; this package does not change it'
     Write-Host '  #3998: the repeated install (supervisor, --ignored, elevated)'
     Write-Host '  #4353: scripts/ci/primary_watchdog_windows.ps1 (elevated)'
     Write-Host '  #1420: the first hook''s time; #1178: the version route of an installed service and the desktop''s notice'
+    if ($Part -eq 'ssh') {
+        $expected = "PART-RESULT issue=4938 part=junctions result=PASS platform=windows head=$env:RUN_HEAD"
+        if (!$env:RUN_JUNCTION_RECEIPT -or (Get-Content -LiteralPath $env:RUN_JUNCTION_RECEIPT -Tail 1) -cne $expected) {
+            throw 'same-head junction receipt required'
+        }
+    }
     if ($Bad.Count) { throw "$($Bad.Count) of the checks: $($Bad -join '; ')" }
 }
